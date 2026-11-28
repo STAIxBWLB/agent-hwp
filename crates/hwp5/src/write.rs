@@ -4783,11 +4783,15 @@ pub fn synthesized_note_list_header(paragraph_count: usize) -> Vec<u8> {
     header
 }
 
-/// Whether a note's raw subtree is exactly the serialized modeled view. The comparison keeps
-/// source paragraph caches and tails; raw-only records or different nesting prevent equivalence.
-/// Represented opaque extras remain in the modeled view. Call before canonicalizing caches.
+/// Whether a note's or header/footer's raw subtree is exactly the serialized modeled view. The
+/// comparison keeps source paragraph caches and tails; raw-only records or different nesting
+/// prevent equivalence. Represented opaque extras remain in the modeled view. Call before
+/// canonicalizing caches. A synthesized header or footer written to `.hwp` re-reads as such a
+/// redundant raw subtree (#641), so its semantic check compares the modeled lists as for notes.
 pub fn note_has_redundant_raw_children(note: &hwp_model::GenericControl) -> bool {
-    if !matches!(&note.ctrl_id, b"fn  " | b"en  ") || note.raw_children.is_empty() {
+    if !matches!(&note.ctrl_id, b"fn  " | b"en  " | b"head" | b"foot")
+        || note.raw_children.is_empty()
+    {
         return false;
     }
     let mut modeled = note.clone();

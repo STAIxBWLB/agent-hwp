@@ -109,6 +109,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `compose` to `.hwp` no longer fails its semantic self-check ("합성 문서 의미 검증 실패") when a
+  section has a header or footer ([#641](https://github.com/STAIxBWLB/agent-hwp/issues/641)).
+  The re-read header/footer keeps its list as raw records; the check now compares the modeled
+  list instead, as it already did for footnotes and endnotes, and only when those raw records are
+  exactly what the writer emits, so changed header text, formatting or an unknown record still
+  fails it.
 - `new --toc --font-dir <dir>` writing an `.hwp` now synthesizes its line caches and preview with
   the same font directories as the TOC layout pass. Before, the writer loaded only
   `HWP_FONT_DIR` (else `fonts/`), so with `--font-dir` alone the body was shaped with substitute

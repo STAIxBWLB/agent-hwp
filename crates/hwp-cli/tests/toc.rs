@@ -345,15 +345,9 @@ fn compose_report_blocks_match_the_published_layout() {
         });
         let spec_path = tmp(&format!("report-{variant}.json"));
         std::fs::write(&spec_path, spec.to_string()).unwrap();
-        // `.hwp` compose with a header or footer fails its semantic self-check on main
-        // without report_blocks too (a separate writer issue), so the decorated case runs on
-        // HWPX only.
-        let exts: &[&str] = if variant == "decorated" {
-            &["hwpx"]
-        } else {
-            &["hwpx", "hwp"]
-        };
-        for &ext in exts {
+        // Both variants run on both targets: `.hwp` compose with a header or footer passes its
+        // semantic self-check since #641.
+        for ext in ["hwpx", "hwp"] {
             let ext_label = format!("{variant}.{ext}");
             let out = tmp(&format!("composed-{ext_label}"));
             ok(&run(&[
