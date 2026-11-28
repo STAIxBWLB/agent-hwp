@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use hwp_model::{
     BorderLine, Caption, CaptionDirection, CaptionSide, Cell, CharShape, Control, Document,
-    FaceName, HwpChar, LANG_COUNT, Metadata, OpaqueRecord, ParaShape, Paragraph, Picture,
-    PreservationCode, PreservationDisposition, PreservationResourceKind, RawEntry, Section,
-    SectionDef, Style, Table, WriteReport,
+    FaceName, GenericControl, HwpChar, LANG_COUNT, Metadata, OpaqueRecord, ParaShape, Paragraph,
+    Picture, PreservationCode, PreservationDisposition, PreservationResourceKind, RawEntry,
+    Section, SectionDef, Style, Table, WriteReport,
 };
 
 use crate::codec::{ByteWriter, compress, decompress};
@@ -154,6 +154,297 @@ pub fn rewrite_document_with_report(
     std::fs::copy(source, path)?;
     patch_source_container(path, &plan, &source_bin_paths, &materialization)?;
     Ok(materialization.report)
+}
+
+/// A native rectangle stores its text list under SHAPE_COMPONENT. Headers, footers and
+/// notes store it directly. Accept only the saved layouts with one unambiguous list.
+fn raw_list_slot(generic: &GenericControl) -> Option<(Option<usize>, usize, usize)> {
+    let (parent, records) = match &generic.ctrl_id {
+        b"gso " => {
+            let mut shapes = generic
+                .raw_children
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| record.tag == tag::SHAPE_COMPONENT);
+            let (parent, shape) = shapes.next()?;
+            if shapes.next().is_some() {
+                return None;
+            }
+            if !shape.data.starts_with(b"cer$")
+                || !shape
+                    .children
+                    .iter()
+                    .any(|r| r.tag == tag::SHAPE_COMPONENT_RECTANGLE)
+            {
+                return None;
+            }
+            (Some(parent), shape.children.as_slice())
+        }
+        b"head" | b"foot" | b"fn  " | b"en  " => (None, generic.raw_children.as_slice()),
+        _ => return None,
+    };
+    let [list] = generic.paragraph_lists.as_slice() else {
+        return None;
+    };
+    let header = records.iter().position(|r| r.tag == tag::LIST_HEADER)?;
+    let record = &records[header];
+    let minimum_header_len = match &generic.ctrl_id {
+        b"gso " => 20,
+        b"head" | b"foot" => 12,
+        _ => 16,
+    };
+    if record.data.len() < minimum_header_len {
+        return None;
+    }
+    // nparas is the leading little-endian INT32 in the hwp-swift text-box,
+    // header-footer and footnote-endnote Hancom fixtures (2, 1 and 1 respectively).
+    let count = i32::from_le_bytes(record.data.get(..4)?.try_into().ok()?);
+    let count = usize::try_from(count).ok()?;
+    let end = header.checked_add(1)?.checked_add(count)?;
+    if count == 0
+        || !record.children.is_empty()
+        || record.data != list.header_data
+        || records
+            .get(header + 1..end)?
+            .iter()
+            .any(|r| r.tag != tag::PARA_HEADER)
+        || records[..header]
+            .iter()
+            .chain(records.get(end..)?)
+            .any(|r| matches!(r.tag, tag::LIST_HEADER | tag::PARA_HEADER))
+    {
+        return None;
+    }
+    Some((parent, header, end))
+}
+
+fn raw_list_paragraphs_supported(paragraphs: &[Paragraph]) -> bool {
+    paragraphs.iter().all(|paragraph| {
+        paragraph.controls.iter().all(|control| match control {
+            Control::Table(table) => {
+                table
+                    .cells
+                    .iter()
+                    .all(|cell| raw_list_paragraphs_supported(&cell.paragraphs))
+                    && table
+                        .caption
+                        .as_ref()
+                        .is_none_or(|caption| raw_list_paragraphs_supported(&caption.paragraphs))
+            }
+            Control::Generic(generic) => {
+                matches!(&generic.ctrl_id, b"atno" | b"nwno")
+                    && generic.raw_children.is_empty()
+                    && generic.paragraph_lists.is_empty()
+            }
+            _ => false,
+        })
+    })
+}
+
+/// Checks the same list boundary and child controls used by the surgical emitter.
+pub fn can_rewrite_raw_paragraph_lists(original: &GenericControl, edited: &GenericControl) -> bool {
+    if original.caption != edited.caption || raw_list_slot(edited).is_none() {
+        return false;
+    }
+    raw_list_slot(original).is_some_and(|(_, header, end)| {
+        let original = &original.paragraph_lists[0].paragraphs;
+        let [edited] = edited.paragraph_lists.as_slice() else {
+            return false;
+        };
+        original.len() == end - header - 1
+            && !edited.paragraphs.is_empty()
+            && i32::try_from(edited.paragraphs.len()).is_ok()
+            && raw_list_paragraphs_supported(original)
+            && raw_list_paragraphs_supported(&edited.paragraphs)
+    })
+}
+
+/// Remove the duplicated list body from semantic verification. Keep all enclosing
+/// record payloads and the list header other than its derived paragraph count.
+pub fn project_raw_paragraph_list(generic: &mut GenericControl) -> bool {
+    let Some((parent, header, end)) = raw_list_slot(generic) else {
+        return false;
+    };
+    if !raw_list_paragraphs_supported(&generic.paragraph_lists[0].paragraphs) {
+        return false;
+    }
+    let records = match parent {
+        Some(index) => &mut generic.raw_children[index].children,
+        None => &mut generic.raw_children,
+    };
+    if matches!(&generic.ctrl_id, b"fn  " | b"en  ")
+        && parent.is_none()
+        && header == 0
+        && end == records.len()
+        && records[0].data == synthesized_note_list_header(end - 1)
+    {
+        records.clear();
+        generic.paragraph_lists[0].header_data.clear();
+    } else {
+        records.drain(header + 1..end);
+        records[header].data[..4].fill(0);
+        generic.paragraph_lists[0].header_data[..4].fill(0);
+    }
+    true
+}
+
+/// Stage the surgical list bodies after layout. The unlaid edit distinguishes user
+/// mutations from line caches recalculated incidentally during native layout.
+pub fn stage_raw_paragraph_lists(
+    laid_out: &mut Document,
+    edited: &Document,
+    report: &mut WriteReport,
+) -> Result<()> {
+    let add_tracking_tail = parse_version(&edited.meta.source_version).to_u32() >= 0x05_00_03_02;
+    for (section, intended) in laid_out.sections.iter_mut().zip(&edited.sections) {
+        stage_raw_lists(
+            &mut section.paragraphs,
+            &intended.paragraphs,
+            add_tracking_tail,
+            report,
+        )?;
+    }
+    Ok(())
+}
+
+fn stage_raw_lists(
+    laid_out: &mut [Paragraph],
+    edited: &[Paragraph],
+    add_tracking_tail: bool,
+    report: &mut WriteReport,
+) -> Result<()> {
+    for (paragraph, intended) in laid_out.iter_mut().zip(edited) {
+        for (control, intended) in paragraph.controls.iter_mut().zip(&intended.controls) {
+            match (control, intended) {
+                (Control::Generic(control), Control::Generic(intended)) => {
+                    if control.raw_children.is_empty() {
+                        for (list, intended) in control
+                            .paragraph_lists
+                            .iter_mut()
+                            .zip(&intended.paragraph_lists)
+                        {
+                            stage_raw_lists(
+                                &mut list.paragraphs,
+                                &intended.paragraphs,
+                                add_tracking_tail,
+                                report,
+                            )?;
+                        }
+                        if let (Some(caption), Some(intended)) =
+                            (&mut control.caption, &intended.caption)
+                        {
+                            stage_raw_lists(
+                                &mut caption.paragraphs,
+                                &intended.paragraphs,
+                                add_tracking_tail,
+                                report,
+                            )?;
+                        }
+                    } else if let Some(slot) = raw_list_slot(intended) {
+                        stage_raw_list(control, intended, slot, add_tracking_tail, report)?;
+                    }
+                }
+                (Control::Table(table), Control::Table(intended)) => {
+                    for (cell, intended) in table.cells.iter_mut().zip(&intended.cells) {
+                        stage_raw_lists(
+                            &mut cell.paragraphs,
+                            &intended.paragraphs,
+                            add_tracking_tail,
+                            report,
+                        )?;
+                    }
+                    if let (Some(caption), Some(intended)) = (&mut table.caption, &intended.caption)
+                    {
+                        stage_raw_lists(
+                            &mut caption.paragraphs,
+                            &intended.paragraphs,
+                            add_tracking_tail,
+                            report,
+                        )?;
+                    }
+                }
+                (Control::Picture(picture), Control::Picture(intended)) => {
+                    if let (Some(caption), Some(intended)) =
+                        (&mut picture.caption, &intended.caption)
+                    {
+                        stage_raw_lists(
+                            &mut caption.paragraphs,
+                            &intended.paragraphs,
+                            add_tracking_tail,
+                            report,
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stage_raw_list(
+    control: &mut GenericControl,
+    intended: &GenericControl,
+    (parent, header, end): (Option<usize>, usize, usize),
+    add_tracking_tail: bool,
+    report: &mut WriteReport,
+) -> Result<()> {
+    let raw: Vec<_> = control.raw_children.iter().map(opaque_to_node).collect();
+    let saved = crate::body_text::parse_generic(
+        control.ctrl_id,
+        control.data.clone(),
+        &raw,
+        &mut Vec::new(),
+    );
+    let [saved_list] = saved.paragraph_lists.as_slice() else {
+        return Ok(());
+    };
+    let original = &saved_list.paragraphs;
+    let intended = &intended.paragraph_lists[0].paragraphs;
+    // The reader can flatten paragraphs from sibling containers into this list.
+    // Keep that raw subtree intact unless the mirror matches the writable slot.
+    if original.len() != end - header - 1 || original == intended {
+        return Ok(());
+    }
+    if !raw_list_paragraphs_supported(original) || !raw_list_paragraphs_supported(intended) {
+        return Err(crate::error::Hwp5Error::SourceRewrite(
+            "native list has an unsupported child control".into(),
+        ));
+    }
+    let mut paragraphs = control.paragraph_lists[0].paragraphs.clone();
+    let count = i32::try_from(paragraphs.len())
+        .ok()
+        .filter(|count| *count > 0)
+        .ok_or_else(|| {
+            crate::error::Hwp5Error::SourceRewrite("invalid native list count".into())
+        })?;
+    let source = match parent {
+        Some(index) => &raw[index].children,
+        None => &raw,
+    };
+    let source = &source[header + 1..end];
+    let records = match parent {
+        Some(index) => &mut control.raw_children[index].children,
+        None => &mut control.raw_children,
+    };
+    let matches = match_paragraphs(original, intended);
+    set_last_para_flag(&mut paragraphs);
+    let replacement: Vec<_> = paragraphs
+        .iter()
+        .enumerate()
+        .map(|(index, paragraph)| {
+            let emitted = emit_paragraph(paragraph, true, true, add_tracking_tail, report);
+            let merged = if let Some(old) = matches[index] {
+                merge_paragraph_node(&source[old], &emitted, &original[old], paragraph)
+            } else {
+                emitted
+            };
+            crate::doc_info::to_opaque(&merged)
+        })
+        .collect();
+    records[header].data[..4].copy_from_slice(&count.to_le_bytes());
+    records.splice(header + 1..end, replacement);
+    Ok(())
 }
 
 fn source_output_alias(source: &Path, output: &Path) -> Result<bool> {
@@ -714,12 +1005,19 @@ fn materialize_document(
     // excluding edited HWP5 pictures that already have shape records. Newly inserted pictures with
     // empty extras must be synthesized regardless of origin or strip_unwritable_pictures removes
     // them.
-    let synth_pictures = doc.meta.source_format != "hwp5" || has_synthesizable_picture(doc);
+    let synth_pictures =
+        doc.meta.source_format != "hwp5" || has_synthesizable_picture_or_equation(doc, true);
     // HWPX-origin structured shapes/text boxes (gso_shapes) need HWP5 gso record synthesis to
     // survive stripping, using the same gate logic as picture synthesis.
     let synth_gso = doc.meta.source_format != "hwp5" || has_synthesizable_gso(doc);
     let synthesize = synth_pictures || synth_gso || opts.edited;
     let normalized;
+    // PARA_HEADER tail gate: versions 5.0.3.2+ require a UINT16 merged-track-change-paragraph field
+    // (specification table 58, total 24 bytes). Pad only synthesized paragraphs with empty tails to
+    // 24 bytes. Writing 22 causes a version/layout mismatch and Hangul corruption/tampering
+    // warnings, verified with sample_m6 5.1.0.1 and halla 5.1.1.0. Pre-5.0.3.2 (work_report
+    // 5.0.2.4) correctly uses 22 bytes, so disable this gate there.
+    let add_tracking_tail = parse_version(&doc.meta.source_version).to_u32() >= 0x05_00_03_02;
     let doc = if needs_normalize(doc) || synthesize {
         let mut d = doc.clone();
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
@@ -731,9 +1029,13 @@ fn materialize_document(
             // A new caption picture may belong to a wrapper that must be degraded.
             degrade_hwpx_gso(&mut d, &mut report);
         }
+        // Memo bodies this writer synthesizes must exist as MEMO_LIST records before the strip
+        // pass decides whether an anchor still has a body to point at.
+        synthesize_memo_bodies(&mut d, add_tracking_tail);
         for section in &mut d.sections {
+            let memo_bodies = hwp5_memo_numbers(section);
             for para in &mut section.paragraphs {
-                strip_unwritable_pictures(para, &mut report);
+                strip_unwritable_pictures(para, &memo_bodies, &mut report);
             }
         }
         // Synthesize PARA_LINE_SEG for generated 5.1.x documents. Without this cache, Hangul draws
@@ -779,12 +1081,6 @@ fn materialize_document(
     // Construct record streams.
     let doc_info_nodes = emit_doc_info(doc, &mut report);
     let doc_info = RecordNode::serialize_forest(&doc_info_nodes);
-    // PARA_HEADER tail gate: versions 5.0.3.2+ require a UINT16 merged-track-change-paragraph field
-    // (specification table 58, total 24 bytes). Pad only synthesized paragraphs with empty tails to
-    // 24 bytes. Writing 22 causes a version/layout mismatch and Hangul corruption/tampering
-    // warnings, verified with sample_m6 5.1.0.1 and halla 5.1.1.0. Pre-5.0.3.2 (work_report
-    // 5.0.2.4) correctly uses 22 bytes, so disable this gate there.
-    let add_tracking_tail = parse_version(&doc.meta.source_version).to_u32() >= 0x05_00_03_02;
     // Paragraph instance id counter: a synthesized paragraph (instance_id 0) gets a non-zero id.
     // Hancom judges instance_id 0 abnormal ("corrupt/tampered", A8; every sample is non-zero).
     // An hwp5 round trip keeps the source ids (0 included) for byte identity, so it is skipped.
@@ -1251,7 +1547,29 @@ fn assign_instance_ids(
     seen: &mut BTreeSet<u32>,
     deduplicate: bool,
 ) -> Result<()> {
+    let mut expect_memo_list_header = false;
+    let mut remaining_memo_paragraphs = 0;
     for node in roots {
+        // Genuine memo body paragraphs retain instance ID 0. Only skip the adjacent
+        // list header and its counted paragraphs, as later siblings use ordinary IDs.
+        if node.tag == tag::MEMO_LIST {
+            expect_memo_list_header = true;
+            remaining_memo_paragraphs = 0;
+            continue;
+        }
+        if std::mem::take(&mut expect_memo_list_header) && node.tag == tag::LIST_HEADER {
+            remaining_memo_paragraphs = node
+                .data
+                .first_chunk::<2>()
+                .copied()
+                .map_or(0, u16::from_le_bytes);
+            continue;
+        }
+        if remaining_memo_paragraphs > 0 && node.tag == tag::PARA_HEADER {
+            remaining_memo_paragraphs -= 1;
+            continue;
+        }
+        remaining_memo_paragraphs = 0;
         if let Some(id) = para_header_instance_id(node) {
             let duplicate = !seen.insert(id);
             if id == 0 || (deduplicate && duplicate) {
@@ -1877,6 +2195,76 @@ pub fn is_materialized_generated_picture(picture: &hwp_model::Picture, media: &[
 // either kind of content for strip_unwritable_pictures to remove. Correct per-kind synthesis from
 // genuine templates remains follow-up work requiring repeated owner hardware checks.
 
+/// Marks the FIELD_END (inline code 4) that closes each removed FIELD_START, matching LIFO so
+/// nested fields keep their own ends.
+fn mark_field_ends_of(para: &Paragraph, removed: &[u32], drop: &mut [bool]) {
+    let mut stack: Vec<bool> = Vec::new(); // true = the open field is being removed
+    for (k, ch) in para.chars.iter().enumerate() {
+        match ch {
+            HwpChar::ExtCtrl {
+                code: 3,
+                ctrl_index,
+                ..
+            } => stack.push(ctrl_index.is_some_and(|i| removed.contains(&i))),
+            HwpChar::InlineCtrl { code: 4, .. } => {
+                if stack.pop() == Some(true) {
+                    drop[k] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Removes the chars marked in `drop` and rebases every WCHAR position after them:
+/// `char_shape_runs` starts and `line_segs` text starts. A position inside a removed char moves
+/// to the removal point. Runs that collapse onto one position keep the last one, which is the
+/// shape in effect at the first surviving char.
+fn remove_chars_rebasing(para: &mut Paragraph, drop: &[bool]) {
+    // (start position, width) of each removed char, in order.
+    let mut cuts: Vec<(u32, u32)> = Vec::new();
+    let mut pos = 0u32;
+    for (ch, &d) in para.chars.iter().zip(drop) {
+        let w = ch.wchar_width();
+        if d {
+            cuts.push((pos, w));
+        }
+        pos += w;
+    }
+    if cuts.is_empty() {
+        return;
+    }
+    let rebase = |p: u32| -> u32 {
+        let mut shift = 0;
+        for &(start, w) in &cuts {
+            if p >= start + w {
+                shift += w;
+            } else if p > start {
+                shift += p - start;
+            }
+        }
+        p - shift
+    };
+    let mut runs: Vec<(u32, hwp_model::CharShapeId)> =
+        Vec::with_capacity(para.char_shape_runs.len());
+    for &(p, shape) in &para.char_shape_runs {
+        let p = rebase(p);
+        match runs.last_mut() {
+            Some(last) if last.0 == p => last.1 = shape,
+            _ => runs.push((p, shape)),
+        }
+    }
+    para.char_shape_runs = runs;
+    for seg in &mut para.line_segs {
+        seg.text_start = rebase(seg.text_start);
+    }
+    let mut k = 0;
+    para.chars.retain(|_| {
+        k += 1;
+        !drop[k - 1]
+    });
+}
+
 /// Caption lists represented semantically in the emitted document. A raw-backed Generic's
 /// caption is only an extraction mirror; its raw tree remains the serialization source.
 fn semantic_caption_mut(control: &mut Control) -> Option<&mut Caption> {
@@ -1890,9 +2278,16 @@ fn semantic_caption_mut(control: &mut Control) -> Option<&mut Caption> {
 
 /// Matches the generic-control stripping policy; generated notes can emit their lists.
 fn generic_payload_is_unwritable(generic: &hwp_model::GenericControl) -> bool {
+    if !generic.raw_children.is_empty() {
+        return false;
+    }
+    if generic.ctrl_id == *b"eqed"
+        && let Some(equation) = &generic.equation
+    {
+        return equation.hwpx_only || !equation_strings_fit(equation);
+    }
     generic.data.is_empty()
         && generic.ctrl_id != *b"cold"
-        && generic.raw_children.is_empty()
         && !((generic.ctrl_id == *b"fn  " || generic.ctrl_id == *b"en  ")
             && !generic.paragraph_lists.is_empty())
 }
@@ -2027,33 +2422,45 @@ fn has_synthesizable_gso(doc: &Document) -> bool {
         .any(|s| s.paragraphs.iter().any(in_para))
 }
 
-/// Recursively checks for inserted pictures with empty extras and no shape records. Enable picture
-/// synthesis even for HWP5 origin, or strip_unwritable_pictures removes them.
-fn has_synthesizable_picture(doc: &Document) -> bool {
-    fn in_caption(caption: &Option<Caption>) -> bool {
-        caption
-            .as_ref()
-            .is_some_and(|caption| caption.paragraphs.iter().any(in_para))
+/// Inserted pictures and equations need object synthesis even in an HWP5 source.
+fn has_synthesizable_picture_or_equation(doc: &Document, pictures: bool) -> bool {
+    fn in_caption(caption: &Option<Caption>, pictures: bool) -> bool {
+        caption.as_ref().is_some_and(|caption| {
+            caption
+                .paragraphs
+                .iter()
+                .any(|paragraph| in_para(paragraph, pictures))
+        })
     }
-    fn in_para(p: &Paragraph) -> bool {
+    fn in_para(p: &Paragraph, pictures: bool) -> bool {
         p.controls.iter().any(|c| match c {
-            Control::Picture(pic) => pic.extras.is_empty() || in_caption(&pic.caption),
+            Control::Picture(pic) => {
+                (pictures && pic.extras.is_empty()) || in_caption(&pic.caption, pictures)
+            }
             Control::Table(t) => {
-                in_caption(&t.caption)
-                    || t.cells
-                        .iter()
-                        .any(|cell| cell.paragraphs.iter().any(in_para))
+                in_caption(&t.caption, pictures)
+                    || t.cells.iter().any(|cell| {
+                        cell.paragraphs
+                            .iter()
+                            .any(|paragraph| in_para(paragraph, pictures))
+                    })
             }
             Control::Generic(g) if g.raw_children.is_empty() => {
-                in_caption(&g.caption)
-                    || g.paragraph_lists
-                        .iter()
-                        .any(|list| list.paragraphs.iter().any(in_para))
+                (g.ctrl_id == *b"eqed" && g.data.is_empty() && g.equation.is_some())
+                    || in_caption(&g.caption, pictures)
+                    || g.paragraph_lists.iter().any(|list| {
+                        list.paragraphs
+                            .iter()
+                            .any(|paragraph| in_para(paragraph, pictures))
+                    })
             }
             _ => false,
         })
     }
-    doc.sections.iter().flat_map(|s| &s.paragraphs).any(in_para)
+    doc.sections
+        .iter()
+        .flat_map(|s| &s.paragraphs)
+        .any(|paragraph| in_para(paragraph, pictures))
 }
 
 /// Resolves a `BinRef` to the index into `bin_names` (and the parallel `bin_streams`) it
@@ -2102,10 +2509,10 @@ fn bin_stream_index(
     }
 }
 
-/// Populates shape records and BIN_DATA items for HWPX-origin images in synthesized documents.
+/// Materializes new picture and equation records using one common object ID allocator.
 fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     let bin_names: Vec<String> = doc.bin_streams.iter().map(|b| b.name.clone()).collect();
-    if bin_names.is_empty() {
+    if bin_names.is_empty() && !has_synthesizable_picture_or_equation(doc, false) {
         return;
     }
     // Snapshot header.bin_data before the mutable section walk below, so each
@@ -2144,7 +2551,9 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     // previous work_report-derived template (textHeight=2835, list_attr=0x40) gave the wrong header
     // height. Leave HWP5 header_data untouched when already populated.
     for section in &mut doc.sections {
-        if let Some(pg) = section_page_def(section) {
+        if !bin_names.is_empty()
+            && let Some(pg) = section_page_def(section)
+        {
             let text_width = pg.width.0 - pg.margin_left.0 - pg.margin_right.0;
             for para in &mut section.paragraphs {
                 fill_head_foot_list_header(
@@ -2255,7 +2664,7 @@ impl InstanceIds {
                     Control::Generic(g) => {
                         collect_raw_picture_ids(&g.extras, used);
                         collect_raw_picture_ids(&g.raw_children, used);
-                        if g.ctrl_id == *b"gso " {
+                        if matches!(&g.ctrl_id, b"gso " | b"eqed") {
                             used.extend(common_id(&g.data));
                         }
                         for list in &g.paragraph_lists {
@@ -2480,11 +2889,27 @@ fn synth_pictures_para(
                 }
             }
             Control::Generic(g) => {
+                if g.ctrl_id == *b"eqed"
+                    && g.data.is_empty()
+                    && let Some(equation) = &g.equation
+                    && !equation.hwpx_only
+                    && equation_strings_fit(equation)
+                {
+                    if let Some(id) = inst.next() {
+                        g.data = synthesized_equation_common(equation, id);
+                    } else {
+                        // Leave the control unwritable so the strip pass reports typed loss.
+                        g.equation = None;
+                    }
+                }
                 // HWPX-origin head/foot controls lack LIST_HEADER and would be stripped with their
                 // pictures. Populate the genuine LIST_HEADER template, patching paraCount to the
                 // actual count. The HWPX reader fills 8-byte data (page scope plus ID); if absent,
                 // use at least 4 bytes to prevent stripping.
-                if (g.ctrl_id == *b"head" || g.ctrl_id == *b"foot") && g.raw_children.is_empty() {
+                if !bin_names.is_empty()
+                    && (g.ctrl_id == *b"head" || g.ctrl_id == *b"foot")
+                    && g.raw_children.is_empty()
+                {
                     if g.data.is_empty() {
                         g.data = vec![0, 0, 0, 0];
                     }
@@ -2547,8 +2972,16 @@ fn append_gso_description(
 
 /// Removes picture controls lacking HWP5 records together with their extended characters and
 /// readjusts remaining ExtCtrl ctrl_index values recursively.
-fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
+///
+/// `memo_bodies` holds the memo numbers whose HWP5 body group already sits on this section's
+/// last paragraph (07 L2), so an anchor outside that set has no body to point at.
+fn strip_unwritable_pictures(
+    para: &mut Paragraph,
+    memo_bodies: &std::collections::BTreeSet<u32>,
+    warnings: &mut WriteReport,
+) {
     let mut removed: Vec<u32> = Vec::new();
+    let mut removed_memo = false;
     let mut kept = Vec::with_capacity(para.controls.len());
     for (i, mut control) in std::mem::take(&mut para.controls).into_iter().enumerate() {
         if matches!(&control, Control::Generic(g) if !g.raw_children.is_empty()) {
@@ -2566,13 +2999,33 @@ fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
                 removed.push(i as u32);
                 continue;
             }
+            Control::Generic(g)
+                if g.raw_children.is_empty()
+                    && hwp_model::memo::is_memo_anchor(g)
+                    && !hwp_model::memo::memo_number(g)
+                        .is_some_and(|number| memo_bodies.contains(&number)) =>
+            {
+                // A memo anchor whose body was missing or could not be projected. A `%%me` field
+                // without its MEMO_LIST body must never be written, so drop the field with its
+                // FIELD_END and keep the anchor text. The loss is not recorded here: the
+                // conversion's semantic check already reports the missing control as
+                // `control_removed`, as it does for the HWPX writer's memo drop, so recording it
+                // here too would count it twice.
+                removed.push(i as u32);
+                removed_memo = true;
+                continue;
+            }
             // Omit only controls whose HWP5 payload cannot be synthesized (HWPX/Markdown headers,
             // automatic numbering, etc.). Preserve HWP5 originals with raw_children. Exception:
             // footnotes/endnotes (fn/en) normally have only ctrl_id and empty CTRL_HEADER data;
             // their paragraph_lists can synthesize LIST_HEADER plus paragraphs, so preserve them.
             Control::Generic(g) if generic_payload_is_unwritable(g) => {
                 warnings.loss(
-                    PreservationCode::OpaqueControlUnrepresentable,
+                    if g.chart.is_some() {
+                        PreservationCode::ChartControlUnrepresentable
+                    } else {
+                        PreservationCode::OpaqueControlUnrepresentable
+                    },
                     PreservationResourceKind::Control,
                     PreservationDisposition::Unrepresentable,
                     1,
@@ -2583,14 +3036,14 @@ fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
             Control::Table(t) => {
                 for cell in &mut t.cells {
                     for cp in &mut cell.paragraphs {
-                        strip_unwritable_pictures(cp, warnings);
+                        strip_unwritable_pictures(cp, memo_bodies, warnings);
                     }
                 }
             }
             Control::Generic(g) => {
                 for list in &mut g.paragraph_lists {
                     for lp in &mut list.paragraphs {
-                        strip_unwritable_pictures(lp, warnings);
+                        strip_unwritable_pictures(lp, memo_bodies, warnings);
                     }
                 }
             }
@@ -2598,7 +3051,7 @@ fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
         }
         if let Some(caption) = semantic_caption_mut(&mut control) {
             for paragraph in &mut caption.paragraphs {
-                strip_unwritable_pictures(paragraph, warnings);
+                strip_unwritable_pictures(paragraph, memo_bodies, warnings);
             }
         }
         kept.push(control);
@@ -2607,13 +3060,21 @@ fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
     if removed.is_empty() {
         return;
     }
-    para.chars.retain(|ch| match ch {
-        HwpChar::ExtCtrl {
+    let mut drop = vec![false; para.chars.len()];
+    if removed_memo {
+        mark_field_ends_of(para, &removed, &mut drop);
+    }
+    for (k, ch) in para.chars.iter().enumerate() {
+        if let HwpChar::ExtCtrl {
             ctrl_index: Some(i),
             ..
-        } => !removed.contains(i),
-        _ => true,
-    });
+        } = ch
+            && removed.contains(i)
+        {
+            drop[k] = true;
+        }
+    }
+    remove_chars_rebasing(para, &drop);
     for ch in &mut para.chars {
         if let HwpChar::ExtCtrl {
             ctrl_index: Some(i),
@@ -2623,6 +3084,280 @@ fn strip_unwritable_pictures(para: &mut Paragraph, warnings: &mut WriteReport) {
             let shift = removed.iter().filter(|r| **r < *i).count() as u32;
             *i -= shift;
         }
+    }
+}
+
+/// Memo numbers whose body group already sits on the section's last paragraph (07 L2).
+fn hwp5_memo_numbers(section: &hwp_model::Section) -> std::collections::BTreeSet<u32> {
+    section
+        .paragraphs
+        .last()
+        .map(|last| {
+            last.extras
+                .iter()
+                .filter(|extra| {
+                    extra.tag == hwp_model::memo::MEMO_LIST_TAG && extra.data.len() >= 4
+                })
+                .map(|extra| {
+                    u32::from_le_bytes([extra.data[0], extra.data[1], extra.data[2], extra.data[3]])
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Writes every pure-IR memo body as the measured `MEMO_LIST` + `LIST_HEADER` + paragraph records
+/// among the section's last-paragraph extras, then clears the anchor's paragraph lists so the
+/// CTRL_HEADER emitter cannot write a second copy (07 L2).
+///
+/// HWP5-read anchors already have their bodies on the last paragraph and stay untouched.
+/// HWPX-read anchors with a portable body use the same synthesis as memo edits.
+fn synthesize_memo_bodies(doc: &mut Document, add_tracking_tail: bool) {
+    let from_hwpx = match doc.meta.source_format.as_str() {
+        "hwp5" => false,
+        "hwpx" => true,
+        _ => return,
+    };
+    for section in &mut doc.sections {
+        let mut pending = Vec::new();
+        collect_pure_ir_memos(&mut section.paragraphs, from_hwpx, &mut pending);
+        if from_hwpx {
+            pending.sort_by_key(|(number, _, _)| *number);
+        }
+        let Some(last) = section.paragraphs.last_mut() else {
+            continue;
+        };
+        for (number, count, paragraphs) in pending {
+            let mut list_header = vec![0u8; 16];
+            list_header[0..2].copy_from_slice(&count.to_le_bytes());
+            last.extras.push(hwp_model::OpaqueRecord {
+                tag: tag::MEMO_LIST,
+                data: number.to_le_bytes().to_vec(),
+                children: Vec::new(),
+            });
+            last.extras.push(hwp_model::OpaqueRecord {
+                tag: tag::LIST_HEADER,
+                data: list_header,
+                children: Vec::new(),
+            });
+            for (index, paragraph) in paragraphs.iter().enumerate() {
+                last.extras.push(memo_body_record(
+                    paragraph,
+                    index + 1 == paragraphs.len(),
+                    add_tracking_tail,
+                ));
+            }
+        }
+    }
+}
+
+/// Detaches cross-paragraph memo ends before the ordinary missing-body pass drops their starts.
+/// The native HWP5 memo shape is measured only for spans inside a single paragraph.
+fn drop_cross_paragraph_memo_ends(paragraphs: &mut [Paragraph]) {
+    let mut open = Vec::new();
+    for (paragraph_index, para) in paragraphs.iter_mut().enumerate() {
+        let mut drop = Vec::new();
+        for (index, ch) in para.chars.iter().enumerate() {
+            match ch {
+                HwpChar::ExtCtrl {
+                    code: 3,
+                    ctrl_index,
+                    ..
+                } => {
+                    let memo = ctrl_index.and_then(|i| para.controls.get(i as usize))
+                        .is_some_and(|control| matches!(control, Control::Generic(g) if hwp_model::memo::is_memo_anchor(g)));
+                    open.push(memo.then_some(paragraph_index));
+                }
+                HwpChar::InlineCtrl { code: 4, .. } => {
+                    if let Some(Some(owner)) = open.pop()
+                        && owner != paragraph_index
+                    {
+                        drop.resize(para.chars.len(), false);
+                        drop[index] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !drop.is_empty() {
+            remove_chars_rebasing(para, &drop);
+            para.header.ctrl_mask = 0;
+        }
+    }
+}
+
+/// Takes each writable anchor's portable body, leaving its paragraph lists empty.
+/// The walk reaches cells, captions and nested lists without treating a memo body as an anchor.
+fn collect_pure_ir_memos(
+    paras: &mut [Paragraph],
+    from_hwpx: bool,
+    out: &mut Vec<(u32, u16, Vec<Paragraph>)>,
+) {
+    if from_hwpx {
+        drop_cross_paragraph_memo_ends(paras);
+    }
+    for para in paras {
+        let pairs = if from_hwpx {
+            hwp_model::memo::local_field_pairs(para)
+        } else {
+            Vec::new()
+        };
+        let paired_controls: BTreeSet<_> = pairs.iter().map(|&(control, _, _)| control).collect();
+        let mut converted = BTreeSet::new();
+        for (index, control) in para.controls.iter_mut().enumerate() {
+            if let Control::Generic(g) = control
+                && g.raw_children.is_empty()
+                && hwp_model::memo::is_memo_anchor(g)
+                && !g.paragraph_lists.is_empty()
+            {
+                let portable = if from_hwpx {
+                    paired_controls.contains(&(index as u32))
+                        && g.data
+                            .starts_with(&hwp_model::memo::HWP5_MEMO_CONTROL_ATTR.to_le_bytes())
+                        && g.paragraph_lists
+                            .iter()
+                            .flat_map(|list| &list.paragraphs)
+                            .all(|p| {
+                                p.controls.is_empty()
+                                    && p.extras.is_empty()
+                                    && p.chars.iter().all(|ch| match ch {
+                                        HwpChar::ExtCtrl { .. } => false,
+                                        HwpChar::InlineCtrl { code, .. } => {
+                                            *code == hwp_model::ctrl_char::TAB
+                                        }
+                                        _ => true,
+                                    })
+                            })
+                } else {
+                    g.hwpx_raw_xml.is_none()
+                };
+                let count = g
+                    .paragraph_lists
+                    .iter()
+                    .map(|list| list.paragraphs.len())
+                    .sum::<usize>();
+                if portable
+                    && let Ok(count @ 1..) = u16::try_from(count)
+                    && let Some(number) = hwp_model::memo::memo_number(g)
+                {
+                    if from_hwpx {
+                        converted.insert(index as u32);
+                        g.hwpx_raw_xml = None;
+                    }
+                    let paragraphs = g
+                        .paragraph_lists
+                        .drain(..)
+                        .flat_map(|list| list.paragraphs)
+                        .collect();
+                    out.push((number, count, paragraphs));
+                }
+                continue;
+            }
+            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                collect_pure_ir_memos(list, from_hwpx, out);
+            }
+        }
+        encode_converted_memo_fields(para, &converted, &pairs);
+    }
+}
+
+/// Put the measured HWP5 field blocks around the original HWPX anchor spans.
+fn encode_converted_memo_fields(
+    para: &mut Paragraph,
+    converted: &BTreeSet<u32>,
+    pairs: &[(u32, usize, usize)],
+) {
+    let mut pairs = pairs
+        .iter()
+        .filter(|(control, _, _)| converted.contains(control))
+        .peekable();
+    while let Some(&(control, start, end)) = pairs.next() {
+        let Control::Generic(generic) = &para.controls[control as usize] else {
+            continue;
+        };
+        let Some(number) = hwp_model::memo::memo_number(generic) else {
+            continue;
+        };
+        if let HwpChar::ExtCtrl {
+            ctrl_id, payload, ..
+        } = &mut para.chars[start]
+        {
+            *ctrl_id = *b"%%me";
+            *payload = hwp_model::memo::hwp5_field_begin_payload().to_vec();
+        }
+        if let HwpChar::InlineCtrl { payload, .. } = &mut para.chars[end] {
+            *payload =
+                hwp_model::memo::hwp5_field_end_payload(number, pairs.peek().is_none()).to_vec();
+        }
+    }
+}
+
+/// One memo body paragraph as the measured `PARA_HEADER` record: the paragraph-end character, the
+/// list-final bit (`0x8000_0000`), the template's shape ids, and `PARA_TEXT`/`PARA_CHAR_SHAPE`
+/// children (07 L2).
+///
+/// `last` follows 07 B4: bit31 marks the last paragraph of a list, so it is set on the final body
+/// line and cleared on the others. The four fixtures only ever hold single-line memo bodies, so
+/// every body paragraph they show carries it; inheriting the anchor template's own flag would put
+/// it on every line and make Hangul treat each line as the end of the list.
+fn memo_body_record(
+    para: &Paragraph,
+    last: bool,
+    add_tracking_tail: bool,
+) -> hwp_model::OpaqueRecord {
+    let mut chars = para.chars.clone();
+    if chars.last() != Some(&HwpChar::CharCtrl(13)) {
+        chars.push(HwpChar::CharCtrl(13));
+    }
+    let char_count = chars.iter().map(HwpChar::wchar_width).sum::<u32>();
+    let mut chars_flags = para.header.chars_flags;
+    if last {
+        chars_flags |= 0x80;
+    } else {
+        chars_flags &= !0x80;
+    }
+    let nchars = char_count | (u32::from(chars_flags) << 24);
+    // A7: even an empty native paragraph has one character-shape run.
+    let runs = if para.char_shape_runs.is_empty() {
+        &[(0, hwp_model::CharShapeId(0))]
+    } else {
+        para.char_shape_runs.as_slice()
+    };
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&nchars.to_le_bytes());
+    data.extend_from_slice(&paragraph_control_mask(&chars).to_le_bytes());
+    data.extend_from_slice(&para.para_shape.0.to_le_bytes());
+    data.push(para.style.0 as u8);
+    data.push(para.header.break_type);
+    data.extend_from_slice(&(runs.len() as u16).to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes()); // range tags
+    data.extend_from_slice(&0u16.to_le_bytes()); // line segments, as in the fixtures
+    data.extend_from_slice(&0u32.to_le_bytes()); // instance id
+    if add_tracking_tail {
+        data.extend_from_slice(&0u16.to_le_bytes()); // merged-track-change tail
+    }
+    let mut children = Vec::new();
+    if char_count > 1 {
+        children.push(hwp_model::OpaqueRecord {
+            tag: crate::record::tag::PARA_TEXT,
+            data: emit_para_text(&chars),
+            children: Vec::new(),
+        });
+    }
+    let mut cw = ByteWriter::new();
+    for (pos, id) in runs {
+        cw.write_u32(*pos);
+        cw.write_u32(u32::from(id.0));
+    }
+    children.push(hwp_model::OpaqueRecord {
+        tag: tag::PARA_CHAR_SHAPE,
+        data: cw.into_bytes(),
+        children: Vec::new(),
+    });
+    hwp_model::OpaqueRecord {
+        tag: crate::record::tag::PARA_HEADER,
+        data,
+        children,
     }
 }
 
@@ -3610,6 +4345,14 @@ fn emit_section(
     roots
 }
 
+/// Marks inline and extended WCHAR controls carried by PARA_TEXT.
+fn paragraph_control_mask(chars: &[HwpChar]) -> u32 {
+    chars.iter().fold(0, |mask, ch| match ch {
+        HwpChar::InlineCtrl { code, .. } | HwpChar::ExtCtrl { code, .. } => mask | (1u32 << code),
+        _ => mask,
+    })
+}
+
 fn emit_paragraph(
     para: &Paragraph,
     synthesize: bool,
@@ -3662,15 +4405,7 @@ fn emit_paragraph(
     let ctrl_mask = if para.header.ctrl_mask != 0 {
         para.header.ctrl_mask
     } else {
-        para.chars
-            .iter()
-            .filter_map(|c| match c {
-                HwpChar::InlineCtrl { code, .. } | HwpChar::ExtCtrl { code, .. } => {
-                    Some(1u32 << code)
-                }
-                _ => None,
-            })
-            .fold(0, |a, b| a | b)
+        paragraph_control_mask(&para.chars)
     };
     w.write_u32(ctrl_mask);
     w.write_u16(para.para_shape.0);
@@ -3755,12 +4490,24 @@ fn emit_paragraph(
             children: Vec::new(),
         });
     }
+    // Hancom writes the memo body groups after all paragraph controls (07 L7). On an edit,
+    // new controls can outnumber the saved Control slots. Defer the memo suffix so those
+    // controls cannot fall after it. Identity writes still replay the saved child order.
+    let memo_start = if synthesize {
+        para.extras
+            .iter()
+            .position(|record| record.tag == tag::MEMO_LIST)
+            .unwrap_or(para.extras.len())
+    } else {
+        para.extras.len()
+    };
+    let (extras, memo_bodies) = para.extras.split_at(memo_start);
     let mut next_extra = 0;
     let mut next_control = 0;
     for kind in &para.header.hwp5_child_order {
         match kind {
             hwp_model::Hwp5ParagraphChild::Extra => {
-                if let Some(extra) = para.extras.get(next_extra) {
+                if let Some(extra) = extras.get(next_extra) {
                     children.push(opaque_to_node(extra));
                     next_extra += 1;
                 }
@@ -3779,7 +4526,7 @@ fn emit_paragraph(
             }
         }
     }
-    children.extend(para.extras[next_extra..].iter().map(opaque_to_node));
+    children.extend(extras[next_extra..].iter().map(opaque_to_node));
     for control in &para.controls[next_control..] {
         children.push(emit_control(
             control,
@@ -3789,6 +4536,7 @@ fn emit_paragraph(
             warnings,
         ));
     }
+    children.extend(memo_bodies.iter().map(opaque_to_node));
 
     RecordNode {
         tag: tag::PARA_HEADER,
@@ -3909,12 +4657,110 @@ fn emit_control(
                 ));
             }
             children.extend(g.extras.iter().map(opaque_to_node));
+            if g.ctrl_id == *b"eqed"
+                && let Some(equation) = &g.equation
+                && equation_strings_fit(equation)
+            {
+                children.push(emit_eqedit(equation));
+            }
             RecordNode {
                 tag: tag::CTRL_HEADER,
                 data: w.into_bytes(),
                 children,
             }
         }
+    }
+}
+
+/// Match only the exact binary object we synthesize from the IR. Original opaque
+/// headers and extra children remain part of semantic comparison.
+pub fn is_materialized_synthesized_equation(generic: &hwp_model::GenericControl) -> bool {
+    let Some(equation) = &generic.equation else {
+        return false;
+    };
+    let Some(id) = generic
+        .data
+        .get(32..36)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_le_bytes)
+    else {
+        return false;
+    };
+    if generic.ctrl_id != *b"eqed"
+        || !(InstanceIds::BASE..InstanceIds::END).contains(&id)
+        || !equation_strings_fit(equation)
+        || generic.data != synthesized_equation_common(equation, id)
+    {
+        return false;
+    }
+    let child = crate::doc_info::to_opaque(&emit_eqedit(equation));
+    generic.raw_children == [child.clone()] && generic.extras == [child]
+}
+
+fn equation_strings_fit(equation: &hwp_model::Equation) -> bool {
+    [
+        Some(equation.script.as_str()),
+        equation.version.as_deref(),
+        equation.font_name.as_deref(),
+        equation.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .all(|text| text.encode_utf16().count() <= u16::MAX as usize)
+}
+
+fn synthesized_equation_common(equation: &hwp_model::Equation, instance_id: u32) -> Vec<u8> {
+    let mut data = ByteWriter::new();
+    // Table 69. The fixed common flags and outer margins are from the inline
+    // controls in equation-ampersand-groundtruth.hwp.
+    let flags = equation
+        .placement
+        .as_ref()
+        .map_or(0x0c2a_2310, |placement| {
+            placement.synth_attr() | 0x0400_0000
+        });
+    data.write_u32((flags & !1) | u32::from(equation.inline));
+    data.write_i32(equation.y);
+    data.write_i32(equation.x);
+    data.write_i32(equation.width.max(0));
+    data.write_i32(equation.height.max(0));
+    data.write_i32(
+        equation
+            .placement
+            .as_ref()
+            .map_or(0, |placement| placement.z_order),
+    );
+    for margin in equation
+        .placement
+        .as_ref()
+        .map_or([56, 56, 0, 0], |placement| placement.out_margins)
+    {
+        data.write_u16(margin);
+    }
+    data.write_u32(instance_id);
+    data.write_i32(0); // no split prevention
+    hwp_string(
+        &mut data,
+        equation.description.as_deref().unwrap_or_default(),
+    );
+    data.into_bytes()
+}
+
+fn emit_eqedit(equation: &hwp_model::Equation) -> RecordNode {
+    let mut data = ByteWriter::new();
+    data.write_u32(equation.props);
+    hwp_string(&mut data, &equation.script);
+    data.write_u32(equation.base_unit);
+    data.write_u32(equation.text_color);
+    data.write_u16(equation.baseline as u16);
+    // The saved table 105 tail has a reserved zero WORD before the two strings.
+    data.write_u16(0);
+    hwp_string(&mut data, equation.version.as_deref().unwrap_or_default());
+    hwp_string(&mut data, equation.font_name.as_deref().unwrap_or_default());
+    RecordNode {
+        tag: tag::EQEDIT,
+        data: data.into_bytes(),
+        children: Vec::new(),
     }
 }
 
@@ -4321,6 +5167,296 @@ fn emit_picture(
 mod tests {
     use super::*;
 
+    fn hwpx_memo_document(cross_paragraph: bool, body_suffix: &str) -> Document {
+        let end_prefix = if cross_paragraph {
+            r#"</hp:run></hp:p><hp:p><hp:run charPrIDRef="0">"#
+        } else {
+            ""
+        };
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+            <hp:p><hp:run charPrIDRef="0"><hp:ctrl><hp:fieldBegin id="1" fieldid="623209829" type="MEMO">
+            <hp:parameters><hp:stringParam name="Command">MEMO/65535/1/1/0/Test/</hp:stringParam></hp:parameters>
+            <hp:subList><hp:p><hp:run charPrIDRef="0"><hp:t>Original body</hp:t>{body_suffix}</hp:run></hp:p></hp:subList>
+            </hp:fieldBegin></hp:ctrl><hp:t>Anchor</hp:t>{end_prefix}
+            <hp:ctrl><hp:fieldEnd beginIDRef="1" fieldid="623209829"/></hp:ctrl></hp:run></hp:p></hs:sec>"#
+        );
+        let (section, _) = hwpx::read::section::parse_section(&xml).unwrap();
+        let mut doc = hwp_convert::from_markdown("Anchor");
+        doc.meta.source_format = "hwpx".into();
+        doc.sections = vec![section];
+        doc
+    }
+
+    fn synthesized_memo_section(doc: &Document) -> Vec<RecordNode> {
+        let materialized =
+            materialize_document(doc, &WriteOptions::default(), false, false).unwrap();
+        scan_stream(
+            &materialized.streams["/BodyText/Section0"],
+            ScanMode::Strict,
+        )
+        .unwrap()
+        .roots
+    }
+
+    #[test]
+    fn edited_hwpx_memo_reencodes_both_hwp5_field_blocks() {
+        let mut doc = hwpx_memo_document(false, "");
+        assert_eq!(
+            hwp_convert::edit::replace_text(&mut doc, "Original body", "Edited body", false)
+                .unwrap(),
+            1
+        );
+        let roots = synthesized_memo_section(&doc);
+        let chars = &roots[0]
+            .children
+            .iter()
+            .find(|node| node.tag == tag::PARA_TEXT)
+            .unwrap()
+            .data;
+        let start = hwp_model::memo::hwp5_field_begin_payload();
+        let end = hwp_model::memo::hwp5_field_end_payload(1, true);
+        assert!(
+            [start, end]
+                .iter()
+                .all(|bytes| chars.windows(bytes.len()).any(|w| w == bytes)),
+            "an edited HWPX memo must use both measured HWP5 field blocks"
+        );
+        assert!(
+            roots[0]
+                .children
+                .iter()
+                .any(|node| node.tag == tag::MEMO_LIST)
+        );
+    }
+
+    #[test]
+    fn cross_paragraph_hwpx_memo_drops_both_ends_and_the_body() {
+        let roots = synthesized_memo_section(&hwpx_memo_document(true, ""));
+        for para in &roots {
+            for child in &para.children {
+                assert_ne!(child.tag, tag::MEMO_LIST);
+                assert!(!(child.tag == tag::CTRL_HEADER && child.data.starts_with(b"knu%")));
+                if child.tag == tag::PARA_TEXT {
+                    assert!(
+                        child
+                            .data
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .all(|unit| !matches!(u16::from_le_bytes(*unit), 3 | 4))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hwp5_projection_drops_a_hwpx_memo_with_an_orphan_body_field_end() {
+        let doc = hwpx_memo_document(
+            false,
+            r#"<hp:ctrl><hp:fieldEnd beginIDRef="99" fieldid="623209829"/></hp:ctrl>"#,
+        );
+        let Control::Generic(memo) = &doc.sections[0].paragraphs[0].controls[0] else {
+            panic!("expected a memo");
+        };
+        assert!(
+            memo.paragraph_lists[0].paragraphs[0]
+                .chars
+                .iter()
+                .any(|ch| matches!(ch, HwpChar::InlineCtrl { code: 4, .. }))
+        );
+        let roots = synthesized_memo_section(&doc);
+        assert!(
+            roots[0]
+                .children
+                .iter()
+                .all(|node| node.tag != tag::MEMO_LIST),
+            "an unmatched body field end cannot be emitted by HWP5",
+        );
+        assert!(
+            roots[0]
+                .children
+                .iter()
+                .all(|node| { node.tag != tag::CTRL_HEADER || !node.data.starts_with(b"knu%") })
+        );
+    }
+
+    #[test]
+    fn empty_memo_body_still_has_one_character_shape_record() {
+        let paragraph = memo_body_record(&Paragraph::default(), true, true);
+        let shape = paragraph
+            .children
+            .iter()
+            .find(|child| child.tag == tag::PARA_CHAR_SHAPE);
+        assert_eq!(
+            shape.map(|child| child.data.as_slice()),
+            Some([0; 8].as_slice())
+        );
+        assert_eq!(&paragraph.data[12..14], &[1, 0]);
+    }
+
+    #[test]
+    fn a_memo_body_exceeding_the_native_count_is_dropped() {
+        let mut doc = hwpx_memo_document(false, "");
+        let Control::Generic(memo) = &mut doc.sections[0].paragraphs[0].controls[0] else {
+            panic!("expected a memo");
+        };
+        memo.paragraph_lists[0]
+            .paragraphs
+            .resize(usize::from(u16::MAX) + 1, Paragraph::default());
+        let roots = synthesized_memo_section(&doc);
+        assert!(
+            roots[0]
+                .children
+                .iter()
+                .all(|node| node.tag != tag::MEMO_LIST)
+        );
+    }
+
+    #[test]
+    fn memo_body_header_matches_the_source_version() {
+        let mut doc = hwp_convert::from_markdown("Anchor");
+        doc.meta.source_format = "hwp5".into();
+        let number = hwp_convert::edit::add_memo(
+            &mut doc,
+            0,
+            &hwp_convert::edit::MemoAnchor {
+                para: 0,
+                start: 16,
+                end: 16,
+            },
+            "Author",
+            Some(1),
+            &["Memo".into()],
+        )
+        .unwrap();
+        let opts = WriteOptions {
+            edited: true,
+            ..WriteOptions::default()
+        };
+        for (version, expected) in [("5.0.2.4", 22), ("5.0.3.2", 24)] {
+            doc.meta.source_version = version.into();
+            let result = materialize_document(&doc, &opts, false, false).unwrap();
+            let roots = scan_stream(&result.streams["/BodyText/Section0"], ScanMode::Strict)
+                .unwrap()
+                .roots;
+            let body = roots
+                .iter()
+                .flat_map(|root| &root.children)
+                .skip_while(|node| node.tag != tag::MEMO_LIST || node.data != number.to_le_bytes())
+                .skip(1)
+                .find(|node| node.tag == tag::PARA_HEADER)
+                .expect("synthesized memo body header");
+            assert_eq!(body.data.len(), expected, "source version {version}");
+        }
+    }
+
+    #[test]
+    fn memo_body_header_declares_the_tab_control() {
+        let para = Paragraph {
+            chars: vec![HwpChar::InlineCtrl {
+                code: hwp_model::ctrl_char::TAB,
+                payload: vec![0; 12],
+            }],
+            ..Paragraph::default()
+        };
+        let record = memo_body_record(&para, true, true);
+        let mask = u32::from_le_bytes(record.data[4..8].try_into().unwrap());
+        assert_eq!(mask, 1 << hwp_model::ctrl_char::TAB);
+        assert_eq!(
+            &record.children[0].data[..2],
+            &hwp_model::ctrl_char::TAB.to_le_bytes()
+        );
+    }
+
+    /// Dropping a non-original memo field removes its FIELD_START and FIELD_END (8 WCHARs
+    /// each), so every char-shape run and line start after them moves back by those widths.
+    /// Paragraph: "ab" [memo start] "cd" [memo end] "ef", with a bold run on "cd" and "ef".
+    #[test]
+    fn dropping_a_memo_field_rebases_char_shape_runs_and_line_starts() {
+        use hwp_model::{CharShapeId, GenericControl, LineSeg};
+        let memo = GenericControl {
+            ctrl_id: *b"%unk",
+            data: hwp_convert::field::make_field_command_data(b"%unk", "MEMO/65535/1/0/0/x/\\;;"),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let seg = |text_start| LineSeg {
+            text_start,
+            v_pos: 0,
+            line_height: 0,
+            text_height: 0,
+            baseline_gap: 0,
+            line_spacing: 0,
+            col_start: 0,
+            seg_width: 0,
+            flags: 0,
+        };
+        let text = |c| HwpChar::Text(c);
+        let mut para = Paragraph {
+            chars: vec![
+                text('a'),
+                text('b'),
+                HwpChar::ExtCtrl {
+                    code: 3,
+                    ctrl_id: *b"%unk",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(0),
+                },
+                text('c'),
+                text('d'),
+                HwpChar::InlineCtrl {
+                    code: 4,
+                    payload: vec![0; 12],
+                },
+                text('e'),
+                text('f'),
+            ],
+            controls: vec![Control::Generic(memo)],
+            // "cd" starts at 2 + 8 = 10, "ef" at 10 + 2 + 8 = 20.
+            char_shape_runs: vec![
+                (0, CharShapeId(0)),
+                (10, CharShapeId(1)),
+                (20, CharShapeId(2)),
+            ],
+            line_segs: vec![seg(0), seg(20)],
+            ..Paragraph::default()
+        };
+        strip_unwritable_pictures(
+            &mut para,
+            &std::collections::BTreeSet::new(),
+            &mut WriteReport::new(),
+        );
+        assert_eq!(
+            para.chars,
+            "abcdef".chars().map(HwpChar::Text).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            para.char_shape_runs,
+            vec![
+                (0, CharShapeId(0)),
+                (2, CharShapeId(1)),
+                (4, CharShapeId(2))
+            ]
+        );
+        assert_eq!(
+            para.line_segs
+                .iter()
+                .map(|s| s.text_start)
+                .collect::<Vec<_>>(),
+            vec![0, 4]
+        );
+    }
+
     /// Raw bits 7 are representable and decode as semantic level 8, though K1 observed no
     /// genuine sample. Preserve their original record bytes rather than invent an encoding.
     #[test]
@@ -4410,6 +5546,84 @@ mod tests {
         }
     }
 
+    #[test]
+    fn raw_note_splice_updates_count_and_last_flag_without_changing_the_list_prefix() {
+        let mut header_data = synthesized_note_list_header(1);
+        header_data[10] = 42;
+        let mut report = WriteReport::new();
+        let original = Paragraph {
+            chars: vec![HwpChar::Text('a'), HwpChar::CharCtrl(13)],
+            header: hwp_model::ParaHeaderInfo {
+                chars_flags: 0x80,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let source = emit_paragraph(&original, false, true, true, &mut report);
+        let original = crate::body_text::parse_paragraph(&source, &mut Vec::new());
+        let mut control = GenericControl {
+            ctrl_id: *b"fn  ",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: header_data.clone(),
+                paragraphs: vec![original.clone()],
+            }],
+            raw_children: vec![
+                OpaqueRecord {
+                    tag: tag::LIST_HEADER,
+                    data: header_data.clone(),
+                    children: Vec::new(),
+                },
+                crate::doc_info::to_opaque(&source),
+            ],
+            extras: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let before = control.clone();
+        control.paragraph_lists[0].paragraphs.push(original);
+        let intended = control.clone();
+        assert!(can_rewrite_raw_paragraph_lists(&before, &intended));
+        let slot = raw_list_slot(&intended).unwrap();
+        stage_raw_list(&mut control, &intended, slot, true, &mut report).unwrap();
+        assert_eq!(control.raw_children.len(), 3);
+        assert_eq!(&control.raw_children[0].data[..4], &2_i32.to_le_bytes());
+        assert_eq!(&control.raw_children[0].data[4..], &header_data[4..]);
+        assert_eq!(control.raw_children[1].data[3] & 0x80, 0);
+        assert_eq!(control.raw_children[2].data[3] & 0x80, 0x80);
+    }
+
+    #[test]
+    fn raw_note_with_paragraph_in_sibling_container_keeps_all_records() {
+        let mut report = WriteReport::new();
+        let paragraph = emit_paragraph(&Paragraph::default(), false, true, true, &mut report);
+        let records = [
+            RecordNode {
+                tag: tag::LIST_HEADER,
+                data: synthesized_note_list_header(1),
+                children: Vec::new(),
+            },
+            paragraph.clone(),
+            RecordNode {
+                tag: tag::CTRL_DATA,
+                data: vec![42],
+                children: vec![paragraph],
+            },
+        ];
+        let mut control =
+            crate::body_text::parse_generic(*b"fn  ", Vec::new(), &records, &mut Vec::new());
+        assert_eq!(control.paragraph_lists[0].paragraphs.len(), 2);
+        let intended = control.clone();
+        let slot = raw_list_slot(&intended).unwrap();
+        stage_raw_list(&mut control, &intended, slot, true, &mut report).unwrap();
+        assert_eq!(control.raw_children, intended.raw_children);
+    }
+
     fn paragraph_id_record(id: u32) -> RecordNode {
         let mut data = vec![0x5a; 24];
         data[18..22].copy_from_slice(&id.to_le_bytes());
@@ -4455,6 +5669,42 @@ mod tests {
                 expected,
             );
         }
+    }
+
+    #[test]
+    fn memo_instance_id_skip_stops_at_the_declared_body_count() {
+        let mut later = paragraph_id_record(0);
+        later.children.push(paragraph_id_record(0));
+        let mut roots = vec![
+            RecordNode {
+                tag: tag::MEMO_LIST,
+                data: 1u32.to_le_bytes().to_vec(),
+                children: vec![],
+            },
+            RecordNode {
+                tag: tag::LIST_HEADER,
+                data: 1u16.to_le_bytes().to_vec(),
+                children: vec![],
+            },
+            paragraph_id_record(0),
+            later,
+        ];
+        assign_instance_ids(
+            &mut roots,
+            &mut 0x1000_0000,
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            [
+                para_header_instance_id(&roots[2]),
+                para_header_instance_id(&roots[3]),
+                para_header_instance_id(&roots[3].children[0])
+            ],
+            [Some(0), Some(0x1000_0001), Some(0x1000_0002)]
+        );
     }
 
     #[test]
@@ -4508,6 +5758,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }));
         document.sections.push(document.sections[0].clone());
@@ -5140,6 +6391,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             })
         }
@@ -5971,6 +7223,7 @@ mod tests {
                 paragraphs: vec![hwp_model::Paragraph::default()],
             }),
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         };
         let node = emit_control(
@@ -6108,6 +7361,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }));
         let output =
@@ -6308,6 +7562,7 @@ mod tests {
                 }],
             }),
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }
@@ -6376,7 +7631,7 @@ mod tests {
                 unreachable!()
             };
             let document = caption_picture_fixture(owner, picture);
-            if !has_synthesizable_picture(&document) {
+            if !has_synthesizable_picture_or_equation(&document, true) {
                 missed.push(owner);
             }
         }
@@ -6405,13 +7660,17 @@ mod tests {
             children: Vec::new(),
         }];
         assert!(
-            !has_synthesizable_picture(&document),
+            !has_synthesizable_picture_or_equation(&document, true),
             "an extraction-only caption is not emitted"
         );
         let original = document.clone();
         let mut report = WriteReport::new();
         synthesize_pictures(&mut document, &mut report);
-        strip_unwritable_pictures(&mut document.sections[0].paragraphs[0], &mut report);
+        strip_unwritable_pictures(
+            &mut document.sections[0].paragraphs[0],
+            &std::collections::BTreeSet::new(),
+            &mut report,
+        );
         assert_eq!(
             document, original,
             "raw-backed controls must keep their semantic mirrors untouched"
@@ -6441,7 +7700,7 @@ mod tests {
             paragraphs: generic.caption.as_ref().unwrap().paragraphs.clone(),
         });
         assert!(
-            !has_synthesizable_picture(&document),
+            !has_synthesizable_picture_or_equation(&document, true),
             "raw-backed extraction lists are not emitted and must not trigger synthesis"
         );
     }
@@ -6458,7 +7717,11 @@ mod tests {
         });
         let mut report = WriteReport::new();
         synthesize_pictures(&mut document, &mut report);
-        strip_unwritable_pictures(&mut document.sections[0].paragraphs[0], &mut report);
+        strip_unwritable_pictures(
+            &mut document.sections[0].paragraphs[0],
+            &std::collections::BTreeSet::new(),
+            &mut report,
+        );
         let Control::Table(table) = &document.sections[0].paragraphs[0].controls[0] else {
             unreachable!()
         };
@@ -6938,6 +8201,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }),
         };
@@ -7211,6 +8475,7 @@ mod tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         });
 

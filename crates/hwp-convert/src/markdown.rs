@@ -985,6 +985,47 @@ fn render_paragraph(
     let own = fragments.iter().any(Fragment::emits);
 
     if let Some(level) = heading {
+        // An opt-in section strip (#620) is a 1x3 table under a `개요 3` anchor; it reads
+        // back as the `### N. Title` heading it was built from. Only a paragraph holding
+        // nothing but that table (besides invisible section-level controls such as the TOC's
+        // page-number restart or a leading section definition) qualifies, so no other text is
+        // dropped. The table and cell
+        // segments still reach the envelope (as points at the heading line), so the join
+        // with `render --layout-json` stays total.
+        if level == 3
+            && para
+                .controls
+                .iter()
+                .filter(|c| !crate::report_blocks::is_strip_neutral_control(c))
+                .count()
+                == 1
+            && para.chars.iter().all(|c| match c {
+                HwpChar::ExtCtrl { .. } => true,
+                HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::PARA_BREAK,
+                _ => false,
+            })
+            && let Some((number, title)) = para.controls.iter().find_map(|c| match c {
+                Control::Table(t) => crate::report_blocks::strip_heading(doc, para, t),
+                _ => None,
+            })
+        {
+            close_list_block(ctx, &mut out.s);
+            let at = out.s.len();
+            out.s.push_str(&format!("### {number}. {title}\n\n"));
+            for fragment in fragments {
+                let (Fragment::Inline(body) | Fragment::Block(body)) = fragment;
+                let segs = body
+                    .segs
+                    .into_iter()
+                    .map(|mut seg| {
+                        seg.point = true;
+                        seg
+                    })
+                    .collect();
+                out.absorb(segs, 0, 0, &[(0, at)]);
+            }
+            return true;
+        }
         close_list_block(ctx, &mut out.s);
         emit_paragraph_fragments(fragments, out, Some(&format!("{} ", "#".repeat(level))));
         return own;
@@ -1677,6 +1718,10 @@ fn render_control(
                 return;
             }
             // Exclude headers/footers and hidden comments according to the text extraction policy.
+            // A memo's body is an annotation, not body text (`cat --with-memos` lists it).
+            if hwp_model::memo::is_memo_anchor(g) {
+                return;
+            }
             if (code == ctrl_char::HEADER_FOOTER && !ctx.include_header_footer)
                 || (code == ctrl_char::HIDDEN_COMMENT && !ctx.include_hidden)
             {
@@ -2317,6 +2362,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             })
         };
@@ -2365,6 +2411,7 @@ mod tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         });
         let cell_para = Paragraph {
@@ -2409,7 +2456,7 @@ mod tests {
                 extras: vec![],
                 raw_children: vec![],
                 gso_shapes: vec![],
-                equation: Some(Equation {
+                equation: Some(Box::new(Equation {
                     script: script.to_string(),
                     width: 0,
                     height: 0,
@@ -2417,10 +2464,11 @@ mod tests {
                     x: 0,
                     y: 0,
                     ..Equation::default()
-                }),
+                })),
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             })
         };
@@ -2809,6 +2857,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             })
         };
@@ -3144,6 +3193,7 @@ mod tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }
@@ -3401,7 +3451,7 @@ mod tests {
             extras: vec![],
             raw_children: vec![],
             gso_shapes: vec![],
-            equation: Some(Equation {
+            equation: Some(Box::new(Equation {
                 script: script.to_string(),
                 width: 0,
                 height: 0,
@@ -3409,10 +3459,11 @@ mod tests {
                 x: 0,
                 y: 0,
                 ..Equation::default()
-            }),
+            })),
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }

@@ -10,6 +10,151 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Convert text-body memos between HWP5 and HWPX while preserving the anchor span, author,
+  UTC creation time and body paragraphs ([#619](https://github.com/STAIxBWLB/agent-hwp/issues/619)).
+
+- Opt-in report blocks: `new --toc` (and DocumentSpec v2 `report_blocks.toc`) inserts a front
+  table of contents over the `##`/`###` (개요 2/개요 3) headings of the first section, whose page
+  numbers are backfilled from a layout pass of the file as its own writer publishes it, with
+  body pages restarting at 1. `new --section-strips` (`report_blocks.section_strips`) renders
+  numbered level-3 headings as 1x3 strip tables that read back as the same heading. Output without
+  them is unchanged ([#620](https://github.com/STAIxBWLB/agent-hwp/issues/620)). The TOC page
+  numbers follow ahwp's own layout, and Hancom can paginate differently: on the measured sample,
+  all 16 entries match Hancom's PDF heading pages in the 22-page HWP T4 sample after
+  [#649](https://github.com/STAIxBWLB/agent-hwp/issues/649). In the HWPX check before #644,
+  11 of 16 entries were off by 1-2 pages ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
+  Check the TOC in Hancom before distributing.
+
+- Memo edit ops for same-format HWP5 and HWPX documents: `memo_add`, `memo_set_text` and
+  `memo_remove` in `ahwp edit --ops` and `schemas/edit-ops-v1.schema.json`. An added memo is
+  written as the measured `MEMO_LIST` body on the section's last paragraph in HWP5, or a
+  `fieldBegin type="MEMO"` with its inline `subList` in HWPX, while an existing memo keeps its
+  anchor, author and creation time
+  ([#619](https://github.com/STAIxBWLB/agent-hwp/issues/619)).
+
+- Compose seven native HWPX DrawingML chart kinds using a DocumentSpec `chart` block. Read and
+  render those charts, including Hancom switch-wrapped charts, and preserve the source wrappers
+  and fallback parts during HWPX edits. Emit package-path references for Hancom. Give line and
+  scatter series their stroke and point colors through their own DrawingML shape properties
+  instead of the series fill. Report
+  `chart_control_unrepresentable` on HWP5 conversion
+  ([#618](https://github.com/STAIxBWLB/agent-hwp/issues/618)).
+
+- Native HWP5 edits can update saved text boxes, headers, footers, footnotes and endnotes,
+  including their table cells. The writer preserves enclosing records and refuses unsupported
+  nested controls before publishing
+  ([#624](https://github.com/STAIxBWLB/agent-hwp/issues/624)).
+
+- `fill` writes table cells in supported saved HWP5 lists and reports `raw_backed_edit`
+  with recovery steps when a changed list cannot be written.
+
+- `ahwp redact` and the MCP tool `hwp_redact` (#617, GM-10): format-preserving masking of seven
+  PII categories (`rrn`, `phone`, `email`, `card`, `account`, `passport`, `driver`, selectable with
+  `--only`/`--exclude`) in `.hwp` and `.hwpx`. Character counts, separators, character-shape runs
+  and control anchors stay in place. HWP5 raw-backed headers, footers, notes and text boxes are
+  masked in their source records too (a table inside one uses the same header context as the
+  model), field commands such as a hyperlink's `mailto:` URL and object descriptions are masked,
+  and both preview streams are regenerated. Phone numbers with a parenthesized area code
+  (`(02)2100-1234`) are detected. The staged output is re-read and rescanned, and a final sweep
+  searches the whole file, every HWP5 stream (stored and inflated) and every HWPX entry for every
+  masked value in UTF-8 and UTF-16LE before publication. HWP5 output is a compacted container,
+  so no freed sector keeps an old section or preview. A run that finds nothing still publishes a
+  verified copy to `-o`. A refused run names `--report`, `--exclude` and `--strict-accounts` as
+  next steps. The `hwp-redact-report-v1` report (`schemas/redact-report-v1.schema.json`) and
+  stderr never carry a matched value, and `--report` may not alias the input or the output.
+  Hancom has not yet opened a redacted file: GM-10 stays open until it does.
+
+- Read-only HWPML (`.hml`) input (GJ-2). `cat`, `convert`, `render`, `info` and the other read
+  commands detect it by content and lower body text, tables with merged cells, embedded pictures
+  and summary metadata into the IR. Character and paragraph shapes are not carried over, and other
+  objects are skipped with a warning naming the element. Shape tables, layout properties such as
+  a picture's size, and bytes replaced while decoding are reported the same way. Each `SECTION` becomes its own section,
+  and blank, tab-only and NBSP-only paragraphs are kept. Field markers keep their text and are
+  reported. Input size, table nesting, lowered
+  size, picture count, section count and projected table grid slots are bounded before allocation, and
+  compressed embedded binaries are skipped with a warning. With a `BINITEM` table, a missing
+  or refused binary is never replaced by another `BINDATA`. Editing in place is refused.
+  HWPML on stdin, an `.hml` renamed to `.json` and `cat --preview` all route through content
+  detection. The shared HTML table builder places cells in linear time and refuses grids past
+  the IR's 65,535 rows or columns.
+  Field and marker controls (auto and page numbers, bookmarks, index marks) keep their text
+  and are reported in both empty and paired forms, and an entity with no known replacement is
+  reported, in body text and in `DOCSUMMARY`, with control characters escaped. `convert -`
+  detects the format from the head of stdin and streams the rest to its staging file under that
+  format's input bound, refusing input past it.
+  The complete HWP 3.00 signature routes to the read-only HWP 3.x (Johab) reader, so `cat`,
+  `info`, `grep`, `convert` (stdin included, staged under the reader's 64 MiB bound) and
+  `render` read HWP 3.x documents. A
+  password-protected one is refused before its body is decoded, and `edit` refuses every legacy
+  input whatever the output format, pointing at `convert` first. A legacy reader's omissions
+  (substituted characters in body, summary, font, style or picture names, dangling style
+  references, unread additions) are recorded as a typed `legacy_content_omitted` loss, so `convert --loss-report` lists them
+  for every target and `convert --strict` refuses before publishing. Other 3.x revisions, HWP
+  1.x/2.x and truncated signatures get typed refusals that suggest re-saving in Hancom
+  ([#622](https://github.com/STAIxBWLB/agent-hwp/issues/622)).
+- Read Hangul memos. `cat --with-memos` appends each memo's number, UTC creation time, anchored
+  text and body for HWP 5.0 and HWPX, including memos anchored in cells and captions. Authors
+  are account names and print only with
+  `--memo-authors`. Memo bodies no longer leak into extracted text, HWPX memos survive an HWPX
+  rewrite, and a memo crossing formats is reported as a typed `control_removed` loss that
+  keeps the surrounding character styles in place
+  ([#110](https://github.com/STAIxBWLB/agent-hwp/issues/110)).
+
+- Typeset equation matrices, centered operator limits, and stretchy delimiters in PNG, SVG,
+  and PDF. Preserve equation font size, color, baseline, version, and font name in supported
+  HWP5 and HWPX conversions. HWPX-to-HWP5 conversion writes native inline equation records for
+  supported placement ([#621](https://github.com/STAIxBWLB/agent-hwp/issues/621)).
+
+**Fixed**
+
+- `new --toc --font-dir <dir>` writing an `.hwp` now synthesizes its line caches and preview with
+  the same font directories as the TOC layout pass. Before, the writer loaded only
+  `HWP_FONT_DIR` (else `fonts/`), so with `--font-dir` alone the body was shaped with substitute
+  fonts: the T4 report got 11 lines per body paragraph instead of 10 and a `font_substituted`
+  warning ([#657](https://github.com/STAIxBWLB/agent-hwp/issues/657)). Without `--font-dir`,
+  `HWP_FONT_DIR` keeps its role.
+- Right- and center-aligned cached lines ending in a forced line break use their visible
+  width, including in table cells. Ordinary trailing spaces before the break collapse
+  as on other non-final lines ([#656](https://github.com/STAIxBWLB/agent-hwp/issues/656)).
+- A top-level floating table anchored to the paragraph and column, aligned top and left, with zero
+  offsets now draws its grid one left and one top outer margin in from its anchor, as Hancom does;
+  a Hancom-authored table was drawn 2.83 pt high and left (rule B14,
+  [#655](https://github.com/STAIxBWLB/agent-hwp/issues/655)).
+  Other relations and alignments, non-zero offsets, nested tables and the right and bottom margins
+  are unchanged until measured. Text after the table starts below the moved grid, so nothing
+  overlaps it (a lower bound: Hancom places that text lower still), and a grid that would cross
+  the column edge keeps its old position.
+- A top-level floating table with non-negative offsets, or anchored horizontally to the
+  paragraph, now draws its grid where Hancom does: the offsets add to the outer margins, and a
+  paragraph-relative table also starts at the anchor paragraph's left margin (not its first-line
+  indent). Such tables were drawn up to 28 pt left and 14 pt above Hancom's grid (rule B16,
+  [#659](https://github.com/STAIxBWLB/agent-hwp/issues/659)). Such a table may now extend past
+  the column edge as in Hancom, whatever its text-flow and overlap settings; only one that would
+  cross the paper edge keeps its old position. Text after the table and page breaks move down by
+  the vertical offset plus the top margin, so nothing overlaps the grid; this is a lower bound,
+  since Hancom's exact placement of that text is not established. Negative offsets, other
+  alignments and nested tables are unchanged until measured.
+- Rendering and synthesized line caches no longer push an overflowing ordinary space to the start
+  of the next line. Hangul keeps it at the line end with no width, so lines now fill to the right
+  margin as in Hancom's output (rule B12, [#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
+  A fixed-width space (FW_SPACE) retains its wrap behavior and advance. `BREAK_WORD` moves
+  a plain Hangul word that would overflow to the next line when laying out body text (rule B15).
+- Use the measured Hancom body width and paragraph margins for synthesized single-column HWP5
+  line widths and wrapping ([#652](https://github.com/STAIxBWLB/agent-hwp/issues/652)).
+- Use font-based line spacing after authored TOC, section-strip and DocumentSpec
+  inline tables ([#649](https://github.com/STAIxBWLB/agent-hwp/issues/649)).
+- `.hwp` line caches for a paragraph holding only an inline table now follow Hangul: the anchor
+  line is as tall as the table object and keeps its line spacing, and the cacheless layout cursor
+  advances the same way. `--toc` rows are now at least as tall as their content line plus the
+  cell margins, keeping the former 1700 as the minimum
+  ([#644](https://github.com/STAIxBWLB/agent-hwp/issues/644)). With the authored flag cleared
+  in #649, the Hancom re-save matches all body line-cache fields except segment width
+  (T4 67 of 67 paragraphs, DocumentSpec 4 of 4). Before #649, the bit-set T4 output matched
+  66 of 67 in the vertical-cache comparison.
+- HWPX memo bodies stay in the memo appendix and no longer produce orphan rows in render layout.
+
 ## [2.1.1]
 
 **Compatibility**

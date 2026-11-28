@@ -81,6 +81,48 @@ v0.10.0부터 `--preset`과 문서 틀 플래그는 거부되지 않고 템플�
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
 
+## 보고서 블록: 목차와 절 띠
+
+둘 다 선택 기능이며 지정하지 않으면 출력이 바뀌지 않는다. `ahwp new`의 markdown 입력과
+DocumentSpec v2(`report_blocks`)에 적용된다.
+
+```bash
+ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips --font-dir ./fonts
+```
+
+- `--section-strips`는 `### N. 제목` 제목을 1x3 절 띠 표(음영 번호 칸, 여백 칸, 아래 테두리 제목
+  칸)로 바꾼다. `cat --format markdown`에서는 같은 제목으로 읽힌다.
+- `--toc`는 `##`·`###` 제목(스타일 `개요 2`·`개요 3`, `#` 제목은 제외)을 나열한 앞쪽 목차를
+  넣고, 본문 쪽 번호는 그 다음 쪽에서 1부터 다시 시작한다. 쪽 번호는 기록된 파일을 레이아웃 계산해 얻으며, 값이 바뀌지 않을 때까지 반복한다.
+  쪽 나눔은 글꼴에 따라 달라지므로 `--font-dir` 또는 `HWP_FONT_DIR`로 문서 글꼴을 지정한다.
+  지정하지 않으면 대체 글꼴 경고가 나오고 한글과 쪽 나눔이 다를 수 있다.
+- DocumentSpec v2에서는 `"report_blocks": {"toc": true, "section_strips": true}`. 제목은 스타일
+  이름이 `개요 2` 또는 `개요 3`인 문단이다.
+- 제한: 목차는 첫 쪽 본문 영역(아래 여백과 꼬리말 여백 위)에 들어가야 한다(글자처럼 취급하는 표는
+  쪽을 넘겨 나뉘지 않는다). 더 길면
+  해결 방법과 함께 거부한다. 첫 구역의 제목만 목록에 넣는다. DocumentSpec의 `page_number.start`를 1이 아닌 값으로
+  주면 목차의 1부터 다시 시작과 충돌하므로 `toc`와 함께 쓸 때는 지정하지 않는다. `.hwp` 출력의
+  줄 배치 캐시는 `HWP_FONT_DIR`만으로 합성되며, `--font-dir`는 목차 레이아웃 계산에만 쓰이므로
+  `.hwp`에서는 `HWP_FONT_DIR`를 지정한다. `cat --format markdown`은 `개요 3` 문단 아래 같은 모양의
+  1x3 표를 `--section-strips`로 만든 것이 아니어도 `### N. 제목`으로 읽는다.
+- 한글과의 쪽 나눔 차이: 목차 쪽 번호는 ahwp 자체 레이아웃 계산에서 나오며, 한글은 쪽을 다르게 나눌
+  수 있다. 측정한 16항목 표본 기준(일반적인 상한이 아님)으로 `.hwp`는 표 앵커 줄 규칙
+  ([#644](https://github.com/STAIxBWLB/agent-hwp/issues/644)) 이후 16항목 모두 한글과 같다. 기록한 줄
+  배치 캐시는 한글로 다시 저장한 파일과 본문 문단 67개 중 66개가 같고, 나머지 하나는 1 HU
+  차이다. `.hwpx`는 16항목 중 5항목만 같고(#644 이전 측정) 나머지는
+  1~2쪽 어긋났다. `.hwpx`에는 줄 배치 캐시가 없어 한글이 줄을 다시 나누며, 한 줄에 ahwp보다 더 많은
+  글자를 넣기 때문이다([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)). 배포 전에 한글에서
+  목차를 확인한다.
+
+## 한글 줄나눔
+
+Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사용한다.
+이 설정은 한글 단어 안에서 줄을 나눌 수 있다. `BREAK_WORD`(비트 7 꺼짐)
+스타일에서는 새로 줄을 배치하는 본문의 순수 한글 음절 단어가 남은 폭에
+들어가지 않으면 다음 줄로 옮긴다. 구두점·숫자·다른 문자가 섞인 단어와
+셀·캡션·글상자는 글자 단위로 나눈다. 빈 줄보다 긴 단어는 단어 안에서
+나눈다. 사용 가능한 줄 캐시의 기존 줄바꿈은 유지한다.
+
 ## JSON IR로 문서 재생성하기
 
 기존 문서를 편집하지 않고 처음부터 똑같이 신규 생성할 수 있다.
@@ -93,3 +135,25 @@ ahwp new --from report.json -o regen.hwpx # JSON IR → 신규 문서
 재생성 검증(`crates/hwp-cli/tests/regen.rs`)은 validate 통과, `ahwp cat` 출력 전문 동일, 표 지도
 (개수·행/열·병합·셀 폭) 동일, secPr·tabProperties 슬라이스 바이트 동일을 확인한다. 차이가 남는 것은
 설계상 재생성 대상인 줄 배치 캐시(한글이 열 때 재계산), 미리보기 이미지, settings.xml뿐이다.
+
+## HWPX 차트
+
+DocumentSpec 본문의 `chart` 블록에는 mm 단위 크기와 DrawingML 데이터를 지정한다.
+`column`, `bar`, `line`, `pie`, `doughnut`, `area`, `scatter`를 지원한다.
+원형과 도넛 차트는 음수가 없고 합계가 양수인 계열 하나를 사용한다. 산점도의
+`x_values`를 생략하면 1부터 연속된 값이 들어간다.
+HWP5 변환에서 이 차트는 `chart_control_unrepresentable`로 기록된다.
+
+```json
+{
+  "type": "chart",
+  "width_mm": 120,
+  "height_mm": 65,
+  "data": {
+    "kind": "column",
+    "title": "Enrollment",
+    "categories": ["2025", "2026"],
+    "series": [{"name": "Students", "values": [120, 145], "color": "#173F73"}]
+  }
+}
+```

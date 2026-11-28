@@ -95,6 +95,14 @@ pub enum Cmd {
         /// Also extract hidden comment text (default: excluded)
         #[arg(long = "with-hidden")]
         with_hidden: bool,
+        /// Append the document's memos (comments) after the body: number, anchored text,
+        /// UTC creation time and body (plain/markdown). Authors are omitted unless
+        /// --memo-authors is also given
+        #[arg(long = "with-memos")]
+        with_memos: bool,
+        /// With --with-memos, also print each memo's author (an account name)
+        #[arg(long = "memo-authors", requires = "with_memos")]
+        memo_authors: bool,
         /// Emit the output together with the source coordinates of each output
         /// character range, as a one-line JSON envelope. Version selected by
         /// --segments; v1 is markdown-only, v2 also accepts --format json
@@ -144,8 +152,9 @@ pub enum Cmd {
         strict: bool,
         /// Write the typed preservation ledger (hwp-preservation-report-v1) as JSON to this
         /// path, even when the conversion succeeds without loss (single input only).
-        /// The preservation inspection only runs for hwp/hwpx targets — for other output
-        /// formats (docx, md, ...) the ledger is always empty
+        /// The preservation inspection only runs for hwp/hwpx targets; for other output
+        /// formats (docx, md, ...) the ledger holds only a legacy (HWPML, HWP 3.x) reader's
+        /// omissions
         #[arg(long)]
         loss_report: Option<PathBuf>,
         /// Preserve the line layout cache (unmodified round-trips only; Hancom treats
@@ -351,6 +360,22 @@ pub enum Cmd {
         /// default (no explicit placement)
         #[arg(long = "table-placement")]
         table_placement: Option<TablePlacementArg>,
+        /// Turn each numbered level-3 heading (`### N. Title`) into a 1x3 section strip: a
+        /// shaded number cell, a spacer and a bottom-bordered title. Reads back as the same
+        /// heading in `cat --format markdown`. Markdown input only; off by default
+        #[arg(long = "section-strips")]
+        section_strips: bool,
+        /// Insert a front table of contents listing the `##` and `###` headings (styles 개요 2
+        /// and 개요 3; the `#` title is not listed), with page numbers taken from a layout pass.
+        /// Body pages restart at 1 after the TOC page. Pagination depends on fonts: pass
+        /// --font-dir (or HWP_FONT_DIR) with the document's fonts. Markdown input only; off by
+        /// default
+        #[arg(long)]
+        toc: bool,
+        /// Font directory for --toc: the TOC layout pass and, for .hwp output, the line-cache
+        /// synthesis and preview (repeatable; overrides HWP_FONT_DIR)
+        #[arg(long)]
+        font_dir: Vec<PathBuf>,
     },
 
     /// Compose a structured document deterministically from DocumentSpec v1/v2 (JSON/YAML)
@@ -523,6 +548,42 @@ pub enum Cmd {
         /// Print as JSON
         #[arg(long)]
         json: bool,
+    },
+
+    /// Mask personal information (resident registration, phone, email, card, account,
+    /// passport and driver's license numbers) in place, keeping every character count and
+    /// separator so layout does not move. The output keeps the input format; the report and
+    /// stderr never contain a matched value. A run with nothing to mask publishes a verified copy
+    Redact {
+        /// Input .hwp/.hwpx file
+        input: PathBuf,
+        /// Output path, same format as the input
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Only these categories (comma-separated or repeated): rrn, phone, email, card,
+        /// account, passport, driver
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Skip these categories (comma-separated or repeated)
+        #[arg(long, value_delimiter = ',')]
+        exclude: Vec<String>,
+        /// Mask character: one BMP character that is not a letter, digit, space or separator
+        #[arg(long, default_value = "*")]
+        mask_char: String,
+        /// Account numbers need a bank or account label in the same paragraph, table row or
+        /// column header; false masks every account-shaped number
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        strict_accounts: bool,
+        /// Write the content-free hwp-redact-report-v1 JSON to this path
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Detect, write and verify a staged output without publishing it; prints the report
+        /// to stdout unless --report is given
+        #[arg(long)]
+        dry_run: bool,
+        /// Also re-read the output and compare it with the masked document
+        #[arg(long)]
+        verify: bool,
     },
 
     /// Lint official-document notation and structure rules; advisory by default

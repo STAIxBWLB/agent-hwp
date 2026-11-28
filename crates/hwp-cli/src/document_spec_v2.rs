@@ -45,6 +45,23 @@ pub struct DocumentSpecV2 {
     /// table split across pages.
     #[serde(default)]
     pub tables: TableDefaultsSpec,
+    /// Opt-in report blocks (#620). Headings are paragraphs whose style is named `개요 N`
+    /// (declare such styles in `document.styles`).
+    #[serde(default)]
+    pub report_blocks: ReportBlocksSpec,
+}
+
+/// `report_blocks` (#620). Both keys default to `false`, which leaves the output unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportBlocksSpec {
+    /// Front table of contents over the `개요 2`/`개요 3` headings, with page numbers from a
+    /// layout pass; body pages restart at 1 after it.
+    #[serde(default)]
+    pub toc: bool,
+    /// Each `개요 3` heading of the form `N. Title` becomes a 1x3 section strip.
+    #[serde(default)]
+    pub section_strips: bool,
 }
 
 /// Document-level table defaults (#296). Every key is optional; omitted keys keep the
@@ -285,6 +302,9 @@ pub fn compile_spec_v2(
     for (index, visual) in spec.visuals.iter().enumerate() {
         let report = compile_visual(&mut document, visual, index, target, &mut assets)?;
         reports.push(report);
+    }
+    if spec.report_blocks.section_strips {
+        hwp_convert::report_blocks::apply_section_strips(&mut document);
     }
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = "2.0".to_string();
@@ -1069,6 +1089,7 @@ fn attach_text_box(
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         }),
     )
@@ -1655,11 +1676,11 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "ecba7d532ae96b8f8ac79007c04d41f3b9b2fa65e5d9a2d914965529d24e5ca2",
+                "65e50381d96e60166f2d332d5838b861d1ee3dc64acb9ada3b16701f7d3e149e",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "9e930fb72e0ab3bfc0f44d33fa00e0166c3fce4ab5c5da7f85c128bb9cc145a8",
+                "f7a7b5f9915656d98df99b2d5827b55feed0fb7fac8858cff3ae0a87ee4f4b09",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

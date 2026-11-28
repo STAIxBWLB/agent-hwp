@@ -305,13 +305,13 @@ ASCII는 두 인코딩에서 바이트가 같으므로, 코퍼스에 자격 증�
 
 | ID | 개체(hwp5 태그 / hwpx 요소) | 근거 코드 | 스펙/포맷 근거 | 현 동작 | 영향 경로 | 난이도 |
 |---|---|---|---|---|---|---|
-| GB-1 | **차트**(`CHART_DATA` 0x5F / `hp:chart` ooxmlchart) | hwp5 `body_text.rs:617`(Opaque), hwpx 미구현 `write/section.rs:364`(DROP), [11](11-hwpx-structure-map.ko.md) §5(c) | §4.3.9.6 | hwp5=Opaque 보존 / hwpx=드롭(텍스트도 없음=완전 소실) | 왕복(hwpx만)·합성·렌더 | L / hwpx 생성=**M**★ |
+| GB-1 | **차트** | HWPX DrawingML 7종 읽기·합성·렌더, 원본 파트와 래퍼 보존 | ECMA-376 Part 1 §21.2, HWP 5.0 §4.3.9.6 | HWP5 차트는 Opaque로 보존. HWPX 차트를 HWP5로 변환하면 `chart_control_unrepresentable`이 기록됨. 한컴오피스 확인 대기 | 왕복·합성·렌더 | M |
 | GB-2 | **OLE 개체**(`SHAPE_COMPONENT_OLE` 0x54 / `hp:ole`) | hwp5 `body_text.rs:617`, hwpx `write/section.rs:364`, [10](10-hwp5-structure-map.ko.md) 표 B | §4.3.9.5 | hwp5=Opaque 보존 / hwpx=드롭 | 왕복(hwpx만)·합성·렌더 | L |
 | GB-3 | **동영상**(`VIDEO_DATA` 0x62 / `hp:video`) | hwp5 `body_text.rs:617`, hwpx `write/section.rs:364` | §4.3.9.8 | hwp5=Opaque 보존 / hwpx=드롭 | 왕복(hwpx만)·합성·렌더 | L |
 | GB-4 | **글맵시**(`SHAPE_COMPONENT_TEXTART` 0x5A / `hp:textart`) | hwp5 `body_text.rs:617`, hwpx `read/section.rs:191`(fallback 텍스트)→`write/section.rs:364`(DROP) | §4.3.9(글맵시) | hwp5=Opaque 보존 / hwpx=텍스트만 fallback 후 드롭 | 왕복(hwpx만)·합성·렌더 | M |
 | GB-5 | **양식 개체**(`FORM_OBJECT` 0x5B / `hp:formObject`) | hwp5 `body_text.rs:617`, hwpx `read/section.rs:191`→`:364` | §4.3.9(양식) | hwp5=Opaque 보존 / hwpx=텍스트만 후 드롭 | 왕복(hwpx만)·합성·렌더 | M |
 | GB-6 | **묶음 개체**(`SHAPE_COMPONENT_CONTAINER` 0x56 / `hp:container`) — hwp5는 raw보존이라 **렌더까지 됨**(자식 재귀). hwpx는 2026-08-14(#90)부터 같은 포맷 되쓰기에서 원문 XML을 보존·재방출(왕복 무손실)하고, 2026-08-15(#90 PR 6a)부터 컨테이너 자식을 `gso_shapes`+`GenericControl.container_box`로 파싱해 **렌더도 지원**(자식 도형을 컨테이너 원점 기준으로 배치, 중첩 컨테이너는 오프셋 누적 평탄화, 컨테이너 텍스트는 상자 안 조판). 남은 손실: hwp→hwpx 합성은 묶음을 형제 도형으로 평탄화하고, hwpx→hwp5는 typed `OpaqueControlUnrepresentable` 실패 유지 | hwp5 렌더 `hwp-render/src/shape_draw.rs`([10](10-hwp5-structure-map.ko.md) §8 raw보존), hwpx `read/section.rs`(`collect_container`), 렌더 arm `hwp-render/src/layout.rs` | §4.3.9.7 | hwp5=raw보존(렌더 O) / hwpx=원문 XML 보존(왕복 무손실)+렌더 O | 합성 | M |
-| GB-7 | **메모**(`MEMO_LIST` 0x5D 본문 + `MEMO_SHAPE` 0x5C DocInfo / hwpx `hp:` 미방출) | hwp5 `body_text.rs:617`·`doc_info.rs:148`(Opaque), hwpx 네임스페이스 선언만([11](11-hwpx-structure-map.ko.md) §2) | §4.3(메모)·§4.2 표13 | hwp5=Opaque 보존 / hwpx=미구현 | 왕복(hwpx만)·합성·렌더 | M |
+| GB-7 | **메모**(`MEMO_LIST` 0x5D, HWPX `fieldBegin type="MEMO"`) | HWP5·HWPX 라이터 및 `hwp_model::memo` | §4.3(메모)·§4.2 표13 | 같은 포맷 저장은 기존 메모 보존. 교차 변환은 번호가 붙은 HWP5 본문 또는 HWPX 인라인 subList를 공통 문단 모델을 거쳐 변환. 양방향 memo1-4에서 앵커 범위, Command 메타데이터, 본문 문단 보존. 지원하지 않는 본문 형태는 `control_removed` 유형 손실로 보고. `MEMO_SHAPE` 0x5C는 Opaque 유지. 2026-11-27 한글에서 PR2 동일 포맷 샘플 6개(각 포맷의 기존 메모 옆에 추가, 빈 문서에 추가, 본문 수정) 확인. 2026-11-28 PR3 양방향 memo1-4 변환 8개 확인. 검증은 해당 샘플로 한정. | 렌더·같은 포맷 편집(#619 PR2)·형식 간 변환(#619 PR3) | M |
 | GB-8 | **변경추적·편집이력**(`TRACKCHANGE` 0x20·`TRACK_CHANGE` 0x60·`TRACK_CHANGE_AUTHOR` 0x61·`PARA_RANGE_TAG` 0x46 / hwpx `hhs:` history — PARA_RANGE_TAG 용도는 스펙상 **형광펜·교정부호 등 영역 마킹**도 포함(§4.3.5), 변경추적만이 아님) | hwp5 `doc_info.rs:148`·`body_text.rs:73`(Opaque), hwpx 미구현([11](11-hwpx-structure-map.ko.md) §5(c)) | §4.2 표13·§4.3.5 | hwp5=Opaque 보존 / hwpx=미구현 | 왕복(hwpx만)·합성 | L |
 | GB-9 | **문서 임의·배포 데이터**(`DOC_DATA` 0x1B·`DISTRIBUTE_DOC_DATA` 0x1C·`COMPATIBLE_DOCUMENT` 0x1E·`LAYOUT_COMPATIBILITY` 0x1F) | hwp5 `doc_info.rs:57`(Opaque). 단 writer는 COMPATIBLE/LAYOUT을 **별도 합성**([07](07-hangul-compat-rules.ko.md) A4) | §4.2.12~4.2.15 | hwp5=Opaque 보존(+합성 처리 有) / hwpx=미구현 | 합성(부분 해소) | L |
 | GB-10 | **바탕쪽**(hwpx `hm:` master-page — hwp5 대응 개체 없음) | hwpx read·write 모두 없음([11](11-hwpx-structure-map.ko.md) §2·§5(c)) | OWPML master-page | 미구현 | 왕복·합성·렌더 | M |
@@ -321,13 +321,19 @@ ASCII는 두 인코딩에서 바이트가 같으므로, 코퍼스에 자격 증�
 | GB-14 | **NUMBERING 시작번호·확장 수준 미파싱** — 문단머리정보(표 39·40)를 읽고 버리며(`_attr`·`_width`·`_dist`), 전역·수준별 시작번호는 파싱 없이 전 레벨 `start: 1` 하드코딩. 수준 8~10 확장 필드는 IR(7레벨 고정)에 개념 자체가 없음 | `hwp5/src/doc_info.rs:452-479`(`read_level`, `start: 1`) | §4.2.8 | 근사(start=1 고정) | 읽기(dump/json)·합성 | M(레코드 후미 레이아웃 정품 대조) |
 | GB-15 | **이미지·체크 글머리표 미해석** — BULLET에서 글머리 문자 1개만 추출, 이미지 글머리 여부/ID·이미지 정보(대비·밝기·효과)·체크 문자 등은 raw로만 보존 | `hwp5/src/doc_info.rs:125-138` | §4.2.9 | hwp5=raw 보존 / 합성·렌더=드롭 | 합성·렌더 | S~M(실사용 빈도 낮음 — 우선순위 최하) |
 
+macOS Hancom 저장본과 #618 AC4 실험에서 차트의 패키지 경로 참조를 확인했다.
+차트 합성은 직접 `hp:chart` 래퍼와 OPF 항목을 유지한다. 저장본의 OOXML 차트 switch는
+전체 XML을 보존한다.
+DocumentSpec 블록 구현은 기존 CLI 컴파일러인 `hwp-cli/src/document_spec.rs`에 있다.
+
+
 **GB 교훈:** hwp5→hwp5 왕복만 보면 GB 전체가 "무손실"이라 갭이 안 보인다(그게 §0.3의 함정). 결함은
 **hwpx 왕복·포맷 간 합성·렌더**에서만 터진다. GB-6(묶음)은 특히 미묘하다 — hwp5는 렌더까지 되는데
 hwpx에서는 해석이 안 됐다. 2026-08-14(#90)부터 원문 XML이 같은 포맷 되쓰기에서 살아남고,
 2026-08-15(#90 PR 6a)부터 hwpx 컨테이너도 렌더돼 손실은 합성으로 한정된다. 이 계열의 복원은 대부분 **정품 파일에 그 개체를 담아 페이로드를 역설계**
 (M/L)해야 하므로 정답지 확보가 선행 조건이다([00](00-overview.ko.md) §4).
 ★예외가 **GB-1의 hwpx 경로**다: HWPX에서 차트는 OLE가 아니라 **OOXML DrawingML `chartSpace`
-XML 파트**(`Chart/chartN.xml` + manifest 등재 + `hp:chart chartIDRef`)여서, 기존 hwpx 쓰기
+XML 파트**(`hp:chart chartIDRef`가 가리키는 `Chart/chartN.xml`)여서, 기존 hwpx 쓰기
 인프라만으로 생성·해석이 가능하다(kordoc v3.16 구현 선례 — [08](08-external-research.ko.md) 생태계 대조).
 
 ---
@@ -360,21 +366,18 @@ hwpx/렌더로 내보내는 것"이다 → 정답지로 레코드 레이아웃�
 
 ## 4. GD — 수식
 
-수식은 mini-TeX 조판기로 대부분 렌더되지만([05](05-rendering.ko.md), 커밋 `ff4184b` 이후), 다음
-구성은 아직 근사·미조판이다. 근거는 조판기 헤더 주석이 명시한 **알려진 미지원 목록**이다.
+#621에서 수식 스크립트 조판과 HWP5·HWPX 공통 수식 속성을 처리한다.
 
-| ID | 현상 | 근거 코드 | 스펙/포맷 근거 | 현 동작 | 영향 경로 | 난이도 |
+| ID | 구문 또는 속성 | 근거 코드 | 스펙/포맷 근거 | 현 동작 | 영향 경로 | 난이도 |
 |---|---|---|---|---|---|---|
-| GD-1 | **행렬(matrix) 미조판** — 열 정렬 문자 `&`를 조판하지 않고 공백으로 취급 | `hwp-render/src/equation.rs:10`(미지원 명시), `:59`(`'&' => … 열 정렬(matrix) — v1은 공백 취급`) | §4.3.9.3 수식 스크립트 | 근사(공백 취급) | 렌더 | M |
-| GD-2 | **큰연산자 극한 미배치** — `sum`·`int` 심볼은 나오나 아래·위 극한을 연산자에 붙여 배치하지 못함 | `hwp-render/src/equation.rs:10`(미지원 명시), `:216`(`sum`→∑), `:217`(`int`→∫) | §4.3.9.3 | 근사(첨자 배치) | 렌더 | M |
-| GD-3 | **복잡 구분자 미지원**(크기 자동조절 괄호 등) | `hwp-render/src/equation.rs:10`(`복잡 구분자`) | §4.3.9.3 | 근사 | 렌더 | M |
-| GD-4 | **EQEDIT 자체 속성 미파싱** — 수식 레코드(표 105)의 글자크기(HWPUNIT)·색상·baseline·버전정보·폰트이름을 IR `Equation`이 갖지 않음(script/크기/위치뿐). 렌더는 개체 상자 크기 역산으로 폰트 크기를 근사하므로 소스 지정값과 다를 수 있음 | `hwp-model/src/control.rs:270`(`Equation` 구조), `hwp5/src/body_text.rs:592`(`find_eqedit_script` — 스크립트만 추출) | §4.3.9.3 표 105 | 근사(역산) | 렌더·합성 | S~M |
+| GD-1 | 행렬의 행과 열 | `hwp-render/src/equation.rs` (`matrix`, `layout_grid`) | 수식 스크립트 | `MATRIX`, `PMATRIX`, `BMATRIX`, `DMATRIX`, `CASES`에서 `&`와 `#`로 구분된 셀을 정렬한다. 따옴표로 감싼 앰퍼샌드는 문자로 출력한다. | 렌더 | M |
+| GD-2 | 큰 연산자의 극한 | `hwp-render/src/equation.rs` (`LargeOp`) | 수식 스크립트 | 위·아래 극한을 연산자 상하에 가운데 정렬한다. | 렌더 | M |
+| GD-3 | 높이 조절 구분자 | `hwp-render/src/equation.rs` (`enclose`, `delimiter`) | 수식 스크립트 | 행렬 괄호와 짝을 이룬 `LEFT`/`RIGHT` 구분자가 내부 높이에 맞춰 늘어난다. | 렌더 | M |
+| GD-4 | EQEDIT 속성 | `hwp-model/src/control.rs` (`Equation`), `hwp5/src/body_text.rs` (`find_eqedit`) | §4.3.9.3 표 105 | 변환 시 글자 크기, 색상, 기준선, 버전과 글꼴 이름을 보존한다. 렌더링은 저장된 글자 크기, 색상과 기준선을 사용한다. | 렌더·합성 | S~M |
 
-**GD 교훈:** 세 항목 모두 **정품 수식 정답지**(정답지 α+β/2 정합처럼)로 조판 메트릭을 맞춰야
-확정되므로 M. 왕복 자체는 스크립트 원문을 raw로 보존하므로([10](10-hwp5-structure-map.ko.md) 표 B
-`EQEDIT`) 갭은 **렌더 경로에 국한**된다. 같은 언어(Rust) 구현체 rhwp가 `MATRIX`/`PMATRIX`/
-`BMATRIX`/`DMATRIX` 조판을 이미 구현한 선례가 있어 참조 가능하다([08](08-external-research.ko.md)
-생태계 대조).
+한컴에서 저장한 앰퍼샌드·행렬 픽스처 두 종으로 EQEDIT 후행 필드와 대응하는 HWPX 속성을
+확인했다. 조판 치수, 검정 이외의 색상, 다른 글꼴 이름과 변환 문서는 한컴오피스에서 비교가
+필요하다. HWP5 동일 포맷 왕복은 원본 EQEDIT 바이트를 그대로 출력한다.
 
 ---
 
@@ -401,7 +404,7 @@ hwpx/렌더로 내보내는 것"이다 → 정답지로 레코드 레이아웃�
 | GE-12 | **문서 시작번호 hwpx read 미파싱** — write는 `<hh:beginNum>`을 방출하지만 read에 파싱이 없어(전체 grep 0건) hwpx 소스의 페이지/각주/미주/그림/표/수식 시작번호가 IR에 안 올라옴 | write `hwpx/src/write/header.rs:53-59` ↔ read 부재 | §4.2.1 / `hh:beginNum` | 드롭(read) | 왕복(hwpx→hwpx)·합성(hwpx→hwp5) | S(GE-3 계열 동일 패턴) |
 | GE-13 | ✅**해소 2026-11-08** — ~~**스타일 종류(PARA/CHAR) hwpx 양방향 무시** — read는 `type` 속성을 안 읽고(attr 항상 0) write는 `type="PARA"` 고정 → 글자 스타일이 항상 문단 스타일로 오기록, hwpx→hwpx 왕복에서도 매번 유실~~ | read `hwpx/src/read/header.rs`(`style_kind_attr`: `CHAR`은 attr 1, 그 외 0) ↔ write `hwpx/src/write/header.rs`(`write_styles`: attr 하위 3비트가 1이면 `CHAR`, 아니면 `PARA`). 실기 근거: `fixtures/hwpx/minimal.hwpx`(한글 13, Windows)와 `fixtures/hwpx/seal-groundtruth.hwpx`(한글 12.30, macOS)가 `쪽 번호`를 `CHAR`로 저장하고, 실기 HWP5 파일은 같은 스타일을 attr 1로 가진다. `ahwp styles`가 이제 HWPX 문서에도 종류를 보고한다. `type`이 없거나 인식하지 못하는 값이면 `Style::kind_unknown`으로 싣고(attr은 0으로 두어 예약값이 HWP5 레코드로 가지 않게 한다) `null`로 보고하며 `type` 없이 다시 쓴다. OWPML 모델의 값 집합은 `PARA`와 `CHAR` 둘뿐이고(`hancom-io/hwpx-owpml-model` `g_StyleList`) 누락 시 기본값을 규정하지 않는다 | §4.2.11 표 48 / `hh:style@type` | PARA·CHAR 정확 | 왕복(hwpx→hwpx), hwp5↔hwpx | S |
 
-| GE-14 | **수식(eqed) hwpx 쓰기 드롭** — read는 `<hp:equation>`을(hwp5는 EQEDIT 스크립트를) IR `Equation`으로 올리지만 writer arm이 없어 generic fallback으로 빠짐 → hwpx를 편집·변환만 해도 수식이 통째로 사라짐 | write `hwpx/src/write/section.rs`(`write_equation`) ↔ read `hwpx/src/read/section.rs`(`parse_equation`), hwp5 `body_text.rs`(`parse_eqed`) | §4.3.9.3 / `hp:equation` | ✅ **해소(2026-07-27)** — run 직속 `<hp:equation>` + `hp:sz`/`hp:pos`/`hp:script` 방출(`수식_hwpx_왕복` 락). ⚠ 수식 전용 속성(version·baseLine·baseUnit·font)은 **정답지 미확보 표준 추정값** — 한글 실기 확정 대기 | 왕복(hwpx→hwpx)·합성(hwp5→hwpx) | S |
+| GE-14 | **수식(eqed) hwpx 쓰기 드롭** — read는 `<hp:equation>`을(hwp5는 EQEDIT 스크립트를) IR `Equation`으로 올리지만 writer arm이 없어 generic fallback으로 빠짐 → hwpx를 편집·변환만 해도 수식이 통째로 사라짐 | write `hwpx/src/write/section.rs`(`write_equation`) ↔ read `hwpx/src/read/section.rs`(`parse_equation`), hwp5 `body_text.rs`(`parse_eqed`) | §4.3.9.3 / `hp:equation` | ✅ **해소(2026-07-27)** — run 직속 `<hp:equation>` + `hp:sz`/`hp:pos`/`hp:script` 방출(`수식_hwpx_왕복` 락). 수식 전용 속성은 EQEDIT 또는 HWPX 원본 속성에서 읽는다(#621). 한컴오피스 육안 확인은 남아 있다 부유 수식과 실측하지 않은 배치는 HWPX에 보존한다. | 왕복(hwpx→hwpx)·합성(hwp5→hwpx) | S |
 | GE-15 | **hp:script 엔티티·CDATA 유실(read)** — `read_element_text`가 `Event::GeneralRef`/`CData`를 무시해 `x &lt; y` 같은 수식 스크립트의 특수문자가 읽기에서 사라짐(`hp:t` 파서에는 있던 해석이 이 경로만 누락) | `hwpx/src/read/section.rs`(`resolve_entity` 공용 헬퍼 — `parse_text`와 공유) | XML 1.0 §4.6 미리 정의 엔티티 | ✅ **해소(2026-07-27)** — 참조 5종+숫자 참조 해석, CDATA 구획 수집. writer `esc()`와 짝을 이루는 역변환 | 왕복(hwpx→hwpx)·추출 | S |
 
 | GE-16 | **속성값 엔티티 이중 이스케이프(hwpx read)** — `attr()`이 quick-xml raw 값을 그대로 올려(`A&amp;B` → IR `A&amp;amp;B`가 아니라 `A&amp;B` 원문), writer `esc()`가 다시 감싸 왕복마다 `&amp;`가 늘어남. 책갈피·필드·스타일 이름, 수식 `script` 속성 전부 해당 | `hwpx/src/read/xml.rs`(`attr` — unescape 적용) | XML 1.0 §4.6 | ✅ **해소(2026-07-27)** — 속성값을 읽는 즉시 엔티티 해석(해석 불가 참조는 원문 유지). 적대적 점검(codex) 발견 | 왕복(hwpx→hwpx)·합성 | S |
@@ -485,8 +488,8 @@ fill"(`patch.rs`)이 이미 우회 경로**임에 유의 — hwpx 한정으로 �
 |---|---|---|---|---|---|---|
 | GF-1 | **미지 필드 %unk 폴백** — 매핑 안 되는 필드 종류·OWPML type을 `%unk`/`UNKNOWN`으로 뭉갬 | `hwp-convert/src/field.rs:69`(`_ => "UNKNOWN"`), `:87`(`_ => *b"%unk"`), `:104` | §4.3.10.15 / `fieldBegin@type` | 근사(폴백) | 왕복·합성 | S |
 | GF-2 | **찾아보기 표식·덧말·글자겹침 미해석** — 의미 파싱 없이 Generic으로만 보존(문단 리스트 없는 마커성 컨트롤 — 숨은설명은 콘텐츠 손실이라 GF-5로 분리, 2026-07-19) | hwpx `read/section.rs:597`(미지 ctrl → 코드 21 Generic), [10](10-hwp5-structure-map.ko.md) §6.1 각주 | §4.3.10.10·§4.3.10.12·§4.3.10.13 | Generic 보존(미해석) | 합성·렌더 | M |
-| GF-3 | **신규 필드 생성 제약** — 기존 이름의 값만 채울 수 있고 새 필드 생성 없음. 편집 생성은 `%clk`·`%hlk`·`%bmk`/`bokm`만 | `hwp-convert/src/field.rs`(생성 지원 종류 한정), [README](../README.ko.md) §범위와 한계(`신규 필드 생성은 없다`) | §4.3.10.15 | 미구현(생성) | 편집 | M |
-| GF-4 | **필드 1/34종 미인식 → 그 한 종만 hwp5→hwpx에서 통째 DROP** — `is_field_ctrl_id`가 스펙 표 128의 34종 중 33종을 인식. 메모(`%%me`) 한 종만 보류이며 의도적이다: 본문이 메모 리스트(GB-7)와 짝을 이뤄야 하는데 아직 미방출이라, dangling 메모 필드를 내보내면 한글에서 문서가 깨질 수 있다. 그 한 종은 어떤 write arm에도 안 걸려 catch-all DROP → **필드 전체 소실**(GF-1의 "종류 뭉갬"보다 상위 손실 등급). 나머지 33종은 fieldBegin/End와 내용 텍스트로 보존되며, 그중 12종만 named OWPML type을 갖고 21종은 `UNKNOWN`으로 폴백한다(이 행이 아니라 GF-1의 손실 등급). hwp5→hwp5는 무손실(`is_field_ctrl_id`를 hwp5 crate가 안 씀). 2026-07-19 스펙 전수 감사 발견, 인식 목록 확장 이후 2026-09-20 카운트 정정 | `hwp-convert/src/field.rs:37-53` ↔ 게이트 사용처 `hwpx/src/write/section.rs:271`, catch-all `:386-391` | §4.3.10.15 표 128 | 드롭(합성) | 합성(hwp5→hwpx) | S(GB-7이 메모 본문을 방출하면 `%%me` 추가 + `UNKNOWN` 21종의 fieldBegin type 매핑) |
+| GF-3 | **신규 필드 생성 제약**: 편집에서 클릭 필드·하이퍼링크·책갈피·메모 앵커 생성 지원. 그 밖의 필드 종류는 해당 편집이 지원하는 범위에서 기존 필드만 사용 가능 | `hwp-convert/src/field.rs`·`hwp-convert/src/edit.rs` | §4.3.10.15 | 부분 지원(생성 종류 한정) | 편집 | M |
+| GF-4 | **메모 필드(`%%me`)는 라이터 전용 처리 사용** | `hwp-convert/src/field.rs`, HWP5·HWPX 라이터 | §4.3.10.15 표128 | 짝이 되는 메모 본문이 있어야 필드 방출. 실측한 교차 변환 형태에서는 양쪽 라이터가 공통 IR에서 대상 포맷의 메모 본문을 합성. 일반 필드 게이트는 나머지 33종 인식, 그중 21종은 `UNKNOWN` 적용(GF-1) | 같은 포맷·형식 간 메모 필드 | S(남은 OWPML 종류 매핑 21종) |
 | GF-5 | **숨은설명(tcmt) 본문 소실(hwp5→hwpx)** — GF-2 그룹 중 유일하게 문단 리스트를 갖는 컨트롤. hwp5 read는 폴백으로 본문 문단까지 IR에 담아오지만 hwpx write에 전용 arm이 없어 catch-all DROP → **마커가 아니라 텍스트 콘텐츠가 사라짐**(fn/en arm 선례로 방출 가능). 2026-07-19 스펙 전수 감사 발견 | hwp5 `body_text.rs:625-676`(`collect_paragraph_lists` 폴백) ↔ hwpx `write/section.rs:386-391`(catch-all DROP) | §4.3.10.14 | 드롭(콘텐츠) | 합성(hwp5→hwpx) | S |
 
 **GF 교훈:** GF-1은 폴백이 있어 파일이 깨지진 않으나 종류 정보가 뭉개진다(S). GF-2의 겹침·덧말은
@@ -537,7 +540,7 @@ GB-10 계열과 접하며(제어문자 23), 의미 렌더를 하려면 정답지
 | GG-16 | ~~**머리말/꼬리말 홀수/짝수/첫쪽 구분 무시** — 최초 head/foot 하나를 모든 페이지에 반복(GC-7 구역 EVEN_ADJUST와 별개)~~ | `layout.rs`(`head_foot_apply`, `select_furniture`) | ✅ **해소(2026-08-14, PR 9)** — 모든 head/foot 컨트롤을 적용쪽 값(data bits 0-1: BOTH/EVEN/ODD)과 함께 수집하고 출력 쪽번호 패리티로 선택(폴백 BOTH→첫 항목 — 단일 머리말 구역 동작 불변). 첫쪽 전용 furniture는 소스 포맷 표현이 없어 근사로 잔존 | S |
 | GG-17 | **단 구분선 미렌더** — `ColumnDef.divider`가 양쪽 reader에서 드롭되고 렌더러도 미사용이었음 | `hwp-model/src/control.rs`, `hwpx/src/read/section.rs`(`colLine`), `hwp-render/src/layout.rs` | ⚠ **부분 해소(2026-08-13, PR 5)**: hwpx `hp:colLine` 읽기·쓰기 + 단 사이 구분선 렌더. 보류: hwp5 coldef 구분선 파싱(바이트 오프셋 미확정 — 로컬 픽스처 전부 동일한 단일 단 COLDEF, `hwp5/src/body_text.rs`의 `TODO(GG-17)`), hwpx → hwp5 합성 방향의 구분선 | S |
 | GG-18 | **줄간격 모델 근사(합성 한정)** — attr1&0x3로 판정, 고정(1)·최소(3)를 동일 처리, 여백만(2)을 비율로 오해. 실파일은 캐시 lineseg라 무관 | `hwp-render/src/lineseg.rs`(`line_advance_hu`, `compute_linesegs`), `hwp-model/src/header.rs`(`line_spacing_type`) | ✅ **해소(2026-08-14, PR 7)**: 버전 인식 `line_spacing`/`line_spacing_type` — 비율 `base*v/100`, 고정 정확히 `v/2`(클램프 제거), 여백만 `base + v/2`, 최소 `max(base, v/2)`(줄별 자연 높이는 `base` 근사, 한컴 확인 대상) | M |
-| GG-19 | **금칙처리·외톨이줄 보호·한 줄 입력 등 ParaShape 속성 비트 다수 미지원(합성 한정)** — 그리디 줄바꿈만. 범위 확장(2026-07-19 감사): attr1의 줄나눔 기준·공백 최소값·다음 문단과 함께·문단 보호·앞쪽 쪽나눔·**세로 정렬**·테두리 연결·여백 무시·문단 꼬리 모양(표 44), attr2의 한영/한글숫자 간격 자동 조정(표 45)도 접근자 없이 raw 왕복만 | `lineseg.rs:301-333`, `hwp5/src/doc_info.rs:269-319`(attr1 접근자 3종뿐) | 근사(합성 경로) | M |
+| GG-19 | **금칙처리·외톨이줄 보호·한 줄 입력 등 ParaShape 속성 비트 다수 미지원(합성 한정)** — 본문의 비라틴 줄나눔 기준은 [B15](07-hangul-compat-rules.ko.md)에 기록했다. 범위 확장(2026-07-19 감사): attr1의 공백 최소값·다음 문단과 함께·문단 보호·앞쪽 쪽나눔·**세로 정렬**·테두리 연결·여백 무시·문단 꼬리 모양(표 44), attr2의 한영/한글숫자 간격 자동 조정(표 45)도 접근자 없이 raw 왕복만 | `lineseg.rs:301-333`, `hwp5/src/doc_info.rs:269-319` | 근사(합성 경로) | M |
 | GG-20 | **인라인 제어문자 폭 무시** — 고정폭 빈칸·하이픈·묶음 빈칸 등이 폭 계산에 미반영 | `hwp-render/src/shape.rs`(조각 루프, `fw_space_run`), `layout.rs`·`lineseg.rs`(줄바꿈 guard) | ✅ **해소(2026-08-14, PR 7)**: HYPHEN은 실제 `-` 셰이핑. NB_SPACE는 식별 가능한 U+00A0 source를 보존하면서 일반 공백 폭으로 셰이핑하고 양옆 줄바꿈을 금지. FW_SPACE는 고정 1em 폭 | S |
 | GG-21 | **hwp5 직접렌더 경로 도형 선종류·화살촉 미적용** — `dash_pattern`/`arrowheads`가 hwpx ShapeGeom 경로에만 연결되고 hwp5 raw 경로는 `Stroke::solid` 고정이었음 | `hwp-render/src/shape_draw.rs`(`hwp5_line_style` + `draw_component` SC_LINE arm) | ✅ **해소(2026-08-13, PR 5)**: raw 경로가 선 속성을 `hwp5_line_style`로 매핑해 `dash_pattern` 적용 + `arrowheads` 방출(시작·끝 비트는 유무로 평탄화 — hwpx 경로와 동일). 화살촉 **모양·크기**는 양 경로 모두 고정 삼각형 유지 | S |
 | GG-22 | **글자 단위 테두리/배경 미렌더** — `CharShape.border_fill_id`는 hwp5·hwpx 파싱/왕복 완비인데 렌더가 무참조(렌더의 border_fill_id 참조는 전부 ParaShape 경로) | `hwp-model` CharShape ↔ `hwp-render/src/layout.rs`(`push_run` — 종전 무참조) | ✅ **해소(2026-08-13, PR 6)**: 런 단위 배경 Rect(글리프보다 먼저 emit) + 4변 테두리(`border_rectangle_items`) — 문단 배경 로직 재사용. 상자 메트릭(y-0.80em~y+0.25em)은 한컴 라운드 확인용 플레이스홀더 | S~M |
@@ -584,8 +587,8 @@ IR→텍스트 포맷 출력에서 잃는 것들. `hwp-convert/src/{markdown,htm
 | ID | 현상 | 근거 | 현 동작 | 난이도 |
 |---|---|---|---|---|
 | GJ-1 | **DOCX 입출력 부재** — 가장 흔한 상호운용 요구. MS가 공식 배치 변환기(HwpConverter+BATCHHWPCONV)를 배포할 정도의 수요인데 OSS HWP→DOCX는 무주공산 | `hwp-convert/src/docx.rs` | ✅ **출력 해소(2026-08-01)** — `convert --to docx` (`hwp-convert::docx` — 문단/스타일, gridSpan/vMerge·중첩 표, 그림, 하이퍼링크, 번호, 각주/미주, 수식은 스크립트 폴리백). 입력은 미해소(L급 완전 왕복) | M(출력) / L(입력) |
-| GJ-2 | **HWPML(.hml) 입출력 부재** — 한컴 공식 스펙(HWPML rev1.2 Part II)·KS 표준 존재, kordoc 구현 선례 | grep 무일치. hwpml은 네임스페이스 URI로만 등장 | 미구현 | M |
-| GJ-3 | **HWP 3.x 레거시 침묵 거부** — `V3.00` 시그니처 감지 없이 generic "시그니처 불일치" 에러. 공식 스펙(3.0 rev1.2 Part I) 존재, rhwp·kordoc·LibreOffice hwpfilter 선례 | `hwp-cli/src/format.rs:22-38`(CFB/ZIP만) | 침묵 거부 | 감지=S / 파싱=M~L |
+| GJ-2 | **HWPML(.hml) 입력(읽기 전용)** — 한컴 공식 스펙(HWPML rev1.2 Part II)·KS 표준 존재, kordoc 구현 선례 | `hwpx::read_hml`이 BODY/SECTION/P/TEXT/CHAR, TABLE/ROW/CELL 병합, PICTURE + BINDATA(base64), DOCSUMMARY를 IR로 내린다. `SECTION`마다 IR 구역 하나가 되고, 빈 문단과 공백만 있는 문단도 유지한다. `format::detect_legacy`가 모든 읽기 명령에서 내용으로 판별하고, 제자리 쓰기는 거부한다. 글자·문단 모양, 도형, 수식, 필드, 머리말·꼬리말, 주석은 내리지 않는다(요소 이름으로 경고, 필드 글자는 유지). `BINDATALIST`를 뺀 `MAPPINGTABLE`의 모든 목록과 읽은 서식·배치 요소(그림 `SIZE`, `PAGEDEF`, 여백 등)도 이름으로 보고하고, 해석하며 대체한 잘못된 바이트도 경고하므로 `convert --strict`는 이를 모두 거부한다. 순수 구조(`BODY`, `SECTION`, `TEXT`, `PARALIST`, 필드 매개변수)만 경고 없이 지나간다. 입력 크기·표 중첩 깊이·변환 중간 크기·그림 참조 수·구역 수·표 칸 수에 상한을 두고(`hwpx::HML_LIMITS`), 압축 BINDATA는 경고와 함께 건너뛴다. BINITEM 표가 있으면 그림을 BINDATA Id로 직접 찾지 않는다. 합성 입력만으로 검증했고 한글 저장 원본과는 대조하지 않음([#622](https://github.com/STAIxBWLB/agent-hwp/issues/622)) | 🟡 읽기 전용, 출력은 계획 없음 | M |
+| GJ-3 | **HWP 3.x 레거시(읽기 전용)** — 공식 스펙(3.0 rev1.2 Part I) 존재, rhwp·kordoc·LibreOffice hwpfilter 선례 | `format::detect_legacy`가 30바이트 `V3.00` 시그니처 전체를 대조해 읽기 전용 `hwp5::hwp3` 리더로 보내므로 `cat`·`info`·`grep`·`convert`·`render`가 읽는다. 암호 문서는 본문을 해석하기 전에 거부하고, 편집은 먼저 `convert`하라고 안내한다. 합성 입력으로만 검증했으며, 리더가 미검증으로 표시한 레이아웃 세부는 한글 저장 파일로 확인하기 전까지 그대로 둔다. 다른 `V3.xx` 판, HWP 1.x/2.x, 끝부분이 다른 `V3.00` 접두, 잘린 시그니처는 각각 고유한 타입 거부를 받는다([#622](https://github.com/STAIxBWLB/agent-hwp/issues/622)) | 🟡 읽기 전용, 합성 검증 | 파싱=M~L |
 | GJ-4 | **RTF 입출력 부재** | grep 무일치 | 미구현 | M |
 | GJ-5 | **표→CSV 추출 부재** — 표를 데이터로 뽑는 경로 없음(수요의 정량 근거는 미검증 — [08] caveat) | grep 무일치 | ✅ **해소(2026-08-01)** — `cat --format csv` + `convert --to csv` (`hwp-convert::csv`, RFC 4180) | S |
 | GJ-6 | **`.txt` 확장자 추론 실패** — `convert -o out.txt`가 에러, 평문은 `cat`→stdout뿐 | `hwp-cli/src/commands/convert.rs:195-213`(txt arm 없음) | ✅ **해소(2026-08-01)** — ConvertFormat::Txt + `.txt` 추론, stdout(`-`)로도 출력 | S |
@@ -633,7 +636,7 @@ validate·mcp·dump) 기준 부재 목록. 수요 근거는 [08](08-external-res
 | GM-7 | **도장/서명 자동 날인** — `edit --seal "앵커=>이미지@크기mm"` 구현(부유·글 앞 Picture, 앵커 텍스트 유지, 기본 20mm) | `hwp-convert/src/image.rs insert_seal` | ✅ **실기 확정(2026-07-16, D1·D2 통과)** — 실기 3회 반복으로 확정: hwpx=`IN_FRONT_OF_TEXT`+`allowOverlap=1`+오프셋, hwp5=attr `0x04aa4310`(글앞·PARA·본문제한 해제, §4.3.9.1 비트 표 대조) |
 | GM-8 | **문서 내용 비교 없음** — `diff`는 렌더 픽셀 비교 전용, 텍스트/구조 비교 없음 | kordoc compare_documents 선례 | ✅ **확인(2026-08-29)** — `hwp compare`는 두 문서의 문단·구조 차이를 보고하며 둘 다 수정하지 않음(실행 전후 SHA-256 불변 확인), 차이가 있으면 종료 코드 1. 읽기 전용 명령이라 한글 실행 확인 대상이 아님 | M |
 | GM-9 | **AI 연동이 client 환경별로 다름** - Amazon Quick Desktop은 publish-safe skill을 active profile에 설치하고 local stdio connector를 실행할 수 있으나, Quick Web은 `ahwp mcp`를 시작하거나 desktop path를 공유할 수 없음. Tenant-isolated artifact를 사용하는 hosted authenticated Streamable HTTP service는 미구현 | Desktop profile 탐색/설치는 `skill export --install amazon-quick`으로 ✅ **해소(2026-08-09)**. Web은 [20-remote-mcp](20-remote-mcp.ko.md)와 [issue #52](https://github.com/STAIxBWLB/agent-hwp/issues/52)의 open item | Desktop S / Web L |
-| GM-10 | **PII 비식별 처리 없음** — 공문서에는 주민등록번호·전화번호·계좌·카드번호가 일상적으로 들어가지만 이를 탐지·마스킹하는 명령이 없고, 편집 파이프라인은 리터럴로 지정한 문자열만 치환 가능 | kordoc `src/redact.ts` 선례(탐지기 7종, 자릿수·구분자를 보존하는 형식 유지 마스킹, 원문 PII를 절대 담지 않는 적출 보고서). 2026-08-20 결정: 외부 관심사가 아니라 원본 보존 편집 파이프라인 위의 코어 `ahwp redact` 명령 — 후보이며 미착수 | M |
+| GM-10 | 🟡 **2026-11-27 구현 (#617), 한컴 열기 확인 대기** — **PII 비식별 처리**: `ahwp redact` / MCP `hwp_redact`가 7개 범주(rrn·phone·email·card·account·passport·driver)를 글자 수와 구분자를 보존해 마스킹하고, 본문·셀·캡션·머리말/꼬리말·각주·글상자·필드 명령·개체 설명·두 미리보기를 처리하며, 재검사 0건과 모든 스트림·항목 바이트 검사(HWP5 출력은 압축 재구성, 빈 섹터 없음)를 통과할 때만 게시. 형식별로 한컴이 마스킹 결과 파일을 열면 해소 | `crates/hwp-convert/src/redact.rs`, `crates/hwp-cli/src/commands/redact.rs`; 검출 값 없는 `hwp-redact-report-v1`. 범위 밖: 그림 픽셀, 문서 정보 | M |
 
 ## 14. GN — 공문서 저작 계층 (2026-08-20 kordoc 대조 신설)
 

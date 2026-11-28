@@ -115,6 +115,130 @@ fn body_cursor(entry_v_pos: i32, line_cursor: i32, table_total: i32, space_after
     bottom.saturating_add(space_after)
 }
 
+/// The anchor line of a paragraph that holds nothing but one inline (treat-as-char) table, as
+/// Hangul saves it (#644, rule B11): the line is as tall as the table object plus its outer top and
+/// bottom margins, and keeps the paragraph's own line spacing, so the next paragraph starts at
+/// `v_pos + line_height + line_spacing` plus the paragraph spacing. Measured over 315 genuine
+/// table-only anchor paragraphs: the advance held in 315 of 315, the height in 300 (the rest are
+/// large multi-row tables whose saved line is taller than the object; unexplained). Returns the
+/// object block height, or `None` when the paragraph is not that shape.
+pub(crate) fn inline_table_line_height(para: &Paragraph) -> Option<i32> {
+    let mut tables = para.controls.iter().filter_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    });
+    let table = tables.next()?;
+    if tables.next().is_some()
+        || para.chars.iter().any(|c| match c {
+            hwp_model::HwpChar::Text(_) => true,
+            // A line break or tab makes the paragraph more than one table line, which
+            // synthesis (one saved line) and layout must both leave to the ordinary path.
+            hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
+            hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
+            _ => false,
+        })
+        || para.controls.iter().any(|c| {
+            !matches!(c, Control::Table(_) | Control::SectionDef(_))
+                && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
+        })
+    {
+        return None;
+    }
+    let (height, top, bottom) = inline_table_object_extent(table)?;
+    (height > 0).then(|| height.saturating_add(top).saturating_add(bottom))
+}
+
+/// The anchor line's spacing when the table's "affect line spacing" bit (object attr bit 2) is
+/// set: Hangul then applies the paragraph's percentage line spacing to the table line's own
+/// height rather than the font's (the Hangul re-save of the #620 T4 strip: block 2268 at 160%
+/// saved `line_spacing` 1360 = 2268 * 60 / 100). With the bit clear, the anchor uses the
+/// font-based spacing. The B11 corpus had 315 HWP5 and 451 HWPX inline tables with the bit
+/// clear. Both inline tables in each public parity source have it set. `None` leaves the
+/// synthesized spacing alone (bit clear, or not a percentage mode).
+fn inline_table_affected_spacing(doc: &Document, para: &Paragraph, block: i32) -> Option<i32> {
+    let table = para.controls.iter().find_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    })?;
+    let affects = match &table.placement {
+        Some(placement) => placement.affect_line_spacing,
+        None => table
+            .common_data
+            .get(0..4)
+            .is_some_and(|b| u32::from_le_bytes(b.try_into().unwrap()) & 0b100 != 0),
+    };
+    if !affects {
+        return None;
+    }
+    let kind = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |p| p.line_spacing_type);
+    (kind == 0).then(|| {
+        paragraph_advance(doc, para, block)
+            .saturating_sub(block)
+            .max(0)
+    })
+}
+
+/// Height plus line spacing of a table-only inline anchor line (rule B11), as both the synthesized
+/// cache and the cacheless layout cursor advance it. `None` when the paragraph is not that shape.
+pub(crate) fn inline_table_line_advance(doc: &Document, para: &Paragraph) -> Option<i32> {
+    let block = inline_table_line_height(para)?;
+    let spacing = inline_table_affected_spacing(doc, para, block).unwrap_or_else(|| {
+        let metrics = paragraph_metrics(doc, para);
+        metrics.advance.saturating_sub(metrics.height).max(0)
+    });
+    Some(block.saturating_add(spacing))
+}
+
+/// `(height, outer top, outer bottom)` of an inline table's object box: the placement for
+/// HWPX/authored tables, the object-common payload (HWP 5.0 §4.3.9 table 69: attr, vertical and
+/// horizontal offset, width, height, z-order, outer margins left/right/top/bottom) for HWP5 ones.
+fn inline_table_object_extent(table: &Table) -> Option<(i32, i32, i32)> {
+    if let Some(placement) = &table.placement {
+        if !placement.treat_as_char {
+            return None;
+        }
+        let height = if placement.height > 0 {
+            placement.height
+        } else {
+            // The HWP5 writer's grid rule (`table_grid_totals`): the per-row maximum over
+            // every single-row cell, summed, so a merged column-0 cell cannot under-count.
+            let mut rows = vec![0i32; usize::from(table.rows.max(1))];
+            for c in table.cells.iter().filter(|c| c.row_span == 1) {
+                if let Some(h) = rows.get_mut(usize::from(c.row)) {
+                    *h = (*h).max(c.height.0);
+                }
+            }
+            rows.iter().fold(0i32, |sum, h| sum.saturating_add(*h))
+        };
+        return Some((
+            height,
+            i32::from(placement.out_margins[2]),
+            i32::from(placement.out_margins[3]),
+        ));
+    }
+    let data = &table.common_data;
+    let u32_at = |o: usize| {
+        data.get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let u16_at = |o: usize| {
+        data.get(o..o + 2)
+            .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+    };
+    if u32_at(0)? & 1 == 0 {
+        return None;
+    }
+    Some((
+        u32_at(16)? as i32,
+        i32::from(u16_at(28)?),
+        i32::from(u16_at(30)?),
+    ))
+}
+
 /// [`body_cursor`] measured from a paragraph's saved record, for a caller continuing a flow from
 /// kept caches: the saved first line stands for the entry position, and the tables are measured
 /// from their saved nested caches, which is what the renderer draws for that kept paragraph.
@@ -123,7 +247,20 @@ fn body_cursor(entry_v_pos: i32, line_cursor: i32, table_total: i32, space_after
 /// `v_pos + line_height + line_spacing` of the last line. That is the only reading a saved cache
 /// offers, and it is exact for every mode but FIXED spacing below the base line, which a genuine
 /// record cannot express without also losing the committed position (#509).
+///
+/// This is the body reading: a table-only inline anchor follows rule B11 (#644). Nested paragraph
+/// lists use [`saved_list_cursor`], since B11 was measured on body anchors only (#410).
 pub fn saved_body_cursor(paragraph: &Paragraph, space_after: i32) -> Option<i32> {
+    saved_cursor(paragraph, space_after, true)
+}
+
+/// [`saved_body_cursor`] for a kept paragraph inside a nested list (a cell, caption or text
+/// box): the pre-#644 reading, with no B11 line advance.
+fn saved_list_cursor(paragraph: &Paragraph, space_after: i32) -> Option<i32> {
+    saved_cursor(paragraph, space_after, false)
+}
+
+fn saved_cursor(paragraph: &Paragraph, space_after: i32, body: bool) -> Option<i32> {
     let entry = paragraph.line_segs.first()?;
     let table_total = paragraph
         .controls
@@ -143,6 +280,24 @@ pub fn saved_body_cursor(paragraph: &Paragraph, space_after: i32) -> Option<i32>
     // table under a 5100 HU line in the #462 fixture). Resuming at the smaller of the two would
     // start the next paragraph inside the line the output keeps (#509).
     let line_bottom = last.v_pos.saturating_add(last.line_height);
+    // A table-only inline anchor (rule B11, #644) advances by its line height plus line spacing;
+    // the measured block counts only when the cell grid outgrew the object (an edited cell),
+    // exactly as the synthesizer decides it.
+    if body && let Some(block) = inline_table_line_height(paragraph) {
+        let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
+        let table_total = if grid > block { table_total } else { 0 };
+        // Floor at the block: an anchor ahwp saved before #644 kept the font line height, and
+        // the next paragraph must still clear its table. A no-op on genuine caches, whose line
+        // is at least the block (315 of 315).
+        return Some(body_cursor(
+            entry.v_pos,
+            line_cursor,
+            table_total
+                .max(block)
+                .max(line_cursor.saturating_sub(entry.v_pos)),
+            space_after,
+        ));
+    }
     Some(
         body_cursor(entry.v_pos, line_cursor, table_total, space_after)
             .max(line_bottom.saturating_add(space_after)),
@@ -502,8 +657,26 @@ fn synthesize_linesegs_inner(
             .section_def()
             .and_then(|d| d.page.as_ref());
         let body_width = page.map_or(42520, |pg| {
-            pg.width.0 - pg.margin_left.0 - pg.margin_right.0
+            pg.width
+                .0
+                .saturating_sub(pg.margin_left.0)
+                .saturating_sub(pg.margin_right.0)
         });
+        // B13: the measured paragraph geometry is for a portrait, single-column body with
+        // zero gutter. Keep nested lists and other page geometries on their existing paths.
+        let measured_body_width = page
+            .filter(|pg| pg.attr & 1 == 0 && pg.gutter.0 == 0)
+            .filter(|_| {
+                !snap.sections[si]
+                    .paragraphs
+                    .iter()
+                    .flat_map(|p| &p.controls)
+                    .any(|control| {
+                        matches!(control, Control::Generic(g)
+                        if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
+                    })
+            })
+            .map(|_| body_width.div_euclid(4) * 4);
         // Body height excludes the top/bottom margins and, as of #423, the header/footer bands:
         // the same box `layout_document_pages` draws in. Genuine multipage caches are
         // page-relative: body vertpos resets on every page, and its maximum 59668 is below body
@@ -627,11 +800,19 @@ fn synthesize_linesegs_inner(
             if floating_source.is_some() {
                 table_total = 0;
             }
+            // Rule B11 (#644): a table-only inline anchor's saved line is the object block, which
+            // can be taller than the measured grid (fixed rows, a stored object height). Rule A
+            // fits that line height at the body bottom, so test the larger of the two.
+            let inline_fit = floating_source
+                .is_none()
+                .then(|| inline_table_line_height(&doc.sections[si].paragraphs[pi]))
+                .flatten();
+            let fit_total = inline_fit.map_or(table_total, |block| table_total.max(block));
             // Other table blocks retain the existing whole-table page-fit fallback.
             if section_anchors.is_none()
-                && table_total > 0
+                && fit_total > 0
                 && v_pos > 0
-                && v_pos.saturating_add(table_total) > content_h
+                && v_pos.saturating_add(fit_total) > content_h
             {
                 v_pos = 0;
             }
@@ -658,15 +839,65 @@ fn synthesize_linesegs_inner(
                 ));
                 lines
             } else {
+                let line_width = measured_body_width.map_or(body_width, |width| {
+                    let Some(shape) = snap.header.para_shapes.get(src.para_shape.0 as usize) else {
+                        return width;
+                    };
+                    // Paragraph shape margins are stored in twice HWPUNIT.
+                    width
+                        .saturating_sub(shape.margin_left.max(0) / 2)
+                        .saturating_sub(shape.margin_right.max(0) / 2)
+                });
                 compute_linesegs(
-                    store, &snap, src, body_width, content_h, &mut v_pos, warnings,
+                    store,
+                    &snap,
+                    src,
+                    line_width,
+                    Some(content_h),
+                    &mut v_pos,
+                    warnings,
                 )
             };
             // Capture the line cursor before applying table/source-offset flow. Ordinary
             // compute_linesegs may advance less than its serialized cache can express: FIXED
             // spacing below the base (or 0) must not gain the cache's base-height floor (#509).
             // A translated floating host instead uses the stored line advance above (#590).
-            let line_cursor = v_pos;
+            let mut line_cursor = v_pos;
+            // Rule B11 (#644): a paragraph holding only an inline table saves one line as tall as
+            // the table object block, keeping the paragraph's line spacing, and the next paragraph
+            // starts after that line's height and spacing (315 of 315 genuine anchors). Without
+            // this the line kept the font height and the flow advanced by the table height alone,
+            // so every following line sat one line spacing (and the object/cell-grid difference)
+            // higher than in Hangul.
+            let inline_block = (floating_source.is_none() && segs.len() == 1)
+                .then(|| inline_table_line_height(src))
+                .flatten();
+            if let Some(block) = inline_block
+                && let Some(line) = segs.first_mut()
+            {
+                line.line_height = block;
+                line.text_height = block;
+                // Baseline at 85% of the line, rounded half up (`paragraph_metrics` truncates).
+                // Evidence: the #620 T4 strip and TOC anchors and the #644 inline-table sample
+                // matched Hangul's re-saved caches byte-for-byte, text height and baseline included.
+                line.baseline_gap = ((i64::from(block) * 85 + 50) / 100) as i32;
+                if let Some(advance) = inline_table_line_advance(&snap, src) {
+                    line.line_spacing = advance.saturating_sub(block);
+                }
+                line_cursor = line
+                    .v_pos
+                    .saturating_add(block)
+                    .saturating_add(line.line_spacing);
+                // The line advance replaces the measured block (whose 566 padding the anchor line
+                // does not carry), except when the cell grid itself outgrew the object (an edited
+                // cell): then the flow still clears the grown table, as `saved_body_cursor` does.
+                let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
+                table_total = if grid > block {
+                    table_total.max(line_cursor.saturating_sub(anchor_v))
+                } else {
+                    0
+                };
+            }
             if anchor.is_some_and(|anchor| anchor.starts_page)
                 && let Some(first) = segs.first_mut()
             {
@@ -775,6 +1006,41 @@ fn native_cache_cell_margins(margins: [u16; 4], inner_margins: [u16; 4]) -> [u16
     })
 }
 
+/// Native list widths measured from the hwp-swift Hancom fixtures. The text-box
+/// LIST_HEADER stores width at 16 and left/right margins at 8/10. The inner
+/// width is rounded down to a multiple of four HWPUNIT: 22936 - 283 - 283
+/// -> 22368 in text-box and 17925 - 283 - 283 -> 17356 in work_report.hwp.
+/// The header/footer width at 8 is 42520; notes use the same section
+/// text width and their 16-byte list header has no width. HWP 5.0 §4.3.4 defines
+/// the nine PARA_LINE_SEG fields in order. First lines in these saved lists:
+/// (0, 0, 1000, 1000, 850, 600, 0, 22368, 0x60000) for a text box,
+/// (0, 0, 900, 900, 765, 452, 0, 42520, 0x60000) for header/footer, and
+/// (0, 0, 900, 900, 765, 272, 0, 42520, 0x60000) for footnote/endnote.
+/// The second text-box paragraph starts at 1600. Cache synthesis reuses the
+/// existing box line walker. The saved bytes establish width at offset 28 and
+/// flags at offset 32.
+/// Header/footer and note spacing uses the generic fallback (450 and 270 in
+/// these examples) pending the Hancom Office layout check.
+fn saved_generic_list_width(ctrl_id: [u8; 4], header: &[u8], body_width: i32) -> Option<i32> {
+    let read_width = |offset| {
+        Some(i32::from_le_bytes(
+            header.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
+    let width = match &ctrl_id {
+        b"gso " => {
+            let left = i32::from(u16::from_le_bytes(header.get(8..10)?.try_into().ok()?));
+            let right = i32::from(u16::from_le_bytes(header.get(10..12)?.try_into().ok()?));
+            // The rounding fits the two saved rectangle widths above.
+            read_width(16)?.checked_sub(left + right)? & !3
+        }
+        b"head" | b"foot" => read_width(8)?,
+        b"fn  " | b"en  " => body_width,
+        _ => return None,
+    };
+    (width > 0).then_some(width)
+}
+
 /// Synthesize every nested paragraph list: table captions/cells, controls within cells
 /// (including nested tables), picture captions, object paragraph lists and object captions.
 /// This matches the lists where hwp-convert walk_para_lists can insert paragraphs.
@@ -835,15 +1101,20 @@ fn fill_nested(
                 }
             }
             Control::Generic(g) => {
-                // Text box with gso_shapes: subtract LIST_HEADER inner margins (283 twice) from box width.
-                let bw = g
+                let fallback_width = g
                     .gso_shapes
                     .first()
                     .map_or(body_width, |s| (s.w - 566).max(1));
                 for list in &mut g.paragraph_lists {
+                    let width = if g.raw_children.is_empty() {
+                        fallback_width
+                    } else {
+                        saved_generic_list_width(g.ctrl_id, &list.header_data, body_width)
+                            .unwrap_or(fallback_width)
+                    };
                     fill_list(
                         &mut list.paragraphs,
-                        bw,
+                        width,
                         caches.text_list(),
                         body_width,
                         snap,
@@ -906,7 +1177,7 @@ fn fill_list(
             if caches == ListCaches::KeepMeasured {
                 // The retained prefix moves the cursor: the paragraph after it has to start below
                 // it, and that is the height the table is measured from.
-                if let Some(bottom) = saved_body_cursor(para, 0) {
+                if let Some(bottom) = saved_list_cursor(para, 0) {
                     v = bottom;
                 }
             }
@@ -1061,7 +1332,7 @@ pub(crate) fn compute_box_linesegs(
     v: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
-    compute_linesegs(store, doc, para, width, i32::MAX, v, warnings)
+    compute_linesegs(store, doc, para, width, None, v, warnings)
 }
 
 /// Compute one paragraph's cache using a page-relative or cell-local cursor.
@@ -1070,10 +1341,22 @@ pub(crate) fn compute_linesegs(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
-    body_width: i32,
-    content_h: i32,
+    line_width: i32,
+    body_height: Option<i32>,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
+) -> Vec<LineSeg> {
+    let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
+    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items)
+}
+
+fn compute_linesegs_from_items(
+    doc: &Document,
+    para: &Paragraph,
+    line_width: i32,
+    body_height: Option<i32>,
+    v_pos: &mut i32,
+    items: &[InlineItem],
 ) -> Vec<LineSeg> {
     // Preserve the measured height/baseline formula and the paragraph's line spacing.
     let metrics = paragraph_metrics(doc, para);
@@ -1081,7 +1364,7 @@ pub(crate) fn compute_linesegs(
     let line_advance = metrics.advance;
     let line_spacing = line_advance.saturating_sub(base).max(0);
     let baseline_gap = metrics.baseline_gap;
-    let seg_width = body_width.max(1);
+    let seg_width = line_width.max(1);
     // Reduce line width by the renderer's indent (layout::line_indents): positive indent
     // affects the first line, hanging indent subsequent lines. Without subtracting it,
     // synthesized lines exceed the paragraph's right edge. List-marker width requires shaping
@@ -1097,8 +1380,6 @@ pub(crate) fn compute_linesegs(
         };
         ((seg_width - indent).max(1)) as f32 / 100.0
     };
-    let total = para.wchar_len();
-
     let make = |start: u32, v: i32| LineSeg {
         text_start: start,
         v_pos: v,
@@ -1120,59 +1401,25 @@ pub(crate) fn compute_linesegs(
     // breaks a paragraph at the body bottom, so neither rule is established:
     // the cache keeps the block its own saved fields define (#423).
     let place = |segs: &mut Vec<LineSeg>, v_pos: &mut i32, start: u32| {
-        if *v_pos > 0 && (*v_pos).saturating_add(base) > content_h {
+        if let Some(height) = body_height
+            && *v_pos > 0
+            && (*v_pos).saturating_add(base) > height
+        {
             *v_pos = 0;
         }
         segs.push(make(start, *v_pos));
         *v_pos = (*v_pos).saturating_add(line_advance);
     };
 
-    // Shape fonts to measure character widths and wrap greedily within body width.
-    // Use the same glyph x_advance accumulation as place_wrapped in layout.rs.
-    let items = shape_range(store, doc, para, (0, total), warnings);
+    // Wrap within the available width recorded in each segment, as in place_wrapped.
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
     let tabs = crate::tab::tab_stops(doc, para);
-    let mut segs = Vec::new();
-    let mut line_start = 0u32;
-    let mut acc = 0.0f32;
-    let mut content = false;
-    let mut previous_no_break = false;
-    for item in &items {
-        match item {
-            InlineItem::Run(run) => {
-                let sources = glyph_source_sequences(run);
-                let mut wchar_offset = 0u32;
-                for (g, source) in run.glyphs.iter().zip(&sources) {
-                    let current_no_break = source_has_no_break_space(source);
-                    let break_allowed = !previous_no_break && !current_no_break;
-                    if content && acc + g.x_advance > line_limit_pt(segs.len()) && break_allowed {
-                        place(&mut segs, v_pos, line_start);
-                        line_start = run.start_wchar.saturating_add(wchar_offset);
-                        acc = 0.0;
-                    }
-                    acc += g.x_advance;
-                    content = true;
-                    previous_no_break = current_no_break;
-                    wchar_offset = wchar_offset.saturating_add(source_wchar_len(source));
-                }
-            }
-            InlineItem::Tab => {
-                acc = crate::tab::next_tab(&tabs, acc, TAB_INTERVAL_PT);
-                content = true;
-                previous_no_break = false;
-            }
-            // LINE_BREAK (CharCtrl 10) commits the current line and resumes after the control.
-            InlineItem::LineBreak(next_start) => {
-                place(&mut segs, v_pos, line_start);
-                line_start = *next_start;
-                acc = 0.0;
-                content = false;
-                previous_no_break = false;
-            }
-        }
+    let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
+    let starts = synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words);
+    let mut segs = Vec::with_capacity(starts.len());
+    for start in starts {
+        place(&mut segs, v_pos, start);
     }
-    // Commit the final line, which is also the only line for an empty paragraph.
-    place(&mut segs, v_pos, line_start);
 
     // Encode the paragraph's left margin in col_start (HWPUNIT). Genuine line_seg horzpos
     // stores only this margin, not first-line/hanging indent; measured hanging-indent paragraphs
@@ -1185,6 +1432,65 @@ pub(crate) fn compute_linesegs(
         seg.col_start = ml_hu;
     }
     segs
+}
+
+/// Find WCHAR line origins from shaped advances. Nested-list synthesis uses
+/// the existing glyph rule, while measured body BREAK_WORD can look ahead.
+fn synthesized_line_starts(
+    items: &[InlineItem],
+    tabs: &[crate::tab::TabStop],
+    line_limit_pt: impl Fn(usize) -> f32,
+    wrap_hangul_words: bool,
+) -> Vec<u32> {
+    let word_widths = wrap_hangul_words.then(|| crate::shape::hangul_word_widths(items));
+    let mut starts = vec![0];
+    let mut acc = 0.0f32;
+    let mut content = false;
+    let mut previous_no_break = false;
+    for (item_index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Run(run) => {
+                let fallback;
+                let sources = if let Some(widths) = &word_widths {
+                    &widths[item_index].0
+                } else {
+                    fallback = glyph_source_sequences(run);
+                    &fallback
+                };
+                let mut wchar_offset = 0u32;
+                for (glyph_index, (g, source)) in run.glyphs.iter().zip(sources).enumerate() {
+                    let current_no_break = source_has_no_break_space(source);
+                    let break_allowed = !previous_no_break
+                        && !current_no_break
+                        && !crate::shape::source_is_space(run, source);
+                    let width = word_widths.as_ref().map_or(g.x_advance, |widths| {
+                        widths[item_index].1[glyph_index].max(g.x_advance)
+                    });
+                    if content && acc + width > line_limit_pt(starts.len() - 1) && break_allowed {
+                        starts.push(run.start_wchar.saturating_add(wchar_offset));
+                        acc = 0.0;
+                    }
+                    acc += g.x_advance;
+                    content = true;
+                    previous_no_break = current_no_break;
+                    wchar_offset = wchar_offset.saturating_add(source_wchar_len(source));
+                }
+            }
+            InlineItem::Tab => {
+                acc = crate::tab::next_tab(tabs, acc, TAB_INTERVAL_PT);
+                content = true;
+                previous_no_break = false;
+            }
+            // LINE_BREAK (CharCtrl 10) commits the current line and resumes after the control.
+            InlineItem::LineBreak(next_start) => {
+                starts.push(*next_start);
+                acc = 0.0;
+                content = false;
+                previous_no_break = false;
+            }
+        }
+    }
+    starts
 }
 
 #[cfg(test)]
@@ -1208,12 +1514,369 @@ mod advance_tests {
         assert_eq!(source_wchar_len("\u{1f600}"), 2);
         assert_eq!(source_wchar_len("x\u{301}"), 2);
     }
+
+    /// #643 review: synthesis matches `place_wrapped` when the glyph after an overflowing
+    /// space is small enough to fit the freed width: it still opens a new line. The box holds
+    /// "aa" plus less than one space, so the space overflows and "i" would fit only in the
+    /// space's former width. Skips on a host with no font.
+    #[test]
+    fn synthesis_breaks_after_overflowing_space_before_small_glyph() {
+        use crate::shape::{InlineItem, shape_range};
+        use hwp_model::{HwpChar, Paragraph};
+        let doc = hwp_convert::from_markdown("x\n");
+        let mut store = crate::FontStore::new();
+        let mut warns = crate::RenderIssueAccumulator::new();
+        let width_of = |store: &mut crate::FontStore, chars: Vec<HwpChar>| {
+            let mut warns = crate::RenderIssueAccumulator::new();
+            let mut para = Paragraph {
+                chars,
+                ..Paragraph::default()
+            };
+            para.para_shape = doc.sections[0].paragraphs[0].para_shape;
+            let total = para.wchar_len();
+            shape_range(store, &doc, &para, (0, total), &mut warns)
+                .iter()
+                .map(|i| match i {
+                    InlineItem::Run(r) => r.width_pt,
+                    _ => 0.0,
+                })
+                .sum::<f32>()
+        };
+        let aa = width_of(&mut store, vec![HwpChar::Text('a'), HwpChar::Text('a')]);
+        let space = width_of(&mut store, vec![HwpChar::Text(' ')]);
+        let i = width_of(&mut store, vec![HwpChar::Text('i')]);
+        if aa == 0.0 || space == 0.0 || i == 0.0 || i >= space {
+            return;
+        }
+        // "aa" + (space - tiny): the space overflows, yet "i" fits in the remainder.
+        let room = aa + (space + i) / 2.0;
+        assert!(aa + space > room && aa + i <= room);
+        let mut para = Paragraph {
+            chars: vec![
+                HwpChar::Text('a'),
+                HwpChar::Text('a'),
+                HwpChar::Text(' '),
+                HwpChar::Text('i'),
+            ],
+            ..Paragraph::default()
+        };
+        para.para_shape = doc.sections[0].paragraphs[0].para_shape;
+        let mut v = 0;
+        let segs = super::compute_linesegs(
+            &mut store,
+            &doc,
+            &para,
+            (room * 100.0).floor() as i32,
+            Some(i32::MAX),
+            &mut v,
+            &mut warns,
+        );
+        let starts: Vec<u32> = segs.iter().map(|s| s.text_start).collect();
+        assert_eq!(starts, [0, 3]);
+    }
+
+    #[test]
+    fn synthesis_moves_hangul_words_only_with_break_word() {
+        use crate::layout::tab_width_tests::dummy_glyph_run_with_widths;
+        let items = [dummy_glyph_run_with_widths(
+            "가 나다",
+            &[10.0, 5.0, 10.0, 10.0],
+        )];
+        let mut doc = hwp_convert::from_markdown("x");
+        let para = doc.sections[0].paragraphs[0].clone();
+        let shape = para.para_shape.0 as usize;
+        for (bit, body_height, expected) in [
+            (0, Some(i32::MAX), [0, 2]),
+            (1 << 7, Some(i32::MAX), [0, 3]),
+            (0, None, [0, 3]),
+        ] {
+            let attr = &mut doc.header.para_shapes[shape].attr1;
+            *attr = (*attr & !(1 << 7)) | bit;
+            let lines =
+                super::compute_linesegs_from_items(&doc, &para, 2500, body_height, &mut 0, &items);
+            let starts: Vec<_> = lines.iter().map(|line| line.text_start).collect();
+            assert_eq!(starts, expected, "bit {bit}, body height {body_height:?}");
+        }
+        let punctuated = [dummy_glyph_run_with_widths(
+            "가 나다.",
+            &[10.0, 5.0, 10.0, 10.0, 3.0],
+        )];
+        assert_eq!(
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true),
+            [0, 3]
+        );
+    }
+
+    /// #643 B12 in synthesis: an overflowing ordinary space stays on the line, but a FW_SPACE
+    /// control (shaped from a literal space too) still breaks before it. The box is sized from
+    /// the shaped widths so the boundary character overflows, so no font metric is hard-coded.
+    /// Skips on a host with no font.
+    #[test]
+    fn synthesis_keeps_ordinary_space_but_breaks_before_fw_space() {
+        use crate::shape::{InlineItem, shape_range};
+        use hwp_model::{HwpChar, Paragraph, ctrl_char};
+        let doc = hwp_convert::from_markdown("x\n");
+        let mut store = crate::FontStore::new();
+        let mut warns = crate::RenderIssueAccumulator::new();
+        let starts = |store: &mut crate::FontStore, sep: HwpChar| {
+            let mut warns = crate::RenderIssueAccumulator::new();
+            let mut para = Paragraph {
+                chars: vec![
+                    HwpChar::Text('a'),
+                    HwpChar::Text('a'),
+                    sep,
+                    HwpChar::Text('b'),
+                ],
+                ..Paragraph::default()
+            };
+            para.para_shape = doc.sections[0].paragraphs[0].para_shape;
+            let items = shape_range(store, &doc, &para, (0, 2), &mut warns);
+            let w: f32 = items
+                .iter()
+                .map(|i| match i {
+                    InlineItem::Run(r) => r.width_pt,
+                    _ => 0.0,
+                })
+                .sum();
+            if w == 0.0 {
+                return None;
+            }
+            // Room for "aa" plus a sliver, so the separator overflows.
+            let width = ((w + 0.1) * 100.0).ceil() as i32;
+            let mut v = 0;
+            let segs = super::compute_linesegs(
+                store,
+                &doc,
+                &para,
+                width,
+                Some(i32::MAX),
+                &mut v,
+                &mut warns,
+            );
+            Some(segs.iter().map(|s| s.text_start).collect::<Vec<_>>())
+        };
+        let Some(space) = starts(&mut store, HwpChar::Text(' ')) else {
+            return;
+        };
+        // The space stays on line 1; "b" opens line 2.
+        assert_eq!(space, [0, 3]);
+        let fw = starts(&mut store, HwpChar::CharCtrl(ctrl_char::FW_SPACE)).unwrap();
+        // FW_SPACE breaks before itself, as before B12 (the 1em FW_SPACE may wrap again on
+        // this narrow box, so only the second line start is asserted).
+        assert_eq!(fw.get(1), Some(&2));
+        let _ = &mut warns;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use hwp_model::{Cell, HwpUnit, ids::BorderFillId};
+
+    #[test]
+    fn synthesized_body_width_floors_the_page_then_subtracts_both_margins() {
+        let mut doc = hwp_convert::from_markdown("Intro\n\nParagraph body\n");
+        let section = &mut doc.sections[0];
+        let page = section.paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        page.width.0 = 59528;
+        page.margin_left.0 = 5669;
+        page.margin_right.0 = 5668;
+        let shape = &mut doc.header.para_shapes[section.paragraphs[1].para_shape.0 as usize];
+        shape.margin_left = 2002;
+        shape.margin_right = 4000;
+        shape.indent = 1200;
+
+        synthesize_linesegs(
+            &mut doc,
+            &mut FontStore::new_isolated(),
+            &mut RenderIssueAccumulator::new(),
+        );
+        let lines = &doc.sections[0].paragraphs[1].line_segs;
+        assert!(!lines.is_empty());
+        for line in lines {
+            assert_eq!(
+                (line.col_start, line.seg_width),
+                (1001, 48188 - 1001 - 2000),
+                "floor PAGE_DEF width before the margins, keeping indent out of the cache",
+            );
+        }
+    }
+
+    /// Emulate a saved inline table with the affect-line-spacing flag set.
+    fn set_strip_affect_line_spacing(doc: &mut Document) -> usize {
+        doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .enumerate()
+            .find_map(|(index, para)| {
+                para.controls.iter_mut().find_map(|control| {
+                    let Control::Table(table) = control else {
+                        return None;
+                    };
+                    table
+                        .placement
+                        .as_mut()
+                        .expect("strip placement")
+                        .affect_line_spacing = true;
+                    Some(index)
+                })
+            })
+            .expect("the strip paragraph")
+    }
+
+    /// Rule B11 (#644): a table-only inline anchor's saved line is as tall as the table object
+    /// block and keeps its line spacing, and the next paragraph starts after both. Built from the
+    /// `--section-strips` transform (a 1x3 inline strip at 160% spacing, the #620 T4 shape) with
+    /// an isolated font store; every expectation comes from the IR's own fields, never from
+    /// glyph metrics.
+    #[test]
+    fn an_inline_table_anchor_line_spans_the_table_and_keeps_its_spacing() {
+        let mut doc = hwp_convert::from_markdown("첫 문단\n\n### 1. 절 제목\n\n뒷 문단\n");
+        assert_eq!(
+            hwp_convert::report_blocks::apply_section_strips(&mut doc),
+            1
+        );
+        let strip = set_strip_affect_line_spacing(&mut doc);
+        let mut store = FontStore::new_isolated();
+        let mut warnings = RenderIssueAccumulator::new();
+        synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+        let paras = &doc.sections[0].paragraphs;
+        let block = inline_table_line_height(&paras[strip]).expect("a table-only inline anchor");
+        let Some(Control::Table(table)) = paras[strip].controls.first() else {
+            panic!("strip table first");
+        };
+        let object_h = table.placement.as_ref().expect("strip placement").height;
+        assert_eq!(block, object_h, "no outer margins on the strip");
+        let line = paras[strip].line_segs[0];
+        assert_eq!(line.line_height, block, "the anchor line spans the table");
+        assert_eq!(line.text_height, block);
+        // The saved flag makes the percentage scale the table line itself.
+        let spacing = paragraph_advance(&doc, &paras[strip], block) - block;
+        assert!(spacing > 0, "the strip paragraph has percentage spacing");
+        assert_eq!(
+            line.line_spacing, spacing,
+            "the table line keeps its spacing"
+        );
+        let shape = |p: &Paragraph| &doc.header.para_shapes[p.para_shape.0 as usize];
+        let gap =
+            shape(&paras[strip]).spacing_bottom / 2 + shape(&paras[strip + 1]).spacing_top / 2;
+        assert_eq!(
+            paras[strip + 1].line_segs[0].v_pos,
+            line.v_pos + block + spacing + gap,
+            "the next paragraph starts after the table line and its spacing"
+        );
+    }
+
+    /// Rule A at the body bottom with rule B11's line (#644): when the object block is taller
+    /// than the measured grid (here a stored object height), the anchor line must still fit the
+    /// body or move whole to the next page; fitting only the grid leaves the saved line ending
+    /// below the body.
+    #[test]
+    fn an_inline_table_anchor_line_taller_than_its_grid_fits_the_body() {
+        let mut checked = false;
+        for filler in 20..60 {
+            let mut md = String::new();
+            for i in 0..filler {
+                md.push_str(&format!("본문 {i}\n\n"));
+            }
+            md.push_str("### 1. 절 제목\n\n뒷 문단\n");
+            let mut doc = hwp_convert::from_markdown(&md);
+            hwp_convert::report_blocks::apply_section_strips(&mut doc);
+            let strip = doc.sections[0]
+                .paragraphs
+                .iter()
+                .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+                .expect("strip");
+            for c in &mut doc.sections[0].paragraphs[strip].controls {
+                if let Control::Table(t) = c {
+                    t.placement.as_mut().expect("placement").height = 9000;
+                }
+            }
+            let content_h = {
+                let pg = doc.sections[0]
+                    .section_def()
+                    .and_then(|d| d.page.as_ref())
+                    .expect("page def");
+                body_box(pg, pg.height.0).height_hu
+            };
+            let mut store = FontStore::new_isolated();
+            let mut warnings = RenderIssueAccumulator::new();
+            synthesize_linesegs(&mut doc, &mut store, &mut warnings);
+            let line = doc.sections[0].paragraphs[strip].line_segs[0];
+            assert_eq!(line.line_height, 9000);
+            assert!(
+                line.v_pos + line.line_height <= content_h,
+                "filler={filler}: the anchor line ends at {} below the body ({content_h})",
+                line.v_pos + line.line_height
+            );
+            let grid_fits = {
+                let prev = &doc.sections[0].paragraphs[strip - 1];
+                let last = prev.line_segs.last().expect("prev line");
+                let cursor = last.v_pos + last.line_height + last.line_spacing;
+                cursor > 0 && cursor + 9000 > content_h && cursor + 2268 + 566 <= content_h
+            };
+            checked |= grid_fits && line.v_pos == 0;
+        }
+        assert!(
+            checked,
+            "no filler count put the grid inside and the line outside the body"
+        );
+    }
+
+    /// With the object's affect-line-spacing bit set, the percentage applies to the table line's
+    /// own height (Hangul's re-save of the T4 strip: 2268 at 160% -> 1360).
+    #[test]
+    fn affect_line_spacing_scales_the_table_line_spacing() {
+        let mut doc = hwp_convert::from_markdown("### 1. 절 제목\n\n뒷 문단\n");
+        hwp_convert::report_blocks::apply_section_strips(&mut doc);
+        let strip = set_strip_affect_line_spacing(&mut doc);
+        let para = &doc.sections[0].paragraphs[strip];
+        let block = inline_table_line_height(para).expect("inline anchor");
+        let expected = paragraph_advance(&doc, para, block) - block;
+        assert!(
+            inline_table_affected_spacing(&doc, para, block) == Some(expected),
+            "the set affect-line-spacing flag scales the table line"
+        );
+        assert_eq!(
+            inline_table_line_advance(&doc, para),
+            Some(block + expected)
+        );
+        let mut cleared = doc.clone();
+        for c in &mut cleared.sections[0].paragraphs[strip].controls {
+            if let Control::Table(t) = c {
+                t.placement.as_mut().expect("placement").affect_line_spacing = false;
+            }
+        }
+        let para = &cleared.sections[0].paragraphs[strip];
+        let metrics = paragraph_metrics(&cleared, para);
+        assert_eq!(
+            inline_table_line_advance(&cleared, para),
+            Some(block + metrics.advance - metrics.height)
+        );
+    }
+
+    #[test]
+    fn saved_generic_list_width_uses_container_geometry() {
+        let mut header = [0; 20];
+        header[8..10].copy_from_slice(&283_u16.to_le_bytes());
+        header[10..12].copy_from_slice(&283_u16.to_le_bytes());
+        header[16..20].copy_from_slice(&22_936_i32.to_le_bytes());
+        assert_eq!(
+            saved_generic_list_width(*b"gso ", &header, 50_000),
+            Some(22_368)
+        );
+        header[8..12].copy_from_slice(&42_520_i32.to_le_bytes());
+        for id in [*b"head", *b"foot"] {
+            assert_eq!(saved_generic_list_width(id, &header, 50_000), Some(42_520));
+        }
+    }
 
     /// Because fill_nested accumulates v_pos within each cell, a cell's line block with N paragraphs
     /// is the last paragraph's line block alone.
@@ -1560,6 +2223,98 @@ mod tests {
         assert_eq!(saved_body_cursor(&plain, 300), Some(height + 300));
         assert!(height > 1300, "the table reaches below the text line");
     }
+
+    /// Rule B11 (#644) is a body rule: a kept table-only inline anchor inside a nested list
+    /// (a cell) keeps the pre-#644 reading, the larger of the measured table and the saved line
+    /// block, with no B11 line spacing, while the body reading takes the B11 line advance.
+    #[test]
+    fn b11_reads_body_anchors_only_never_nested_list_paragraphs() {
+        let mut inner = table_with(cell_with(&[0]));
+        inner.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            height: 3000,
+            ..Default::default()
+        });
+        let height = table_height(&inner);
+        let mut anchor = Paragraph {
+            line_segs: vec![LineSeg {
+                line_spacing: 1800,
+                ..seg(0, 3000)
+            }],
+            ..Default::default()
+        };
+        anchor.controls.push(Control::Table(inner));
+        assert!(
+            inline_table_line_height(&anchor).is_some(),
+            "a B11 anchor shape"
+        );
+        assert_eq!(
+            saved_list_cursor(&anchor, 0),
+            Some(height.max(3000)),
+            "nested lists keep the pre-#644 reading"
+        );
+        assert_eq!(
+            saved_body_cursor(&anchor, 0),
+            Some(4800),
+            "the body reading takes the B11 line advance"
+        );
+    }
+
+    /// A kept body anchor that ahwp saved before #644 still carries the font line height (1000)
+    /// under a taller inline table block (3000); an edit that continues the flow after it must
+    /// start below the table, never inside it.
+    #[test]
+    fn a_kept_pre_b11_anchor_line_still_clears_its_table() {
+        let mut inner = table_with(cell_with(&[0]));
+        inner.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            height: 3000,
+            ..Default::default()
+        });
+        let mut anchor = Paragraph {
+            line_segs: vec![LineSeg {
+                line_spacing: 600,
+                ..seg(500, 1000)
+            }],
+            ..Default::default()
+        };
+        anchor.controls.push(Control::Table(inner));
+        assert!(
+            inline_table_line_height(&anchor).is_some(),
+            "a B11 anchor shape"
+        );
+        let cursor = saved_body_cursor(&anchor, 300).expect("cursor");
+        assert!(
+            cursor >= 500 + 3000 + 300,
+            "the next paragraph starts at {cursor}, inside the table that ends at 3500"
+        );
+    }
+
+    /// A line break or tab makes a table-only paragraph more than one line, so B11 (one saved
+    /// table line) does not apply on either the synthesis or the layout side.
+    #[test]
+    fn a_line_break_or_tab_takes_a_table_paragraph_off_b11() {
+        let mut inner = table_with(cell_with(&[0]));
+        inner.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            height: 3000,
+            ..Default::default()
+        });
+        let mut anchor = Paragraph::default();
+        anchor.controls.push(Control::Table(inner));
+        assert!(inline_table_line_height(&anchor).is_some());
+        let mut broken = anchor.clone();
+        broken.chars.push(hwp_model::HwpChar::CharCtrl(
+            hwp_model::ctrl_char::LINE_BREAK,
+        ));
+        assert_eq!(inline_table_line_height(&broken), None, "line break");
+        let mut tabbed = anchor;
+        tabbed.chars.push(hwp_model::HwpChar::InlineCtrl {
+            code: hwp_model::ctrl_char::TAB,
+            payload: vec![0; 12],
+        });
+        assert_eq!(inline_table_line_height(&tabbed), None, "tab");
+    }
 }
 
 /// Regression coverage for #426: an anchor prepass that stops before it collected every
@@ -1677,6 +2432,57 @@ mod anchor_prepass_tests {
             synthesize_linesegs_with_prepass_page_limit(doc, &mut store, &mut warnings, page_limit)
                 .expect("a floating-table section runs the prepass");
         (anchors, warnings.finish())
+    }
+
+    /// Rule B11 (#644) in a floating-table section, which takes its anchors from the cacheless
+    /// prepass: a table-only inline anchor whose object block (here a stored 9000 height over a
+    /// one-row strip) does not fit below its entry moves whole to the next page, and its line
+    /// moves with it. The synthesized line must start that page, never end below the body.
+    #[test]
+    fn a_floating_section_moves_an_unfitting_b11_line_with_its_table() {
+        let mut moved = false;
+        for filler in 20..40 {
+            let mut md = String::new();
+            for i in 0..filler {
+                md.push_str(&format!("본문 {i}\n\n"));
+            }
+            md.push_str("### 1. 절 제목\n\n뒷 문단\n");
+            let mut doc = hwp_convert::from_markdown(&md);
+            hwp_convert::report_blocks::apply_section_strips(&mut doc);
+            doc.sections[0].paragraphs[0]
+                .controls
+                .push(Control::Table(floating_table(1, 1000)));
+            let strip = doc.sections[0]
+                .paragraphs
+                .iter()
+                .position(|p| inline_table_line_height(p).is_some())
+                .expect("strip");
+            for c in &mut doc.sections[0].paragraphs[strip].controls {
+                if let Control::Table(t) = c {
+                    t.placement.as_mut().expect("placement").height = 9000;
+                }
+            }
+            let content_h = {
+                let pg = doc.sections[0]
+                    .section_def()
+                    .and_then(|d| d.page.as_ref())
+                    .expect("page def");
+                body_box(pg, pg.height.0).height_hu
+            };
+            let (anchors, _) = synthesize_complete(&mut doc);
+            assert!(anchors.section_complete(0));
+            let line = doc.sections[0].paragraphs[strip].line_segs[0];
+            assert_eq!(line.line_height, 9000);
+            assert!(
+                line.v_pos + line.line_height <= content_h,
+                "filler={filler}: the B11 line ends at {} below the body ({content_h})",
+                line.v_pos + line.line_height
+            );
+            if line.v_pos == 0 && line.flags & 0x1 != 0 {
+                moved = true;
+            }
+        }
+        assert!(moved, "no filler count moved the B11 line to a new page");
     }
 
     /// Ordinary complete pass: measured anchors drive the section, including the page-top anchor

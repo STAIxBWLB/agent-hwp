@@ -162,6 +162,7 @@ fn parse_paragraph(
     let mut last_shape: Option<u16> = None;
 
     loop {
+        let remaining = *reader.get_ref();
         let event = next_event(reader)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
@@ -233,6 +234,11 @@ fn parse_paragraph(
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"tbl ");
                         para.controls.push(Control::Table(table));
                     }
+                    b"chart" => {
+                        let chart = parse_chart_control(reader, e, empty, remaining)?;
+                        push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"chrt");
+                        para.controls.push(Control::Generic(chart));
+                    }
                     b"equation" => {
                         let eq = parse_equation(reader, e, empty)?;
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"eqed");
@@ -243,10 +249,11 @@ fn parse_paragraph(
                             extras: Vec::new(),
                             raw_children: Vec::new(),
                             gso_shapes: Vec::new(),
-                            equation: Some(eq),
+                            equation: Some(Box::new(eq)),
                             column_def: None,
                             caption: None,
                             hwpx_raw_xml: None,
+                            chart: None,
                             container_box: None,
                         }));
                     }
@@ -285,6 +292,7 @@ fn parse_paragraph(
                             column_def: None,
                             caption: None,
                             hwpx_raw_xml: None,
+                            chart: None,
                             container_box: None,
                         };
                         if let Some(kind) = shape_kind(&name) {
@@ -312,6 +320,15 @@ fn parse_paragraph(
                             // the original reader's subtree.
 
                             let raw = capture_element(reader, e, empty)?;
+                            if name == b"switch" && !empty {
+                                let len = remaining.len() - reader.get_ref().len();
+                                let original = String::from_utf8_lossy(&remaining[..len]);
+                                if let Some(chart) = parse_chart_switch(original.trim_start())? {
+                                    push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"chrt");
+                                    para.controls.push(Control::Generic(chart));
+                                    continue;
+                                }
+                            }
                             if !empty {
                                 let mut raw_reader = Reader::from_str(&raw);
                                 // Consume the capture's first event, the container start tag.
@@ -751,6 +768,16 @@ fn parse_ctrl(
                 // InlineCtrl(4).
                 if name.as_slice() == b"fieldBegin" {
                     let ty = attr(e, "type").unwrap_or_default();
+                    // A memo anchor carries its body inline (hp:subList). Keep the whole element
+                    // verbatim for same-format re-emission and lower the body into
+                    // paragraph_lists for text views; the field stays %unk like HWP5 stores it.
+                    if ty == "MEMO" && matches!(event, Event::Start(_)) {
+                        let raw = capture_element(reader, e, false)?;
+                        let generic = parse_memo_field(&raw, warnings)?;
+                        push_ext_ctrl(para, wchar_pos, 3, *b"%unk");
+                        para.controls.push(Control::Generic(generic));
+                        continue;
+                    }
                     let ctrl_id = hwp_convert::field::field_ctrl_id_from_owpml(&ty);
                     let fname = attr(e, "name").unwrap_or_default();
                     // For Start, read Command from the hp:parameters child; self-closing elements have
@@ -782,6 +809,7 @@ fn parse_ctrl(
                         column_def: None,
                         caption: None,
                         hwpx_raw_xml: None,
+                        chart: None,
                         container_box: None,
                     };
                     push_ext_ctrl(para, wchar_pos, 3, ctrl_id);
@@ -819,6 +847,7 @@ fn parse_ctrl(
                         column_def: None,
                         caption: None,
                         hwpx_raw_xml: None,
+                        chart: None,
                         container_box: None,
                     };
                     push_ext_ctrl(para, wchar_pos, 22, *b"bokm");
@@ -868,6 +897,7 @@ fn parse_ctrl(
                     column_def,
                     caption: None,
                     hwpx_raw_xml: None,
+                    chart: None,
                     container_box: None,
                 };
                 // parse_col_pr has already consumed a colPr subtree.
@@ -883,6 +913,61 @@ fn parse_ctrl(
         }
     }
     Ok(())
+}
+
+/// Lowers a captured `<hp:fieldBegin type="MEMO">` element: the Command string into HWP5-style
+/// field command data, the `hp:subList` paragraphs into `paragraph_lists`, and the element
+/// itself into `hwpx_raw_xml` for verbatim re-emission.
+fn parse_memo_field(raw: &str, warnings: &mut Vec<String>) -> Result<GenericControl> {
+    let mut reader = Reader::from_str(raw);
+    let mut command = None;
+    let mut field_id = None;
+    let mut paragraph_lists = Vec::new();
+    loop {
+        match next_event(&mut reader)? {
+            Event::Start(e) if e.local_name().as_ref().as_bytes() == b"fieldBegin" => {
+                field_id = attr(&e, "id")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|id| *id != 0);
+            }
+            Event::Start(e) if e.local_name().as_ref().as_bytes() == b"stringParam" => {
+                if attr(&e, "name").as_deref() == Some("Command") {
+                    command = Some(read_element_text(&mut reader, b"stringParam")?);
+                }
+            }
+            Event::Start(e) if e.local_name().as_ref().as_bytes() == b"subList" => {
+                paragraph_lists.push(read_sub_list(&mut reader, warnings)?);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let data = command
+        .as_deref()
+        .map(|c| {
+            if let Some(id) = field_id
+                && let Some(memo) = hwp_model::memo::parse_memo_command(c)
+                && u16::try_from(c.encode_utf16().count()).is_ok()
+            {
+                return hwp_convert::field::make_memo_command_data(c, id, memo.number);
+            }
+            hwp_convert::field::make_field_command_data(b"%unk", c)
+        })
+        .unwrap_or_default();
+    Ok(GenericControl {
+        ctrl_id: *b"%unk",
+        data,
+        paragraph_lists,
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: Some(raw.to_string()),
+        chart: None,
+        container_box: None,
+    })
 }
 
 /// Reads Command stringParam text from fieldBegin's hp:parameters child through /hp:fieldBegin. Returns
@@ -1674,8 +1759,120 @@ fn collect_shape(
     Ok(())
 }
 
-/// hp:equation: collects the script attribute or hp:script child, hp:sz size and hp:pos position. The
-/// renderer approximates it with a box and text.
+/// Projects the direct chart in Hancom's OOXML chart case. The complete switch,
+/// including the fallback OLE, remains the wrapper used for rewrites.
+fn parse_chart_switch(raw: &str) -> Result<Option<GenericControl>> {
+    let mut reader = Reader::from_str(raw);
+    let _ = next_event(&mut reader)?;
+    let mut in_chart_case = false;
+    loop {
+        let remaining = *reader.get_ref();
+        match next_event(&mut reader)? {
+            Event::Start(tag)
+                if tag.local_name().as_ref().as_bytes() == b"case"
+                    && attr(&tag, "required-namespace").as_deref()
+                        == Some("http://www.hancom.co.kr/hwpml/2016/ooxmlchart") =>
+            {
+                in_chart_case = true;
+            }
+            ref event @ (Event::Start(ref tag) | Event::Empty(ref tag)) => {
+                let name = tag.local_name();
+                let name = name.as_ref().as_bytes();
+                let empty = matches!(event, Event::Empty(_));
+                if in_chart_case && name == b"chart" {
+                    let mut chart = parse_chart_control(&mut reader, tag, empty, remaining)?;
+                    chart.hwpx_raw_xml = Some(raw.to_owned());
+                    return Ok(Some(chart));
+                }
+                if !empty {
+                    skip_subtree(&mut reader, name)?;
+                }
+            }
+            Event::End(tag) if tag.local_name().as_ref().as_bytes() == b"case" => {
+                in_chart_case = false;
+            }
+            Event::End(_) | Event::Eof => return Ok(None),
+            _ => {}
+        }
+    }
+}
+
+/// Captures placement and the exact wrapper bytes for an HWPX chart.
+fn parse_chart_control(
+    reader: &mut XmlReader<'_>,
+    start: &BytesStart<'_>,
+    empty: bool,
+    remaining: &[u8],
+) -> Result<GenericControl> {
+    let part_id = attr(start, "chartIDRef");
+    let mut placement = hwp_model::GsoPlacement {
+        z_order: attr_i32(start, "zOrder").unwrap_or(0),
+        ..Default::default()
+    };
+    if !empty {
+        loop {
+            let event = next_event(reader)?;
+            match &event {
+                Event::Start(tag) | Event::Empty(tag) => {
+                    let name = tag.local_name();
+                    match name.as_ref().as_bytes() {
+                        b"sz" => {
+                            placement.width = attr_i32(tag, "width").unwrap_or(0).max(0);
+                            placement.height = attr_i32(tag, "height").unwrap_or(0).max(0);
+                        }
+                        b"pos" => {
+                            placement.treat_as_char =
+                                attr(tag, "treatAsChar").as_deref() == Some("1");
+                            placement.flow_with_text =
+                                attr(tag, "flowWithText").as_deref() == Some("1");
+                            placement.horz_offset = attr_offset_i32(tag, "horzOffset").unwrap_or(0);
+                            placement.vert_offset = attr_offset_i32(tag, "vertOffset").unwrap_or(0);
+                            placement.vert_rel_to =
+                                vert_rel_to_code(attr(tag, "vertRelTo").as_deref());
+                            placement.horz_rel_to =
+                                horz_rel_to_code(attr(tag, "horzRelTo").as_deref());
+                        }
+                        _ => (),
+                    }
+                    if matches!(event, Event::Start(_)) {
+                        skip_subtree(reader, name.as_ref().as_bytes())?;
+                    }
+                }
+                Event::End(tag) if tag.local_name().as_ref().as_bytes() == b"chart" => break,
+                Event::Eof => {
+                    return Err(HwpxError::Xml {
+                        entry: "section".into(),
+                        message: "unclosed chart wrapper".into(),
+                    });
+                }
+                _ => (),
+            }
+        }
+    }
+    let len = remaining.len() - reader.get_ref().len();
+    let raw = String::from_utf8_lossy(&remaining[..len])
+        .trim_start()
+        .to_owned();
+    Ok(GenericControl {
+        ctrl_id: *b"chrt",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        chart: Some(Box::new(hwp_model::Chart {
+            placement,
+            part_id,
+            data: None,
+        })),
+        hwpx_raw_xml: Some(raw),
+        container_box: None,
+    })
+}
+
 fn parse_equation(
     reader: &mut XmlReader<'_>,
     start: &BytesStart<'_>,
@@ -1684,9 +1881,39 @@ fn parse_equation(
     let mut script = attr(start, "script").unwrap_or_default();
     let (mut width, mut height, mut x, mut y) = (0i32, 0i32, 0i32, 0i32);
     let mut inline = true;
-    // Preserve unmodeled attributes (character color, baseUnit, equation font, zOrder, body placement,
-    // etc.) raw for round-trips. Exclude id because the writer renumbers it document-wide.
-
+    let mut saw_position = false;
+    let mut placement = hwp_model::GsoPlacement {
+        z_order: attr_i32(start, "zOrder").unwrap_or(0),
+        ..Default::default()
+    };
+    let mut description = None;
+    let mut hwpx_only = start.attributes().flatten().any(|attribute| {
+        !matches!(
+            attribute.key.local_name().as_ref().as_bytes(),
+            b"id"
+                | b"zOrder"
+                | b"numberingType"
+                | b"textWrap"
+                | b"textFlow"
+                | b"lock"
+                | b"dropcapstyle"
+                | b"script"
+                | b"lineMode"
+                | b"baseUnit"
+                | b"textColor"
+                | b"baseLine"
+                | b"version"
+                | b"font"
+        )
+    }) || [
+        ("numberingType", &["EQUATION"][..]),
+        ("textWrap", &["TOP_AND_BOTTOM"][..]),
+        ("textFlow", &["BOTH_SIDES"][..]),
+        ("lock", &["0"][..]),
+        ("dropcapstyle", &["None"][..]),
+    ]
+    .into_iter()
+    .any(|(key, values)| attr(start, key).is_some_and(|value| !values.contains(&value.as_str())));
     let raw_attrs = raw_attrs_except(start, b"id");
     let mut raw_props = Vec::new();
     if !empty {
@@ -1701,17 +1928,55 @@ fn parse_equation(
                         b"sz" => {
                             width = attr_i32(e, "width").unwrap_or(width);
                             height = attr_i32(e, "height").unwrap_or(height);
+                            hwpx_only |= ["widthRelTo", "heightRelTo"]
+                                .into_iter()
+                                .any(|key| attr(e, key).is_some_and(|value| value != "ABSOLUTE"));
+                            hwpx_only |= attr(e, "protect").is_some_and(|value| value != "0");
                             raw_props.push(capture_element(reader, e, is_empty_el)?);
                         }
                         b"pos" => {
+                            saw_position = true;
                             inline = attr(e, "treatAsChar").as_deref() == Some("1");
                             x = attr_offset_i32(e, "horzOffset").unwrap_or(0);
                             y = attr_offset_i32(e, "vertOffset").unwrap_or(0);
+                            placement.affect_line_spacing =
+                                attr(e, "affectLSpacing").as_deref() == Some("1");
+                            placement.flow_with_text =
+                                attr(e, "flowWithText").as_deref() == Some("1");
+                            placement.vert_rel_to =
+                                vert_rel_to_code(attr(e, "vertRelTo").as_deref());
+                            placement.horz_rel_to =
+                                horz_rel_to_code(attr(e, "horzRelTo").as_deref());
+                            placement.vert_align = align_code(attr(e, "vertAlign").as_deref());
+                            placement.horz_align = align_code(attr(e, "horzAlign").as_deref());
+                            hwpx_only |=
+                                attr(e, "holdAnchorAndSO").is_some_and(|value| value != "0");
+                            hwpx_only |= attr(e, "allowOverlap").as_deref() != Some("0")
+                                || attr(e, "vertRelTo").as_deref() != Some("PARA")
+                                || attr(e, "horzRelTo").as_deref() != Some("PARA")
+                                || attr(e, "vertAlign").as_deref() != Some("TOP")
+                                || attr(e, "horzAlign").as_deref() != Some("LEFT");
                             raw_props.push(capture_element(reader, e, is_empty_el)?);
                         }
-                        // Also preserve other common children such as outMargin/caption/shapeComment
-                        // raw.
-                        _ => raw_props.push(capture_element(reader, e, is_empty_el)?),
+                        b"outMargin" => {
+                            placement.out_margins = ["left", "right", "top", "bottom"]
+                                .map(|name| attr_margin_u16(e, name));
+                            raw_props.push(capture_element(reader, e, is_empty_el)?);
+                        }
+                        b"shapeComment" if is_start => {
+                            let raw = capture_element(reader, e, false)?;
+                            // Re-read just this element so the exact XML remains in raw_props.
+                            let mut comment = XmlReader::from_str(&raw);
+                            if matches!(next_event(&mut comment)?, Event::Start(_)) {
+                                description =
+                                    Some(read_element_text(&mut comment, b"shapeComment")?);
+                            }
+                            raw_props.push(raw);
+                        }
+                        _ => {
+                            hwpx_only = true;
+                            raw_props.push(capture_element(reader, e, is_empty_el)?);
+                        }
                     }
                 }
                 Event::End(e) if e.local_name().as_ref().as_bytes() == b"equation" => break,
@@ -1720,6 +1985,25 @@ fn parse_equation(
             }
         }
     }
+    placement.width = width;
+    placement.height = height;
+    placement.treat_as_char = inline;
+    placement.horz_offset = x;
+    placement.vert_offset = y;
+    // Only the inline, flowing placement was measured in the paired fixtures.
+    hwpx_only |= !saw_position
+        || !inline
+        || !placement.flow_with_text
+        || placement.affect_line_spacing
+        || attr(start, "textWrap").as_deref() != Some("TOP_AND_BOTTOM");
+    let color = attr(start, "textColor").map_or(0, |value| {
+        if value.starts_with('#') {
+            parse_color(&value)
+        } else {
+            u32::MAX
+        }
+    });
+    hwpx_only |= color == u32::MAX;
     Ok(Equation {
         script: script.trim().to_string(),
         width,
@@ -1727,6 +2011,17 @@ fn parse_equation(
         inline,
         x,
         y,
+        props: u32::from(attr(start, "lineMode").as_deref() == Some("LINE")),
+        base_unit: attr_u32(start, "baseUnit").unwrap_or(0),
+        text_color: if color == u32::MAX { 0 } else { color },
+        baseline: attr(start, "baseLine")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+        version: attr(start, "version").filter(|value| !value.is_empty()),
+        font_name: attr(start, "font").filter(|value| !value.is_empty()),
+        placement: Some(placement),
+        description,
+        hwpx_only,
         raw_attrs,
         raw_props,
     })

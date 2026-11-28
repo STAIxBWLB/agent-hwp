@@ -27,6 +27,7 @@
 - [`ahwp slots`](#ahwp-slots)
 - [`ahwp fill`](#ahwp-fill)
 - [`ahwp validate`](#ahwp-validate)
+- [`ahwp redact`](#ahwp-redact)
 - [`ahwp lint`](#ahwp-lint)
 - [`ahwp certify`](#ahwp-certify)
 - [`ahwp corpus`](#ahwp-corpus)
@@ -62,6 +63,8 @@
 | `--preview` |  |  | 본문 파싱 없이 PrvText 미리보기만 출력 |
 | `--with-header-footer` |  |  | 머리말/꼬리말 텍스트도 추출에 포함 (기본: 제외) |
 | `--with-hidden` |  |  | 숨은 설명 텍스트도 추출에 포함 (기본: 제외) |
+| `--with-memos` |  |  | 본문 뒤에 문서의 메모를 덧붙여 출력: 번호, 메모가 달린 글자, UTC 작성 시각, 내용 (plain/markdown). 작성자는 --memo-authors를 함께 줄 때만 출력 |
+| `--memo-authors` |  |  | --with-memos와 함께, 각 메모의 작성자(계정 이름)도 출력 |
 | `--with-segments` |  |  | 각 출력 문자 범위의 원본 좌표를 한 줄 JSON 봉투로 함께 출력. 버전은 --segments로 고른다 — v1은 markdown 전용, v2는 --format json도 받는다 |
 | `--segments` | `v1` \| `v2` | `v1` | --with-segments 봉투 버전. v1은 바이트가 고정된 v0.8.x 봉투(markdown 전용), v2는 7종 세그먼트·안정 id·세그먼트별 스타일을 담고 markdown과 json에서 쓸 수 있다 |
 | `--password` | `<PASSWORD>` |  | 명령줄에서 직접 입력할 암호 |
@@ -92,7 +95,7 @@
 | `--out-dir` | `<OUT_DIR>` |  | 여러 입력의 출력 디렉터리 (파일명은 "<스템>.<확장자>", --to 필요) |
 | `--to` | `hwp` \| `hwpx` \| `md` \| `json` \| `html` \| `pdf` \| `odt` \| `txt` \| `csv` \| `docx` |  | 출력 포맷 (생략 시 확장자에서 추론) |
 | `--strict` |  |  | 변환 중 보존 불가능한(opaque) 데이터 발견 시 실패 처리 |
-| `--loss-report` | `<LOSS_REPORT>` |  | typed 보존 ledger(hwp-preservation-report-v1)를 JSON으로 기록 — 무손실 성공 시에도 작성 (단일 입력 전용). 보존 검사는 hwp/hwpx 출력에서만 실행되므로 그 외 포맷(docx, md 등)에서는 항상 빈 ledger |
+| `--loss-report` | `<LOSS_REPORT>` |  | typed 보존 ledger(hwp-preservation-report-v1)를 JSON으로 기록 — 무손실 성공 시에도 작성 (단일 입력 전용). 보존 검사는 hwp/hwpx 출력에서만 실행되므로 그 외 포맷(docx, md 등)의 ledger에는 레거시(HWPML, HWP 3.x) 리더가 생략한 내용만 남는다 |
 | `--preserve-layout` |  |  | 줄 배치 캐시 보존 (무수정 왕복 전용 — 한글은 내용과 어긋난 줄 배치를 변조로 판정하므로 기본은 제거) |
 | `--embed-bin` |  |  | JSON 출력 시 첨부 바이너리(이미지)를 base64로 임베드 (자급식 JSON) |
 | `--media-dir` | `<MEDIA_DIR>` |  | (md) 이미지 추출 디렉터리 — 기본 "<출력스템>.media". 상대경로는 출력 파일 기준으로 해석하고 링크는 입력한 경로 그대로 쓴다 (예: figs) |
@@ -182,6 +185,9 @@
 | `--notice-foot` | `<NOTICE_FOOT>` |  | 공고문 꼬리 블록 "키=값" (키: 공고일자\|발신명의, 반복 가능) |
 | `--press-head` | `<PRESS_HEAD>` |  | 보도자료 머리 블록 "키=값" (키: 기관명\|보도시점\|배포일\|담당부서\|담당자\|연락처, 반복 가능) |
 | `--table-placement` | `inline` \| `floating` |  | 표 배치: inline은 글자처럼 취급(기존 동작), floating은 문단에 고정해 긴 표가 페이지를 넘어 나뉠 수 있게 함. 입력이 만드는 모든 표에 적용, 그림은 영향 없음. 생략 시 기존 기본(명시적 배치 없음) |
+| `--section-strips` |  |  | 번호 붙은 3수준 제목(`### N. 제목`)을 1x3 절 띠 표로 바꾼다: 음영 번호 칸, 여백 칸, 아래 테두리 제목 칸. `cat --format markdown`에서 같은 제목으로 읽힌다. markdown 입력 전용, 기본 꺼짐 |
+| `--toc` |  |  | `##`·`###` 제목(개요 2·개요 3 스타일, `#` 제목은 제외)을 나열한 앞쪽 목차를 넣고, 쪽 번호는 레이아웃 계산으로 채운다. 본문 쪽 번호는 목차 다음 쪽에서 1부터 다시 시작한다. 쪽 나눔은 글꼴에 따라 달라지므로 --font-dir(또는 HWP_FONT_DIR)로 문서 글꼴을 지정한다. markdown 입력 전용, 기본 꺼짐 |
+| `--font-dir` | `<FONT_DIR>` |  | --toc용 폰트 디렉터리: 목차 레이아웃 계산과, .hwp 출력이면 줄 캐시 합성·미리보기에 씀 (반복 가능, HWP_FONT_DIR보다 우선) |
 
 ## `ahwp compose`
 
@@ -368,6 +374,24 @@ TemplateSpec/Data v1에서 typed native HWP/HWPX 생성
 |---|---|---|---|
 | `<FILE>` |  |  | 대상 HWP/HWPX 파일 |
 | `--json` |  |  | JSON으로 출력 |
+
+## `ahwp redact`
+
+개인정보(주민등록번호·전화·이메일·카드·계좌·여권·운전면허번호)를 글자 수와 구분자를 그대로 둔 채 마스킹 — 레이아웃이 움직이지 않음. 출력은 입력과 같은 형식이며 보고서와 stderr에는 검출 값이 절대 들어가지 않음. 마스킹할 값이 없으면 검증된 사본을 게시
+
+**사용법:** `ahwp redact [OPTIONS] --output <OUTPUT> <INPUT>`
+
+| 인자/플래그 | 값 | 기본값 | 설명 |
+|---|---|---|---|
+| `<INPUT>` |  |  | 입력 .hwp/.hwpx 파일 |
+| `-o, --output` | `<OUTPUT>` |  | 출력 경로 (입력과 같은 형식) |
+| `--only` | `<ONLY>` |  | 이 범주만 검출 (쉼표 구분 또는 반복): rrn, phone, email, card, account, passport, driver (반복 가능) |
+| `--exclude` | `<EXCLUDE>` |  | 이 범주는 건너뜀 (쉼표 구분 또는 반복) (반복 가능) |
+| `--mask-char` | `<MASK_CHAR>` | `*` | 마스킹 문자: 영문자·숫자·공백·구분자가 아닌 BMP 문자 하나 |
+| `--strict-accounts` | `true` \| `false` | `true` | 계좌번호는 같은 문단·표 행·열 머리글에 은행/계좌 표지가 있어야 검출 — false면 계좌 모양 숫자를 모두 마스킹 |
+| `--report` | `<REPORT>` |  | 검출 값이 없는 hwp-redact-report-v1 JSON을 이 경로에 기록 |
+| `--dry-run` |  |  | 검출·기록·검증까지 한 임시 출력을 게시하지 않음 — --report가 없으면 보고서를 stdout으로 출력 |
+| `--verify` |  |  | 출력을 다시 읽어 마스킹된 문서와 비교까지 수행 |
 
 ## `ahwp lint`
 

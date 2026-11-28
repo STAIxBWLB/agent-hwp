@@ -155,6 +155,8 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
             }
             push_newline(out);
         }
+        // A memo's body is an annotation, not document text: `cat --with-memos` lists it.
+        Control::Generic(g) if crate::memo::is_memo_anchor(g) => {}
         Control::Generic(g) => {
             if let Some(caption) = g
                 .caption
@@ -314,6 +316,7 @@ mod tests {
             column_def: None,
             caption: Some(caption(CaptionSide::Top, "shape caption")),
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         });
         let mut out = String::new();

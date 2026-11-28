@@ -124,7 +124,7 @@ The package family (auxiliary files only, `templates.rs`):
 **Audit point:** `FULL_XMLNS` declares fifteen namespaces but only `hp`, `hs`, `hc`, `hh`, `dc` and
 `opf` (plus `ha` and `config` in settings) actually emit elements. `hp10`, `hhs`, `hm`, `hpf`,
 `ooxmlchart`, `hwpunitchar` and `epub` are **declared but emit nothing**, meaning we generate no 2016
-extensions, history, master pages or charts (see §5, unimplemented).
+extensions, history, or master pages (see §5). Native charts use a DrawingML part.
 
 ---
 
@@ -155,7 +155,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 | `secPr` | `p` | (children pagePr, margin) | `ExtCtrl(2,secd)` plus `SectionDef` | partial (grid, note and border ignored) | :136 → `parse_sec_pr` :312 |
 | `ctrl` | `p` | (dispatched per child) | - | recursive | :149 → `parse_ctrl` :504 |
 | `tbl` | `p` | rowCnt, colCnt, cellSpacing, pageBreak, repeatHeader, noAdjust, borderFillIDRef, zOrder | `ExtCtrl(11,tbl )` plus `Table` | semantic | :154 → `parse_table` :691 |
-| `equation` | `p` | script plus sz and pos | `ExtCtrl(11,eqed)` plus `Generic{equation}` | partial (the script verbatim only) | :159 → `parse_equation` :1130 |
+| `equation` | `p` | Script, placement and equation metadata | `ExtCtrl(11,eqed)` + `Generic{equation}` | IR + raw XML | `parse_equation` |
 | `linesegarray` | `p` | lineseg* | `para.line_segs` | semantic | :173 → `parse_linesegs` :1255 |
 | `pic` | `p` | zOrder (on the start tag) plus children | `ExtCtrl(11,gso )` plus `Picture` | semantic | :178 → `parse_picture` :889 |
 | `rect`/`ellipse`/`line`/`polygon`/`curve`/`arc` | `p` | (shape geometry) | `ExtCtrl(11,ctrl_id)` plus `Generic{gso_shapes}` | semantic | :191 → `collect_shape` :995 (`shape_kind` :981) |
@@ -181,7 +181,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 
 | Element | ctrl_id/code | Attributes read | IR target | Status | Evidence |
 |---|---|---|---|---|---|
-| `fieldBegin` | (type → id) / 3 | type, name, the Command child | `Generic` plus CTRL_DATA (0x0057) | semantic | :516 |
+| `fieldBegin` | (type → id) / 3 | type, name, the Command child | `Generic` plus CTRL_DATA (0x0057); `type="MEMO"` is kept raw with its `subList` body and re-emitted verbatim ([07](07-hangul-compat-rules.md) L2) | semantic | :516 |
 | `fieldEnd` | - / 4 | (LIFO matching) | `InlineCtrl(4)` with the reversed ctrl_id | semantic | :550 |
 | `bookmark` | `bokm` / 22 | name | `Generic` plus the name in CTRL_DATA | semantic | :562 |
 | `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | partial (colSz and colLine uncollected) | :586 → `parse_col_pr` :377 |
@@ -303,7 +303,7 @@ pic, shape and equation contexts.
 - **fallback preserved**: the `_ =>` arm of `parse_paragraph` (`section.rs:191`) and the `other` arm
   of `parse_ctrl` (`:597`) wrap an unsupported element in a `GenericControl` (using the first four
   bytes of the original local name as the ctrl_id) and recursively collect its `subList` paragraphs.
-  **The text survives**, but object-specific properties (chart data, OLE and so on) are discarded. On
+  **The text survives**, but object-specific properties (OLE and other unsupported object data) are discarded. On
   write, with neither gso_shapes nor paragraph_lists, it is dropped (§4, §5).
 - **skip (information loss)**: uninteresting elements are discarded with `_ => {}` (ignoring the
   event) or `skip_subtree` (consuming the whole subtree). Every row marked **skip** in tables G and H
@@ -404,7 +404,7 @@ approximation, so it is **lost in an hwpx → hwpx round-trip**.
 
 | Object/element | Current handling | Evidence |
 |---|---|---|
-| `hp:chart` (ooxmlchart) | read fallback (no text) → write DROP | namespace declared only (§2) |
+| `hp:chart` | Resolves `chartIDRef` as a package path or legacy OPF ID. Retains the original chart part and Hancom chart switch, including its fallback | ECMA-376 Part 1 §21.2. macOS Hancom saved file and path-reference experiment (#618 AC4) |
 | OLE objects (`hp:ole` and so on) | read fallback → write DROP | `collect_sub_lists` :933 → DROP `write/section.rs:364` |
 | `hp:video` and media | read fallback → write DROP | likewise |
 | `hp:container` (grouped objects) | read fallback (subList text only) → write DROP | :191 → :364 |
@@ -420,7 +420,7 @@ ignored** by read; `collect_sub_lists` places their child `subList` paragraphs i
 `GenericControl.paragraph_lists`, so *the text does reach the IR*. On write, however, that Generic has
 no gso_shapes and no known ctrl_id, so it ends at
 `Control::Generic(g) => warnings.push("DROP...")` (`write/section.rs:364`) and the collected text
-disappears with it. `chart`, `ole` and `video` have no text at all and are lost completely.
+disappears with it. `ole` and `video` have no text at all and are lost completely.
 
 ---
 
@@ -491,7 +491,7 @@ was compared one to one against the tables in §3.
 
 ### Summary of the input to gap document 12
 
-**Unimplemented (missing on both sides):** chart, ole, video, container, textart, formObject,
+**Unimplemented (missing on both sides):** ole, video, container, textart, formObject,
 compose/dutmal, master pages (hm master-page) and edit history (hhs). For container, textart,
 formObject and compose, read preserves only the text as a fallback, which write then drops.
 

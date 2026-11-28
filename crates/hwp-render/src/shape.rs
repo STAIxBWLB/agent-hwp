@@ -61,6 +61,10 @@ pub struct ShapedRun {
     pub text: String,
     /// 이 런의 첫 글자 WCHAR 위치 (줄바꿈 시 글리프→WCHAR 매핑용 — lineseg 합성).
     pub start_wchar: u32,
+    /// True for the run that carries a FW_SPACE (31) control. It is shaped from a literal space,
+    /// so its source text alone cannot tell it from an ordinary space (rule B12 covers only the
+    /// latter).
+    pub(crate) fw_space: bool,
 }
 
 impl ShapedRun {
@@ -128,6 +132,7 @@ impl ShapedRun {
             width_pt,
             text,
             start_wchar: self.start_wchar + wchar_offset,
+            fw_space: self.fw_space,
         }
     }
 }
@@ -157,6 +162,15 @@ pub(crate) fn glyph_source_sequences(run: &ShapedRun) -> Vec<String> {
 /// and synthesized-line-segment paths can suppress both adjacent wrap points.
 pub(crate) fn source_has_no_break_space(source: &str) -> bool {
     source.contains('\u{00a0}')
+}
+
+/// Returns true when a shaped source cluster of `run` is an ordinary space (U+0020 text, not a
+/// FW_SPACE control, which is shaped from a literal space too). Hancom-authored caches almost never
+/// start a line with one (0 of 100 genuine HWPX line starts, 14 of 504 HWP5, #643), and
+/// Hancom's PDF of the T4 HWPX keeps the overflowing space at the line end, so a space never
+/// opens a new line here.
+pub(crate) fn source_is_space(run: &ShapedRun, source: &str) -> bool {
+    !run.fw_space && !source.is_empty() && source.chars().all(|c| c == ' ')
 }
 
 fn sources_from_clusters(text: &str, infos: &[rustybuzz::GlyphInfo]) -> Vec<String> {
@@ -217,6 +231,57 @@ pub enum InlineItem {
     /// 강제 줄바꿈 (CharCtrl LINE_BREAK=10) — 같은 문단 안에서 줄을 나눈다(코드블록 등).
     /// 값 = 줄바꿈 다음 줄이 시작하는 WCHAR 위치(lineseg 합성의 text_start용).
     LineBreak(u32),
+}
+
+/// Hancom's BREAK_WORD setting moves a whitespace-delimited Hangul word to the next line
+/// before falling back to glyph breaks when the word is wider than a fresh line (#643).
+pub(crate) fn wraps_at_hangul_words(doc: &Document, para: &Paragraph) -> bool {
+    doc.header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .is_some_and(|shape| !shape.break_non_latin_keep_word())
+}
+
+/// Return glyph sources and the width at each recognized word's first glyph.
+/// Carry the start across style runs so changing a character style cannot invent a boundary.
+pub(crate) fn hangul_word_widths(items: &[InlineItem]) -> Vec<(Vec<String>, Vec<f32>)> {
+    let mut widths: Vec<_> = items
+        .iter()
+        .map(|item| match item {
+            InlineItem::Run(run) => (glyph_source_sequences(run), vec![0.0; run.glyphs.len()]),
+            _ => (Vec::new(), Vec::new()),
+        })
+        .collect();
+    let mut at_boundary = true;
+    let mut word: Option<(usize, usize)> = None;
+    for (item_index, item) in items.iter().enumerate() {
+        let InlineItem::Run(run) = item else {
+            word = None;
+            at_boundary = true;
+            continue;
+        };
+        for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+            let source = &widths[item_index].0[glyph_index];
+            if !source.is_empty() && source.chars().all(|c| ('가'..='힣').contains(&c)) {
+                if at_boundary {
+                    word = Some((item_index, glyph_index));
+                }
+                if let Some((run_index, start)) = word {
+                    widths[run_index].1[start] += glyph.x_advance;
+                }
+                at_boundary = false;
+            } else {
+                at_boundary = source_is_space(run, source);
+                if let Some((run_index, start)) = word.take()
+                    && !at_boundary
+                {
+                    // A mixed-script token is outside the measured Hangul cases.
+                    widths[run_index].1[start] = 0.0;
+                }
+            }
+        }
+    }
+    widths
 }
 
 /// 유니코드 → HWP 7언어 슬롯 분류 (U3 — 경계 문자는 실측 보정 예정).
@@ -627,6 +692,7 @@ fn fw_space_run(
         g.x_advance = em;
     }
     run.width_pt = em * run.glyphs.len() as f32;
+    run.fw_space = true;
     Some(run)
 }
 
@@ -756,6 +822,7 @@ fn shape_with_font(
         width_pt: width,
         text: text.to_string(),
         start_wchar,
+        fw_space: false,
     })
 }
 
@@ -1000,6 +1067,7 @@ mod link_tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
+            fw_space: false,
         }
     }
 
@@ -1080,6 +1148,7 @@ mod link_tests {
             width_pt: 0.0,
             text: String::new(),
             start_wchar: start,
+            fw_space: false,
         })
     }
 
@@ -1212,6 +1281,16 @@ mod link_tests {
             "FW_SPACE should be 1em ({em}); actual {}",
             runs_width(&fw)
         );
+        // #643 review: the FW_SPACE run is marked, so B12's ordinary-space rule skips it.
+        if let InlineItem::Run(r) = &fw[0] {
+            assert!(r.fw_space);
+            assert!(!source_is_space(r, " "));
+        }
+        let sp = shape_chars(&doc, &mut store, vec![HwpChar::Text(' ')]);
+        if let InlineItem::Run(r) = &sp[0] {
+            assert!(!r.fw_space);
+            assert!(source_is_space(r, " "));
+        }
     }
 
     #[test]

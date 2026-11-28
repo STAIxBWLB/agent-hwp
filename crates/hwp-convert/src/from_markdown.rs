@@ -479,7 +479,8 @@ pub fn default_header() -> hwp_model::DocHeader {
     // unnecessarily — flush_paragraph_inner distinguishes the two by the presence of self.table.
     //
     // PARA_SHAPE[0] of healthy samples (ganada.hwp 5.1.1.0, hello_world.hwp 5.1.0.1) is
-    // attr1=0x180 (bit7 Hangul line-break=character + bit8 use line grid), line_spacing_old=160,
+    // attr1=0x180 (bit 7 serializes as HWPX KEEP_WORD and allows glyph wrapping in the
+    // measured Hangul text, plus bit 8 for the line grid), line_spacing_old=160,
     // border_fill_id=2. These are the reference values for when Hancom recomputes body line
     // layout; 0 (our previous value) makes the line grid/line-break basis diverge from healthy
     // samples. The direct cause of the black bar is the char_shape shade color, but we match the
@@ -871,6 +872,7 @@ pub(crate) fn footnote_anchor(
         column_def: None,
         caption: None,
         hwpx_raw_xml: None,
+        chart: None,
         container_box: None,
     });
     (ch, control)
@@ -1238,6 +1240,7 @@ impl Builder {
             // fnref markers inside the fragment reattach to the pre-collected GFM bodies (#47).
             note_bodies: Some(&self.note_bodies),
             table_placement: self.table_placement,
+            ..Default::default()
         };
         let parsed = crate::from_html::parse_fragment(&html, &opts);
         match parsed {
@@ -1917,6 +1920,7 @@ pub(crate) fn inject_section_controls(
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         }),
     );
@@ -1954,6 +1958,7 @@ pub(crate) fn inject_section_controls(
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }),
         );

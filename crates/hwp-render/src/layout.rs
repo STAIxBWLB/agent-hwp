@@ -1173,7 +1173,7 @@ fn layout_document_pages(
                         // HWPX containers (hp:container): render child shapes and text.
                         || matches!(c, Control::Generic(g) if g.container_box.is_some())
                         // Equations (hp:equation).
-                        || matches!(c, Control::Generic(g) if g.equation.is_some());
+                        || matches!(c, Control::Generic(g) if g.equation.is_some() || g.chart.is_some());
                     !rendered
                 })
                 .count();
@@ -1397,6 +1397,7 @@ fn layout_document_pages(
                         baseline_y,
                         wrap_width,
                         line_advance,
+                        crate::shape::wraps_at_hangul_words(doc, para),
                         &tabs,
                         first_delta,
                         &doc.header.border_fills,
@@ -1539,7 +1540,7 @@ fn layout_document_pages(
                 // Whatever the band did not hand to an earlier page belongs to the page the
                 // paragraph ended on.
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-                let (objects_bottom, objects_split) = layout_para_objects(
+                let (objects_bottom, objects_split, objects_moved_whole) = layout_para_objects(
                     doc,
                     store,
                     &mut page,
@@ -1549,6 +1550,7 @@ fn layout_document_pages(
                     content_bottom,
                     body_width,
                     (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
+                    true,
                     Some(&mut TableSplitCtx {
                         pages: &mut pages,
                         page_numbers: &mut page_numbers,
@@ -1568,6 +1570,34 @@ fn layout_document_pages(
                     rec,
                 );
                 content_bottom = objects_bottom;
+                // Rule B11 (#644), cacheless reading: a table-only inline anchor occupies one line as
+                // tall as the table object block plus the paragraph's line spacing, then its
+                // space-after, exactly as the synthesized cache records it. At a page bottom the
+                // anchor moves whole to the next page, either as its one (empty) text line
+                // (`para_split`, which already set `para_top` to the new body top) or as a table
+                // moved by `layout_table`; the line then starts at the new body top.
+                let line_top = if objects_split {
+                    objects_moved_whole.then_some(body_top)
+                } else {
+                    para_top
+                };
+                if let Some(top) = line_top
+                    && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
+                {
+                    let line_end = top + advance as f32 / 100.0;
+                    content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
+                    // The anchor's one line is the table (B11): when the table moved whole, the
+                    // line moved with it, so the prepass slot records the new page top too.
+                    if objects_split
+                        && objects_moved_whole
+                        && let Some(anchors) = anchors.as_deref_mut()
+                    {
+                        anchors[section_index][para_index] = Some(BodyAnchor {
+                            v_pos: 0,
+                            starts_page: true,
+                        });
+                    }
+                }
                 // A fallback paragraph is one slice with both borders. If an
                 // attached table split, approximate only its final-page slice.
                 if let Some(top) = para_top {
@@ -1688,7 +1718,8 @@ fn layout_document_pages(
                     warnings,
                 );
                 crate::shape::apply_link_style(&mut items, &links);
-                let natural_width: f32 = items_width(&items, &tabs);
+                let natural_width =
+                    cached_line_width(&mut items, &tabs, i + 1 < para.line_segs.len());
 
                 // Alignment uses width after subtracting indent, so compute it below after resolving indent.
                 let seg_width_pt = seg.seg_width as f32 / 100.0;
@@ -1767,6 +1798,7 @@ fn layout_document_pages(
                     baseline_y,
                     wrap_width,
                     line_advance,
+                    false,
                     &tabs,
                     0.0, // The line offset is already included in x.
                     &doc.header.border_fills,
@@ -1776,7 +1808,7 @@ fn layout_document_pages(
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
             }
 
-            let (objects_bottom, objects_split) = layout_para_objects(
+            let (objects_bottom, objects_split, _) = layout_para_objects(
                 doc,
                 store,
                 &mut page,
@@ -1786,6 +1818,7 @@ fn layout_document_pages(
                 content_bottom,
                 body_width,
                 (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
+                false,
                 Some(&mut TableSplitCtx {
                     pages: &mut pages,
                     page_numbers: &mut page_numbers,
@@ -2811,6 +2844,93 @@ fn place_caption_items(
     (caption.side == CaptionSide::Bottom).then_some(oy + oh + gap + height)
 }
 
+/// Grid-origin shift (left, top) in pt for a floating table (rules B14 #655, B16 #659).
+///
+/// Established for a top-level body floating table anchored to the paragraph vertically and to
+/// the column or the paragraph horizontally, aligned top and left, with non-negative offsets.
+/// Hancom draws the grid at the anchor plus its offsets plus one left and one top outer margin;
+/// a paragraph-relative table also moves right by the anchor paragraph's left margin (not its
+/// first-line indent). Hancom PDFs of a Hancom-authored 3x3 table (`corpus/hancom-repro/
+/// issue-655/probe`, `issue-659/probe`): column-relative grid left 87.90 = body 85.08 + 2.83
+/// margin; paragraph-relative with a 2834 HU left margin and 1417 HU indent 116.25 (+28.35);
+/// offsets 1417/2834 HU add +14.20/+28.35 pt in both relations; right/bottom margins never move
+/// the grid. Other relations, other alignments, negative offsets and nested lists (cells, text
+/// boxes; `top_level` false) are unmeasured and keep (0, 0). The caller lays the table out at the
+/// shifted origin so pagination and the following flow clear the grid: the flow advances by the
+/// vertical offset plus the top margin, a no-overlap lower bound (Hancom's exact flow after the
+/// table is unestablished: it moved the probe's MARKER 4.80 pt up for a 1417 HU offset). It keeps
+/// the anchor origin when the shifted grid would cross the paper's right edge.
+/// Fields: the HWPX placement, or the HWP5 object-common payload (HWP 5.0 §4.3.9 table 69:
+/// attr @0, vertical offset @4, horizontal offset @8, outer margins left/right/top/bottom @24).
+/// `para_left_pt` is the anchor paragraph's left margin in pt.
+fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32) -> (f32, f32) {
+    if !top_level {
+        return (0.0, 0.0);
+    }
+    // (attr ok, horizontal relation, vertical offset, horizontal offset, left margin, top margin)
+    let (attr_ok, horz_rel, vo, ho, left, top) = if let Some(p) = &table.placement {
+        (
+            !p.treat_as_char && p.vert_rel_to == 2 && p.vert_align == 0 && p.horz_align == 0,
+            u32::from(p.horz_rel_to),
+            p.vert_offset,
+            p.horz_offset,
+            p.out_margins[0],
+            p.out_margins[2],
+        )
+    } else {
+        let d = &table.common_data;
+        let i32_at = |o: usize| {
+            d.get(o..o + 4)
+                .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let u16_at = |o: usize| {
+            d.get(o..o + 2)
+                .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+        };
+        let (Some(attr), Some(vo), Some(ho), Some(left), Some(top)) =
+            (i32_at(0), i32_at(4), i32_at(8), u16_at(24), u16_at(28))
+        else {
+            return (0.0, 0.0);
+        };
+        let attr = attr as u32;
+        (
+            attr & 1 == 0 && (attr >> 3) & 3 == 2 && (attr >> 5) & 7 == 0 && (attr >> 10) & 7 == 0,
+            (attr >> 8) & 3,
+            vo,
+            ho,
+            left,
+            top,
+        )
+    };
+    // 2 = COLUMN, 3 = PARA; offsets measured only when non-negative.
+    if !attr_ok || !(horz_rel == 2 || horz_rel == 3) || vo < 0 || ho < 0 {
+        return (0.0, 0.0);
+    }
+    let para = if horz_rel == 3 {
+        para_left_pt.max(0.0)
+    } else {
+        0.0
+    };
+    (
+        para + ho as f32 / 100.0 + f32::from(left) / 100.0,
+        vo as f32 / 100.0 + f32::from(top) / 100.0,
+    )
+}
+
+/// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
+/// column over every row, then `derive_col_widths` for columns only spans or nothing define.
+fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
+    let mut col_w = vec![0.0f32; cols];
+    for cell in &table.cells {
+        let c = cell.col as usize;
+        if cell.col_span == 1 && c < cols {
+            col_w[c] = col_w[c].max(cell.width.to_pt() as f32);
+        }
+    }
+    derive_col_widths(&mut col_w, table, avail_width);
+    col_w
+}
+
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
 fn layout_para_objects(
@@ -2830,14 +2950,19 @@ fn layout_para_objects(
     // child shapes are relative to the container's own origin",
     // `crates/hwp-model/src/control.rs`). Top-level call sites pass `(0.0, 0.0)`, a no-op.
     nested_origin: (f32, f32),
+    // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
+    // own geometry, and nested lists have no B11 evidence (#410).
+    b11: bool,
     mut split: Option<&mut TableSplitCtx<'_, '_>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
-) -> (f32, bool) {
+) -> (f32, bool, bool) {
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
     // After a split, the returned cursor is relative to the final page.
     let mut page_split = false;
+    // The split was a whole table moved to the next page as one fragment (no rows divided).
+    let mut moved_whole = false;
 
     for (control_index, control) in para.controls.iter().enumerate() {
         match control {
@@ -2865,15 +2990,45 @@ fn layout_para_objects(
                     });
                     object_y += h + gap;
                 }
-                let (end, table_split, final_fragment_top) = layout_table(
+                let (margin_dx, margin_dy) = floating_table_margin_shift(
+                    table,
+                    split.is_some(),
+                    doc.header
+                        .para_shapes
+                        .get(para.para_shape.0 as usize)
+                        .map_or(0.0, |shape| shape.margin_left as f32 / 200.0),
+                );
+                // Paper guard (B16, #659): Hancom draws the shifted grid past the column's right
+                // edge (probe d1/d2 right edges 535.75/564.05 against a 510.24 body edge, the same
+                // with flowWithText and allowOverlap 0 or 1), so only a grid that would cross the
+                // paper's right edge fails closed. That limit is a guard, not a measured rule: no
+                // probe reached it. The width is the one `layout_table` draws (every row's cells,
+                // derived widths).
+                let cols = table.cols.max(1) as usize;
+                let grid_width: f32 = table_col_widths(table, cols, avail_width).iter().sum();
+                let limit = page.width_pt - x;
+                let (margin_dx, margin_dy) = if grid_width + margin_dx > limit + 0.01 {
+                    (0.0, 0.0)
+                } else {
+                    (margin_dx, margin_dy)
+                };
+                // Rule B14 lays the table out at the shifted origin, so pagination fits the
+                // grid where it is painted and the flow cursor clears it: following content
+                // never overlaps the shifted grid and the grid never crosses the body bottom.
+                // On the Hancom probe this moves the next paragraph toward Hancom's, not away
+                // (case0 MARKER 159.97 -> 168.47 pt, Hancom 193.34; #655).
+                let (end, table_split, final_fragment_top, whole) = layout_table(
                     doc,
                     store,
                     page,
                     table,
-                    x,
-                    object_y,
+                    x + margin_dx,
+                    object_y + margin_dy,
                     avail_width,
                     top_caption,
+                    b11.then(|| crate::lineseg::inline_table_line_height(para))
+                        .flatten()
+                        .map(|h| h as f32 / 100.0),
                     split.as_deref_mut(),
                     warnings,
                     rec,
@@ -2884,6 +3039,7 @@ fn layout_para_objects(
                     // page's bottom; doing so would create a blank page.
                     bottom = end;
                     page_split = true;
+                    moved_whole = whole;
                 } else {
                     bottom = bottom.max(end);
                 }
@@ -2895,7 +3051,13 @@ fn layout_para_objects(
                     if cap.side != CaptionSide::Top {
                         let (items, h) =
                             layout_caption_items(doc, store, page, cap, wrap, warnings);
-                        let obj = (x, final_fragment_top, avail_width, end - final_fragment_top);
+                        // A side caption follows the grid's shifted x.
+                        let obj = (
+                            x + margin_dx,
+                            final_fragment_top,
+                            avail_width,
+                            end - final_fragment_top,
+                        );
                         if let Some(cap_bottom) =
                             place_caption_items(page, items, h, cap, obj, wrap)
                         {
@@ -2952,7 +3114,7 @@ fn layout_para_objects(
                             ) != crate::wmf::WmfOutcome::Fallback;
                         if !wmf_handled {
                             if !warnings.charge_display_items(1) {
-                                return (bottom, page_split);
+                                return (bottom, page_split, moved_whole);
                             }
                             page.items.push(Item::Image {
                                 x,
@@ -3353,7 +3515,46 @@ fn layout_para_objects(
                     object_y = flow_end;
                 }
             }
-            // Equations (hp:equation): lay out the script as mathematics (equation.rs).
+            // Native HWPX chart placement.
+            Control::Generic(g) if g.chart.is_some() => {
+                let chart = g.chart.as_deref().expect("checked chart");
+                if let Some(data) = &chart.data
+                    && data.validate().is_ok()
+                {
+                    let placement = &chart.placement;
+                    let dimension = |stored: i32, fallback| {
+                        if stored > 0 {
+                            stored as f32 / 100.0
+                        } else {
+                            fallback
+                        }
+                    };
+                    let width = dimension(placement.width, 200.0);
+                    let height = dimension(placement.height, 120.0);
+                    let (left, top) = if placement.treat_as_char {
+                        (x, object_y)
+                    } else {
+                        (
+                            placement.horz_offset as f32 / 100.0,
+                            placement.vert_offset as f32 / 100.0,
+                        )
+                    };
+                    crate::chart::draw(
+                        doc,
+                        store,
+                        page,
+                        warnings,
+                        data,
+                        [left, top, width, height],
+                    );
+                    if placement.treat_as_char {
+                        object_y += height;
+                        bottom = bottom.max(object_y);
+                    }
+                } else {
+                    warnings.push(RenderIssueCode::UnsupportedControlOmitted, "opaque chart");
+                }
+            }
             Control::Generic(g) if g.equation.is_some() => {
                 let eq = g.equation.as_ref().expect("is_some");
                 let h = (eq.height as f32 / 100.0).max(12.0);
@@ -3362,14 +3563,15 @@ fn layout_para_objects(
                 } else {
                     (eq.x as f32 / 100.0, eq.y as f32 / 100.0, false)
                 };
-                // Two-pass font size: multiline equations can be tall. Measure at 12pt first,
-                // then scale to the equation box height (eq.height), removing the single-line assumption.
-                let probe = crate::equation::typeset(store, doc, &eq.script, 12.0);
-                let ph = (probe.ascent + probe.descent).max(1.0);
-                let size = (12.0 * h / ph).clamp(6.0, 18.0);
-                let ebox = crate::equation::typeset(store, doc, &eq.script, size);
-                // Top alignment: place the equation's top (baseline - ascent) at the box top (by).
-                let baseline_y = by + ebox.ascent;
+                let ebox = crate::equation::typeset_equation(store, doc, eq, h);
+                // Interpret the observed baseline values as percentages of the
+                // object height. Exact external layout remains to be compared.
+                let baseline_y = by
+                    + if eq.baseline == 0 || eq.height <= 0 {
+                        ebox.ascent
+                    } else {
+                        eq.height as f32 * f32::from(eq.baseline) / 10_000.0
+                    };
                 crate::equation::render_into(page, ebox, bx + 2.0, baseline_y, warnings);
                 if inline {
                     object_y += h;
@@ -3383,7 +3585,7 @@ fn layout_para_objects(
             _ => {}
         }
     }
-    (bottom, page_split)
+    (bottom, page_split, moved_whole)
 }
 
 /// Cell margins in pt (left/right/top/bottom): cell override, table default, then Hangul
@@ -3459,10 +3661,13 @@ fn layout_table(
     y: f32,
     avail_width: f32,
     mut top_caption: Option<CaptionPrelude>,
+    // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
+    // fits at the body bottom when it is taller than the row grid.
+    inline_line: Option<f32>,
     mut split: Option<&mut TableSplitCtx<'_, '_>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
-) -> (f32, bool, f32) {
+) -> (f32, bool, f32, bool) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
     let top_caption_extent = top_caption
@@ -3470,7 +3675,7 @@ fn layout_table(
         .map_or(0.0, |caption| caption.height + caption.gap);
 
     // Grid geometry: span=1 cells establish column widths and row heights; average unknown values.
-    let mut col_w = vec![0.0f32; cols];
+    let col_w = table_col_widths(table, cols, avail_width);
     let mut row_h = vec![0.0f32; rows];
     let mut row_covered = vec![false; rows];
     // Rows with a stored height carry Hangul's final calculated height;
@@ -3478,9 +3683,6 @@ fn layout_table(
     let mut row_stored = vec![false; rows];
     for cell in &table.cells {
         let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.col_span == 1 && c < cols {
-            col_w[c] = col_w[c].max(cell.width.to_pt() as f32);
-        }
         if cell.row_span == 1 && r < rows {
             row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
             row_stored[r] = true;
@@ -3490,7 +3692,6 @@ fn layout_table(
             row_covered[r..span_end].fill(true);
         }
     }
-    derive_col_widths(&mut col_w, table, avail_width);
     fill_unknown(&mut row_h, 18.0);
     if row_covered.iter().any(|covered| !covered) {
         warnings.push_once(
@@ -3733,7 +3934,8 @@ fn layout_table(
             rec,
         )
     {
-        return result;
+        // Never an inline table (checked above), so never the moved-whole B11 case.
+        return (result.0, result.1, result.2, false);
     }
 
     // Fragment tuple: first row, exclusive end row, data top, replay header,
@@ -3753,10 +3955,16 @@ fn layout_table(
             ))
         .max(body_top);
         let page_h = body_bottom - body_top;
-        let unsplit_h = total_h + top_caption_extent;
         let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
+        // Rule A with rule B11 (#644): an inline anchor's line is the larger of the row grid and
+        // the object block, as in synthesis; fitting only the rows leaves that line ending below
+        // the body.
+        let fit_h = inline_line
+            .filter(|_| treat_as_char)
+            .map_or(total_h, |line| total_h.max(line));
+        let unsplit_h = fit_h + top_caption_extent;
         let policy = table.page_break_policy();
-        if y + total_h > first_body_bottom {
+        if y + fit_h > first_body_bottom {
             if treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h) {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
@@ -3927,7 +4135,12 @@ fn layout_table(
             format!("{rows} rows"),
         );
     }
-    (end_y, page_advanced, final_fragment_top)
+    (
+        end_y,
+        page_advanced,
+        final_fragment_top,
+        page_advanced && emitted_fragments == 1,
+    )
 }
 
 /// Maximum full vertical extent of cells starting at `row`.  A row-spanning
@@ -4994,6 +5207,7 @@ fn layout_box_para_iter<'a>(
                     baseline_y,
                     wrap_width,
                     max_size * 1.6,
+                    false,
                     &tabs,
                     first_delta,
                     &doc.header.border_fills,
@@ -5092,7 +5306,7 @@ fn layout_box_para_iter<'a>(
                     page_number,
                     warnings,
                 );
-                let natural_width = items_width(&items, &tabs);
+                let natural_width = cached_line_width(&mut items, &tabs, i + 1 < line_segs.len());
 
                 // Alignment uses width after subtracting indent, so compute it below after resolving indent.
                 let seg_width_pt = (seg.seg_width as f32 / 100.0).min(width);
@@ -5164,6 +5378,7 @@ fn layout_box_para_iter<'a>(
                     baseline_y,
                     wrap_width,
                     line_advance,
+                    false,
                     &tabs,
                     0.0, // The line offset is already included in x.
                     &doc.header.border_fills,
@@ -5192,7 +5407,7 @@ fn layout_box_para_iter<'a>(
         if render_objects {
             let before_objects = content_bottom;
             let mut disabled = SegmentRecorder::disabled();
-            let (objects_bottom, _no_split) = layout_para_objects(
+            let (objects_bottom, _no_split, _) = layout_para_objects(
                 doc,
                 store,
                 page,
@@ -5202,6 +5417,7 @@ fn layout_box_para_iter<'a>(
                 content_bottom,
                 width,
                 (origin_x, origin_y), // Nested shapes are relative to this box's own origin.
+                false,                // No B11 in nested lists (#410).
                 None,                 // Nested objects inside a cell/text box do not cross pages.
                 warnings,
                 // A recorded paragraph's own tables, bookmarks and drawing objects nest under
@@ -5527,6 +5743,44 @@ fn para_geometry(doc: &Document, para: &Paragraph) -> ParaGeom {
         },
         None => ParaGeom::default(),
     }
+}
+
+/// Collapses the ordinary spaces that end a line to zero advance. Hangul keeps an overflowing
+/// space at the line end (rule B12, #643) where it is invisible, so alignment and drawing use the
+/// line without its width: otherwise right and center alignment push the visible text past the
+/// edge. The glyphs stay, so the line's source character range keeps covering the space.
+fn trim_trailing_spaces(items: &mut [InlineItem]) {
+    for item in items.iter_mut().rev() {
+        let InlineItem::Run(run) = item else {
+            return;
+        };
+        let sources = crate::shape::glyph_source_sequences(run);
+        let mut keep = run.glyphs.len();
+        while keep > 0 && crate::shape::source_is_space(run, &sources[keep - 1]) {
+            keep -= 1;
+        }
+        for g in &mut run.glyphs[keep..] {
+            g.x_advance = 0.0;
+        }
+        run.width_pt = run.glyphs.iter().map(|g| g.x_advance).sum();
+        if keep > 0 {
+            return;
+        }
+    }
+}
+
+/// Measure the saved line without its terminating breaks, preserving them for placement.
+fn cached_line_width(items: &mut [InlineItem], tabs: &[TabStop], has_next_line: bool) -> f32 {
+    let visible_len = items
+        .iter()
+        .rposition(|item| !matches!(item, InlineItem::LineBreak(_)))
+        .map_or(0, |last| last + 1);
+    let ends_with_break = visible_len < items.len();
+    let visible = &mut items[..visible_len];
+    if has_next_line || ends_with_break {
+        trim_trailing_spaces(visible);
+    }
+    items_width(visible, tabs)
 }
 
 fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
@@ -5927,7 +6181,9 @@ fn first_wchar_from(items: &[Item], from: usize) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// Places inline items with greedy glyph-level wrapping at `max_width`.
+/// Places inline items with greedy glyph wrapping at `max_width`. With
+/// `wrap_hangul_words`, a body paragraph can move a plain Hangul word first
+/// (#643); an overlong word on an empty line still falls back to glyph breaks.
 ///
 /// An infinite width disables wrapping. The return value is the final baseline.
 ///
@@ -5945,6 +6201,7 @@ fn place_wrapped(
     first_baseline_y: f32,
     max_width: f32,
     line_advance: f32,
+    wrap_hangul_words: bool,
     tabs: &[TabStop],
     first_indent: f32,
     border_fills: &[BorderFill],
@@ -5952,6 +6209,8 @@ fn place_wrapped(
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
     let limit = x0 + max_width;
+    let word_widths = (wrap_hangul_words && max_width.is_finite())
+        .then(|| crate::shape::hangul_word_widths(&items));
     if let Some(lines) = lines.as_deref_mut() {
         lines.push((page.items.len(), first_baseline_y));
     }
@@ -5959,6 +6218,10 @@ fn place_wrapped(
     let mut x = x0 + first_indent;
     let mut y = first_baseline_y;
     let mut previous_no_break = false;
+    // Set once an ordinary space overflowed and stayed on the line at zero advance (rule B12):
+    // the next allowed break starts a new line even if its glyph fits the width the space left,
+    // the same as `lineseg::compute_linesegs`.
+    let mut space_overflowed = false;
 
     if std::env::var_os("HWP_RENDER_TRACE").is_some() {
         let preview: String = items
@@ -5982,9 +6245,18 @@ fn place_wrapped(
     while idx < items.len() {
         let item = std::mem::replace(&mut items[idx], InlineItem::Tab);
         match item {
-            InlineItem::Run(run) => {
-                let sources = crate::shape::glyph_source_sequences(&run);
-                if max_width.is_infinite() || x + run.width_pt <= limit {
+            InlineItem::Run(mut run) => {
+                let fallback;
+                let sources = if let Some(widths) = &word_widths {
+                    &widths[idx].0
+                } else {
+                    fallback = crate::shape::glyph_source_sequences(&run);
+                    &fallback
+                };
+                if word_widths.is_none()
+                    && !space_overflowed
+                    && (max_width.is_infinite() || x + run.width_pt <= limit)
+                {
                     let w = run.width_pt;
                     previous_no_break = sources
                         .last()
@@ -5998,14 +6270,39 @@ fn place_wrapped(
                 let mut start = 0usize;
                 let mut piece_x = x;
                 let mut acc = 0.0f32;
-                for (i, g) in run.glyphs.iter().enumerate() {
-                    let over = piece_x + acc + g.x_advance > limit;
+                for i in 0..run.glyphs.len() {
+                    let g = run.glyphs[i];
+                    let is_space = crate::shape::source_is_space(&run, &sources[i]);
+                    // Indent alone does not make the first line nonempty. On that line an
+                    // overlong initial word can fall back to glyph wrapping without a blank line.
+                    let line_start = if y == first_baseline_y {
+                        x0 + first_indent
+                    } else {
+                        x0
+                    };
+                    let occupied = i > start || piece_x > line_start;
+                    let width = if occupied {
+                        word_widths
+                            .as_ref()
+                            .map_or(g.x_advance, |widths| widths[idx].1[i].max(g.x_advance))
+                    } else {
+                        g.x_advance
+                    };
+                    let over = space_overflowed || piece_x + acc + width > limit;
                     let line_has_content = i > start || piece_x > x0;
                     let current_no_break = crate::shape::source_has_no_break_space(&sources[i]);
+                    // An overflowing space stays on the outgoing line (rule B12) with no advance,
+                    // so its underline or background never paints past the right edge.
+                    if over && line_has_content && is_space {
+                        run.glyphs[i].x_advance = 0.0;
+                        space_overflowed = true;
+                        previous_no_break = false;
+                        continue;
+                    }
                     let break_allowed = !previous_no_break && !current_no_break;
                     if over && line_has_content && break_allowed {
                         if i > start {
-                            let piece = run.slice_with_sources(start, i, &sources);
+                            let piece = run.slice_with_sources(start, i, sources);
                             push_run(page, piece_x, y, piece, border_fills, warnings);
                         }
                         y += line_advance;
@@ -6015,12 +6312,19 @@ fn place_wrapped(
                         piece_x = x0;
                         acc = 0.0;
                         start = i;
+                        space_overflowed = false;
                     }
                     acc += g.x_advance;
                     previous_no_break = current_no_break;
                 }
-                if start < run.glyphs.len() {
-                    let piece = run.slice_with_sources(start, run.glyphs.len(), &sources);
+                if start == 0 && !run.glyphs.is_empty() {
+                    // Keep the untouched source text, including runs whose glyphs outnumber
+                    // source scalars. Only its advance can change when a space is collapsed.
+                    run.width_pt = acc;
+                    push_run(page, piece_x, y, run, border_fills, warnings);
+                    x = piece_x + acc;
+                } else if start < run.glyphs.len() {
+                    let piece = run.slice_with_sources(start, run.glyphs.len(), sources);
                     let w = piece.width_pt;
                     push_run(page, piece_x, y, piece, border_fills, warnings);
                     x = piece_x + w;
@@ -6075,6 +6379,7 @@ fn place_wrapped(
                 }
                 x = next_x;
                 previous_no_break = false;
+                space_overflowed = false;
                 idx += 1;
             }
             InlineItem::LineBreak(_) => {
@@ -6084,6 +6389,7 @@ fn place_wrapped(
                 }
                 x = x0;
                 previous_no_break = false;
+                space_overflowed = false;
                 idx += 1;
             }
         }
@@ -6187,6 +6493,7 @@ mod page_number_layout_tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }
@@ -6359,6 +6666,7 @@ mod justify_tests {
             width_pt: advs.iter().sum(),
             text: text.to_string(),
             start_wchar: 0,
+            fw_space: false,
         })
     }
 
@@ -6677,6 +6985,7 @@ mod certification_budget_tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }
@@ -6932,6 +7241,7 @@ mod control_classification_tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         })
     }
@@ -6996,10 +7306,13 @@ mod control_classification_tests {
 }
 
 #[cfg(test)]
-mod tab_width_tests {
+pub(crate) mod tab_width_tests {
     use std::sync::Arc;
 
-    use super::{LEADER_DASH_SCALE, items_width, place_wrapped};
+    use super::{
+        LEADER_DASH_SCALE, align_line, cached_line_width, items_width, place_wrapped,
+        trim_trailing_spaces,
+    };
     use crate::display::{Item, PageList, PathCmd};
     use crate::fonts::LoadedFont;
     use crate::issues::RenderIssueAccumulator;
@@ -7036,7 +7349,310 @@ mod tab_width_tests {
             width_pt,
             text: String::new(),
             start_wchar: 0,
+            fw_space: false,
         })
+    }
+
+    /// #643 review: a FW_SPACE control is shaped from a literal space but is not an ordinary
+    /// space. B12 must not move it: a line may break before it, and a trailing one keeps its
+    /// advance in the alignment trim.
+    fn fw_space_run_item() -> InlineItem {
+        let mut item = dummy_glyph_run(" ");
+        if let InlineItem::Run(run) = &mut item {
+            run.fw_space = true;
+        }
+        item
+    }
+
+    #[test]
+    fn fw_space_is_not_an_ordinary_space_for_b12() {
+        // Wrap: the overflowing FW_SPACE opens the next line, as before B12.
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        let mut warns = RenderIssueAccumulator::new();
+        place_wrapped(
+            &mut page,
+            vec![dummy_glyph_run("a"), fw_space_run_item()],
+            0.0,
+            100.0,
+            15.0,
+            16.0,
+            false,
+            &[],
+            0.0,
+            &[],
+            None,
+            &mut warns,
+        );
+        let placed: Vec<(f32, f32)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { y, run, .. } => Some((*y, run.width_pt)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placed, [(100.0, 10.0), (116.0, 10.0)]);
+
+        // Trim: a trailing FW_SPACE keeps its advance; an ordinary space before it is not trimmed.
+        let mut items = vec![
+            dummy_glyph_run("a"),
+            dummy_glyph_run(" "),
+            fw_space_run_item(),
+        ];
+        trim_trailing_spaces(&mut items);
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|i| match i {
+                InlineItem::Run(r) => r.width_pt,
+                _ => -1.0,
+            })
+            .collect();
+        assert_eq!(widths, [10.0, 10.0, 10.0]);
+
+        // An ordinary trailing space is still trimmed.
+        let mut items = vec![dummy_glyph_run("a"), dummy_glyph_run(" ")];
+        trim_trailing_spaces(&mut items);
+        assert!(matches!(&items[1], InlineItem::Run(r) if r.width_pt == 0.0));
+    }
+
+    /// #643 review: after an overflowing space stays on the line at zero advance, a following
+    /// glyph small enough to fit the freed width still opens a new line, the same as synthesis.
+    /// Line limit 15: "a" (10) + space (10) overflows; "i" (4) would fit at 10 + 4 = 14.
+    #[test]
+    fn small_glyph_after_overflowing_space_starts_a_new_line() {
+        for items in [
+            vec![
+                dummy_glyph_run("a"),
+                dummy_glyph_run(" "),
+                dummy_glyph_run_with_widths("i", &[4.0]),
+            ],
+            vec![dummy_glyph_run_with_widths("a i", &[10.0, 10.0, 4.0])],
+        ] {
+            let mut page = PageList {
+                width_pt: 600.0,
+                height_pt: 800.0,
+                items: Vec::new(),
+            };
+            let mut warns = RenderIssueAccumulator::new();
+            place_wrapped(
+                &mut page,
+                items,
+                0.0,
+                100.0,
+                15.0,
+                16.0,
+                false,
+                &[],
+                0.0,
+                &[],
+                None,
+                &mut warns,
+            );
+            let last_y = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { y, run, .. } if run.text.ends_with('i') => Some(*y),
+                    _ => None,
+                })
+                .next();
+            assert_eq!(last_y, Some(116.0));
+        }
+    }
+
+    #[test]
+    fn overflowing_space_keeps_both_nonbreaking_space_boundaries() {
+        for items in [
+            vec![dummy_glyph_run_with_widths(
+                "a  ib",
+                &[10.0, 10.0, 4.0, 4.0, 4.0],
+            )],
+            ["a", " ", " ", "i", "b"]
+                .into_iter()
+                .zip([10.0, 10.0, 4.0, 4.0, 4.0])
+                .map(|(text, width)| dummy_glyph_run_with_widths(text, &[width]))
+                .collect(),
+        ] {
+            let mut page = PageList {
+                width_pt: 600.0,
+                height_pt: 800.0,
+                items: Vec::new(),
+            };
+            place_wrapped(
+                &mut page,
+                items,
+                0.0,
+                100.0,
+                15.0,
+                16.0,
+                false,
+                &[],
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let placements: Vec<_> = page
+                .items
+                .iter()
+                .flat_map(|item| match item {
+                    Item::Glyphs { y, run, .. } => run.text.chars().map(|ch| (ch, *y)).collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(
+                placements,
+                [
+                    ('a', 100.0),
+                    (' ', 100.0),
+                    (' ', 100.0),
+                    ('i', 100.0),
+                    ('b', 116.0)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn hangul_word_wrapping_moves_words_across_style_runs_before_splitting() {
+        for (words, expected) in [
+            (false, [100.0, 100.0, 116.0, 116.0]),
+            (true, [100.0, 116.0, 116.0, 132.0]),
+        ] {
+            let items = vec![
+                dummy_glyph_run_with_widths("가 ", &[10.0, 5.0]),
+                dummy_glyph_run("나"),
+                dummy_glyph_run("다"),
+                dummy_glyph_run("라"),
+            ];
+            let mut page = PageList {
+                width_pt: 600.0,
+                height_pt: 800.0,
+                items: Vec::new(),
+            };
+            place_wrapped(
+                &mut page,
+                items,
+                0.0,
+                100.0,
+                25.0,
+                16.0,
+                words,
+                &[],
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let baselines: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { y, .. } => Some(*y),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(baselines, expected);
+        }
+    }
+
+    #[test]
+    fn hangul_word_wrapping_keeps_the_first_indented_line_nonempty() {
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        place_wrapped(
+            &mut page,
+            vec![dummy_glyph_run_with_widths("가나다", &[10.0, 10.0, 10.0])],
+            0.0,
+            100.0,
+            25.0,
+            16.0,
+            true,
+            &[],
+            9.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let Some(Item::Glyphs { y, run, .. }) = page.items.first() else {
+            panic!("the first line must have a glyph");
+        };
+        assert_eq!((*y, run.text.as_str()), (100.0, "가"));
+    }
+
+    #[test]
+    fn cached_line_break_alignment_uses_visible_glyph_width() {
+        for (align, expected) in [(2, 177.4498), (3, 131.2449)] {
+            for trailing_spaces in [false, true] {
+                let run = if trailing_spaces {
+                    dummy_glyph_run_with_widths("A  ", &[7.5902, 5.0, 5.0])
+                } else {
+                    dummy_glyph_run_with_widths("A", &[7.5902])
+                };
+                let expected_break_offset = if trailing_spaces { 4 } else { 2 };
+                let mut items = vec![run, InlineItem::LineBreak(expected_break_offset)];
+                let natural = cached_line_width(&mut items, &[], true);
+                let shift = align_line(&mut items, align, 100.0, natural, false);
+                assert!(
+                    (85.04 + shift - expected).abs() < 0.0001,
+                    "alignment {align}, trailing spaces {trailing_spaces}: x {}, expected {expected}",
+                    85.04 + shift
+                );
+                assert!(matches!(
+                    items.last(),
+                    Some(InlineItem::LineBreak(offset)) if *offset == expected_break_offset
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn cached_line_break_trims_only_ordinary_spaces_before_the_control() {
+        let mut items = vec![
+            dummy_glyph_run("A"),
+            fw_space_run_item(),
+            dummy_glyph_run(" "),
+            InlineItem::LineBreak(4),
+        ];
+        assert_eq!(cached_line_width(&mut items, &[], false), 20.0);
+        assert!(matches!(&items[1], InlineItem::Run(run) if run.width_pt == 10.0));
+        assert!(matches!(&items[2], InlineItem::Run(run) if run.width_pt == 0.0));
+        assert!(matches!(items.last(), Some(InlineItem::LineBreak(4))));
+    }
+
+    #[test]
+    fn hangul_word_wrapping_preserves_unbroken_expanded_glyph_run_text() {
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        place_wrapped(
+            &mut page,
+            vec![dummy_glyph_run_with_widths("ก", &[10.0, 2.0])],
+            0.0,
+            100.0,
+            50.0,
+            16.0,
+            true,
+            &[],
+            0.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let [Item::Glyphs { run, .. }] = page.items.as_slice() else {
+            panic!("expected one unbroken glyph run");
+        };
+        assert_eq!(run.text, "ก");
+        assert_eq!(run.glyphs.len(), 2);
     }
 
     fn dummy_glyph_run(text: &str) -> InlineItem {
@@ -7054,12 +7670,12 @@ mod tab_width_tests {
         item
     }
 
-    /// A glyph run with one glyph per `char` of `text`, each carrying the matching entry of
+    /// A dummy run with one glyph per entry of
     /// `glyph_widths` as its `x_advance` — for tests that need to know exactly where a
     /// specific character (e.g. a decimal separator) starts. Font data stays empty so
     /// `glyph_source_sequences`'s rustybuzz path fails closed to its byte-count fallback,
     /// keeping the character-to-glyph mapping font-independent (see `distribute_source`).
-    fn dummy_glyph_run_with_widths(text: &str, glyph_widths: &[f32]) -> InlineItem {
+    pub(crate) fn dummy_glyph_run_with_widths(text: &str, glyph_widths: &[f32]) -> InlineItem {
         let mut item = dummy_run(glyph_widths.iter().sum());
         let InlineItem::Run(run) = &mut item else {
             unreachable!();
@@ -7093,6 +7709,7 @@ mod tab_width_tests {
             100.0,
             f32::INFINITY,
             16.0,
+            false,
             tabs,
             0.0,
             &[],
@@ -7139,6 +7756,7 @@ mod tab_width_tests {
             100.0,
             f32::INFINITY,
             16.0,
+            false,
             &tabs,
             0.0,
             &[],
@@ -7182,6 +7800,7 @@ mod tab_width_tests {
             100.0,
             15.0,
             16.0,
+            false,
             &[],
             0.0,
             &[],
@@ -7198,6 +7817,97 @@ mod tab_width_tests {
             })
             .collect();
         assert_eq!(baselines, [100.0, 100.0, 100.0]);
+    }
+
+    /// #643: a space that overflows the line stays at its end. Before the fix it opened the
+    /// next line, so `b` landed on a third line instead of the second.
+    #[test]
+    fn overflowing_space_stays_at_line_end() {
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        let mut warns = RenderIssueAccumulator::new();
+        place_wrapped(
+            &mut page,
+            vec![
+                dummy_glyph_run("a"),
+                dummy_glyph_run(" "),
+                dummy_glyph_run("b"),
+            ],
+            0.0,
+            100.0,
+            15.0,
+            16.0,
+            false,
+            &[],
+            0.0,
+            &[],
+            None,
+            &mut warns,
+        );
+
+        let baselines: Vec<f32> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(baselines, [100.0, 100.0, 116.0]);
+        // The space keeps no advance on the outgoing line, so its decoration ends at the edge.
+        let ends: Vec<f32> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, run, .. } => Some(x + run.width_pt),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [10.0, 10.0, 10.0]);
+    }
+
+    /// #643: the same with the space inside a run. The outgoing piece carries the space at zero
+    /// advance, so it ends at the limit, not past it.
+    #[test]
+    fn overflowing_space_inside_a_run_has_no_advance() {
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        let mut warns = RenderIssueAccumulator::new();
+        place_wrapped(
+            &mut page,
+            vec![dummy_glyph_run_with_widths("a b", &[10.0, 10.0, 10.0])],
+            0.0,
+            100.0,
+            15.0,
+            16.0,
+            false,
+            &[],
+            0.0,
+            &[],
+            None,
+            &mut warns,
+        );
+        let placed: Vec<(f32, f32, String)> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run, .. } => Some((*y, x + run.width_pt, run.text.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (100.0, 10.0, "a ".to_string()),
+                (116.0, 10.0, "b".to_string())
+            ]
+        );
     }
 
     /// A tab landing on a leadered stop emits exactly one dashed `Item::Path` between the
@@ -7226,6 +7936,7 @@ mod tab_width_tests {
             100.0,
             f32::INFINITY,
             16.0,
+            false,
             &tabs,
             0.0,
             &[],
@@ -7296,6 +8007,7 @@ mod tab_width_tests {
             100.0,
             f32::INFINITY,
             16.0,
+            false,
             &tabs,
             0.0,
             &[],
@@ -7501,6 +8213,7 @@ mod decor_tests {
             glyphs,
             text: text.to_string(),
             start_wchar: 0,
+            fw_space: false,
         }
     }
 
@@ -7998,6 +8711,175 @@ mod empty_paragraph_advance_tests {
             after.v_pos - before.v_pos,
             1600,
             "the default body advance is 10pt at 160% line spacing"
+        );
+    }
+}
+
+#[cfg(test)]
+mod inline_table_anchor_cursor_tests {
+    use super::*;
+
+    /// `filler` body paragraphs, then a `--section-strips` strip (a table-only inline anchor),
+    /// then one more paragraph. Cacheless, as markdown import leaves it.
+    fn strip_document(filler: usize) -> (Document, usize) {
+        let mut md = String::new();
+        for i in 0..filler {
+            md.push_str(&format!("본문 {i}\n\n"));
+        }
+        md.push_str("### 1. 절 제목\n\n뒷 문단\n");
+        let mut doc = hwp_convert::from_markdown(&md);
+        assert_eq!(
+            hwp_convert::report_blocks::apply_section_strips(&mut doc),
+            1
+        );
+        let strip = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .expect("the strip paragraph");
+        (doc, strip)
+    }
+
+    /// The step the cacheless cursor takes from the strip to the next paragraph, in HWPUNIT:
+    /// rule B11's line advance plus the strip's space-after and the next one's space-before.
+    fn b11_step(doc: &Document, strip: usize) -> i32 {
+        let paras = &doc.sections[0].paragraphs;
+        let advance = crate::lineseg::inline_table_line_advance(doc, &paras[strip])
+            .expect("a table-only inline anchor");
+        let gap = para_geometry(doc, &paras[strip]).spacing_bottom
+            + para_geometry(doc, &paras[strip + 1]).spacing_top;
+        advance + (gap * 100.0).round() as i32
+    }
+
+    fn anchors_of(doc: &Document) -> BodyAnchors {
+        let mut store = crate::FontStore::new_isolated();
+        let mut warnings = crate::RenderIssueAccumulator::new();
+        synthesized_body_anchors(doc, &mut store, &mut warnings)
+    }
+
+    /// Rule B11 (#644) on the cacheless layout cursor, for a strip that stays on its page: the
+    /// next paragraph starts one B11 line advance (plus paragraph spacing) below the strip.
+    #[test]
+    fn the_cursor_after_an_inline_table_anchor_takes_the_b11_line_advance() {
+        let (doc, strip) = strip_document(1);
+        let anchors = anchors_of(&doc);
+        let at = anchors.slot(0, strip).expect("strip anchor").v_pos;
+        let next = anchors.slot(0, strip + 1).expect("next anchor").v_pos;
+        assert_eq!(
+            next - at,
+            b11_step(&doc, strip),
+            "the B11 advance on the same page"
+        );
+    }
+
+    /// The page-bottom case: a strip that does not fit moves whole to the next page, and the
+    /// next paragraph must still start one B11 line advance below the new body top, not at the
+    /// table's bare bottom (which drops the line spacing).
+    #[test]
+    fn an_inline_table_anchor_moved_whole_to_the_next_page_keeps_the_b11_advance() {
+        let mut checked = false;
+        for filler in 20..80 {
+            let (doc, strip) = strip_document(filler);
+            let anchors = anchors_of(&doc);
+            let at = anchors.slot(0, strip).expect("strip anchor");
+            let next = anchors.slot(0, strip + 1).expect("next anchor");
+            // The strip moved whole to a new page: its anchor line opened that page.
+            if at.starts_page && at.v_pos == 0 {
+                let gap_top = (para_geometry(&doc, &doc.sections[0].paragraphs[strip + 1])
+                    .spacing_top
+                    * 100.0)
+                    .round() as i32;
+                let advance = crate::lineseg::inline_table_line_advance(
+                    &doc,
+                    &doc.sections[0].paragraphs[strip],
+                )
+                .expect("inline anchor");
+                let bottom = (para_geometry(&doc, &doc.sections[0].paragraphs[strip])
+                    .spacing_bottom
+                    * 100.0)
+                    .round() as i32;
+                assert_eq!(
+                    next.v_pos,
+                    advance + bottom + gap_top,
+                    "filler={filler}: after a whole-table move the next paragraph starts one B11 \
+                     line advance below the new body top"
+                );
+                checked = true;
+                break;
+            }
+        }
+        assert!(
+            checked,
+            "no filler count moved the strip whole to the next page"
+        );
+    }
+
+    /// Rule A on the cacheless path with an object block taller than the row grid (a stored
+    /// object height, #644): the B11 line must fit the body, so a table whose rows would still
+    /// fit below the anchor's text line moves whole to the next page (the `objects_split`
+    /// branch), and the anchor's one B11 line moves with it: its slot opens the new page, and
+    /// the next paragraph starts one B11 advance below the new body top. On the same page the
+    /// next paragraph starts one B11 advance below the anchor.
+    #[test]
+    fn a_b11_line_taller_than_its_grid_moves_the_table_and_keeps_the_advance() {
+        let mut moved_by_the_table = false;
+        for filler in 20..40 {
+            let (mut doc, strip) = strip_document(filler);
+            for c in &mut doc.sections[0].paragraphs[strip].controls {
+                if let Control::Table(t) = c {
+                    t.placement.as_mut().expect("placement").height = 9000;
+                }
+            }
+            let content_h = {
+                let pg = doc.sections[0]
+                    .section_def()
+                    .and_then(|d| d.page.as_ref())
+                    .expect("page def");
+                crate::lineseg::body_box(pg, pg.height.0).height_hu
+            };
+            let anchors = anchors_of(&doc);
+            let at = anchors.slot(0, strip).expect("strip anchor");
+            let next = anchors.slot(0, strip + 1).expect("next anchor");
+            let previous = anchors.slot(0, strip - 1).expect("previous anchor");
+            let step = b11_step(&doc, strip);
+            // Where the anchor's text line lands on the old page: one body advance below the
+            // previous one-line paragraph (font-free: the metrics come from the shape tables).
+            let entry = previous.v_pos
+                + crate::lineseg::paragraph_metrics(&doc, &doc.sections[0].paragraphs[strip - 1])
+                    .advance
+                + ((para_geometry(&doc, &doc.sections[0].paragraphs[strip - 1]).spacing_bottom
+                    + para_geometry(&doc, &doc.sections[0].paragraphs[strip]).spacing_top)
+                    * 100.0)
+                    .round() as i32;
+            if !at.starts_page {
+                assert!(
+                    at.v_pos + 9000 <= content_h,
+                    "filler={filler}: the B11 line ends at {} below the body ({content_h})",
+                    at.v_pos + 9000
+                );
+                // The next paragraph may open the next page itself (the B11 line fits, its
+                // advance does not).
+                if next.v_pos > at.v_pos {
+                    assert_eq!(next.v_pos - at.v_pos, step, "filler={filler}: same page");
+                }
+            } else if entry + 9000 > content_h && entry + 2268 + 1600 < content_h {
+                // The text line alone (and the bare rows) would have fit on the old page: the
+                // move came from the table, and the anchor line moved with it.
+                assert_eq!(
+                    at.v_pos, 0,
+                    "filler={filler}: the anchor opens the new page"
+                );
+                assert_eq!(
+                    next.v_pos, step,
+                    "filler={filler}: after the table moved whole, the next paragraph starts \
+                     one B11 advance below the new body top"
+                );
+                moved_by_the_table = true;
+            }
+        }
+        assert!(
+            moved_by_the_table,
+            "no filler count moved the table whole while its text line would have fit"
         );
     }
 }

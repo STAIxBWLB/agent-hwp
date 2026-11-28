@@ -144,6 +144,16 @@ pub const KO: &[(&str, &str, &str)] = &[
     ),
     (
         "cat",
+        "with_memos",
+        "본문 뒤에 문서의 메모를 덧붙여 출력: 번호, 메모가 달린 글자, UTC 작성 시각, 내용 (plain/markdown). 작성자는 --memo-authors를 함께 줄 때만 출력",
+    ),
+    (
+        "cat",
+        "memo_authors",
+        "--with-memos와 함께, 각 메모의 작성자(계정 이름)도 출력",
+    ),
+    (
+        "cat",
         "with_segments",
         "각 출력 문자 범위의 원본 좌표를 한 줄 JSON 봉투로 함께 출력. 버전은 --segments로 고른다 — v1은 markdown 전용, v2는 --format json도 받는다",
     ),
@@ -193,7 +203,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "convert",
         "loss_report",
-        "typed 보존 ledger(hwp-preservation-report-v1)를 JSON으로 기록 — 무손실 성공 시에도 작성 (단일 입력 전용). 보존 검사는 hwp/hwpx 출력에서만 실행되므로 그 외 포맷(docx, md 등)에서는 항상 빈 ledger",
+        "typed 보존 ledger(hwp-preservation-report-v1)를 JSON으로 기록 — 무손실 성공 시에도 작성 (단일 입력 전용). 보존 검사는 hwp/hwpx 출력에서만 실행되므로 그 외 포맷(docx, md 등)의 ledger에는 레거시(HWPML, HWP 3.x) 리더가 생략한 내용만 남는다",
     ),
     (
         "convert",
@@ -391,6 +401,21 @@ pub const KO: &[(&str, &str, &str)] = &[
         "new",
         "notice_foot",
         "공고문 꼬리 블록 \"키=값\" (키: 공고일자|발신명의, 반복 가능)",
+    ),
+    (
+        "new",
+        "section_strips",
+        "번호 붙은 3수준 제목(`### N. 제목`)을 1x3 절 띠 표로 바꾼다: 음영 번호 칸, 여백 칸, 아래 테두리 제목 칸. `cat --format markdown`에서 같은 제목으로 읽힌다. markdown 입력 전용, 기본 꺼짐",
+    ),
+    (
+        "new",
+        "toc",
+        "`##`·`###` 제목(개요 2·개요 3 스타일, `#` 제목은 제외)을 나열한 앞쪽 목차를 넣고, 쪽 번호는 레이아웃 계산으로 채운다. 본문 쪽 번호는 목차 다음 쪽에서 1부터 다시 시작한다. 쪽 나눔은 글꼴에 따라 달라지므로 --font-dir(또는 HWP_FONT_DIR)로 문서 글꼴을 지정한다. markdown 입력 전용, 기본 꺼짐",
+    ),
+    (
+        "new",
+        "font_dir",
+        "--toc용 폰트 디렉터리: 목차 레이아웃 계산과, .hwp 출력이면 줄 캐시 합성·미리보기에 씀 (반복 가능, HWP_FONT_DIR보다 우선)",
     ),
     (
         "new",
@@ -793,6 +818,49 @@ pub const KO: &[(&str, &str, &str)] = &[
     ),
     ("validate", "file", "대상 HWP/HWPX 파일"),
     ("validate", "json", "JSON으로 출력"),
+    // redact
+    (
+        "redact",
+        "",
+        "개인정보(주민등록번호·전화·이메일·카드·계좌·여권·운전면허번호)를 글자 수와 구분자를 그대로 둔 채 마스킹 — 레이아웃이 움직이지 않음. 출력은 입력과 같은 형식이며 보고서와 stderr에는 검출 값이 절대 들어가지 않음. 마스킹할 값이 없으면 검증된 사본을 게시",
+    ),
+    ("redact", "input", "입력 .hwp/.hwpx 파일"),
+    ("redact", "output", "출력 경로 (입력과 같은 형식)"),
+    (
+        "redact",
+        "only",
+        "이 범주만 검출 (쉼표 구분 또는 반복): rrn, phone, email, card, account, passport, driver",
+    ),
+    (
+        "redact",
+        "exclude",
+        "이 범주는 건너뜀 (쉼표 구분 또는 반복)",
+    ),
+    (
+        "redact",
+        "mask_char",
+        "마스킹 문자: 영문자·숫자·공백·구분자가 아닌 BMP 문자 하나",
+    ),
+    (
+        "redact",
+        "strict_accounts",
+        "계좌번호는 같은 문단·표 행·열 머리글에 은행/계좌 표지가 있어야 검출 — false면 계좌 모양 숫자를 모두 마스킹",
+    ),
+    (
+        "redact",
+        "report",
+        "검출 값이 없는 hwp-redact-report-v1 JSON을 이 경로에 기록",
+    ),
+    (
+        "redact",
+        "dry_run",
+        "검출·기록·검증까지 한 임시 출력을 게시하지 않음 — --report가 없으면 보고서를 stdout으로 출력",
+    ),
+    (
+        "redact",
+        "verify",
+        "출력을 다시 읽어 마스킹된 문서와 비교까지 수행",
+    ),
     // lint
     (
         "lint",

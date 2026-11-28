@@ -77,6 +77,10 @@ fn load_preloaded_document(
 }
 
 fn protected_batch_preload_reservation(input: &Path) -> anyhow::Result<Option<u64>> {
+    if crate::format::detect_legacy(input)?.is_some() {
+        // Legacy inputs carry no password protection this reader accepts.
+        return Ok(None);
+    }
     if input
         .extension()
         .and_then(|extension| extension.to_str())
@@ -211,12 +215,25 @@ fn run_multi_with_options(
     // Input staging (`-` → stdin).
     let mut staged: Option<PathBuf> = None;
     let inputs: Vec<PathBuf> = if inputs.len() == 1 && inputs[0].as_os_str() == "-" {
-        let mut buf = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)?;
-        if buf.is_empty() {
+        use std::io::Read as _;
+        // Detect from the head first, then stream the rest to the staging file under the
+        // detected format's own input bound: HWPML stops at its reader limit, while native
+        // HWP/HWPX keep the supported-container bound they had before (and never sit in memory).
+        let mut stdin = std::io::stdin().lock();
+        let mut head = Vec::with_capacity(4096);
+        (&mut stdin).take(4096).read_to_end(&mut head)?;
+        if head.is_empty() {
             anyhow::bail!("stdin이 비어 있습니다");
         }
-        let ext = crate::format::detect_bytes(&buf)?;
+        let ext = crate::format::detect_bytes(&head)?;
+        let legacy = crate::format::detect_legacy_bytes(&head)?;
+        let limit = match (ext, legacy) {
+            ("hml", _) => hwpx::HML_LIMITS.max_input_bytes,
+            // HWP 3.x shares the `.hwp` extension but is read whole by its own reader, so it
+            // stages under that reader's bound rather than the native container bound.
+            (_, Some(crate::format::LegacyFormat::Hwp3)) => hwp5::hwp3::MAX_BYTES,
+            _ => hwp5::SUPPORTED_CONTAINER_MAX_BYTES,
+        };
         // Unpredictable name for exclusive creation (create_new) — prevents symlink
         // overwrite and concurrent-run collisions. On unix, make it owner-readable only (0600).
         let nanos = std::time::SystemTime::now()
@@ -235,8 +252,33 @@ fn run_multi_with_options(
         let mut file = opts.open(&path).with_context(|| {
             format!("stdin 스테이징 파일을 만들 수 없습니다: {}", path.display())
         })?;
-        std::io::Write::write_all(&mut file, &buf)?;
+        std::io::Write::write_all(&mut file, &head)?;
+        let rest = (&mut stdin).take((limit + 1).saturating_sub(head.len() as u64));
+        let copied = std::io::copy(&mut { rest }, &mut file);
         drop(file);
+        let total = copied.map(|n| n + head.len() as u64);
+        match total {
+            Ok(total) if total > limit => {
+                let _ = std::fs::remove_file(&path);
+                // The HWP 3.x reader applies the same bound to a file path, so for it only
+                // re-saving helps.
+                if legacy == Some(crate::format::LegacyFormat::Hwp3) {
+                    anyhow::bail!(
+                        "stdin 입력이 상한 {limit}바이트를 넘습니다. 한글(한컴오피스)에서 문서를 \
+                         나눠 다시 저장하세요"
+                    );
+                }
+                anyhow::bail!(
+                    "stdin 입력이 상한 {limit}바이트를 넘습니다. 파일로 저장해 경로로 넘기거나, \
+                     한글(한컴오피스)에서 문서를 나눠 다시 저장하세요"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e.into());
+            }
+        }
         staged = Some(path.clone());
         vec![path]
     } else {
@@ -287,8 +329,10 @@ fn run_multi_inner(
                 let Some(target) = to else {
                     anyhow::bail!("출력이 `-`(stdout)이면 --to가 필요합니다");
                 };
-                let doc =
-                    load_document_with_options(&inputs[0], options).map_err(anyhow::Error::new)?;
+                let (doc, legacy_losses) = load_with_legacy_losses(&inputs[0], options)?;
+                if strict {
+                    crate::commands::reject_preservation_loss("convert", &legacy_losses)?;
+                }
                 print_text_output(&doc, target, embed_bin, md_opts)?;
                 return Ok(());
             }
@@ -589,6 +633,34 @@ pub fn execute_with_options(
     )
 }
 
+/// Loads a conversion source. A legacy (HWPML, HWP 3.x) reader's warnings each report content
+/// it did not lower, so they become one typed `legacy_content_omitted` loss that every convert
+/// path (file output and stdout) checks under `--strict` and records in `--loss-report`.
+/// Native inputs return an empty report; their losses come from the write-side inspections.
+fn load_with_legacy_losses(
+    input: &Path,
+    options: &LoadOptions<'_>,
+) -> anyhow::Result<(hwp_model::Document, hwp_model::PreservationReport)> {
+    let mut losses = hwp_model::PreservationReport::new();
+    let Some(legacy) = crate::format::detect_legacy(input)? else {
+        let doc = load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+        return Ok((doc, losses));
+    };
+    let (doc, warnings) = crate::commands::cat::read_legacy(input, legacy)?;
+    for w in &warnings {
+        eprintln!("경고: {w}");
+    }
+    if !warnings.is_empty() {
+        losses.record(hwp_model::PreservationEvent::new(
+            hwp_model::PreservationCode::LegacyContentOmitted,
+            hwp_model::PreservationResourceKind::Control,
+            hwp_model::PreservationDisposition::Removed,
+            warnings.len(),
+        ));
+    }
+    Ok((doc, losses))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_with_preloaded_document(
     input: &Path,
@@ -625,13 +697,24 @@ fn execute_with_preloaded_document(
         }
         crate::commands::output::reject_output_aliases(report_path, &[input, output])?;
     }
-    let (doc, preloaded_source_sha256) = match preloaded {
-        Some(preloaded) => (preloaded.document, Some(preloaded.source_sha256)),
-        None => (
-            load_document_with_options(input, options).map_err(anyhow::Error::new)?,
-            None,
+    let (doc, preloaded_source_sha256, legacy_losses) = match preloaded {
+        Some(preloaded) => (
+            preloaded.document,
+            Some(preloaded.source_sha256),
+            hwp_model::PreservationReport::new(),
         ),
+        None => {
+            let (doc, losses) = load_with_legacy_losses(input, options)?;
+            (doc, None, losses)
+        }
     };
+    if strict && !legacy_losses.is_lossless() {
+        // Refuse before any output exists, leaving the ledger as decision evidence.
+        if let Some(report_path) = loss_report {
+            write_loss_report(report_path, &legacy_losses)?;
+        }
+        crate::commands::reject_preservation_loss(preservation_context.as_str(), &legacy_losses)?;
+    }
     if let Some(expected) = &preloaded_source_sha256
         && source_sha256(input)? != *expected
     {
@@ -693,7 +776,7 @@ fn execute_with_preloaded_document(
         };
         let report = ConvertReport {
             warnings,
-            preservation: hwp_model::PreservationReport::new(),
+            preservation: legacy_losses.clone(),
         };
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &report.preservation)?;
@@ -701,19 +784,24 @@ fn execute_with_preloaded_document(
         return Ok(report);
     }
 
-    let source_format = crate::format::detect(input)?;
+    // `None` = read-only legacy source (HWPML, HWP 3.x): no native container to preserve,
+    // compare against or snapshot, so every container-aware branch below is skipped.
+    let source_format = match crate::format::detect_legacy(input)? {
+        Some(_) => None,
+        None => Some(crate::format::detect(input)?),
+    };
     let same_native_format = matches!(
         (source_format, target),
-        (crate::format::FileFormat::Hwp5, ConvertFormat::Hwp)
-            | (crate::format::FileFormat::Hwpx, ConvertFormat::Hwpx)
+        (Some(crate::format::FileFormat::Hwp5), ConvertFormat::Hwp)
+            | (Some(crate::format::FileFormat::Hwpx), ConvertFormat::Hwpx)
     );
-    let password_unlocked_hwp5 = source_format == crate::format::FileFormat::Hwp5
+    let password_unlocked_hwp5 = source_format == Some(crate::format::FileFormat::Hwp5)
         && matches!(target, ConvertFormat::Hwp)
         && options.password.is_some()
         && hwp5::Hwp5Container::open(input)?
             .file_header()
             .is_encrypted();
-    let password_unlocked_hwpx = source_format == crate::format::FileFormat::Hwpx
+    let password_unlocked_hwpx = source_format == Some(crate::format::FileFormat::Hwpx)
         && matches!(target, ConvertFormat::Hwpx)
         && options.password.is_some()
         && {
@@ -777,13 +865,14 @@ fn execute_with_preloaded_document(
                 },
             )?,
             ConvertFormat::Hwp
-                if source_format == crate::format::FileFormat::Hwp5
+                if source_format == Some(crate::format::FileFormat::Hwp5)
                     && preserve_same_native_container =>
             {
                 write_hwp_preserving_source(source, &doc, &doc, staged, preserve_layout, false)?
             }
             ConvertFormat::Hwp => write_hwp(&doc, staged, preserve_layout)?,
         };
+        report.preservation.extend(legacy_losses.clone());
 
         if matches!(target, ConvertFormat::Hwp | ConvertFormat::Hwpx) {
             if inspect_same_native_container {
@@ -797,13 +886,15 @@ fn execute_with_preloaded_document(
                     ConvertFormat::Hwp => crate::format::FileFormat::Hwp5,
                     _ => crate::format::FileFormat::Hwpx,
                 };
-                report.preservation.extend(
-                    crate::commands::preservation::inspect_cross_format_container(
-                        &doc,
-                        source_format,
-                        target_format,
-                    ),
-                );
+                if let Some(source_format) = source_format {
+                    report.preservation.extend(
+                        crate::commands::preservation::inspect_cross_format_container(
+                            &doc,
+                            source_format,
+                            target_format,
+                        ),
+                    );
+                }
             }
             let output_document = load_document(staged)
                 .with_context(|| format!("변환 문서 재읽기 실패: {}", staged.display()))?;
@@ -831,12 +922,12 @@ fn execute_with_preloaded_document(
         Ok(())
     };
     let snapshot_bound = preloaded_source_sha256.is_some()
-        || (source_format == crate::format::FileFormat::Hwp5
+        || (source_format == Some(crate::format::FileFormat::Hwp5)
             && matches!(target, ConvertFormat::Hwp));
     let write_report = if snapshot_bound {
         let snapshot_limit = match source_format {
-            crate::format::FileFormat::Hwp5 => hwp5::SUPPORTED_CONTAINER_MAX_BYTES,
-            crate::format::FileFormat::Hwpx => {
+            Some(crate::format::FileFormat::Hwp5) => hwp5::SUPPORTED_CONTAINER_MAX_BYTES,
+            Some(crate::format::FileFormat::Hwpx) | None => {
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes
             }
         };
@@ -1207,8 +1298,72 @@ fn write_hwp_impl(
     isolated_font_files: Option<&[std::path::PathBuf]>,
     source: Option<(&std::path::Path, &hwp_model::Document)>,
 ) -> anyhow::Result<hwp_model::WriteReport> {
-    let font_dir =
-        std::path::PathBuf::from(std::env::var("HWP_FONT_DIR").unwrap_or_else(|_| "fonts".into()));
+    write_hwp_impl_with_dirs(
+        doc,
+        output,
+        preserve_layout,
+        edited,
+        merged,
+        isolated_font_files,
+        source,
+        &[],
+    )
+}
+
+/// Write an HWP binary whose line-cache synthesis and preview render load `font_dirs`, the
+/// directories a command resolved from its own `--font-dir` (#657). An empty slice keeps the
+/// `HWP_FONT_DIR` (else `fonts/`) default, so the environment's precedence is unchanged.
+pub fn write_hwp_with_font_dirs(
+    doc: &hwp_model::Document,
+    output: &std::path::Path,
+    preserve_layout: bool,
+    font_dirs: &[std::path::PathBuf],
+) -> anyhow::Result<hwp_model::WriteReport> {
+    write_hwp_impl_with_dirs(
+        doc,
+        output,
+        preserve_layout,
+        false,
+        false,
+        None,
+        None,
+        font_dirs,
+    )
+}
+
+/// The font directories synthesis loads: the caller's explicit ones, else `HWP_FONT_DIR`
+/// (else `fonts/`).
+fn synthesis_font_dirs(given: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    resolve_font_dirs(given.to_vec())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam (#657): every directory a synthesis store loaded on this thread.
+    pub(crate) static SYNTHESIS_FONT_DIRS: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn load_synthesis_dirs(store: &mut hwp_render::FontStore, dirs: &[std::path::PathBuf]) {
+    for dir in dirs {
+        store.load_dir(dir);
+        #[cfg(test)]
+        SYNTHESIS_FONT_DIRS.with(|seen| seen.borrow_mut().push(dir.clone()));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_hwp_impl_with_dirs(
+    doc: &hwp_model::Document,
+    output: &std::path::Path,
+    preserve_layout: bool,
+    edited: bool,
+    merged: bool,
+    isolated_font_files: Option<&[std::path::PathBuf]>,
+    source: Option<(&std::path::Path, &hwp_model::Document)>,
+    font_dirs: &[std::path::PathBuf],
+) -> anyhow::Result<hwp_model::WriteReport> {
+    let font_dirs = synthesis_font_dirs(font_dirs);
     let synthesize = doc.meta.source_format != "hwp5" || edited;
     let has_source_linesegs = doc
         .sections
@@ -1240,7 +1395,7 @@ fn write_hwp_impl(
                 })?;
             }
         } else {
-            store.load_dir(&font_dir);
+            load_synthesis_dirs(&mut store, &font_dirs);
         }
         let mut warns = hwp_render::RenderIssueAccumulator::new();
         // The first changed body paragraph continues from its kept predecessor. After a neutral
@@ -1327,6 +1482,7 @@ fn write_hwp_impl(
                 }
             }
         }
+        hwp5::write::stage_raw_paragraph_lists(&mut d, doc, &mut report)?;
         warns.absorb(store.issues.finish());
         report
             .warnings
@@ -1362,7 +1518,7 @@ fn write_hwp_impl(
                 })?;
             }
         } else {
-            store.load_dir(&font_dir);
+            load_synthesis_dirs(&mut store, &font_dirs);
         }
         let mut warns = hwp_render::RenderIssueAccumulator::new();
         hwp_render::lineseg::synthesize_linesegs(&mut d, &mut store, &mut warns);
@@ -1379,7 +1535,7 @@ fn write_hwp_impl(
         font_dirs: if isolated_font_files.is_some() {
             Vec::new()
         } else {
-            vec![font_dir]
+            font_dirs
         },
     };
     let prv_image = if let Some(files) = isolated_font_files {
@@ -3394,6 +3550,7 @@ mod tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         }));
         let mut edited = original.clone();

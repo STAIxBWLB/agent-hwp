@@ -294,6 +294,27 @@ pub(crate) enum TypedEditOperation {
         placement: hwp_convert::TablePlacement,
         table: Option<usize>,
     },
+    /// #619: add a memo anchored to a WCHAR span of one body paragraph. The body travels as IR
+    /// paragraphs on the anchor and each writer synthesizes its own container from it.
+    AddMemo {
+        section: usize,
+        anchor: hwp_convert::edit::MemoAnchor,
+        author: String,
+        /// UTC FILETIME from the Command string; None means the current time.
+        created_filetime: Option<u64>,
+        body: Vec<String>,
+    },
+    /// #619: replace an existing memo's body, keeping its anchor, command and creation time.
+    SetMemoText {
+        section: usize,
+        number: u32,
+        body: Vec<String>,
+    },
+    /// #619: remove a memo together with its anchor field and body.
+    RemoveMemo {
+        section: usize,
+        number: u32,
+    },
 }
 
 impl TypedEditOperation {
@@ -320,6 +341,10 @@ impl TypedEditOperation {
                 | Self::DeleteTable { .. }
                 | Self::DeleteField { .. }
                 | Self::DeleteBookmark { .. }
+                // Memo ops change chars, controls and opaque records, so they force synthesis.
+                | Self::AddMemo { .. }
+                | Self::SetMemoText { .. }
+                | Self::RemoveMemo { .. }
                 // Placement changes layout, so force the synthesis write path.
                 | Self::SetTablePlacement { .. }
         )
@@ -541,6 +566,9 @@ fn typed_op_kind(operation: &TypedEditOperation) -> &'static str {
         TypedEditOperation::DeleteBookmark { .. } => "delete_bookmark",
         TypedEditOperation::StyleTables { .. } => "style_tables",
         TypedEditOperation::SetTablePlacement { .. } => "set_table_placement",
+        TypedEditOperation::AddMemo { .. } => "memo_add",
+        TypedEditOperation::SetMemoText { .. } => "memo_set_text",
+        TypedEditOperation::RemoveMemo { .. } => "memo_remove",
     }
 }
 
@@ -679,7 +707,7 @@ fn refusing_cross_format_events(
 
 /// #577: an edit changed paragraphs the HWP5 writer will not write.
 #[derive(Debug)]
-struct RawBackedEditRefusal {
+pub(crate) struct RawBackedEditRefusal {
     /// `(kind, count)`: how many controls of each kind hold a changed paragraph.
     controls: Vec<(&'static str, usize)>,
 }
@@ -714,22 +742,9 @@ fn raw_backed_kind(ctrl_id: &[u8; 4]) -> &'static str {
     }
 }
 
-/// #577: the raw-backed controls whose mirrored paragraphs the edit changed, or `None`.
-///
-/// A raw-backed control (`raw_children` non-empty) is written from its source records, never
-/// from `paragraph_lists`, which only mirror it for reading and for text edits.
-///
-/// Controls are matched by identity, not by position. An edit plan can add, remove and move
-/// body paragraphs (`insert_blocks`, `add_table`, `delete_para`, `move_para`, ...), so the
-/// paragraph that held a note before the plan is not at the same index after it, and pairing by
-/// position either compared a changed note with a paragraph that holds none (the edit was
-/// dropped silently) or compared two different notes (a body-only edit was refused). No edit
-/// rewrites `raw_children`: the only places that clear them (`canonicalize_hwp_generic`,
-/// `project_hwp5_paragraphs`) run later, on copies, to build the `--verify` signature. So the
-/// records are the control's identity: every control of the edited document is matched to the
-/// first still-unmatched control of the original with equal records, and one whose
-/// `paragraph_lists` then differs is reported.
-fn raw_backed_edit_refusal(
+/// Refuse unsupported changes to mirrored native lists. Match by the saved
+/// records so structural edits in the same batch can move the containing paragraph.
+pub(crate) fn raw_backed_edit_refusal(
     original: &hwp_model::Document,
     edited: &hwp_model::Document,
 ) -> Option<RawBackedEditRefusal> {
@@ -748,13 +763,24 @@ fn raw_backed_edit_refusal(
                         for list in &generic.paragraph_lists {
                             collect(&list.paragraphs, out);
                         }
+                        if let Some(caption) = &generic.caption {
+                            collect(&caption.paragraphs, out);
+                        }
                     }
                     hwp_model::Control::Table(table) => {
                         for cell in &table.cells {
                             collect(&cell.paragraphs, out);
                         }
+                        if let Some(caption) = &table.caption {
+                            collect(&caption.paragraphs, out);
+                        }
                     }
-                    _ => {}
+                    hwp_model::Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            collect(&caption.paragraphs, out);
+                        }
+                    }
+                    hwp_model::Control::SectionDef(_) => {}
                 }
             }
         }
@@ -781,7 +807,10 @@ fn raw_backed_edit_refusal(
             continue;
         };
         used[index] = true;
-        if candidate.paragraph_lists != control.paragraph_lists {
+        if candidate.caption != control.caption
+            || (candidate.paragraph_lists != control.paragraph_lists
+                && !hwp5::write::can_rewrite_raw_paragraph_lists(candidate, control))
+        {
             *counts.entry(raw_backed_kind(&control.ctrl_id)).or_default() += 1;
         }
     }
@@ -1411,6 +1440,16 @@ const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출�
      (--replace/--set-cell/--set-field/--set-meta 등 요청 확인)";
 
 pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<EditReport> {
+    // Legacy inputs (HWPML, HWP 3.x) are read-only whatever the output format: refuse before any
+    // path (form bindings, the HWPX fast path, JSON/Markdown output) can publish an edit.
+    if let Some(legacy) = crate::format::detect_legacy(input)? {
+        anyhow::bail!(
+            "{}: {}은(는) 읽기 전용 입력이라 편집할 수 없습니다. {}",
+            input.display(),
+            legacy.label(),
+            legacy.edit_hint()
+        );
+    }
     if plan
         .typed_operations
         .iter()
@@ -2440,10 +2479,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
         .into());
     }
 
-    // #577: the HWP5 writer emits a raw-backed control from its source records, so an edit that
-    // changed the paragraphs mirrored from one is dropped. Refuse it here, before anything is
-    // written, with or without `--verify`. A `.hwpx` output emits from the edited paragraphs and
-    // keeps the edit, so only an HWP5 output is refused.
+    // Refuse edits to unsupported native subtrees before staging any output.
     if output_format == OutputFormat::Hwp
         && original_doc.meta.source_format == "hwp5"
         && let Some(refusal) = raw_backed_edit_refusal(&original_doc, &doc)
@@ -3665,7 +3701,10 @@ fn failure_reason(operation: &TypedEditOperation) -> String {
         | Op::MergeCells { .. }
         | Op::SplitCell { .. }
         | Op::AddTable { .. }
-        | Op::CloneTable { .. } => "not applied",
+        | Op::CloneTable { .. }
+        | Op::AddMemo { .. }
+        | Op::SetMemoText { .. }
+        | Op::RemoveMemo { .. } => "not applied",
     };
     format!("{}: {cause}", typed_op_kind(operation))
 }
@@ -4621,6 +4660,34 @@ fn apply_typed_operation(
                 *edits += count;
             }
         }
+        TypedEditOperation::AddMemo {
+            section,
+            anchor,
+            author,
+            created_filetime,
+            body,
+        } => {
+            let number =
+                hwp_convert::edit::add_memo(doc, *section, anchor, author, *created_filetime, body)
+                    .map_err(anyhow::Error::msg)?;
+            eprintln!("메모 추가: {number}");
+            *edits += 1;
+        }
+        TypedEditOperation::SetMemoText {
+            section,
+            number,
+            body,
+        } => {
+            hwp_convert::edit::set_memo_text(doc, *section, *number, body)
+                .map_err(anyhow::Error::msg)?;
+            eprintln!("메모 본문 수정: {number}");
+            *edits += 1;
+        }
+        TypedEditOperation::RemoveMemo { section, number } => {
+            hwp_convert::edit::remove_memo(doc, *section, *number).map_err(anyhow::Error::msg)?;
+            eprintln!("메모 삭제: {number}");
+            *edits += 1;
+        }
         TypedEditOperation::StyleTables { preset: _ } => {
             // See the CLI arm: an already-styled document is a no-op, not an unapplied request.
             let (eligible, changed) = hwp_convert::style_tables(doc);
@@ -5342,6 +5409,20 @@ fn clear_raw_paragraph_instance_ids(records: &mut [hwp_model::OpaqueRecord]) {
 }
 
 fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
+    if hwp5::write::is_materialized_synthesized_equation(generic) {
+        generic.data.clear();
+        generic.raw_children.clear();
+        generic.extras.clear();
+    }
+    if let Some(equation) = &mut generic.equation
+        && !equation.hwpx_only
+        && generic.data.is_empty()
+        && generic.raw_children.is_empty()
+    {
+        // HWP materializes these represented values in EQEDIT and the common header.
+        equation.raw_attrs = None;
+        equation.raw_props.clear();
+    }
     if hwp_convert::field::is_field_ctrl_id(&generic.ctrl_id) {
         // HWP5 exposes CTRL_DATA both as raw and as an extracted extra.
         // Keep the raw bytes and any extra that is not an exact duplicate.
@@ -5349,7 +5430,9 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
             .extras
             .retain(|extra| !generic.raw_children.contains(extra));
     }
-    if hwp5::write::note_has_redundant_raw_children(generic) {
+    if !hwp5::write::project_raw_paragraph_list(generic)
+        && hwp5::write::note_has_redundant_raw_children(generic)
+    {
         generic.raw_children.clear();
     }
     if matches!(&generic.ctrl_id, b"fn  " | b"en  ") {
@@ -5424,6 +5507,7 @@ fn canonical_document(
         paragraph: &mut hwp_model::Paragraph,
         target: Option<SemanticTarget>,
         source_doc: &hwp_model::Document,
+        generated_charts: &mut std::collections::BTreeSet<String>,
     ) {
         // Line layout and PARA_HEADER caches are nonsemantic state recalculated after edits.
         paragraph.line_segs.clear();
@@ -5488,7 +5572,7 @@ fn canonical_document(
                 };
                 if let Some(caption) = caption {
                     for paragraph in &mut caption.paragraphs {
-                        canonicalize_paragraph(paragraph, target, source_doc);
+                        canonicalize_paragraph(paragraph, target, source_doc, generated_charts);
                     }
                 }
             }
@@ -5563,11 +5647,22 @@ fn canonical_document(
                                 hwp5::write::synthesized_cell_header_tail(cell.width.0);
                         }
                         for paragraph in &mut cell.paragraphs {
-                            canonicalize_paragraph(paragraph, target, source_doc);
+                            canonicalize_paragraph(paragraph, target, source_doc, generated_charts);
                         }
                     }
                 }
                 hwp_model::Control::Generic(generic) => {
+                    if matches!(target, Some(SemanticTarget::Hwpx))
+                        && let Some(part) =
+                            hwpx::write::section::generated_chart_part(source_doc, generic)
+                    {
+                        generated_charts.insert(part.to_owned());
+                        generic.hwpx_raw_xml = None;
+                        if let Some(chart) = &mut generic.chart {
+                            chart.part_id = None;
+                        }
+                    }
+
                     if matches!(target, Some(SemanticTarget::Hwp)) {
                         canonicalize_hwp_generic(generic);
                     }
@@ -5619,6 +5714,12 @@ fn canonical_document(
                             let equation = generic.equation.as_mut().expect("is_some predicate");
                             equation.raw_attrs = None;
                             equation.raw_props.clear();
+                            // Position attributes for a freshly authored object are regenerated.
+                            if equation.placement.as_ref().is_some_and(|placement| {
+                                placement.z_order == 0 && placement.out_margins == [0; 4]
+                            }) {
+                                equation.placement = None;
+                            }
                         }
                     } else if matches!(target, Some(SemanticTarget::Hwp))
                         && hwp5::write::is_materialized_default_column_def(generic)
@@ -5627,7 +5728,7 @@ fn canonical_document(
                     }
                     for list in &mut generic.paragraph_lists {
                         for paragraph in &mut list.paragraphs {
-                            canonicalize_paragraph(paragraph, target, source_doc);
+                            canonicalize_paragraph(paragraph, target, source_doc, generated_charts);
                         }
                     }
                 }
@@ -6060,6 +6161,7 @@ fn canonical_document(
             }
         }
     }
+    let mut generated_charts = std::collections::BTreeSet::new();
     for section in &mut canonical.sections {
         if matches!(target, Some(SemanticTarget::Hwp))
             && let Some(first) = section.paragraphs.first_mut()
@@ -6073,9 +6175,19 @@ fn canonical_document(
             first.header.break_type |= 0x03;
         }
         for paragraph in &mut section.paragraphs {
-            canonicalize_paragraph(paragraph, target, doc);
+            canonicalize_paragraph(paragraph, target, doc, &mut generated_charts);
         }
     }
+    let paths: std::collections::BTreeSet<_> = generated_charts
+        .iter()
+        .map(|id| format!("Chart/{id}.xml"))
+        .collect();
+    canonical
+        .hwpx_extra_entries
+        .retain(|(path, _)| !paths.contains(path));
+    canonical
+        .hwpx_opf_extra_items
+        .retain(|(id, path, _)| !generated_charts.contains(id) || !paths.contains(path));
     canonical
 }
 
@@ -6631,7 +6743,10 @@ fn semantic_mismatch_summary(expected: &SemanticSignature, actual: &SemanticSign
 }
 
 /// Self-verify by rereading after writing and checking the request's key semantic invariants.
-fn verify_output(output: &Path, expected: Option<&hwp_model::Document>) -> anyhow::Result<()> {
+pub(crate) fn verify_output(
+    output: &Path,
+    expected: Option<&hwp_model::Document>,
+) -> anyhow::Result<()> {
     verify_output_with_success_log(output, expected, true)
 }
 
@@ -7088,6 +7203,7 @@ mod tests {
                     column_def: None,
                     caption,
                     hwpx_raw_xml: None,
+                    chart: None,
                     container_box: None,
                 }),
                 _ => unreachable!(),
@@ -8216,6 +8332,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }));
         doc
@@ -8516,6 +8633,7 @@ mod tests {
                     column_def: None,
                     caption: None,
                     hwpx_raw_xml: None,
+                    chart: None,
                     container_box: None,
                 }));
             doc
@@ -8596,6 +8714,7 @@ mod tests {
             column_def: None,
             caption: None,
             hwpx_raw_xml: None,
+            chart: None,
             container_box: None,
         }
     }
@@ -8631,7 +8750,8 @@ mod tests {
         let mut edited = original.clone();
         hwp_convert::set_cell(&mut edited, 0, 0, 0, "ZZ").expect("the table is reachable");
         assert_ne!(original, edited, "set_cell changed the mirrored table");
-        let refusal = raw_backed_edit_refusal(&original, &edited).expect("the edit is dropped");
+        let refusal =
+            raw_backed_edit_refusal(&original, &edited).expect("this unsupported list is detected");
         assert_eq!(refusal.controls, vec![("shape_or_text_box", 1)]);
 
         let modeled = document_with_a_table_in_a_text_box(false);
@@ -8930,6 +9050,7 @@ mod tests {
                     column_def: None,
                     caption: None,
                     hwpx_raw_xml: None,
+                    chart: None,
                     container_box: None,
                 }));
         }
@@ -9125,6 +9246,7 @@ mod tests {
                 column_def: None,
                 caption: None,
                 hwpx_raw_xml: None,
+                chart: None,
                 container_box: None,
             }));
         let mut materialized = source.clone();

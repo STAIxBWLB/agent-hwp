@@ -27,6 +27,7 @@ This document is generated from the clap definitions of the `ahwp` CLI. Do not e
 - [`ahwp slots`](#ahwp-slots)
 - [`ahwp fill`](#ahwp-fill)
 - [`ahwp validate`](#ahwp-validate)
+- [`ahwp redact`](#ahwp-redact)
 - [`ahwp lint`](#ahwp-lint)
 - [`ahwp certify`](#ahwp-certify)
 - [`ahwp corpus`](#ahwp-corpus)
@@ -62,6 +63,8 @@ Extract text
 | `--preview` |  |  | Print only the PrvText preview, without parsing the body |
 | `--with-header-footer` |  |  | Also extract header and footer text (default: excluded) |
 | `--with-hidden` |  |  | Also extract hidden comment text (default: excluded) |
+| `--with-memos` |  |  | Append the document's memos (comments) after the body: number, anchored text, UTC creation time and body (plain/markdown). Authors are omitted unless --memo-authors is also given |
+| `--memo-authors` |  |  | With --with-memos, also print each memo's author (an account name) |
 | `--with-segments` |  |  | Emit the output together with the source coordinates of each output character range, as a one-line JSON envelope. Version selected by --segments; v1 is markdown-only, v2 also accepts --format json |
 | `--segments` | `v1` \| `v2` | `v1` | Segment envelope version for --with-segments. v1 is the pinned v0.8.x envelope (markdown only); v2 publishes the seven segment kinds, stable ids and per-segment style, and is accepted for markdown and json |
 | `--password` | `<PASSWORD>` |  | Password supplied directly on the command line |
@@ -92,7 +95,7 @@ Convert between formats
 | `--out-dir` | `<OUT_DIR>` |  | Output directory for multiple inputs (file names are "<stem>.<ext>", requires --to) |
 | `--to` | `hwp` \| `hwpx` \| `md` \| `json` \| `html` \| `pdf` \| `odt` \| `txt` \| `csv` \| `docx` |  | Output format (inferred from the extension when omitted) |
 | `--strict` |  |  | Fail when data that cannot be preserved (opaque) is found during conversion |
-| `--loss-report` | `<LOSS_REPORT>` |  | Write the typed preservation ledger (hwp-preservation-report-v1) as JSON to this path, even when the conversion succeeds without loss (single input only). The preservation inspection only runs for hwp/hwpx targets — for other output formats (docx, md, ...) the ledger is always empty |
+| `--loss-report` | `<LOSS_REPORT>` |  | Write the typed preservation ledger (hwp-preservation-report-v1) as JSON to this path, even when the conversion succeeds without loss (single input only). The preservation inspection only runs for hwp/hwpx targets; for other output formats (docx, md, ...) the ledger holds only a legacy (HWPML, HWP 3.x) reader's omissions |
 | `--preserve-layout` |  |  | Preserve the line layout cache (unmodified round-trips only; Hancom treats a layout inconsistent with the content as tampering, so it is dropped by default) |
 | `--embed-bin` |  |  | Embed attached binaries (images) as base64 in JSON output (self-contained JSON) |
 | `--media-dir` | `<MEDIA_DIR>` |  | (md) Image extraction directory, default "<output stem>.media". A relative path resolves against the output file and links use the path as given (e.g. figs) |
@@ -182,6 +185,9 @@ Create a new document
 | `--notice-foot` | `<NOTICE_FOOT>` |  | Notice (공고문) footer block "key=value" (keys: 공고일자\|발신명의; repeatable) |
 | `--press-head` | `<PRESS_HEAD>` |  | Press release (보도자료) header block "key=value" (keys: 기관명\|보도시점\|배포일\| 담당부서\|담당자\|연락처; repeatable) |
 | `--table-placement` | `inline` \| `floating` |  | Table placement: inline keeps "treat as character" (글자처럼 취급), floating anchors each table to its paragraph so a long table can split across pages. Applies to every table the input produces; pictures are unaffected. Omit to keep the historical default (no explicit placement) |
+| `--section-strips` |  |  | Turn each numbered level-3 heading (`### N. Title`) into a 1x3 section strip: a shaded number cell, a spacer and a bottom-bordered title. Reads back as the same heading in `cat --format markdown`. Markdown input only; off by default |
+| `--toc` |  |  | Insert a front table of contents listing the `##` and `###` headings (styles 개요 2 and 개요 3; the `#` title is not listed), with page numbers taken from a layout pass. Body pages restart at 1 after the TOC page. Pagination depends on fonts: pass --font-dir (or HWP_FONT_DIR) with the document's fonts. Markdown input only; off by default |
+| `--font-dir` | `<FONT_DIR>` |  | Font directory for --toc: the TOC layout pass and, for .hwp output, the line-cache synthesis and preview (repeatable; overrides HWP_FONT_DIR) |
 
 ## `ahwp compose`
 
@@ -368,6 +374,24 @@ Structural validation (mimetype, required entries, XML parsing); exit code 0 whe
 |---|---|---|---|
 | `<FILE>` |  |  | Target HWP/HWPX file |
 | `--json` |  |  | Print as JSON |
+
+## `ahwp redact`
+
+Mask personal information (resident registration, phone, email, card, account, passport and driver's license numbers) in place, keeping every character count and separator so layout does not move. The output keeps the input format; the report and stderr never contain a matched value. A run with nothing to mask publishes a verified copy
+
+**Usage:** `ahwp redact [OPTIONS] --output <OUTPUT> <INPUT>`
+
+| Argument/flag | Value | Default | Description |
+|---|---|---|---|
+| `<INPUT>` |  |  | Input .hwp/.hwpx file |
+| `-o, --output` | `<OUTPUT>` |  | Output path, same format as the input |
+| `--only` | `<ONLY>` |  | Only these categories (comma-separated or repeated): rrn, phone, email, card, account, passport, driver (repeatable) |
+| `--exclude` | `<EXCLUDE>` |  | Skip these categories (comma-separated or repeated) (repeatable) |
+| `--mask-char` | `<MASK_CHAR>` | `*` | Mask character: one BMP character that is not a letter, digit, space or separator |
+| `--strict-accounts` | `true` \| `false` | `true` | Account numbers need a bank or account label in the same paragraph, table row or column header; false masks every account-shaped number |
+| `--report` | `<REPORT>` |  | Write the content-free hwp-redact-report-v1 JSON to this path |
+| `--dry-run` |  |  | Detect, write and verify a staged output without publishing it; prints the report to stdout unless --report is given |
+| `--verify` |  |  | Also re-read the output and compare it with the masked document |
 
 ## `ahwp lint`
 

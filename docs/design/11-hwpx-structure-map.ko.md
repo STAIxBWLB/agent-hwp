@@ -149,7 +149,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 | `secPr` | `p` | (자식 pagePr/margin) | `ExtCtrl(2,secd)`+`SectionDef` | 부분파싱(grid/note/border 무시) | :136 → `parse_sec_pr` :312 |
 | `ctrl` | `p` | (자식별 분기) | — | 재귀 | :149 → `parse_ctrl` :504 |
 | `tbl` | `p` | rowCnt/colCnt/cellSpacing/pageBreak/repeatHeader/noAdjust/borderFillIDRef/zOrder | `ExtCtrl(11,tbl )`+`Table` | 의미파싱 | :154 → `parse_table` :691 |
-| `equation` | `p` | script + sz/pos | `ExtCtrl(11,eqed)`+`Generic{equation}` | 부분파싱(스크립트 원문만) | :159 → `parse_equation` :1130 |
+| `equation` | `p` | 스크립트, 배치와 수식 속성 | `ExtCtrl(11,eqed)` + `Generic{equation}` | IR + raw XML | `parse_equation` |
 | `linesegarray` | `p` | lineseg* | `para.line_segs` | 의미파싱 | :173 → `parse_linesegs` :1255 |
 | `pic` | `p` | zOrder(시작태그) + 자식 | `ExtCtrl(11,gso )`+`Picture` | 의미파싱 | :178 → `parse_picture` :889 |
 | `rect`/`ellipse`/`line`/`polygon`/`curve`/`arc` | `p` | (도형 기하) | `ExtCtrl(11,ctrl_id)`+`Generic{gso_shapes}` | 의미파싱 | :191 → `collect_shape` :995 (`shape_kind` :981) |
@@ -175,7 +175,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 | 요소 | ctrl_id/코드 | 읽는 속성 | IR 대상 | 상태 | 근거 |
 |---|---|---|---|---|---|
-| `fieldBegin` | (type→id) / 3 | type, name, 자식 Command | `Generic`+CTRL_DATA(0x0057) | 의미파싱 | :516 |
+| `fieldBegin` | (type→id) / 3 | type, name, 자식 Command | `Generic`+CTRL_DATA(0x0057), `type="MEMO"`는 `subList` 본문과 함께 원본 그대로 보관하고 재방출([07](07-hangul-compat-rules.ko.md) L2) | 의미파싱 | :516 |
 | `fieldEnd` | — / 4 | (LIFO 매칭) | `InlineCtrl(4)` 역순 ctrl_id | 의미파싱 | :550 |
 | `bookmark` | `bokm` / 22 | name | `Generic`+이름 CTRL_DATA | 의미파싱 | :562 |
 | `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | 부분파싱(colSz/colLine 미수집) | :586 → `parse_col_pr` :377 |
@@ -390,7 +390,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 
 | 개체/요소 | 현재 처리 | 근거 |
 |---|---|---|
-| `hp:chart`(ooxmlchart) | read fallback(텍스트 없음)→write DROP | 네임스페이스 선언만(§2) |
+| `hp:chart` | `chartIDRef`의 패키지 경로와 이전 OPF ID를 해석한다. Hancom의 OOXML 차트 switch 및 대체 개체 원문과 차트 파트를 보존한다 | ECMA-376 Part 1 §21.2. macOS Hancom 저장본과 경로 참조 실험 (#618 AC4) |
 | OLE 개체(`hp:ole` 등) | read fallback→write DROP | `collect_sub_lists` :933 → DROP `write/section.rs:364` |
 | `hp:video`/미디어 | read fallback→write DROP | 동일 |
 | `hp:container`(그룹 개체) | read fallback(subList 텍스트만)→write DROP | :191 → :364 |
@@ -405,7 +405,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 아니라** `collect_sub_lists`로 자식 `subList` 문단을 `GenericControl.paragraph_lists`에 담는다 —
 즉 *텍스트는 IR에 남는다*. 그러나 write에서 이 Generic은 gso_shapes도 없고 알려진 ctrl_id도
 아니므로 최종 `Control::Generic(g) => warnings.push("DROP…")`(`write/section.rs:364`)로 드롭되며,
-담아둔 텍스트까지 함께 사라진다. `chart`/`ole`/`video`는 텍스트조차 없어 완전 소실이다.
+담아둔 텍스트까지 함께 사라진다. `ole`/`video`는 텍스트조차 없어 완전 소실이다.
 
 ---
 
@@ -472,7 +472,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 
 ### 12번 갭 문서 입력 요약
 
-**미구현(양쪽 없음):** chart, ole, video, container, textart, formObject, compose/dutmal, 바탕쪽
+**미구현(양쪽 없음):** ole, video, container, textart, formObject, compose/dutmal, 바탕쪽
 (hm master-page), 편집 이력(hhs). — container/textart/formObject/compose는 read가 텍스트만 fallback
 보존하나 write DROP으로 소실.
 

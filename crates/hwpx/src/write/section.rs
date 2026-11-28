@@ -4,7 +4,7 @@
 //! 흘려보내고, 확장 컨트롤 위치에서 표/그림/머리말 등을 직렬화한다.
 //! Unsupported controls are omitted only with a typed preservation event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use hwp_model::{
@@ -44,6 +44,34 @@ impl BinCollector {
         }
         let (ext, mime) = sniff(&bytes);
         Some(self.allocate(ext, mime, bytes))
+    }
+
+    fn register_chart(&mut self, doc: &Document, data: &hwp_model::ChartData) -> Option<String> {
+        data.validate().ok()?;
+        let bytes = crate::chart::write(data);
+        if bytes.len() > crate::chart::MAX_PART {
+            return None;
+        }
+        let mut n = 1;
+        loop {
+            let id = format!("chart{n}");
+            let href = format!("Chart/{id}.xml");
+            if !self
+                .items
+                .iter()
+                .any(|(key, path, ..)| *key == id || *path == href)
+                && !doc
+                    .hwpx_opf_extra_items
+                    .iter()
+                    .any(|(key, path, _)| *key == id || *path == href)
+                && !doc.hwpx_extra_entries.iter().any(|(path, _)| *path == href)
+            {
+                self.items
+                    .push((id.clone(), href, crate::chart::MIME.to_owned(), bytes));
+                return Some(id);
+            }
+            n += 1;
+        }
     }
 
     /// seed·기수집 항목과 id/href가 충돌하지 않는 새 이름으로 항목을 추가하고
@@ -97,6 +125,10 @@ pub fn write_section_with_report(
     bins: &mut BinCollector,
     report: &mut WriteReport,
 ) -> String {
+    let projected = (doc.meta.source_format == "hwp5")
+        .then(|| project_hwp5_memos(section))
+        .flatten();
+    let section = projected.as_ref().unwrap_or(section);
     let mut out = String::with_capacity(16 * 1024);
     out.push_str(
         r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core""##,
@@ -110,6 +142,8 @@ pub fn write_section_with_report(
     }
     out.push('>');
     let mut ids = IdSeq::default();
+    // Retained memo fieldBegins keep their saved ids, so fresh ids must avoid them.
+    reserve_memo_ids(&section.paragraphs, &mut ids.reserved);
     for (pi, para) in section.paragraphs.iter().enumerate() {
         // 첫 문단에 구역 정의가 없으면 기본 secPr 주입
         let inject = pi == 0
@@ -132,9 +166,79 @@ pub fn write_section_with_report(
     out
 }
 
+/// Join the HWP5 section's numbered memo bodies to their field anchors for HWPX synthesis.
+fn project_hwp5_memos(section: &Section) -> Option<Section> {
+    use hwp_model::memo::{
+        MEMO_LIST_TAG, complete_hwp5_memo_body_paragraphs, decode_hwp5_memo_paragraph,
+    };
+
+    let extras = &section.paragraphs.last()?.extras;
+    let mut bodies = std::collections::BTreeMap::new();
+    for (index, record) in extras.iter().enumerate() {
+        if record.tag != MEMO_LIST_TAG {
+            continue;
+        }
+        let Some(number) = record
+            .data
+            .first_chunk::<4>()
+            .copied()
+            .map(u32::from_le_bytes)
+        else {
+            continue;
+        };
+        let Some(paragraphs) = complete_hwp5_memo_body_paragraphs(&extras[index + 1..])
+            .filter(|paragraphs| !paragraphs.is_empty())
+            .and_then(|paragraphs| {
+                paragraphs
+                    .iter()
+                    .map(decode_hwp5_memo_paragraph)
+                    .collect::<Option<Vec<_>>>()
+            })
+        else {
+            continue;
+        };
+        bodies.insert(number, paragraphs);
+    }
+    if bodies.is_empty() {
+        return None;
+    }
+    fn attach(
+        paragraphs: &mut [Paragraph],
+        bodies: &std::collections::BTreeMap<u32, Vec<Paragraph>>,
+    ) {
+        for paragraph in paragraphs {
+            let local_controls: BTreeSet<_> = hwp_model::memo::local_field_pairs(paragraph)
+                .into_iter()
+                .map(|(control, _, _)| control)
+                .collect();
+            for (index, control) in paragraph.controls.iter_mut().enumerate() {
+                if local_controls.contains(&(index as u32))
+                    && let Control::Generic(generic) = control
+                    && let Some(body) =
+                        hwp_model::memo::memo_number(generic).and_then(|number| bodies.get(&number))
+                {
+                    generic.paragraph_lists = vec![hwp_model::ParagraphList {
+                        header_data: Vec::new(),
+                        paragraphs: body.clone(),
+                    }];
+                    continue;
+                }
+                for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                    attach(list, bodies);
+                }
+            }
+        }
+    }
+    let mut projected = section.clone();
+    attach(&mut projected.paragraphs, &bodies);
+    Some(projected)
+}
+
 #[derive(Default)]
 struct IdSeq {
     next: u32,
+    /// Ids already taken by verbatim memo fieldBegins; `next` never returns one.
+    reserved: std::collections::BTreeSet<u32>,
     /// 각주/미주 번호(종류별 1부터 — footNote@number·autoNum@num에 사용).
     footnote: u32,
     endnote: u32,
@@ -142,9 +246,89 @@ struct IdSeq {
 
 impl IdSeq {
     fn next(&mut self) -> u32 {
-        self.next += 1;
-        self.next
+        loop {
+            self.next += 1;
+            if !self.reserved.contains(&self.next) {
+                return self.next;
+            }
+        }
     }
+}
+
+/// One open field in [`write_paragraph`]: what its FIELD_END must emit.
+enum OpenField {
+    /// A fieldBegin written with a fresh id.
+    Fresh(u32),
+    /// A verbatim memo fieldBegin, closed with its own saved (id, fieldid).
+    Memo(String, String),
+    /// A dropped memo: its FIELD_END is dropped too.
+    Dropped,
+}
+
+/// Collects the numeric ids of retained memo fieldBegins anywhere in `paragraphs` (cells,
+/// captions and other nested lists included), so fresh ids cannot collide with them.
+fn reserve_memo_ids(paragraphs: &[Paragraph], reserved: &mut std::collections::BTreeSet<u32>) {
+    for para in paragraphs {
+        for control in &para.controls {
+            if let Control::Generic(g) = control
+                && let Some((id, fieldid)) = hwp_convert::memo_raw_ids(g)
+            {
+                reserved.extend([id, fieldid].iter().filter_map(|v| v.parse::<u32>().ok()));
+            }
+            for list in hwp_model::memo::nested_paragraph_lists(control) {
+                reserve_memo_ids(list, reserved);
+            }
+        }
+    }
+}
+
+/// The `fieldid` every Hancom-saved memo fieldBegin carries: `0x25256d65`, the little-endian
+/// bytes of `em%%`, identical in all four fixtures.
+const MEMO_FIELD_ID: &str = "623209829";
+
+/// Emits one op-created memo as `<hp:ctrl><hp:fieldBegin type="MEMO">` with the seven parameters
+/// a Hancom-saved memo carries and an inline `hp:subList` body (07 L2). The caller has already
+/// pushed the matching [`OpenField::Memo`] so the FIELD_END echoes these ids.
+#[allow(clippy::too_many_arguments)]
+fn write_synthesized_memo(
+    out: &mut String,
+    doc: &Document,
+    generic: &hwp_model::GenericControl,
+    id: u32,
+    ids: &mut IdSeq,
+    bins: &mut BinCollector,
+    preserve_linesegs: bool,
+    report: &mut WriteReport,
+) {
+    let Some((memo, command)) = hwp_model::memo::memo_anchor_command(generic) else {
+        return;
+    };
+    let created = memo.filetime.unwrap_or_else(hwp_model::memo::filetime_now);
+    let _ = write!(
+        out,
+        r##"<hp:ctrl><hp:fieldBegin id="{id}" type="MEMO" name="" editable="1" dirty="1" zorder="{}" fieldid="{MEMO_FIELD_ID}" metaTag=""><hp:parameters cnt="7" name=""><hp:integerParam name="Prop">0</hp:integerParam><hp:stringParam name="Command">{}</hp:stringParam><hp:stringParam name="ID">memo{}</hp:stringParam><hp:integerParam name="Number">{}</hp:integerParam><hp:stringParam name="Author">{}</hp:stringParam><hp:stringParam name="MemoShapeIDRef">65535</hp:stringParam><hp:stringParam name="CreateDateTime">{}</hp:stringParam></hp:parameters><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
+        memo.number,
+        esc(&command),
+        memo.number,
+        memo.number,
+        esc(&memo.author),
+        hwp_model::memo::filetime_to_rfc3339(created),
+    );
+    for list in &generic.paragraph_lists {
+        for paragraph in &list.paragraphs {
+            write_paragraph(
+                out,
+                doc,
+                paragraph,
+                ids,
+                bins,
+                false,
+                preserve_linesegs,
+                report,
+            );
+        }
+    }
+    out.push_str("</hp:subList></hp:fieldBegin></hp:ctrl>");
 }
 
 /// 한 run에 방출할 수 있는 그리기 도형의 최대 수. 한글은 run당 앞쪽 ~21개 도형만
@@ -212,8 +396,10 @@ fn write_paragraph(
     let mut text_buf = String::new();
     let mut wchar_pos = 0u32;
     let mut emitted_any_run = false;
-    // 열려 있는 필드(FIELD_START)의 id — FIELD_END의 beginIDRef로 연결(필드 비중첩 가정).
-    let mut current_field_id: Option<u32> = None;
+    let local_hwp5_fields = std::cell::OnceCell::<BTreeSet<u32>>::new();
+    // Open fields, innermost last. Each FIELD_START pushes one entry and each FIELD_END pops
+    // it, so a field nested in another (a hyperlink inside a memo) closes with its own ids.
+    let mut open_fields: Vec<OpenField> = Vec::new();
     // 현재 run에 방출한 그리기 도형 수 — 한글은 run당 앞쪽 ~21개만 그리고 나머지를 버린다
     // (annual 6쪽 링 미렌더 실기 확정: 도형 35개/run → 22번째 이후 타원 전부 누락). 한계
     // 전에 run을 강제 분할해 모든 도형이 렌더되게 한다.
@@ -275,9 +461,18 @@ fn write_paragraph(
                     open_run!(cur_shape);
                     text_buf.push('\n');
                 }
-                24 => text_buf.push('-'),
-                30 => text_buf.push('\u{00A0}'),
-                31 => text_buf.push(' '),
+                24 => {
+                    open_run!(cur_shape);
+                    text_buf.push('-');
+                }
+                30 => {
+                    open_run!(cur_shape);
+                    text_buf.push(' ');
+                }
+                31 => {
+                    open_run!(cur_shape);
+                    text_buf.push(' ');
+                }
                 _ => {}
             },
             HwpChar::InlineCtrl { code, .. } => match *code {
@@ -291,13 +486,26 @@ fn write_paragraph(
                 }
                 4 => {
                     // FIELD_END — 앞의 fieldBegin과 beginIDRef로 연결.
-                    if let Some(fid) = current_field_id.take() {
-                        open_run!(cur_shape);
-                        flush_text(out, &mut text_buf, &mut pending_tabs);
-                        let _ = write!(
-                            out,
-                            r##"<hp:ctrl><hp:fieldEnd beginIDRef="{fid}" fieldid="{fid}"/></hp:ctrl>"##,
-                        );
+                    match open_fields.pop() {
+                        Some(OpenField::Dropped) | None => {}
+                        Some(OpenField::Memo(id, fieldid)) => {
+                            open_run!(cur_shape);
+                            flush_text(out, &mut text_buf, &mut pending_tabs);
+                            let _ = write!(
+                                out,
+                                r##"<hp:ctrl><hp:fieldEnd beginIDRef="{}" fieldid="{}"/></hp:ctrl>"##,
+                                esc(&id),
+                                esc(&fieldid),
+                            );
+                        }
+                        Some(OpenField::Fresh(fid)) => {
+                            open_run!(cur_shape);
+                            flush_text(out, &mut text_buf, &mut pending_tabs);
+                            let _ = write!(
+                                out,
+                                r##"<hp:ctrl><hp:fieldEnd beginIDRef="{fid}" fieldid="{fid}"/></hp:ctrl>"##,
+                            );
+                        }
                     }
                 }
                 _ => {}
@@ -336,6 +544,65 @@ fn write_paragraph(
                         write_picture(out, doc, pic, ids, bins, report);
                         run_shapes += count_shape_tags(&out[before..]);
                     }
+                    Control::Generic(g)
+                        if g.ctrl_id == *b"%unk" && hwp_convert::memo_raw_ids(g).is_some() =>
+                    {
+                        // Memo anchor read from HWPX: re-emit its fieldBegin (with the inline
+                        // subList body) verbatim; the matching FIELD_END echoes its ids.
+                        open_run!(cur_shape);
+                        flush_text(out, &mut text_buf, &mut pending_tabs);
+                        let (id, fieldid) = hwp_convert::memo_raw_ids(g).expect("guard");
+                        open_fields.push(OpenField::Memo(id, fieldid));
+                        let _ = write!(
+                            out,
+                            "<hp:ctrl>{}</hp:ctrl>",
+                            g.hwpx_raw_xml.as_deref().expect("memo_raw_ids guard")
+                        );
+                    }
+                    Control::Generic(g)
+                        if matches!(doc.meta.source_format.as_str(), "hwp5" | "hwpx")
+                            && g.raw_children.is_empty()
+                            && g.hwpx_raw_xml.is_none()
+                            && hwp_convert::field::is_memo_anchor(g)
+                            && !g.paragraph_lists.is_empty()
+                            && (doc.meta.source_format != "hwp5"
+                                || ctrl_index.is_some_and(|index| {
+                                    local_hwp5_fields
+                                        .get_or_init(|| {
+                                            hwp_model::memo::local_field_pairs(para)
+                                                .into_iter()
+                                                .map(|(control, _, _)| control)
+                                                .collect()
+                                        })
+                                        .contains(&index)
+                                })) =>
+                    {
+                        // A projected or op-created memo: emit the measured fieldBegin with
+                        // its seven parameters and an inline subList body, the same shape a
+                        // Hancom-saved memo carries (07 L2). The FIELD_END echoes these ids.
+                        open_run!(cur_shape);
+                        flush_text(out, &mut text_buf, &mut pending_tabs);
+                        let fid = ids.next();
+                        open_fields
+                            .push(OpenField::Memo(fid.to_string(), MEMO_FIELD_ID.to_string()));
+                        write_synthesized_memo(
+                            out,
+                            doc,
+                            g,
+                            fid,
+                            ids,
+                            bins,
+                            preserve_linesegs,
+                            report,
+                        );
+                    }
+                    Control::Generic(g) if hwp_convert::field::is_memo_anchor(g) => {
+                        // An unprojectable or missing body cannot produce a valid memo field.
+                        // Keep the anchor text and drop the field pair. The
+                        // conversion's semantic check reports the dropped control as
+                        // control_removed.
+                        open_fields.push(OpenField::Dropped);
+                    }
                     Control::Generic(g) if hwp_convert::field::is_field_ctrl_id(&g.ctrl_id) => {
                         // 필드(누름틀·계산식·하이퍼링크 등) — fieldBegin 방출. 값 텍스트는
                         // 뒤따르는 Text가 <hp:t>로, FIELD_END(InlineCtrl 4)가 fieldEnd로 닫는다.
@@ -343,7 +610,7 @@ fn write_paragraph(
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let (name, command) = hwp_convert::field::field_meta(control);
                         let fid = ids.next();
-                        current_field_id = Some(fid);
+                        open_fields.push(OpenField::Fresh(fid));
                         let ty = hwp_convert::field::owpml_field_type(&g.ctrl_id);
                         let _ = write!(
                             out,
@@ -459,6 +726,32 @@ fn write_paragraph(
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         write_foot_end_note(out, doc, g, ids, bins, preserve_linesegs, report);
+                    }
+                    Control::Generic(g) if g.chart.is_some() => {
+                        open_run!(cur_shape);
+                        flush_text(out, &mut text_buf, &mut pending_tabs);
+                        shape_break!();
+                        let chart = g.chart.as_deref().expect("checked chart");
+                        if let Some(raw) = &g.hwpx_raw_xml {
+                            out.push_str(raw);
+                        } else if let Some(key) = chart
+                            .data
+                            .as_deref()
+                            .and_then(|data| bins.register_chart(doc, data))
+                        {
+                            out.push_str(&chart_wrapper(
+                                chart,
+                                &format!("Chart/{key}.xml"),
+                                ids.next(),
+                            ));
+                        } else {
+                            report.loss(
+                                PreservationCode::OpaqueControlUnrepresentable,
+                                PreservationResourceKind::Control,
+                                PreservationDisposition::Unrepresentable,
+                                1,
+                            );
+                        }
                     }
                     Control::Generic(g) if g.equation.is_some() => {
                         // 수식 — hp:ctrl이 아닌 run 직속 개체(리더 parse_equation의 역).
@@ -1110,32 +1403,97 @@ fn margin_attr(value: u16) -> u32 {
     }
 }
 
-/// 수식 → `<hp:equation>`(run 직속). 자식 순서는 개체 공통 규약(sz → pos → outMargin,
-/// 그 뒤 개체 전용)을 따른다 — 한컴 공식 모델 `AbstractShapeObjectType`과 동일.
-///
-/// 소스별 충실도 3단:
-/// 1. hwpx 출신 — 시작 태그 속성(`raw_attrs`)과 공통 자식(`raw_props`)을 원문 그대로
-///    되쓴다. 글자색·baseUnit·수식 글꼴·zOrder·배치기준이 왕복에서 살아남는다.
-/// 2. hwp5 출신 — 공통 자식은 gso 공통 헤더(`g.data`)로 재구성한다. 배치기준(PAGE/PARA)·
-///    정렬·z-order가 헤더에 있으므로 `gso_pos_xml`을 그대로 쓴다(그림·표와 같은 경로).
-/// 3. 합성(md/JSON 출신) — 아래 표준값. `lineMode`는 한컴 모델 열거값 LINE|CHAR 중
-///    기본값 CHAR다(`enumdef.h` g_EquationLineList).
-///
-/// ⚠ 3의 수식 전용 상수(version·baseLine·baseUnit·font)는 **정답지 미확보 상태의 표준
-/// 추정값**이다. 실기에서 수식이 깨져 보이면 정품 저장본 속성으로 교체할 것
-/// (12-feature-gaps.md GE-14).
+/// Recognizes exactly the wrapper and chart payload emitted by our writer.
+pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> Option<&'a str> {
+    let chart = control.chart.as_deref()?;
+    let reference = chart.part_id.as_deref()?;
+    let part = reference
+        .strip_prefix("Chart/")
+        .and_then(|path| path.strip_suffix(".xml"))
+        .unwrap_or(reference);
+    let suffix = part.strip_prefix("chart")?;
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let xml = control.hwpx_raw_xml.as_deref()?;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let quick_xml::events::Event::Start(tag) = reader.read_event().ok()? else {
+        return None;
+    };
+    let id = crate::read::xml::attr_u32(&tag, "id")?;
+    if xml != chart_wrapper(chart, reference, id) {
+        return None;
+    }
+    let href = format!("Chart/{part}.xml");
+    let data = chart.data.as_deref()?;
+    let bytes = crate::chart::write(data);
+    if doc
+        .hwpx_opf_extra_items
+        .iter()
+        .any(|(id, path, mime)| id == part && *path == href && mime == crate::chart::MIME)
+        && doc
+            .hwpx_extra_entries
+            .iter()
+            .any(|(path, stored)| *path == href && *stored == bytes)
+    {
+        Some(part)
+    } else {
+        None
+    }
+}
+
+/// Hancom macOS reads the chart data from the package path in chartIDRef.
+fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
+    let placement = &chart.placement;
+    let (treat, flow) = (
+        u8::from(placement.treat_as_char),
+        u8::from(placement.flow_with_text),
+    );
+    format!(
+        r#"<hp:chart id="{id}" chartIDRef="{}" zOrder="{}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/></hp:chart>"#,
+        esc(reference),
+        placement.z_order,
+        placement.width,
+        placement.height,
+        vert_rel_to_name(placement.vert_rel_to),
+        horz_rel_to_name(placement.horz_rel_to),
+        pos_offset(placement.vert_offset),
+        pos_offset(placement.horz_offset),
+    )
+}
+
+/// Reconstruct equation attributes from the IR when there is no original HWPX
+/// start tag. Source EQEDIT values feed the same attributes as native HWPX values.
 fn generated_equation_attrs(g: &GenericControl, eq: &Equation) -> String {
-    // 인라인(글자처럼 취급)은 본문 흐름을 따르고, 부유는 겹침 허용 — gso_pos_xml과
-    // 같은 실측 규칙(부유에 flowWithText=1을 주면 한글이 개체를 배치하지 못한다).
+    // The paired inline equation fixtures use this XML wrapping value.
     let wrap = if eq.inline {
-        "SQUARE"
+        "TOP_AND_BOTTOM"
     } else {
         "IN_FRONT_OF_TEXT"
     };
-    let z = parse_gso_header(&g.data).map_or(0, |header| header.5.max(0));
-    format!(
-        r##"zOrder="{z}" numberingType="EQUATION" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" version="Equation Version 60" baseLine="85" textColor="#000000" baseUnit="1000" lineMode="CHAR" font="HYhwpEQ""##
-    )
+    let z = parse_gso_header(&g.data)
+        .map_or_else(
+            || {
+                eq.placement
+                    .as_ref()
+                    .map_or(0, |placement| placement.z_order)
+            },
+            |header| header.5,
+        )
+        .max(0);
+    let mode = if eq.props & 1 != 0 { "LINE" } else { "CHAR" };
+    let mut attrs = format!(
+        r#"zOrder="{z}" numberingType="EQUATION" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" baseLine="{}" textColor="{}" baseUnit="{}" lineMode="{mode}""#,
+        eq.baseline,
+        color_hex(eq.text_color),
+        eq.base_unit,
+    );
+    for (key, value) in [("version", &eq.version), ("font", &eq.font_name)] {
+        if let Some(value) = value {
+            let _ = write!(attrs, r#" {key}="{}""#, esc(value));
+        }
+    }
+    attrs
 }
 
 fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
@@ -1152,15 +1510,26 @@ fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
             )
         }
     };
-    vec![
+    let [left, right, top, bottom] = eq
+        .placement
+        .as_ref()
+        .map_or([0; 4], |placement| placement.out_margins);
+    let mut properties = vec![
         format!(
             r##"<hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/>"##,
             eq.width.max(0),
             eq.height.max(0),
         ),
         pos_xml,
-        r##"<hp:outMargin left="0" right="0" top="0" bottom="0"/>"##.to_string(),
-    ]
+        format!(r#"<hp:outMargin left="{left}" right="{right}" top="{top}" bottom="{bottom}"/>"#),
+    ];
+    if let Some(description) = &eq.description {
+        properties.push(format!(
+            "<hp:shapeComment>{}</hp:shapeComment>",
+            esc(description)
+        ));
+    }
+    properties
 }
 
 /// HWPX reader가 합성 수식에 materialize한 정확한 writer 기본 속성/자식인지 확인한다.
@@ -1986,6 +2355,149 @@ fn write_picture(
             h / 2,
             brightness,
             contrast,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hwp_model::memo::{LIST_HEADER_TAG, MEMO_LIST_TAG, PARA_HEADER_TAG};
+    use hwp_model::opaque::OpaqueRecord;
+
+    fn hwp5_memo_with_hyphen_body() -> Document {
+        let mut doc = hwp_convert::from_markdown("Anchor");
+        doc.meta.source_format = "hwp5".into();
+        hwp_convert::edit::add_memo(
+            &mut doc,
+            0,
+            &hwp_convert::edit::MemoAnchor {
+                para: 0,
+                start: 16,
+                end: 17,
+            },
+            "Tester",
+            Some(1),
+            &["-".into()],
+        )
+        .unwrap();
+        let para = doc.sections[0].paragraphs.last_mut().unwrap();
+        let memo = para
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::Generic(g) if hwp_model::memo::is_memo_anchor(g) => Some(g),
+                _ => None,
+            })
+            .unwrap();
+        memo.paragraph_lists.clear();
+        let record = |tag, data| OpaqueRecord {
+            tag,
+            data,
+            children: Vec::new(),
+        };
+        para.extras.extend([
+            record(MEMO_LIST_TAG, 1u32.to_le_bytes().to_vec()),
+            record(LIST_HEADER_TAG, 1u16.to_le_bytes().to_vec()),
+            OpaqueRecord {
+                tag: PARA_HEADER_TAG,
+                data: vec![0; 24],
+                children: vec![record(hwp_model::memo::PARA_TEXT_TAG, vec![24, 0, 13, 0])],
+            },
+        ]);
+        doc
+    }
+
+    #[test]
+    fn hwpx_writer_keeps_a_control_only_memo_body() {
+        let mut doc = hwp5_memo_with_hyphen_body();
+        let xml = write_section_with_report(
+            &doc,
+            &doc.sections[0],
+            false,
+            &mut BinCollector::default(),
+            &mut WriteReport::new(),
+        );
+        let (section, _) = crate::read::section::parse_section(&xml).unwrap();
+        doc.sections = vec![section];
+        assert_eq!(hwp_model::memo::memos(&doc)[0].body, ["-"]);
+    }
+
+    #[test]
+    fn hwpx_projection_refuses_an_hwp5_memo_without_a_local_end() {
+        for across_paragraphs in [true, false] {
+            let mut doc = hwp5_memo_with_hyphen_body();
+            let section = &mut doc.sections[0];
+            let para = &mut section.paragraphs[0];
+            let end_at = para
+                .chars
+                .iter()
+                .position(|ch| matches!(ch, HwpChar::InlineCtrl { code: 4, .. }))
+                .unwrap();
+            let end = para.chars.remove(end_at);
+            if across_paragraphs {
+                let extras = std::mem::take(&mut para.extras);
+                section.paragraphs.push(Paragraph {
+                    chars: vec![end, HwpChar::Text('B')],
+                    extras,
+                    ..Paragraph::default()
+                });
+            }
+            let xml = write_section_with_report(
+                &doc,
+                &doc.sections[0],
+                false,
+                &mut BinCollector::default(),
+                &mut WriteReport::new(),
+            );
+            assert!(
+                !xml.contains("<hp:fieldBegin") && !xml.contains("<hp:fieldEnd"),
+                "missing paragraph-local end must drop both markers, across_paragraphs={across_paragraphs}",
+            );
+            let (section, _) = crate::read::section::parse_section(&xml).unwrap();
+            assert_eq!(section.paragraphs[0].own_text(), "Anchor");
+            if across_paragraphs {
+                assert_eq!(section.paragraphs[1].own_text(), "B");
+            }
+        }
+    }
+
+    #[test]
+    fn hwpx_writer_keeps_a_paragraph_with_only_a_nonbreaking_space() {
+        let mut doc = hwp_convert::from_markdown("First\n\nSecond");
+        doc.sections[0].paragraphs[1].chars = vec![HwpChar::CharCtrl(30)];
+        let xml = write_section_with_report(
+            &doc,
+            &doc.sections[0],
+            false,
+            &mut BinCollector::default(),
+            &mut WriteReport::new(),
+        );
+        let (section, _) = crate::read::section::parse_section(&xml).unwrap();
+        assert_eq!(section.paragraphs[1].own_text(), " ");
+    }
+
+    #[test]
+    fn hwpx_projection_refuses_a_truncated_native_memo_body() {
+        let record = |tag, data| OpaqueRecord {
+            tag,
+            data,
+            children: Vec::new(),
+        };
+        let section = Section {
+            paragraphs: vec![Paragraph {
+                extras: vec![
+                    record(MEMO_LIST_TAG, 1u32.to_le_bytes().to_vec()),
+                    record(LIST_HEADER_TAG, 2u16.to_le_bytes().to_vec()),
+                    record(PARA_HEADER_TAG, vec![0; 24]),
+                ],
+                ..Paragraph::default()
+            }],
+            ..Section::default()
+        };
+        assert!(
+            project_hwp5_memos(&section).is_none(),
+            "the single available paragraph cannot stand for a two-paragraph memo"
         );
     }
 }

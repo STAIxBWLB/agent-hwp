@@ -23,6 +23,8 @@ pub mod markdown;
 pub mod merge;
 pub mod odt;
 pub mod official;
+pub mod redact;
+pub mod report_blocks;
 pub mod segment;
 pub mod segment_id;
 pub mod structure;
@@ -47,8 +49,8 @@ pub use edit::{
     table_dims, table_placement_stats,
 };
 pub use field::{
-    FieldInfo, PlaceholderInfo, create_field, create_hyperlink, hyperlink_url, list_fields,
-    replace_slots, scan_placeholders, set_field,
+    FieldInfo, PlaceholderInfo, create_field, create_hyperlink, hyperlink_url, is_memo_anchor,
+    list_fields, memo_raw_ids, replace_slots, scan_placeholders, set_field,
 };
 pub use form::{FormField, FormFieldSource, fill_form_fields, scan_form_fields};
 pub use format::{

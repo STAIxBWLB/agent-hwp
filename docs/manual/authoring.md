@@ -88,6 +88,53 @@ a warning. The command is advisory and exits 0 unless `--strict` is given.
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
 
+## Report blocks: table of contents and section strips
+
+Both are opt-in and leave the output unchanged when absent. They apply to markdown input to
+`ahwp new` and to DocumentSpec v2 (`report_blocks`).
+
+```bash
+ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips --font-dir ./fonts
+```
+
+- `--section-strips` turns each `### N. Title` heading into a 1x3 strip table (shaded number,
+  spacer, bottom-bordered title). `cat --format markdown` reads it back as the same heading.
+- `--toc` inserts a front table of contents over the `##` and `###` headings (styles `개요 2` and
+  `개요 3`; the `#` title is not listed). The body page number restarts at 1 after it. Page
+  numbers come from a layout pass on the written file, repeated until they stop changing.
+  Pagination depends on fonts: give the document's fonts with `--font-dir` or `HWP_FONT_DIR`,
+  otherwise a warning reports the substitutions and Hangul may break pages differently.
+- In DocumentSpec v2: `"report_blocks": {"toc": true, "section_strips": true}`. Headings are
+  paragraphs whose style is named `개요 2` or `개요 3`.
+- Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
+  (an inline table never splits); a longer one is refused
+  with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other
+  than 1 conflicts with the TOC's restart at 1, so leave it unset with `toc`. For `.hwp` output the
+  writer synthesizes line caches from `HWP_FONT_DIR` only; `--font-dir` reaches the TOC layout
+  pass but not that synthesis, so set `HWP_FONT_DIR` for `.hwp`. `cat --format markdown` reads
+  any 1x3 table of that shape under a `개요 3` paragraph back as `### N. Title`, whether or not it
+  came from `--section-strips`.
+- Pagination against Hancom: the TOC page numbers come from ahwp's own layout pass, and Hancom
+  can paginate differently. On the measured 16-entry sample (not a general bound), `.hwp` matches
+  Hancom on all 16 entries since the table-anchor line rule
+  ([#644](https://github.com/STAIxBWLB/agent-hwp/issues/644)): the written line caches equal a
+  Hancom re-save's in 66 of 67 body paragraphs, the last off by 1 HU. `.hwpx` matched on 5 of
+  16 (measured before #644), the others off by 1-2 pages, because the `.hwpx` carries no line
+  layout cache, so Hancom re-wraps the lines and fits more characters per line than ahwp
+  ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)). Check the TOC in Hancom before
+  distributing the document.
+
+## Wrap Hangul text
+
+Markdown output uses the HWPX `KEEP_WORD` token (HWP5 paragraph-shape bit 7
+set), which allows wrapping within a Hangul word. For a style with
+`BREAK_WORD` (bit 7 clear), ahwp moves a space-delimited Hangul word to the
+next line when it does not fit. This applies to newly laid-out body text
+whose words contain only Hangul syllables. Tokens with punctuation, digits
+or other scripts use glyph wrapping, as do cells, captions and text boxes.
+A word longer than an empty line still wraps within the word. Existing
+usable line caches retain their stored breaks.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.
@@ -101,3 +148,25 @@ Regeneration is verified (`crates/hwp-cli/tests/regen.rs`) by validation passing
 output, an identical table map (count, rows/columns, merges, cell widths) and byte-identical secPr and
 tabProperties slices. What still differs is by design: the line layout cache (recomputed by Hancom
 Office on open), the preview image and settings.xml.
+
+## Native HWPX charts
+
+A DocumentSpec body can include a `chart` block with dimensions in millimeters and DrawingML data.
+Supported kinds include `column`, `bar`, `line`, `pie`, `doughnut`, `area`, and `scatter`.
+Pie and doughnut use one series with nonnegative values and a positive total. Scatter uses
+numeric `x_values`; omitted X coordinates are filled with consecutive positions starting at 1.
+The HWP5 writer reports `chart_control_unrepresentable` for these charts.
+
+```json
+{
+  "type": "chart",
+  "width_mm": 120,
+  "height_mm": 65,
+  "data": {
+    "kind": "column",
+    "title": "Enrollment",
+    "categories": ["2025", "2026"],
+    "series": [{"name": "Students", "values": [120, 145], "color": "#173F73"}]
+  }
+}
+```
