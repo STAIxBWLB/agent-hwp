@@ -6187,6 +6187,9 @@ fn place_cacheless_paragraph(
     {
         let factor = if align == 3 { 0.5 } else { 1.0 };
         let mut baseline = baseline;
+        let x = left + rest_indent;
+        let wrap_width = (left + available - x).max(1.0);
+        let mut indent = first_indent - rest_indent;
         let mut remaining = items.into_iter();
         loop {
             let mut forced = false;
@@ -6200,17 +6203,17 @@ fn place_cacheless_paragraph(
             if forced {
                 trim_trailing_spaces(&mut span);
             }
-            // Wrap at the full paragraph width before shifting each visual line.
+            // Wrap in the indented line box before aligning to its right edge.
             let end = place_wrapped(
                 page,
                 span,
-                left,
+                x,
                 baseline,
-                available,
+                wrap_width,
                 line_advance,
                 wrap_hangul_words,
                 tabs,
-                0.0,
+                indent,
                 border_fills,
                 lines.as_deref_mut(),
                 warnings,
@@ -6220,6 +6223,7 @@ fn place_cacheless_paragraph(
                 return end;
             }
             baseline = end + line_advance;
+            indent = 0.0;
         }
     }
 
@@ -6286,6 +6290,8 @@ fn place_wrapped(
     }
     // Apply first_indent only to the first line; subsequent and broken lines return to x0 (left margin).
     let mut x = x0 + first_indent;
+    // Soft wraps align by the last visible advance, excluding ordinary trailing spaces.
+    let mut visible_end = x;
     let mut y = first_baseline_y;
     let mut previous_no_break = false;
     // Set once an ordinary space overflowed and stayed on the line at zero advance (rule B12):
@@ -6331,6 +6337,14 @@ fn place_wrapped(
                     previous_no_break = sources
                         .last()
                         .is_some_and(|source| crate::shape::source_has_no_break_space(source));
+                    if align_each_line.is_some()
+                        && let Some(last) = sources
+                            .iter()
+                            .rposition(|source| !crate::shape::source_is_space(&run, source))
+                    {
+                        let advance: f32 = run.glyphs[..=last].iter().map(|g| g.x_advance).sum();
+                        visible_end = x + advance;
+                    }
                     push_run(page, x, y, run, border_fills, warnings);
                     x += w;
                     idx += 1;
@@ -6379,7 +6393,7 @@ fn place_wrapped(
                             shift_wrapped_line(
                                 page,
                                 first_item,
-                                (limit - (piece_x + acc)).max(0.0) * factor,
+                                (limit - visible_end).max(0.0) * factor,
                             );
                             first_item = page.items.len();
                         }
@@ -6388,11 +6402,15 @@ fn place_wrapped(
                             lines.push((page.items.len(), y));
                         }
                         piece_x = x0;
+                        visible_end = x0;
                         acc = 0.0;
                         start = i;
                         space_overflowed = false;
                     }
                     acc += g.x_advance;
+                    if !is_space {
+                        visible_end = piece_x + acc;
+                    }
                     previous_no_break = current_no_break;
                 }
                 if start == 0 && !run.glyphs.is_empty() {
@@ -6456,6 +6474,7 @@ fn place_wrapped(
                     });
                 }
                 x = next_x;
+                visible_end = next_x;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
@@ -6470,6 +6489,7 @@ fn place_wrapped(
                     lines.push((page.items.len(), y));
                 }
                 x = x0;
+                visible_end = x0;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
@@ -7857,6 +7877,101 @@ pub(crate) mod tab_width_tests {
             [(0, 100.0), (1, 116.0), (2, 132.0), (3, 148.0), (3, 164.0)]
         );
         assert_eq!(last_y, 164.0);
+    }
+
+    #[test]
+    fn cacheless_forced_break_uses_first_and_rest_indents() {
+        let mut page = PageList {
+            width_pt: 100.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("ABCDE", &[8.0; 5]),
+                InlineItem::LineBreak(6),
+                dummy_glyph_run_with_widths("FGHI", &[8.0; 4]),
+            ],
+            10.0,
+            100.0,
+            30.0,
+            16.0,
+            2,
+            false,
+            &[],
+            12.0,
+            6.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, run, .. } => Some((run.text.as_str(), *x)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [("AB", 24.0), ("CDE", 16.0), ("FGH", 16.0), ("I", 32.0)]
+        );
+    }
+
+    #[test]
+    fn cacheless_forced_break_ignores_ordinary_but_not_fixed_trailing_space_on_soft_wrap() {
+        for (items, available, word_wrap, expected) in [
+            (
+                vec![
+                    dummy_glyph_run_with_widths("가 ", &[10.0, 5.0]),
+                    dummy_glyph_run_with_widths("나다", &[10.0, 10.0]),
+                ],
+                33.0,
+                true,
+                33.0,
+            ),
+            (
+                vec![
+                    dummy_glyph_run("A"),
+                    fw_space_run_item(),
+                    dummy_glyph_run_with_widths("B", &[20.0]),
+                ],
+                30.0,
+                false,
+                20.0,
+            ),
+        ] {
+            let mut page = PageList {
+                width_pt: 100.0,
+                height_pt: 200.0,
+                items: Vec::new(),
+            };
+            let mut items = items;
+            items.push(InlineItem::LineBreak(5));
+            items.push(dummy_glyph_run("Z"));
+            super::place_cacheless_paragraph(
+                &mut page,
+                items,
+                10.0,
+                100.0,
+                available,
+                16.0,
+                2,
+                word_wrap,
+                &[],
+                0.0,
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let Some(Item::Glyphs { x, .. }) = page.items.first() else {
+                panic!("expected a painted first line");
+            };
+            assert_eq!(*x, expected, "word_wrap={word_wrap}");
+        }
     }
 
     fn dummy_glyph_run(text: &str) -> InlineItem {
