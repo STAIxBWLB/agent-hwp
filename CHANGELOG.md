@@ -109,6 +109,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Right- and center-aligned body and cell paragraphs with forced line breaks align each
+  new line by its own visible width. Ordinary spaces before the break no longer move
+  the text or make a word split across lines ([#662](https://github.com/STAIxBWLB/agent-hwp/issues/662)).
 - `new --toc --font-dir <dir>` writing an `.hwp` now synthesizes its line caches and preview with
   the same font directories as the TOC layout pass. Before, the writer loaded only
   `HWP_FONT_DIR` (else `fonts/`), so with `--font-dir` alone the body was shaped with substitute
