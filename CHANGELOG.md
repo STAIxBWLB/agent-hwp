@@ -116,6 +116,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   text-box paragraphs and source paragraphs an edit leaves untouched, and reports how many it
   fixed; adding that one character was the change that made Hancom open the probe file.
   Hancom-saved paragraphs always end with it, so round trips are unchanged.
+- `new --toc --font-dir <dir>` writing an `.hwp` now synthesizes its line caches and preview with
+  the same font directories as the TOC layout pass. Before, the writer loaded only
+  `HWP_FONT_DIR` (else `fonts/`), so with `--font-dir` alone the body was shaped with substitute
+  fonts: the T4 report got 11 lines per body paragraph instead of 10 and a `font_substituted`
+  warning ([#657](https://github.com/STAIxBWLB/agent-hwp/issues/657)). Without `--font-dir`,
+  `HWP_FONT_DIR` keeps its role.
 - Right- and center-aligned cached lines ending in a forced line break use their visible
   width, including in table cells. Ordinary trailing spaces before the break collapse
   as on other non-final lines ([#656](https://github.com/STAIxBWLB/agent-hwp/issues/656)).
@@ -140,8 +146,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Rendering and synthesized line caches no longer push an overflowing ordinary space to the start
   of the next line. Hangul keeps it at the line end with no width, so lines now fill to the right
   margin as in Hancom's output (rule B12, [#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
-  A fixed-width space (FW_SPACE) wraps and keeps its width as before. The Hangul line-break
-  setting is still not honored.
+  A fixed-width space (FW_SPACE) retains its wrap behavior and advance. `BREAK_WORD` moves
+  a plain Hangul word that would overflow to the next line when laying out body text (rule B15).
 - Use the measured Hancom body width and paragraph margins for synthesized single-column HWP5
   line widths and wrapping ([#652](https://github.com/STAIxBWLB/agent-hwp/issues/652)).
 - Use font-based line spacing after authored TOC, section-strip and DocumentSpec
