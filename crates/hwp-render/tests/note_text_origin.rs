@@ -137,3 +137,54 @@ fn footnote_line_box_is_the_full_column_width() {
         body.1
     );
 }
+
+/// The drawn run texts of a document's first page, with system fonts (only the run text is
+/// asserted, never a glyph or position, so no host font matters).
+fn page_texts(doc: &hwp_model::Document) -> Vec<String> {
+    let mut store = FontStore::new();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+    list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { run, .. } => Some(run.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rule B19 (#672) on the genuine note structure: a note whose body opens with its own autoNum
+/// (the `kt.hwpx` shape, which markdown import now authors) shows that number, `1)`, and a note
+/// without an autoNum (probe `notes-a`) shows no number and no fixed marker.
+#[test]
+fn note_shows_its_own_auto_number_and_none_without_one() {
+    let numbered = hwp_convert::from_markdown("Body[^1].\n\n[^1]: Note text.\n");
+    let texts = page_texts(&numbered);
+    assert!(
+        texts.iter().any(|t| t == "1)"),
+        "the note's own autoNum is drawn: {texts:?}"
+    );
+
+    let mut bare = numbered.clone();
+    for control in &mut bare.sections[0].paragraphs[0].controls {
+        if let Control::Generic(g) = control
+            && g.ctrl_id == *b"fn  "
+        {
+            let body = &mut g.paragraph_lists[0].paragraphs[0];
+            body.chars
+                .retain(|c| !matches!(c, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"atno"));
+            body.controls.clear();
+            body.char_shape_runs = vec![(0, body.char_shape_runs[0].1)];
+        }
+    }
+    let texts = page_texts(&bare);
+    assert!(
+        texts.iter().any(|t| t.contains("Note")),
+        "the note text is still drawn: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("1)")),
+        "a note without an autoNum draws no number: {texts:?}"
+    );
+}
