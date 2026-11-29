@@ -2924,11 +2924,12 @@ mod tests {
                 }
             }
         }
+        // Re-imported notes open with their own autoNum and a space (rule B19, #672).
         assert_eq!(
             bodies,
             vec![
-                ("fn".to_string(), "표 안 각주".to_string()),
-                ("en".to_string(), "표 안 미주".to_string())
+                ("fn".to_string(), " 표 안 각주".to_string()),
+                ("en".to_string(), " 표 안 미주".to_string())
             ],
             "각주/미주 본문 복원: {md}"
         );
