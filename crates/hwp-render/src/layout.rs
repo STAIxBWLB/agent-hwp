@@ -6162,7 +6162,9 @@ fn first_wchar_from(items: &[Item], from: usize) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// Align forced-break spans from their own visual lines in both cacheless contexts.
+/// Places a cacheless paragraph in both cacheless contexts (body and nested lists). A right or
+/// center aligned paragraph aligns each visual line on its own, soft wrap or forced break alike,
+/// within that line's indented box and by its visible width (#662, #668).
 #[allow(clippy::too_many_arguments)]
 fn place_cacheless_paragraph(
     page: &mut PageList,
@@ -6180,11 +6182,12 @@ fn place_cacheless_paragraph(
     mut lines: Option<&mut Vec<(usize, f32)>>,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
-    if matches!(align, 2 | 3)
-        && items
-            .iter()
-            .any(|item| matches!(item, InlineItem::LineBreak(_)))
-    {
+    // Hancom aligns every visual line of a right or centered paragraph inside its own indented
+    // line, by its visible width without trailing ordinary spaces (rule B17, #668): the right
+    // edge stays at the paragraph's right margin and a center sits at the midpoint of
+    // [line start with that line's indent, right margin]. Soft-wrapped paragraphs and forced
+    // breaks share this one path.
+    if matches!(align, 2 | 3) {
         let factor = if align == 3 { 0.5 } else { 1.0 };
         let mut baseline = baseline;
         let x = left + rest_indent;
@@ -6227,25 +6230,16 @@ fn place_cacheless_paragraph(
         }
     }
 
-    let natural = items_width(&items, tabs);
-    let (x, indent) = if natural <= available && matches!(align, 2 | 3) {
-        (
-            left + (available - natural) * if align == 3 { 0.5 } else { 1.0 },
-            0.0,
-        )
-    } else {
-        (left + rest_indent, first_indent - rest_indent)
-    };
     place_wrapped(
         page,
         items,
-        x,
+        left + rest_indent,
         baseline,
-        (left + available - x).max(1.0),
+        (available - rest_indent).max(1.0),
         line_advance,
         wrap_hangul_words,
         tabs,
-        indent,
+        first_indent - rest_indent,
         border_fills,
         lines,
         warnings,
@@ -6313,6 +6307,9 @@ fn place_wrapped(
         eprintln!("TRACE y={first_baseline_y:.1} x={x0:.1} wrap={max_width:.0} [{preview}]");
     }
 
+    // Runs of the current line, held under per-line alignment until the line ends.
+    let mut pending: Option<Vec<(f32, f32, crate::shape::ShapedRun)>> =
+        align_each_line.map(|_| Vec::new());
     // Index-based walk (rather than `for item in items`) so the tab arm can look ahead at
     // the following segment via `tab_segment_width`/`first_run_decimal_offset`. Each slot is
     // taken by value via `mem::replace`; the placeholder left behind is never read again since
@@ -6345,7 +6342,7 @@ fn place_wrapped(
                         let advance: f32 = run.glyphs[..=last].iter().map(|g| g.x_advance).sum();
                         visible_end = x + advance;
                     }
-                    push_run(page, x, y, run, border_fills, warnings);
+                    emit_line_run(page, &mut pending, x, y, run, border_fills, warnings);
                     x += w;
                     idx += 1;
                     continue;
@@ -6373,7 +6370,10 @@ fn place_wrapped(
                         g.x_advance
                     };
                     let over = space_overflowed || piece_x + acc + width > limit;
-                    let line_has_content = i > start || piece_x > x0;
+                    // `line_start`, not `x0`: a first-line indent alone is not content, the same
+                    // as `lineseg::synthesized_line_starts`, which never breaks before its
+                    // first glyph.
+                    let line_has_content = i > start || piece_x > line_start;
                     let current_no_break = crate::shape::source_has_no_break_space(&sources[i]);
                     // An overflowing space stays on the outgoing line (rule B12) with no advance,
                     // so its underline or background never paints past the right edge.
@@ -6387,9 +6387,21 @@ fn place_wrapped(
                     if over && line_has_content && break_allowed {
                         if i > start {
                             let piece = run.slice_with_sources(start, i, sources);
-                            push_run(page, piece_x, y, piece, border_fills, warnings);
+                            emit_line_run(
+                                page,
+                                &mut pending,
+                                piece_x,
+                                y,
+                                piece,
+                                border_fills,
+                                warnings,
+                            );
                         }
                         if let Some(factor) = align_each_line {
+                            // A soft wrap drops the line's ordinary trailing spaces from its
+                            // width (B12), so their advances must not paint decorations past
+                            // the edge after the shift. FW_SPACE keeps its advance.
+                            flush_line_runs(page, &mut pending, true, border_fills, warnings);
                             shift_wrapped_line(
                                 page,
                                 first_item,
@@ -6417,12 +6429,20 @@ fn place_wrapped(
                     // Keep the untouched source text, including runs whose glyphs outnumber
                     // source scalars. Only its advance can change when a space is collapsed.
                     run.width_pt = acc;
-                    push_run(page, piece_x, y, run, border_fills, warnings);
+                    emit_line_run(page, &mut pending, piece_x, y, run, border_fills, warnings);
                     x = piece_x + acc;
                 } else if start < run.glyphs.len() {
                     let piece = run.slice_with_sources(start, run.glyphs.len(), sources);
                     let w = piece.width_pt;
-                    push_run(page, piece_x, y, piece, border_fills, warnings);
+                    emit_line_run(
+                        page,
+                        &mut pending,
+                        piece_x,
+                        y,
+                        piece,
+                        border_fills,
+                        warnings,
+                    );
                     x = piece_x + w;
                 } else {
                     x = piece_x;
@@ -6430,6 +6450,8 @@ fn place_wrapped(
                 idx += 1;
             }
             InlineItem::Tab => {
+                // Keep item order: the runs before the tab precede its leader.
+                flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 let (position, stop) = crate::tab::next_tab_at(tabs, x - x0, TAB_INTERVAL_PT);
                 let next_x = match stop {
                     Some(stop) => {
@@ -6480,6 +6502,7 @@ fn place_wrapped(
                 idx += 1;
             }
             InlineItem::LineBreak(_) => {
+                flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 if let Some(factor) = align_each_line {
                     shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
                     first_item = page.items.len();
@@ -6496,10 +6519,66 @@ fn place_wrapped(
             }
         }
     }
+    flush_line_runs(page, &mut pending, false, border_fills, warnings);
     if let Some(factor) = align_each_line {
         shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
     }
     y
+}
+
+/// Places a run now, or, when `pending` is `Some` (per-line alignment), holds it until its
+/// line ends so a soft wrap can still collapse the line's trailing spaces.
+fn emit_line_run(
+    page: &mut PageList,
+    pending: &mut Option<Vec<(f32, f32, crate::shape::ShapedRun)>>,
+    x: f32,
+    y: f32,
+    run: crate::shape::ShapedRun,
+    border_fills: &[BorderFill],
+    warnings: &mut RenderIssueAccumulator,
+) {
+    match pending {
+        Some(held) => held.push((x, y, run)),
+        None => push_run(page, x, y, run, border_fills, warnings),
+    }
+}
+
+/// Places the held runs of the current line. With `trim_trailing` (a soft wrap), ordinary
+/// trailing spaces get zero advance and their runs' `width_pt` shrinks to match, the same
+/// collapse `trim_trailing_spaces` applies on the cached path (B12).
+fn flush_line_runs(
+    page: &mut PageList,
+    pending: &mut Option<Vec<(f32, f32, crate::shape::ShapedRun)>>,
+    trim_trailing: bool,
+    border_fills: &[BorderFill],
+    warnings: &mut RenderIssueAccumulator,
+) {
+    let Some(held) = pending else {
+        return;
+    };
+    if trim_trailing {
+        for (_, _, run) in held.iter_mut().rev() {
+            let sources = crate::shape::glyph_source_sequences(run);
+            let mut keep = run.glyphs.len();
+            while keep > 0
+                && sources
+                    .get(keep - 1)
+                    .is_some_and(|source| crate::shape::source_is_space(run, source))
+            {
+                keep -= 1;
+            }
+            for g in &mut run.glyphs[keep..] {
+                g.x_advance = 0.0;
+            }
+            run.width_pt = run.glyphs.iter().map(|g| g.x_advance).sum();
+            if keep > 0 {
+                break;
+            }
+        }
+    }
+    for (x, y, run) in held.drain(..) {
+        push_run(page, x, y, run, border_fills, warnings);
+    }
 }
 
 fn shift_wrapped_line(page: &mut PageList, first_item: usize, offset: f32) {
@@ -7971,6 +8050,254 @@ pub(crate) mod tab_width_tests {
                 panic!("expected a painted first line");
             };
             assert_eq!(*x, expected, "word_wrap={word_wrap}");
+        }
+    }
+
+    /// #668: a soft-wrapped right-aligned paragraph with no forced break aligns every visual
+    /// line to the right edge by its visible width; the ordinary space before each soft wrap is
+    /// not part of that width (B12). Line breaking and line indexes are unchanged.
+    #[test]
+    fn cacheless_soft_wrapped_right_paragraph_aligns_each_line() {
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        let mut lines = Vec::new();
+        // "AAA BB CCC" with 10 pt glyphs and 5 pt spaces in a 40 pt line. Latin text wraps by
+        // glyph here, so the lines are "AAA " | "BB C" | "CC".
+        let last_y = super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("AAA ", &[10.0, 10.0, 10.0, 5.0]),
+                dummy_glyph_run_with_widths("BB ", &[10.0, 10.0, 5.0]),
+                dummy_glyph_run_with_widths("CCC", &[10.0, 10.0, 10.0]),
+            ],
+            10.0,
+            100.0,
+            40.0,
+            16.0,
+            2,
+            false,
+            &[],
+            0.0,
+            0.0,
+            &[],
+            Some(&mut lines),
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run, .. } => Some((run.text.trim_end(), *x, *y)),
+                _ => None,
+            })
+            .collect();
+        // Right edge 50, each line by its visible width: AAA (30, its trailing space excluded)
+        // at 20; "BB C" (35) from 15, so C ends on the edge at 40; CC (20) at 30.
+        assert_eq!(
+            runs,
+            [
+                ("AAA", 20.0, 100.0),
+                ("BB", 15.0, 116.0),
+                ("C", 40.0, 116.0),
+                ("CC", 30.0, 132.0)
+            ]
+        );
+        // Line 2 holds two items (BB and the C split off the next run), so line 3 starts at 3.
+        assert_eq!(lines, [(0, 100.0), (1, 116.0), (3, 132.0)]);
+        assert_eq!(last_y, 132.0);
+    }
+
+    #[test]
+    fn cacheless_right_paragraph_wraps_at_its_indented_width() {
+        // Natural width 45 fits `available` 50, but not the 30 pt first line a 20 pt
+        // first-line indent leaves. The old one-line special case dropped the indent and kept
+        // AA and BB on one line; it now wraps where synthesis and left alignment wrap (B13, B17).
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("AA ", &[10.0, 10.0, 5.0]),
+                dummy_glyph_run_with_widths("BB", &[10.0, 10.0]),
+            ],
+            10.0,
+            100.0,
+            50.0,
+            16.0,
+            2,
+            false,
+            &[],
+            20.0,
+            0.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run } => Some((run.text.trim_end(), *x, *y)),
+                _ => None,
+            })
+            .collect();
+        // Right edge 60 on both lines; the old placement drew AA at 15 and BB at 40, both on y 100.
+        assert_eq!(runs, [("AA", 40.0, 100.0), ("BB", 40.0, 116.0)]);
+    }
+
+    /// #668 review: an ordinary space that fits before a soft wrap is dropped from the aligned
+    /// width (B12), so after the right shift its underline must not run past the right edge.
+    #[test]
+    fn cacheless_soft_wrapped_right_line_decoration_stops_at_the_edge() {
+        let underlined = |text: &str, widths: &[f32]| {
+            let mut item = dummy_glyph_run_with_widths(text, widths);
+            if let InlineItem::Run(run) = &mut item {
+                run.underline_kind = 1;
+            }
+            item
+        };
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                underlined("AAA ", &[10.0, 10.0, 10.0, 5.0]),
+                underlined("BB ", &[10.0, 10.0, 5.0]),
+                underlined("CCC", &[10.0, 10.0, 10.0]),
+            ],
+            10.0,
+            100.0,
+            40.0,
+            16.0,
+            2,
+            false,
+            &[],
+            0.0,
+            0.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let mut glyph_ends = Vec::new();
+        let mut decor_end = f32::MIN;
+        for item in &page.items {
+            match item {
+                Item::Glyphs { x, run, .. } => glyph_ends.push(x + run.width_pt),
+                Item::Path { commands, .. } => {
+                    for c in commands {
+                        if let PathCmd::LineTo(x, _) | PathCmd::MoveTo(x, _) = c {
+                            decor_end = decor_end.max(*x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(decor_end > 0.0, "underlines drawn");
+        assert!(decor_end <= 50.0, "underline ends at {decor_end}, edge 50");
+        assert!(
+            glyph_ends.iter().all(|end| *end <= 50.0),
+            "run ends {glyph_ends:?}, edge 50"
+        );
+    }
+
+    /// #668 review: one glyph wider than the indented first line but narrower than the line
+    /// stays on the first baseline for every alignment. The first-line indent alone is not
+    /// content, so it must not open a blank first line (synthesis keeps it on line 1 too).
+    #[test]
+    fn cacheless_overlong_first_glyph_keeps_the_first_line() {
+        // left 10, available 50, first indent 20: the indented first line is 30 wide. The
+        // glyph overflows it, so the per-line shift is clamped at 0 (#662) and every alignment
+        // starts it at the indent; the assertion that matters is one line on the first baseline.
+        for (align, x) in [(0u8, 30.0f32), (2, 30.0), (3, 30.0)] {
+            let mut page = PageList {
+                width_pt: 200.0,
+                height_pt: 200.0,
+                items: Vec::new(),
+            };
+            super::place_cacheless_paragraph(
+                &mut page,
+                vec![dummy_glyph_run_with_widths("W", &[40.0])],
+                10.0,
+                100.0,
+                50.0,
+                16.0,
+                align,
+                false,
+                &[],
+                20.0,
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let runs: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { x, y, run } => Some((run.text.clone(), *x, *y)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs, [("W".to_string(), x, 100.0)], "align={align}");
+        }
+    }
+
+    /// #668: a soft-wrapped centered paragraph centers each visual line within its own
+    /// indented line: a first-line indent narrows only line 1, a hanging indent only the later
+    /// lines, and the right edge stays at the paragraph's right margin.
+    #[test]
+    fn cacheless_soft_wrapped_center_paragraph_centers_each_indented_line() {
+        // (first_indent, rest_indent) as `line_indents` gives them: +12 first line, -12 hanging.
+        for (first, rest, expected) in [
+            // Line 1 box [22, 60] (width 38): AA (visible 20) at 31; line 2 [10, 60]: B (30) at 20.
+            (12.0, 0.0, [("AA", 31.0), ("B", 20.0)]),
+            // Line 1 box [10, 60]: AA at 25; line 2 [22, 60]: B at 26.
+            (0.0, 12.0, [("AA", 25.0), ("B", 26.0)]),
+        ] {
+            let mut page = PageList {
+                width_pt: 200.0,
+                height_pt: 200.0,
+                items: Vec::new(),
+            };
+            super::place_cacheless_paragraph(
+                &mut page,
+                vec![
+                    dummy_glyph_run_with_widths("AA ", &[10.0, 10.0, 5.0]),
+                    // One 30 pt glyph, so glyph wrapping cannot split it.
+                    dummy_glyph_run_with_widths("B", &[30.0]),
+                ],
+                10.0,
+                100.0,
+                50.0,
+                16.0,
+                3,
+                false,
+                &[],
+                first,
+                rest,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let runs: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { x, run, .. } => Some((run.text.trim_end(), *x)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs, expected, "first={first} rest={rest}");
         }
     }
 

@@ -88,9 +88,17 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
   `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
   `content_bottom = last_y + max_size*0.4 + spacing_bottom`. Center and right alignment are corrected
-  for each visible line of a paragraph with a forced break, after wrapping against its indented
-  width and excluding ordinary trailing spaces on non-final lines. Without a forced break,
-  the correction still applies only when the content fits on one line. The wrap runs into a scratch page that also collects one
+  for each visible line, soft wrap or forced break alike, after wrapping against the indented
+  width: a line aligns within its own indented line (its left edge carries the first-line indent
+  on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph
+  margin) by its visible width, excluding ordinary trailing spaces on non-final lines while a
+  fixed-width space keeps its advance (rule B17, [#668](https://github.com/STAIxBWLB/agent-hwp/issues/668)). Line breaks and line indexes are
+  the same as for a left-aligned paragraph. That is a change in two cases: a right/center paragraph
+  whose natural width fit the line but not its indented line used to stay on one line with the
+  indent dropped, and now wraps at the indented width like synthesis (B13); and, in every
+  alignment, a first glyph or Hangul word wider than the indented first line but narrower than the
+  line stays on the first baseline instead of opening a blank first line, since the indent alone is
+  not content. The wrap runs into a scratch page that also collects one
   `(item index, baseline)` entry per line, and whole lines are then moved onto real pages by trigger
   4 above, each break going through `push_page_checked` so the segment recorder's page ordinal stays
   derivable. A line taller than the body box itself cannot be rescued by any break: it is still
