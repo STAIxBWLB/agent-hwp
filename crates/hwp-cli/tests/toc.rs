@@ -180,6 +180,40 @@ fn toc_pages_match_the_published_layout() {
     }
 }
 
+/// The HWPX TOC path publishes the cache used to lay out the generated body.
+#[test]
+fn hwpx_toc_publishes_plain_body_line_segments() {
+    let out = tmp("cached-body.hwpx");
+    ok(&new_doc(&out, &["--toc", "--section-strips"]));
+    let doc = hwpx::read_document(&out).unwrap().document;
+    let paragraphs = &doc.sections[0].paragraphs;
+    let body = paragraphs
+        .iter()
+        .find(|para| {
+            para.chars.starts_with(&[
+                hwp_model::HwpChar::Text('본'),
+                hwp_model::HwpChar::Text('문'),
+            ])
+        })
+        .expect("generated report body");
+    assert!(
+        body.line_segs.len() > 1,
+        "wrapped body cache must survive the HWPX read"
+    );
+    assert_eq!(body.line_segs[0].text_start, 0);
+    assert!(
+        body.line_segs
+            .windows(2)
+            .all(|pair| pair[0].text_start < pair[1].text_start)
+    );
+    assert!(
+        paragraphs
+            .iter()
+            .filter(|p| !p.controls.is_empty())
+            .all(|p| p.line_segs.is_empty())
+    );
+}
+
 /// AC3: a numbered level-3 heading becomes a 1x3 table in both containers and reads back as
 /// `### N. Title`.
 #[test]
