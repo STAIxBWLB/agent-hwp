@@ -117,7 +117,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   are unchanged, and table cells measured the same per-line result already. Line breaks change in
   one case: a paragraph that fit on one line only without its first-line or hanging indent now
   wraps at the indented width, as left-aligned paragraphs and synthesized caches already do, so
-  it can gain a line.
+  it can gain a line. A first glyph or Hangul word wider than the indented first line but
+  narrower than the line no longer leaves a blank first line, in any alignment: the indent alone
+  is not content, as synthesized caches already treat it.
 - Right- and center-aligned body and cell paragraphs with forced line breaks align each
   new line by its own visible width. Ordinary spaces before the break no longer move
   the text or make a word split across lines ([#662](https://github.com/STAIxBWLB/agent-hwp/issues/662)).

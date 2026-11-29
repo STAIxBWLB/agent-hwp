@@ -6367,7 +6367,10 @@ fn place_wrapped(
                         g.x_advance
                     };
                     let over = space_overflowed || piece_x + acc + width > limit;
-                    let line_has_content = i > start || piece_x > x0;
+                    // `line_start`, not `x0`: a first-line indent alone is not content, the same
+                    // as `lineseg::synthesized_line_starts`, which never breaks before its
+                    // first glyph.
+                    let line_has_content = i > start || piece_x > line_start;
                     let current_no_break = crate::shape::source_has_no_break_space(&sources[i]);
                     // An overflowing space stays on the outgoing line (rule B12) with no advance,
                     // so its underline or background never paints past the right edge.
@@ -8064,6 +8067,48 @@ pub(crate) mod tab_width_tests {
             .collect();
         // Right edge 60 on both lines; the old placement drew AA at 15 and BB at 40, both on y 100.
         assert_eq!(runs, [("AA", 40.0, 100.0), ("BB", 40.0, 116.0)]);
+    }
+
+    /// #668 review: one glyph wider than the indented first line but narrower than the line
+    /// stays on the first baseline for every alignment. The first-line indent alone is not
+    /// content, so it must not open a blank first line (synthesis keeps it on line 1 too).
+    #[test]
+    fn cacheless_overlong_first_glyph_keeps_the_first_line() {
+        // left 10, available 50, first indent 20: the indented first line is 30 wide. The
+        // glyph overflows it, so the per-line shift is clamped at 0 (#662) and every alignment
+        // starts it at the indent; the assertion that matters is one line on the first baseline.
+        for (align, x) in [(0u8, 30.0f32), (2, 30.0), (3, 30.0)] {
+            let mut page = PageList {
+                width_pt: 200.0,
+                height_pt: 200.0,
+                items: Vec::new(),
+            };
+            super::place_cacheless_paragraph(
+                &mut page,
+                vec![dummy_glyph_run_with_widths("W", &[40.0])],
+                10.0,
+                100.0,
+                50.0,
+                16.0,
+                align,
+                false,
+                &[],
+                20.0,
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let runs: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { x, y, run } => Some((run.text.clone(), *x, *y)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(runs, [("W".to_string(), x, 100.0)], "align={align}");
+        }
     }
 
     /// #668: a soft-wrapped centered paragraph centers each visual line within its own
