@@ -109,6 +109,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `compose` to `.hwp` no longer fails its semantic self-check ("합성 문서 의미 검증 실패") when a
+  section has a header or footer ([#641](https://github.com/STAIxBWLB/agent-hwp/issues/641)).
+  The re-read header/footer keeps its list as raw records; the check now compares the modeled
+  list instead, as it already did for footnotes and endnotes, and only when those raw records are
+  exactly what the writer emits, so changed header text, formatting or an unknown record still
+  fails it.
 - `validate` now fails an `.hwp` whose paragraph has text but no paragraph-end character (13),
   and names the paragraph and the fix. Hancom rejects such a file as damaged while ahwp's reader
   accepted it ([#660](https://github.com/STAIxBWLB/agent-hwp/issues/660)). The HWP writer now

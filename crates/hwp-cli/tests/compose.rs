@@ -1053,3 +1053,70 @@ fn indent_para_on_hwp_numbered_item_keeps_zero_based_levels() {
         "indented item rereads at semantic level 2: {reread:?}"
     );
 }
+
+/// #641: compose to `.hwp` re-reads a synthesized header or footer as a raw-backed control,
+/// which the semantic self-check used to compare against the raw-free expected control and fail
+/// ("합성 문서 의미 검증 실패"). Each case must publish, validate, and keep its header and footer
+/// text, which the re-read raw subtree carries.
+#[test]
+fn hwp_compose_with_header_and_footer_passes_its_self_check() {
+    let para = |text: &str| serde_json::json!({"type": "paragraph", "runs": [{"type": "text", "text": text}]});
+    let cases = [
+        ("both", true, true),
+        ("header", true, false),
+        ("footer", false, true),
+    ];
+    for (label, header, footer) in cases {
+        let mut section = serde_json::json!({"blocks": [para("본문 641")]});
+        if header {
+            section["header"] = serde_json::json!({"default": [para("머리말 641")]});
+        }
+        if footer {
+            section["footer"] = serde_json::json!({"default": [para("꼬리말 641")]});
+        }
+        let spec = serde_json::json!({
+            "version": "2.0",
+            "document": {"version": "1.0", "sections": [section]},
+        });
+        let spec_path = temp(&format!("hf641-{label}.json"));
+        std::fs::write(&spec_path, spec.to_string()).unwrap();
+        let output = temp(&format!("hf641-{label}.hwp"));
+        let _ = std::fs::remove_file(&output);
+        let result = hwp()
+            .arg("compose")
+            .arg(&spec_path)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .expect("hwp compose");
+        assert!(
+            result.status.success(),
+            "{label}: stderr: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let validate = hwp().arg("validate").arg(&output).output().unwrap();
+        assert!(validate.status.success(), "{label}: validate");
+        let ir = hwp()
+            .args(["cat", "--format", "json"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        let ir = String::from_utf8_lossy(&ir.stdout);
+        for (wanted, text) in [(header, "머리말 641"), (footer, "꼬리말 641")] {
+            // The re-read control keeps the text in its raw PARA_TEXT bytes (UTF-16LE), which
+            // the IR JSON prints as hex.
+            let hex: String = text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(
+                ir.contains(&hex),
+                wanted,
+                "{label}: {text} present = {wanted}"
+            );
+        }
+        let _ = std::fs::remove_file(&output);
+        let _ = std::fs::remove_file(&spec_path);
+    }
+}
