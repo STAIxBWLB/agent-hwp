@@ -755,7 +755,15 @@ fn parts_keep_links_and_notes_in_every_native_format_pair() {
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(actual, text);
+                        // Authored notes open with their own autoNum and a space (rule B19, #672).
+                        assert_eq!(actual, format!(" {text}"));
+                        assert!(
+                            paragraph.controls.iter().any(|c| matches!(
+                                c,
+                                hwp_model::Control::Generic(g) if g.ctrl_id == *b"atno"
+                            )),
+                            "note number survives"
+                        );
                         if id == *b"fn  " {
                             let shape = paragraph.char_shape_runs[0].1.0 as usize;
                             assert!(
