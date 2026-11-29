@@ -5,13 +5,16 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 
-# Use the same 1.93.0 toolchain as CI when installed, keeping fmt/clippy deterministic.
+# Use the toolchain CI pins (rust-toolchain.toml) when rustup has it, keeping fmt/clippy
+# deterministic. `rustup run` rather than `cargo +<version>`: the `+` syntax only works through the
+# rustup proxy, and a non-rustup cargo earlier on PATH (Homebrew's rust formula) rejects it.
 # Otherwise use the host toolchain and print the existing warning.
-if rustup toolchain list 2>/dev/null | grep '^1\.93\.0' >/dev/null; then
-    CARGO="cargo +1.93.0"
+toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+if [ -n "$toolchain" ] && rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
+    CARGO="rustup run $toolchain cargo"
 else
     CARGO="cargo"
-    echo "[check] 경고: rustup 1.93.0 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음)" >&2
+    echo "[check] 경고: rustup ${toolchain:-?} 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음)" >&2
 fi
 
 target_dir="${CARGO_TARGET_DIR:-target}"

@@ -2320,11 +2320,7 @@ fn mark_field_ends_of(para: &Paragraph, removed: &[u32], drop: &mut [bool]) {
                 ctrl_index,
                 ..
             } => stack.push(ctrl_index.is_some_and(|i| removed.contains(&i))),
-            HwpChar::InlineCtrl { code: 4, .. } => {
-                if stack.pop() == Some(true) {
-                    drop[k] = true;
-                }
-            }
+            HwpChar::InlineCtrl { code: 4, .. } => drop[k] |= stack.pop() == Some(true),
             _ => {}
         }
     }
@@ -4071,8 +4067,8 @@ fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Vec<RecordNode> 
     // ID_MAPPINGS: derive counts from table lengths and preserve source extension tails.
     let mut counts: Vec<u32> = Vec::with_capacity(18);
     counts.push(h.bin_data.len() as u32);
-    for slot in 0..LANG_COUNT {
-        counts.push(h.fonts[slot].len() as u32);
+    for fonts in h.fonts.iter().take(LANG_COUNT) {
+        counts.push(fonts.len() as u32);
     }
     counts.push(h.border_fills.len() as u32);
     counts.push(h.char_shapes.len() as u32);
@@ -4118,8 +4114,8 @@ fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Vec<RecordNode> 
     for item in &h.bin_data {
         children.push(emit_bin_data(item));
     }
-    for slot in 0..LANG_COUNT {
-        for f in &h.fonts[slot] {
+    for fonts in h.fonts.iter().take(LANG_COUNT) {
+        for f in fonts {
             if f.type_info.is_some() {
                 // FACE_NAME writes only modeled native fields; no verified typeInfo/PANOSE
                 // mapping exists (§4.2.4 tables 20-22), so record each omitted font site.
@@ -6310,8 +6306,10 @@ mod tests {
         let emitted = emit_para_shape(&shape(Vec::new())).data;
         assert_eq!(emitted.len(), head.len() + 16);
         let filler: Vec<u32> = emitted[head.len()..]
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         assert_eq!(filler, vec![0, 0, SPACING as u32, 0]);
     }

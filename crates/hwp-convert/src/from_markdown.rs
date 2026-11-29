@@ -345,8 +345,8 @@ pub fn default_header() -> hwp_model::DocHeader {
     let body = 1000;
     let h = |factor: i32| (body * factor) / 100;
     let mut header = hwp_model::DocHeader::default();
-    for slot in 0..LANG_COUNT {
-        header.fonts[slot] = vec![
+    for fonts in header.fonts.iter_mut().take(LANG_COUNT) {
+        *fonts = vec![
             FaceName {
                 name: "함초롬바탕".to_string(),
                 // Hancom's integrity check expects a default font name (attr bit5, 0x20) for font

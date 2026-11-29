@@ -2,7 +2,7 @@
 
 # The hwp-cli workspace architecture and IR, documented for a full rebuild
 
-A Cargo workspace (`resolver = "3"`, `edition = "2024"`, `rust-version = "1.93"`). This single
+A Cargo workspace (`resolver = "3"`, `edition = "2024"`, `rust-version = "1.100"`). This single
 document aims to make the workspace skeleton, crate boundaries, IR type hierarchy, the rationale for
 the three-layer design, the lossless preservation mechanisms and the data flow reimplementable from
 scratch.

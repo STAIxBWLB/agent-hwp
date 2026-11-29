@@ -41,7 +41,7 @@ HWP_FONT_DIR=$PWD/fonts python3 tools/diagnostic_corpus.py   # diagnostic corpus
   of them directly; the full `scripts/check.sh` is what gates the PR.
 - `release.yml` checks the tagged commit's CI by job name: rename a `ci.yml` job only together with
   `release.yml`.
-- Rust edition 2024, rust-version 1.93.
+- Rust edition 2024, rust-version 1.100.
 - Fonts: **none are bundled**. `/fonts/` is gitignored and holds the HCR Batang/Dotum you download
   locally for the diagnostic corpus and golden comparison.
 - CI render glyphs come from system fonts (ubuntu: fonts-nanum glyf TTFs, never a CFF font such as

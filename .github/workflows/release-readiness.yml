@@ -185,7 +185,7 @@ jobs:
           } >>"$GITHUB_OUTPUT"
 
       - if: ${{ !cancelled() && steps.trust.outputs.trusted == 'yes' }}
-        uses: dtolnay/rust-toolchain@1.93.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - if: ${{ !cancelled() && steps.trust.outputs.trusted == 'yes' }}

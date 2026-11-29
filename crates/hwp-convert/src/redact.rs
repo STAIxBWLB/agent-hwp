@@ -1140,7 +1140,9 @@ fn raw_table_contexts(records: &[OpaqueRecord]) -> BTreeMap<usize, String> {
 /// (`None` for controls and surrogates, which are never masked).
 fn decode_para_text(data: &[u8]) -> (String, Vec<Option<usize>>) {
     let units: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let mut text = String::new();
@@ -1214,7 +1216,9 @@ fn mask_utf16(
     originals: &mut Vec<String>,
 ) -> Vec<(Category, u32, u32)> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let mut text = String::new();
@@ -1270,7 +1274,9 @@ fn mask_string(
     let found = mask_utf16(&mut bytes, false, opts, originals);
     if !found.is_empty() {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         *value = String::from_utf16_lossy(&units);
@@ -1319,7 +1325,9 @@ fn redact_field_command(
     let out = mask_utf16(&mut data[7..end], true, opts, originals);
     if !out.is_empty() && end + 4 <= data.len() {
         let masked: Vec<u16> = data[7..end]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let id = crate::field::field_instance_id(&String::from_utf16_lossy(&masked));
@@ -1689,7 +1697,9 @@ mod tests {
         );
         assert_eq!(data.len(), before_len);
         let after: Vec<u16> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(&after[..11], &units[..11], "prefix and control untouched");
@@ -1783,7 +1793,9 @@ mod tests {
 
     fn decode_utf16le_for_test(b: &[u8]) -> String {
         let units: Vec<u16> = b
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)

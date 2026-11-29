@@ -1415,9 +1415,7 @@ fn add_table_column_in_table(
             // A merge crossing the band extends across all of it.
             c.col_span += count;
             for r in c.row..c.row + c.row_span {
-                for slot in &mut band_covered[r as usize] {
-                    *slot = true;
-                }
+                band_covered[r as usize].fill(true);
             }
         }
     }

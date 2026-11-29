@@ -601,7 +601,7 @@ fn decode_shown(
         .get(font)
         .with_context(|| format!("알 수 없는 폰트 리소스 {font}입니다"))?;
     let mut out = String::new();
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let gid = u16::from_be_bytes([pair[0], pair[1]]);
         let text = cmap
             .get(&gid)

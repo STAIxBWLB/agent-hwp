@@ -10,7 +10,7 @@
 # checksum-verified release tarball on the slim base — that cuts the image and
 # the cold start considerably. See ../README.md.
 
-FROM rust:1.93-bookworm AS build
+FROM rust:1.100-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release -p agent-hwp --bin ahwp

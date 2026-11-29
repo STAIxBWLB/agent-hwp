@@ -105,6 +105,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   HWP5 and HWPX conversions. HWPX-to-HWP5 conversion writes native inline equation records for
   supported placement ([#621](https://github.com/STAIxBWLB/agent-hwp/issues/621)).
 
+**Changed**
+
+- Build and test with Rust 1.100.1 (`rust-toolchain.toml`, CI, release readiness and the
+  Cloudflare container image); `rust-version` is now 1.100, so source builds need Rust 1.100 or
+  newer. The release notes for 1.94 to 1.100.1 list no change to the minimum glibc, macOS or
+  Windows version for the release targets. `scripts/check.sh` reads the pin from
+  `rust-toolchain.toml` and runs it with `rustup run`, so a non-rustup `cargo` earlier on `PATH`
+  no longer breaks the gate ([#686](https://github.com/STAIxBWLB/agent-hwp/issues/686)).
+
 **Fixed**
 
 - `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using

@@ -84,7 +84,7 @@ cargo build --release
 cargo install --path crates/hwp-cli   # installs the `ahwp` binary
 ```
 
-Requires Rust edition 2024 and `rust-version = 1.93` or newer.
+Requires Rust edition 2024 and `rust-version = 1.100` or newer.
 
 ### Fonts
 

@@ -79,7 +79,7 @@ cargo build --release
 cargo install --path crates/hwp-cli   # `ahwp` 바이너리 설치
 ```
 
-Rust edition 2024, `rust-version = 1.93` 이상이 필요하다.
+Rust edition 2024, `rust-version = 1.100` 이상이 필요하다.
 
 ### 폰트
 

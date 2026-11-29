@@ -1966,7 +1966,9 @@ fn replace_in_prvtext(data: Vec<u8>, replacements: &[(String, String)]) -> (Vec<
     }
     // Lossy UTF-16LE fallback; replacement names are in the valid character range.
     let units: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let text = String::from_utf16_lossy(&units);
