@@ -21,11 +21,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   body pages restarting at 1. `new --section-strips` (`report_blocks.section_strips`) renders
   numbered level-3 headings as 1x3 strip tables that read back as the same heading. Output without
   them is unchanged ([#620](https://github.com/STAIxBWLB/agent-hwp/issues/620)). The TOC page
-  numbers follow ahwp's own layout, and Hancom can paginate differently: on the measured sample,
-  all 16 entries match Hancom's PDF heading pages in the 22-page HWP T4 sample after
-  [#649](https://github.com/STAIxBWLB/agent-hwp/issues/649). In the HWPX check before #644,
-  11 of 16 entries were off by 1-2 pages ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
-  Check the TOC in Hancom before distributing.
+  numbers follow ahwp's own layout. In the current T4 Hancom comparison, both HWP
+  and HWPX match all 16 entries across 20 pages. Check the TOC in Hancom before distributing
+  other documents ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
 
 - Memo edit ops for same-format HWP5 and HWPX documents: `memo_add`, `memo_set_text` and
   `memo_remove` in `ahwp edit --ops` and `schemas/edit-ops-v1.schema.json`. An added memo is
@@ -108,6 +106,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   supported placement ([#621](https://github.com/STAIxBWLB/agent-hwp/issues/621)).
 
 **Fixed**
+
+- `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using
+  the same font directories as the TOC layout. Hancom preserved those breaks in the T4
+  comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG
   and PDF output, for HWPX and HWP5 alike, as Hancom draws and wraps it. It used to run the full

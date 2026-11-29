@@ -18,7 +18,7 @@ pub struct NewOptions {
     /// `--toc` (#620): a front table of contents with layout-verified page numbers.
     pub toc: bool,
     /// Font directories for `--toc` (`--font-dir`, else `HWP_FONT_DIR`): the TOC layout pass
-    /// and, for `.hwp` output, the writer's line-cache synthesis and preview (#657).
+    /// and line-cache synthesis. HWP output also uses these fonts for its preview.
     pub font_dirs: Vec<std::path::PathBuf>,
 }
 
@@ -128,6 +128,56 @@ pub enum NewInput<'a> {
     },
     Json(&'a str),
     Empty,
+}
+
+/// Publish newly synthesized HWPX line caches for plain body text in Markdown reports.
+fn write_toc_hwpx(
+    doc: &hwp_model::Document,
+    output: &Path,
+    font_dirs: &[PathBuf],
+) -> anyhow::Result<hwp_model::WriteReport> {
+    use hwp_model::{HwpChar, paragraph::ctrl_char::PARA_BREAK};
+
+    let mut measured = doc.clone();
+    let mut fonts = hwp_render::FontStore::new();
+    super::convert::load_synthesis_dirs(&mut fonts, font_dirs);
+    let mut issues = hwp_render::RenderIssueAccumulator::new();
+    hwp_render::lineseg::synthesize_linesegs(&mut measured, &mut fonts, &mut issues);
+    issues.absorb(fonts.issues.finish());
+
+    // Only transfer caches in the measured T4 context. The synthesis pass needs to visit
+    // the rest of the document to compute the body cursor, but HWPX positions around
+    // controls and inside nested lists need their own evidence.
+    let mut published = doc.clone();
+    for (section, measured_section) in published.sections.iter_mut().zip(measured.sections) {
+        for (para, measured_para) in section
+            .paragraphs
+            .iter_mut()
+            .zip(measured_section.paragraphs)
+        {
+            if para.style == hwp_model::StyleId(0)
+                && para.controls.is_empty()
+                && para
+                    .chars
+                    .iter()
+                    .all(|ch| matches!(ch, HwpChar::Text(_) | HwpChar::CharCtrl(PARA_BREAK)))
+                && measured_para.line_segs.len() > 1
+            {
+                para.line_segs = measured_para.line_segs;
+            }
+        }
+    }
+    let mut report = hwpx::write_document_with_report_with(
+        &published,
+        output,
+        &hwpx::HwpxWriteOptions {
+            preserve_linesegs: true,
+        },
+    )?;
+    report
+        .warnings
+        .extend(super::convert::render_issue_messages(&issues.finish()));
+    Ok(report)
 }
 
 /// Writes `doc` with `write` (the exact writer the command publishes with) to a private temp
@@ -437,7 +487,7 @@ pub fn execute(
                                     &synthesis_dirs,
                                 )
                             } else {
-                                Ok(hwpx::write_document_with_report(d, p)?)
+                                write_toc_hwpx(d, p, &synthesis_dirs)
                             }
                         })
                     })?;
@@ -471,6 +521,8 @@ pub fn execute(
                     false,
                     &synthesis_dirs,
                 )
+            } else if options.toc {
+                write_toc_hwpx(&doc, staged, &synthesis_dirs)
             } else {
                 Ok(hwpx::write_document_with_report(&doc, staged)?)
             }

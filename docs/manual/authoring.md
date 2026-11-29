@@ -109,20 +109,15 @@ ahwp new --from report.md -o report.hwpx --preset report --toc --section-strips 
 - Limits: the TOC must fit in the first page's body area, above the bottom and footer margins
   (an inline table never splits); a longer one is refused
   with a next step. Only the first section's headings are listed. A DocumentSpec `page_number.start` other
-  than 1 conflicts with the TOC's restart at 1, so leave it unset with `toc`. For `.hwp` output the
-  writer synthesizes line caches from `HWP_FONT_DIR` only; `--font-dir` reaches the TOC layout
-  pass but not that synthesis, so set `HWP_FONT_DIR` for `.hwp`. `cat --format markdown` reads
+  than 1 conflicts with the TOC's restart at 1, so leave it unset with `toc`.
+  With `new --toc`, the same font directories feed line-cache synthesis. HWPX output saves
+  the synthesized breaks for wrapped plain body paragraphs. `cat --format markdown` reads
   any 1x3 table of that shape under a `개요 3` paragraph back as `### N. Title`, whether or not it
   came from `--section-strips`.
-- Pagination against Hancom: the TOC page numbers come from ahwp's own layout pass, and Hancom
-  can paginate differently. On the measured 16-entry sample (not a general bound), `.hwp` matches
-  Hancom on all 16 entries since the table-anchor line rule
-  ([#644](https://github.com/STAIxBWLB/agent-hwp/issues/644)): the written line caches equal a
-  Hancom re-save's in 66 of 67 body paragraphs, the last off by 1 HU. `.hwpx` matched on 5 of
-  16 (measured before #644), the others off by 1-2 pages, because the `.hwpx` carries no line
-  layout cache, so Hancom re-wraps the lines and fits more characters per line than ahwp
-  ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)). Check the TOC in Hancom before
-  distributing the document.
+- TOC page numbers come from ahwp's layout. In the 16-entry report sample, the current HWP
+  and HWPX both used 20 pages including the TOC in Hancom, and all 16 entries matched their
+  actual heading pages. Hancom can paginate differently on other documents, so check the TOC
+  in Hancom before distributing the document. [T4 comparison](../design/07-hangul-compat-rules.md)
 
 ## Wrap Hangul text
 

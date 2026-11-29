@@ -1344,7 +1344,7 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn load_synthesis_dirs(store: &mut hwp_render::FontStore, dirs: &[std::path::PathBuf]) {
+pub(super) fn load_synthesis_dirs(store: &mut hwp_render::FontStore, dirs: &[std::path::PathBuf]) {
     for dir in dirs {
         store.load_dir(dir);
         #[cfg(test)]
@@ -1924,7 +1924,7 @@ fn restore_unchanged_controls(
     }
 }
 
-fn render_issue_messages(report: &hwp_render::RenderIssueReport) -> Vec<String> {
+pub(super) fn render_issue_messages(report: &hwp_render::RenderIssueReport) -> Vec<String> {
     let mut messages = report
         .issues
         .iter()
