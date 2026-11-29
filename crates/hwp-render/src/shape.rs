@@ -441,6 +441,25 @@ fn shape_range_dynamic(
                         }
                     }
                 }
+                // A note's own number (atno kind 1/2) prints its stored value in its stored
+                // shape, like a page number does (rule B19, #672).
+                HwpChar::ExtCtrl {
+                    ctrl_id,
+                    ctrl_index: Some(ci),
+                    ..
+                } if ctrl_id == b"atno" && note_auto_control(para, *ci as usize).is_some() => {
+                    let (text, superscript) =
+                        note_auto_text(para, *ci as usize, warnings).expect("is_some");
+                    if let Some(run) = auto_number_run(store, doc, para, pos, &text, superscript) {
+                        items.push((pieces.len(), InlineItem::Run(run)));
+                        pieces.push(Piece {
+                            shape_id: shape_id_at(para, pos + 8),
+                            lang: 0,
+                            text: String::new(),
+                            start: pos + 8,
+                        });
+                    }
+                }
                 // HYPHEN (24) and NB_SPACE (30) carry real glyph advances (GG-20).
                 // Preserve NB_SPACE as U+00A0 in the run source so both wrapping paths
                 // can suppress the break points immediately before and after it.
@@ -534,14 +553,50 @@ fn page_auto_control(
     para: &Paragraph,
     control_index: usize,
 ) -> Option<crate::page_number::AutoNumber> {
+    auto_control(para, control_index).filter(|auto| auto.kind == 0)
+}
+
+fn auto_control(para: &Paragraph, control_index: usize) -> Option<crate::page_number::AutoNumber> {
     let hwp_model::Control::Generic(control) = para.controls.get(control_index)? else {
         return None;
     };
     if control.ctrl_id != *b"atno" {
         return None;
     }
-    let auto = crate::page_number::parse_atno(&control.data)?;
-    (auto.kind == 0).then_some(auto)
+    crate::page_number::parse_atno(&control.data)
+}
+
+/// A footnote/endnote number (atno kind 1 or 2) and its stored value: the note's own marker,
+/// drawn inline where Hancom put it (rule B19, #672).
+fn note_auto_control(
+    para: &Paragraph,
+    control_index: usize,
+) -> Option<(crate::page_number::AutoNumber, u32)> {
+    let auto = auto_control(para, control_index).filter(|auto| matches!(auto.kind, 1 | 2))?;
+    let hwp_model::Control::Generic(control) = para.controls.get(control_index)? else {
+        return None;
+    };
+    let number = u16::from_le_bytes([*control.data.get(4)?, *control.data.get(5)?]);
+    Some((auto, u32::from(number)))
+}
+
+/// The printed text of a note's own number and whether it is superscript, e.g. `(i)` for
+/// footnote 1 in ROMAN_SMALL with `(` `)` (probe `issue-672/notes-c`).
+fn note_auto_text(
+    para: &Paragraph,
+    control_index: usize,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<(String, bool)> {
+    let (auto, number) = note_auto_control(para, control_index)?;
+    let text = crate::page_number::format_page_number(
+        number,
+        auto.format,
+        auto.user_char,
+        auto.prefix_char,
+        auto.suffix_char,
+        warnings,
+    );
+    Some((text, auto.superscript))
 }
 
 fn auto_number_run(
@@ -1332,5 +1387,61 @@ mod link_tests {
 
         let ligature = synthetic_run("ffi", &[42]);
         assert_eq!(ligature.slice(0, 1).text, "ffi");
+    }
+}
+
+#[cfg(test)]
+mod note_number_tests {
+    use super::*;
+
+    fn atno_para(data: Vec<u8>) -> Paragraph {
+        let mut para = Paragraph::default();
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 18,
+            ctrl_id: *b"atno",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        para.controls
+            .push(hwp_model::Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"atno",
+                data,
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        para
+    }
+
+    /// Rule B19 (#672): the payload Hancom saved for footnote 2 of `issue-672/notes-c.hwpx`
+    /// (ROMAN_SMALL, "(" ")", superscript) prints `(ii)`, the marker Hancom drew.
+    #[test]
+    fn note_auto_number_prints_its_stored_value_and_shape() {
+        let data = hex(b"311000000200000028002900");
+        let mut warns = RenderIssueAccumulator::new();
+        let (text, sup) = note_auto_text(&atno_para(data), 0, &mut warns).expect("note number");
+        assert_eq!(text, "(ii)");
+        assert!(sup);
+        // An endnote number (kind 2) prints too; a page number (kind 0) is not a note number.
+        let end = hex(b"321000000100000028002900");
+        assert_eq!(
+            note_auto_text(&atno_para(end), 0, &mut warns).map(|t| t.0),
+            Some("(i)".to_string())
+        );
+        let page = hex(b"000000000400000000000000");
+        assert!(note_auto_text(&atno_para(page), 0, &mut warns).is_none());
+    }
+
+    fn hex(s: &[u8]) -> Vec<u8> {
+        s.chunks(2)
+            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+            .collect()
     }
 }

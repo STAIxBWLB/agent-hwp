@@ -2533,14 +2533,9 @@ fn render_one_note(
     y: f32,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
-    let marker_size = 8.0;
-    let indent = 16.0_f32.min(width * 0.25);
-    let label = format!("{})", note.number);
-    let baseline = y + marker_size;
-    if let Some(run) = crate::shape::shape_plain(store, doc, &label, marker_size, 0, false) {
-        push_run(page, x, baseline, run, &doc.header.border_fills, warnings);
-    }
-    // Content paragraphs use their own char_shape sizes and stack vertically.
+    // Rule B19 (#672): Hancom starts note text at the column left with the full column width
+    // and draws no marker of its own. The number a reader sees is the note's own autoNum, laid
+    // out inline by the paragraph shaper; a note without one shows no number (probe notes-a).
     let mut bottom = y;
     for list in &note.content.paragraph_lists {
         bottom = layout_box_paragraphs(
@@ -2548,15 +2543,15 @@ fn render_one_note(
             store,
             page,
             &list.paragraphs,
-            x + indent,
+            x,
             bottom,
-            width - indent,
+            width,
             warnings,
             None,
             None,
         );
     }
-    bottom.max(baseline + marker_size * 0.3)
+    bottom
 }
 
 /// Draw a list marker (bullet/number) hanging left of the text start.
