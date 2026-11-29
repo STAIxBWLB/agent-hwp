@@ -486,3 +486,36 @@ fn unmeasured_alignments_keep_the_anchor_origin() {
         );
     }
 }
+
+/// Rule B18 (#670): an inline (treat-as-char) table's grid starts one left outer margin in from
+/// the pen, ignores its horizontal offset, and its top/bottom margins stay in the anchor line
+/// (B11). Hancom probe `corpus/hancom-repro/issue-670`: cell text 93.00 pt for a 283 HU margin and
+/// 104.40 pt for 1417 HU (85.08 body + margin + 5.10 cell margin), unchanged by horzOffset 1417.
+#[test]
+fn inline_table_grid_starts_one_left_outer_margin_in() {
+    let inline = |out_margins: [u16; 4], horz_offset: i32| {
+        let mut t = floating_table(3, 0, out_margins);
+        let p = t.placement.as_mut().unwrap();
+        p.treat_as_char = true;
+        p.horz_offset = horz_offset;
+        t
+    };
+    let base = grid_origin(inline([0; 4], 0));
+    // Distinct sides so a swapped field fails: left 14.17 pt.
+    let margins = [1417, 567, 283, 850];
+    for horz_offset in [0, 1417] {
+        let shifted = grid_origin(inline(margins, horz_offset));
+        assert!(
+            (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+            "horzOffset {horz_offset}: {shifted:?} must be {base:?} + (14.17, 0)"
+        );
+    }
+    // HWP5 object-common bytes: attr bit 0 set, left margin @24.
+    let mut t = hwp5_table(3, 0, 1417, margins);
+    t.common_data[0] |= 1;
+    let shifted = grid_origin(t);
+    assert!(
+        (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+        "HWP5 inline: {shifted:?} must be {base:?} + (14.17, 0)"
+    );
+}
