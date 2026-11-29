@@ -188,3 +188,31 @@ fn note_shows_its_own_auto_number_and_none_without_one() {
         "a note without an autoNum draws no number: {texts:?}"
     );
 }
+
+/// Rule B19 (#672): the note area prints the same number as the body marker. ahwp's markdown
+/// import numbers a table-cell note first, so the body note stores atno 2, while the body
+/// marker counts only the notes the layout collects. Both must show one number. (Which number
+/// Hancom gives cell notes is #677's open question; this only pins agreement.)
+#[test]
+fn note_area_number_matches_the_body_marker() {
+    let doc = hwp_convert::from_markdown(
+        "| h |\n|---|\n| D[^1] |\n\nA[^2].\n\n[^1]: Cell.\n[^2]: Body.\n",
+    );
+    let texts = page_texts(&doc);
+    let marker = texts
+        .iter()
+        .position(|t| t.starts_with("A"))
+        .and_then(|i| texts.get(i + 1))
+        .cloned()
+        .expect("body marker after A");
+    let number = texts
+        .iter()
+        .position(|t| t.contains("Body"))
+        .and_then(|i| i.checked_sub(1).map(|j| texts[j].clone()))
+        .expect("note number before the note text");
+    assert_eq!(
+        number,
+        format!("{marker})"),
+        "note number must match body marker: {texts:?}"
+    );
+}

@@ -831,7 +831,9 @@ fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
 /// `footNotePr`/`endNotePr` default this header writes) followed by a space. Genuine `kt.hwpx`
 /// notes carry exactly `<hp:autoNum num="N" numType="FOOTNOTE">` + DIGIT `)` + `" 각주 예시 N"`.
 /// The renderer draws only that number (rule B19, #672), so a note without it would show none.
-/// Footnotes and endnotes count separately in document order, table cells included. A note
+/// Footnotes and endnotes count separately in source order, notes in table cells included. That
+/// stored value is ahwp's own choice, not a Hancom order for cell notes (#677): the renderer
+/// prints the number it computes for the body marker instead, so the two always agree. A note
 /// whose first paragraph already holds an atno keeps it.
 pub(crate) fn number_authored_notes(paragraphs: &mut [Paragraph]) {
     let mut counters = [0u16; 2];
@@ -2230,7 +2232,7 @@ mod tests {
     }
 
     /// #672: the renderer draws only a note's own autoNum, so every authored note carries one,
-    /// numbered per kind in document order (table cells included), in the DIGIT `)` form
+    /// numbered per kind in source order (cell notes included, ahwp's choice, see #677), in the DIGIT `)` form
     /// genuine `kt.hwpx` notes hold, followed by a space.
     #[test]
     fn authored_notes_carry_their_own_number() {

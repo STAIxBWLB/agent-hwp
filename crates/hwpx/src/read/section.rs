@@ -756,16 +756,9 @@ fn read_auto_num_format(reader: &mut XmlReader<'_>) -> Result<Option<AutoNumForm
             Event::Start(e) | Event::Empty(e)
                 if e.local_name().as_ref().as_bytes() == b"autoNumFormat" =>
             {
-                let format = match attr(&e, "type").as_deref() {
-                    Some("CIRCLED_DIGIT" | "CIRCLE_DIGIT") => 1,
-                    Some("ROMAN_CAPITAL") => 2,
-                    Some("ROMAN_SMALL") => 3,
-                    Some("LATIN_CAPITAL") => 4,
-                    Some("LATIN_SMALL") => 5,
-                    Some("HANGUL_SYLLABLE") => 8,
-                    Some("HANGUL_JAMO") => 10,
-                    _ => 0,
-                };
+                let format = attr(&e, "type")
+                    .as_deref()
+                    .map_or(0, crate::num_format::num_format_code);
                 found = Some(AutoNumFormat {
                     format,
                     superscript: attr(&e, "supscript").as_deref() == Some("1"),

@@ -450,28 +450,32 @@ fn shape_range_dynamic(
                         }
                     }
                 }
-                // A note's own number (atno kind 1/2) prints its stored value in its stored
-                // shape, like a page number does (rule B19, #672).
+                // A note's own number (atno kind 1/2) prints in its stored shape and
+                // decorations, like a page number does (rule B19, #672). The note area passes
+                // in the same computed number the body marker shows (`render_one_note`).
                 HwpChar::ExtCtrl {
                     ctrl_id,
                     ctrl_index: Some(ci),
                     ..
-                } if ctrl_id == b"atno" && note_auto_control(para, *ci as usize).is_some() => {
-                    let (text, superscript) =
-                        note_auto_text(para, *ci as usize, warnings).expect("is_some");
-                    let superscript = if superscript {
-                        AutoSuperscript::Note
-                    } else {
-                        AutoSuperscript::None
-                    };
-                    if let Some(run) = auto_number_run(store, doc, para, pos, &text, superscript) {
-                        items.push((pieces.len(), InlineItem::Run(run)));
-                        pieces.push(Piece {
-                            shape_id: shape_id_at(para, pos + 8),
-                            lang: 0,
-                            text: String::new(),
-                            start: pos + 8,
-                        });
+                } if ctrl_id == b"atno" && is_note_atno(para, *ci as usize) => {
+                    if let Some((text, superscript)) = note_auto_text(para, *ci as usize, warnings)
+                    {
+                        let superscript = if superscript {
+                            AutoSuperscript::Note
+                        } else {
+                            AutoSuperscript::None
+                        };
+                        if let Some(run) =
+                            auto_number_run(store, doc, para, pos, &text, superscript)
+                        {
+                            items.push((pieces.len(), InlineItem::Run(run)));
+                            pieces.push(Piece {
+                                shape_id: shape_id_at(para, pos + 8),
+                                lang: 0,
+                                text: String::new(),
+                                start: pos + 8,
+                            });
+                        }
                     }
                 }
                 // HYPHEN (24) and NB_SPACE (30) carry real glyph advances (GG-20).
@@ -578,6 +582,11 @@ fn auto_control(para: &Paragraph, control_index: usize) -> Option<crate::page_nu
         return None;
     }
     crate::page_number::parse_atno(&control.data)
+}
+
+/// Whether control `control_index` is a footnote/endnote number (atno kind 1 or 2).
+fn is_note_atno(para: &Paragraph, control_index: usize) -> bool {
+    auto_control(para, control_index).is_some_and(|auto| matches!(auto.kind, 1 | 2))
 }
 
 /// A footnote/endnote number (atno kind 1 or 2) and its stored value: the note's own marker,

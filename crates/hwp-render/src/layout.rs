@@ -2536,13 +2536,17 @@ fn render_one_note(
     // Rule B19 (#672): Hancom starts note text at the column left with the full column width
     // and draws no marker of its own. The number a reader sees is the note's own autoNum, laid
     // out inline by the paragraph shaper; a note without one shows no number (probe notes-a).
+    // The value printed is the same computed `note.number` the body marker prints, in the
+    // autoNum's own shape and decorations, so the two never disagree (a stored atno number can
+    // be stale after a merge, for example).
     let mut bottom = y;
     for list in &note.content.paragraph_lists {
+        let paragraphs = with_note_number(&list.paragraphs, note.number);
         bottom = layout_box_paragraphs(
             doc,
             store,
             page,
-            &list.paragraphs,
+            &paragraphs,
             x,
             bottom,
             width,
@@ -2552,6 +2556,24 @@ fn render_one_note(
         );
     }
     bottom
+}
+
+/// A copy of a note's paragraphs whose own note numbers (atno kind 1 or 2) carry `number`.
+fn with_note_number(paras: &[hwp_model::Paragraph], number: u32) -> Vec<hwp_model::Paragraph> {
+    let mut paras = paras.to_vec();
+    let value = u16::try_from(number).unwrap_or(u16::MAX).to_le_bytes();
+    for para in &mut paras {
+        for control in &mut para.controls {
+            if let hwp_model::Control::Generic(g) = control
+                && g.ctrl_id == *b"atno"
+                && g.data.len() >= 6
+                && matches!(g.data[0] & 0x0f, 1 | 2)
+            {
+                g.data[4..6].copy_from_slice(&value);
+            }
+        }
+    }
+    paras
 }
 
 /// Draw a list marker (bullet/number) hanging left of the text start.
