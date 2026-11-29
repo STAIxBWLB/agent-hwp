@@ -112,7 +112,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - An inline (treat-as-char) table now starts its grid one left outer margin in from the text
   position in SVG, PNG and PDF output, in body paragraphs, table cells and text boxes alike, as
   Hancom draws it. It used to start at the text position, 2.83 pt left of Hancom's for the
-  common 283 HU margin. The horizontal offset still does not apply to an inline table
+  common 283 HU margin. The horizontal offset still does not apply to an inline table, and the
+  floating-table paper-edge guard no longer cancels the shift for a wide inline table. Text
+  around an inline table on the same line is still drawn over it
+  ([#674](https://github.com/STAIxBWLB/agent-hwp/issues/674))
   ([#670](https://github.com/STAIxBWLB/agent-hwp/issues/670)).
 
 - A right- or center-aligned body paragraph without saved line caches that soft-wraps onto

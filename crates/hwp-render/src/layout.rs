@@ -2919,7 +2919,8 @@ fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32
 /// 283 HU margin puts the cell text at 93.00 (85.08 + 2.83 + 5.10), a 1417 HU margin at 104.40
 /// (+14.17), the same with a 1417 HU horizontal offset unchanged, and inside a table cell and a
 /// text box the grid sits 14.17 pt after the preceding text. Top and bottom margins are already
-/// in the anchor line (B11), so the vertical shift stays 0. HWP5: object-common attr bit 0 and
+/// in the anchor line (B11), so the vertical shift stays 0. The B16 paper guard does not apply.
+/// HWP5: object-common attr bit 0 and
 /// the left outer margin @24 (HWP 5.0 §4.3.9 table 69).
 fn inline_table_left_margin(table: &Table) -> Option<f32> {
     let left = if let Some(p) = &table.placement {
@@ -3028,7 +3029,11 @@ fn layout_para_objects(
                 let cols = table.cols.max(1) as usize;
                 let grid_width: f32 = table_col_widths(table, cols, avail_width).iter().sum();
                 let limit = page.width_pt - x;
-                let (margin_dx, margin_dy) = if grid_width + margin_dx > limit + 0.01 {
+                // The paper guard is a B16 fail-closed rule for floating tables only. An inline
+                // table keeps its B18 left-margin shift (#670); Hancom's drawing of an inline grid
+                // that crosses the paper edge is unmeasured.
+                let inline = inline_table_left_margin(table).is_some();
+                let (margin_dx, margin_dy) = if !inline && grid_width + margin_dx > limit + 0.01 {
                     (0.0, 0.0)
                 } else {
                     (margin_dx, margin_dy)

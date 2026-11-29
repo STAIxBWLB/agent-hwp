@@ -519,3 +519,73 @@ fn inline_table_grid_starts_one_left_outer_margin_in() {
         "HWP5 inline: {shifted:?} must be {base:?} + (14.17, 0)"
     );
 }
+
+/// An inline table with `out_margins` inside the cell of an inline 1x1 outer table (margins 0):
+/// the origin of the nested grid's filled cell. This drives the nested-list layout (no page split
+/// context), not the top-level body path.
+fn nested_inline_grid_origin(out_margins: [u16; 4]) -> (f32, f32) {
+    let mut inner = floating_table(3, 0, out_margins);
+    inner.placement.as_mut().unwrap().treat_as_char = true;
+    let mut outer = floating_table(2, 0, [0; 4]);
+    outer.placement.as_mut().unwrap().treat_as_char = true;
+    outer.cells[0].width = HwpUnit(30000);
+    outer.cells[0].height = HwpUnit(8000);
+    let mut doc = hwp_convert::from_markdown("x\n");
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    inner.border_fill = fill;
+    inner.cells[0].border_fill = fill;
+    let mut cell_para = Paragraph::default();
+    cell_para.controls.push(Control::Table(inner));
+    outer.cells[0].paragraphs = vec![cell_para];
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls.push(Control::Table(outer));
+    para.line_segs.clear();
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let found: Vec<(f32, f32)> = list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "only the nested grid fills: {found:?}");
+    found[0]
+}
+
+/// Rule B18 (#670), nested list: Hancom probe row E (an inline table in a table cell) starts the
+/// grid one left outer margin after the pen, as in the body.
+#[test]
+fn nested_inline_table_grid_starts_one_left_outer_margin_in() {
+    let base = nested_inline_grid_origin([0; 4]);
+    let shifted = nested_inline_grid_origin([1417, 567, 283, 850]);
+    assert!(
+        (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+        "nested inline grid {shifted:?} must be {base:?} + (14.17, 0)"
+    );
+}
+
+/// The B16 paper guard is a floating-table rule: an inline table whose grid plus left margin
+/// crosses the paper's right edge still takes its B18 shift (#670).
+#[test]
+fn inline_table_keeps_its_shift_past_the_paper_edge() {
+    let wide = |left: u16| {
+        let mut t = floating_table(3, 0, [left, 567, 283, 283]);
+        t.placement.as_mut().unwrap().treat_as_char = true;
+        // Wider than any column: drawn at the column width, so pen + margin + grid > paper.
+        t.cells[0].width = HwpUnit(60000);
+        t
+    };
+    let base = grid_origin(wide(0));
+    let shifted = grid_origin(wide(20000));
+    assert!(
+        (shifted.0 - base.0 - 200.0).abs() < 0.01,
+        "inline grid {shifted:?} must be {base:?} + 200 pt even past the paper edge"
+    );
+}
