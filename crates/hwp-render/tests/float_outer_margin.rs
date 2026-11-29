@@ -589,3 +589,52 @@ fn inline_table_keeps_its_shift_past_the_paper_edge() {
         "inline grid {shifted:?} must be {base:?} + 200 pt even past the paper edge"
     );
 }
+
+/// Width of the only filled rect on the page (the table's cell background).
+fn grid_width(table: Table) -> f32 {
+    let mut doc = hwp_convert::from_markdown("x\n");
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    let mut table = table;
+    table.border_fill = fill;
+    table.cells[0].border_fill = fill;
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls.push(Control::Table(table));
+    para.line_segs.clear();
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    list.pages[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Rect { w, .. } => Some(*w),
+            _ => None,
+        })
+        .expect("the table grid must draw")
+}
+
+/// Rule B18 (#670): Hancom draws an inline table at its stored width even when it is wider than
+/// the column (probe row H: 50500 HU drawn 505.3 pt wide in a 425.2 pt column). A floating table
+/// keeps the existing column clamp.
+#[test]
+fn inline_table_wider_than_the_column_keeps_its_width() {
+    let wide = |inline: bool| {
+        let mut t = floating_table(3, 0, [0; 4]);
+        t.placement.as_mut().unwrap().treat_as_char = inline;
+        t.cells[0].width = HwpUnit(60000);
+        t
+    };
+    let inline = grid_width(wide(true));
+    assert!(
+        (inline - 600.0).abs() < 0.01,
+        "inline grid width {inline} must be 600"
+    );
+    assert!(
+        grid_width(wide(false)) < 600.0 - 1.0,
+        "a floating grid stays clamped"
+    );
+}
