@@ -98,7 +98,7 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 
 ### 1.7 머리/꼬리말·각주 (`Furniture`, `render_page_notes`)
 
-섹션에서 처음 나온 `b"head"`/`b"foot"` gso를 모든 페이지에 반복. 각주는 `footnote::collect_notes`로 섹션 전체 번호 매김 후, 페이지별 앵커 노트를 스크래치에 y=0부터 쌓아 총높이 측정 → 블록 하단을 `body_bottom`에 닿게 위로 올리고 구분선(`body_width*0.34` 폭) + `translate_item`으로 합친다. 주석 글자는 단 왼쪽에서 단 전체 폭으로 시작하고, 그리는 번호는 `shape::note_auto_text`가 본문 안에 셰이핑하는 주석 자신의 자동 번호(atno 종류 1/2)뿐이다(규칙 B19).
+섹션에서 처음 나온 `b"head"`/`b"foot"` gso를 모든 페이지에 반복. 각주는 `footnote::collect_notes`로 섹션 전체 번호 매김 후, 페이지별 앵커 노트를 스크래치에 y=0부터 쌓아 총높이 측정 → 블록 하단을 `body_bottom`에 닿게 위로 올리고 구분선(`body_width*0.34` 폭) + `translate_item`으로 합친다. 주석 글자는 단 왼쪽에서 단 전체 폭으로 시작하고, 그리는 번호는 `shape::note_auto_text`가 본문 안에 셰이핑하는 주석 자신의 자동 번호(atno 종류 1/2)뿐이며, 위첨자 번호는 `shape::apply_auto_superscript`가 본문 크기의 75%로 그린다(규칙 B19).
 
 ### 1.8 다단(multi-column) — `cold`/`ColumnDef`
 

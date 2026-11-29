@@ -428,9 +428,18 @@ fn shape_range_dynamic(
                             auto.suffix_char,
                             warnings,
                         );
-                        if let Some(run) =
-                            auto_number_run(store, doc, para, pos, &text, auto.superscript)
-                        {
+                        if let Some(run) = auto_number_run(
+                            store,
+                            doc,
+                            para,
+                            pos,
+                            &text,
+                            if auto.superscript {
+                                AutoSuperscript::Generic
+                            } else {
+                                AutoSuperscript::None
+                            },
+                        ) {
                             items.push((pieces.len(), InlineItem::Run(run)));
                             pieces.push(Piece {
                                 shape_id: shape_id_at(para, pos + 8),
@@ -450,6 +459,11 @@ fn shape_range_dynamic(
                 } if ctrl_id == b"atno" && note_auto_control(para, *ci as usize).is_some() => {
                     let (text, superscript) =
                         note_auto_text(para, *ci as usize, warnings).expect("is_some");
+                    let superscript = if superscript {
+                        AutoSuperscript::Note
+                    } else {
+                        AutoSuperscript::None
+                    };
                     if let Some(run) = auto_number_run(store, doc, para, pos, &text, superscript) {
                         items.push((pieces.len(), InlineItem::Run(run)));
                         pieces.push(Piece {
@@ -599,13 +613,44 @@ fn note_auto_text(
     Some((text, auto.superscript))
 }
 
+/// How an autoNum's superscript decoration is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoSuperscript {
+    None,
+    /// The generic superscript char attribute (page numbers; not measured against Hancom).
+    Generic,
+    /// A note number, at the size and raise measured on Hancom (rule B19, #672).
+    Note,
+}
+
+/// Applies an autoNum's superscript decoration to its char shape.
+///
+/// A note number follows Hancom: 75% of the body size with its baseline 0.2 em (of the body
+/// size) above the text baseline. In HCR Batang `(i)` `(ii)` `(iii)` are 6.978/9.136/11.295 pt
+/// wide in issue-672 notes-b/c, 7.53 pt each against the font's advances, with the baseline
+/// 2.02 pt up at 10 pt. The generic superscript bit (65%, +0.34 em) drew them 1 pt narrower, so
+/// the note text started early (rule B19, #672). The char offset is a percentage of the scaled
+/// size, so 0.2 em of the body is 27% of the 75% size.
+fn apply_auto_superscript(shape: &mut CharShape, superscript: AutoSuperscript) {
+    match superscript {
+        AutoSuperscript::None => {}
+        AutoSuperscript::Generic => shape.attr |= 1 << 15,
+        AutoSuperscript::Note => {
+            shape.base_size = (shape.base_size as f32 * 0.75).round() as i32;
+            for offset in &mut shape.offsets {
+                *offset = offset.saturating_add(27);
+            }
+        }
+    }
+}
+
 fn auto_number_run(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     pos: u32,
     text: &str,
-    superscript: bool,
+    superscript: AutoSuperscript,
 ) -> Option<ShapedRun> {
     let base_id = shape_id_at(para, pos);
     let mut shape = doc
@@ -620,9 +665,7 @@ fn auto_number_run(
             shade_color: 0xFFFF_FFFF,
             ..CharShape::default()
         });
-    if superscript {
-        shape.attr |= 1 << 15;
-    }
+    apply_auto_superscript(&mut shape, superscript);
     let lang = if text.chars().any(|c| ('가'..='힣').contains(&c)) {
         0
     } else {
@@ -1437,6 +1480,28 @@ mod note_number_tests {
         );
         let page = hex(b"000000000400000000000000");
         assert!(note_auto_text(&atno_para(page), 0, &mut warns).is_none());
+    }
+
+    /// Rule B19 (#672): a superscript note number is drawn at Hancom's 75% size and raised
+    /// 0.2 em of the body (27% of the scaled size), not with the generic 65% superscript bit.
+    /// A page number keeps the generic bit (not measured).
+    #[test]
+    fn superscript_note_number_uses_hancom_size_and_raise() {
+        let body = CharShape {
+            base_size: 1000,
+            ..CharShape::default()
+        };
+        let mut note = body.clone();
+        apply_auto_superscript(&mut note, AutoSuperscript::Note);
+        assert_eq!(note.base_size, 750);
+        assert!(!note.is_superscript());
+        assert_eq!(note.char_offset(1), 27);
+        let mut page = body.clone();
+        apply_auto_superscript(&mut page, AutoSuperscript::Generic);
+        assert_eq!((page.base_size, page.is_superscript()), (1000, true));
+        let mut plain = body.clone();
+        apply_auto_superscript(&mut plain, AutoSuperscript::None);
+        assert_eq!(plain, body);
     }
 
     fn hex(s: &[u8]) -> Vec<u8> {

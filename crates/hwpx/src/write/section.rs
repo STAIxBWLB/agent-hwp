@@ -1178,10 +1178,11 @@ fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
     }
 }
 
-/// hwp5 atno payload -> `<hp:ctrl><hp:autoNum/></hp:ctrl>`. A page number (kind 0, or a payload too
-/// short to read) keeps the standard `numType="PAGE"` form the reader restores as the measured
-/// 12-byte payload. A note/caption number writes its kind, number and `hp:autoNumFormat`, the shape
-/// Hancom saved for `issue-672/notes-c.hwpx` (#672), so the number survives a re-read.
+/// hwp5 atno payload -> `<hp:ctrl><hp:autoNum/></hp:ctrl>`. A footnote or endnote number (kind 1
+/// or 2, the kinds with Hancom bytes) writes its kind, number and `hp:autoNumFormat`, the shape
+/// Hancom saved for `issue-672/notes-c.hwpx` (#672, #675), so the number survives a re-read.
+/// Every other kind, and a payload too short to read, keeps the standard `numType="PAGE"` form
+/// the reader restores as the measured 12-byte payload.
 fn auto_num_xml(data: &[u8]) -> String {
     const PAGE: &str = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
     if data.len() < 12 {
@@ -1192,9 +1193,6 @@ fn auto_num_xml(data: &[u8]) -> String {
     let num_type = match props & 0x0f {
         1 => "FOOTNOTE",
         2 => "ENDNOTE",
-        3 => "PICTURE",
-        4 => "TABLE",
-        5 => "EQUATION",
         _ => return PAGE.to_string(),
     };
     format!(
@@ -1793,7 +1791,7 @@ fn write_shape_element(
     zorder: i32,
     text: Option<&GenericControl>,
     caption: Option<&Caption>,
-    preserve_linesegs: bool,
+    _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
     let el = match s.kind {
@@ -2551,5 +2549,8 @@ mod tests {
         let standard = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
         assert_eq!(auto_num_xml(&page), standard);
         assert_eq!(auto_num_xml(&[]), standard);
+        // A kind with no Hancom bytes (4 = table caption number) keeps the old output (#675).
+        let table = [0x04, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(auto_num_xml(&table), standard);
     }
 }

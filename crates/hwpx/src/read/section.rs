@@ -722,16 +722,14 @@ fn build_atno() -> Vec<u8> {
     v
 }
 
-/// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). `None` for PAGE
-/// and unknown values, which keep [`build_atno`]. Genuine resave of `issue-672/notes-c.hwpx`:
-/// FOOTNOTE -> 1, ENDNOTE -> 2.
+/// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). Only the kinds
+/// with Hancom bytes map: the genuine resave of `issue-672/notes-c.hwpx` gives FOOTNOTE -> 1 and
+/// ENDNOTE -> 2. PAGE, PICTURE, TABLE, EQUATION and unknown values return `None` and keep
+/// [`build_atno`] until a Hancom resave measures them (#675).
 fn auto_num_kind(num_type: &str) -> Option<u32> {
     match num_type {
         "FOOTNOTE" => Some(1),
         "ENDNOTE" => Some(2),
-        "PICTURE" => Some(3),
-        "TABLE" => Some(4),
-        "EQUATION" => Some(5),
         _ => None,
     }
 }
@@ -2639,9 +2637,11 @@ mod image_fill_tests {
             )
         };
         let xml = format!(
-            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>a</hp:t>{}<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl></hp:run></hp:p></hs:sec>"##,
+            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>a</hp:t>{}<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>{}</hp:run></hp:p></hs:sec>"##,
             auto("FOOTNOTE", 2),
             auto("ENDNOTE", 1),
+            // A numType with no Hancom bytes keeps the old fixed payload (#675).
+            auto("TABLE", 3),
         );
         let (section, _) = parse_section(&xml).unwrap();
         let payloads: Vec<String> = section.paragraphs[0]
@@ -2659,6 +2659,7 @@ mod image_fill_tests {
             [
                 "311000000200000028002900",
                 "321000000100000028002900",
+                "000000000400000000000000",
                 "000000000400000000000000",
             ]
         );

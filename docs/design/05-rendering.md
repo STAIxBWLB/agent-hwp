@@ -229,7 +229,8 @@ across the whole section by `footnote::collect_notes`, then the notes anchored o
 in a scratch list from y=0 to measure the total height; the block is raised so its bottom touches
 `body_bottom`, and a separator (`body_width*0.34` wide) plus `translate_item` merges it in. Note
 text starts at the column left with the full column width, and the only number drawn is the note's
-own autoNum (atno kind 1/2), shaped inline by `shape::note_auto_text` (rule B19).
+own autoNum (atno kind 1/2), shaped inline by `shape::note_auto_text`; a superscript one is drawn at 75% of the body size by
+`shape::apply_auto_superscript` (rule B19).
 
 ### 1.8 Multi-column layout (`cold` / `ColumnDef`)
 
