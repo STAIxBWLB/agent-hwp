@@ -109,6 +109,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Right- and center-aligned body and cell paragraphs with forced line breaks align each
+  new line by its own visible width. Ordinary spaces before the break no longer move
+  the text or make a word split across lines ([#662](https://github.com/STAIxBWLB/agent-hwp/issues/662)).
 - `compose` to `.hwp` no longer fails its semantic self-check ("합성 문서 의미 검증 실패") when a
   section has a header or footer ([#641](https://github.com/STAIxBWLB/agent-hwp/issues/641)).
   The re-read header/footer keeps its list as raw records; the check now compares the modeled

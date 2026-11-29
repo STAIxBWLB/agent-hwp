@@ -88,7 +88,9 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   Otherwise the whole paragraph is shaped with `shape_range_notes` and broken greedily against
   `body_width` by `place_wrapped`. `baseline_y = content_bottom + spacing_top + max_size*1.2`, and
   `content_bottom = last_y + max_size*0.4 + spacing_bottom`. Center and right alignment are corrected
-  only when the content fits on one line. The wrap runs into a scratch page that also collects one
+  for each visible line of a paragraph with a forced break, after wrapping against its indented
+  width and excluding ordinary trailing spaces on non-final lines. Without a forced break,
+  the correction still applies only when the content fits on one line. The wrap runs into a scratch page that also collects one
   `(item index, baseline)` entry per line, and whole lines are then moved onto real pages by trigger
   4 above, each break going through `push_page_checked` so the segment recorder's page ordinal stays
   derivable. A line taller than the body box itself cannot be rescued by any break: it is still

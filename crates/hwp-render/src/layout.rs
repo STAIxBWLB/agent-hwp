@@ -1363,25 +1363,11 @@ fn layout_document_pages(
                     let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
                     let first_indent = first_indent.min(avail * 0.8);
                     let rest_indent = rest_indent.min(avail * 0.8);
-                    // Correct centered/right-aligned single lines in fallback layout too.
-                    let natural = items_width(&items, &tabs);
                     let align = doc
                         .header
                         .para_shapes
                         .get(para.para_shape.0 as usize)
                         .map_or(1, |p| p.alignment());
-                    // Centered/right-aligned single lines ignore indent; otherwise x0 = left margin + continuation offset.
-                    let (x0, first_delta) = if natural <= avail && (align == 2 || align == 3) {
-                        (
-                            left + (avail - natural) * if align == 3 { 0.5 } else { 1.0 },
-                            0.0,
-                        )
-                    } else {
-                        (left + rest_indent, first_indent - rest_indent)
-                    };
-                    // place_wrapped's right edge is x0 + max_width. Reduce width by the indent
-                    // to keep the paragraph's original right edge (left + avail).
-                    let wrap_width = (left + avail - x0).max(1.0);
                     let line_advance = crate::lineseg::paragraph_advance(
                         doc,
                         para,
@@ -1390,16 +1376,18 @@ fn layout_document_pages(
                         / 100.0;
                     let descent = max_size * 0.4;
                     let mut lines: Vec<(usize, f32)> = Vec::new();
-                    let last_y = place_wrapped(
+                    let last_y = place_cacheless_paragraph(
                         &mut scratch,
                         items,
-                        x0,
+                        left,
                         baseline_y,
-                        wrap_width,
+                        avail,
                         line_advance,
+                        align,
                         crate::shape::wraps_at_hangul_words(doc, para),
                         &tabs,
-                        first_delta,
+                        first_indent,
+                        rest_indent,
                         &doc.header.border_fills,
                         Some(&mut lines),
                         warnings,
@@ -1804,6 +1792,7 @@ fn layout_document_pages(
                     &doc.header.border_fills,
                     None,
                     warnings,
+                    None,
                 );
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
             }
@@ -5184,32 +5173,23 @@ fn layout_box_para_iter<'a>(
                 let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
                 let first_indent = first_indent.min(avail * 0.8);
                 let rest_indent = rest_indent.min(avail * 0.8);
-                let natural = items_width(&items, &tabs);
                 let align = doc
                     .header
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(1, |p| p.alignment());
-                let (x0, first_delta) = if natural <= avail && (align == 2 || align == 3) {
-                    (
-                        left + (avail - natural) * if align == 3 { 0.5 } else { 1.0 },
-                        0.0,
-                    )
-                } else {
-                    (left + rest_indent, first_indent - rest_indent)
-                };
-                // Reduce width by the indent to preserve the cell's original right edge (left + avail).
-                let wrap_width = (left + avail - x0).max(1.0);
-                let last_y = place_wrapped(
+                let last_y = place_cacheless_paragraph(
                     page,
                     items,
-                    x0,
+                    left,
                     baseline_y,
-                    wrap_width,
+                    avail,
                     max_size * 1.6,
+                    align,
                     false,
                     &tabs,
-                    first_delta,
+                    first_indent,
+                    rest_indent,
                     &doc.header.border_fills,
                     None,
                     warnings,
@@ -5384,6 +5364,7 @@ fn layout_box_para_iter<'a>(
                     &doc.header.border_fills,
                     None,
                     warnings,
+                    None,
                 );
                 content_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
                 // If our wrapping extends below the saved line (such as additional wrapping within
@@ -6181,6 +6162,97 @@ fn first_wchar_from(items: &[Item], from: usize) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// Align forced-break spans from their own visual lines in both cacheless contexts.
+#[allow(clippy::too_many_arguments)]
+fn place_cacheless_paragraph(
+    page: &mut PageList,
+    items: Vec<InlineItem>,
+    left: f32,
+    baseline: f32,
+    available: f32,
+    line_advance: f32,
+    align: u8,
+    wrap_hangul_words: bool,
+    tabs: &[TabStop],
+    first_indent: f32,
+    rest_indent: f32,
+    border_fills: &[BorderFill],
+    mut lines: Option<&mut Vec<(usize, f32)>>,
+    warnings: &mut RenderIssueAccumulator,
+) -> f32 {
+    if matches!(align, 2 | 3)
+        && items
+            .iter()
+            .any(|item| matches!(item, InlineItem::LineBreak(_)))
+    {
+        let factor = if align == 3 { 0.5 } else { 1.0 };
+        let mut baseline = baseline;
+        let x = left + rest_indent;
+        let wrap_width = (left + available - x).max(1.0);
+        let mut indent = first_indent - rest_indent;
+        let mut remaining = items.into_iter();
+        loop {
+            let mut forced = false;
+            let mut span: Vec<_> = remaining
+                .by_ref()
+                .take_while(|item| {
+                    forced = matches!(item, InlineItem::LineBreak(_));
+                    !forced
+                })
+                .collect();
+            if forced {
+                trim_trailing_spaces(&mut span);
+            }
+            // Wrap in the indented line box before aligning to its right edge.
+            let end = place_wrapped(
+                page,
+                span,
+                x,
+                baseline,
+                wrap_width,
+                line_advance,
+                wrap_hangul_words,
+                tabs,
+                indent,
+                border_fills,
+                lines.as_deref_mut(),
+                warnings,
+                Some(factor),
+            );
+            if !forced {
+                return end;
+            }
+            baseline = end + line_advance;
+            indent = 0.0;
+        }
+    }
+
+    let natural = items_width(&items, tabs);
+    let (x, indent) = if natural <= available && matches!(align, 2 | 3) {
+        (
+            left + (available - natural) * if align == 3 { 0.5 } else { 1.0 },
+            0.0,
+        )
+    } else {
+        (left + rest_indent, first_indent - rest_indent)
+    };
+    place_wrapped(
+        page,
+        items,
+        x,
+        baseline,
+        (left + available - x).max(1.0),
+        line_advance,
+        wrap_hangul_words,
+        tabs,
+        indent,
+        border_fills,
+        lines,
+        warnings,
+        None,
+    )
+}
+
 /// Places inline items with greedy glyph wrapping at `max_width`. With
 /// `wrap_hangul_words`, a body paragraph can move a plain Hangul word first
 /// (#643); an overlong word on an empty line still falls back to glyph breaks.
@@ -6207,8 +6279,10 @@ fn place_wrapped(
     border_fills: &[BorderFill],
     mut lines: Option<&mut Vec<(usize, f32)>>,
     warnings: &mut RenderIssueAccumulator,
+    align_each_line: Option<f32>,
 ) -> f32 {
     let limit = x0 + max_width;
+    let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));
     if let Some(lines) = lines.as_deref_mut() {
@@ -6216,6 +6290,8 @@ fn place_wrapped(
     }
     // Apply first_indent only to the first line; subsequent and broken lines return to x0 (left margin).
     let mut x = x0 + first_indent;
+    // Soft wraps align by the last visible advance, excluding ordinary trailing spaces.
+    let mut visible_end = x;
     let mut y = first_baseline_y;
     let mut previous_no_break = false;
     // Set once an ordinary space overflowed and stayed on the line at zero advance (rule B12):
@@ -6261,6 +6337,14 @@ fn place_wrapped(
                     previous_no_break = sources
                         .last()
                         .is_some_and(|source| crate::shape::source_has_no_break_space(source));
+                    if align_each_line.is_some()
+                        && let Some(last) = sources
+                            .iter()
+                            .rposition(|source| !crate::shape::source_is_space(&run, source))
+                    {
+                        let advance: f32 = run.glyphs[..=last].iter().map(|g| g.x_advance).sum();
+                        visible_end = x + advance;
+                    }
                     push_run(page, x, y, run, border_fills, warnings);
                     x += w;
                     idx += 1;
@@ -6305,16 +6389,28 @@ fn place_wrapped(
                             let piece = run.slice_with_sources(start, i, sources);
                             push_run(page, piece_x, y, piece, border_fills, warnings);
                         }
+                        if let Some(factor) = align_each_line {
+                            shift_wrapped_line(
+                                page,
+                                first_item,
+                                (limit - visible_end).max(0.0) * factor,
+                            );
+                            first_item = page.items.len();
+                        }
                         y += line_advance;
                         if let Some(lines) = lines.as_deref_mut() {
                             lines.push((page.items.len(), y));
                         }
                         piece_x = x0;
+                        visible_end = x0;
                         acc = 0.0;
                         start = i;
                         space_overflowed = false;
                     }
                     acc += g.x_advance;
+                    if !is_space {
+                        visible_end = piece_x + acc;
+                    }
                     previous_no_break = current_no_break;
                 }
                 if start == 0 && !run.glyphs.is_empty() {
@@ -6378,23 +6474,43 @@ fn place_wrapped(
                     });
                 }
                 x = next_x;
+                visible_end = next_x;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
             }
             InlineItem::LineBreak(_) => {
+                if let Some(factor) = align_each_line {
+                    shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
+                    first_item = page.items.len();
+                }
                 y += line_advance;
                 if let Some(lines) = lines.as_deref_mut() {
                     lines.push((page.items.len(), y));
                 }
                 x = x0;
+                visible_end = x0;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
             }
         }
     }
+    if let Some(factor) = align_each_line {
+        shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
+    }
     y
+}
+
+fn shift_wrapped_line(page: &mut PageList, first_item: usize, offset: f32) {
+    if offset > 0.0 && first_item < page.items.len() {
+        let shifted: Vec<_> = page
+            .items
+            .drain(first_item..)
+            .map(|item| translate_item(item, offset, 0.0))
+            .collect();
+        page.items.extend(shifted);
+    }
 }
 
 /// Natural width of the inline items following a tab, up to but excluding the next
@@ -7386,6 +7502,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
         let placed: Vec<(f32, f32)> = page
             .items
@@ -7451,6 +7568,7 @@ pub(crate) mod tab_width_tests {
                 &[],
                 None,
                 &mut warns,
+                None,
             );
             let last_y = page
                 .items
@@ -7495,6 +7613,7 @@ pub(crate) mod tab_width_tests {
                 &[],
                 None,
                 &mut RenderIssueAccumulator::new(),
+                None,
             );
             let placements: Vec<_> = page
                 .items
@@ -7547,6 +7666,7 @@ pub(crate) mod tab_width_tests {
                 &[],
                 None,
                 &mut RenderIssueAccumulator::new(),
+                None,
             );
             let baselines: Vec<_> = page
                 .items
@@ -7580,6 +7700,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut RenderIssueAccumulator::new(),
+            None,
         );
         let Some(Item::Glyphs { y, run, .. }) = page.items.first() else {
             panic!("the first line must have a glyph");
@@ -7647,12 +7768,210 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut RenderIssueAccumulator::new(),
+            None,
         );
         let [Item::Glyphs { run, .. }] = page.items.as_slice() else {
             panic!("expected one unbroken glyph run");
         };
         assert_eq!(run.text, "ก");
         assert_eq!(run.glyphs.len(), 2);
+    }
+
+    #[test]
+    fn cacheless_forced_break_aligns_each_visible_line() {
+        for (align, expected) in [(2, [489.06, 492.09]), (3, [287.05, 288.565])] {
+            for (spaces, track_lines) in
+                [(false, true), (true, true), (false, false), (true, false)]
+            {
+                let a = if spaces {
+                    dummy_glyph_run_with_widths("AAA   ", &[7.06, 7.06, 7.06, 5.0, 5.0, 5.0])
+                } else {
+                    dummy_glyph_run_with_widths("AAA", &[7.06, 7.06, 7.06])
+                };
+                let items = vec![
+                    a,
+                    InlineItem::LineBreak(if spaces { 7 } else { 4 }),
+                    dummy_glyph_run_with_widths("BBB", &[6.05, 6.05, 6.05]),
+                ];
+                let mut page = PageList {
+                    width_pt: 595.28,
+                    height_pt: 841.89,
+                    items: Vec::new(),
+                };
+                let mut lines = Vec::new();
+                super::place_cacheless_paragraph(
+                    &mut page,
+                    items,
+                    85.04,
+                    100.0,
+                    425.2,
+                    16.0,
+                    align,
+                    false,
+                    &[],
+                    0.0,
+                    0.0,
+                    &[],
+                    track_lines.then_some(&mut lines),
+                    &mut RenderIssueAccumulator::new(),
+                );
+                let runs: Vec<_> = page
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Glyphs { x, run, .. } => Some((*x, run.text.trim_end())),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(runs.iter().map(|r| r.1).collect::<Vec<_>>(), ["AAA", "BBB"]);
+                for ((x, _), expected) in runs.into_iter().zip(expected) {
+                    assert!((x - expected).abs() < 0.001, "x={x}, expected {expected}");
+                }
+                if track_lines {
+                    assert_eq!(lines, [(0, 100.0), (1, 116.0)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cacheless_forced_break_keeps_soft_wraps_and_empty_lines() {
+        let mut page = PageList {
+            width_pt: 100.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        let mut lines = Vec::new();
+        let last_y = super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("ABCDE", &[7.0; 5]),
+                InlineItem::LineBreak(6),
+                InlineItem::LineBreak(7),
+                dummy_glyph_run_with_widths("Z", &[5.0]),
+            ],
+            10.0,
+            100.0,
+            18.0,
+            16.0,
+            2,
+            false,
+            &[],
+            0.0,
+            0.0,
+            &[],
+            Some(&mut lines),
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, run, .. } => Some((run.text.as_str(), *x)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs, [("AB", 14.0), ("CD", 14.0), ("E", 21.0), ("Z", 23.0)]);
+        assert_eq!(
+            lines,
+            [(0, 100.0), (1, 116.0), (2, 132.0), (3, 148.0), (3, 164.0)]
+        );
+        assert_eq!(last_y, 164.0);
+    }
+
+    #[test]
+    fn cacheless_forced_break_uses_first_and_rest_indents() {
+        let mut page = PageList {
+            width_pt: 100.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("ABCDE", &[8.0; 5]),
+                InlineItem::LineBreak(6),
+                dummy_glyph_run_with_widths("FGHI", &[8.0; 4]),
+            ],
+            10.0,
+            100.0,
+            30.0,
+            16.0,
+            2,
+            false,
+            &[],
+            12.0,
+            6.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, run, .. } => Some((run.text.as_str(), *x)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [("AB", 24.0), ("CDE", 16.0), ("FGH", 16.0), ("I", 32.0)]
+        );
+    }
+
+    #[test]
+    fn cacheless_forced_break_ignores_ordinary_but_not_fixed_trailing_space_on_soft_wrap() {
+        for (items, available, word_wrap, expected) in [
+            (
+                vec![
+                    dummy_glyph_run_with_widths("가 ", &[10.0, 5.0]),
+                    dummy_glyph_run_with_widths("나다", &[10.0, 10.0]),
+                ],
+                33.0,
+                true,
+                33.0,
+            ),
+            (
+                vec![
+                    dummy_glyph_run("A"),
+                    fw_space_run_item(),
+                    dummy_glyph_run_with_widths("B", &[20.0]),
+                ],
+                30.0,
+                false,
+                20.0,
+            ),
+        ] {
+            let mut page = PageList {
+                width_pt: 100.0,
+                height_pt: 200.0,
+                items: Vec::new(),
+            };
+            let mut items = items;
+            items.push(InlineItem::LineBreak(5));
+            items.push(dummy_glyph_run("Z"));
+            super::place_cacheless_paragraph(
+                &mut page,
+                items,
+                10.0,
+                100.0,
+                available,
+                16.0,
+                2,
+                word_wrap,
+                &[],
+                0.0,
+                0.0,
+                &[],
+                None,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let Some(Item::Glyphs { x, .. }) = page.items.first() else {
+                panic!("expected a painted first line");
+            };
+            assert_eq!(*x, expected, "word_wrap={word_wrap}");
+        }
     }
 
     fn dummy_glyph_run(text: &str) -> InlineItem {
@@ -7715,6 +8034,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
         let xs = page
             .items
@@ -7762,6 +8082,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
         let xs: Vec<f32> = page
             .items
@@ -7806,6 +8127,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
 
         let baselines: Vec<f32> = page
@@ -7846,6 +8168,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
 
         let baselines: Vec<f32> = page
@@ -7892,6 +8215,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
         let placed: Vec<(f32, f32, String)> = page
             .items
@@ -7942,6 +8266,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
 
         let paths: Vec<(Vec<PathCmd>, f32, Vec<f32>)> = page
@@ -8013,6 +8338,7 @@ pub(crate) mod tab_width_tests {
             &[],
             None,
             &mut warns,
+            None,
         );
 
         let path_count = page
