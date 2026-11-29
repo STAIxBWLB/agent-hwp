@@ -6307,6 +6307,9 @@ fn place_wrapped(
         eprintln!("TRACE y={first_baseline_y:.1} x={x0:.1} wrap={max_width:.0} [{preview}]");
     }
 
+    // Runs of the current line, held under per-line alignment until the line ends.
+    let mut pending: Option<Vec<(f32, f32, crate::shape::ShapedRun)>> =
+        align_each_line.map(|_| Vec::new());
     // Index-based walk (rather than `for item in items`) so the tab arm can look ahead at
     // the following segment via `tab_segment_width`/`first_run_decimal_offset`. Each slot is
     // taken by value via `mem::replace`; the placeholder left behind is never read again since
@@ -6339,7 +6342,7 @@ fn place_wrapped(
                         let advance: f32 = run.glyphs[..=last].iter().map(|g| g.x_advance).sum();
                         visible_end = x + advance;
                     }
-                    push_run(page, x, y, run, border_fills, warnings);
+                    emit_line_run(page, &mut pending, x, y, run, border_fills, warnings);
                     x += w;
                     idx += 1;
                     continue;
@@ -6384,9 +6387,21 @@ fn place_wrapped(
                     if over && line_has_content && break_allowed {
                         if i > start {
                             let piece = run.slice_with_sources(start, i, sources);
-                            push_run(page, piece_x, y, piece, border_fills, warnings);
+                            emit_line_run(
+                                page,
+                                &mut pending,
+                                piece_x,
+                                y,
+                                piece,
+                                border_fills,
+                                warnings,
+                            );
                         }
                         if let Some(factor) = align_each_line {
+                            // A soft wrap drops the line's ordinary trailing spaces from its
+                            // width (B12), so their advances must not paint decorations past
+                            // the edge after the shift. FW_SPACE keeps its advance.
+                            flush_line_runs(page, &mut pending, true, border_fills, warnings);
                             shift_wrapped_line(
                                 page,
                                 first_item,
@@ -6414,12 +6429,20 @@ fn place_wrapped(
                     // Keep the untouched source text, including runs whose glyphs outnumber
                     // source scalars. Only its advance can change when a space is collapsed.
                     run.width_pt = acc;
-                    push_run(page, piece_x, y, run, border_fills, warnings);
+                    emit_line_run(page, &mut pending, piece_x, y, run, border_fills, warnings);
                     x = piece_x + acc;
                 } else if start < run.glyphs.len() {
                     let piece = run.slice_with_sources(start, run.glyphs.len(), sources);
                     let w = piece.width_pt;
-                    push_run(page, piece_x, y, piece, border_fills, warnings);
+                    emit_line_run(
+                        page,
+                        &mut pending,
+                        piece_x,
+                        y,
+                        piece,
+                        border_fills,
+                        warnings,
+                    );
                     x = piece_x + w;
                 } else {
                     x = piece_x;
@@ -6427,6 +6450,8 @@ fn place_wrapped(
                 idx += 1;
             }
             InlineItem::Tab => {
+                // Keep item order: the runs before the tab precede its leader.
+                flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 let (position, stop) = crate::tab::next_tab_at(tabs, x - x0, TAB_INTERVAL_PT);
                 let next_x = match stop {
                     Some(stop) => {
@@ -6477,6 +6502,7 @@ fn place_wrapped(
                 idx += 1;
             }
             InlineItem::LineBreak(_) => {
+                flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 if let Some(factor) = align_each_line {
                     shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
                     first_item = page.items.len();
@@ -6493,10 +6519,66 @@ fn place_wrapped(
             }
         }
     }
+    flush_line_runs(page, &mut pending, false, border_fills, warnings);
     if let Some(factor) = align_each_line {
         shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
     }
     y
+}
+
+/// Places a run now, or, when `pending` is `Some` (per-line alignment), holds it until its
+/// line ends so a soft wrap can still collapse the line's trailing spaces.
+fn emit_line_run(
+    page: &mut PageList,
+    pending: &mut Option<Vec<(f32, f32, crate::shape::ShapedRun)>>,
+    x: f32,
+    y: f32,
+    run: crate::shape::ShapedRun,
+    border_fills: &[BorderFill],
+    warnings: &mut RenderIssueAccumulator,
+) {
+    match pending {
+        Some(held) => held.push((x, y, run)),
+        None => push_run(page, x, y, run, border_fills, warnings),
+    }
+}
+
+/// Places the held runs of the current line. With `trim_trailing` (a soft wrap), ordinary
+/// trailing spaces get zero advance and their runs' `width_pt` shrinks to match, the same
+/// collapse `trim_trailing_spaces` applies on the cached path (B12).
+fn flush_line_runs(
+    page: &mut PageList,
+    pending: &mut Option<Vec<(f32, f32, crate::shape::ShapedRun)>>,
+    trim_trailing: bool,
+    border_fills: &[BorderFill],
+    warnings: &mut RenderIssueAccumulator,
+) {
+    let Some(held) = pending else {
+        return;
+    };
+    if trim_trailing {
+        for (_, _, run) in held.iter_mut().rev() {
+            let sources = crate::shape::glyph_source_sequences(run);
+            let mut keep = run.glyphs.len();
+            while keep > 0
+                && sources
+                    .get(keep - 1)
+                    .is_some_and(|source| crate::shape::source_is_space(run, source))
+            {
+                keep -= 1;
+            }
+            for g in &mut run.glyphs[keep..] {
+                g.x_advance = 0.0;
+            }
+            run.width_pt = run.glyphs.iter().map(|g| g.x_advance).sum();
+            if keep > 0 {
+                break;
+            }
+        }
+    }
+    for (x, y, run) in held.drain(..) {
+        push_run(page, x, y, run, border_fills, warnings);
+    }
 }
 
 fn shift_wrapped_line(page: &mut PageList, first_item: usize, offset: f32) {
@@ -8067,6 +8149,65 @@ pub(crate) mod tab_width_tests {
             .collect();
         // Right edge 60 on both lines; the old placement drew AA at 15 and BB at 40, both on y 100.
         assert_eq!(runs, [("AA", 40.0, 100.0), ("BB", 40.0, 116.0)]);
+    }
+
+    /// #668 review: an ordinary space that fits before a soft wrap is dropped from the aligned
+    /// width (B12), so after the right shift its underline must not run past the right edge.
+    #[test]
+    fn cacheless_soft_wrapped_right_line_decoration_stops_at_the_edge() {
+        let underlined = |text: &str, widths: &[f32]| {
+            let mut item = dummy_glyph_run_with_widths(text, widths);
+            if let InlineItem::Run(run) = &mut item {
+                run.underline_kind = 1;
+            }
+            item
+        };
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                underlined("AAA ", &[10.0, 10.0, 10.0, 5.0]),
+                underlined("BB ", &[10.0, 10.0, 5.0]),
+                underlined("CCC", &[10.0, 10.0, 10.0]),
+            ],
+            10.0,
+            100.0,
+            40.0,
+            16.0,
+            2,
+            false,
+            &[],
+            0.0,
+            0.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let mut glyph_ends = Vec::new();
+        let mut decor_end = f32::MIN;
+        for item in &page.items {
+            match item {
+                Item::Glyphs { x, run, .. } => glyph_ends.push(x + run.width_pt),
+                Item::Path { commands, .. } => {
+                    for c in commands {
+                        if let PathCmd::LineTo(x, _) | PathCmd::MoveTo(x, _) = c {
+                            decor_end = decor_end.max(*x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(decor_end > 0.0, "underlines drawn");
+        assert!(decor_end <= 50.0, "underline ends at {decor_end}, edge 50");
+        assert!(
+            glyph_ends.iter().all(|end| *end <= 50.0),
+            "run ends {glyph_ends:?}, edge 50"
+        );
     }
 
     /// #668 review: one glyph wider than the indented first line but narrower than the line
