@@ -1706,7 +1706,7 @@ fn write_draw_text(
     ids: &mut IdSeq,
     bins: &mut BinCollector,
     width: i32,
-    _preserve_linesegs: bool,
+    margins: [u16; 4],
     report: &mut WriteReport,
 ) {
     if g.paragraph_lists.is_empty() {
@@ -1725,10 +1725,16 @@ fn write_draw_text(
             write_paragraph(out, doc, para, ids, bins, false, true, report);
         }
     }
-    out.push_str(
-        r##"</hp:subList><hp:textMargin left="283" right="283" top="283" bottom="283"/></hp:drawText>"##,
+    // The read text margins (rule B19, #672) round-trip; a shape without them gets the standard 283.
+    let [left, right, top, bottom] = margins;
+    let _ = write!(
+        out,
+        r##"</hp:subList><hp:textMargin left="{left}" right="{right}" top="{top}" bottom="{bottom}"/></hp:drawText>"##,
     );
 }
+
+/// The `hp:textMargin` the writer emits for a text-bearing shape whose model carries none.
+pub const DEFAULT_TEXT_MARGINS: [u16; 4] = [283; 4];
 
 /// hwp5 쪽번호 위치 코드 → OWPML pos 속성(reader `build_pgnp` 역매핑).
 fn page_num_pos_name(code: u8) -> &'static str {
@@ -1886,7 +1892,8 @@ fn write_shape_element(
     // shadow(type=NONE)도 정품 실측 필수 요소.
     out.push_str(r##"<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>"##);
     if let Some(g) = text {
-        write_draw_text(out, doc, g, ids, bins, sz.0, preserve_linesegs, report);
+        let margins = s.text_margins.unwrap_or(DEFAULT_TEXT_MARGINS);
+        write_draw_text(out, doc, g, ids, bins, sz.0, margins, report);
     }
     // 기하 좌표점은 drawText 뒤(정품 순서). Rect/Ellipse는 bbox 4모서리 pt0~3 —
     // 이 점이 없으면 한글이 도형 외곽을 몰라 렌더하지 않는다(빈 화면 원인).
