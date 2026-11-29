@@ -133,6 +133,7 @@ fn text_box(paragraphs: Vec<Paragraph>) -> GenericControl {
             anchored: true,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         }],
         equation: None,
         column_def: None,

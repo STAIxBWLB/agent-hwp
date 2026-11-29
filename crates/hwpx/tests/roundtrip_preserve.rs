@@ -358,6 +358,7 @@ fn 원문없는_컨테이너는_도형을_합성하지_않고_손실이벤트를
                 anchored: false,
                 description: None,
                 image_fill_dropped: false,
+                text_margins: None,
             }],
             equation: None,
             column_def: None,

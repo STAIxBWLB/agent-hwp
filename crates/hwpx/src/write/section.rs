@@ -1978,6 +1978,7 @@ fn write_gso(
             anchored: attr & 1 != 0,
             description: parse_gso_description(&g.data),
             image_fill_dropped: style.is_some_and(|s| s.image_fill_dropped),
+            text_margins: None,
         };
         let pos = gso_pos_xml(attr, voff, hoff);
         write_shape_element(

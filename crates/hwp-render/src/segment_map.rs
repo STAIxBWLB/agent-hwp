@@ -2047,6 +2047,7 @@ mod tests {
                 anchored: false,
                 description: None,
                 image_fill_dropped: false,
+                text_margins: None,
             });
         }
         Control::Generic(control)

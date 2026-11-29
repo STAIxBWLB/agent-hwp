@@ -605,6 +605,7 @@ fn caption_round_trip() {
             anchored: true,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         }],
         equation: None,
         column_def: None,
@@ -2120,6 +2121,7 @@ fn 도형_shapegeom_hwpx_왕복() {
         anchored: false,
         description: Some("사각형 설명".to_string()),
         image_fill_dropped: false,
+        text_margins: None,
     };
     let poly = ShapeGeom {
         kind: ShapeKind::Polygon,
@@ -2139,6 +2141,7 @@ fn 도형_shapegeom_hwpx_왕복() {
         anchored: false,
         description: Some("다각형 설명".to_string()),
         image_fill_dropped: false,
+        text_margins: None,
     };
     let gso = GenericControl {
         ctrl_id: *b"rect",

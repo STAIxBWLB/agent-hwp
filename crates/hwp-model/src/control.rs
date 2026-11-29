@@ -563,6 +563,11 @@ pub struct ShapeGeom {
     /// unfilled (#452).
     #[serde(default, skip_serializing_if = "is_false")]
     pub image_fill_dropped: bool,
+    /// Text-box inner margins left/right/top/bottom in HWPUNIT (`hp:drawText/hp:textMargin`).
+    /// Render-only: Hancom lays the box text inside the box minus these (rule B19, #672). `None`
+    /// when the shape has no drawText or the source did not carry the element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_margins: Option<[u16; 4]>,
 }
 
 /// hwpx hp:container 자체 상자(HWPUNIT, PAPER 기준 pos/sz + treatAsChar).

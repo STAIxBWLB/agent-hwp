@@ -1063,6 +1063,7 @@ fn attach_text_box(
         anchored: visual.placement == VisualPlacement::Inline,
         description: Some(description.to_string()),
         image_fill_dropped: false,
+        text_margins: None,
     };
     let paragraph_lists = vec![hwp_model::ParagraphList {
         header_data: Vec::new(),

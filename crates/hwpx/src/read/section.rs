@@ -1624,7 +1624,12 @@ fn collect_shape(
     let mut anchored = false;
     let mut description = None;
     let mut image_fill_dropped = false;
+    let mut text_margins: Option<[u16; 4]> = None;
     let mut read_attrs = |e: &BytesStart<'_>| match e.local_name().as_ref().as_bytes() {
+        b"textMargin" => {
+            let side = |k| attr_i32(e, k).unwrap_or(0).clamp(0, i32::from(u16::MAX)) as u16;
+            text_margins = Some([side("left"), side("right"), side("top"), side("bottom")]);
+        }
         b"pos" => {
             x = attr_offset_i32(e, "horzOffset").unwrap_or(x);
             y = attr_offset_i32(e, "vertOffset").unwrap_or(y);
@@ -1754,6 +1759,7 @@ fn collect_shape(
             anchored,
             description,
             image_fill_dropped,
+            text_margins,
         });
     }
     Ok(())
@@ -2482,5 +2488,30 @@ mod image_fill_tests {
         assert_eq!(shape.kind, ShapeKind::Ellipse);
         assert!(!shape.image_fill_dropped);
         assert_eq!(shape.fill, 0x0000_00FF, "faceColor #FF0000 as COLORREF");
+        assert_eq!(shape.text_margins, None, "no drawText, no text margins");
+    }
+
+    /// Rule B19 (#672): `hp:drawText/hp:textMargin` is read per side (left, right, top, bottom),
+    /// in the order Hancom wrote it for `issue-672/textbox.hwpx` row Tb.
+    #[test]
+    fn text_box_text_margins_are_read_per_side() {
+        let xml = concat!(
+            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0">"##,
+            r##"<hp:run charPrIDRef="0"><hp:rect id="3"><hp:sz width="42520" height="5000"/>"##,
+            r##"<hp:drawText lastWidth="42520" name="" editable="0"><hp:subList id="">"##,
+            r##"<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>a</hp:t></hp:run></hp:p>"##,
+            r##"</hp:subList><hp:textMargin left="1417" right="567" top="283" bottom="141"/></hp:drawText>"##,
+            r##"</hp:rect></hp:run></hp:p></hs:sec>"##,
+        );
+        let (section, _) = parse_section(xml).unwrap();
+        let shape = section.paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(generic) => generic.gso_shapes.first(),
+                _ => None,
+            })
+            .expect("shape control");
+        assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
     }
 }
