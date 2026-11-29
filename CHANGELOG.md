@@ -115,6 +115,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   list instead, as it already did for footnotes and endnotes, and only when those raw records are
   exactly what the writer emits, so changed header text, formatting or an unknown record still
   fails it.
+- `validate` now fails an `.hwp` whose paragraph has text but no paragraph-end character (13),
+  and names the paragraph and the fix. Hancom rejects such a file as damaged while ahwp's reader
+  accepted it ([#660](https://github.com/STAIxBWLB/agent-hwp/issues/660)). The HWP writer now
+  appends the missing paragraph end to every paragraph it writes, including footnote, header and
+  text-box paragraphs and source paragraphs an edit leaves untouched, and reports how many it
+  fixed; adding that one character was the change that made Hancom open the probe file.
+  Hancom-saved paragraphs always end with it, so round trips are unchanged.
 - `new --toc --font-dir <dir>` writing an `.hwp` now synthesizes its line caches and preview with
   the same font directories as the TOC layout pass. Before, the writer loaded only
   `HWP_FONT_DIR` (else `fonts/`), so with `--font-dir` alone the body was shaped with substitute
