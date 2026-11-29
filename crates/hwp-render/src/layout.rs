@@ -2851,8 +2851,12 @@ fn place_caption_items(
 /// the anchor origin when the shifted grid would cross the paper's right edge.
 /// Fields: the HWPX placement, or the HWP5 object-common payload (HWP 5.0 §4.3.9 table 69:
 /// attr @0, vertical offset @4, horizontal offset @8, outer margins left/right/top/bottom @24).
-/// `para_left_pt` is the anchor paragraph's left margin in pt.
+/// `para_left_pt` is the anchor paragraph's left margin in pt. An inline (treat-as-char) table
+/// takes `inline_table_left_margin` instead (rule B18, #670), in every list.
 fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32) -> (f32, f32) {
+    if let Some(left) = inline_table_left_margin(table) {
+        return (left, 0.0);
+    }
     if !top_level {
         return (0.0, 0.0);
     }
@@ -2904,6 +2908,37 @@ fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32
         para + ho as f32 / 100.0 + f32::from(left) / 100.0,
         vo as f32 / 100.0 + f32::from(top) / 100.0,
     )
+}
+
+/// Left outer margin in pt of an inline (treat-as-char) table, or `None` for a floating one
+/// (rule B18, #670).
+///
+/// Hancom starts an inline table's grid one left outer margin in from the pen position, in the
+/// body and in nested lists alike, and ignores the horizontal offset. Hancom PDF of
+/// `corpus/hancom-repro/issue-670/inline-table-margins.hwpx` (6 cases, cell margin 5.10 pt): a
+/// 283 HU margin puts the cell text at 93.00 (85.08 + 2.83 + 5.10), a 1417 HU margin at 104.40
+/// (+14.17), the same with a 1417 HU horizontal offset unchanged, and inside a table cell and a
+/// text box the grid sits 14.17 pt after the preceding text. Top and bottom margins are already
+/// in the anchor line (B11), so the vertical shift stays 0. Hancom keeps the shift and the stored
+/// width past the paper and column edges (`inline-table-wide.hwpx` rows G/H), so neither the B16
+/// paper guard nor the column clamp applies.
+/// HWP5: object-common attr bit 0 and
+/// the left outer margin @24 (HWP 5.0 §4.3.9 table 69).
+fn inline_table_left_margin(table: &Table) -> Option<f32> {
+    let left = if let Some(p) = &table.placement {
+        if !p.treat_as_char {
+            return None;
+        }
+        p.out_margins[0]
+    } else {
+        let d = &table.common_data;
+        let attr = u32::from_le_bytes(d.get(0..4)?.try_into().ok()?);
+        if attr & 1 == 0 {
+            return None;
+        }
+        u16::from_le_bytes(d.get(24..26)?.try_into().ok()?)
+    };
+    Some(f32::from(left) / 100.0)
 }
 
 /// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
@@ -2996,7 +3031,11 @@ fn layout_para_objects(
                 let cols = table.cols.max(1) as usize;
                 let grid_width: f32 = table_col_widths(table, cols, avail_width).iter().sum();
                 let limit = page.width_pt - x;
-                let (margin_dx, margin_dy) = if grid_width + margin_dx > limit + 0.01 {
+                // The paper guard is a B16 fail-closed rule for floating tables only. Hancom keeps
+                // an inline table's full left margin past the paper edge (B18, #670: probe
+                // `issue-670/inline-table-wide.hwpx` row G cell text 180.24 = 85.08 + 90 + 5.10).
+                let inline = inline_table_left_margin(table).is_some();
+                let (margin_dx, margin_dy) = if !inline && grid_width + margin_dx > limit + 0.01 {
                     (0.0, 0.0)
                 } else {
                     (margin_dx, margin_dy)
@@ -3664,7 +3703,15 @@ fn layout_table(
         .map_or(0.0, |caption| caption.height + caption.gap);
 
     // Grid geometry: span=1 cells establish column widths and row heights; average unknown values.
-    let col_w = table_col_widths(table, cols, avail_width);
+    // Rule B18 (#670): Hancom draws an inline table at its stored width even past the column
+    // (probe `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a
+    // 425.2 pt column), so only floating tables are clamped to the available width.
+    let clamp_width = if inline_table_left_margin(table).is_some() {
+        0.0
+    } else {
+        avail_width
+    };
+    let col_w = table_col_widths(table, cols, clamp_width);
     let mut row_h = vec![0.0f32; rows];
     let mut row_covered = vec![false; rows];
     // Rows with a stored height carry Hangul's final calculated height;

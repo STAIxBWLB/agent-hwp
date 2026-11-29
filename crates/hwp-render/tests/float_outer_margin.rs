@@ -486,3 +486,155 @@ fn unmeasured_alignments_keep_the_anchor_origin() {
         );
     }
 }
+
+/// Rule B18 (#670): an inline (treat-as-char) table's grid starts one left outer margin in from
+/// the pen, ignores its horizontal offset, and its top/bottom margins stay in the anchor line
+/// (B11). Hancom probe `corpus/hancom-repro/issue-670`: cell text 93.00 pt for a 283 HU margin and
+/// 104.40 pt for 1417 HU (85.08 body + margin + 5.10 cell margin), unchanged by horzOffset 1417.
+#[test]
+fn inline_table_grid_starts_one_left_outer_margin_in() {
+    let inline = |out_margins: [u16; 4], horz_offset: i32| {
+        let mut t = floating_table(3, 0, out_margins);
+        let p = t.placement.as_mut().unwrap();
+        p.treat_as_char = true;
+        p.horz_offset = horz_offset;
+        t
+    };
+    let base = grid_origin(inline([0; 4], 0));
+    // Distinct sides so a swapped field fails: left 14.17 pt.
+    let margins = [1417, 567, 283, 850];
+    for horz_offset in [0, 1417] {
+        let shifted = grid_origin(inline(margins, horz_offset));
+        assert!(
+            (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+            "horzOffset {horz_offset}: {shifted:?} must be {base:?} + (14.17, 0)"
+        );
+    }
+    // HWP5 object-common bytes: attr bit 0 set, left margin @24.
+    let mut t = hwp5_table(3, 0, 1417, margins);
+    t.common_data[0] |= 1;
+    let shifted = grid_origin(t);
+    assert!(
+        (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+        "HWP5 inline: {shifted:?} must be {base:?} + (14.17, 0)"
+    );
+}
+
+/// An inline table with `out_margins` inside the cell of an inline 1x1 outer table (margins 0):
+/// the origin of the nested grid's filled cell. This drives the nested-list layout (no page split
+/// context), not the top-level body path.
+fn nested_inline_grid_origin(out_margins: [u16; 4]) -> (f32, f32) {
+    let mut inner = floating_table(3, 0, out_margins);
+    inner.placement.as_mut().unwrap().treat_as_char = true;
+    let mut outer = floating_table(2, 0, [0; 4]);
+    outer.placement.as_mut().unwrap().treat_as_char = true;
+    outer.cells[0].width = HwpUnit(30000);
+    outer.cells[0].height = HwpUnit(8000);
+    let mut doc = hwp_convert::from_markdown("x\n");
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    inner.border_fill = fill;
+    inner.cells[0].border_fill = fill;
+    let mut cell_para = Paragraph::default();
+    cell_para.controls.push(Control::Table(inner));
+    outer.cells[0].paragraphs = vec![cell_para];
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls.push(Control::Table(outer));
+    para.line_segs.clear();
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let found: Vec<(f32, f32)> = list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "only the nested grid fills: {found:?}");
+    found[0]
+}
+
+/// Rule B18 (#670), nested list: Hancom probe row E (an inline table in a table cell) starts the
+/// grid one left outer margin after the pen, as in the body.
+#[test]
+fn nested_inline_table_grid_starts_one_left_outer_margin_in() {
+    let base = nested_inline_grid_origin([0; 4]);
+    let shifted = nested_inline_grid_origin([1417, 567, 283, 850]);
+    assert!(
+        (shifted.0 - base.0 - 14.17).abs() < 0.01 && (shifted.1 - base.1).abs() < 0.01,
+        "nested inline grid {shifted:?} must be {base:?} + (14.17, 0)"
+    );
+}
+
+/// The B16 paper guard is a floating-table rule: an inline table whose grid plus left margin
+/// crosses the paper's right edge still takes its B18 shift (#670).
+#[test]
+fn inline_table_keeps_its_shift_past_the_paper_edge() {
+    let wide = |left: u16| {
+        let mut t = floating_table(3, 0, [left, 567, 283, 283]);
+        t.placement.as_mut().unwrap().treat_as_char = true;
+        // Wider than any column: drawn at the column width, so pen + margin + grid > paper.
+        t.cells[0].width = HwpUnit(60000);
+        t
+    };
+    let base = grid_origin(wide(0));
+    let shifted = grid_origin(wide(20000));
+    assert!(
+        (shifted.0 - base.0 - 200.0).abs() < 0.01,
+        "inline grid {shifted:?} must be {base:?} + 200 pt even past the paper edge"
+    );
+}
+
+/// Width of the only filled rect on the page (the table's cell background).
+fn grid_width(table: Table) -> f32 {
+    let mut doc = hwp_convert::from_markdown("x\n");
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    let mut table = table;
+    table.border_fill = fill;
+    table.cells[0].border_fill = fill;
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls.push(Control::Table(table));
+    para.line_segs.clear();
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    list.pages[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Rect { w, .. } => Some(*w),
+            _ => None,
+        })
+        .expect("the table grid must draw")
+}
+
+/// Rule B18 (#670): Hancom draws an inline table at its stored width even when it is wider than
+/// the column (probe row H: 50500 HU drawn 505.3 pt wide in a 425.2 pt column). A floating table
+/// keeps the existing column clamp.
+#[test]
+fn inline_table_wider_than_the_column_keeps_its_width() {
+    let wide = |inline: bool| {
+        let mut t = floating_table(3, 0, [0; 4]);
+        t.placement.as_mut().unwrap().treat_as_char = inline;
+        t.cells[0].width = HwpUnit(60000);
+        t
+    };
+    let inline = grid_width(wide(true));
+    assert!(
+        (inline - 600.0).abs() < 0.01,
+        "inline grid width {inline} must be 600"
+    );
+    assert!(
+        grid_width(wide(false)) < 600.0 - 1.0,
+        "a floating grid stays clamped"
+    );
+}

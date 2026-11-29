@@ -109,6 +109,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- An inline (treat-as-char) table now starts its grid one left outer margin in from the text
+  position in SVG, PNG and PDF output, in body paragraphs, table cells and text boxes alike, as
+  Hancom draws it. It used to start at the text position, 2.83 pt left of Hancom's for the
+  common 283 HU margin. The horizontal offset still does not apply to an inline table. A wide
+  inline table keeps its left margin past the paper edge and its stored width past the column,
+  as Hancom draws it, where it used to lose the shift or shrink to the column. Text
+  around an inline table on the same line is still drawn over it
+  ([#674](https://github.com/STAIxBWLB/agent-hwp/issues/674))
+  ([#670](https://github.com/STAIxBWLB/agent-hwp/issues/670)).
+
 - A right- or center-aligned body paragraph without saved line caches that soft-wraps onto
   several lines now aligns each visual line in SVG, PNG and PDF output. Every line used to start
   at the left margin, up to 195 pt left of Hancom's. Each line now aligns within its own indented
