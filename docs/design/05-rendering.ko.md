@@ -91,14 +91,14 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 `para.controls`를 순회하며 `object_y`(앵커 상단)부터 세로로 이어 배치:
 - **Table**: `layout_table`로 배치(쪽 분할 가능 — §1.5 6번). 페이지를 건너간 문단의 앵커는 새 쪽 흐름 위치로 재앵커한다: 캐시 lineseg 쪽 경계마다 `para_top`을 지워, 마지막 쪽에 첫 쪽의 stale y로 그리던 버그를 고쳤다.
 - **Picture**: `doc.resolve_bin(bin_ref)` → `Item::Image`.
-- **글상자(gso, paragraph_lists 있음)**: `gso::parse_gso_box`로 위치. `treat_as_char()`면 흐름 위치(inline), 아니면 `(horz_offset, vert_offset)` 페이지 절대(floating). 프레임은 `shape_draw::draw_gso_shapes`가 텍스트 뒤에 먼저 그림. 내부 문단은 `split_columns`(v_pos 감소=단 나누기)로 단 분할, `continuation_columns`(같은 폭·높이·세로오프셋의 더 오른쪽 떠있는 gso)로 연결 글상자 위치를 찾아 흐른다.
+- **글상자(gso, paragraph_lists 있음)**: `gso::parse_gso_box`로 위치. `treat_as_char()`면 흐름 위치(inline), 아니면 `(horz_offset, vert_offset)` 페이지 절대(floating). 프레임은 `shape_draw::draw_gso_shapes`가 텍스트 뒤에 먼저 그림. 내부 문단은 `split_columns`(v_pos 감소=단 나누기)로 단 분할, `continuation_columns`(같은 폭·높이·세로오프셋의 더 오른쪽 떠있는 gso)로 연결 글상자 위치를 찾아 흐른다. 글자는 상자에서 왼쪽·오른쪽 글자 여백을 뺀 안쪽에 배치한다(`text_box_inset`: HWPX `ShapeGeom.text_margins`, HWP5 LIST_HEADER @8/@10, 규칙 B19).
 - **순수 도형(gso, paragraph_lists 없음, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx 구조화 도형(`gso_shapes` 있음)**: anchored면 흐름 위치로 clone 조정 후 `draw_ir_shapes`.
 - **수식(`equation` 있음)**: 회색 점선 상자 + `prettify_equation`(그리스/연산자 토큰→유니코드) 텍스트.
 
 ### 1.7 머리/꼬리말·각주 (`Furniture`, `render_page_notes`)
 
-섹션에서 처음 나온 `b"head"`/`b"foot"` gso를 모든 페이지에 반복. 각주는 `footnote::collect_notes`로 섹션 전체 번호 매김 후, 페이지별 앵커 노트를 스크래치에 y=0부터 쌓아 총높이 측정 → 블록 하단을 `body_bottom`에 닿게 위로 올리고 구분선(`body_width*0.34` 폭) + `translate_item`으로 합친다.
+섹션에서 처음 나온 `b"head"`/`b"foot"` gso를 모든 페이지에 반복. 각주는 `footnote::collect_notes`로 섹션 전체 번호 매김 후, 페이지별 앵커 노트를 스크래치에 y=0부터 쌓아 총높이 측정 → 블록 하단을 `body_bottom`에 닿게 위로 올리고 구분선(`body_width*0.34` 폭) + `translate_item`으로 합친다. 주석 글자는 단 왼쪽에서 단 전체 폭으로 시작하고, 그리는 번호는 `shape::note_auto_text`가 본문 안에 셰이핑하는 주석 자신의 자동 번호(atno 종류 1/2)뿐이며, 위첨자 번호는 `shape::apply_auto_superscript`가 본문 크기의 75%로 그린다(규칙 B19).
 
 ### 1.8 다단(multi-column) — `cold`/`ColumnDef`
 

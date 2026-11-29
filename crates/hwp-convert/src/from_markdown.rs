@@ -693,6 +693,7 @@ fn from_markdown_inner(
     }
     b.flush_html(); // closes any block HTML left in the buffer
     b.flush_paragraph();
+    number_authored_notes(&mut b.paragraphs);
 
     if b.paragraphs.is_empty() {
         // Close even an empty document with one paragraph. The writer guarantees the paragraph-end char.
@@ -823,6 +824,107 @@ fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
         i = j + 1;
     }
     map
+}
+
+/// Gives every authored footnote/endnote its own number, the way Hancom stores it: the first body
+/// paragraph opens with an `atno` (kind 1 footnote, 2 endnote; DIGIT with suffix `)`, the
+/// `footNotePr`/`endNotePr` default this header writes) followed by a space. Genuine `kt.hwpx`
+/// notes carry exactly `<hp:autoNum num="N" numType="FOOTNOTE">` + DIGIT `)` + `" 각주 예시 N"`.
+/// The renderer draws only that number (rule B19, #672), so a note without it would show none.
+/// Footnotes and endnotes count separately in source order, notes in table cells included. That
+/// stored value is ahwp's own choice, not a Hancom order for cell notes (#677): the renderer
+/// prints the number it computes for the body marker instead, so the two always agree. A note
+/// whose first paragraph already holds an atno keeps it.
+pub(crate) fn number_authored_notes(paragraphs: &mut [Paragraph]) {
+    let mut counters = [0u16; 2];
+    number_notes_in(paragraphs, &mut counters);
+}
+
+fn number_notes_in(paragraphs: &mut [Paragraph], counters: &mut [u16; 2]) {
+    for para in paragraphs {
+        for control in &mut para.controls {
+            match control {
+                Control::Table(t) => {
+                    for cell in &mut t.cells {
+                        number_notes_in(&mut cell.paragraphs, counters);
+                    }
+                }
+                Control::Generic(g) if matches!(&g.ctrl_id, b"fn  " | b"en  ") => {
+                    let slot = usize::from(g.ctrl_id == *b"en  ");
+                    counters[slot] = counters[slot].saturating_add(1);
+                    let kind = slot as u32 + 1;
+                    if let Some(first) = g
+                        .paragraph_lists
+                        .first_mut()
+                        .and_then(|l| l.paragraphs.first_mut())
+                    {
+                        prepend_note_number(first, kind, counters[slot]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn prepend_note_number(para: &mut Paragraph, kind: u32, number: u16) {
+    let has_atno = para
+        .controls
+        .iter()
+        .any(|c| matches!(c, Control::Generic(g) if g.ctrl_id == *b"atno"));
+    if has_atno {
+        return;
+    }
+    // atno payload (한글문서파일형식 5.0 §4.3.10.5): props = kind | DIGIT(0) << 4, number, user,
+    // prefix, suffix `)`.
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&kind.to_le_bytes());
+    for value in [number, 0, 0, u16::from(b')')] {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut payload = vec![0u8; 12];
+    payload[..4].copy_from_slice(b"onta");
+    para.chars.splice(
+        0..0,
+        [
+            HwpChar::ExtCtrl {
+                code: ctrl_char::AUTO_NUMBER,
+                ctrl_id: *b"atno",
+                payload,
+                ctrl_index: Some(0),
+            },
+            HwpChar::Text(' '),
+        ],
+    );
+    para.controls.insert(
+        0,
+        Control::Generic(GenericControl {
+            ctrl_id: *b"atno",
+            data,
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }),
+    );
+    // 9 WCHAR inserted (8 for the control, 1 for the space): shift every run but the first.
+    for (i, run) in para.char_shape_runs.iter_mut().enumerate() {
+        if i > 0 || run.0 > 0 {
+            run.0 += 9;
+        }
+    }
+    if para.char_shape_runs.first().is_none_or(|r| r.0 != 0) {
+        let id = para.char_shape_runs.first().map_or(CharShapeId(0), |r| r.1);
+        para.char_shape_runs.insert(0, (0, id));
+    }
+    para.line_segs.clear();
+    crate::field::relink_ctrl_index(para);
 }
 
 /// Empty footnote/endnote body paragraph (satisfies the mandatory 1 char-shape run invariant).
@@ -2088,6 +2190,67 @@ fn table_paragraph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn note_numbers(paras: &[Paragraph], out: &mut Vec<(u8, Option<Vec<u8>>, String)>) {
+        for p in paras {
+            for c in &p.controls {
+                match c {
+                    Control::Table(t) => {
+                        for cell in &t.cells {
+                            note_numbers(&cell.paragraphs, out);
+                        }
+                    }
+                    Control::Generic(g) if matches!(&g.ctrl_id, b"fn  " | b"en  ") => {
+                        let first = &g.paragraph_lists[0].paragraphs[0];
+                        // The number leads the body: first char, first control, first run.
+                        let atno = match (first.chars.first(), first.controls.first()) {
+                            (
+                                Some(HwpChar::ExtCtrl {
+                                    code: 18,
+                                    ctrl_index: Some(0),
+                                    ..
+                                }),
+                                Some(Control::Generic(a)),
+                            ) if a.ctrl_id == *b"atno" => Some(a.data.clone()),
+                            _ => None,
+                        };
+                        assert_eq!(first.char_shape_runs.first().map(|r| r.0), Some(0));
+                        let text: String = first
+                            .chars
+                            .iter()
+                            .filter_map(|c| match c {
+                                HwpChar::Text(t) => Some(*t),
+                                _ => None,
+                            })
+                            .collect();
+                        out.push((g.ctrl_id[0], atno, text));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// #672: the renderer draws only a note's own autoNum, so every authored note carries one,
+    /// numbered per kind in source order (cell notes included, ahwp's choice, see #677), in the DIGIT `)` form
+    /// genuine `kt.hwpx` notes hold, followed by a space.
+    #[test]
+    fn authored_notes_carry_their_own_number() {
+        let md = "A[^1] B[^e1] C[^2].\n\n| h |\n|---|\n| D[^3] |\n\n[^1]: One.\n[^2]: Two.\n[^3]: Three.\n[^e1]: End.\n";
+        let doc = from_markdown(md);
+        let mut got = Vec::new();
+        note_numbers(&doc.sections[0].paragraphs, &mut got);
+        let atno = |kind: u8, n: u8| Some(vec![kind, 0, 0, 0, n, 0, 0, 0, 0, 0, b')', 0]);
+        assert_eq!(
+            got,
+            vec![
+                (b'f', atno(1, 1), " One.".to_string()),
+                (b'e', atno(2, 1), " End.".to_string()),
+                (b'f', atno(1, 2), " Two.".to_string()),
+                (b'f', atno(1, 3), " Three.".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn default_header_크기() {

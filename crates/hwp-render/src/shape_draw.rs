@@ -976,6 +976,7 @@ mod tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[rect], &mut page, &mut issues);
@@ -1020,6 +1021,7 @@ mod tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         };
         draw_ir_shapes(&[invisible], &mut p2, &mut issues);
         assert!(p2.items.is_empty(), "보이지 않는 도형은 생략");
@@ -1059,6 +1061,7 @@ mod tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[shape], &mut page, &mut issues);
@@ -1114,6 +1117,7 @@ mod tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         };
         // 직각: Move + Line×3 + Close = 5개, CubicTo 없음.
         let sharp = ir_shape_path(&base);
@@ -1212,6 +1216,7 @@ mod tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         };
         let mut issues = RenderIssueAccumulator::new();
         draw_ir_shapes(&[line], &mut page, &mut issues);

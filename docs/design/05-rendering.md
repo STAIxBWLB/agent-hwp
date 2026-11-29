@@ -213,7 +213,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   (floating). The frame is drawn first, behind the text, by `shape_draw::draw_gso_shapes`. Inner
   paragraphs are split into columns by `split_columns` (a v_pos decrease is a column break), and
   `continuation_columns` (a floating gso further right with the same width, height and vertical
-  offset) locates linked text boxes so text flows into them.
+  offset) locates linked text boxes so text flows into them. The text is laid out inside the box
+  minus its left and right text margins (`text_box_inset`: HWPX `ShapeGeom.text_margins`, HWP5
+  LIST_HEADER @8/@10; rule B19).
 - **Pure shapes (gso with no paragraph_lists, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx structured shapes (with `gso_shapes`)**: when anchored, cloned and adjusted to the flow
   position, then `draw_ir_shapes`.
@@ -225,7 +227,10 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
 The first `b"head"` and `b"foot"` gso found in a section repeats on every page. Footnotes are numbered
 across the whole section by `footnote::collect_notes`, then the notes anchored on a page are stacked
 in a scratch list from y=0 to measure the total height; the block is raised so its bottom touches
-`body_bottom`, and a separator (`body_width*0.34` wide) plus `translate_item` merges it in.
+`body_bottom`, and a separator (`body_width*0.34` wide) plus `translate_item` merges it in. Note
+text starts at the column left with the full column width, and the only number drawn is the note's
+own autoNum (atno kind 1/2), shaped inline by `shape::note_auto_text`; a superscript one is drawn at 75% of the body size by
+`shape::apply_auto_superscript` (rule B19).
 
 ### 1.8 Multi-column layout (`cold` / `ColumnDef`)
 

@@ -1713,6 +1713,7 @@ mod tests {
                 anchored: false,
                 description: None,
                 image_fill_dropped: false,
+                text_margins: None,
             });
             let mut p = para("");
             attach(&mut p, ctrl_char::OBJECT, *b"rect", Control::Generic(g));

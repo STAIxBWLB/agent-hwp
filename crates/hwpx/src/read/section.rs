@@ -722,6 +722,81 @@ fn build_atno() -> Vec<u8> {
     v
 }
 
+/// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). Only the kinds
+/// with Hancom bytes map: the genuine resave of `issue-672/notes-c.hwpx` gives FOOTNOTE -> 1 and
+/// ENDNOTE -> 2. PAGE, PICTURE, TABLE, EQUATION and unknown values return `None` and keep
+/// [`build_atno`] until a Hancom resave measures them (#675).
+fn auto_num_kind(num_type: &str) -> Option<u32> {
+    match num_type {
+        "FOOTNOTE" => Some(1),
+        "ENDNOTE" => Some(2),
+        _ => None,
+    }
+}
+
+/// The `hp:autoNumFormat` child of an `hp:autoNum`, in hwp5 terms.
+struct AutoNumFormat {
+    format: u32,
+    superscript: bool,
+    user_char: u16,
+    prefix_char: u16,
+    suffix_char: u16,
+}
+
+/// Reads an `hp:autoNum` subtree up to its end tag and returns its `hp:autoNumFormat`, if any.
+fn read_auto_num_format(reader: &mut XmlReader<'_>) -> Result<Option<AutoNumFormat>> {
+    let first_char = |e: &BytesStart<'_>, name: &str| {
+        attr(e, name)
+            .and_then(|s| s.encode_utf16().next())
+            .unwrap_or(0)
+    };
+    let mut found = None;
+    loop {
+        match next_event(reader)? {
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref().as_bytes() == b"autoNumFormat" =>
+            {
+                let format = attr(&e, "type")
+                    .as_deref()
+                    .map_or(0, crate::num_format::num_format_code);
+                found = Some(AutoNumFormat {
+                    format,
+                    superscript: attr(&e, "supscript").as_deref() == Some("1"),
+                    user_char: first_char(&e, "userChar"),
+                    prefix_char: first_char(&e, "prefixChar"),
+                    suffix_char: first_char(&e, "suffixChar"),
+                });
+            }
+            Event::End(e) if e.local_name().as_ref().as_bytes() == b"autoNum" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+/// Note-kind atno payload (12 bytes): props (kind bits 0-3, shape bits 4-11, superscript bit 12),
+/// number u16, user/prefix/suffix chars u16. Genuine resave of `issue-672/notes-c.hwpx` footnote 1
+/// (ROMAN_SMALL, "(" ")", supscript=1): `31100000 0100 0000 2800 2900`.
+fn build_note_atno(kind: u32, num: u16, format: Option<&AutoNumFormat>) -> Vec<u8> {
+    let (shape, sup, user, prefix, suffix) = format.map_or((0, false, 0, 0, 0), |f| {
+        (
+            f.format,
+            f.superscript,
+            f.user_char,
+            f.prefix_char,
+            f.suffix_char,
+        )
+    });
+    let props = kind | (shape << 4) | if sup { 1 << 12 } else { 0 };
+    let mut v = Vec::with_capacity(12);
+    v.extend_from_slice(&props.to_le_bytes());
+    for value in [num, user, prefix, suffix] {
+        v.extend_from_slice(&value.to_le_bytes());
+    }
+    v
+}
+
 /// HWPX hp:newNum num -> hwp5 nwno number reset (6 bytes): kind (u32=0, PAGE) and number (u16). Genuine
 /// measurement: num=1 -> 000000000100.
 fn build_nwno(e: &BytesStart<'_>) -> Vec<u8> {
@@ -826,6 +901,36 @@ fn parse_ctrl(
                         .unwrap_or_else(|| vec![0u8; 12]);
                     para.chars.push(HwpChar::InlineCtrl { code: 4, payload });
                     *wchar_pos += 8;
+                    continue;
+                }
+                // A note number (hp:autoNum numType=FOOTNOTE/ENDNOTE/...) keeps its kind, number
+                // shape and decorations in the hwp5 atno payload (#672). PAGE stays on the measured
+                // standard payload below.
+                if name.as_slice() == b"autoNum"
+                    && let Some(kind) = attr(e, "numType").and_then(|t| auto_num_kind(&t))
+                {
+                    let num = attr_u16(e, "num").unwrap_or(1);
+                    let format = if matches!(event, Event::Start(_)) {
+                        read_auto_num_format(reader)?
+                    } else {
+                        None
+                    };
+                    let generic = GenericControl {
+                        ctrl_id: *b"atno",
+                        data: build_note_atno(kind, num, format.as_ref()),
+                        paragraph_lists: Vec::new(),
+                        extras: Vec::new(),
+                        raw_children: Vec::new(),
+                        gso_shapes: Vec::new(),
+                        equation: None,
+                        column_def: None,
+                        caption: None,
+                        hwpx_raw_xml: None,
+                        chart: None,
+                        container_box: None,
+                    };
+                    push_ext_ctrl(para, wchar_pos, 18, *b"atno");
+                    para.controls.push(Control::Generic(generic));
                     continue;
                 }
                 // Point bookmarks: hp:bookmark name="..." -> ExtCtrl(22) + Generic bokm (name in
@@ -1624,7 +1729,12 @@ fn collect_shape(
     let mut anchored = false;
     let mut description = None;
     let mut image_fill_dropped = false;
+    let mut text_margins: Option<[u16; 4]> = None;
     let mut read_attrs = |e: &BytesStart<'_>| match e.local_name().as_ref().as_bytes() {
+        b"textMargin" => {
+            let side = |k| attr_i32(e, k).unwrap_or(0).clamp(0, i32::from(u16::MAX)) as u16;
+            text_margins = Some([side("left"), side("right"), side("top"), side("bottom")]);
+        }
         b"pos" => {
             x = attr_offset_i32(e, "horzOffset").unwrap_or(x);
             y = attr_offset_i32(e, "vertOffset").unwrap_or(y);
@@ -1754,6 +1864,7 @@ fn collect_shape(
             anchored,
             description,
             image_fill_dropped,
+            text_margins,
         });
     }
     Ok(())
@@ -2482,5 +2593,70 @@ mod image_fill_tests {
         assert_eq!(shape.kind, ShapeKind::Ellipse);
         assert!(!shape.image_fill_dropped);
         assert_eq!(shape.fill, 0x0000_00FF, "faceColor #FF0000 as COLORREF");
+        assert_eq!(shape.text_margins, None, "no drawText, no text margins");
+    }
+
+    /// Rule B19 (#672): `hp:drawText/hp:textMargin` is read per side (left, right, top, bottom),
+    /// in the order Hancom wrote it for `issue-672/textbox.hwpx` row Tb.
+    #[test]
+    fn text_box_text_margins_are_read_per_side() {
+        let xml = concat!(
+            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0">"##,
+            r##"<hp:run charPrIDRef="0"><hp:rect id="3"><hp:sz width="42520" height="5000"/>"##,
+            r##"<hp:drawText lastWidth="42520" name="" editable="0"><hp:subList id="">"##,
+            r##"<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>a</hp:t></hp:run></hp:p>"##,
+            r##"</hp:subList><hp:textMargin left="1417" right="567" top="283" bottom="141"/></hp:drawText>"##,
+            r##"</hp:rect></hp:run></hp:p></hs:sec>"##,
+        );
+        let (section, _) = parse_section(xml).unwrap();
+        let shape = section.paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(generic) => generic.gso_shapes.first(),
+                _ => None,
+            })
+            .expect("shape control");
+        assert_eq!(shape.text_margins, Some([1417, 567, 283, 141]));
+    }
+
+    /// #672: a note's own `hp:autoNum` keeps its kind, number and format. The expected payloads
+    /// are the atno bytes Hancom wrote when resaving `issue-672/notes-c.hwpx` as HWP5.
+    #[test]
+    fn note_auto_num_keeps_kind_number_and_format() {
+        let auto = |num_type: &str, num: u16| {
+            format!(
+                r##"<hp:ctrl><hp:autoNum num="{num}" numType="{num_type}"><hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/></hp:autoNum></hp:ctrl>"##
+            )
+        };
+        let xml = format!(
+            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>a</hp:t>{}<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>{}</hp:run></hp:p></hs:sec>"##,
+            auto("FOOTNOTE", 2),
+            auto("ENDNOTE", 1),
+            // A numType with no Hancom bytes keeps the old fixed payload (#675).
+            auto("TABLE", 3),
+        );
+        let (section, _) = parse_section(&xml).unwrap();
+        let payloads: Vec<String> = section.paragraphs[0]
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"atno" => {
+                    Some(g.data.iter().map(|b| format!("{b:02x}")).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            payloads,
+            [
+                "311000000200000028002900",
+                "321000000100000028002900",
+                "000000000400000000000000",
+                "000000000400000000000000",
+            ]
+        );
+        // The text after the note number still lands after it.
+        assert_eq!(section.paragraphs[0].plain_text(), "a");
     }
 }

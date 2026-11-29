@@ -5667,6 +5667,15 @@ fn canonical_document(
                         canonicalize_hwp_generic(generic);
                     }
                     if matches!(target, Some(SemanticTarget::Hwpx)) {
+                        // A text-bearing shape always gets an hp:textMargin, which reads back
+                        // as Some; the writer's default for None is representation, not content.
+                        if !generic.paragraph_lists.is_empty() {
+                            for shape in &mut generic.gso_shapes {
+                                shape
+                                    .text_margins
+                                    .get_or_insert(hwpx::write::section::DEFAULT_TEXT_MARGINS);
+                            }
+                        }
                         if (generic.ctrl_id == *b"head" || generic.ctrl_id == *b"foot")
                             && generic.data.len() == 8
                         {

@@ -776,6 +776,7 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         anchored: true,
         description: None,
         image_fill_dropped: false,
+        text_margins: None,
     };
     let gso = GenericControl {
         ctrl_id: *b"rect", // The form produced by the HWPX reader.

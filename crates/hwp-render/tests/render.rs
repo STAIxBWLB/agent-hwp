@@ -367,6 +367,7 @@ fn hwpx_container_children_render_at_container_origin() {
         anchored: false,
         description: None,
         image_fill_dropped: false,
+        text_margins: None,
     };
     doc.sections[0].paragraphs[0]
         .controls
@@ -1463,6 +1464,7 @@ fn 글상자_내부_개요_번호_마커_렌더() {
                 anchored: true,
                 description: None,
                 image_fill_dropped: false,
+                text_margins: None,
             }],
             equation: None,
             column_def: None,
@@ -1510,6 +1512,7 @@ fn nested_non_anchored_shape_is_placed_at_parent_origin_plus_its_own_offset() {
         anchored: false,
         description: None,
         image_fill_dropped: false,
+        text_margins: None,
     };
 
     // Inner shape (the A3-page-1 `id="25"` construct): stored at a small, deliberately
@@ -3434,6 +3437,7 @@ fn generic_shape_caption_is_rendered() {
                 anchored: true,
                 description: None,
                 image_fill_dropped: false,
+                text_margins: None,
             }],
             equation: None,
             column_def: None,

@@ -109,6 +109,24 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG
+  and PDF output, for HWPX and HWP5 alike, as Hancom draws and wraps it. It used to run the full
+  box width, one left margin left of Hancom's. Footnote and endnote text now starts at the column
+  left with the full column width, and the number shown is the note's own number in its own shape
+  (for example `(i)`), drawn inline. Notes used to show a fixed `1)` with the text 16 pt in, and a
+  note without its own number now shows none, as in Hancom, so notes authored from markdown or
+  HTML now carry their own `1)` number. A superscript note number is drawn at Hancom's 75% size,
+  not the generic 65%, so the text after it starts where Hancom's does. The note shows the same
+  number as its body marker. Converting HWP5 to HWPX now keeps a text box's text margins (rule B19,
+  [#672](https://github.com/STAIxBWLB/agent-hwp/issues/672)).
+
+- Reading HWPX keeps a footnote or endnote `hp:autoNum`'s number kind, number and format, and
+  writing HWPX writes them back, where both used to turn it into a page number. Circled-digit and
+  Hangul number formats now come back unchanged too. HWPX to HWP5
+  now stores the note number bytes Hancom writes. Other number kinds keep the old output until
+  Hancom bytes for them are measured
+  ([#675](https://github.com/STAIxBWLB/agent-hwp/issues/675)).
+
 - An inline (treat-as-char) table now starts its grid one left outer margin in from the text
   position in SVG, PNG and PDF output, in body paragraphs, table cells and text boxes alike, as
   Hancom draws it. It used to start at the text position, 2.83 pt left of Hancom's for the

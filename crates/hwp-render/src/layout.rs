@@ -2533,30 +2533,47 @@ fn render_one_note(
     y: f32,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
-    let marker_size = 8.0;
-    let indent = 16.0_f32.min(width * 0.25);
-    let label = format!("{})", note.number);
-    let baseline = y + marker_size;
-    if let Some(run) = crate::shape::shape_plain(store, doc, &label, marker_size, 0, false) {
-        push_run(page, x, baseline, run, &doc.header.border_fills, warnings);
-    }
-    // Content paragraphs use their own char_shape sizes and stack vertically.
+    // Rule B19 (#672): Hancom starts note text at the column left with the full column width
+    // and draws no marker of its own. The number a reader sees is the note's own autoNum, laid
+    // out inline by the paragraph shaper; a note without one shows no number (probe notes-a).
+    // The value printed is the same computed `note.number` the body marker prints, in the
+    // autoNum's own shape and decorations, so the two never disagree (a stored atno number can
+    // be stale after a merge, for example).
     let mut bottom = y;
     for list in &note.content.paragraph_lists {
+        let paragraphs = with_note_number(&list.paragraphs, note.number);
         bottom = layout_box_paragraphs(
             doc,
             store,
             page,
-            &list.paragraphs,
-            x + indent,
+            &paragraphs,
+            x,
             bottom,
-            width - indent,
+            width,
             warnings,
             None,
             None,
         );
     }
-    bottom.max(baseline + marker_size * 0.3)
+    bottom
+}
+
+/// A copy of a note's paragraphs whose own note numbers (atno kind 1 or 2) carry `number`.
+fn with_note_number(paras: &[hwp_model::Paragraph], number: u32) -> Vec<hwp_model::Paragraph> {
+    let mut paras = paras.to_vec();
+    let value = u16::try_from(number).unwrap_or(u16::MAX).to_le_bytes();
+    for para in &mut paras {
+        for control in &mut para.controls {
+            if let hwp_model::Control::Generic(g) = control
+                && g.ctrl_id == *b"atno"
+                && g.data.len() >= 6
+                && matches!(g.data[0] & 0x0f, 1 | 2)
+            {
+                g.data[4..6].copy_from_slice(&value);
+            }
+        }
+    }
+    paras
 }
 
 /// Draw a list marker (bullet/number) hanging left of the text start.
@@ -2941,6 +2958,33 @@ fn inline_table_left_margin(table: &Table) -> Option<f32> {
     Some(f32::from(left) / 100.0)
 }
 
+/// A text box's line box inside its frame (rule B19, #672): the left offset and width in pt
+/// after removing the left and right text margins (HWPUNIT). Hancom PDFs of
+/// `corpus/hancom-repro/issue-672/textbox.hwpx` (margins 283x4, 1417/567, 283/2834, 0x4) put
+/// the left-aligned line start at box left + L and the right-aligned end at box right - R, and
+/// its Save As caches store seg_width = box width - L - R. Top and bottom margins are not
+/// applied here (unmeasured for the text origin). A margin pair that leaves no room keeps the
+/// frame width.
+fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
+    let Some([left, right, ..]) = margins else {
+        return (0.0, box_width);
+    };
+    let (left, right) = (f32::from(left) / 100.0, f32::from(right) / 100.0);
+    let width = box_width - left - right;
+    if width < 8.0 {
+        return (0.0, box_width);
+    }
+    (left, width)
+}
+
+/// The text margins of an HWP5 text-box LIST_HEADER: left/right/top/bottom u16 at @8..@16, as
+/// Hancom saved them for `textbox.hwpx` (Tb: 1417/567/283/283) and as
+/// `lineseg::saved_generic_list_width` reads them.
+fn hwp5_text_box_margins(header: &[u8]) -> Option<[u16; 4]> {
+    let at = |o: usize| Some(u16::from_le_bytes(header.get(o..o + 2)?.try_into().ok()?));
+    Some([at(8)?, at(10)?, at(12)?, at(14)?])
+}
+
 /// Column widths in pt exactly as `layout_table` draws them: the widest span-1 cell of each
 /// column over every row, then `derive_col_widths` for columns only spans or nothing define.
 fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
@@ -3245,13 +3289,20 @@ fn layout_para_objects(
 
                 let mut max_bottom = by;
                 let mut box_list_state = crate::list::ListState::default();
+                // Rule B19: the text lays out inside the box minus the list header's text margins.
+                let (tdx, tw) = text_box_inset(
+                    g.paragraph_lists
+                        .first()
+                        .and_then(|l| hwp5_text_box_margins(&l.header_data)),
+                    bw,
+                );
                 for (k, range) in columns.iter().enumerate() {
                     let (cx, cy) = if k == 0 {
-                        (bx, by)
+                        (bx + tdx, by)
                     } else if let Some(&o) = cont.get(k - 1) {
-                        o
+                        (o.0 + tdx, o.1)
                     } else {
-                        (bx + k as f32 * (bw + COL_GAP_PT), by)
+                        (bx + tdx + k as f32 * (bw + COL_GAP_PT), by)
                     };
                     let inner = layout_box_para_iter(
                         doc,
@@ -3262,7 +3313,7 @@ fn layout_para_objects(
                             .map(|para| (*para, BoxParaSelection::All)),
                         cx,
                         cy,
-                        bw,
+                        tw,
                         warnings,
                         Some(&mut box_list_state),
                         None,
@@ -3480,8 +3531,9 @@ fn layout_para_objects(
                 let s0 = &adjusted[0];
                 let (bx, by) = (s0.x as f32 / 100.0, s0.y as f32 / 100.0);
                 let mut flow_end = by + bh;
-                // Lay text inside the first shape's box (single-column v1).
+                // Lay text inside the first shape's box minus its inner margins (rule B19).
                 if !g.paragraph_lists.is_empty() {
+                    let (tdx, tw) = text_box_inset(source.text_margins, bw);
                     let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                     let mut box_list_state = crate::list::ListState::default();
                     let inner = layout_box_para_iter(
@@ -3489,9 +3541,9 @@ fn layout_para_objects(
                         store,
                         page,
                         flat.map(|para| (para, BoxParaSelection::All)),
-                        bx,
+                        bx + tdx,
                         by,
-                        bw,
+                        tw,
                         warnings,
                         Some(&mut box_list_state),
                         None,
@@ -7251,6 +7303,7 @@ mod certification_budget_tests {
             anchored: false,
             description: None,
             image_fill_dropped: false,
+            text_margins: None,
         }
     }
 

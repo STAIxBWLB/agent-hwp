@@ -686,11 +686,9 @@ fn write_paragraph(
                         );
                     }
                     Control::Generic(g) if g.ctrl_id == *b"atno" => {
-                        // 자동 번호(쪽) — 코퍼스 export에 인라인 정답지가 없어 표준형으로
-                        // 방출(v1). 페이로드는 reader build_atno가 실측 표준 12B로 복원.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
-                        out.push_str(r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##);
+                        out.push_str(&auto_num_xml(&g.data));
                     }
                     Control::Generic(g)
                         if !g.gso_shapes.is_empty()
@@ -1180,8 +1178,47 @@ fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
     }
 }
 
-/// hwp5 번호 모양 코드 → hwpx autoNumFormat@type. 확신 가능한 흔한 값만 매핑하고
-/// 그 밖은 DIGIT으로 강등(한글 유효성 우선).
+/// The text margins an HWP5 text box stores in its text LIST_HEADER (@8/@10/@12/@14 left,
+/// right, top, bottom; 한글문서파일형식 5.0 §4.3.9), the same fields the renderer lays the text out
+/// inside (rule B19, #672). `None` for a header too short to hold them.
+fn hwp5_list_text_margins(g: &GenericControl) -> Option<[u16; 4]> {
+    let h = &g.paragraph_lists.first()?.header_data;
+    let at = |o: usize| Some(u16::from_le_bytes(h.get(o..o + 2)?.try_into().ok()?));
+    Some([at(8)?, at(10)?, at(12)?, at(14)?])
+}
+
+/// hwp5 atno payload -> `<hp:ctrl><hp:autoNum/></hp:ctrl>`. A footnote or endnote number (kind 1
+/// or 2, the kinds with Hancom bytes) writes its kind, number and `hp:autoNumFormat`, the shape
+/// Hancom saved for `issue-672/notes-c.hwpx` (#672, #675), so the number survives a re-read.
+/// Every other kind, and a payload too short to read, keeps the standard `numType="PAGE"` form
+/// the reader restores as the measured 12-byte payload.
+fn auto_num_xml(data: &[u8]) -> String {
+    const PAGE: &str = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
+    if data.len() < 12 {
+        return PAGE.to_string();
+    }
+    let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+    let props = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    let num_type = match props & 0x0f {
+        1 => "FOOTNOTE",
+        2 => "ENDNOTE",
+        _ => return PAGE.to_string(),
+    };
+    format!(
+        r##"<hp:ctrl><hp:autoNum num="{}" numType="{num_type}"><hp:autoNumFormat type="{}" userChar="{}" prefixChar="{}" suffixChar="{}" supscript="{}"/></hp:autoNum></hp:ctrl>"##,
+        u16_at(4),
+        crate::num_format::num_format_name((props >> 4) & 0xff),
+        wchar_attr(u16_at(6)),
+        wchar_attr(u16_at(8)),
+        wchar_attr(u16_at(10)),
+        (props >> 12) & 1,
+    )
+}
+
+/// hwp5 footnote-shape number code -> `footNotePr/autoNumFormat@type` (HWP5 -> HWPX only; HWPX
+/// input passes footNotePr through raw). Kept as it was: unlike the autoNum path (the shared
+/// [`crate::num_format`] table, #675) there is no Hancom evidence yet for the footnote-shape
+/// codes or for `CIRCLE_DIGIT` vs `CIRCLED_DIGIT` here, so it is left unchanged.
 fn note_num_format(fmt: u32) -> &'static str {
     match fmt {
         0 => "DIGIT",
@@ -1678,7 +1715,7 @@ fn write_draw_text(
     ids: &mut IdSeq,
     bins: &mut BinCollector,
     width: i32,
-    _preserve_linesegs: bool,
+    margins: [u16; 4],
     report: &mut WriteReport,
 ) {
     if g.paragraph_lists.is_empty() {
@@ -1697,10 +1734,16 @@ fn write_draw_text(
             write_paragraph(out, doc, para, ids, bins, false, true, report);
         }
     }
-    out.push_str(
-        r##"</hp:subList><hp:textMargin left="283" right="283" top="283" bottom="283"/></hp:drawText>"##,
+    // The read text margins (rule B19, #672) round-trip; a shape without them gets the standard 283.
+    let [left, right, top, bottom] = margins;
+    let _ = write!(
+        out,
+        r##"</hp:subList><hp:textMargin left="{left}" right="{right}" top="{top}" bottom="{bottom}"/></hp:drawText>"##,
     );
 }
+
+/// The `hp:textMargin` the writer emits for a text-bearing shape whose model carries none.
+pub const DEFAULT_TEXT_MARGINS: [u16; 4] = [283; 4];
 
 /// hwp5 쪽번호 위치 코드 → OWPML pos 속성(reader `build_pgnp` 역매핑).
 fn page_num_pos_name(code: u8) -> &'static str {
@@ -1759,7 +1802,7 @@ fn write_shape_element(
     zorder: i32,
     text: Option<&GenericControl>,
     caption: Option<&Caption>,
-    preserve_linesegs: bool,
+    _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
     let el = match s.kind {
@@ -1858,7 +1901,13 @@ fn write_shape_element(
     // shadow(type=NONE)도 정품 실측 필수 요소.
     out.push_str(r##"<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>"##);
     if let Some(g) = text {
-        write_draw_text(out, doc, g, ids, bins, sz.0, preserve_linesegs, report);
+        // The read text margins (rule B19, #672): HWPX `ShapeGeom.text_margins`, else the HWP5
+        // text LIST_HEADER @8/@10/@12/@14 the renderer honors, else the standard 283.
+        let margins = s
+            .text_margins
+            .or_else(|| hwp5_list_text_margins(g))
+            .unwrap_or(DEFAULT_TEXT_MARGINS);
+        write_draw_text(out, doc, g, ids, bins, sz.0, margins, report);
     }
     // 기하 좌표점은 drawText 뒤(정품 순서). Rect/Ellipse는 bbox 4모서리 pt0~3 —
     // 이 점이 없으면 한글이 도형 외곽을 몰라 렌더하지 않는다(빈 화면 원인).
@@ -1978,6 +2027,7 @@ fn write_gso(
             anchored: attr & 1 != 0,
             description: parse_gso_description(&g.data),
             image_fill_dropped: style.is_some_and(|s| s.image_fill_dropped),
+            text_margins: None,
         };
         let pos = gso_pos_xml(attr, voff, hoff);
         write_shape_element(
@@ -2499,5 +2549,83 @@ mod tests {
             project_hwp5_memos(&section).is_none(),
             "the single available paragraph cannot stand for a two-paragraph memo"
         );
+    }
+
+    /// #672: a note number is written with its kind, number and format (the shape Hancom saved
+    /// for `issue-672/notes-c.hwpx`), so it survives a re-read. A page number keeps the standard
+    /// form.
+    #[test]
+    fn auto_num_xml_writes_note_numbers_with_their_format() {
+        let footnote2 = [0x31, 0x10, 0, 0, 2, 0, 0, 0, 0x28, 0, 0x29, 0];
+        assert_eq!(
+            auto_num_xml(&footnote2),
+            r##"<hp:ctrl><hp:autoNum num="2" numType="FOOTNOTE"><hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/></hp:autoNum></hp:ctrl>"##
+        );
+        let page = [0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0];
+        let standard = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
+        assert_eq!(auto_num_xml(&page), standard);
+        assert_eq!(auto_num_xml(&[]), standard);
+        // A kind with no Hancom bytes (4 = table caption number) keeps the old output (#675).
+        let table = [0x04, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(auto_num_xml(&table), standard);
+    }
+
+    /// #672 N1: an HWP5 text box's LIST_HEADER text margins carry into HWPX `hp:textMargin`, the
+    /// same fields the renderer honors; a short header falls back to the standard margins.
+    #[test]
+    fn hwp5_text_box_margins_are_read_from_the_list_header() {
+        let mut header = vec![0u8; 16];
+        for (i, v) in [1417u16, 567, 283, 141].into_iter().enumerate() {
+            header[8 + 2 * i..10 + 2 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        let g = GenericControl {
+            ctrl_id: *b"gso ",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: header,
+                paragraphs: Vec::new(),
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        assert_eq!(hwp5_list_text_margins(&g), Some([1417, 567, 283, 141]));
+        let mut short = g.clone();
+        short.paragraph_lists[0].header_data.truncate(12);
+        assert_eq!(hwp5_list_text_margins(&short), None);
+    }
+
+    /// #675: an `hp:autoNum` note number survives HWPX -> HWPX with numType, num and every
+    /// mapped `autoNumFormat@type` unchanged: read through the section reader, then written
+    /// back by `auto_num_xml`. Covers CIRCLED_DIGIT, HANGUL_SYLLABLE and HANGUL_JAMO, which the
+    /// writer used to emit as CIRCLE_DIGIT or DIGIT.
+    #[test]
+    fn note_auto_num_survives_hwpx_round_trip_in_every_mapped_format() {
+        for (_, name) in crate::num_format::NUM_FORMATS {
+            for (num_type, num) in [("FOOTNOTE", 3), ("ENDNOTE", 2)] {
+                let element = format!(
+                    r##"<hp:ctrl><hp:autoNum num="{num}" numType="{num_type}"><hp:autoNumFormat type="{name}" userChar="" prefixChar="(" suffixChar=")" supscript="1"/></hp:autoNum></hp:ctrl>"##
+                );
+                let xml = format!(
+                    r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{element}<hp:t>a</hp:t></hp:run></hp:p></hs:sec>"##
+                );
+                let (section, _) = crate::read::section::parse_section(&xml).unwrap();
+                let data = section.paragraphs[0]
+                    .controls
+                    .iter()
+                    .find_map(|c| match c {
+                        Control::Generic(g) if g.ctrl_id == *b"atno" => Some(g.data.clone()),
+                        _ => None,
+                    })
+                    .expect("atno read");
+                assert_eq!(auto_num_xml(&data), element, "{num_type} {name}");
+            }
+        }
     }
 }
