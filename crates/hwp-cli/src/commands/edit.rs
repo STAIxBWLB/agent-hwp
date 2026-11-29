@@ -7983,6 +7983,104 @@ mod tests {
         );
     }
 
+    /// #641: a synthesized header/footer re-read from `.hwp` carries its list as raw records.
+    /// The projection compares the modeled list instead, and only when the raw records are the
+    /// writer's own emission; header text, formatting and unknown raw records stay significant.
+    #[test]
+    fn hwp_header_footer_projection_keeps_content_and_unknown_records() {
+        // The expected document compose builds for a section with a default header and footer.
+        let spec = serde_json::json!({
+            "version": "2.0",
+            "document": {"version": "1.0", "sections": [{
+                "header": {"default": [{"type": "paragraph", "runs": [{"type": "text", "text": "머리말 내용"}]}]},
+                "footer": {"default": [{"type": "paragraph", "runs": [{"type": "text", "text": "꼬리말 내용"}]}]},
+                "blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "본문"}]}],
+            }]},
+        });
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            &spec.to_string(),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let source = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            std::path::Path::new("out.hwp"),
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let output =
+            std::env::temp_dir().join(format!("hwp641-hf-projection-{}.hwp", std::process::id()));
+        crate::commands::convert::write_hwp_structural(&source, &output).unwrap();
+        let actual = hwp5::read_document(&output).unwrap().document;
+        std::fs::remove_file(output).unwrap();
+        fn signature(doc: &hwp_model::Document) -> SemanticSignature {
+            semantic_signature_for(doc, Some(SemanticTarget::Hwp))
+        }
+        fn control(doc: &mut hwp_model::Document, id: [u8; 4]) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|p| &mut p.controls)
+                .find_map(|c| match c {
+                    hwp_model::Control::Generic(g) if g.ctrl_id == id => Some(g),
+                    _ => None,
+                })
+                .expect("written control")
+        }
+        let mut reread = actual.clone();
+        for id in [*b"head", *b"foot"] {
+            let g = control(&mut reread, id);
+            assert!(
+                !g.raw_children.is_empty(),
+                "the premise: the re-read is raw-backed"
+            );
+            assert!(hwp5::write::note_has_redundant_raw_children(g));
+        }
+        assert_eq!(
+            signature(&source),
+            signature(&actual),
+            "a faithful header/footer write must not look different"
+        );
+
+        for id in [*b"head", *b"foot"] {
+            let mut changed = source.clone();
+            control(&mut changed, id).paragraph_lists[0].paragraphs[0].chars[0] =
+                hwp_model::HwpChar::Text('변');
+            assert_ne!(
+                signature(&changed),
+                signature(&actual),
+                "text remains significant"
+            );
+
+            let mut changed = source.clone();
+            control(&mut changed, id).paragraph_lists[0].paragraphs[0].char_shape_runs[0]
+                .1
+                .0 += 1;
+            assert_ne!(
+                signature(&changed),
+                signature(&actual),
+                "formatting remains significant"
+            );
+
+            let mut changed = actual.clone();
+            control(&mut changed, id)
+                .raw_children
+                .push(hwp_model::OpaqueRecord {
+                    tag: 0x3ff,
+                    data: vec![42],
+                    children: Vec::new(),
+                });
+            assert_ne!(
+                signature(&source),
+                signature(&changed),
+                "unknown raw child remains significant"
+            );
+        }
+    }
+
     #[test]
     fn hwp_control_projection_keeps_content_formatting_and_unknown_records() {
         let source = hwp_convert::from_markdown(
