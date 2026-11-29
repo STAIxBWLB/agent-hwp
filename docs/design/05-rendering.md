@@ -93,7 +93,9 @@ Per paragraph, prepare `footnote::para_marks`/`para_notes` (collecting footnote 
   on line 1 and the hanging indent on later lines; the right edge stays at the right paragraph
   margin) by its visible width, excluding ordinary trailing spaces on non-final lines while a
   fixed-width space keeps its advance (rule B17, [#668](https://github.com/STAIxBWLB/agent-hwp/issues/668)). Line breaks and line indexes are
-  the same as for a left-aligned paragraph. The wrap runs into a scratch page that also collects one
+  the same as for a left-aligned paragraph. That is a change in one case: a right/center paragraph
+  whose natural width fit the line but not its indented line used to stay on one line with the
+  indent dropped, and now wraps at the indented width like synthesis (B13). The wrap runs into a scratch page that also collects one
   `(item index, baseline)` entry per line, and whole lines are then moved onto real pages by trigger
   4 above, each break going through `push_page_checked` so the segment recorder's page ordinal stays
   derivable. A line taller than the body box itself cannot be rescued by any break: it is still

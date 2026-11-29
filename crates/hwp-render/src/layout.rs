@@ -8025,6 +8025,47 @@ pub(crate) mod tab_width_tests {
         assert_eq!(last_y, 132.0);
     }
 
+    #[test]
+    fn cacheless_right_paragraph_wraps_at_its_indented_width() {
+        // Natural width 45 fits `available` 50, but not the 30 pt first line a 20 pt
+        // first-line indent leaves. The old one-line special case dropped the indent and kept
+        // AA and BB on one line; it now wraps where synthesis and left alignment wrap (B13, B17).
+        let mut page = PageList {
+            width_pt: 200.0,
+            height_pt: 200.0,
+            items: Vec::new(),
+        };
+        super::place_cacheless_paragraph(
+            &mut page,
+            vec![
+                dummy_glyph_run_with_widths("AA ", &[10.0, 10.0, 5.0]),
+                dummy_glyph_run_with_widths("BB", &[10.0, 10.0]),
+            ],
+            10.0,
+            100.0,
+            50.0,
+            16.0,
+            2,
+            false,
+            &[],
+            20.0,
+            0.0,
+            &[],
+            None,
+            &mut RenderIssueAccumulator::new(),
+        );
+        let runs: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run } => Some((run.text.trim_end(), *x, *y)),
+                _ => None,
+            })
+            .collect();
+        // Right edge 60 on both lines; the old placement drew AA at 15 and BB at 40, both on y 100.
+        assert_eq!(runs, [("AA", 40.0, 100.0), ("BB", 40.0, 116.0)]);
+    }
+
     /// #668: a soft-wrapped centered paragraph centers each visual line within its own
     /// indented line: a first-line indent narrows only line 1, a hanging indent only the later
     /// lines, and the right edge stays at the paragraph's right margin.
