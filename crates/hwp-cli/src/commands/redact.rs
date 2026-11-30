@@ -185,7 +185,13 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     let write_staged = |source: &Path, staged: &Path| -> anyhow::Result<()> {
         let mut edited = None;
         if scrub {
-            let mut found = name_locations(source, &original, input_format)?;
+            // The cause is dropped: it can hold a stream or part name, or other document text.
+            let mut found = name_locations(source, &original, input_format).map_err(|_| {
+                anyhow::anyhow!(
+                    "redact: HWP 레코드나 HWPX XML을 끝까지 읽을 수 없거나 너무 커서 메모·변경 추적 작성자·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
+                     한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요"
+                )
+            })?;
             if is_only_metadata_part(source, input_format)? {
                 let part = read_metadata_part(source, input_format)?;
                 edited = redact_metadata_part(&part, input_format, opts)
@@ -440,6 +446,7 @@ type NameLocations = BTreeMap<&'static str, usize>;
 /// are refused rather than rewritten. Memos are counted in the stored sections as well as the
 /// model, because the model reader skips memos in raw-backed lists and memos it cannot parse.
 /// Anything this check cannot read to the end is an error, because a name could be in the rest.
+/// The caller must not show that error, which can hold document text.
 ///
 /// No genuine file with HWPX history is available. An element in a history namespace counts
 /// whatever its prefix. So does a package part with `history` in its name, in case history is
@@ -458,10 +465,7 @@ fn name_locations(
                 .iter()
                 .filter(|s| s.path.to_ascii_lowercase().starts_with("/dochistory"))
                 .count();
-            (memos, authors) = stored_names(&mut container, MAX_SWEEP_BYTES).context(
-                "redact: 본문이나 문서 설정(DocInfo)을 끝까지 읽을 수 없거나 너무 커서 메모와 변경 추적 작성자가 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
-                 한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요",
-            )?;
+            (memos, authors) = stored_names(&mut container, MAX_SWEEP_BYTES)?;
         }
         FileFormat::Hwpx => {
             let mut package = hwpx::HwpxPackage::open(source)?;
@@ -474,12 +478,7 @@ fn name_locations(
                     continue;
                 }
                 let xml = package.read_entry_bounded(&entry.name, MAX_SWEEP_BYTES)?;
-                let found = xml_name_locations(&xml).map_err(|_| {
-                    anyhow::anyhow!(
-                        "redact: 패키지의 XML을 해석할 수 없어 메모·변경 추적·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
-                         한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
-                    )
-                })?;
+                let found = xml_name_locations(&xml)?;
                 memos += found.0;
                 authors += found.1;
                 history += found.2;
@@ -589,76 +588,50 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
         .count()
 }
 
+/// Most `<` and `=` bytes in one part, together: about three times the largest count in local
+/// files. roxmltree reserves memory for a node for each `<` and an attribute for each `=` before
+/// it parses, so its own node limit comes too late.
+const MAX_XML_MARKUP: usize = 4_000_000;
+
 /// `(memo fields, change-tracking authors, history elements)` in one package XML part. The
 /// author name also matches Hancom's `trackchage` spelling of its change-tracking settings.
 /// History elements are matched by namespace. Hancom files declare
 /// `http://www.hancom.co.kr/hwpml/2011/history`; any namespace ending in `/history` counts, so
 /// an unknown version is refused rather than missed.
 ///
-/// Values are compared with their character references resolved, as the document reader does.
-/// Anything but one complete XML document is an error, because it could hide an element or a
-/// value from this check: the document can be cut short, a DTD can define entities, an undeclared
-/// prefix has no namespace, and a NUL byte means another encoding, such as UTF-16.
+/// The part must be one complete UTF-8 document. A strict parser checks that, not the tolerant
+/// one the document reader uses, because in an incomplete or malformed document the two can
+/// disagree about which elements and values there are. It also resolves character references and
+/// namespaces, and refuses a DTD. It accepts a misplaced XML declaration with a line break or tab
+/// after `<?xml` as a processing instruction, so that is refused here. It also recurses into each
+/// nested element without a limit, so the preflight bounds the depth first; every thread that
+/// runs this command has a `WORKER_STACK_BYTES` stack, which is enough. Both parsers end every
+/// tag, comment, CDATA section and processing instruction at the same byte up to the first error
+/// in the strict one, so they see the same depth.
 fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
-    use quick_xml::escape::unescape;
-    use quick_xml::events::Event;
-    use quick_xml::name::ResolveResult;
-    anyhow::ensure!(!xml.contains(&0), "NUL byte");
-    let mut reader = quick_xml::NsReader::from_reader(xml);
+    let markup = xml.iter().filter(|byte| b"<=".contains(byte)).count();
+    anyhow::ensure!(markup <= MAX_XML_MARKUP, "too much markup");
+    hwp_cli::certification::preflight_hwpx_xml("", xml, &mut 0)?;
+    let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
     let mut found = (0, 0, 0);
-    let (mut depth, mut root) = (0_usize, false);
-    let mut buffer = Vec::new();
-    loop {
-        let (namespace, event) = reader.read_resolved_event_into(&mut buffer)?;
-        let outside = depth == 0;
-        match &event {
-            Event::Start(e) | Event::Empty(e) => {
-                anyhow::ensure!(!(outside && root), "second root element");
-                root = true;
-                depth += usize::from(matches!(event, Event::Start(_)));
-                let local = e.local_name().as_ref().to_ascii_lowercase();
-                let mut memo = false;
-                for attribute in e.attributes() {
-                    let attribute = attribute?;
-                    anyhow::ensure!(!attribute.value.contains('<'), "`<` in an attribute");
-                    let value = unescape(&attribute.value)?;
-                    memo |= attribute.key.local_name().as_ref() == "type"
-                        && value.eq_ignore_ascii_case("MEMO");
-                }
-                found.0 += usize::from(memo && local == "fieldbegin");
-                if local.starts_with("trackch") && local.ends_with("author") {
-                    found.1 += 1;
-                }
-                match namespace {
-                    ResolveResult::Bound(ns) => {
-                        found.2 += usize::from(unescape(ns.as_ref())?.ends_with("/history"));
-                    }
-                    ResolveResult::Unknown(_) => anyhow::bail!("undeclared prefix"),
-                    ResolveResult::Unbound => {}
-                }
-            }
-            Event::End(_) => depth = depth.checked_sub(1).context("unopened element")?,
-            Event::Text(text) if outside => {
-                let blank = text.as_bytes().iter().all(u8::is_ascii_whitespace);
-                anyhow::ensure!(blank, "text outside the root element");
-            }
-            Event::CData(_) | Event::GeneralRef(_) if outside => {
-                anyhow::bail!("text outside the root element")
-            }
-            Event::GeneralRef(reference) => anyhow::ensure!(
-                matches!(&reference[..], "amp" | "lt" | "gt" | "apos" | "quot")
-                    || matches!(reference.resolve_char_ref(), Ok(Some(_))),
-                "unresolvable reference"
-            ),
-            Event::DocType(_) => anyhow::bail!("DTD"),
-            Event::Eof => {
-                anyhow::ensure!(outside && root, "incomplete document");
-                return Ok(found);
-            }
-            _ => {}
+    for node in document.descendants() {
+        let declaration = node
+            .pi()
+            .is_some_and(|pi| pi.target.eq_ignore_ascii_case("xml"));
+        anyhow::ensure!(!declaration, "misplaced declaration");
+        if !node.is_element() {
+            continue;
         }
-        buffer.clear();
+        let name = node.tag_name();
+        let local = name.name().to_ascii_lowercase();
+        let memo = node
+            .attributes()
+            .any(|a| a.name() == "type" && a.value().eq_ignore_ascii_case("MEMO"));
+        found.0 += usize::from(memo && local == "fieldbegin");
+        found.1 += usize::from(local.starts_with("trackch") && local.ends_with("author"));
+        found.2 += usize::from(name.namespace().is_some_and(|ns| ns.ends_with("/history")));
     }
+    Ok(found)
 }
 
 fn write_masked(
@@ -1099,5 +1072,40 @@ mod tests {
         ] {
             assert!(xml_name_locations(xml.as_bytes()).is_err(), "{xml:?}");
         }
+        let accepted: Vec<&str> = [
+            "<a/><?xml version=\"1.0\"?>",
+            "<a/><?xml\nversion=\"1.0\"?>",
+            "<a><?xml version=\"1.0\"?></a>",
+            "<?xml version=\"1.0\"?><?xml version=\"1.0\"?><a/>",
+            "<!--c--><?xml version=\"1.0\"?><a/>",
+            "<a>]]></a>",
+            "<a>\u{1}</a>",
+            "<a>&#1;</a>",
+            "<a p:b=\"\"/>",
+            "<a b=\"\"c=\"\"/>",
+            "<1/>",
+            "<!-- -- --><a/>",
+        ]
+        .into_iter()
+        .filter(|xml| xml_name_locations(xml.as_bytes()).is_ok())
+        .collect();
+        assert_eq!(accepted, Vec::<&str>::new());
+        assert!(xml_name_locations(b"<a>\xb0\xa1</a>").is_err());
+        // A debug build needs more stack for this than a test thread has.
+        let deepest = || {
+            let nested = |n| "<a>".repeat(n) + &"</a>".repeat(n);
+            assert_eq!(found(&nested(128)), (0, 0, 0));
+            assert!(xml_name_locations(nested(129).as_bytes()).is_err());
+        };
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(crate::WORKER_STACK_BYTES)
+                .spawn_scoped(scope, deepest)
+                .unwrap();
+        });
+        // The two tags hold a `<` each.
+        let markup = |n| format!("<a>{}</a>", "=".repeat(n));
+        assert_eq!(found(&markup(MAX_XML_MARKUP - 2)), (0, 0, 0));
+        assert!(xml_name_locations(markup(MAX_XML_MARKUP - 1).as_bytes()).is_err());
     }
 }

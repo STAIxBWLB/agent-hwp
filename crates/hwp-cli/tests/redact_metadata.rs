@@ -995,6 +995,23 @@ fn checks_the_encrypted_sections_of_a_distribution_document() {
     }
 }
 
+/// The document chooses its stream names, so one can hold a person's name.
+#[test]
+fn a_refusal_does_not_show_a_stream_name() {
+    let dir = workdir("stream-name");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let packed = [&hwp5::codec::compress(b"")[..], b"x"].concat();
+    let mut container = cfb::open_rw(&hwp).unwrap();
+    container
+        .create_stream("/BodyText/Walrusson")
+        .unwrap()
+        .write_all(&packed)
+        .unwrap();
+    container.flush().unwrap();
+    drop(container);
+    assert_unreadable(&hwp, &dir);
+}
+
 /// Nothing after a record that is cut short can be checked.
 #[test]
 fn refuses_records_that_cannot_be_read_to_the_end() {
@@ -1147,6 +1164,8 @@ fn assert_unreadable(input: &Path, dir: &Path) {
 fn refuses_a_package_part_that_cannot_be_read() {
     let dir = workdir("bad-xml");
     let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
+    // Deep enough to overflow the stack of a parser that recurses.
+    let deep = "<a>".repeat(5000) + &"</a>".repeat(5000);
     for xml in [
         "<a>Walrusson</b>",
         r#"<!DOCTYPE a [<!ENTITY m "Walrusson">]><a/>"#,
@@ -1159,16 +1178,20 @@ fn refuses_a_package_part_that_cannot_be_read() {
         "<a/><![CDATA[Walrusson]]>",
         "<a/>&amp;",
         "<!--Walrusson-->",
+        "<a/><?xml version=\"1.0\"?>",
+        "<a/><?xml\nversion=\"1.0\"?>",
         // Content that is not resolved or not allowed.
         "<a>&m;Walrusson</a>",
         r#"<a b="&m;">Walrusson</a>"#,
         r#"<a b="<">Walrusson</a>"#,
         "<\0a\0>\0W\0a\0<\0/\0a\0>\0",
+        &deep,
     ] {
         let input = dir.join("bad.hwpx");
         std::fs::copy(&hwpx, &input).unwrap();
         rewrite_zip(&input, |_, text| text, &[("Contents/extra.xml", xml)]);
-        eprintln!("case: {}", xml.escape_default());
+        let start: String = xml.chars().take(60).collect();
+        eprintln!("case: {}", start.escape_default());
         assert_unreadable(&input, &dir);
     }
 }
