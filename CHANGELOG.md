@@ -165,8 +165,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   named values, or an `{"Hwp5Code": n}` that is not the picture's own stored code 4-7, instead of
   writing it as another wrap. Before writing `.hwp`, `new` also refuses a floating picture whose
   `placement` the written header cannot hold: an edit inside a header, footer, note, shape, text
-  box or other object read from `.hwp` (written from its original records; restore the
-  `placement`, or for headers, footers and notes write `.hwpx`), a picture read from `.hwp` whose
+  box or other object read from `.hwp`, or an added, removed or reordered picture there that moves
+  a placed picture off its position (written from its original records; undo the list edit and
+  restore the `placement`, or for headers, footers and notes write `.hwpx`), a picture read from `.hwp` whose
   header is inline, empty or too short (restore it, or write `.hwpx`), and an edit that would make
   a picture's header identical to ahwp's default one (restore it, or use a named wrap). Rendering
   is unchanged (rule B20,

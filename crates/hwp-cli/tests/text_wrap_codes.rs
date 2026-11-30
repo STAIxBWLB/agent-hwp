@@ -2599,3 +2599,100 @@ fn guard_unedited_fixture_json_passes_the_hwp_check() {
     }
     assert!(checked > 0);
 }
+
+// ── Rule B20 (#633): raw-container pictures are compared by position only. ──
+
+const LIST_EDIT_STEP: &str = "추가, 삭제, 순서 변경한 그림을 되돌리고";
+
+/// A header read back from `.hwp` holding two floating pictures: SQUARE, then BEHIND_TEXT.
+fn two_picture_header(name: &str) -> Document {
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    doc.bin_streams.push(BinStream {
+        name: "wrap-image".to_string(),
+        data: PNG.to_vec(),
+    });
+    let mut data = 0u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&0u32.to_le_bytes());
+    push_control(
+        &mut doc.sections[0].paragraphs[0],
+        16,
+        *b"head",
+        Control::Generic(generic(
+            *b"head",
+            data,
+            vec![
+                picture_paragraph(Some(TextWrap::Square)),
+                picture_paragraph(Some(TextWrap::BehindText)),
+            ],
+        )),
+    );
+    let (doc, _) = to_hwp(&doc, &format!("{name}-seed.hwp"));
+    let wraps: Vec<_> = pictures(&doc)
+        .iter()
+        .map(|p| p.placement.as_ref().map(|p| p.text_wrap))
+        .collect();
+    assert_eq!(
+        wraps,
+        [Some(TextWrap::Square), Some(TextWrap::BehindText)],
+        "the seed header keeps both pictures"
+    );
+    doc
+}
+
+fn header_list(doc: &mut Document) -> &mut Vec<Paragraph> {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Generic(g) if g.ctrl_id == *b"head" => {
+                Some(&mut g.paragraph_lists[0].paragraphs)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A picture without a placement added at the end of a header changes no placed picture's
+/// position, so the JSON publishes to `.hwp` as on main (the added picture is not written: an
+/// existing limit).
+#[test]
+fn a_placementless_picture_added_at_the_end_of_a_raw_container_publishes() {
+    let mut doc = two_picture_header("add-end");
+    let mut added = picture_paragraph(None);
+    if let Control::Picture(p) = &mut added.controls[0] {
+        p.placement = None;
+    }
+    header_list(&mut doc).push(added);
+    hwp_outcome(&doc, "add-end").expect("a placementless picture added at the end publishes");
+}
+
+/// Removing the last picture of a header leaves the remaining pictures at their positions, so
+/// the JSON publishes to `.hwp`.
+#[test]
+fn removing_the_last_picture_of_a_raw_container_publishes() {
+    let mut doc = two_picture_header("rm-last");
+    header_list(&mut doc).pop();
+    hwp_outcome(&doc, "rm-last").expect("the remaining pictures match");
+}
+
+/// A picture added at the front shifts a picture with another placement into a position whose
+/// record differs: refused, naming both causes; undoing the list edit publishes.
+#[test]
+fn a_picture_added_at_the_front_of_a_raw_container_is_refused() {
+    let original = two_picture_header("add-front");
+    let mut doc = original.clone();
+    let mut front = picture_paragraph(None);
+    if let Control::Picture(p) = &mut front.controls[0] {
+        p.placement = None;
+    }
+    header_list(&mut doc).insert(0, front);
+    let err = hwp_outcome(&doc, "add-front").unwrap_err();
+    assert!(err.contains(RAW_NOTE), "{err}");
+    assert!(
+        err.contains("그림의 추가, 삭제, 순서 변경") && err.contains(LIST_EDIT_STEP),
+        "names both causes and undoes the list edit: {err}"
+    );
+    assert!(err.contains(".hwpx로 출력"), "{err}");
+    hwp_outcome(&original, "add-front-undone").expect("undoing the list edit publishes");
+}

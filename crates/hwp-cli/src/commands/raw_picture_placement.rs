@@ -8,7 +8,10 @@
 //!   footer, footnote, endnote, shape, text box or other object read from `.hwp`): the writer
 //!   emits those records unchanged and does not read the JSON children. The records are parsed
 //!   with the HWP5 reader (`hwp5::body_text::parse_generic_from_raw`) and the pictures are
-//!   compared by position. The picture's JSON `common_data` is not consulted, since the writer
+//!   compared by position: a picture with a `placement` is refused when its position holds no
+//!   matching picture, which a placement edit or an added, removed or reordered picture can
+//!   cause; pictures without a placement never are (added ones are not written, as on main).
+//!   The picture's JSON `common_data` is not consulted, since the writer
 //!   does not read it there.
 //! - **Native, outside one** (`extras` non-empty): the writer emits the stored header with the
 //!   offsets patched and the placement applied (`hwp_model::control::hwp5_picture_header`, the
@@ -56,12 +59,12 @@ fn written_key(p: &GsoPlacement) -> PlacementKey {
 const NOTE_LIKE: [[u8; 4]; 4] = [*b"head", *b"foot", *b"fn  ", *b"en  "];
 
 const RAW_NOTE_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주의 원래 레코드를 그대로 쓰므로, \
-     그 안에 있는 그림의 바뀐 배치(placement)를 저장할 수 없습니다. \
-     해결: 그 그림의 placement를 원래 값으로 되돌리거나, 같은 JSON을 .hwpx로 출력하세요";
+     그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
+     해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리거나, 같은 JSON을 .hwpx로 출력하세요";
 
 const RAW_OBJECT_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
-     그 안에 있는 그림의 바뀐 배치(placement)를 저장할 수 없습니다. \
-     해결: 그 그림의 placement를 원래 값으로 되돌리세요";
+     그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
+     해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
 
 const NO_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림을 .hwp에 그 배치(placement)로 쓸 수 없습니다: \
      그림의 원래 개체 공통 헤더(common_data)가 글자처럼 취급한 그림의 것이거나, 비어 있거나 배치를 담기에 짧습니다. \
@@ -153,7 +156,6 @@ fn check_raw_control(g: &GenericControl) -> Result<(), String> {
     list_generic(g, &mut vec![g.ctrl_id], &mut in_json);
     let mut in_records = Vec::new();
     list_generic(&written, &mut vec![written.ctrl_id], &mut in_records);
-    let shifted = in_json.len() != in_records.len();
     for (i, picture) in in_json.iter().enumerate() {
         let Some(placement) = picture
             .placement
@@ -162,12 +164,14 @@ fn check_raw_control(g: &GenericControl) -> Result<(), String> {
         else {
             continue;
         };
-        let kept = !shifted
-            && in_records.get(i).is_some_and(|r| {
-                // Raw records hold exactly what they hold: a TIGHT/THROUGH edit cannot reach
-                // them either, so the comparison is exact.
-                !r.treat_as_char && r.placement.as_ref().map(key) == Some(key(placement))
-            });
+        // Compared by position only: a picture added or removed without a placement changes
+        // nothing here (the records are written as they are, as on main), and a placed picture
+        // is refused only when its position no longer holds a matching picture.
+        let kept = in_records.get(i).is_some_and(|r| {
+            // Raw records hold exactly what they hold: a TIGHT/THROUGH edit cannot reach
+            // them either, so the comparison is exact.
+            !r.treat_as_char && r.placement.as_ref().map(key) == Some(key(placement))
+        });
         if !kept {
             let note_like = picture.containers.iter().all(|id| NOTE_LIKE.contains(id));
             return Err(if note_like {
