@@ -3201,7 +3201,22 @@ fn layout_para_objects(
                         let mut pos = crate::gso::FloatPos::from_placement(p);
                         pos.vert_offset = pic.vert_offset;
                         pos.horz_offset = pic.horz_offset;
-                        crate::gso::resolve_float_origin(&pos, (w, h), &frames)
+                        // Round-2 probe page 14: a PAGE BOTTOM picture with a BOTTOM caption
+                        // (gap 8.5 pt) sits so that the caption, not the picture, ends at the
+                        // aligned edge (picture top 668.5 vs 690.0 without the caption, caption
+                        // end 746.8 = body bottom - 10). TOP and LEFT cases (pages 13, 15, 16)
+                        // match the captionless positions, so only the vertical extent grows.
+                        // Other caption sides and gaps are not measured and keep the bare size.
+                        let extent = match &pic.caption {
+                            Some(cap) if cap.side == CaptionSide::Bottom => {
+                                let wrap = caption_wrap_pt(cap, w);
+                                let (_, ch) =
+                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
+                                h + cap.gap as f32 / 100.0 + ch
+                            }
+                            _ => h,
+                        };
+                        crate::gso::resolve_float_origin(&pos, (w, extent), &frames)
                     });
                 let x = float_origin.map_or(x, |o| o.0);
                 match doc.resolve_bin(&pic.bin_ref) {

@@ -406,11 +406,10 @@ fn picture_in_a_text_box_resolves_against_the_body_anchor_paragraph() {
     close((x, y), (f[2] + 10.0, f[3] + 10.0), "text box PARA/PARA");
 }
 
-#[test]
-fn bottom_caption_follows_the_resolved_picture() {
-    // A bottom caption is placed from the picture box (gap below its bottom edge). The caption
-    // holds a filled inline marker table, whose cell rect starts at the caption origin, so the
-    // check needs no font: it must start at the resolved picture's left, gap below its bottom.
+/// A floating PAGE picture with a BOTTOM caption (gap 8.5 pt, as round-2 probe pages 13-16)
+/// holding a filled inline marker table, so the caption box is visible without a font.
+/// Returns (picture origin, marker origin, marker bottom, body frames).
+fn captioned(vert_align: u8) -> ((f32, f32), (f32, f32), f32, [f32; 6]) {
     let mut doc = document();
     doc.header.border_fills.push(hwp_model::BorderFill {
         bg_color: Some(0x00ff_0000),
@@ -450,11 +449,11 @@ fn bottom_caption_follows_the_resolved_picture() {
         caption: None,
         extras: Vec::new(),
     }));
-    let mut pic = picture(placement(1, 1, 2, 0));
+    let mut pic = picture(placement(1, 1, vert_align, 0));
     pic.caption = Some(Caption {
         side: CaptionSide::Bottom,
         direction: CaptionDirection::Horizontal,
-        gap: 300,
+        gap: 850,
         width: None,
         last_width: 0,
         paragraphs: vec![cap_para],
@@ -462,26 +461,54 @@ fn bottom_caption_follows_the_resolved_picture() {
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Picture(pic));
-    let (px, py) = image_origin(&doc);
+    let pic_at = image_origin(&doc);
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
-    let cap = list.pages[0]
+    let (mx, my, mb) = list.pages[0]
         .items
         .iter()
         .find_map(|i| match i {
-            Item::Rect { x, y, fill, .. } if *fill == 0x00ff_0000 => Some((*x, *y)),
+            Item::Rect { x, y, h, fill, .. } if *fill == 0x00ff_0000 => Some((*x, *y, *y + *h)),
             _ => None,
         })
         .expect("caption marker");
-    let f = frames(&doc);
+    (pic_at, (mx, my), mb, frames(&doc))
+}
+
+#[test]
+fn top_aligned_bottom_caption_sits_gap_below_the_resolved_picture() {
+    // Round-2 probe pages 13, 15, 16 (TOP): the picture keeps its captionless position and the
+    // caption starts at its left, 8.5 pt below it (page 16: picture 105.0/259.0-316.0,
+    // CAP16 glyphs from 325.3).
+    let (p, m, _, f) = captioned(0);
     let s = SIZE as f32 / 100.0;
-    // PAGE/PAGE LEFT/BOTTOM 10 pt: the picture itself is resolved first.
-    close((px, py), (f[2] + 10.0, f[5] - 10.0 - s), "picture");
+    close(p, (f[2] + 10.0, f[3] + 10.0), "picture");
     assert!(
-        (cap.0 - px).abs() < 0.02 && cap.1 >= py + s + 3.0 - 0.02 && cap.1 < py + s + 20.0,
-        "caption marker {cap:?} must start at the picture left, 3 pt below {:?}",
-        (px, py + s)
+        (m.0 - p.0).abs() < 0.02 && m.1 >= p.1 + s + 8.5 - 0.02 && m.1 < p.1 + s + 25.0,
+        "caption marker {m:?} must start at the picture left, 8.5 pt below {:?}",
+        (p.0, p.1 + s)
+    );
+}
+
+#[test]
+fn bottom_aligned_picture_rises_by_its_bottom_caption() {
+    // Round-2 probe page 14: PAGE BOTTOM 10 pt with a bottom caption puts the picture at 668.5,
+    // not 690.0: the caption ends at the aligned edge (CAP14 glyph bottom 747.6, body bottom
+    // 756.82 - 10 = 746.82 within the glyph descent). The caption box must end at the
+    // aligned edge and the picture must sit at least gap + marker height above its bare spot.
+    let (p, m, mb, f) = captioned(2);
+    let s = SIZE as f32 / 100.0;
+    let bare = f[5] - 10.0 - s;
+    assert!(
+        p.1 <= bare - 8.5 - 10.0 + 0.02,
+        "picture top {} must rise above the captionless {bare} by gap and caption",
+        p.1
+    );
+    assert!(
+        mb <= f[5] - 10.0 + 0.02 && m.1 >= p.1 + s + 8.5 - 0.02,
+        "caption marker {m:?}..{mb} must sit below the picture and end by {}",
+        f[5] - 10.0
     );
 }
 
