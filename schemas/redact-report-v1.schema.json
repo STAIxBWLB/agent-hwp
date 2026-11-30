@@ -54,24 +54,57 @@
       "required": ["body_rescan", "preview_rescan", "originals_absent"],
       "properties": {
         "body_rescan": {
-          "description": "Remaining hits found by re-reading the staged output. --dry-run stages and verifies the output too, so this is null only when the run was refused before verification.",
+          "description": "Remaining hits found by re-reading the staged output. --dry-run stages and verifies the output too, so this is null only when the run was refused before verification or the content was not scanned (--metadata-only).",
           "type": ["integer", "null"],
           "minimum": 0
         },
         "preview_rescan": {
-          "description": "Remaining hits in PrvText (HWP5 /PrvText or HWPX Preview/PrvText.txt) of the staged output; null only when the run was refused before verification.",
+          "description": "Remaining hits in PrvText (HWP5 /PrvText or HWPX Preview/PrvText.txt) of the staged output; null only when the run was refused before verification or the content was not scanned (--metadata-only).",
           "type": ["integer", "null"],
           "minimum": 0
         },
         "originals_absent": {
-          "description": "True when no masked original value occurs, UTF-8 or UTF-16LE encoded, anywhere in the staged output: the file bytes (HWP5 free sectors included), every HWP5 stream as stored and inflated, and every HWPX package entry. Null only when the run was refused before verification.",
+          "description": "True when no masked original value occurs, UTF-8 or UTF-16LE encoded, anywhere in the staged output: the file bytes (HWP5 free sectors included), every HWP5 stream as stored and inflated, and every HWPX package entry. Null only when the run was refused before verification or the content was not scanned (--metadata-only).",
           "type": ["boolean", "null"]
         }
       }
     },
     "notes": {
       "type": "array",
-      "items": { "enum": ["images_not_inspected", "metadata_not_scrubbed"] }
+      "items": { "enum": ["images_not_inspected", "content_not_scanned", "metadata_not_scrubbed"] }
+    },
+    "metadata": {
+      "description": "Document properties, present only with --metadata or --metadata-only. Names and counts only, never a value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cleared", "masked", "refused_locations", "verified"],
+      "properties": {
+        "cleared": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["author", "last_saved_by"] }
+        },
+        "masked": {
+          "description": "Masked hits per property and category.",
+          "type": "object",
+          "propertyNames": { "enum": ["title", "subject", "keywords", "description"] },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": { "$ref": "#/$defs/category" },
+            "additionalProperties": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "refused_locations": {
+          "description": "How many places of each kind can hold a name this command cannot clear. Nothing is published when any is present.",
+          "type": "object",
+          "propertyNames": { "enum": ["memos", "track_change_authors", "document_history"] },
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
+        "verified": {
+          "description": "True when the re-read output has nothing left to clear or mask in its properties. Null only when the run was refused before that check.",
+          "type": ["boolean", "null"]
+        }
+      }
     }
   },
   "$defs": {

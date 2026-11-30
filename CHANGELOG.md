@@ -64,6 +64,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   stderr never carry a matched value, and `--report` may not alias the input or the output.
   Hancom has not yet opened a redacted file: GM-10 stays open until it does.
 
+- `ahwp redact --metadata` and `--metadata-only`, and the same `hwp_redact` options `metadata` and
+  `metadata_only` ([#694](https://github.com/STAIxBWLB/agent-hwp/issues/694)). Both clear the
+  author and last saver, mask the title, subject, keywords and description, and check the
+  properties of the output by reading them back. Dates stay, and so does a name written in
+  those four properties. `--metadata` also masks the content. `--metadata-only` leaves the content
+  and previews alone, so personal information there stays. Both refuse a file with memos,
+  change-tracking authors or document history, because those can hold names this version cannot
+  clear. The report gains a `metadata` object and a `content_not_scanned` note.
+
 - Read-only HWPML (`.hml`) input (GJ-2). `cat`, `convert`, `render`, `info` and the other read
   commands detect it by content and lower body text, tables with merged cells, embedded pictures
   and summary metadata into the IR. Character and paragraph shapes are not carried over, and other

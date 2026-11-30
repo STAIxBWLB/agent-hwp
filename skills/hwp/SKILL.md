@@ -140,7 +140,7 @@ syntax (used by `fill`, `slots` and the template tools).
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:
   low-level record and stream diagnostics for a single file. Reach for it only when `ahwp info`
   and `ahwp validate` do not explain a defect; it prints format internals, not document content.
-- `ahwp redact {in.hwp|in.hwpx} -o {out} [--only rrn,phone,...] [--exclude email] [--mask-char '*'] [--strict-accounts true|false] [--report r.json] [--dry-run] [--verify]` —
+- `ahwp redact {in.hwp|in.hwpx} -o {out} [--only rrn,phone,...] [--exclude email] [--mask-char '*'] [--strict-accounts true|false] [--report r.json] [--dry-run] [--verify] [--metadata|--metadata-only]` —
   masks personal information (rrn, phone, email, card, account, passport, driver) in place,
   keeping every character count and separator (`900101-1******`, `010-****-5678`). Body, cells,
   captions, headers/footers, notes, text boxes, hyperlink/field commands, object descriptions and
@@ -148,8 +148,16 @@ syntax (used by `fill`, `slots` and the template tools).
   byte (every stream and entry, HWP5 free sectors included) and published only when no masked
   value remains. A run with no hit still publishes a verified copy. A refusal points to
   `--report` for locations and `--exclude`/`--strict-accounts`. The `hwp-redact-report-v1`
-  report and stderr never contain a matched value. Images and document properties (author etc.)
-  are not inspected.
+  report and stderr never contain a matched value. Image pixels are not inspected.
+  Document properties are left alone unless one of these options is given:
+  - `--metadata` also clears the author and last saver, and masks the title, subject, keywords
+    and description. `--metadata-only` does just that and leaves the content alone, so personal
+    information in the body and previews stays.
+  - Dates stay. A name written in the title, subject, keywords or description matches no
+    detector and stays too, so check those fields yourself. An HWPX file with no author reads
+    back as `hwp-cli`.
+  - A file with memos, change-tracking authors or document history is refused, because they can
+    hold names this command cannot clear. Remove them from a copy in Hancom, then run it again.
 - `ahwp lint {file.md|file.hwp|file.hwpx} [--json] [--strict] [--profile gongmun|report]` — ten
   official-document notation and structure rules (`-` reads stdin as markdown). Advisory: it
   always exits 0 unless `--strict` finds an error-severity finding. `--json` prints the
@@ -519,7 +527,7 @@ Tools (24):
 | `hwp_template` | `output`, `template` (+`data`) | Bounded expansion of TemplateSpec/Data v1 |
 | `hwp_fill` | `input`, `output`, `values` | Fill `{{name}}` in an hwpx template (package preserved) |
 | `hwp_validate` | `path` | Structural validation, `{valid, errors, warnings}` |
-| `hwp_redact` | `input`, `output`, optional `only`/`exclude`/`mask_char`/`strict_accounts`/`report`/`dry_run`/`verify` | Format-preserving PII masking (seven categories) with rescan before publish; returns the content-free hwp-redact-report-v1 |
+| `hwp_redact` | `input`, `output`, optional `only`/`exclude`/`mask_char`/`strict_accounts`/`report`/`dry_run`/`verify`/`metadata`/`metadata_only` | Format-preserving PII masking (seven categories) with rescan before publish; returns the content-free hwp-redact-report-v1 |
 | `hwp_lint` | `path` | Advisory official-document notation/structure lint on a markdown file (path only, `--root` sandboxed); returns the hwp-lint-report-v1 findings JSON (`rule_id`/`severity`/`line`/`col`/`message`) |
 | `hwp_certify` | `input`, `policy`, `report` | Run certification and publish the report atomically |
 | `hwp_diff` | `input`, `ref` | Render one page and compare it to a reference PNG |

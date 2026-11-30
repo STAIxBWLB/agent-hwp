@@ -49,7 +49,7 @@ tenant isolation and artifact transfer remain future work in
 | `hwp_fill` | `input`, `output`, `values` | Fill `{{name}}` in an hwpx template (package preserved) |
 | `hwp_diff` | `input`, `ref` | Render one page and compare it to a reference PNG |
 | `hwp_validate` | `path` | Structural validation, `{valid, errors, warnings}` |
-| `hwp_redact` | `input`, `output` | Format-preserving PII masking of seven categories; returns a content-free `hwp-redact-report-v1` report |
+| `hwp_redact` | `input`, `output` | Format-preserving PII masking of seven categories; returns a content-free `hwp-redact-report-v1` report. `metadata` also cleans the document properties; `metadata_only` cleans only those |
 | `hwp_lint` | `path` | Ten official-document notation and structure rules, as an `hwp-lint-report-v1` report |
 | `hwp_merge` | `inputs`, `output` | Combine two or more documents; returns the preservation ledger |
 | `hwp_split` | `input`, `out_dir` | Split per Section (or per `pages` range), or extract one typed range with `from`/`to`; returns the published fragment paths and, for a range, the `hwp-range-extraction-v1` report |

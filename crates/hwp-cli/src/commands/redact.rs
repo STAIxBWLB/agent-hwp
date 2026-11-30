@@ -13,6 +13,11 @@
 //!    masked original value in UTF-8 and UTF-16LE. Any remaining hit refuses the run, nothing is
 //!    published, and the error names `--report`, `--exclude` and `--strict-accounts`.
 //!
+//! `--metadata` (#694) also clears the author and last saver and masks the free-text document
+//! properties. `--metadata-only` does that alone and leaves the content and previews as they are.
+//! Both refuse a file with memos, change-tracking authors or document history, which hold names
+//! this command cannot clear yet, and both check the properties of the re-read output.
+//!
 //! Privacy: stderr, the report and every error message carry counts, categories and addresses
 //! only. No matched value, no prefix of one and no document text is ever printed.
 
@@ -20,7 +25,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context as _;
-use hwp_convert::redact::{Category, RedactOptions, RedactOutcome, redact_document, scan_document};
+use hwp_convert::redact::{
+    Category, MetadataOutcome, RedactOptions, RedactOutcome, redact_document, redact_metadata,
+    scan_document,
+};
 use serde_json::{Value, json};
 
 use crate::commands::cat::load_document;
@@ -29,11 +37,36 @@ use crate::format::{FileFormat, detect};
 /// Largest preview stream read back for verification.
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Whether a run touches the document properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataMode {
+    /// Content only; the properties stay as they are.
+    Off,
+    /// Content and properties (`--metadata`).
+    WithContent,
+    /// Properties only (`--metadata-only`).
+    Only,
+}
+
+impl MetadataMode {
+    pub fn from_flags(metadata: bool, metadata_only: bool) -> anyhow::Result<Self> {
+        match (metadata, metadata_only) {
+            (true, true) => anyhow::bail!(
+                "metadata와 metadata_only는 함께 쓸 수 없습니다. 본문도 마스킹하려면 metadata, 문서 정보만 지우려면 metadata_only를 쓰세요"
+            ),
+            (true, false) => Ok(Self::WithContent),
+            (false, true) => Ok(Self::Only),
+            (false, false) => Ok(Self::Off),
+        }
+    }
+}
+
 /// What one run asks for.
 pub struct RedactRequest<'a> {
     pub input: &'a Path,
     pub output: &'a Path,
     pub options: RedactOptions,
+    pub metadata: MetadataMode,
     pub report: Option<&'a Path>,
     pub dry_run: bool,
     /// Also run the semantic `--verify` re-read `ahwp edit` uses.
@@ -56,20 +89,48 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     let original = load_document(request.input)?;
     let mut doc = original.clone();
-    let outcome = redact_document(&mut doc, &request.options);
+    let content = request.metadata != MetadataMode::Only;
+    let outcome = if content {
+        redact_document(&mut doc, &request.options)
+    } else {
+        RedactOutcome::default()
+    };
+    let metadata = (request.metadata != MetadataMode::Off)
+        .then(|| redact_metadata(&mut doc.metadata, &request.options));
 
     if let Some(report) = request.report {
         crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
             .context("redact --report 경로가 입력 또는 출력과 같습니다")?;
     }
     let verification = std::cell::Cell::new(Verification::default());
+    let locations = std::cell::RefCell::new(NameLocations::new());
     // Nothing to mask: the output is still published (a verified copy of the input), so a
     // pipeline that uploads `-o` never picks up a stale or missing file.
-    let clean = outcome.counts().is_empty() && outcome.raw_counts.is_empty();
+    let content_clean = outcome.counts().is_empty() && outcome.raw_counts.is_empty();
+    let clean = content_clean && doc.metadata == original.metadata;
 
     let opts = &request.options;
     let verify_staged = |staged: &Path, _: &()| -> anyhow::Result<()> {
         let reread = load_document(staged).context("redact 출력 재읽기 실패")?;
+        if metadata.is_some() {
+            let left = redact_metadata(&mut reread.metadata.clone(), opts);
+            let verified = left == MetadataOutcome::default();
+            verification.set(Verification {
+                metadata: Some(verified),
+                ..Verification::default()
+            });
+            if !verified {
+                anyhow::bail!(
+                    "redact 검증 실패: 출력의 문서 정보에 지우거나 마스킹할 값이 남아 있어 게시하지 않습니다"
+                );
+            }
+        }
+        if !content {
+            if request.verify && !clean {
+                crate::commands::edit::verify_output(staged, Some(&doc))?;
+            }
+            return Ok(());
+        }
         let body: usize = scan_document(&reread, opts).values().sum();
         let preview = read_preview(staged, input_format)?;
         let preview_hits: usize = hwp_convert::redact::scan_text(&preview, opts)
@@ -83,6 +144,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             body: Some(body),
             preview: Some(preview_hits),
             originals_absent: Some(leaked == 0),
+            ..verification.get()
         });
         if body > 0 || preview_hits > 0 || leaked > 0 {
             anyhow::bail!(
@@ -97,8 +159,27 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         Ok(())
     };
     let write_staged = |source: &Path, staged: &Path| -> anyhow::Result<()> {
+        if metadata.is_some() {
+            let found = name_locations(source, &original, input_format)?;
+            let refusal = (!found.is_empty()).then(|| {
+                found
+                    .iter()
+                    .map(|(kind, n)| format!("{kind} {n}건"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            *locations.borrow_mut() = found;
+            if let Some(refusal) = refusal {
+                anyhow::bail!(
+                    "redact: 사람 이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 게시하지 않습니다 ({refusal}). \
+                     한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요"
+                );
+            }
+        }
         if clean {
             std::fs::copy(source, staged).context("redact 출력 복사 실패")?;
+        } else if content_clean {
+            write_metadata(source, &original, &doc, staged, input_format)?;
         } else {
             write_masked(source, &original, &doc, staged, input_format)?;
         }
@@ -138,7 +219,14 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             verify_staged,
         ),
     };
-    let report = report_json(request, input_format, &outcome, &verification.get());
+    let report = report_json(
+        request,
+        input_format,
+        &outcome,
+        metadata.as_ref(),
+        &locations.borrow(),
+        &verification.get(),
+    );
     if let Err(error) = result {
         // A refused run still leaves its content-free report when one was asked for.
         if let Err(write_error) = emit(request, &report) {
@@ -148,7 +236,28 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     emit(request, &report)?;
     let total: usize = outcome.counts().values().sum();
-    if clean && !request.dry_run {
+    if let Some(metadata) = &metadata {
+        eprintln!(
+            "redact 문서 정보: {}개 항목 삭제, {}건 마스킹",
+            metadata.cleared.len(),
+            metadata
+                .masked
+                .values()
+                .flat_map(BTreeMap::values)
+                .sum::<usize>()
+        );
+    }
+    if !content {
+        let done = if request.dry_run {
+            "redact dry-run: 본문은 검사하지 않음 (출력 파일은 게시하지 않음)".to_string()
+        } else {
+            format!(
+                "redact 완료: 본문은 검사하거나 바꾸지 않음 → {}",
+                request.output.display()
+            )
+        };
+        eprintln!("{done}");
+    } else if clean && !request.dry_run {
         eprintln!(
             "redact 완료: 검출된 개인정보가 없어 검증된 사본을 게시했습니다 → {}",
             request.output.display()
@@ -203,6 +312,139 @@ fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
     hwp_render::render_document_pages(doc, &options, Some(&[1]))
         .ok()
         .and_then(|out| out.pages.first().and_then(|page| page.encode_png().ok()))
+}
+
+/// Writes a run that changes only the document properties. The content and both previews stay
+/// as they are, so no preview is regenerated.
+fn write_metadata(
+    source: &Path,
+    original: &hwp_model::Document,
+    doc: &hwp_model::Document,
+    staged: &Path,
+    format: FileFormat,
+) -> anyhow::Result<()> {
+    let report = match format {
+        FileFormat::Hwp5 => crate::commands::convert::write_hwp_preserving_source(
+            source, original, doc, staged, true, false,
+        )?,
+        FileFormat::Hwpx => crate::commands::edit::write_hwpx_surgical(
+            source,
+            original,
+            doc,
+            staged,
+            Some(Vec::new()),
+        )?,
+    };
+    crate::commands::reject_preservation_loss("redact", &report.preservation)
+}
+
+/// How many places of each kind can hold a person's name that this command cannot clear.
+type NameLocations = BTreeMap<&'static str, usize>;
+
+/// Finds those places (#694). How Hancom stores them once cleared is not established, so they
+/// are refused rather than rewritten. Memos are counted in the stored bytes as well as the model,
+/// because the model reader skips memos in raw-backed lists and memos it cannot parse.
+fn name_locations(
+    source: &Path,
+    doc: &hwp_model::Document,
+    format: FileFormat,
+) -> anyhow::Result<NameLocations> {
+    let (mut memos, mut authors, mut history) = (0, 0, 0);
+    match format {
+        FileFormat::Hwp5 => {
+            fn track_change_authors(records: &[hwp_model::OpaqueRecord]) -> usize {
+                records
+                    .iter()
+                    .map(|record| {
+                        usize::from(record.tag == hwp5::record::tag::TRACK_CHANGE_AUTHOR)
+                            + track_change_authors(&record.children)
+                    })
+                    .sum()
+            }
+            authors = track_change_authors(&doc.header.extras)
+                + track_change_authors(&doc.header.id_extras);
+            let mut history_streams = std::collections::BTreeSet::new();
+            for (name, bytes) in hwp5::container::all_stream_bytes(source, MAX_SWEEP_BYTES)? {
+                memos += stored_memo_fields(&bytes);
+                if name.starts_with("/DocHistory/") {
+                    history_streams.insert(name);
+                }
+            }
+            history = history_streams.len();
+        }
+        FileFormat::Hwpx => {
+            let mut package = hwpx::HwpxPackage::open(source)?;
+            for entry in package.entries()? {
+                let name = entry.name.to_ascii_lowercase();
+                if name.contains("history") {
+                    history += 1;
+                }
+                if !(name.ends_with(".xml") || name.ends_with(".hpf")) {
+                    continue;
+                }
+                let xml = package.read_entry_bounded(&entry.name, MAX_SWEEP_BYTES)?;
+                let found = xml_name_locations(&xml).map_err(|_| {
+                    anyhow::anyhow!(
+                        "redact: 패키지의 XML을 해석할 수 없어 메모·변경 추적·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다"
+                    )
+                })?;
+                memos += found.0;
+                authors += found.1;
+                history += found.2;
+            }
+        }
+    }
+    memos = memos.max(hwp_model::memo::memos(doc).len());
+    Ok([
+        ("memos", memos),
+        ("track_change_authors", authors),
+        ("document_history", history),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .collect())
+}
+
+/// Memo fields in stored HWP5 record bytes: a `%unk` or `%%me` control id (stored reversed),
+/// attributes (4), extra (1), length (2), then a Command that starts with `MEMO/`.
+fn stored_memo_fields(bytes: &[u8]) -> usize {
+    let command: Vec<u8> = "MEMO/".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let field = 11 + command.len();
+    bytes
+        .windows(field)
+        .filter(|w| matches!(&w[..4], b"knu%" | b"em%%") && w[11..] == command[..])
+        .count()
+}
+
+/// `(memo fields, change-tracking authors, history elements)` in one package XML part. The
+/// author name also matches Hancom's `trackchage` spelling of its change-tracking settings.
+fn xml_name_locations(xml: &[u8]) -> Result<(usize, usize, usize), quick_xml::Error> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(xml);
+    let mut found = (0, 0, 0);
+    let mut buffer = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buffer)? {
+            Event::Start(e) | Event::Empty(e) => {
+                let local = e.local_name().as_ref().to_ascii_lowercase();
+                if local == "fieldbegin"
+                    && e.try_get_attribute("type")?
+                        .is_some_and(|a| a.value.as_ref() == "MEMO")
+                {
+                    found.0 += 1;
+                }
+                if local.starts_with("trackch") && local.ends_with("author") {
+                    found.1 += 1;
+                }
+                if e.name().as_ref().starts_with("hhs:") {
+                    found.2 += 1;
+                }
+            }
+            Event::Eof => return Ok(found),
+            _ => {}
+        }
+        buffer.clear();
+    }
 }
 
 fn write_masked(
@@ -354,12 +596,15 @@ struct Verification {
     body: Option<usize>,
     preview: Option<usize>,
     originals_absent: Option<bool>,
+    metadata: Option<bool>,
 }
 
 fn report_json(
     request: &RedactRequest<'_>,
     format: FileFormat,
     outcome: &RedactOutcome,
+    metadata: Option<&MetadataOutcome>,
+    locations: &NameLocations,
     verification: &Verification,
 ) -> Value {
     let counts: BTreeMap<&'static str, usize> = outcome
@@ -396,7 +641,12 @@ fn report_json(
     if outcome.has_images {
         notes.push("images_not_inspected");
     }
-    notes.push("metadata_not_scrubbed");
+    if request.metadata == MetadataMode::Only {
+        notes.push("content_not_scanned");
+    }
+    if metadata.is_none() {
+        notes.push("metadata_not_scrubbed");
+    }
     let detectors: Vec<&'static str> = request
         .options
         .detectors
@@ -404,7 +654,7 @@ fn report_json(
         .iter()
         .map(|category: &Category| category.as_str())
         .collect();
-    json!({
+    let mut report = json!({
         "schema_version": "1.0",
         "contract": "hwp-redact-report-v1",
         "input_format": ext(format),
@@ -422,7 +672,24 @@ fn report_json(
             "originals_absent": verification.originals_absent,
         },
         "notes": notes,
-    })
+    });
+    if let Some(metadata) = metadata {
+        let masked: BTreeMap<_, BTreeMap<_, _>> = metadata
+            .masked
+            .iter()
+            .map(|(property, counts)| {
+                let counts = counts.iter().map(|(c, n)| (c.as_str(), n)).collect();
+                (property, counts)
+            })
+            .collect();
+        report["metadata"] = json!({
+            "cleared": metadata.cleared,
+            "masked": masked,
+            "refused_locations": locations,
+            "verified": verification.metadata,
+        });
+    }
+    report
 }
 
 /// Writes `--report`, or prints the report to stdout on `--dry-run` without `--report`.
@@ -447,4 +714,47 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
         println!("{}", String::from_utf8(bytes)?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_memo_field_counts_and_the_same_text_does_not() {
+        let utf16 =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        for id in [b"knu%", b"em%%"] {
+            let mut record = vec![0xff; 3];
+            record.extend_from_slice(id);
+            record.extend_from_slice(&[0; 5]);
+            record.extend_from_slice(&9u16.to_le_bytes());
+            record.extend(utf16("MEMO/1/2/"));
+            assert_eq!(stored_memo_fields(&record), 1);
+        }
+        assert_eq!(stored_memo_fields(&utf16("knu% 본문의 MEMO/1/2/")), 0);
+    }
+
+    #[test]
+    fn package_name_locations_come_from_elements_not_text() {
+        let found = |xml: &str| xml_name_locations(xml.as_bytes()).unwrap();
+        assert_eq!(
+            found(
+                r#"<a><hp:fieldBegin id="1" type="MEMO"/><hp:fieldBegin type='MEMO'></hp:fieldBegin></a>"#
+            ),
+            (2, 0, 0)
+        );
+        assert_eq!(
+            found(r#"<a><hh:trackChangeAuthor name="x"/><hh:trackchageAuthor/><hhs:entry/></a>"#),
+            (0, 2, 1)
+        );
+        // Genuine files hold this settings element without any author.
+        assert_eq!(
+            found(
+                r#"<a><hh:trackchageConfig flags="56"/><hh:trackChangeAuthors itemCnt="0"/><hp:fieldBegin type="HYPERLINK"/>type="MEMO" trackChangeAuthor</a>"#
+            ),
+            (0, 0, 0)
+        );
+        assert!(xml_name_locations(b"<a></b>").is_err());
+    }
 }

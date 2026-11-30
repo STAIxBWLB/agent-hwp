@@ -865,6 +865,8 @@ fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, Stri
                 | "report"
                 | "dry_run"
                 | "verify"
+                | "metadata"
+                | "metadata_only"
         )
     }) {
         return Err(format!("알 수 없는 hwp_redact 인자: {unknown}"));
@@ -900,6 +902,11 @@ fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, Stri
         input: &input,
         output: &output,
         options,
+        metadata: crate::commands::redact::MetadataMode::from_flags(
+            arg_bool(args, "metadata", false)?,
+            arg_bool(args, "metadata_only", false)?,
+        )
+        .map_err(|error| format!("{error:#}"))?,
         // The report file is written only when asked; the response always carries the report.
         report: report.as_deref(),
         dry_run,
@@ -3153,7 +3160,7 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hwp_redact",
-            "description": "개인정보(rrn 주민·외국인등록번호, phone, email, card, account 계좌, passport, driver 운전면허)를 글자 수와 구분자를 그대로 둔 채 마스킹하고 입력과 같은 형식(.hwp/.hwpx)으로 원자적으로 게시한다. 본문·표 셀·캡션·머리말/꼬리말·각주·글상자·하이퍼링크/필드 명령·개체 설명과 PrvText 미리보기까지 처리하고, 출력을 다시 읽어 재검사하고 모든 스트림·항목을 바이트 단위로 훑어 원래 값이 남지 않을 때만 게시한다(검출이 없으면 검증된 사본 게시). 응답은 검출 값이 전혀 없는 hwp-redact-report-v1(범주별 건수, 문단 주소, UTF-16 범위)이다. 그림 픽셀과 문서 정보(작성자 등)는 검사하지 않는다.",
+            "description": "개인정보(rrn 주민·외국인등록번호, phone, email, card, account 계좌, passport, driver 운전면허)를 글자 수와 구분자를 그대로 둔 채 마스킹하고 입력과 같은 형식(.hwp/.hwpx)으로 원자적으로 게시한다. 본문·표 셀·캡션·머리말/꼬리말·각주·글상자·하이퍼링크/필드 명령·개체 설명과 PrvText 미리보기까지 처리하고, 출력을 다시 읽어 재검사하고 모든 스트림·항목을 바이트 단위로 훑어 원래 값이 남지 않을 때만 게시한다(검출이 없으면 검증된 사본 게시). 응답은 검출 값이 전혀 없는 hwp-redact-report-v1(범주별 건수, 문단 주소, UTF-16 범위)이다. 그림 픽셀은 검사하지 않는다. 문서 정보(작성자 등)는 metadata나 metadata_only를 줄 때만 처리한다.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3166,7 +3173,9 @@ fn tool_defs() -> Vec<Value> {
                     "strict_accounts": {"type": "boolean", "description": "계좌번호는 같은 문단·표 행·열 머리글에 은행/계좌 표지가 있을 때만 검출; 기본 true"},
                     "report": {"type": "string", "description": "hwp-redact-report-v1 JSON을 기록할 경로(선택)"},
                     "dry_run": {"type": "boolean", "description": "검출·기록·검증만 하고 게시하지 않음; 기본 false"},
-                    "verify": {"type": "boolean", "description": "출력을 다시 읽어 마스킹된 문서와 비교; 기본 false"}
+                    "verify": {"type": "boolean", "description": "출력을 다시 읽어 마스킹된 문서와 비교; 기본 false"},
+                    "metadata": {"type": "boolean", "description": "작성자·마지막 저장자도 지우고 제목·주제·키워드·설명을 마스킹(날짜와 이 항목에 적힌 이름은 유지). 메모·변경 추적 작성자·문서 이력이 있으면 거부; metadata_only와 함께 쓸 수 없음; 기본 false"},
+                    "metadata_only": {"type": "boolean", "description": "metadata와 같지만 본문과 미리보기는 검사하지도 바꾸지도 않음; 기본 false"}
                 },
                 "required": ["input", "output"]
             }

@@ -392,6 +392,8 @@ Mask personal information (resident registration, phone, email, card, account, p
 | `--report` | `<REPORT>` |  | Write the content-free hwp-redact-report-v1 JSON to this path |
 | `--dry-run` |  |  | Detect, write and verify a staged output without publishing it; prints the report to stdout unless --report is given |
 | `--verify` |  |  | Also re-read the output and compare it with the masked document |
+| `--metadata` |  |  | Also clear the author and last saver, and mask the title, subject, keywords and description. Dates stay, and so does a name in those text properties. Refuses a file with memos, change-tracking authors or document history |
+| `--metadata-only` |  |  | Like --metadata, but leave the content alone: personal information in the body and previews is neither scanned nor masked |
 
 ## `ahwp lint`
 
