@@ -18,6 +18,7 @@ pub mod merge;
 pub mod new;
 pub(crate) mod output;
 pub(crate) mod preservation;
+pub(crate) mod raw_picture_placement;
 pub mod redact;
 pub mod render;
 pub mod skill;

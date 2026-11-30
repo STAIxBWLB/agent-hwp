@@ -444,7 +444,7 @@ pub fn execute(
     // Rule B20 (#633): a picture placement edited inside a container `.hwp` writes from its
     // original records cannot be saved; refuse before anything is written.
     if write_hwp && matches!(input_kind, InputKind::Json) {
-        hwp_convert::picture_placement_check::check_document_for_hwp(&doc)
+        crate::commands::raw_picture_placement::check_document(&doc)
             .map_err(|e| anyhow::anyhow!(e))?;
     }
 

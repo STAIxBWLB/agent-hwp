@@ -825,6 +825,27 @@ fn parse_cell_header(data: &[u8]) -> Result<Cell> {
     })
 }
 
+/// Parses a control kept as raw records (`GenericControl::raw_children`) the way the reader
+/// parses it from the file. The HWP5 writer emits those records unchanged, so this is what a
+/// `.hwp` output holds for that control, whatever the JSON says about its children (rule B20,
+/// #633).
+pub fn parse_generic_from_raw(
+    ctrl_id: [u8; 4],
+    data: &[u8],
+    raw: &[hwp_model::OpaqueRecord],
+) -> GenericControl {
+    let children: Vec<RecordNode> = raw.iter().map(opaque_to_record_node).collect();
+    parse_generic(ctrl_id, data.to_vec(), &children, &mut Vec::new())
+}
+
+fn opaque_to_record_node(o: &hwp_model::OpaqueRecord) -> RecordNode {
+    RecordNode {
+        tag: o.tag,
+        data: o.data.clone(),
+        children: o.children.iter().map(opaque_to_record_node).collect(),
+    }
+}
+
 pub(crate) fn parse_generic(
     ctrl_id: [u8; 4],
     data: Vec<u8>,

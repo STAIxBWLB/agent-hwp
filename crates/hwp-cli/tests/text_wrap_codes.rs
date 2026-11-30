@@ -2269,3 +2269,48 @@ fn read_back_placement_in(doc: &Document) -> Option<GsoPlacement> {
         .find(|p| !p.treat_as_char)
         .and_then(|p| p.placement)
 }
+
+/// Codex's case: an edit that makes the picture's two JSON fields agree (`placement` and its
+/// `common_data` word both say BEHIND_TEXT) while the container's records, which `.hwp` writes,
+/// still hold the original. The check compares with those records, so it is refused.
+#[test]
+fn a_placement_matching_an_edited_common_data_inside_a_raw_container_is_refused() {
+    for site in RAW_SITES {
+        let tag = format!("rawcd-{site:?}");
+        let mut doc = raw_container_document(site, &tag);
+        let edited = named(0, 2, 1, 2, TextWrap::BehindText);
+        fn walk(paragraphs: &mut [Paragraph], edited: &GsoPlacement) {
+            for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                match control {
+                    Control::Picture(p) if !p.treat_as_char => {
+                        let word = u32::from_le_bytes(p.common_data[..4].try_into().unwrap());
+                        let word = hwp_model::control::apply_picture_placement(word, edited);
+                        p.common_data[..4].copy_from_slice(&word.to_le_bytes());
+                        p.placement = Some(edited.clone());
+                    }
+                    Control::Table(t) => {
+                        for c in &mut t.cells {
+                            walk(&mut c.paragraphs, edited);
+                        }
+                    }
+                    Control::Generic(g) => {
+                        for l in &mut g.paragraph_lists {
+                            walk(&mut l.paragraphs, edited);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for s in &mut doc.sections {
+            walk(&mut s.paragraphs, &edited);
+        }
+        let json = json_ir(&doc, &format!("{tag}.json"));
+        let (outcome, all) = new_outcome(&json, &temp(&format!("{tag}.hwp")));
+        assert_eq!(
+            outcome,
+            NewOutcome::RefusedInRawContainer,
+            "{site:?}: {all}"
+        );
+    }
+}
