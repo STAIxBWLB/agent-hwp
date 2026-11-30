@@ -143,8 +143,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and in front of text. A missing or unknown HWPX name, or an HWP relation or alignment code with no
   name, keeps that previous output instead of an invented value; an HWP wrap code with no HWPX name
   is still reported then, for a picture that keeps its native HWP records (without them or a
-  placement, both writers ignore the raw header, as on main). An edited picture offset now also
-  survives saving to HWP, for inline pictures too (their placement bits are never changed). The text wrap crosses formats in the codes Hancom writes (SQUARE, top and
+  placement, both writers ignore the raw header, as on main). An edited offset on a floating picture
+  with a placement now also survives saving to HWP (a missing JSON offset is 0 there); any other
+  picture read from HWP keeps its stored header, as before. The text wrap crosses formats in the codes Hancom writes (SQUARE, top and
   bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and an unknown HWP wrap
   code written to HWPX, become a measured mode and are reported as `text_wrap_unrepresentable`,
   which `--strict` refuses with advice on keeping the wrap or accepting the change (for `new --from`
@@ -167,9 +168,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `placement` the written header cannot hold: an edit inside a header, footer, note, shape, text
   box or other object read from `.hwp`, or an added, removed or reordered picture there that moves
   a placed picture off its position (written from its original records; undo the list edit and
-  restore the `placement`, or for headers, footers and notes write `.hwpx`, again unless the wrap is an `Hwp5Code`), a picture read from `.hwp` whose
-  header is inline, empty or too short (restore it, or write `.hwpx` unless its wrap is an
-  `Hwp5Code`, which `.hwpx` refuses too), and an edit that would make
+  restore the `placement`), a picture read from `.hwp` whose
+  header is inline, empty or too short (restore it), and an edit that would make
   a picture's header identical to ahwp's default one (restore it, or use a named wrap). `.hwpx` output
   refuses the same kind of edit inside an object it copies from its original HWPX XML, such as
   `hp:container` (undo and restore). Rendering

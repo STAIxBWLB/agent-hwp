@@ -391,22 +391,28 @@ pub fn picture_placement_from_common_data(common: &[u8]) -> Option<GsoPlacement>
 }
 
 /// The object-common bytes the HWP5 writer emits for a picture that has its own header
-/// (`common_data` non-empty), rule B20 (#633): the stored bytes with the picture's offsets
-/// patched in (@4 vertical, @8 horizontal) and, when `with_placement` is set and the picture
-/// is floating, its placement applied to the attribute word. The writer and the `.hwp` check
-/// both call this, so the check sees exactly the header the writer will write. An empty
-/// `common_data` gives an empty result: the writer then builds a minimal header of its own.
+/// (`common_data` non-empty), rule B20 (#633). Only a floating picture with a `placement`
+/// takes its position from the JSON: its offsets are written (@4 vertical, @8 horizontal; a
+/// missing JSON offset is 0, its JSON default) and, when `with_placement` is set, its
+/// placement is applied to the attribute word. Any other picture (inline, or floating without
+/// a `placement`) keeps `common_data` unchanged, as on main. The writer and the `.hwp` check in
+/// `new` both call this; the check passes `with_placement: false` for the header before the
+/// edit, so both sides carry the same offsets. An empty `common_data` gives an empty result:
+/// the writer then builds a minimal header of its own.
 pub fn hwp5_picture_header(picture: &Picture, with_placement: bool) -> Vec<u8> {
     let mut common = picture.common_data.clone();
+    let Some(placement) = picture
+        .placement
+        .as_ref()
+        .filter(|_| !picture.treat_as_char)
+    else {
+        return common;
+    };
     if common.len() >= 12 {
         common[4..8].copy_from_slice(&picture.vert_offset.to_le_bytes());
         common[8..12].copy_from_slice(&picture.horz_offset.to_le_bytes());
     }
-    if with_placement
-        && !picture.treat_as_char
-        && common.len() >= 4
-        && let Some(placement) = &picture.placement
-    {
+    if with_placement && common.len() >= 4 {
         let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
         let applied = apply_picture_placement(word, placement);
         common[..4].copy_from_slice(&applied.to_le_bytes());

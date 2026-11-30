@@ -5266,12 +5266,12 @@ fn emit_picture(
         append_gso_description(&mut description, pic.description.as_deref(), warnings);
         w.write_bytes(&description);
     } else {
-        // Rule B20 (#633): the Picture's offsets and a floating picture's placement are the
-        // source of truth; `hwp5_picture_header` patches the offsets (@4 vertical, @8
-        // horizontal, §4.3.9.1 table 69) and applies the placement to the attribute word,
-        // keeping every other bit. An unedited picture writes the same bytes (hwp5 identity).
-        // The `.hwp` check in `new` calls the same function. TIGHT/THROUGH are reported here,
-        // once per picture.
+        // Rule B20 (#633): for a floating picture with a placement, `hwp5_picture_header`
+        // writes its offsets (@4 vertical, @8 horizontal, §4.3.9.1 table 69) and applies the
+        // placement to the attribute word, keeping every other bit; any other picture keeps
+        // its stored bytes, as on main. An unedited picture writes the same bytes (hwp5
+        // identity). The `.hwp` check in `new` calls the same function. TIGHT/THROUGH are
+        // reported here, once per picture.
         let common = hwp_model::control::hwp5_picture_header(pic, true);
         if let Some(placement) = pic.placement.as_ref().filter(|_| !pic.treat_as_char)
             && common.len() >= 4

@@ -18,13 +18,16 @@
 //!   reordered picture can cause; a picture without one never is (an added picture is not
 //!   written, as on main). The picture's JSON `common_data` is not consulted there.
 //! - **`.hwp`, read from `.hwp`, outside such a control** (`extras` non-empty): the writer emits
-//!   the stored header with the offsets patched and the placement applied
+//!   the stored header with the JSON offsets and placement applied
 //!   (`hwp_model::control::hwp5_picture_header`, which the writer calls too). A header that is
 //!   empty, shorter than its fixed part or marked inline holds no placement and is refused.
 //!   TIGHT/THROUGH reach the writer, which stores SQUARE and reports it. An edit must not make
 //!   a header that is not ahwp's default identical to it, which would hide its wrap code from
 //!   a later conversion.
 //! - **Otherwise** the writer builds the placement from the JSON, so nothing is refused here.
+//!
+//! No refusal suggests another output format: another picture in the document can make that
+//! format refuse too, so each refusal gives only the fix for this picture.
 //!
 //! A missing `placement` is never refused: it means "use the raw word", as in JSON exported by
 //! 2.1.1. Only wrap, relations and alignment are compared; offsets and size live on the
@@ -59,30 +62,13 @@ fn written_key(p: &GsoPlacement) -> PlacementKey {
     )
 }
 
-/// The note-like containers `.hwpx` output keeps a picture edit in (tested).
-const NOTE_LIKE: [[u8; 4]; 4] = [*b"head", *b"foot", *b"fn  ", *b"en  "];
-
-const RAW_NOTE_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주의 원래 레코드를 그대로 쓰므로, \
-     그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
-     해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
-
-const RAW_OBJECT_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
+const RAW_HWP_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주, 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
      그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
      해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
 
 const NO_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림을 .hwp에 그 배치(placement)로 쓸 수 없습니다: \
      그림의 원래 개체 공통 헤더(common_data)가 글자처럼 취급한 그림의 것이거나, 비어 있거나 배치를 담기에 짧습니다. \
      해결: 그 그림의 treat_as_char, common_data, placement를 원래 값으로 되돌리세요";
-
-/// Adds the `.hwpx` next step to a refusal, but only when `.hwpx` output keeps this picture's
-/// wrap: an `{"Hwp5Code": n}` wrap is refused there too (`text_wrap_unrepresentable`), so it
-/// gets the restore step alone. Used by the note and no-header refusals only.
-fn with_hwpx_step(refusal: &str, wrap: TextWrap) -> String {
-    match wrap {
-        TextWrap::Hwp5Code(_) => refusal.to_string(),
-        _ => format!("{refusal}. 또는 같은 JSON을 .hwpx로 출력하세요"),
-    }
-}
 
 const RAW_HWPX_REFUSAL: &str = ".hwpx 출력은 그 개체의 원래 HWPX XML을 그대로 쓰므로, \
      그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
@@ -165,7 +151,7 @@ fn written_pictures(g: &GenericControl, output: Output) -> Option<Vec<Listed>> {
     };
     let mut out = Vec::new();
     for control in &controls {
-        list_control(control, &mut Vec::new(), &mut out);
+        list_control(control, &mut out);
     }
     Some(out)
 }
@@ -182,7 +168,7 @@ fn check_picture(picture: &Picture) -> Result<(), String> {
     let after = hwp_model::control::hwp5_picture_header(picture, true);
     let read_back = hwp_model::control::picture_placement_from_common_data(&after);
     if read_back.as_ref().map(written_key) != Some(written_key(placement)) {
-        return Err(with_hwpx_step(NO_HEADER_REFUSAL, placement.text_wrap));
+        return Err(NO_HEADER_REFUSAL.to_string());
     }
     let before = hwp_model::control::hwp5_picture_header(picture, false);
     let is_default = |common: Vec<u8>| {
@@ -196,19 +182,17 @@ fn check_picture(picture: &Picture) -> Result<(), String> {
     Ok(())
 }
 
-/// One picture in document order: inline or not, its placement, and the controls around it
-/// (outermost first) within the raw-kept control.
+/// One picture in document order: inline or not, and its placement.
 struct Listed {
     treat_as_char: bool,
     placement: Option<GsoPlacement>,
-    containers: Vec<[u8; 4]>,
 }
 
 /// One comparison for both formats: each placed floating JSON picture in `g` must find a
 /// floating picture with the same placement at its position in `written`.
 fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(), String> {
     let mut in_json = Vec::new();
-    list_generic(g, &mut vec![g.ctrl_id], &mut in_json);
+    list_generic(g, &mut in_json);
     for (i, picture) in in_json.iter().enumerate() {
         let Some(placement) = picture
             .placement
@@ -228,57 +212,52 @@ fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(),
             continue;
         }
         return Err(match output {
-            Output::Hwpx => RAW_HWPX_REFUSAL.to_string(),
-            Output::Hwp if picture.containers.iter().all(|id| NOTE_LIKE.contains(id)) => {
-                with_hwpx_step(RAW_NOTE_REFUSAL, placement.text_wrap)
-            }
-            Output::Hwp => RAW_OBJECT_REFUSAL.to_string(),
-        });
+            Output::Hwpx => RAW_HWPX_REFUSAL,
+            Output::Hwp => RAW_HWP_REFUSAL,
+        }
+        .to_string());
     }
     Ok(())
 }
 
-fn list_generic(g: &GenericControl, containers: &mut Vec<[u8; 4]>, out: &mut Vec<Listed>) {
+fn list_generic(g: &GenericControl, out: &mut Vec<Listed>) {
     for list in &g.paragraph_lists {
-        list_paragraphs(&list.paragraphs, containers, out);
+        list_paragraphs(&list.paragraphs, out);
     }
     if let Some(caption) = &g.caption {
-        list_paragraphs(&caption.paragraphs, containers, out);
+        list_paragraphs(&caption.paragraphs, out);
     }
 }
 
-fn list_paragraphs(paragraphs: &[Paragraph], containers: &mut Vec<[u8; 4]>, out: &mut Vec<Listed>) {
+fn list_paragraphs(paragraphs: &[Paragraph], out: &mut Vec<Listed>) {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
-        list_control(control, containers, out);
+        list_control(control, out);
     }
 }
 
 /// Lists one control's pictures in document order: a picture first, then its caption; table
 /// cells, then the table caption; a Generic's lists, then its caption.
-fn list_control(control: &Control, containers: &mut Vec<[u8; 4]>, out: &mut Vec<Listed>) {
+fn list_control(control: &Control, out: &mut Vec<Listed>) {
     match control {
         Control::Picture(p) => {
             out.push(Listed {
                 treat_as_char: p.treat_as_char,
                 placement: p.placement.clone(),
-                containers: containers.clone(),
             });
             if let Some(caption) = &p.caption {
-                list_paragraphs(&caption.paragraphs, containers, out);
+                list_paragraphs(&caption.paragraphs, out);
             }
         }
         Control::Table(t) => {
             for cell in &t.cells {
-                list_paragraphs(&cell.paragraphs, containers, out);
+                list_paragraphs(&cell.paragraphs, out);
             }
             if let Some(caption) = &t.caption {
-                list_paragraphs(&caption.paragraphs, containers, out);
+                list_paragraphs(&caption.paragraphs, out);
             }
         }
         Control::Generic(inner) => {
-            containers.push(inner.ctrl_id);
-            list_generic(inner, containers, out);
-            containers.pop();
+            list_generic(inner, out);
         }
         Control::SectionDef(_) => {}
     }
