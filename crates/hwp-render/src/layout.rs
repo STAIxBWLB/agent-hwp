@@ -3689,9 +3689,12 @@ fn layout_para_objects(
                     let height = dimension(placement.height, 120.0);
                     let (left, top) = if placement.treat_as_char {
                         (x, object_y)
-                    } else if let Some(frames) = crate::gso::anchor_frames() {
-                        // Rule B20 (#633): probe chart frames (PARA and PAGE, LEFT/TOP) land
-                        // at the relation frame plus the offset, like pictures.
+                    } else if let Some(frames) =
+                        crate::gso::anchor_frames().filter(|_| placement.text_wrap == 5)
+                    {
+                        // Rule B20 (#633): probe chart frames (PARA and PAGE, LEFT/TOP,
+                        // IN_FRONT_OF_TEXT) land at the relation frame plus the offset, like
+                        // pictures. Other wrap modes keep the raw offsets until measured.
                         crate::gso::resolve_float_origin(
                             &crate::gso::FloatPos::from_placement(placement),
                             (width, height),

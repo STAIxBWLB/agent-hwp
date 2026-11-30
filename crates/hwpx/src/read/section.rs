@@ -1945,6 +1945,8 @@ fn parse_chart_control(
     let part_id = attr(start, "chartIDRef");
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
+        // Rule B20 (#633): chart position is resolved only for the measured wrap mode.
+        text_wrap: text_wrap_code(attr(start, "textWrap").as_deref()),
         ..Default::default()
     };
     if !empty {

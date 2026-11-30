@@ -118,8 +118,8 @@ fn axis(start: f32, len: f32, size: f32, align: u8, offset: f32) -> f32 {
 ///
 /// Measured on the Hancom probe for pictures (and, for PAGE/PARA LEFT/TOP, charts): every
 /// horizontal relation with LEFT, PAGE/PARA RIGHT, PAGE/COLUMN CENTER, PAPER RIGHT; every
-/// vertical relation with TOP, PAGE CENTER/BOTTOM, PAPER BOTTOM. A PARA vertical alignment
-/// other than TOP is unmeasured and resolves as TOP.
+/// vertical relation with TOP, PAGE CENTER/BOTTOM, PAPER BOTTOM, all IN_FRONT_OF_TEXT. A PARA
+/// vertical alignment other than TOP is not measured yet (tracked in #633) and resolves as TOP.
 pub fn resolve_float_origin(pos: &FloatPos, size: (f32, f32), frames: &FloatFrames) -> (f32, f32) {
     let (ho, vo) = (
         pos.horz_offset as f32 / 100.0,
