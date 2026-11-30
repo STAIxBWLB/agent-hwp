@@ -22,6 +22,7 @@ fn input(name: &str, bytes: Option<&[u8]>) -> Document {
             contrast: 0,
             effect_flags: 0,
             effects_raw: vec![],
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("logo".into()),
             extras: vec![],

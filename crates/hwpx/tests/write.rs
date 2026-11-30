@@ -111,6 +111,7 @@ fn typed_report_records_missing_picture_binary_as_asset_loss() {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: hwp_model::BinRef::ItemRef("missing-image".to_string()),
             extras: Vec::new(),
@@ -519,6 +520,7 @@ fn caption_round_trip() {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: Some(Caption {
             side: CaptionSide::Left,
             direction: CaptionDirection::Vertical,
@@ -3546,4 +3548,269 @@ fn caption_memo_is_read_and_its_id_reserved() {
     );
     let back = hwpx::read_document(&out).unwrap().document;
     assert_eq!(hwp_model::memo::memos(&back).len(), 1);
+}
+
+/// Rule B20 (#633): a floating picture's relations and alignment decide what its offsets are
+/// measured from, so the HWPX writer must emit them and the reader keep them.
+#[test]
+fn floating_picture_relations_round_trip() {
+    let mut doc = hwp_convert::from_markdown("본문\n");
+    let placement = hwp_model::GsoPlacement {
+        vert_rel_to: 1,
+        horz_rel_to: 2,
+        vert_align: 2,
+        horz_align: 1,
+        vert_offset: 1000,
+        horz_offset: 2000,
+        ..Default::default()
+    };
+    let picture = hwp_model::Picture {
+        common_data: Vec::new(),
+        width: hwp_model::HwpUnit(1000),
+        height: hwp_model::HwpUnit(500),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: 1000,
+        horz_offset: 2000,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(placement),
+        caption: None,
+        bin_ref: hwp_model::BinRef::ItemRef("img".to_string()),
+        extras: Vec::new(),
+    };
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: Vec::new(),
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(hwp_model::Control::Picture(picture));
+
+    let out = tmp("floating-picture-relations.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&out).unwrap())).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("Contents/section0.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(
+        xml.contains(
+            r#"vertRelTo="PAGE" horzRelTo="COLUMN" vertAlign="BOTTOM" horzAlign="CENTER" vertOffset="1000" horzOffset="2000""#
+        ),
+        "{xml}"
+    );
+
+    let reread = hwpx::read_document(&out).unwrap().document;
+    let got = reread.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Picture(pic) => pic.placement.clone(),
+            _ => None,
+        })
+        .expect("round-tripped picture placement");
+    assert_eq!(
+        (
+            got.vert_rel_to,
+            got.horz_rel_to,
+            got.vert_align,
+            got.horz_align
+        ),
+        (1, 2, 2, 1)
+    );
+}
+
+/// Rule B20 (#633): a floating picture whose `hp:pos` relation or alignment, or whose
+/// `textWrap`, is missing or not a name OWPML defines reads with no placement, so a resave
+/// writes main's fixed PARA/PARA TOP/LEFT IN_FRONT_OF_TEXT instead of a value the file never
+/// named.
+#[test]
+fn an_unknown_or_missing_picture_position_name_keeps_mains_output() {
+    let mut doc = hwp_convert::from_markdown("본문\n");
+    let picture = hwp_model::Picture {
+        common_data: Vec::new(),
+        width: hwp_model::HwpUnit(1000),
+        height: hwp_model::HwpUnit(500),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: -1500,
+        horz_offset: 2500,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(hwp_model::GsoPlacement {
+            vert_rel_to: 1,
+            horz_rel_to: 1,
+            vert_align: 2,
+            horz_align: 2,
+            text_wrap: hwp_model::TextWrap::BehindText,
+            ..Default::default()
+        }),
+        caption: None,
+        bin_ref: hwp_model::BinRef::ItemRef("img".to_string()),
+        extras: Vec::new(),
+    };
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: Vec::new(),
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(hwp_model::Control::Picture(picture));
+    let out = tmp("unknown-pos-source.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let known = r#"textWrap="BEHIND_TEXT""#;
+    let pos = r#"vertRelTo="PAGE" horzRelTo="PAGE" vertAlign="BOTTOM" horzAlign="RIGHT""#;
+    let main_pos = r#"vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT""#;
+    let section = |bytes: &[u8]| {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("Contents/section0.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let xml = section(&bytes);
+    assert!(xml.contains(known) && xml.contains(pos), "{xml}");
+    // The writer stores a negative offset as its unsigned 32-bit value, as on main.
+    let offsets = r#"vertOffset="4294965796" horzOffset="2500""#;
+    assert!(xml.contains(offsets), "{xml}");
+    // All five known and not at their defaults: kept on reread.
+    let kept = hwpx::read_document(&out).unwrap().document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            hwp_model::Control::Picture(p) => p.placement.clone(),
+            _ => None,
+        })
+        .expect("all five known keep the placement");
+    assert_eq!(
+        (
+            kept.vert_rel_to,
+            kept.horz_rel_to,
+            kept.vert_align,
+            kept.horz_align,
+            kept.text_wrap
+        ),
+        (1, 1, 2, 2, hwp_model::TextWrap::BehindText)
+    );
+    let missing_wrap = format!(" {known}");
+    for (case, from, to) in [
+        (
+            "unknown vertRelTo",
+            r#"vertRelTo="PAGE""#,
+            r#"vertRelTo="LINE""#,
+        ),
+        ("missing vertRelTo", r#" vertRelTo="PAGE""#, ""),
+        (
+            "wrong-axis vertRelTo",
+            r#"vertRelTo="PAGE""#,
+            r#"vertRelTo="COLUMN""#,
+        ),
+        (
+            "unknown horzRelTo",
+            r#"horzRelTo="PAGE""#,
+            r#"horzRelTo="LINE""#,
+        ),
+        ("missing horzRelTo", r#" horzRelTo="PAGE""#, ""),
+        (
+            "unknown vertAlign",
+            r#"vertAlign="BOTTOM""#,
+            r#"vertAlign="INSIDE""#,
+        ),
+        ("missing vertAlign", r#" vertAlign="BOTTOM""#, ""),
+        (
+            "wrong-axis vertAlign",
+            r#"vertAlign="BOTTOM""#,
+            r#"vertAlign="RIGHT""#,
+        ),
+        (
+            "unknown horzAlign",
+            r#"horzAlign="RIGHT""#,
+            r#"horzAlign="OUTSIDE""#,
+        ),
+        ("missing horzAlign", r#" horzAlign="RIGHT""#, ""),
+        ("unknown textWrap", known, r#"textWrap="CLOUD""#),
+        ("missing textWrap", missing_wrap.as_str(), ""),
+    ] {
+        let edited = xml.replacen(from, to, 1);
+        assert_ne!(edited, xml, "{case}: edit applied");
+        let src = tmp(&format!("unknown-pos-{}.hwpx", case.replace(' ', "-")));
+        {
+            let mut reader = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&src).unwrap());
+            for i in 0..reader.len() {
+                let mut entry = reader.by_index(i).unwrap();
+                let name = entry.name().unwrap().into_owned();
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(entry.compression());
+                writer.start_file(&name, options).unwrap();
+                if name == "Contents/section0.xml" {
+                    std::io::Write::write_all(&mut writer, edited.as_bytes()).unwrap();
+                } else {
+                    std::io::copy(&mut entry, &mut writer).unwrap();
+                }
+            }
+            writer.finish().unwrap();
+        }
+        let read = hwpx::read_document(&src).unwrap().document;
+        let placement = read.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                hwp_model::Control::Picture(p) => Some(p.placement.clone()),
+                _ => None,
+            })
+            .expect("picture");
+        assert_eq!(placement, None, "{case}: no invented placement");
+        let resaved = tmp(&format!("unknown-pos-{}-out.hwpx", case.replace(' ', "-")));
+        hwpx::write_document(&read, &resaved).unwrap();
+        let xml = section(&std::fs::read(&resaved).unwrap());
+        assert!(
+            xml.contains(main_pos) && xml.contains(r#"textWrap="IN_FRONT_OF_TEXT""#),
+            "{case}: main's fixed values: {xml}"
+        );
+        assert!(xml.contains(offsets), "{case}: offsets survive: {xml}");
+        let back = hwpx::read_document(&resaved).unwrap().document;
+        let back = back.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                hwp_model::Control::Picture(p) => Some((p.vert_offset, p.horz_offset)),
+                _ => None,
+            });
+        assert_eq!(back, Some((-1500, 2500)), "{case}: signed offsets reread");
+    }
 }

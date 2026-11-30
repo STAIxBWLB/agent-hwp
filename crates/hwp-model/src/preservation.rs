@@ -61,6 +61,10 @@ pub enum PreservationCode {
     /// passed it through verbatim — the reference now resolves against the
     /// wrong table (#180).
     SectionBorderFillRefUnresolvable,
+    /// A floating picture's text wrap has no measured encoding in the target format (an HWPX
+    /// TIGHT or THROUGH written to HWP5, or an HWP5 wrap code 4-7 written to HWPX), so the
+    /// writer substituted a measured mode (rule B20, #633).
+    TextWrapUnrepresentable,
 }
 
 impl PreservationCode {
@@ -90,6 +94,7 @@ impl PreservationCode {
             Self::ParagraphRangeTagUnrepresentable => "paragraph_range_tag_unrepresentable",
             Self::PictureControlRemoved => "picture_control_removed",
             Self::SectionBorderFillRefUnresolvable => "section_border_fill_ref_unresolvable",
+            Self::TextWrapUnrepresentable => "text_wrap_unrepresentable",
         }
     }
 }
@@ -288,6 +293,7 @@ mod tests {
             ParagraphRangeTagUnrepresentable,
             PictureControlRemoved,
             SectionBorderFillRefUnresolvable,
+            TextWrapUnrepresentable,
         ];
         for code in all {
             match code {
@@ -314,7 +320,8 @@ mod tests {
                 | PageRangeParagraphRounded
                 | ParagraphRangeTagUnrepresentable
                 | PictureControlRemoved
-                | SectionBorderFillRefUnresolvable => {}
+                | SectionBorderFillRefUnresolvable
+                | TextWrapUnrepresentable => {}
             }
         }
         all.to_vec()
@@ -464,6 +471,19 @@ mod tests {
         assert_eq!(
             PreservationCode::PageRangeParagraphRounded.as_str(),
             "page_range_paragraph_rounded"
+        );
+    }
+
+    /// The #633 variant and its snake_case wire string.
+    #[test]
+    fn text_wrap_unrepresentable_has_the_expected_wire_string() {
+        assert_eq!(
+            PreservationCode::TextWrapUnrepresentable.as_str(),
+            "text_wrap_unrepresentable"
+        );
+        assert_eq!(
+            serde_json::to_string(&PreservationCode::TextWrapUnrepresentable).unwrap(),
+            "\"text_wrap_unrepresentable\""
         );
     }
 

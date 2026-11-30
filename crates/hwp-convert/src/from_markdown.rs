@@ -170,6 +170,7 @@ impl TablePlacement {
             width: 0,
             height: 0,
             out_margins: [283; 4],
+            text_wrap: hwp_model::TextWrap::Square,
         }
     }
 }
@@ -1505,6 +1506,7 @@ impl Builder {
                     contrast: 0,
                     effect_flags: 0,
                     effects_raw: Vec::new(),
+                    placement: None,
                     caption: None,
                     bin_ref: BinRef::ItemRef(name.clone()),
                     extras: Vec::new(),

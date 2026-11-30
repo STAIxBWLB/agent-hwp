@@ -98,6 +98,7 @@ fn picture(paragraphs: Vec<Paragraph>) -> Picture {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: Some(caption(paragraphs)),
         // No picture is rendered or written; only its caption cache is synthesized.
         bin_ref: BinRef::ItemRef("synthetic-unrendered-picture".to_string()),

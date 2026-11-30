@@ -488,6 +488,9 @@ fn parse_picture_gso(
         contrast,
         effect_flags,
         effects_raw,
+        // Rule B20 (#633): a floating picture keeps its relations, alignment and wrap across
+        // formats. Offsets, size and z-order stay on the Picture.
+        placement: hwp_model::control::picture_placement_from_common_data(common),
         caption,
         bin_ref: hwp_model::BinRef::Id(hwp_model::BinDataId(bin_id)),
         extras,
@@ -727,9 +730,25 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
     table
 }
 
-/// 개체 공통 속성(표 69, ctrl_id 제외 페이로드)을 배치로 파싱한다.
-/// 레이아웃: 속성 u32(표 70), 세로/가로 오프셋 i32, 폭/높이 i32, z-order i32,
-/// 바깥 여백 u16×4. 24바이트 미만이면 None(합성·손상 — writer가 기본값 폴백).
+/// The text wrap in object-common attribute bits 21-23, as Hancom writes it (rule B20,
+/// #633): 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT, 3 IN_FRONT_OF_TEXT. Each code pairs a
+/// Hancom-saved `.hwp` with the `textWrap` of the same object in its `.hwpx` save (for
+/// example 0x040a4108, 0x042a4108, 0x044a4108, 0x046a4000). Codes 4-7 have no measured
+/// meaning and are kept as read.
+pub fn text_wrap_from_attr(attr: u32) -> hwp_model::TextWrap {
+    hwp_model::control::hwp5_wrap_from_attr(attr)
+}
+
+/// The HWP5 code for a text wrap (the inverse of [`text_wrap_from_attr`]), or None for a
+/// mode with no measured HWP5 code (TIGHT, THROUGH).
+pub fn text_wrap_code(wrap: hwp_model::TextWrap) -> Option<u32> {
+    hwp_model::control::hwp5_wrap_code(wrap)
+}
+
+/// Parses the object-common attributes (§4.3.9.1 table 69, payload without ctrl_id) into a
+/// placement. Layout: attribute u32 (table 70), vertical/horizontal offset i32, width/height
+/// i32, z-order i32, outer margins u16 x 4. Under 24 bytes it returns None (synthesized or
+/// damaged, and the writer falls back to defaults).
 fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> {
     if common.len() < 24 {
         return None;
@@ -757,6 +776,9 @@ fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> 
         width,
         height,
         out_margins,
+        // Tables keep text_wrap at its default: the HWPX table reader does not carry it,
+        // so filling it here would make an HWPX -> HWP5 table differ semantically.
+        ..Default::default()
     })
 }
 
@@ -801,6 +823,32 @@ fn parse_cell_header(data: &[u8]) -> Result<Cell> {
         header_tail: r.take_rest().to_vec(),
         paragraphs: Vec::new(),
     })
+}
+
+/// Reads a control kept as raw records (`GenericControl::raw_children`) back the way a `.hwp`
+/// output gives it (rule B20, #633): the HWP5 writer emits a CTRL_HEADER of the reversed
+/// control ID and `data`, with those records as children, unchanged; this builds that node and
+/// runs the normal `parse_control` on it, so the result may be a Picture, Table or Generic as
+/// on any read.
+pub fn read_raw_control(ctrl_id: [u8; 4], data: &[u8], raw: &[hwp_model::OpaqueRecord]) -> Control {
+    let mut header = ctrl_id;
+    header.reverse();
+    let mut payload = header.to_vec();
+    payload.extend_from_slice(data);
+    let node = RecordNode {
+        tag: tag::CTRL_HEADER,
+        data: payload,
+        children: raw.iter().map(opaque_to_record_node).collect(),
+    };
+    parse_control(&node, &mut Vec::new())
+}
+
+fn opaque_to_record_node(o: &hwp_model::OpaqueRecord) -> RecordNode {
+    RecordNode {
+        tag: o.tag,
+        data: o.data.clone(),
+        children: o.children.iter().map(opaque_to_record_node).collect(),
+    }
 }
 
 pub(crate) fn parse_generic(
@@ -1042,6 +1090,34 @@ fn subtree_has_paragraphs(node: &RecordNode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule B20 (#633): object-common attribute words Hancom saved, each paired one to one
+    /// with the `textWrap` of the same object in the matching HWPX save.
+    /// 0x0c2a2311: genuine pair `equation-ampersand-groundtruth` (equations, TOP_AND_BOTTOM).
+    /// 0x040a4108, 0x042a4108, 0x044a4108: Hancom resave of probe `wrap.hwpx` (pictures,
+    /// SQUARE, TOP_AND_BOTTOM, BEHIND_TEXT). 0x046a4000, 0x046a4310: Hancom resave of probe
+    /// `floats2.hwpx` (drawing rects, IN_FRONT_OF_TEXT); 0x246a4000: the same resave's pictures.
+    #[test]
+    fn text_wrap_codes_follow_hancom_saved_attributes() {
+        use hwp_model::TextWrap;
+        for (attr, wrap) in [
+            (0x0c2a_2311, TextWrap::TopAndBottom),
+            (0x040a_4108, TextWrap::Square),
+            (0x042a_4108, TextWrap::TopAndBottom),
+            (0x044a_4108, TextWrap::BehindText),
+            (0x046a_4000, TextWrap::InFrontOfText),
+            (0x046a_4310, TextWrap::InFrontOfText),
+            (0x246a_4000, TextWrap::InFrontOfText),
+        ] {
+            assert_eq!(text_wrap_from_attr(attr), wrap, "{attr:#010x}");
+            assert_eq!(text_wrap_code(wrap), Some((attr >> 21) & 0x7), "{wrap:?}");
+        }
+        // Our placement-less default (0x04aa4310) and codes 6-7 have no measured meaning.
+        assert_eq!(text_wrap_from_attr(0x04aa_4310), TextWrap::Hwp5Code(5));
+        assert_eq!(text_wrap_from_attr(7 << 21), TextWrap::Hwp5Code(7));
+        assert_eq!(text_wrap_code(TextWrap::Tight), None);
+        assert_eq!(text_wrap_code(TextWrap::Through), None);
+    }
 
     /// GE-9: 부유 그림의 세로/가로 오프셋·z-order를 개체 공통 속성(표 69)에서
     /// 실값으로 승계한다(이전엔 전부 0 하드코딩 → 좌상단 뭉침).

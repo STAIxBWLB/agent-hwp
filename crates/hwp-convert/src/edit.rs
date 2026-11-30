@@ -2336,10 +2336,15 @@ pub fn clone_table(
     // Object identity: patch the gso common instance id (common_data @32) or,
     // for hwpx-sourced tables, bump the placement z-order so the writer's
     // `0x5000_0000 | z_order` synthesis cannot collide with the source.
-    let mut next_obj = doc_max_object_id(doc)
-        .checked_add(1)
-        .ok_or_else(|| "개체 id 오버플로".to_string())?
-        .max(1);
+    // The document as it was before the insert: a jumped counter avoids its IDs (rule B20).
+    let before = std::slice::from_ref(&*doc);
+    let mut next_obj = crate::object_id_alloc::ObjectIdAllocator::new(
+        doc_max_object_id(doc)
+            .checked_add(1)
+            .ok_or_else(|| "개체 id 오버플로".to_string())?
+            .max(1),
+        before,
+    );
     let mut next_z = doc_max_table_z_order(doc).saturating_add(1);
     remap_clone_object_ids(&mut clone, &mut next_obj, &mut next_z)?;
     validate_table_invariants(&clone)?;
@@ -2713,14 +2718,11 @@ fn max_table_z_order_in_para(para: &Paragraph, max: &mut i32) {
 /// writer fallback, unchanged here.
 fn remap_clone_object_ids(
     table: &mut hwp_model::Table,
-    next_id: &mut u32,
+    next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
 ) -> Result<(), String> {
     if !table.common_data.is_empty() {
-        let id = *next_id;
-        *next_id = next_id
-            .checked_add(1)
-            .ok_or_else(|| "개체 id 오버플로".to_string())?;
+        let id = next_id.take()?;
         if table.common_data.len() >= 36 {
             table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         }
@@ -2746,7 +2748,7 @@ fn remap_clone_object_ids(
 
 fn remap_clone_object_ids_in_para(
     para: &mut Paragraph,
-    next_id: &mut u32,
+    next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
 ) -> Result<(), String> {
     for ctrl in &mut para.controls {
@@ -2754,11 +2756,7 @@ fn remap_clone_object_ids_in_para(
             Control::Table(t) => remap_clone_object_ids(t, next_id, next_z)?,
             Control::Picture(pic) => {
                 if pic.common_data.len() >= 36 {
-                    let id = *next_id;
-                    *next_id = next_id
-                        .checked_add(1)
-                        .ok_or_else(|| "개체 id 오버플로".to_string())?;
-                    pic.common_data[32..36].copy_from_slice(&id.to_le_bytes());
+                    next_id.assign_picture(pic)?;
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
@@ -3895,6 +3893,57 @@ mod tests {
         };
         assert_eq!(cap_id(tables[0]), 7, "source caption object untouched");
         assert_eq!(cap_id(tables[1]), 8, "clone caption object remapped");
+    }
+
+    /// Rule B20 (#633): a clone renumbers the pictures inside the table from the document's
+    /// maximum ID. A foreign header must not land in the generated range and start passing the
+    /// stamp check; the root table takes its ID first, and the jump skips IDs the document holds.
+    #[test]
+    fn clone_table_keeps_a_foreign_picture_header_out_of_the_generated_range() {
+        use crate::object_id_alloc::JUMP_TARGET;
+        use crate::object_id_alloc::tests::{header_picture, id_of, raw_picture_record};
+        let mut doc = clone_test_doc();
+        with_nth_table(&mut doc, 0, |t| {
+            t.common_data = vec![0u8; 44];
+            t.common_data[32..36].copy_from_slice(&0x3000_00ffu32.to_le_bytes());
+            t.cells[0].paragraphs[0]
+                .controls
+                .push(Control::Picture(header_picture(0x10)));
+        });
+        // Elsewhere in the document: a raw picture record holding JUMP_TARGET.
+        let mut holder = header_picture(0x20);
+        holder.z_order = 9;
+        holder.extras.push(raw_picture_record(JUMP_TARGET));
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Picture(holder));
+        assert_eq!(
+            clone_table(&mut doc, 0, "끝", CloneTextMode::Keep).unwrap(),
+            1
+        );
+        let tables = all_tables(&doc);
+        let id =
+            |t: &hwp_model::Table| u32::from_le_bytes(t.common_data[32..36].try_into().unwrap());
+        let pic = |t: &hwp_model::Table| match &t.cells[0].paragraphs[0].controls[0] {
+            Control::Picture(p) => p.clone(),
+            _ => panic!("cell picture"),
+        };
+        assert_eq!(
+            id(tables[1]),
+            0x3000_0100,
+            "the root table takes main's id first"
+        );
+        let cloned = pic(tables[1]);
+        assert!(
+            !hwp_model::is_hwp5_generated_floating_picture_header(&cloned),
+            "main's 0x3000_0101 would have made it pass"
+        );
+        assert_eq!(
+            id_of(&cloned),
+            JUMP_TARGET + 1,
+            "the held raw record id is skipped"
+        );
+        assert_eq!(id_of(&pic(tables[0])), 0x10, "source untouched");
     }
 
     #[test]

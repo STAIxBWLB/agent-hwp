@@ -250,6 +250,7 @@ fn modeled_picture_doc(record: OpaqueRecord, reference: BinRef) -> Document {
         contrast: 0,
         effect_flags: 0,
         effects_raw: vec![],
+        placement: None,
         caption: None,
         bin_ref: reference,
         extras: vec![record],

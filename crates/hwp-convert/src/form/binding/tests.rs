@@ -185,6 +185,7 @@ fn picture() -> hwp_model::Picture {
         contrast: 0,
         effect_flags: 0,
         effects_raw: vec![],
+        placement: None,
         caption: None,
         bin_ref: hwp_model::BinRef::ItemRef("unused-model-image".into()),
         extras: vec![],

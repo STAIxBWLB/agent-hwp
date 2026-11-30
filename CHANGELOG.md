@@ -138,6 +138,45 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
 
+- A floating picture's position relations, alignment and text wrap now survive reading and writing
+  HWPX and HWP and converting between them. They used to fall back to paragraph-relative, top-left
+  and in front of text. A missing or unknown HWPX name, or an HWP relation or alignment code with no
+  name, keeps that previous output instead of an invented value; an HWP wrap code with no HWPX name
+  is still reported then, for a picture that keeps its native HWP records (without them or a
+  placement, both writers ignore the raw header, as on main). An edited offset on a floating picture
+  with a placement now also survives saving to HWP (a missing JSON offset is 0 there); any other
+  picture read from HWP keeps its stored header, as before. The text wrap crosses formats in the codes Hancom writes (SQUARE, top and
+  bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and an unknown HWP wrap
+  code written to HWPX, become a measured mode and are reported as `text_wrap_unrepresentable`,
+  which `--strict` refuses with advice on keeping the wrap or accepting the change (for `new --from`
+  JSON IR, advice that names the format keeping each kind and warns that `.hwp` output can currently
+  lose a shared image, [#702](https://github.com/STAIxBWLB/agent-hwp/issues/702); the `merge` advice
+  warns that merging `.hwp` inputs to `.hwp` can currently give a picture another image,
+  [#701](https://github.com/STAIxBWLB/agent-hwp/issues/701)). The HWP writer's own placement-less
+  default (its exact generated picture header, with any `placement` unedited) is still written to
+  HWPX as in front of text without a report; an edited relation or alignment on it is reported.
+  When `merge` or table cloning gives a picture a new ID, a picture that wasn't recognized
+  as that default never becomes recognized as it, so its wrap loss stays reported. When they move
+  the default itself out of the generated ID range, it is no longer recognized: strict `convert` and
+  `edit` to `.hwpx` now refuse a picture main accepted without a report. This is deliberate.
+  Workaround: convert without `--strict`, then edit the `.hwpx`. A saved form-binding plan for a
+  document whose floating picture now keeps its placement no longer matches the document's
+  structural fingerprint: run discovery and make the plan again. An edited wrap, relation or
+  alignment on a picture read from `.hwp` now reaches `.hwp` output (it used to be ignored there),
+  and `new --from` refuses, before writing either format, JSON IR whose floating picture holds a
+  relation or alignment outside the named values (commands that only read JSON IR still load it), or an `{"Hwp5Code": n}` that is not the picture's own stored code 4-7, instead of
+  writing it as another wrap. Before writing `.hwp`, `new` also refuses a floating picture whose
+  `placement` the written header cannot hold: an edit inside a header, footer, note, shape, text
+  box or other object read from `.hwp`, or an added, removed or reordered picture there that moves
+  a placed picture off its position (written from its original records; undo the list edit and
+  restore the `placement`), a picture read from `.hwp` whose
+  header is inline, empty or too short (restore it), and an edit that would make
+  a picture's header identical to ahwp's default one (restore it, or use a named wrap). `.hwpx` output
+  refuses the same kind of edit inside an object it copies from its original HWPX XML, such as
+  `hp:container` (undo and restore). Rendering
+  is unchanged (rule B20,
+  [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
+
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG
   and PDF output, for HWPX and HWP5 alike, as Hancom draws and wraps it. It used to run the full
   box width, one left margin left of Hancom's. Footnote and endnote text now starts at the column

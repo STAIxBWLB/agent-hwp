@@ -21,6 +21,7 @@ pub mod header;
 pub mod ids;
 pub mod list;
 pub mod memo;
+pub mod object_ids;
 pub mod opaque;
 pub mod paragraph;
 pub mod preservation;
@@ -31,8 +32,10 @@ pub mod units;
 pub use chart::{Chart, ChartData, ChartKind, ChartLegend, ChartSeries};
 pub use control::{
     BinRef, Caption, CaptionDirection, CaptionSide, Cell, ColumnDef, ContainerBox, Control,
-    Equation, GenericControl, GradientSpec, GsoPlacement, PageDef, ParagraphList, Picture,
-    SECPR_PAGEPR_SLOT, SectionDef, ShapeGeom, ShapeKind, Table, TablePageBreak,
+    Equation, GenericControl, GradientSpec, GsoPlacement, HWP5_GENERATED_FLOATING_PICTURE_ATTR,
+    HWP5_GENERATED_PICTURE_INSTANCE_IDS, PageDef, ParagraphList, Picture, SECPR_PAGEPR_SLOT,
+    SectionDef, ShapeGeom, ShapeKind, Table, TablePageBreak, TextWrap,
+    is_hwp5_generated_floating_picture_header,
 };
 pub use document::{BinStream, DocMeta, Document, Metadata, Section};
 pub use header::{
@@ -40,6 +43,7 @@ pub use header::{
     LANG_COUNT, NumFmt, NumLevel, ParaShape, RawEntry, Style, TabDef, TabItem,
 };
 pub use ids::{BinDataId, BorderFillId, CharShapeId, FaceNameId, ParaShapeId, StyleId};
+pub use object_ids::used_object_ids;
 pub use opaque::OpaqueRecord;
 pub use paragraph::{
     CharKind, Hwp5ParagraphChild, HwpChar, LineSeg, ParaHeaderInfo, Paragraph, char_kind, ctrl_char,

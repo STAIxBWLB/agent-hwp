@@ -140,6 +140,27 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
     Ok((section, warnings))
 }
 
+/// Reads a run-level object captured in `GenericControl::hwpx_raw_xml` back the way the
+/// HWPX writer emits it (rule B20, #633): `in_ctrl` wraps it in `<hp:ctrl>` (the memo
+/// `fieldBegin` capture), otherwise it sits directly in a run. The normal paragraph reader
+/// parses it, so the controls returned are what a `.hwpx` output gives back. Unreadable XML
+/// gives none.
+pub fn read_raw_run_object(raw: &str, in_ctrl: bool) -> Vec<Control> {
+    let xml = if in_ctrl {
+        format!("<hp:p><hp:run><hp:ctrl>{raw}</hp:ctrl></hp:run></hp:p>")
+    } else {
+        format!("<hp:p><hp:run>{raw}</hp:run></hp:p>")
+    };
+    match parse_section(&xml) {
+        Ok((section, _)) => section
+            .paragraphs
+            .into_iter()
+            .flat_map(|p| p.controls)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Consumes one hp:p element.
 fn parse_paragraph(
     reader: &mut XmlReader<'_>,
@@ -272,6 +293,13 @@ fn parse_paragraph(
                         // changes header/body logo stacking.
 
                         picture.z_order = attr_i32(e, "zOrder").unwrap_or(0).max(0) as u32;
+                        // textWrap is a pic start-tag attribute. A missing or unknown value
+                        // drops the placement, so the writers keep main's output instead of
+                        // inventing a wrap the file never had (rule B20, #633).
+                        picture.placement = picture.placement.take().and_then(|mut p| {
+                            p.text_wrap = text_wrap_code(attr(e, "textWrap").as_deref())?;
+                            Some(p)
+                        });
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"gso ");
                         para.controls.push(Control::Picture(picture));
                     }
@@ -1120,6 +1148,53 @@ fn horz_rel_to_code(s: Option<&str>) -> u8 {
     }
 }
 
+/// OWPML `textWrap` -> the named text wrap (rule B20, #633), or None when the value is absent
+/// or unknown.
+fn text_wrap_code(s: Option<&str>) -> Option<hwp_model::TextWrap> {
+    use hwp_model::TextWrap;
+    Some(match s? {
+        "SQUARE" => TextWrap::Square,
+        "TIGHT" => TextWrap::Tight,
+        "THROUGH" => TextWrap::Through,
+        "TOP_AND_BOTTOM" => TextWrap::TopAndBottom,
+        "BEHIND_TEXT" => TextWrap::BehindText,
+        "IN_FRONT_OF_TEXT" => TextWrap::InFrontOfText,
+        _ => return None,
+    })
+}
+
+/// A floating picture's `hp:pos` relations and alignment as HWP5 codes (rule B20, #633), or
+/// None when any of the four is absent or unknown: the writers then keep main's fixed
+/// PARA/PARA TOP/LEFT instead of a default the file never named.
+fn picture_pos_codes(e: &BytesStart<'_>) -> Option<(u8, u8, u8, u8)> {
+    let vert_rel_to = match attr(e, "vertRelTo")?.as_str() {
+        "PAPER" => 0,
+        "PAGE" => 1,
+        "PARA" => 2,
+        _ => return None,
+    };
+    let horz_rel_to = match attr(e, "horzRelTo")?.as_str() {
+        "PAPER" => 0,
+        "PAGE" => 1,
+        "COLUMN" => 2,
+        "PARA" => 3,
+        _ => return None,
+    };
+    let vert_align = match attr(e, "vertAlign")?.as_str() {
+        "TOP" => 0,
+        "CENTER" => 1,
+        "BOTTOM" => 2,
+        _ => return None,
+    };
+    let horz_align = match attr(e, "horzAlign")?.as_str() {
+        "LEFT" => 0,
+        "CENTER" => 1,
+        "RIGHT" => 2,
+        _ => return None,
+    };
+    Some((vert_rel_to, horz_rel_to, vert_align, horz_align))
+}
+
 /// HWPX vertAlign/horzAlign -> hwp5 code (TOP/LEFT=0, CENTER=1, BOTTOM/RIGHT=2).
 fn align_code(s: Option<&str>) -> u8 {
     match s {
@@ -1402,6 +1477,7 @@ fn default_picture() -> hwp_model::Picture {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: None,
         bin_ref: hwp_model::BinRef::ItemRef(String::new()),
         extras: Vec::new(),
@@ -1434,6 +1510,21 @@ fn parse_picture(
 
                         pic.vert_offset = attr_offset_i32(e, "vertOffset").unwrap_or(0);
                         pic.horz_offset = attr_offset_i32(e, "horzOffset").unwrap_or(0);
+                        // Rule B20 (#633): a floating picture keeps its relations and
+                        // alignment, which decide what the offsets are measured from. The
+                        // offsets themselves live only in `vert_offset`/`horz_offset`.
+                        pic.placement = (!pic.treat_as_char)
+                            .then(|| picture_pos_codes(e))
+                            .flatten()
+                            .map(|(vert_rel_to, horz_rel_to, vert_align, horz_align)| {
+                                hwp_model::GsoPlacement {
+                                    vert_rel_to,
+                                    horz_rel_to,
+                                    vert_align,
+                                    horz_align,
+                                    ..Default::default()
+                                }
+                            });
                     }
                     b"img" => {
                         if let Some(item) = attr(e, "binaryItemIDRef") {

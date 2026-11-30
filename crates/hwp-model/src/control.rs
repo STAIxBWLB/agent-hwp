@@ -84,6 +84,13 @@ pub struct Picture {
     /// including flags and payload. Preserved for reporting and future work.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_bytes")]
     pub effects_raw: Vec<u8>,
+    /// Floating placement (relations, alignment) of a picture that is not treated as a
+    /// character: HWP5 object-common attribute (§4.3.9.1), HWPX `hp:pos`. `None` when the
+    /// source carried none (an inline or a synthesized picture, or an HWPX `hp:pos` or
+    /// `textWrap` name that is missing or unknown); the offsets stay in
+    /// `vert_offset`/`horz_offset` either way. Layout does not read it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<GsoPlacement>,
     /// Caption (HWP5: LIST_HEADER after common object properties; HWPX: `<hp:caption>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<Caption>,
@@ -227,6 +234,228 @@ pub struct GsoPlacement {
     pub height: i32,
     /// 바깥 여백 (왼/오른/위/아래).
     pub out_margins: [u16; 4],
+    /// How body text wraps around the object, by name; each format maps its own encoding.
+    ///
+    /// Filled by: the HWPX picture reader (`textWrap` start-tag attribute) and the HWP5 picture
+    /// reader (object-common attribute bits 21-23). Charts, tables, equations and every
+    /// synthesizing constructor leave the default. Used by: the HWP5 picture attribute
+    /// synthesis, the HWPX picture writer and the semantic signature (rule B20, #633). Layout
+    /// does not read it. Not serialized at its default, so JSON IR (and the form-plan structural
+    /// fingerprint that hashes it) stays as before #633 for tables, charts and inline pictures.
+    /// A floating picture's JSON changes anyway, because its placement is now read.
+    #[serde(default, skip_serializing_if = "TextWrap::is_default")]
+    pub text_wrap: TextWrap,
+}
+
+/// The exact HWP5 object-common attribute word the HWP5 writer synthesizes for a floating
+/// picture without a placement: PARA/PARA, TOP/LEFT, wrap code 5 (unchanged from before #633;
+/// GM-7 records Hancom opening it). Recognizers compare against this constant and never
+/// rebuild it from a placement, because a re-read derives the placement from the same word.
+pub const HWP5_GENERATED_FLOATING_PICTURE_ATTR: u32 = 0x04aa_4310;
+
+/// Instance IDs the HWP5 writer assigns to pictures it synthesizes (its allocator's range; the
+/// picture record IDs are these with bit 20 set).
+pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_0000..0x3010_0000;
+
+/// True when `picture.common_data` is byte for byte the object-common header the HWP5 writer
+/// synthesizes for a floating picture without a placement: the attribute word is
+/// [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] (compared with the constant, never rebuilt from a
+/// placement), followed by the picture's own offsets, size and z-order, zero margins, an
+/// instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero field and the description
+/// BSTR, with no trailing bytes, and any `placement` writes back to that same word, so an
+/// edited relation, alignment or wrap does not pass (rule B20, #633).
+///
+/// This checks the header only. The HWP5 writer's full proof
+/// (`hwp5::write::is_materialized_generated_picture`) also rebuilds the picture extras from
+/// the media bytes, which a crate without hwp5 cannot do. The extras do not carry the wrap
+/// mode, so the HWPX writer uses this header check alone to decide whether a code-5 picture
+/// is the writer's own default.
+pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
+    if picture.treat_as_char {
+        return false;
+    }
+    let common = &picture.common_data;
+    let description: Vec<u16> = picture
+        .description
+        .as_deref()
+        .map(|d| d.encode_utf16().collect())
+        .unwrap_or_default();
+    let Ok(description_len) = u16::try_from(description.len()) else {
+        return false;
+    };
+    if common.len() != 42 + description.len() * 2 {
+        return false;
+    }
+    let instance_id = u32::from_le_bytes([common[32], common[33], common[34], common[35]]);
+    if !HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id) {
+        return false;
+    }
+    let mut expected = Vec::with_capacity(common.len());
+    expected.extend_from_slice(&HWP5_GENERATED_FLOATING_PICTURE_ATTR.to_le_bytes());
+    expected.extend_from_slice(&picture.vert_offset.to_le_bytes());
+    expected.extend_from_slice(&picture.horz_offset.to_le_bytes());
+    expected.extend_from_slice(&picture.width.0.to_le_bytes());
+    expected.extend_from_slice(&picture.height.0.to_le_bytes());
+    expected.extend_from_slice(&picture.z_order.to_le_bytes());
+    expected.extend_from_slice(&[0u8; 8]);
+    expected.extend_from_slice(&instance_id.to_le_bytes());
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.extend_from_slice(&description_len.to_le_bytes());
+    for unit in description {
+        expected.extend_from_slice(&unit.to_le_bytes());
+    }
+    // A placement, when present, must also be the default: the HWPX writer writes the JSON
+    // placement, so an edited relation, alignment or wrap is not our default even though the
+    // stored header still is. A missing placement passes.
+    *common == expected
+        && picture.placement.as_ref().is_none_or(|p| {
+            apply_picture_placement(HWP5_GENERATED_FLOATING_PICTURE_ATTR, p)
+                == HWP5_GENERATED_FLOATING_PICTURE_ATTR
+        })
+}
+
+/// Text wrap mode of a floating object (rule B20, #633).
+///
+/// The four named modes are established by Hancom-saved files. Each HWP5 code comes from
+/// object-common attribute bits 21-23 paired with the HWPX `textWrap` of the same object:
+/// SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3. TOP_AND_BOTTOM is also in a
+/// genuine HWP/HWPX pair; the other three come from Hancom resaves of our probes. TIGHT and
+/// THROUGH are OWPML names with no measured HWP5 code (Hancom stored both as SQUARE), and HWP5
+/// codes 4-7 have no measured meaning: those are kept as read and never treated as a named mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextWrap {
+    #[default]
+    Square,
+    TopAndBottom,
+    BehindText,
+    InFrontOfText,
+    /// OWPML `TIGHT`: no measured HWP5 code.
+    Tight,
+    /// OWPML `THROUGH`: no measured HWP5 code.
+    Through,
+    /// An HWP5 code 4-7 with no measured meaning, kept as read.
+    Hwp5Code(u8),
+}
+
+impl TextWrap {
+    /// The serde skip predicate: true for the default (SQUARE).
+    pub fn is_default(&self) -> bool {
+        *self == TextWrap::default()
+    }
+}
+
+/// The relation and alignment codes a floating picture's placement may hold (rule B20, #633):
+/// exactly the ones both readers produce. The HWPX reader names vertical PAPER/PAGE/PARA (0-2),
+/// horizontal PAPER/PAGE/COLUMN/PARA (0-3) and alignment TOP/LEFT, CENTER, BOTTOM/RIGHT (0-2);
+/// the HWP5 reader keeps a placement only within the same ranges and drops it otherwise. JSON
+/// IR is checked against this by `new` before it writes either format, so the writers never
+/// see another value.
+pub fn picture_relations_named(p: &GsoPlacement) -> bool {
+    p.vert_rel_to <= 2 && p.horz_rel_to <= 3 && p.vert_align <= 2 && p.horz_align <= 2
+}
+
+/// Object-common attribute bits (§4.3.9.1 table 70) a floating picture's placement owns:
+/// vertical relation 3-4, vertical alignment 5-7, horizontal relation 8-9, horizontal
+/// alignment 10-12 and text wrap 21-23.
+pub const PICTURE_PLACEMENT_ATTR_BITS: u32 = 0x1ff8 | (0x7 << 21);
+
+/// The HWP5 wrap code a text wrap is stored as, or None for a mode with no measured HWP5 code
+/// (TIGHT, THROUGH). Codes 0-3 are the ones Hancom writes (rule B20, #633); `Hwp5Code(n)` is a
+/// code kept as read and is stored as is.
+pub fn hwp5_wrap_code(wrap: TextWrap) -> Option<u32> {
+    match wrap {
+        TextWrap::Square => Some(0),
+        TextWrap::TopAndBottom => Some(1),
+        TextWrap::BehindText => Some(2),
+        TextWrap::InFrontOfText => Some(3),
+        TextWrap::Hwp5Code(code) => Some(u32::from(code & 0x7)),
+        TextWrap::Tight | TextWrap::Through => None,
+    }
+}
+
+/// The text wrap stored in attribute bits 21-23 (the inverse of [`hwp5_wrap_code`]).
+pub fn hwp5_wrap_from_attr(attr: u32) -> TextWrap {
+    match (attr >> 21) & 0x7 {
+        0 => TextWrap::Square,
+        1 => TextWrap::TopAndBottom,
+        2 => TextWrap::BehindText,
+        3 => TextWrap::InFrontOfText,
+        code => TextWrap::Hwp5Code(code as u8),
+    }
+}
+
+/// The placement the HWP5 reader derives for a picture from its object-common bytes (rule
+/// B20, #633): none for an inline picture (bit 0), a header shorter than the 24-byte fixed part,
+/// or a relation or alignment code with no name. The reader and the `.hwp` check for pictures
+/// kept as raw records both call this, so they cannot drift apart.
+pub fn picture_placement_from_common_data(common: &[u8]) -> Option<GsoPlacement> {
+    if common.len() < 24 {
+        return None;
+    }
+    let attr = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
+    if attr & 1 != 0 {
+        return None;
+    }
+    picture_placement_from_attr(attr)
+}
+
+/// The object-common bytes the HWP5 writer emits for a picture that has its own header
+/// (`common_data` non-empty), rule B20 (#633). Only a floating picture with a `placement`
+/// takes its position from the JSON: its offsets are written (@4 vertical, @8 horizontal; a
+/// missing JSON offset is 0, its JSON default) and, when `with_placement` is set, its
+/// placement is applied to the attribute word. Any other picture (inline, or floating without
+/// a `placement`) keeps `common_data` unchanged, as on main. The writer and the `.hwp` check in
+/// `new` both call this; the check passes `with_placement: false` for the header before the
+/// edit, so both sides carry the same offsets. An empty `common_data` gives an empty result:
+/// the writer then builds a minimal header of its own.
+pub fn hwp5_picture_header(picture: &Picture, with_placement: bool) -> Vec<u8> {
+    let mut common = picture.common_data.clone();
+    let Some(placement) = picture
+        .placement
+        .as_ref()
+        .filter(|_| !picture.treat_as_char)
+    else {
+        return common;
+    };
+    if common.len() >= 12 {
+        common[4..8].copy_from_slice(&picture.vert_offset.to_le_bytes());
+        common[8..12].copy_from_slice(&picture.horz_offset.to_le_bytes());
+    }
+    if with_placement && common.len() >= 4 {
+        let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
+        let applied = apply_picture_placement(word, placement);
+        common[..4].copy_from_slice(&applied.to_le_bytes());
+    }
+    common
+}
+
+/// The placement the HWP5 reader derives from a floating picture's attribute word: its
+/// relations, alignment and wrap, or None when a relation or alignment code is outside
+/// [`picture_relations_named`] (rule B20, #633).
+pub fn picture_placement_from_attr(attr: u32) -> Option<GsoPlacement> {
+    let p = GsoPlacement {
+        vert_rel_to: ((attr >> 3) & 0x3) as u8,
+        horz_rel_to: ((attr >> 8) & 0x3) as u8,
+        vert_align: ((attr >> 5) & 0x7) as u8,
+        horz_align: ((attr >> 10) & 0x7) as u8,
+        text_wrap: hwp5_wrap_from_attr(attr),
+        ..Default::default()
+    };
+    picture_relations_named(&p).then_some(p)
+}
+
+/// Writes a floating picture's relations, alignment and wrap into an attribute word and leaves
+/// every other bit as it was (rule B20, #633). TIGHT and THROUGH have no HWP5 code and are
+/// stored as SQUARE (what Hancom stored for both); the caller reports that. For a word the
+/// reader derived `p` from, the result is the same word.
+pub fn apply_picture_placement(attr: u32, p: &GsoPlacement) -> u32 {
+    let wrap = hwp5_wrap_code(p.text_wrap).unwrap_or(0);
+    (attr & !PICTURE_PLACEMENT_ATTR_BITS)
+        | ((wrap & 0x7) << 21)
+        | (u32::from(p.vert_rel_to & 0x3) << 3)
+        | (u32::from(p.vert_align & 0x7) << 5)
+        | (u32::from(p.horz_rel_to & 0x3) << 8)
+        | (u32::from(p.horz_align & 0x7) << 10)
 }
 
 impl GsoPlacement {
@@ -780,6 +1009,57 @@ pub struct ParagraphList {
 mod tests {
     use super::{Cell, GsoPlacement, Table, TablePageBreak};
     use crate::units::HwpUnit;
+
+    /// Rule B20 (#633): an unedited native picture stays byte-identical. For every combination
+    /// of the placement bits (3-12 and 21-23: 2^13 words), reading the word with the reader's
+    /// rules (its filter included) and applying the result gives back the same word, with the
+    /// other bits set and clear. A word the filter drops has no placement, and the writer keeps
+    /// it as is.
+    #[test]
+    fn applying_the_read_placement_keeps_every_word() {
+        let mut kept = 0;
+        for others in [0u32, !super::PICTURE_PLACEMENT_ATTR_BITS] {
+            for combo in 0u32..(1 << 13) {
+                let placement_bits = ((combo & 0x3ff) << 3) | ((combo >> 10) << 21);
+                let word = others | placement_bits;
+                if let Some(p) = super::picture_placement_from_attr(word) {
+                    assert_eq!(
+                        super::apply_picture_placement(word, &p),
+                        word,
+                        "{word:#010x}"
+                    );
+                    kept += 1;
+                }
+            }
+        }
+        // 3 vertical relations x 4 horizontal x 3 x 3 alignments x 8 wraps, twice.
+        assert_eq!(kept, 2 * 3 * 4 * 3 * 3 * 8);
+    }
+
+    /// Rule B20 (#633): a default (SQUARE) wrap is not serialized, so a table's JSON IR and the
+    /// form-plan fingerprint that hashes it stay as before; any other wrap round-trips.
+    #[test]
+    fn a_default_text_wrap_is_not_serialized_and_others_round_trip() {
+        let json = serde_json::to_value(GsoPlacement::default()).unwrap();
+        assert!(
+            json.get("text_wrap").is_none(),
+            "default wrap must not be serialized: {json}"
+        );
+        for wrap in [
+            super::TextWrap::Square,
+            super::TextWrap::TopAndBottom,
+            super::TextWrap::Tight,
+            super::TextWrap::Hwp5Code(6),
+        ] {
+            let placement = GsoPlacement {
+                text_wrap: wrap,
+                ..Default::default()
+            };
+            let text = serde_json::to_string(&placement).unwrap();
+            let back: GsoPlacement = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, placement, "{text}");
+        }
+    }
 
     /// Locks the model accessors to the serialized attribute mappings.
     #[test]

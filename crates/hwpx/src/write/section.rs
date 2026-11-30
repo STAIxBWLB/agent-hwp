@@ -19,6 +19,42 @@ use crate::write::templates::{color_attr, esc};
 // HWP5 range-tag record id (한글문서파일형식 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
 
+/// How the section writer emits a Generic whose `hwpx_raw_xml` is set (rule B20, #633),
+/// following its match arms in order: `Some(in_ctrl)` when the captured XML is copied as is
+/// (a memo `fieldBegin` inside `<hp:ctrl>`, a chart capture, or the final pass-through arm,
+/// e.g. `hp:container`), `None` when an earlier arm writes the control from the IR. The `.hwpx`
+/// check in `new` uses this to know which pictures `.hwpx` output takes from the raw XML.
+pub fn writes_hwpx_raw_xml(g: &hwp_model::GenericControl) -> Option<bool> {
+    g.hwpx_raw_xml.as_ref()?;
+    let id = &g.ctrl_id;
+    if id == b"cold" || id == b"head" || id == b"foot" {
+        return None;
+    }
+    if *id == *b"%unk" && hwp_convert::memo_raw_ids(g).is_some() {
+        return Some(true);
+    }
+    if hwp_convert::field::is_memo_anchor(g)
+        || hwp_convert::field::is_field_ctrl_id(id)
+        || id == b"bokm"
+        || (id == b"pgnp" && g.data.len() >= 12)
+        || (id == b"pghd" && g.data.len() >= 4)
+        || (id == b"nwno" && g.data.len() >= 6)
+        || id == b"atno"
+        || id == b"gso "
+        || id == b"fn  "
+        || id == b"en  "
+    {
+        return None;
+    }
+    if g.chart.is_some() {
+        return Some(false);
+    }
+    if g.equation.is_some() {
+        return None;
+    }
+    Some(false)
+}
+
 /// 동봉할 바이너리(이미지) 수집기.
 #[derive(Default)]
 pub struct BinCollector {
@@ -1479,6 +1515,39 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
     }
 }
 
+/// True when a picture read from HWP5 carries exactly the object-common header the HWP5
+/// writer synthesizes for a placement-less floating picture
+/// ([`hwp_model::is_hwp5_generated_floating_picture_header`]), with any `placement` matching
+/// it. Main wrote such a picture as
+/// IN_FRONT_OF_TEXT, so it is not a reported wrap loss (rule B20, #633). The picture extras are
+/// not compared: rebuilding them needs hwp5, and they do not carry the wrap mode.
+fn is_hwp5_default_floating_picture(pic: &hwp_model::Picture) -> bool {
+    hwp_model::is_hwp5_generated_floating_picture_header(pic)
+}
+
+/// True when a floating picture read from HWP5 carries a wrap code with no HWPX name (4-7,
+/// rule B20, #633), which HWPX output writes as IN_FRONT_OF_TEXT and so must report. The code
+/// comes from the read placement, or, when the reader kept none because a relation or
+/// alignment code has no name, from the object-common attribute word itself (bits 21-23).
+/// The word counts only for a picture that still has its native records (`extras`), the same
+/// rule the HWP5 writer uses: without `extras` it builds a new header and ignores
+/// `common_data`. So a picture with neither `extras` nor `placement` (hand-edited JSON IR) is
+/// written as on main by both writers, with no report. Every reader and edit path that keeps a
+/// native picture keeps its `extras`. The HWP5 writer's own default is exempt.
+fn hwp5_wrap_loss(pic: &hwp_model::Picture) -> bool {
+    let unnamed = match pic.placement.as_ref().map(|p| p.text_wrap) {
+        Some(hwp_model::TextWrap::Hwp5Code(_)) => true,
+        Some(_) => false,
+        None => {
+            !pic.extras.is_empty()
+                && pic.common_data.get(..4).is_some_and(|b| {
+                    (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 21) & 0x7 >= 4
+                })
+        }
+    };
+    unnamed && !is_hwp5_default_floating_picture(pic)
+}
+
 /// Hancom macOS reads the chart data from the package path in chartIDRef.
 fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
     let placement = &chart.placement;
@@ -2400,9 +2469,42 @@ fn write_picture(
             pos_offset(pic.horz_offset),
             pic.z_order,
         );
+        // Rule B20 (#633): keep the source relations; PARA/PARA TOP/LEFT when none were read.
+        let placement = pic.placement.clone().unwrap_or(hwp_model::GsoPlacement {
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            ..Default::default()
+        });
+        // No placement keeps the writer's IN_FRONT_OF_TEXT stamp convention (rule B20, #633).
+        // An HWP5 wrap code with no measured meaning gets that stamp too and is reported,
+        // except our own placement-less HWP5 default, which main wrote the same way.
+        if hwp5_wrap_loss(pic) {
+            report.loss(
+                PreservationCode::TextWrapUnrepresentable,
+                PreservationResourceKind::Control,
+                PreservationDisposition::Unrepresentable,
+                1,
+            );
+        }
+        let wrap = match pic.placement.as_ref().map(|p| p.text_wrap) {
+            Some(hwp_model::TextWrap::Square) => "SQUARE",
+            Some(hwp_model::TextWrap::Tight) => "TIGHT",
+            Some(hwp_model::TextWrap::Through) => "THROUGH",
+            Some(hwp_model::TextWrap::TopAndBottom) => "TOP_AND_BOTTOM",
+            Some(hwp_model::TextWrap::BehindText) => "BEHIND_TEXT",
+            Some(hwp_model::TextWrap::Hwp5Code(_) | hwp_model::TextWrap::InFrontOfText) | None => {
+                "IN_FRONT_OF_TEXT"
+            }
+        };
+        let (vrel, hrel, valign, halign) = (
+            vert_rel_to_name(placement.vert_rel_to),
+            horz_rel_to_name(placement.horz_rel_to),
+            vert_align_name(placement.vert_align),
+            horz_align_name(placement.horz_align),
+        );
         let _ = write!(
             out,
-            r##"<hp:pic id="{id}" zOrder="{zorder}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/><hp:flip horizontal="{flip_h}" vertical="{flip_v}"/><hp:rotationInfo angle="{angle}" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="{item}" bright="{}" contrast="{}" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/></hp:imgRect><hp:imgClip left="{cl}" right="{cr}" top="{ct}" bottom="{cb}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="{w}" dimheight="{h}"/><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="{voff}" horzOffset="{hoff}"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>{caption_xml}{description}</hp:pic>"##,
+            r##"<hp:pic id="{id}" zOrder="{zorder}" numberingType="PICTURE" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/><hp:flip horizontal="{flip_h}" vertical="{flip_v}"/><hp:rotationInfo angle="{angle}" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="{item}" bright="{}" contrast="{}" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/></hp:imgRect><hp:imgClip left="{cl}" right="{cr}" top="{ct}" bottom="{cb}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="{w}" dimheight="{h}"/><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="{vrel}" horzRelTo="{hrel}" vertAlign="{valign}" horzAlign="{halign}" vertOffset="{voff}" horzOffset="{hoff}"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>{caption_xml}{description}</hp:pic>"##,
             w / 2,
             h / 2,
             brightness,

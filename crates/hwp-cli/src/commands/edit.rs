@@ -5777,6 +5777,77 @@ fn canonical_document(
                     }
                 }
                 hwp_model::Control::Picture(picture) => {
+                    // Decided on the original header, before anything below clears or rewrites
+                    // common_data: the HWPX writer exempts exactly these pictures from the wrap
+                    // loss and writes their HWP5 code 5 as IN_FRONT_OF_TEXT (rule B20, #633).
+                    let hwpx_writes_own_default =
+                        hwp_model::is_hwp5_generated_floating_picture_header(picture);
+                    // Rule B20 (#633): only relations, alignment and wrap are placement
+                    // semantics (offsets, size and z-order are compared on the Picture
+                    // itself).
+                    picture.placement = picture
+                        .placement
+                        .take()
+                        .filter(|_| !picture.treat_as_char)
+                        .map(|p| hwp_model::GsoPlacement {
+                            vert_rel_to: p.vert_rel_to,
+                            horz_rel_to: p.horz_rel_to,
+                            vert_align: p.vert_align,
+                            horz_align: p.horz_align,
+                            text_wrap: p.text_wrap,
+                            ..Default::default()
+                        });
+                    // No placement means each writer's own floating default, which reads back
+                    // as a placement. HWP5: the read placement is that default only when the
+                    // stored attribute word is exactly the writer's constant and the rest of
+                    // the generated scaffolding matches; the predicate is run with no
+                    // placement, so its expected word is the constant, never rebuilt from the
+                    // placement read out of the same word. HWPX: the writer stamps PARA/PARA
+                    // TOP/LEFT IN_FRONT_OF_TEXT, so an absent placement means that.
+                    if !picture.treat_as_char {
+                        match target {
+                            Some(SemanticTarget::Hwp) => {
+                                let default_word = picture.common_data.get(..4).is_some_and(|b| {
+                                    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                                        == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
+                                });
+                                if default_word
+                                    && source_doc.resolve_bin(&picture.bin_ref).is_some_and(
+                                        |bytes| {
+                                            let mut probe = picture.clone();
+                                            probe.placement = None;
+                                            hwp5::write::is_materialized_generated_picture(
+                                                &probe, bytes,
+                                            )
+                                        },
+                                    )
+                                {
+                                    picture.placement = None;
+                                }
+                            }
+                            Some(SemanticTarget::Hwpx) if picture.placement.is_none() => {
+                                picture.placement = Some(hwp_model::GsoPlacement {
+                                    vert_rel_to: 2,
+                                    horz_rel_to: 3,
+                                    text_wrap: hwp_model::TextWrap::InFrontOfText,
+                                    ..Default::default()
+                                });
+                            }
+                            // Our own HWP5 default read from .hwp: the HWPX writer stamps its
+                            // code 5 as IN_FRONT_OF_TEXT without a loss, decided by the same
+                            // header check. Only the wrap changes; relations, alignment,
+                            // offsets and size stay compared. Any other code 4-7 picture keeps
+                            // its code and is refused through the loss report instead.
+                            Some(SemanticTarget::Hwpx) if hwpx_writes_own_default => {
+                                if let Some(p) = picture.placement.as_mut()
+                                    && p.text_wrap == hwp_model::TextWrap::Hwp5Code(5)
+                                {
+                                    p.text_wrap = hwp_model::TextWrap::InFrontOfText;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if let Some(bytes) = source_doc.resolve_bin(&picture.bin_ref) {
                         let writer_generated = matches!(target, Some(SemanticTarget::Hwp))
                             && hwp5::write::is_materialized_generated_picture(picture, bytes);
@@ -7203,6 +7274,7 @@ mod tests {
                     contrast: 0,
                     effect_flags: 0,
                     effects_raw: Vec::new(),
+                    placement: None,
                     caption,
                     bin_ref: hwp_model::BinRef::ItemRef("caption-owner.png".into()),
                     extras: Vec::new(),
@@ -8381,6 +8453,7 @@ mod tests {
                     contrast: 0,
                     effect_flags: 0,
                     effects_raw: Vec::new(),
+                    placement: None,
                     caption: None,
                     bin_ref: hwp_model::BinRef::ItemRef("first.png".to_string()),
                     extras: Vec::new(),
@@ -9050,6 +9123,7 @@ mod tests {
         for code in [
             Code::OpaqueControlUnrepresentable,
             Code::ImageFillUnrepresentable,
+            Code::TextWrapUnrepresentable,
             Code::GsoShapeUnrepresentable,
             Code::GsoHeaderUnrepresentable,
             Code::BinaryAssetRemoved,
@@ -9636,6 +9710,146 @@ mod tests {
             picture.common_data[0] ^= 1
         });
         assert_ne!(signature(&source), signature(&changed_scaffolding));
+
+        // Rule B20 (#633): the placement-less default normalizes only for the exact writer
+        // word. A re-read derives the placement from the stored word, so each change below
+        // edits the word and the read placement together, as a reader would see it. None
+        // may compare equal to the placement-less source.
+        let reread_as = |doc: &mut hwp_model::Document, word: u32| {
+            mutate_picture(doc, &|picture| {
+                picture.common_data[..4].copy_from_slice(&word.to_le_bytes());
+                let placement = picture.placement.get_or_insert_with(Default::default);
+                placement.vert_rel_to = ((word >> 3) & 0x3) as u8;
+                placement.vert_align = ((word >> 5) & 0x7) as u8;
+                placement.horz_rel_to = ((word >> 8) & 0x3) as u8;
+                placement.horz_align = ((word >> 10) & 0x7) as u8;
+                placement.text_wrap = hwp5::body_text::text_wrap_from_attr(word);
+            });
+        };
+        let default_word = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR;
+        let mut same = changed_media.clone();
+        same.bin_streams[0].data[0] ^= 0xff;
+        reread_as(&mut same, default_word);
+        assert_eq!(
+            signature(&source),
+            signature(&same),
+            "the exact writer word is the placement-less default"
+        );
+        for (what, word) in [
+            (
+                "wrap IN_FRONT_OF_TEXT",
+                (default_word & !(0x7 << 21)) | (3 << 21),
+            ),
+            ("wrap SQUARE", default_word & !(0x7 << 21)),
+            (
+                "vertical relation PAGE",
+                (default_word & !(0x3 << 3)) | (1 << 3),
+            ),
+            (
+                "horizontal relation PAGE",
+                (default_word & !(0x3 << 8)) | (1 << 8),
+            ),
+            ("vertical alignment CENTER", default_word | (1 << 5)),
+            ("horizontal alignment RIGHT", default_word | (2 << 10)),
+            ("flow-with-text bit 13", default_word | (1 << 13)),
+        ] {
+            let mut changed = same.clone();
+            reread_as(&mut changed, word);
+            assert_ne!(
+                signature(&source),
+                signature(&changed),
+                "{what} ({word:#010x}) must not normalize to the placement-less default"
+            );
+        }
+        let mut changed_extras = same.clone();
+        mutate_picture(&mut changed_extras, &|picture| {
+            picture.extras.push(hwp_model::OpaqueRecord {
+                tag: 0x4c,
+                data: vec![1, 2, 3],
+                children: Vec::new(),
+            })
+        });
+        assert_ne!(
+            signature(&source),
+            signature(&changed_extras),
+            "edited extras must not normalize to the placement-less default"
+        );
+
+        // Rule B20 (#633), HWPX output: the HWP5 writer's exact default reads back with code 5
+        // and the HWPX writer stamps it IN_FRONT_OF_TEXT, so the semantic check expects that.
+        // Each document is compared with a copy of itself whose only change is that stamp, so a
+        // check that stamped every HWP5 code, or ignored the header, fails here.
+        let hwpx =
+            |doc: &hwp_model::Document| semantic_signature_for(doc, Some(SemanticTarget::Hwpx));
+        assert_eq!(
+            hwpx(&same),
+            hwpx(&stamped_as_in_front(&same)),
+            "our exact default is IN_FRONT_OF_TEXT in HWPX"
+        );
+        for code in [4u32, 6, 7] {
+            let mut foreign = same.clone();
+            reread_as(&mut foreign, (default_word & !(0x7 << 21)) | (code << 21));
+            assert_ne!(
+                hwpx(&foreign),
+                hwpx(&stamped_as_in_front(&foreign)),
+                "foreign code {code} must not project to IN_FRONT_OF_TEXT"
+            );
+        }
+        let mut foreign_header = same.clone();
+        mutate_picture(&mut foreign_header, &|picture| picture.common_data[24] = 1);
+        assert_ne!(
+            hwpx(&foreign_header),
+            hwpx(&stamped_as_in_front(&foreign_header)),
+            "a same-word foreign header keeps code 5"
+        );
+        // An edited offset leaves common_data behind the Picture, so the header no longer
+        // matches: the writer reports the loss and the check keeps code 5.
+        let mut moved = same.clone();
+        mutate_picture(&mut moved, &|p| p.vert_offset += 1);
+        assert_ne!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&moved)),
+            "an edited offset is not our default"
+        );
+        // A relation changed only in the placement keeps the stored header, but the HWPX writer
+        // writes the JSON placement, so it is not our default: code 5 stays in the signature,
+        // as the writer reports it, and the relation itself is still compared.
+        let mut moved = same.clone();
+        mutate_picture(&mut moved, &|p| {
+            p.placement.as_mut().unwrap().vert_rel_to = 1
+        });
+        assert_ne!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&moved)),
+            "edited relation: code 5 is kept, not projected"
+        );
+        assert_ne!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&same)),
+            "the edited relation must still be compared"
+        );
+    }
+
+    /// The same document with every floating picture's HWP5 wrap code (any of them) written as
+    /// IN_FRONT_OF_TEXT, nothing else changed.
+    fn stamped_as_in_front(doc: &hwp_model::Document) -> hwp_model::Document {
+        let mut out = doc.clone();
+        for picture in out.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .filter_map(|control| match control {
+                hwp_model::Control::Picture(picture) => Some(picture),
+                _ => None,
+            })
+        {
+            if let Some(p) = picture.placement.as_mut()
+                && matches!(p.text_wrap, hwp_model::TextWrap::Hwp5Code(_))
+            {
+                p.text_wrap = hwp_model::TextWrap::InFrontOfText;
+            }
+        }
+        out
     }
 
     /// #259 review: a seal is measured only when every face matched the requested family

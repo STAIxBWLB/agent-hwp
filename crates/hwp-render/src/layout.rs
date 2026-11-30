@@ -7360,6 +7360,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("shared-image".to_string()),
             extras: Vec::new(),
@@ -7392,6 +7393,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0x1, // Shadow effect.
             effects_raw: vec![1, 0, 0, 0],
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("fx-image".to_string()),
             extras: Vec::new(),
@@ -7500,6 +7502,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("one-byte-image".to_string()),
             extras: Vec::new(),

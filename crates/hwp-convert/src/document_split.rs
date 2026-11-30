@@ -1965,6 +1965,7 @@ mod tests {
                 contrast: 0,
                 effect_flags: 0,
                 effects_raw: Vec::new(),
+                placement: None,
                 caption: None,
                 bin_ref: BinRef::ItemRef(reference.to_string()),
                 extras: Vec::new(),

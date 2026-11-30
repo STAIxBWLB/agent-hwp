@@ -1628,3 +1628,221 @@ fn rewrite_repairs_an_unterminated_paragraph_in_an_unedited_section() {
         report.warnings
     );
 }
+
+/// Rule B20 (#633): a synthesized floating picture keeps its relations and alignment in the
+/// object-common attribute (HWP 5.0 §4.3.9.1), so its offsets stay measured from the same frame.
+#[test]
+fn synthesized_floating_picture_keeps_its_relations() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("hwp5-float-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([0, 0, 0, 13]);
+    png.extend(b"IHDR");
+    png.extend(16u32.to_be_bytes());
+    png.extend(16u32.to_be_bytes());
+    png.extend([0u8; 8]);
+    std::fs::File::create(dir.join("f.png"))
+        .unwrap()
+        .write_all(&png)
+        .unwrap();
+    let mut doc = hwp_convert::from_markdown_with(
+        "![alt](f.png)\n",
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&dir),
+            preset: None,
+            ..Default::default()
+        },
+    );
+    let mut found = false;
+    for paragraph in &mut doc.sections[0].paragraphs {
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Picture(picture) = control {
+                picture.treat_as_char = false;
+                picture.placement = Some(hwp_model::GsoPlacement {
+                    vert_rel_to: 1,
+                    horz_rel_to: 2,
+                    vert_align: 2,
+                    horz_align: 1,
+                    ..Default::default()
+                });
+                found = true;
+            }
+        }
+    }
+    assert!(found, "markdown image must import as a picture");
+    let out = tmp("float_rel.hwp");
+    hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let got = reread.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            hwp_model::Control::Picture(pic) => pic.placement.clone(),
+            _ => None,
+        })
+        .expect("floating picture placement");
+    assert_eq!(
+        (
+            got.vert_rel_to,
+            got.horz_rel_to,
+            got.vert_align,
+            got.horz_align
+        ),
+        (1, 2, 2, 1)
+    );
+}
+
+/// Rule B20 (#633): an HWPX text wrap reaches the HWP5 object-common attribute as the code
+/// Hancom writes for it (bits 21-23: 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT,
+/// 3 IN_FRONT_OF_TEXT), and reads back as the same mode. Only the wrap bits are checked.
+#[test]
+fn synthesized_floating_picture_writes_hancom_wrap_codes() {
+    use hwp_model::TextWrap;
+    let png = {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend([0, 0, 0, 13]);
+        png.extend(b"IHDR");
+        png.extend(16u32.to_be_bytes());
+        png.extend(16u32.to_be_bytes());
+        png.extend([0u8; 8]);
+        png
+    };
+    let dir = std::env::temp_dir().join(format!("hwp5-float-wrap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.png"), &png).unwrap();
+    for (wrap, code) in [
+        (TextWrap::Square, 0u32),
+        (TextWrap::TopAndBottom, 1),
+        (TextWrap::BehindText, 2),
+        (TextWrap::InFrontOfText, 3),
+    ] {
+        let mut doc = hwp_convert::from_markdown_with(
+            "![alt](f.png)\n",
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&dir),
+                preset: None,
+                ..Default::default()
+            },
+        );
+        for control in doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+        {
+            if let hwp_model::Control::Picture(picture) = control {
+                picture.treat_as_char = false;
+                picture.placement = Some(hwp_model::GsoPlacement {
+                    vert_rel_to: 2,
+                    horz_rel_to: 3,
+                    text_wrap: wrap,
+                    ..Default::default()
+                });
+            }
+        }
+        let out = tmp(&format!("float_wrap_{code}.hwp"));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let mut c = hwp5::Hwp5Container::open(&out).unwrap();
+        let bt = c.read_record_stream("/BodyText/Section0").unwrap();
+        let attr = all_records(&bt, 0x47)
+            .into_iter()
+            .find(|d| d.len() >= 8 && &d[..4] == b" osg")
+            .map(|d| u32::from_le_bytes([d[4], d[5], d[6], d[7]]))
+            .expect("picture CTRL_HEADER");
+        assert_eq!(
+            (attr >> 21) & 0x7,
+            code,
+            "{wrap:?} must be written as Hancom's code {code} (attr {attr:#010x})"
+        );
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let got = reread.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                hwp_model::Control::Picture(pic) => pic.placement.as_ref().map(|p| p.text_wrap),
+                _ => None,
+            });
+        assert_eq!(got, Some(wrap), "{wrap:?} must read back");
+    }
+}
+
+/// Rule B20 (#633): an edited picture offset lives only in `Picture::vert_offset` and
+/// `horz_offset`. Saving to HWP5 writes those into the object-common header, so the edit
+/// survives a save and reload in either format, also from native header bytes.
+#[test]
+fn an_edited_picture_offset_survives_save_and_reload() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("hwp5-float-offset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([0, 0, 0, 13]);
+    png.extend(b"IHDR");
+    png.extend(16u32.to_be_bytes());
+    png.extend(16u32.to_be_bytes());
+    png.extend([0u8; 8]);
+    std::fs::File::create(dir.join("f.png"))
+        .unwrap()
+        .write_all(&png)
+        .unwrap();
+    let mut doc = hwp_convert::from_markdown_with(
+        "![alt](f.png)\n",
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&dir),
+            preset: None,
+            ..Default::default()
+        },
+    );
+    fn for_pictures(d: &mut hwp_model::Document, mut f: impl FnMut(&mut hwp_model::Picture)) {
+        for c in d.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+        {
+            if let hwp_model::Control::Picture(p) = c {
+                f(p);
+            }
+        }
+    }
+    fn offsets(d: &hwp_model::Document) -> Vec<(i32, i32)> {
+        d.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                hwp_model::Control::Picture(p) => Some((p.vert_offset, p.horz_offset)),
+                _ => None,
+            })
+            .collect()
+    }
+    for_pictures(&mut doc, |p| {
+        p.treat_as_char = false;
+        p.placement = Some(hwp_model::GsoPlacement {
+            vert_rel_to: 1,
+            horz_rel_to: 1,
+            ..Default::default()
+        });
+    });
+    // Through HWP5 once, so the edit starts from native common_data bytes.
+    let first = tmp("offset_first.hwp");
+    hwp5::write_document(&doc, &first, &hwp5::WriteOptions::default()).unwrap();
+    let mut native = hwp5::read_document(&first).unwrap().document;
+    let mut native_headers = 0;
+    for_pictures(&mut native, |p| {
+        assert!(p.common_data.len() >= 12, "native header bytes");
+        native_headers += 1;
+        p.vert_offset = 3456;
+        p.horz_offset = 2345;
+    });
+    assert_eq!(native_headers, 1, "one floating picture");
+    let edited = tmp("offset_edited.hwp");
+    hwp5::write_document(&native, &edited, &hwp5::WriteOptions::default()).unwrap();
+    let back = hwp5::read_document(&edited).unwrap().document;
+    assert_eq!(offsets(&back), vec![(3456, 2345)], "HWP5 reloaded");
+    let hwpx_out = dir.join("edited.hwpx");
+    hwpx::write_document(&native, &hwpx_out).unwrap();
+    let back = hwpx::read_document(&hwpx_out).unwrap().document;
+    assert_eq!(offsets(&back), vec![(3456, 2345)], "HWPX reloaded");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -709,6 +709,7 @@ impl<'a> Parser<'a> {
             contrast: info[340] as i8,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             extras: Vec::new(),
         })))
     }
