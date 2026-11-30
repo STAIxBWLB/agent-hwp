@@ -262,7 +262,8 @@ pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_00
 /// [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] (compared with the constant, never rebuilt from a
 /// placement), followed by the picture's own offsets, size and z-order, zero margins, an
 /// instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero field and the description
-/// BSTR, with no trailing bytes (rule B20, #633).
+/// BSTR, with no trailing bytes, and any `placement` writes back to that same word, so an
+/// edited relation, alignment or wrap does not pass (rule B20, #633).
 ///
 /// This checks the header only. The HWP5 writer's full proof
 /// (`hwp5::write::is_materialized_generated_picture`) also rebuilds the picture extras from
@@ -303,7 +304,14 @@ pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
     for unit in description {
         expected.extend_from_slice(&unit.to_le_bytes());
     }
+    // A placement, when present, must also be the default: the HWPX writer writes the JSON
+    // placement, so an edited relation, alignment or wrap is not our default even though the
+    // stored header still is. A missing placement passes.
     *common == expected
+        && picture.placement.as_ref().is_none_or(|p| {
+            apply_picture_placement(HWP5_GENERATED_FLOATING_PICTURE_ATTR, p)
+                == HWP5_GENERATED_FLOATING_PICTURE_ATTR
+        })
 }
 
 /// Text wrap mode of a floating object (rule B20, #633).
@@ -340,7 +348,8 @@ impl TextWrap {
 /// exactly the ones both readers produce. The HWPX reader names vertical PAPER/PAGE/PARA (0-2),
 /// horizontal PAPER/PAGE/COLUMN/PARA (0-3) and alignment TOP/LEFT, CENTER, BOTTOM/RIGHT (0-2);
 /// the HWP5 reader keeps a placement only within the same ranges and drops it otherwise. JSON
-/// IR is checked against this when read, so the writers never see another value.
+/// IR is checked against this by `new` before it writes either format, so the writers never
+/// see another value.
 pub fn picture_relations_named(p: &GsoPlacement) -> bool {
     p.vert_rel_to <= 2 && p.horz_rel_to <= 3 && p.vert_align <= 2 && p.horz_align <= 2
 }

@@ -9811,16 +9811,17 @@ mod tests {
             hwpx(&stamped_as_in_front(&moved)),
             "an edited offset is not our default"
         );
-        // A relation changed only in the placement keeps the header, so the writer still
-        // exempts it and stamps only the wrap; the relation itself is still compared.
+        // A relation changed only in the placement keeps the stored header, but the HWPX writer
+        // writes the JSON placement, so it is not our default: code 5 stays in the signature,
+        // as the writer reports it, and the relation itself is still compared.
         let mut moved = same.clone();
         mutate_picture(&mut moved, &|p| {
             p.placement.as_mut().unwrap().vert_rel_to = 1
         });
-        assert_eq!(
+        assert_ne!(
             hwpx(&moved),
             hwpx(&stamped_as_in_front(&moved)),
-            "edited relation: only the wrap is projected"
+            "edited relation: code 5 is kept, not projected"
         );
         assert_ne!(
             hwpx(&moved),

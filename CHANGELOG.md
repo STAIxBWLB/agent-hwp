@@ -153,8 +153,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   lose a shared image, [#702](https://github.com/STAIxBWLB/agent-hwp/issues/702); the `merge` advice
   warns that merging `.hwp` inputs to `.hwp` can currently give a picture another image,
   [#701](https://github.com/STAIxBWLB/agent-hwp/issues/701)). The HWP writer's own placement-less
-  default (its exact generated picture header) is still written to HWPX as in front of text without
-  a report. When `merge` or table cloning gives a picture a new ID, a picture that wasn't recognized
+  default (its exact generated picture header, with any `placement` unedited) is still written to
+  HWPX as in front of text without a report; an edited relation or alignment on it is reported.
+  When `merge` or table cloning gives a picture a new ID, a picture that wasn't recognized
   as that default never becomes recognized as it, so its wrap loss stays reported. When they move
   the default itself out of the generated ID range, it is no longer recognized: strict `convert` and
   `edit` to `.hwpx` now refuse a picture main accepted without a report. This is deliberate.

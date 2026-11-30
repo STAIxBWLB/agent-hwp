@@ -1517,7 +1517,8 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
 
 /// True when a picture read from HWP5 carries exactly the object-common header the HWP5
 /// writer synthesizes for a placement-less floating picture
-/// ([`hwp_model::is_hwp5_generated_floating_picture_header`]). Main wrote such a picture as
+/// ([`hwp_model::is_hwp5_generated_floating_picture_header`]), with any `placement` matching
+/// it. Main wrote such a picture as
 /// IN_FRONT_OF_TEXT, so it is not a reported wrap loss (rule B20, #633). The picture extras are
 /// not compared: rebuilding them needs hwp5, and they do not carry the wrap mode.
 fn is_hwp5_default_floating_picture(pic: &hwp_model::Picture) -> bool {

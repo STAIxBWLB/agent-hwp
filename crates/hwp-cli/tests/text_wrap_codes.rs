@@ -1771,13 +1771,13 @@ fn new_from_json_tight_with_a_raw_only_picture_follows_the_advice() {
 }
 
 // ── Rule B20 (#633): every wrap, relation and alignment in a floating picture's JSON
-//    placement is written as given, reported as a loss, or refused when the JSON is read. ──
+//    placement is written as given, reported as a loss, or refused by `new` before writing. ──
 
 /// How `new --from <json> -o <out>` ended.
 #[derive(Debug, PartialEq)]
 enum NewOutcome {
-    /// Refused when the JSON was read (`from_json`): an invalid placement value.
-    RefusedOnRead,
+    /// Refused by `new` before writing either format: an invalid placement value.
+    RefusedBeforeWriting,
     /// Refused for `.hwp` because the picture sits in a container kept as raw records.
     RefusedInRawContainer,
     /// Refused through the loss report (`text_wrap_unrepresentable`).
@@ -1804,7 +1804,7 @@ fn new_outcome(json: &std::path::Path, out: &std::path::Path) -> (NewOutcome, St
                 all.contains("해결:"),
                 "the refusal names a next step: {all}"
             );
-            NewOutcome::RefusedOnRead
+            NewOutcome::RefusedBeforeWriting
         } else if all.contains("원래 레코드를 그대로 쓰므로") {
             NewOutcome::RefusedInRawContainer
         } else {
@@ -1889,7 +1889,7 @@ fn named(
 type SetField = fn(&mut GsoPlacement, u8);
 
 /// Every named wrap and `Hwp5Code` 0-8, native and synthesized, to both formats: each case is
-/// refused when read, refused with the loss report, or published so that it reads back exactly
+/// refused before writing, refused with the loss report, or published so that it reads back exactly
 /// as given.
 #[test]
 fn json_placement_wraps_are_written_reported_or_refused() {
@@ -1913,7 +1913,7 @@ fn json_placement_wraps_are_written_reported_or_refused() {
                 let expected = match (wrap, ext) {
                     // A synthesized picture has no code kept as read; a native one keeps only
                     // its own stored code (Square here, code 0).
-                    (TextWrap::Hwp5Code(_), _) => NewOutcome::RefusedOnRead,
+                    (TextWrap::Hwp5Code(_), _) => NewOutcome::RefusedBeforeWriting,
                     (TextWrap::Tight | TextWrap::Through, "hwp") => NewOutcome::RefusedWithLoss,
                     _ => NewOutcome::Published,
                 };
@@ -1962,7 +1962,11 @@ fn json_placement_relations_are_written_or_refused() {
                         let out = temp(&format!("{tag}.{ext}"));
                         let (outcome, all) = new_outcome(&json, &out);
                         if value > last {
-                            assert_eq!(outcome, NewOutcome::RefusedOnRead, "{tag}.{ext}: {all}");
+                            assert_eq!(
+                                outcome,
+                                NewOutcome::RefusedBeforeWriting,
+                                "{tag}.{ext}: {all}"
+                            );
                         } else {
                             assert_eq!(outcome, NewOutcome::Published, "{tag}.{ext}: {all}");
                             let back = read_back_placement(&out).unwrap();
@@ -1986,9 +1990,9 @@ fn json_placement_relations_are_written_or_refused() {
 
 /// OCR finding 1: an explicit `{"Hwp5Code": 5}` on a picture without `extras` no longer
 /// reaches `.hwp` as the writer's default header (which `.hwpx` would then stamp
-/// IN_FRONT_OF_TEXT without a report). It is refused when read.
+/// IN_FRONT_OF_TEXT without a report). `new` refuses it before writing.
 #[test]
-fn json_explicit_code_5_without_extras_is_refused_on_read() {
+fn json_explicit_code_5_without_extras_is_refused_before_writing() {
     let json = picture_json(
         false,
         Site::Body,
@@ -1996,7 +2000,7 @@ fn json_explicit_code_5_without_extras_is_refused_on_read() {
         "find1",
     );
     let (outcome, all) = new_outcome(&json, &temp("find1.hwp"));
-    assert_eq!(outcome, NewOutcome::RefusedOnRead, "{all}");
+    assert_eq!(outcome, NewOutcome::RefusedBeforeWriting, "{all}");
 }
 
 /// OCR finding 2: an edited wrap, relation or alignment on a native picture reaches `.hwp`.
@@ -2030,10 +2034,10 @@ fn json_edits_on_a_native_picture_reach_hwp() {
     );
 }
 
-/// OCR finding 3: `{"Hwp5Code": 8}` on a synthesized picture is refused when read instead of
+/// OCR finding 3: `{"Hwp5Code": 8}` on a synthesized picture is refused by `new` before writing instead of
 /// being masked to SQUARE.
 #[test]
-fn json_invalid_code_8_is_refused_on_read() {
+fn json_invalid_code_8_is_refused_before_writing() {
     let json = picture_json(
         false,
         Site::Body,
@@ -2042,7 +2046,7 @@ fn json_invalid_code_8_is_refused_on_read() {
     );
     for ext in ["hwp", "hwpx"] {
         let (outcome, all) = new_outcome(&json, &temp(&format!("find3.{ext}")));
-        assert_eq!(outcome, NewOutcome::RefusedOnRead, "{ext}: {all}");
+        assert_eq!(outcome, NewOutcome::RefusedBeforeWriting, "{ext}: {all}");
     }
 }
 
@@ -3056,7 +3060,7 @@ fn reading_commands_accept_an_out_of_range_placement_and_new_refuses_it() {
     assert!(ok, "render loads it: {all}");
     for ext in ["hwp", "hwpx"] {
         let (outcome, all) = new_outcome(&json, &temp(&format!("oor.{ext}")));
-        assert_eq!(outcome, NewOutcome::RefusedOnRead, "{ext}: {all}");
+        assert_eq!(outcome, NewOutcome::RefusedBeforeWriting, "{ext}: {all}");
     }
 }
 
@@ -3263,4 +3267,86 @@ fn set_placements_in_header(doc: &mut Document, placement: GsoPlacement) {
             }
         }
     }
+}
+
+/// Rule B20 (#633), OCR finding: our default picture read from `.hwp` with one relation or
+/// alignment edited in its JSON `placement` is no longer our default, because the HWPX writer
+/// writes that placement. `new` to `.hwpx` refuses with the wrap loss (it used to publish with
+/// no report), and the error's first step, `.hwp`, keeps the edited field and code 5.
+fn an_edited_default_placement_is_reported(field: &str, edit: &dyn Fn(&mut GsoPlacement)) {
+    let mut doc = hwp5_default(&format!("dpl-{field}-seed.hwp"), None);
+    edit_picture(&mut doc, &|p| {
+        let placement = p.placement.as_mut().expect("the reader fills a placement");
+        assert_eq!(placement.text_wrap, TextWrap::Hwp5Code(5));
+        edit(placement);
+    });
+    let expected = the_picture(&doc, Site::Body).placement.unwrap();
+    let json = json_ir(&doc, &format!("dpl-{field}.json"));
+    let hwpx_out = temp(&format!("dpl-{field}.hwpx"));
+    assert_new_refuses(&json, &hwpx_out);
+
+    let hwp_out = temp(&format!("dpl-{field}.hwp"));
+    new_publishes(&json, &hwp_out);
+    assert_eq!(hwp_wrap_codes(&hwp_out), vec![5], "{field}: code 5 stays");
+    let back = read_back_placement(&hwp_out).unwrap();
+    assert_eq!(
+        (
+            back.vert_rel_to,
+            back.horz_rel_to,
+            back.vert_align,
+            back.horz_align
+        ),
+        (
+            expected.vert_rel_to,
+            expected.horz_rel_to,
+            expected.vert_align,
+            expected.horz_align
+        ),
+        "{field}: the edited field stays"
+    );
+}
+
+#[test]
+fn an_edited_default_vert_rel_to_is_reported() {
+    an_edited_default_placement_is_reported("vrel", &|p| {
+        assert_eq!(p.vert_rel_to, 2);
+        p.vert_rel_to = 1;
+    });
+}
+
+#[test]
+fn an_edited_default_horz_rel_to_is_reported() {
+    an_edited_default_placement_is_reported("hrel", &|p| {
+        assert_eq!(p.horz_rel_to, 3);
+        p.horz_rel_to = 2;
+    });
+}
+
+#[test]
+fn an_edited_default_vert_align_is_reported() {
+    an_edited_default_placement_is_reported("valign", &|p| {
+        assert_eq!(p.vert_align, 0);
+        p.vert_align = 1;
+    });
+}
+
+#[test]
+fn an_edited_default_horz_align_is_reported() {
+    an_edited_default_placement_is_reported("halign", &|p| {
+        assert_eq!(p.horz_align, 0);
+        p.horz_align = 1;
+    });
+}
+
+/// Guard: our unedited default with its read `placement`, and with none, still publishes to
+/// `.hwpx` with no wrap loss.
+#[test]
+fn guard_the_unedited_default_with_or_without_placement_publishes_to_hwpx() {
+    let doc = hwp5_default("dpl-guard-seed.hwp", None);
+    let json = json_ir(&doc, "dpl-guard.json");
+    new_publishes(&json, &temp("dpl-guard.hwpx"));
+    let mut bare = doc;
+    edit_picture(&mut bare, &|p| p.placement = None);
+    let json = json_ir(&bare, "dpl-guard-bare.json");
+    new_publishes(&json, &temp("dpl-guard-bare.hwpx"));
 }
