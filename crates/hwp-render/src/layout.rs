@@ -1324,6 +1324,8 @@ fn layout_document_pages(
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut para_split = false;
+                let mut equation_extra = 0.0;
+                let mut reflow_shift = None;
                 if para.chars.is_empty() {
                     // The anchor recorded above already carries this paragraph's space-before, so
                     // the flow has to consume that position, not skip past it, and the paragraph
@@ -1350,8 +1352,21 @@ fn layout_document_pages(
                     // Paragraph indent, margins and space-before (fallback only; caches encode these in col_start).
                     let left = body_left + geom.left;
                     let avail = (body_width - geom.left - geom.right).max(4.0);
-                    let baseline_y = content_bottom + geom.spacing_top + max_size * 1.2;
-                    para_top = Some(content_bottom + geom.spacing_top);
+                    let top = if equation_wraps {
+                        let saved_top = body_top + para.line_segs[0].v_pos as f32 / 100.0;
+                        (saved_top + equation_flow.shift).max(
+                            content_bottom
+                                + if equation_flow.after_cacheless {
+                                    geom.spacing_top
+                                } else {
+                                    0.0
+                                },
+                        )
+                    } else {
+                        content_bottom + geom.spacing_top
+                    };
+                    let baseline_y = top + max_size * 1.2;
+                    para_top = Some(top);
                     // A fallback paragraph carries no cached line geometry, so no line here can
                     // declare a page boundary the way the cached band's `LineSeg` flags do.
                     // Wrap into a scratch page first, then move whole lines onto real pages,
@@ -1463,7 +1478,7 @@ fn layout_document_pages(
                             opens_page = Some(if i == 0 {
                                 0
                             } else {
-                                first_wchar_from(&scratch.items, start_item)
+                                line.source_start.unwrap_or(u32::MAX)
                             });
                             lines_on_page = 0;
                             page_has_content = false;
@@ -1546,7 +1561,20 @@ fn layout_document_pages(
                         return DisplayList { pages };
                     }
                     let last_dy = plan.last().map_or(0.0, |&(_, dy, _)| dy);
-                    content_bottom = last_y + last_dy + descent + extra + geom.spacing_bottom;
+                    let text_bottom = last_y + last_dy + descent + extra;
+                    content_bottom = text_bottom + geom.spacing_bottom;
+                    equation_extra = extra;
+                    if equation_wraps {
+                        let saved = para.line_segs.last().expect("reflow has saved lines");
+                        let saved_bottom =
+                            body_top + saved.v_pos.saturating_add(saved.line_height) as f32 / 100.0;
+                        let displacement = text_bottom - saved_bottom;
+                        reflow_shift = Some(if para_split {
+                            displacement
+                        } else {
+                            equation_flow.shift.max(displacement)
+                        });
+                    }
                     if para_split {
                         // The paragraph's remaining rows and any anchored object belong to the
                         // page it ended on, not to the one it started on.
@@ -1556,7 +1584,7 @@ fn layout_document_pages(
                 // Whatever the band did not hand to an earlier page belongs to the page the
                 // paragraph ended on.
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-                let (objects_bottom, objects_split, objects_moved_whole, row_grew) =
+                let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
                         store,
@@ -1588,7 +1616,8 @@ fn layout_document_pages(
                         measure_equations,
                     );
                 content_bottom = objects_bottom;
-                equation_flow.active |= row_grew;
+                equation_flow.shift += row_growth;
+                equation_flow.active |= row_growth > 0.0;
                 // Rule B11 (#644), cacheless reading: a table-only inline anchor occupies one line as
                 // tall as the table object block plus the paragraph's line spacing, then its
                 // space-after, exactly as the synthesized cache records it. At a page bottom the
@@ -1640,10 +1669,19 @@ fn layout_document_pages(
                     );
                     rec.items_inserted(slice_insert, inserted);
                 }
-                if equation_wraps {
+                if let Some(shift) = reflow_shift {
+                    equation_flow.shift = shift + row_growth;
+                    equation_flow.active = true;
+                    if let Some(last) = para.line_segs.last() {
+                        // The reflow cursor already includes the paragraph's space-after.
+                        equation_flow.finish_line(last, 0.0);
+                        prev_v_pos = last.v_pos;
+                    }
+                } else if has_inline_equation && equation_extra > 0.0 {
+                    equation_flow.shift += equation_extra;
                     equation_flow.active = true;
                 }
-                equation_flow.previous = None;
+                equation_flow.after_cacheless = true;
                 rec.end_segment(&page);
                 has_flow_in_current_band = true;
                 continue;
@@ -1669,11 +1707,21 @@ fn layout_document_pages(
                 let ascent = measured.ascent(seg);
                 let height = measured.height(seg);
                 let stored_top = body_top + seg.v_pos as f32 / 100.0;
-                let shifted_top = if equation_flow.active {
-                    content_bottom + gap
-                } else {
-                    stored_top.max(content_bottom)
-                };
+                let suppressed = seg.v_pos < prev_v_pos && suppress_reset;
+                if suppressed {
+                    equation_flow.shift = content_bottom + gap - stored_top;
+                }
+                let flow_top = content_bottom
+                    + if equation_flow.active
+                        && equation_flow.after_cacheless
+                        && i == 0
+                        && !suppressed
+                    {
+                        geom.spacing_top
+                    } else {
+                        0.0
+                    };
+                let shifted_top = (stored_top + equation_flow.shift).max(flow_top);
                 let overflow = !saved_boundary
                     && (equation_flow.active || measured.grows)
                     && shifted_top + height > body_bottom;
@@ -1681,6 +1729,9 @@ fn layout_document_pages(
                 let page_break = saved_page_break || overflow;
                 if saved_boundary {
                     equation_flow = CachedEquationFlow::default();
+                } else if overflow {
+                    equation_flow.active = true;
+                    equation_flow.shift = body_top - stored_top;
                 }
                 if is_boundary && has_flow_in_current_band {
                     // Finish the current page/column background slice before
@@ -1765,6 +1816,14 @@ fn layout_document_pages(
                     has_inline_equation,
                     warnings,
                 );
+                // The next saved line already accounts for a terminal hard break. On the
+                // equation path it must not also advance the content cursor by a full line.
+                if (equation_flow.active || measured.grows)
+                    && i + 1 < para.line_segs.len()
+                    && matches!(items.last(), Some(InlineItem::LineBreak(_)))
+                {
+                    items.pop();
+                }
                 crate::shape::apply_link_style(&mut items, &links);
                 let natural_width =
                     cached_line_width(&mut items, &tabs, i + 1 < para.line_segs.len());
@@ -1793,6 +1852,9 @@ fn layout_document_pages(
                     stored_baseline.max(content_bottom + ascent)
                 };
                 equation_flow.active |= measured.grows;
+                if measured.grows {
+                    equation_flow.shift += height - seg.line_height as f32 / 100.0;
+                }
                 equation_flow.finish_line(seg, geom.spacing_bottom);
 
                 let line_advance = if measured.grows {
@@ -1869,7 +1931,7 @@ fn layout_document_pages(
             }
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-            let (objects_bottom, objects_split, _, row_grew) = layout_para_objects(
+            let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
                 &mut page,
@@ -1900,7 +1962,8 @@ fn layout_document_pages(
                 measure_equations,
             );
             content_bottom = objects_bottom;
-            equation_flow.active |= row_grew;
+            equation_flow.shift += row_growth;
+            equation_flow.active |= row_growth > 0.0;
             // Final or only background fragment: bottom border on; top border only on the first fragment.
             if let Some(top) = bg_slice_top {
                 let (slice_insert, slice_top, slice_first) = if objects_split {
@@ -2742,6 +2805,7 @@ fn translate_item(mut item: Item, dx: f32, dy: f32) -> Item {
 
 fn translate_item_in_place(item: &mut Item, dx: f32, dy: f32) {
     match item {
+        Item::EquationSource { .. } => {}
         Item::Glyphs { x, y, .. } | Item::Rect { x, y, .. } | Item::Image { x, y, .. } => {
             *x += dx;
             *y += dy;
@@ -3064,14 +3128,14 @@ fn layout_para_objects(
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
-) -> (f32, bool, bool, bool) {
+) -> (f32, bool, bool, f32) {
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
     // After a split, the returned cursor is relative to the final page.
     let mut page_split = false;
     // The split was a whole table moved to the next page as one fragment (no rows divided).
     let mut moved_whole = false;
-    let mut equation_row_grew = false;
+    let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
         match control {
@@ -3148,7 +3212,7 @@ fn layout_para_objects(
                     rec,
                     measure_table_equations,
                 );
-                equation_row_grew |= grew;
+                equation_row_growth += grew;
                 rec.end_segment(page);
                 if table_split {
                     // After a split, the cursor uses the new page's coordinates, not the previous
@@ -3230,7 +3294,7 @@ fn layout_para_objects(
                             ) != crate::wmf::WmfOutcome::Fallback;
                         if !wmf_handled {
                             if !warnings.charge_display_items(1) {
-                                return (bottom, page_split, moved_whole, equation_row_grew);
+                                return (bottom, page_split, moved_whole, equation_row_growth);
                             }
                             page.items.push(Item::Image {
                                 x,
@@ -3730,7 +3794,7 @@ fn layout_para_objects(
             _ => {}
         }
     }
-    (bottom, page_split, moved_whole, equation_row_grew)
+    (bottom, page_split, moved_whole, equation_row_growth)
 }
 
 /// Cell margins in pt (left/right/top/bottom): cell override, table default, then Hangul
@@ -3942,13 +4006,13 @@ fn reflow_equation_cell_lines(
             let end = lines
                 .get(index + 1)
                 .map_or(scratch.items.len(), |next| next.start);
-            if end <= line.start {
+            if end <= line.start && line.source_start.is_none() {
                 return None;
             }
             let offset = if index == 0 {
                 0
             } else {
-                first_wchar_from(&scratch.items, line.start)
+                line.source_start.unwrap_or(u32::MAX)
             };
             if offset >= para.wchar_len() {
                 return None;
@@ -3987,7 +4051,7 @@ fn layout_table(
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
-) -> (f32, bool, f32, bool, bool) {
+) -> (f32, bool, f32, bool, f32) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
     let top_caption_extent = top_caption
@@ -4033,185 +4097,29 @@ fn layout_table(
         }
     }
 
-    let has_cached_equations = measure_equations
+    let equation_cells = measure_equations
         && table.cells.iter().any(|cell| {
-            cell.paragraphs.iter().any(|para| {
-                !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
-            })
+            cell.paragraphs
+                .iter()
+                .any(crate::shape::has_unsized_inline_equation)
         });
-    let mut equation_caches: Vec<_> = if has_cached_equations {
-        table
-            .cells
-            .iter()
-            .map(|cell| {
-                let left = usize::from(cell.col).min(col_w.len());
-                let right = (left + usize::from(cell.col_span)).min(col_w.len());
-                let width: f32 = col_w[left..right].iter().sum();
-                let (ml, mr, _, _) = cell_margins(table, cell);
-                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // A single row bigger than the entire page uses the existing split/overflow rule.
-    // Do not hand an adjusted cache to the legacy split planner.
-    if equation_caches.iter().any(Option::is_some)
-        && let Some(ctx) = split.as_deref()
-        && equation_caches
-            .iter()
-            .zip(&table.cells)
-            .any(|(projection, cell)| {
-                let top = usize::from(cell.row).min(rows);
-                let end = (top + usize::from(cell.row_span.max(1))).min(rows);
-                let stored: f32 = row_h[top..end].iter().sum();
-                let (_, _, mt, mb) = cell_margins(table, cell);
-                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
-                stored.max(extent) > ctx.body_bottom - ctx.body_top
-            })
-    {
-        equation_caches.clear();
-    }
-    let mut equation_row_grew = false;
-
-    // Measurement pass: grow rows to measured content height. Stored cell.height reflects Hangul's
-    // line wrapping; extra shaped/synthesized lines could otherwise overlap the next row.
-    // Measure on a scratch page and take the maximum. Reuse measured content heights
-    // for vertical alignment rather than measuring them again.
-    let mut spanned: Vec<(usize, usize, f32)> = Vec::new(); // (start row, span, required height).
-    let mut content_h_by_cell: Vec<f32> = Vec::with_capacity(table.cells.len());
-    for (cell_index, cell) in table.cells.iter().enumerate() {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if c >= cols || r >= rows {
-            content_h_by_cell.push(0.0);
-            continue;
-        }
-        let cw: f32 = col_w[c..(c + cell.col_span as usize).min(cols)]
-            .iter()
-            .sum();
-        let (ml, mr, mt, mb) = cell_margins(table, cell);
-        let content_w = (cw - ml - mr).max(4.0);
-        // The measure pass is a pure function of the cell, its width and the page
-        // size, so a repeat returns the memoized height (#321). Without this, a
-        // nested table re-measured its cells inside the parent's draw pass as well,
-        // and layout time doubled per nesting level.
-        let measured_key = (
-            std::ptr::from_ref(cell) as usize,
-            content_w.to_bits(),
-            page.width_pt.to_bits(),
-            page.height_pt.to_bits(),
-        );
-        // Empty cells skip scratch layout and shaping: content height is zero; add mt+mb below.
-        let content_h = if cell.paragraphs.is_empty() {
-            0.0
-        } else if let Some(&memoized) = store.measured_cells.get(&measured_key) {
-            memoized
-        } else {
-            let mut scratch = PageList {
-                width_pt: page.width_pt,
-                height_pt: page.height_pt,
-                items: Vec::new(),
-            };
-            let mut scratch_warn = RenderIssueAccumulator::new();
-            let measured = layout_box_para_iter(
-                doc,
-                store,
-                &mut scratch,
-                cell.paragraphs
-                    .iter()
-                    .map(|para| (para, BoxParaSelection::All)),
-                0.0,
-                0.0,
-                content_w,
-                &mut scratch_warn,
-                None,
-                None,
-                0,
-                None,
-                None,
-                None,
-                true,
-                can_measure_cell_equations(
-                    measure_equations,
-                    cell,
-                    equation_caches.get(cell_index).and_then(Option::as_ref),
-                ),
-                equation_caches.get(cell_index).and_then(Option::as_deref),
-            );
-            store.measured_cells.insert(measured_key, measured);
-            measured
-        };
-        content_h_by_cell.push(content_h);
-        let needed = content_h + mt + mb;
-        let span = (cell.row_span as usize).max(1);
-        let end = (r + span).min(rows);
-        // Cached cells' stored row heights are Hangul's final geometry. Do not grow them for larger
-        // measurements: that shifts all following rows away from the genuine grid.
-        // In one measured case an object enlarged a cell by 190pt and moved an entire next-page fragment.
-        // Report typed overflow instead so the cause remains visible. Uncached cells, such as
-        // authored documents, have no layout-derived stored height; their measurement
-        // is the sole evidence, so continue growing those rows.
-        //
-        // When the cache itself exceeds the stored height, however, that height is only a lower bound.
-        // Cache coordinates are the lines Hangul drew: lines ending outside the stored row prove
-        // a taller row. Edited cells grow monotonic caches over their pre-edit heights (#245),
-        // producing this mismatch; Hangul's HWPX export similarly records declared minima.
-        // Fragments separated by v_pos decreases, page-start flags or nonadvancing paragraph starts
-        // continue on later pages (#233), so sum their heights. Use the greater of stored height
-        // and total cached height as the row floor. Measurements beyond that floor (objects or
-        // our wrapping) are reported without growing the row, as before. Continuation fragments
-        // follow prior lines in layout_box_para_iter and fit within the row. If our page breaks
-        // differ from Hangul's, move the whole row to the next page without losing content.
-        let cell_cached = cell
-            .paragraphs
-            .iter()
-            .any(|para| !para.line_segs.is_empty());
-        if cell_cached && (r..end).all(|i| row_stored.get(i).copied().unwrap_or(false)) {
-            let stored: f32 = row_h[r..end].iter().sum();
-            let projected = equation_caches.get(cell_index).and_then(Option::as_deref);
-            let old_floor = stored.max(cell_cache_total(cell, None) + mt + mb);
-            let floor = if let Some(projected) = projected {
-                let adjusted = stored.max(cell_cache_total(cell, Some(projected)) + mt + mb);
-                equation_row_grew |= adjusted > old_floor + CELL_CONTENT_OVERFLOW_EPSILON_PT;
-                adjusted
-            } else {
-                old_floor
-            };
-            if needed > floor + CELL_CONTENT_OVERFLOW_EPSILON_PT {
-                warnings.push_once(
-                    RenderIssueCode::TableCellContentOverflow,
-                    format!("{:.0}", needed - floor),
-                );
-            }
-            if floor <= stored + CELL_CONTENT_OVERFLOW_EPSILON_PT {
-                continue;
-            }
-            if span == 1 {
-                row_h[r] = row_h[r].max(floor);
-            } else {
-                spanned.push((r, span, floor));
-            }
-            continue;
-        }
-        if span == 1 {
-            row_h[r] = row_h[r].max(needed);
-        } else {
-            spanned.push((r, span, needed));
-        }
-    }
-    // For row_span>1, add any deficit in the spanned rows' total height to the final row.
-    for (r, span, needed) in spanned {
-        let end = (r + span).min(rows);
-        let cur: f32 = row_h[r..end].iter().sum();
-        if end > r && needed > cur {
-            row_h[end - 1] += needed - cur;
-        }
-    }
+    let original_grid = equation_cells.then(|| row_h.clone());
+    let (mut row_h, mut content_h_by_cell, mut overflow) = measure_table_rows(
+        doc,
+        store,
+        page,
+        table,
+        &col_w,
+        &row_stored,
+        row_h,
+        false,
+        &[],
+    );
+    let original_total: f32 = row_h.iter().sum();
 
     // Prefixes are table-relative so every page fragment can add its own y.
     let col_x: Vec<f32> = prefix_sums(&col_w, x);
-    let row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
-    let total_h: f32 = row_h.iter().sum();
+    let mut row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
 
     // Report out-of-grid cells once rather than once per fragment.
     for cell in &table.cells {
@@ -4263,7 +4171,6 @@ fn layout_table(
     } else {
         0
     };
-    let header_h: f32 = row_h[..header_rows].iter().sum();
 
     // A boundary is legal only when it does not cut through a row-spanning
     // cell. Keep the complete header block together as well, otherwise a
@@ -4289,15 +4196,14 @@ fn layout_table(
     // cross a page.  Use the source's cached line boundaries for that case;
     // the row-based planner below remains the conservative fallback for
     // TABLE/NONE and for CELL documents that do not carry enough cache data.
-    if !equation_row_grew
-        && table.page_break_policy() == hwp_model::TablePageBreak::Cell
+    if table.page_break_policy() == hwp_model::TablePageBreak::Cell
         && !table
             .placement
             .as_ref()
             .is_some_and(|placement| placement.treat_as_char)
         && split
             .as_deref()
-            .is_some_and(|ctx| y + total_h > ctx.body_bottom)
+            .is_some_and(|ctx| y + original_total > ctx.body_bottom)
         && let Some(result) = layout_table_cell_fragments(
             doc,
             store,
@@ -4318,9 +4224,69 @@ fn layout_table(
             rec,
         )
     {
-        // Never an inline table (checked above), so never the moved-whole B11 case.
-        return (result.0, result.1, result.2, false, false);
+        // The legacy plan splits a cell at this table position. Its emitter owns the
+        // whole table and uses only the original geometry, including repeated headers.
+        report_cell_overflow(warnings, overflow);
+        return (result.0, result.1, result.2, false, 0.0);
     }
+
+    let has_cached_equations = equation_cells
+        && table.cells.iter().any(|cell| {
+            cell.paragraphs.iter().any(|para| {
+                !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
+            })
+        });
+    let mut equation_caches: Vec<_> = if has_cached_equations {
+        table
+            .cells
+            .iter()
+            .map(|cell| {
+                let left = usize::from(cell.col).min(col_w.len());
+                let right = (left + usize::from(cell.col_span)).min(col_w.len());
+                let width: f32 = col_w[left..right].iter().sum();
+                let (ml, mr, _, _) = cell_margins(table, cell);
+                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // A single row bigger than the entire page uses the existing split/overflow rule.
+    // Do not hand an adjusted cache to the legacy split planner.
+    if equation_caches.iter().any(Option::is_some)
+        && let Some(ctx) = split.as_deref()
+        && equation_caches
+            .iter()
+            .zip(&table.cells)
+            .any(|(projection, cell)| {
+                let top = usize::from(cell.row).min(rows);
+                let end = (top + usize::from(cell.row_span.max(1))).min(rows);
+                let stored: f32 = row_h[top..end].iter().sum();
+                let (_, _, mt, mb) = cell_margins(table, cell);
+                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
+                stored.max(extent) > ctx.body_bottom - ctx.body_top
+            })
+    {
+        equation_caches.clear();
+    }
+    if let Some(original_grid) = original_grid {
+        (row_h, content_h_by_cell, overflow) = measure_table_rows(
+            doc,
+            store,
+            page,
+            table,
+            &col_w,
+            &row_stored,
+            original_grid,
+            true,
+            &equation_caches,
+        );
+        row_prefix = prefix_sums(&row_h, 0.0);
+    }
+    report_cell_overflow(warnings, overflow);
+    let total_h: f32 = row_h.iter().sum();
+    let equation_row_growth = (total_h - original_total).max(0.0);
+    let header_h: f32 = row_h[..header_rows].iter().sum();
 
     // Fragment tuple: first row, exclusive end row, data top, replay header,
     // and whether a page must be finalized immediately before emission.
@@ -4528,8 +4494,164 @@ fn layout_table(
         page_advanced,
         final_fragment_top,
         page_advanced && emitted_fragments == 1,
-        equation_row_grew,
+        equation_row_growth,
     )
+}
+
+/// Measures row geometry without emitting or recording table fragments. An adjusted cell
+/// needs its own cache entry; unaffected cells reuse the original measurement.
+#[allow(clippy::too_many_arguments)]
+fn measure_table_rows(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    table: &Table,
+    col_w: &[f32],
+    row_stored: &[bool],
+    mut row_h: Vec<f32>,
+    measure_equations: bool,
+    equation_caches: &[Option<ProjectedCellLines>],
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let cols = col_w.len();
+    let rows = row_h.len();
+    let mut overflow = Vec::new();
+    // Measurement pass: grow rows to measured content height. Stored cell.height reflects Hangul's
+    // line wrapping; extra shaped/synthesized lines could otherwise overlap the next row.
+    // Measure on a scratch page and take the maximum. Reuse measured content heights
+    // for vertical alignment rather than measuring them again.
+    let mut spanned: Vec<(usize, usize, f32)> = Vec::new(); // (start row, span, required height).
+    let mut content_h_by_cell: Vec<f32> = Vec::with_capacity(table.cells.len());
+    for (cell_index, cell) in table.cells.iter().enumerate() {
+        let (c, r) = (cell.col as usize, cell.row as usize);
+        if c >= cols || r >= rows {
+            content_h_by_cell.push(0.0);
+            continue;
+        }
+        let cw: f32 = col_w[c..(c + cell.col_span as usize).min(cols)]
+            .iter()
+            .sum();
+        let (ml, mr, mt, mb) = cell_margins(table, cell);
+        let content_w = (cw - ml - mr).max(4.0);
+        // The measure pass is a pure function of the cell, its width and the page
+        // size, so a repeat returns the memoized height (#321). Without this, a
+        // nested table re-measured its cells inside the parent's draw pass as well,
+        // and layout time doubled per nesting level.
+        let projected = equation_caches.get(cell_index).and_then(Option::as_ref);
+        let measure_cell_equations = can_measure_cell_equations(measure_equations, cell, projected)
+            && cell
+                .paragraphs
+                .iter()
+                .any(crate::shape::has_unsized_inline_equation);
+        let measured_key = (
+            std::ptr::from_ref(cell) as usize,
+            content_w.to_bits(),
+            page.width_pt.to_bits(),
+            page.height_pt.to_bits(),
+            measure_cell_equations,
+        );
+        // Empty cells skip scratch layout and shaping: content height is zero; add mt+mb below.
+        let content_h = if cell.paragraphs.is_empty() {
+            0.0
+        } else if let Some(&memoized) = store.measured_cells.get(&measured_key) {
+            memoized
+        } else {
+            let mut scratch = PageList {
+                width_pt: page.width_pt,
+                height_pt: page.height_pt,
+                items: Vec::new(),
+            };
+            let mut scratch_warn = RenderIssueAccumulator::new();
+            let measured = layout_box_para_iter(
+                doc,
+                store,
+                &mut scratch,
+                cell.paragraphs
+                    .iter()
+                    .map(|para| (para, BoxParaSelection::All)),
+                0.0,
+                0.0,
+                content_w,
+                &mut scratch_warn,
+                None,
+                None,
+                0,
+                None,
+                None,
+                None,
+                true,
+                measure_cell_equations,
+                equation_caches.get(cell_index).and_then(Option::as_deref),
+            );
+            store.measured_cells.insert(measured_key, measured);
+            measured
+        };
+        content_h_by_cell.push(content_h);
+        let needed = content_h + mt + mb;
+        let span = (cell.row_span as usize).max(1);
+        let end = (r + span).min(rows);
+        // Cached cells' stored row heights are Hangul's final geometry. Do not grow them for larger
+        // measurements: that shifts all following rows away from the genuine grid.
+        // In one measured case an object enlarged a cell by 190pt and moved an entire next-page fragment.
+        // Report typed overflow instead so the cause remains visible. Uncached cells, such as
+        // authored documents, have no layout-derived stored height; their measurement
+        // is the sole evidence, so continue growing those rows.
+        //
+        // When the cache itself exceeds the stored height, however, that height is only a lower bound.
+        // Cache coordinates are the lines Hangul drew: lines ending outside the stored row prove
+        // a taller row. Edited cells grow monotonic caches over their pre-edit heights (#245),
+        // producing this mismatch; Hangul's HWPX export similarly records declared minima.
+        // Fragments separated by v_pos decreases, page-start flags or nonadvancing paragraph starts
+        // continue on later pages (#233), so sum their heights. Use the greater of stored height
+        // and total cached height as the row floor. Measurements beyond that floor (objects or
+        // our wrapping) are reported without growing the row, as before. Continuation fragments
+        // follow prior lines in layout_box_para_iter and fit within the row. If our page breaks
+        // differ from Hangul's, move the whole row to the next page without losing content.
+        let cell_cached = cell
+            .paragraphs
+            .iter()
+            .any(|para| !para.line_segs.is_empty());
+        if cell_cached && (r..end).all(|i| row_stored.get(i).copied().unwrap_or(false)) {
+            let stored: f32 = row_h[r..end].iter().sum();
+            let projected = equation_caches.get(cell_index).and_then(Option::as_deref);
+            let floor = stored.max(cell_cache_total(cell, projected) + mt + mb);
+            if needed > floor + CELL_CONTENT_OVERFLOW_EPSILON_PT {
+                overflow.push(needed - floor);
+            }
+            if floor <= stored + CELL_CONTENT_OVERFLOW_EPSILON_PT {
+                continue;
+            }
+            if span == 1 {
+                row_h[r] = row_h[r].max(floor);
+            } else {
+                spanned.push((r, span, floor));
+            }
+            continue;
+        }
+        if span == 1 {
+            row_h[r] = row_h[r].max(needed);
+        } else {
+            spanned.push((r, span, needed));
+        }
+    }
+    // For row_span>1, add any deficit in the spanned rows' total height to the final row.
+    for (r, span, needed) in spanned {
+        let end = (r + span).min(rows);
+        let cur: f32 = row_h[r..end].iter().sum();
+        if end > r && needed > cur {
+            row_h[end - 1] += needed - cur;
+        }
+    }
+
+    (row_h, content_h_by_cell, overflow)
+}
+
+fn report_cell_overflow(warnings: &mut RenderIssueAccumulator, overflow: Vec<f32>) {
+    for extra in overflow {
+        warnings.push_once(
+            RenderIssueCode::TableCellContentOverflow,
+            format!("{extra:.0}"),
+        );
+    }
 }
 
 /// Maximum full vertical extent of cells starting at `row`.  A row-spanning
@@ -6588,22 +6710,6 @@ fn emphasis_mark(kind: u8, cx: f32, cy: f32, em: f32, color: u32) -> Vec<Item> {
     }
 }
 
-/// The paragraph WCHAR offset the first glyph run at or after `from` starts at.
-///
-/// `u32::MAX` when there is none: a break there leaves no anchored note on the later side,
-/// so every note the paragraph carries belongs to the page being finalized.
-fn first_wchar_from(items: &[Item], from: usize) -> u32 {
-    items
-        .get(from..)
-        .unwrap_or(&[])
-        .iter()
-        .find_map(|item| match item {
-            Item::Glyphs { run, .. } => Some(run.start_wchar),
-            _ => None,
-        })
-        .unwrap_or(u32::MAX)
-}
-
 #[derive(Clone, Copy, Default)]
 struct CachedEquationLine {
     grows: bool,
@@ -6689,11 +6795,14 @@ type ProjectedCellLines = Vec<Vec<hwp_model::LineSeg>>;
 #[derive(Default)]
 struct CachedEquationFlow {
     active: bool,
+    shift: f32,
     previous: Option<(i32, f32, f32)>,
+    after_cacheless: bool,
 }
 
 impl CachedEquationFlow {
     fn finish_line(&mut self, line: &hwp_model::LineSeg, paragraph_bottom: f32) {
+        self.after_cacheless = false;
         self.previous = Some((
             line.v_pos.saturating_add(line.line_height),
             (line.line_spacing as f32 / 100.0).max(0.0),
@@ -6856,6 +6965,144 @@ mod cached_equation_flow_tests {
         })
     }
 
+    fn source_paragraph(pattern: &[bool], script: &str) -> Paragraph {
+        let mut para = Paragraph::default();
+        for &equation in pattern {
+            if equation {
+                let mut control = cell_equation(true, 0, 0);
+                if let Control::Generic(g) = &mut control {
+                    g.equation.as_mut().unwrap().script = script.into();
+                }
+                para.chars.push(HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: *b"eqed",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(para.controls.len() as u32),
+                });
+                para.controls.push(control);
+            } else {
+                para.chars.push(HwpChar::Text('i'));
+            }
+        }
+        para
+    }
+
+    #[test]
+    fn a_cell_reflow_keeps_the_offset_of_a_line_only_equation() {
+        let doc = hwp_convert::from_markdown("i");
+        let mut store = FontStore::new();
+        for (pattern, isolated) in [
+            (&[false, true][..], false),
+            (&[false, true, false][..], false),
+            (&[false, true, false][..], true),
+        ] {
+            let mut para = source_paragraph(pattern, "LEFT ( RIGHT )");
+            if isolated {
+                para.chars.insert(2, HwpChar::CharCtrl(10));
+            }
+            let runs = shape_range_page(
+                &mut store,
+                &doc,
+                &para,
+                (0, para.wchar_len()),
+                &std::collections::HashMap::new(),
+                None,
+                true,
+                &mut RenderIssueAccumulator::new(),
+            );
+            let InlineItem::Run(lead) = &runs[0] else {
+                panic!("expected shaped text");
+            };
+            let InlineItem::Equation(eq) = &runs[1] else {
+                panic!("expected measured equation");
+            };
+            // Less room than the combined advance, enough for each item on its own.
+            let width = lead.width_pt.max(eq.width) + lead.width_pt.min(eq.width) * 0.5;
+            let lines = reflow_equation_cell_lines(&mut store, &doc, &para, width);
+            assert_eq!(
+                lines.get(1).map(|line| line.text_start),
+                Some(1),
+                "the path-only equation starts line two"
+            );
+            if isolated {
+                assert_eq!(
+                    lines.get(2).map(|line| line.text_start),
+                    Some(10),
+                    "a path-only equation keeps its own middle line"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inline_equation_source_ranges_use_control_spans_across_pages() {
+        let mut doc = hwp_convert::from_markdown("i");
+        let base = doc.header.char_shapes[0].clone();
+        let first = doc.header.char_shapes.len() as u16;
+        for size in [1000, 1100, 1200] {
+            let mut shape = base.clone();
+            shape.base_size = size;
+            doc.header.char_shapes.push(shape);
+        }
+        let mut fonts = FontStore::new();
+        for script in ["abcdefghijklmnopqrstuv", "LEFT ( RIGHT )", ""] {
+            for count in 1..=4 {
+                for mask in 1..(1 << count) {
+                    let pattern: Vec<_> = (0..count).map(|i| mask & (1 << i) != 0).collect();
+                    for split in 0..count {
+                        let mut para = source_paragraph(&pattern, script);
+                        let mut offset = 0;
+                        for (index, ch) in para.chars.iter().enumerate() {
+                            para.char_shape_runs
+                                .push((offset, hwp_model::CharShapeId(first + (index % 3) as u16)));
+                            offset += ch.wchar_width();
+                        }
+                        let end = para.wchar_len();
+                        let cut: u32 = para.chars[..split].iter().map(HwpChar::wchar_width).sum();
+                        let cache_line = |text_start, flags| hwp_model::LineSeg {
+                            text_start,
+                            v_pos: 0,
+                            line_height: 1000,
+                            text_height: 1000,
+                            baseline_gap: 850,
+                            line_spacing: 600,
+                            col_start: 0,
+                            seg_width: 40000,
+                            flags,
+                        };
+                        para.line_segs = vec![cache_line(0, 0)];
+                        if split != 0 {
+                            para.line_segs.push(cache_line(cut, 1));
+                        }
+                        doc.sections[0].paragraphs = vec![para];
+                        let (_, map) = layout_document_with_segments(
+                            &doc,
+                            &mut fonts,
+                            &mut RenderIssueAccumulator::new(),
+                        );
+                        let ranges: Vec<_> = map
+                            .rows
+                            .iter()
+                            .filter_map(|row| row.chars.map(|range| (range.start, range.end)))
+                            .collect();
+                        let expected = if split == 0 {
+                            vec![(0, end)]
+                        } else {
+                            vec![(0, cut), (cut, end)]
+                        };
+                        assert_eq!(
+                            ranges, expected,
+                            "script={script:?} pattern={pattern:?} split={split}"
+                        );
+                        if !script.is_empty() {
+                            assert!(map.rows.iter().all(|row| row.bbox.is_some()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn cached_equation_row_floor_counts_only_the_adjusted_lines_and_margins() {
         const TOP: u32 = 0x00ff_0000;
@@ -7008,6 +7255,7 @@ mod cached_equation_flow_tests {
 /// use these extents.
 struct WrappedLine {
     start: usize,
+    source_start: Option<u32>,
     baseline: f32,
     equation_ascent: f32,
     equation_descent: f32,
@@ -7017,6 +7265,7 @@ impl WrappedLine {
     fn new(start: usize, baseline: f32) -> Self {
         Self {
             start,
+            source_start: None,
             baseline,
             equation_ascent: 0.0,
             equation_descent: 0.0,
@@ -7223,6 +7472,9 @@ fn place_wrapped(
         let item = std::mem::replace(&mut items[idx], InlineItem::Tab);
         match item {
             InlineItem::Run(mut run) => {
+                if let Some(line) = lines.as_deref_mut().and_then(|lines| lines.last_mut()) {
+                    line.source_start.get_or_insert(run.start_wchar);
+                }
                 let fallback;
                 let sources = if let Some(widths) = &word_widths {
                     &widths[idx].0
@@ -7311,7 +7563,13 @@ fn place_wrapped(
                         }
                         y += line_advance;
                         if let Some(lines) = lines.as_deref_mut() {
-                            lines.push(WrappedLine::new(page.items.len(), y));
+                            let mut line = WrappedLine::new(page.items.len(), y);
+                            let offset = sources[..i]
+                                .iter()
+                                .map(|text| text.encode_utf16().count() as u32)
+                                .sum::<u32>();
+                            line.source_start = Some(run.start_wchar.saturating_add(offset));
+                            lines.push(line);
                         }
                         line_left = x0;
                         piece_x = x0;
@@ -7379,6 +7637,9 @@ fn place_wrapped(
                 }
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 if let Some(line) = lines.as_deref_mut().and_then(|lines| lines.last_mut()) {
+                    if let Some((start, _)) = equation.source {
+                        line.source_start.get_or_insert(start);
+                    }
                     line.equation_ascent = line.equation_ascent.max(equation.ascent);
                     line.equation_descent = line.equation_descent.max(equation.descent);
                 }

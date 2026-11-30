@@ -394,6 +394,14 @@ mod tests {
         name: &str,
         blocks: Vec<serde_json::Value>,
     ) -> hwp_model::Document {
+        composed_equations_with_native_line_cache_as(name, blocks, false)
+    }
+
+    fn composed_equations_with_native_line_cache_as(
+        name: &str,
+        blocks: Vec<serde_json::Value>,
+        floating: bool,
+    ) -> hwp_model::Document {
         let input = serde_json::json!({
             "version": "1.0",
             "sections": [{"blocks": blocks}],
@@ -410,8 +418,31 @@ mod tests {
         // Exercise the same structural writer as compose without the semantic gate from #681.
         // The baseline regression must reach layout, rather than fail before publishing.
         crate::commands::convert::write_hwp_structural(&compiled.document, &output).unwrap();
-        let reread = hwp5::read_document(&output).unwrap().document;
-        let _ = std::fs::remove_file(output);
+        let written = if floating {
+            use clap::Parser;
+            let edited = output.with_extension("floating.hwp");
+            let cli = hwp_cli::cli::Cli::try_parse_from([
+                std::ffi::OsStr::new("ahwp"),
+                std::ffi::OsStr::new("edit"),
+                output.as_os_str(),
+                std::ffi::OsStr::new("-o"),
+                edited.as_os_str(),
+                std::ffi::OsStr::new("--table-placement"),
+                std::ffi::OsStr::new("floating"),
+            ])
+            .unwrap();
+            let hwp_cli::cli::Cmd::Edit(args) = cli.cmd else {
+                unreachable!()
+            };
+            let (input, destination, plan) = crate::commands::edit::EditPlan::from_args(args);
+            crate::commands::edit::execute(&input, &destination, &plan).unwrap();
+            let _ = std::fs::remove_file(&output);
+            edited
+        } else {
+            output
+        };
+        let reread = hwp5::read_document(&written).unwrap().document;
+        let _ = std::fs::remove_file(written);
         assert!(
             reread.sections[0]
                 .paragraphs
@@ -509,6 +540,229 @@ mod tests {
         assert!(
             equation[3] <= row[2] + 0.05 && row[3] <= after[2] + 0.05,
             "equation must grow the row and advance the whole table: {equation:?} {row:?} {after:?}"
+        );
+    }
+
+    fn test_table(doc: &mut hwp_model::Document) -> &mut hwp_model::Table {
+        doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn test_layout(doc: &hwp_model::Document) -> hwp_render::display::DisplayList {
+        hwp_render::layout::layout_document(
+            doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        )
+    }
+
+    fn remove_test_equation(paragraph: &mut hwp_model::Paragraph) {
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Generic(generic) = control
+                && generic.ctrl_id == *b"eqed"
+            {
+                generic.equation = None;
+            }
+        }
+    }
+
+    #[test]
+    fn cached_equation_growth_does_not_count_a_floating_table_twice() {
+        for rows in [3, 8] {
+            for inside in [false, true] {
+                let first = if inside {
+                    equation_test_line()
+                } else {
+                    equation_test_text("Cell")
+                };
+                let mut cells = vec![serde_json::json!({"cells":[{"blocks":[first]}]})];
+                for index in 1..rows {
+                    cells.push(serde_json::json!({
+                        "cells":[{"blocks":[equation_test_text(&format!("Row{index}"))]}]
+                    }));
+                }
+                let mut doc = composed_equations_with_native_line_cache_as(
+                    &format!("float-shift-{rows}-{inside}"),
+                    vec![
+                        if inside {
+                            equation_test_text("Lead")
+                        } else {
+                            equation_test_line()
+                        },
+                        equation_test_text("PreTable"),
+                        serde_json::json!({"type":"table","columns":[{"width_mm":100}],"rows":cells}),
+                        equation_test_text("AfterTable"),
+                    ],
+                    true,
+                );
+                // Short CELL-policy tables have no original cell split and can grow.
+                if inside {
+                    let table = test_table(&mut doc);
+                    table.attr = (table.attr & !3) | 2;
+                }
+                let mut original = doc.clone();
+                if inside {
+                    remove_test_equation(&mut test_table(&mut original).cells[0].paragraphs[0]);
+                } else {
+                    for para in &mut original.sections[0].paragraphs {
+                        remove_test_equation(para);
+                    }
+                }
+                let old = test_layout(&original);
+                let new = test_layout(&doc);
+                let shift = |label| {
+                    equation_test_bounds(&new, label)[2] - equation_test_bounds(&old, label)[2]
+                };
+                let growth = shift(if inside { "Row1" } else { "PreTable" });
+                assert!(growth > 1.0, "equation must grow its line");
+                assert!(
+                    (shift("AfterTable") - growth).abs() < 0.1,
+                    "floating table counted twice: rows={rows} inside={inside}, growth={growth}, after={}",
+                    shift("AfterTable"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cached_equation_growth_does_not_recount_a_sized_object() {
+        let sized_object = serde_json::json!({"type":"paragraph","runs":[
+            {"type":"equation","script":"X","width_mm":20,"height_mm":18}
+        ]});
+        let doc = composed_equations_with_native_line_cache(
+            "sized-object-shift",
+            vec![
+                equation_test_line(),
+                equation_test_text("BeforeObject"),
+                sized_object,
+                equation_test_text("AfterObject"),
+            ],
+        );
+        let mut original = doc.clone();
+        for para in &mut original.sections[0].paragraphs {
+            for control in &mut para.controls {
+                if let hwp_model::Control::Generic(g) = control
+                    && g.equation
+                        .as_ref()
+                        .is_some_and(|e| e.inline && e.width == 0 && e.height == 0)
+                {
+                    g.equation = None;
+                }
+            }
+        }
+        let old = test_layout(&original);
+        let new = test_layout(&doc);
+        let shift =
+            |label| equation_test_bounds(&new, label)[2] - equation_test_bounds(&old, label)[2];
+        let before = shift("BeforeObject");
+        let after = shift("AfterObject");
+        assert!(
+            before > 1.0 && (after - before).abs() < 0.1,
+            "object recount: {before} -> {after}"
+        );
+    }
+
+    #[test]
+    fn a_reflowed_equation_keeps_the_following_saved_paragraph_spacing() {
+        for cacheless_between in [false, true] {
+            let mut blocks = vec![equation_test_line()];
+            if cacheless_between {
+                blocks.push(equation_test_text("Cacheless"));
+            }
+            blocks.extend([equation_test_text("Spaced"), equation_test_text("End")]);
+            let mut doc = composed_equations_with_native_line_cache(
+                &format!("after-reflow-spacing-{cacheless_between}"),
+                blocks,
+            );
+            let paragraphs = &mut doc.sections[0].paragraphs;
+            let before = paragraphs
+                .iter()
+                .position(|p| p.controls.iter().any(|c| c.ctrl_id() == *b"eqed"))
+                .unwrap();
+            // Force reflow using a narrow saved band, independently of the shaped font.
+            paragraphs[before].line_segs[0].seg_width = 100;
+            if cacheless_between {
+                paragraphs[before + 1].line_segs.clear();
+            }
+            let next = before + 1 + usize::from(cacheless_between);
+            let original = test_layout(&doc);
+            let paragraph = &mut doc.sections[0].paragraphs[next];
+            let mut spaced_shape = doc.header.para_shapes[paragraph.para_shape.0 as usize].clone();
+            spaced_shape.spacing_top = 12000;
+            paragraph.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+            doc.header.para_shapes.push(spaced_shape);
+            paragraph.line_segs[0].v_pos += 6000;
+            let spaced = test_layout(&doc);
+            let before_y = equation_test_bounds(&original, "Spaced")[2];
+            let after_y = equation_test_bounds(&spaced, "Spaced")[2];
+            assert!(
+                after_y > before_y + 0.05,
+                "saved space lost: {before_y} -> {after_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_split_uses_the_original_geometry_of_the_whole_table() {
+        let labels = (0..50)
+            .map(|n| equation_test_text(&format!("Long{n:02}")))
+            .collect::<Vec<_>>();
+        let mut doc = composed_equations_with_native_line_cache(
+            "cell-policy",
+            vec![
+                equation_test_text("Start"),
+                serde_json::json!({
+                    "type":"table",
+                    "columns":[{"width_mm":60},{"width_mm":60}],
+                    "rows":[
+                        {"cells":[{"blocks":[equation_test_line()]},{"blocks":[equation_test_text("X")]}]},
+                        {"cells":[{"blocks":labels[..25]},{"blocks":[equation_test_text("Y")]}]},
+                        {"cells":[{"blocks":labels[25..]},{"blocks":[equation_test_text("Z")]}]},
+                    ],
+                }),
+                equation_test_text("AfterTable"),
+            ],
+        );
+        let table = test_table(&mut doc);
+        table.attr = (table.attr & !3) | 2;
+        table.placement.as_mut().unwrap().treat_as_char = false;
+        let mut original = doc.clone();
+        remove_test_equation(&mut test_table(&mut original).cells[0].paragraphs[0]);
+        let pages = |doc: &hwp_model::Document| {
+            test_layout(doc)
+                .pages
+                .iter()
+                .enumerate()
+                .flat_map(|(page, list)| {
+                    list.items.iter().filter_map(move |item| match item {
+                        hwp_render::display::Item::Glyphs { run, .. }
+                            if run.text.starts_with("Long") =>
+                        {
+                            Some((run.text.clone(), page))
+                        }
+                        _ => None,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = pages(&original);
+        assert_eq!(expected.len(), 50);
+        assert_ne!(
+            expected.first().unwrap().1,
+            expected.last().unwrap().1,
+            "the control crosses pages"
+        );
+        assert_eq!(
+            pages(&doc),
+            expected,
+            "an equation changed the existing cell split"
         );
     }
 
@@ -792,7 +1046,7 @@ mod tests {
         );
         assert!(
             second[3] <= after_para[2] + 0.05,
-            "the next paragraph must clear the saved line"
+            "the next paragraph must clear the saved line: {second:?} {after_para:?}"
         );
     }
 

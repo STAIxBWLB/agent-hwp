@@ -18,6 +18,13 @@ pub struct PageList {
 }
 
 pub enum Item {
+    /// Source span of a measured inline equation and the number of draw items that follow it.
+    /// This does not paint. Its glyphs describe the equation script, not paragraph text.
+    EquationSource {
+        start: u32,
+        end: u32,
+        draw_items: usize,
+    },
     /// 베이스라인 원점 (x, y)에 배치된 글리프 런
     Glyphs { x: f32, y: f32, run: ShapedRun },
     /// 채움 사각형 (셀 배경 등) — COLORREF

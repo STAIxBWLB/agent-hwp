@@ -136,7 +136,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - Measure unsized inline equations when rendering supported single-column body and table-cell
   contexts. Their advances reserve space beside text, and their height can move following lines,
-  rows and automatic page breaks. Authored HWP/HWPX size placeholders remain unchanged
+  rows and automatic page breaks. Tables whose original CELL plan splits any cell keep their
+  previous equation layout throughout. Equation segment ranges cover the source control.
+  Authored HWP/HWPX size placeholders remain unchanged
   ([#680](https://github.com/STAIxBWLB/agent-hwp/issues/680)).
 
 - `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using

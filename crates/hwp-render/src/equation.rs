@@ -385,6 +385,7 @@ fn sym_text(tok: &str) -> String {
 
 /// Baseline-relative layout in points. Negative vertical offsets are above the baseline.
 pub struct EqBox {
+    pub(crate) source: Option<(u32, u32)>,
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
@@ -396,6 +397,7 @@ pub struct EqBox {
 impl EqBox {
     fn empty() -> Self {
         Self {
+            source: None,
             width: 0.0,
             ascent: 0.0,
             descent: 0.0,
@@ -739,11 +741,12 @@ pub(crate) fn measure_inline(
     store: &mut FontStore,
     doc: &Document,
     equation: &Equation,
-    anchor: u32,
+    source: (u32, u32),
 ) -> EqBox {
     let mut result = typeset_equation(store, doc, equation, 12.0);
+    result.source = Some(source);
     for (run, ..) in &mut result.runs {
-        run.start_wchar = anchor;
+        run.start_wchar = source.0;
     }
     result
 }
@@ -756,12 +759,27 @@ pub fn render_into(
     issues: &mut crate::issues::RenderIssueAccumulator,
 ) {
     use crate::display::Item;
+    let source_item = eq.source.and_then(|(start, end)| {
+        if !issues.charge_display_items(1) {
+            return None;
+        }
+        let index = page.items.len();
+        page.items.push(Item::EquationSource {
+            start,
+            end,
+            draw_items: 0,
+        });
+        Some(index)
+    });
+    if eq.source.is_some() && source_item.is_none() {
+        return;
+    }
     for (run, dx, dy) in eq.runs {
         crate::layout::push_run(page, ox + dx, baseline_y + dy, run, &[], issues);
     }
     for (mut commands, width) in eq.strokes {
         if !issues.charge_display_items(1) {
-            return;
+            break;
         }
         translate_path(&mut commands, ox, baseline_y);
         page.items.push(Item::Path {
@@ -770,6 +788,12 @@ pub fn render_into(
             stroke: Some(crate::display::Stroke::solid(eq.color, width)),
             rule: crate::display::FillRule::NonZero,
         });
+    }
+    if let Some(index) = source_item {
+        let count = page.items.len() - index - 1;
+        if let Item::EquationSource { draw_items, .. } = &mut page.items[index] {
+            *draw_items = count;
+        }
     }
 }
 

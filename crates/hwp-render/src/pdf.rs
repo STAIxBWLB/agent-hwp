@@ -123,6 +123,7 @@ pub(crate) fn render_pdf_with_metadata(
         let mut images: Vec<ImagePlan> = Vec::new();
         for item in &page.items {
             match item {
+                Item::EquationSource { .. } => {}
                 Item::Rect {
                     x,
                     y,

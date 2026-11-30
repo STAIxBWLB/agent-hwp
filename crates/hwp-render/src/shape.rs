@@ -454,7 +454,8 @@ fn shape_range_dynamic(
                     ..
                 } if measure_equations && ctrl_id == b"eqed" => {
                     if let Some(equation) = unsized_inline_equation(para, *ci as usize) {
-                        let equation = crate::equation::measure_inline(store, doc, equation, pos);
+                        let equation =
+                            crate::equation::measure_inline(store, doc, equation, (pos, pos + w));
                         items.push((pieces.len(), InlineItem::Equation(Box::new(equation))));
                         // Keep the text after the object out of the preceding glyph run.
                         pieces.push(Piece {

@@ -160,7 +160,7 @@ pub struct FontStore {
 
 /// A table cell's measure-pass input: its address in the document being laid
 /// out, the content width and the page size, as `f32` bits.
-pub(crate) type MeasuredCell = (usize, u32, u32, u32);
+pub(crate) type MeasuredCell = (usize, u32, u32, u32, bool);
 
 impl FontStore {
     pub fn new() -> Self {

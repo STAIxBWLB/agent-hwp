@@ -454,9 +454,11 @@ Render-time fallback uses the existing typesetter and its own font metrics. It k
 starts unless the measured advance overflows the line. Using the maximum ascent/descent across
 equations and text, paragraph-only width reflow, nonzero space above at a suppressed break,
 resets inside a paragraph, row spans, and cells containing several saved lines are unmeasured.
-Floating and one-sided equations, multi-column layouts and explicit column breaks, split or
-over-height rows, and nested tables, headers, footers and note bodies retain their old layout.
-Overlap can remain in these contexts. Explicit page breaks and saved page/column flags remain
+When the original CELL-policy plan at the table's actual position splits any cell, the
+whole table uses the original geometry and equation layout, including the unsplit rows and
+repeated headers. Floating and one-sided equations, multi-column layouts and explicit column
+breaks, over-height rows, nested tables, headers, footers and note bodies retain their old
+layout. Overlap can remain in these contexts. Explicit page breaks and saved page/column flags remain
 boundaries. Note placement and floating offsets use the existing page-finishing paths when the
 body flow advances, which has not been measured in Hancom.
 
