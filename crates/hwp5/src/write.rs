@@ -5266,33 +5266,23 @@ fn emit_picture(
         append_gso_description(&mut description, pic.description.as_deref(), warnings);
         w.write_bytes(&description);
     } else {
-        // Rule B20 (#633): the Picture's offsets are the one source of truth, so an edited
-        // offset reaches the object-common bytes (@4 vertical, @8 horizontal, §4.3.9.1 table
-        // 69). An unedited picture writes the same bytes, keeping hwp5 identity.
-        let mut common = pic.common_data.clone();
-        if common.len() >= 12 {
-            common[4..8].copy_from_slice(&pic.vert_offset.to_le_bytes());
-            common[8..12].copy_from_slice(&pic.horz_offset.to_le_bytes());
-        }
-        // The placement is the source of truth for a floating picture's relations, alignment
-        // and wrap too, native or synthesized: it is written into the attribute word and every
-        // other bit is kept. For an unedited picture the reader derived the placement from this
-        // word, so the word is unchanged and hwp5 identity holds. Without a placement, or for
-        // an inline picture, the word is kept as is.
+        // Rule B20 (#633): the Picture's offsets and a floating picture's placement are the
+        // source of truth; `hwp5_picture_header` patches the offsets (@4 vertical, @8
+        // horizontal, §4.3.9.1 table 69) and applies the placement to the attribute word,
+        // keeping every other bit. An unedited picture writes the same bytes (hwp5 identity).
+        // The `.hwp` check in `new` calls the same function. TIGHT/THROUGH are reported here,
+        // once per picture.
+        let common = hwp_model::control::hwp5_picture_header(pic, true);
         if let Some(placement) = pic.placement.as_ref().filter(|_| !pic.treat_as_char)
             && common.len() >= 4
+            && crate::body_text::text_wrap_code(placement.text_wrap).is_none()
         {
-            let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
-            let applied = hwp_model::control::apply_picture_placement(word, placement);
-            common[..4].copy_from_slice(&applied.to_le_bytes());
-            if crate::body_text::text_wrap_code(placement.text_wrap).is_none() {
-                warnings.loss(
-                    PreservationCode::TextWrapUnrepresentable,
-                    PreservationResourceKind::Control,
-                    PreservationDisposition::Unrepresentable,
-                    1,
-                );
-            }
+            warnings.loss(
+                PreservationCode::TextWrapUnrepresentable,
+                PreservationResourceKind::Control,
+                PreservationDisposition::Unrepresentable,
+                1,
+            );
         }
         w.write_bytes(&common);
     }

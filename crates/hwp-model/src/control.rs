@@ -390,6 +390,30 @@ pub fn picture_placement_from_common_data(common: &[u8]) -> Option<GsoPlacement>
     picture_placement_from_attr(attr)
 }
 
+/// The object-common bytes the HWP5 writer emits for a picture that has its own header
+/// (`common_data` non-empty), rule B20 (#633): the stored bytes with the picture's offsets
+/// patched in (@4 vertical, @8 horizontal) and, when `with_placement` is set and the picture
+/// is floating, its placement applied to the attribute word. The writer and the `.hwp` check
+/// both call this, so the check sees exactly the header the writer will write. An empty
+/// `common_data` gives an empty result: the writer then builds a minimal header of its own.
+pub fn hwp5_picture_header(picture: &Picture, with_placement: bool) -> Vec<u8> {
+    let mut common = picture.common_data.clone();
+    if common.len() >= 12 {
+        common[4..8].copy_from_slice(&picture.vert_offset.to_le_bytes());
+        common[8..12].copy_from_slice(&picture.horz_offset.to_le_bytes());
+    }
+    if with_placement
+        && !picture.treat_as_char
+        && common.len() >= 4
+        && let Some(placement) = &picture.placement
+    {
+        let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
+        let applied = apply_picture_placement(word, placement);
+        common[..4].copy_from_slice(&applied.to_le_bytes());
+    }
+    common
+}
+
 /// The placement the HWP5 reader derives from a floating picture's attribute word: its
 /// relations, alignment and wrap, or None when a relation or alignment code is outside
 /// [`picture_relations_named`] (rule B20, #633).

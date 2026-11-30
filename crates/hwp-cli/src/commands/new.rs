@@ -437,17 +437,17 @@ pub fn execute(
         }
     }
 
-    // The direct HWP5 official-numbering record has evidence for one
-    // definition per semantic level only. Reject independently restarted
-    // ordered lists before opening the transactional staging path; HWPX
-    // remains available for that topology.
-    // Rule B20 (#633): a picture placement edited inside a container `.hwp` writes from its
-    // original records cannot be saved; refuse before anything is written.
+    // Rule B20 (#633): refuse, before anything is written, a floating picture whose JSON
+    // placement the `.hwp` header cannot hold (see `raw_picture_placement`).
     if write_hwp && matches!(input_kind, InputKind::Json) {
         crate::commands::raw_picture_placement::check_document(&doc)
             .map_err(|e| anyhow::anyhow!(e))?;
     }
 
+    // The direct HWP5 official-numbering record has evidence for one
+    // definition per semantic level only. Reject independently restarted
+    // ordered lists before opening the transactional staging path; HWPX
+    // remains available for that topology.
     if write_hwp && preset.is_some() {
         hwp5::validate_official_hwp_numbering(&doc).map_err(|error| anyhow::anyhow!(error))?;
     }

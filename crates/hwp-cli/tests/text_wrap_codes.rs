@@ -8,6 +8,9 @@
 //! loss, never a silent change, except the HWP5 writer's own placement-less default.
 //! The documents here are synthetic; nothing depends on fonts or local fixtures.
 
+#[path = "common/fixture_skip.rs"]
+mod fixture_skip;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -2167,18 +2170,15 @@ fn set_placements(doc: &mut Document, placement: Option<GsoPlacement>) {
     }
 }
 
-fn raw_container_bytes(doc: &Document) -> Vec<Vec<u8>> {
+/// Each raw-kept container's full record trees (tag, data and children at every level), so a
+/// change to a nested picture header is seen.
+fn raw_container_records(doc: &Document) -> Vec<Vec<hwp_model::OpaqueRecord>> {
     doc.sections[0]
         .paragraphs
         .iter()
         .flat_map(|p| &p.controls)
         .filter_map(|c| match c {
-            Control::Generic(g) if !g.raw_children.is_empty() => Some(
-                g.raw_children
-                    .iter()
-                    .flat_map(|r| r.data.iter().copied())
-                    .collect(),
-            ),
+            Control::Generic(g) if !g.raw_children.is_empty() => Some(g.raw_children.clone()),
             _ => None,
         })
         .collect()
@@ -2238,14 +2238,16 @@ fn an_edited_placement_inside_a_raw_container_is_refused_for_hwp() {
 }
 
 /// Guard: unedited JSON from `.hwp` publishes to `.hwp` with its placement and without it (as
-/// JSON exported by 2.1.1 or main has none), and the container's records stay byte-identical.
+/// JSON exported by 2.1.1 or main has none), and the container's full record trees (tag, data
+/// and children at every level) stay identical. Altering only the nested picture header makes
+/// this comparison fail (checked by mutation).
 #[test]
 fn unedited_raw_container_json_publishes_to_hwp_unchanged() {
     for site in RAW_SITES {
         for keep in [true, false] {
             let tag = format!("rawg-{site:?}-{keep}");
             let mut doc = raw_container_document(site, &tag);
-            let before = raw_container_bytes(&doc);
+            let before = raw_container_records(&doc);
             if !keep {
                 set_placements(&mut doc, None);
             }
@@ -2255,7 +2257,7 @@ fn unedited_raw_container_json_publishes_to_hwp_unchanged() {
             assert_eq!(outcome, NewOutcome::Published, "{tag}: {all}");
             let back = hwp5::read_document(&out).unwrap().document;
             assert_eq!(
-                raw_container_bytes(&back),
+                raw_container_records(&back),
                 before,
                 "{tag}: records unchanged"
             );
@@ -2313,4 +2315,287 @@ fn a_placement_matching_an_edited_common_data_inside_a_raw_container_is_refused(
             "{site:?}: {all}"
         );
     }
+}
+
+// ── Rule B20 (#633), the `.hwp` check: one rule for every floating picture with a placement:
+//    the header `.hwp` will hold must read back as that placement. ──
+
+const NO_HEADER: &str = "원래 개체 공통 헤더(common_data)가";
+const RAW_NOTE: &str = "머리말, 꼬리말, 각주, 미주의 원래 레코드";
+const RAW_OBJECT: &str = "도형, 글상자 등 개체의 원래 레코드";
+const DEFAULT_HEADER: &str = "ahwp의 기본 헤더와 똑같게";
+
+/// `new --from` to `.hwp`: published, or refused with the given message part.
+fn hwp_outcome(doc: &Document, name: &str) -> Result<(), String> {
+    let json = json_ir(doc, &format!("{name}.json"));
+    let out = temp(&format!("{name}.hwp"));
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    if ok {
+        assert!(out.exists(), "{all}");
+        Ok(())
+    } else {
+        assert!(!out.exists(), "a refusal publishes nothing: {all}");
+        Err(all)
+    }
+}
+
+/// The body picture read back from `.hwp` (native: `extras` and `common_data` kept).
+fn native_body_document(name: &str) -> Document {
+    let (doc, _) = to_hwp(
+        &document(Site::Body, Some(TextWrap::Square)),
+        &format!("{name}-seed.hwp"),
+    );
+    assert!(!pictures(&doc)[0].extras.is_empty());
+    doc
+}
+
+fn body_picture(doc: &mut Document) -> &mut Picture {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Picture(p) => Some(p),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Changes one picture in place.
+type Damage = fn(&mut Picture);
+
+/// Finding A: a native picture whose header cannot hold a placement (inline, cut short, or
+/// empty) is refused for `.hwp`, with both next steps; restoring the original publishes to
+/// `.hwp`, and the same JSON publishes to `.hwpx` and reads back as given.
+#[test]
+fn a_native_picture_whose_header_cannot_hold_its_placement_is_refused_for_hwp() {
+    let edited = named(1, 1, 0, 0, TextWrap::BehindText);
+    let cases: [(&str, Damage); 4] = [
+        ("inline-bit", |p| p.common_data[0] |= 1),
+        ("cut-20", |p| p.common_data.truncate(20)),
+        ("empty", |p| p.common_data.clear()),
+        ("empty-tight", |p| {
+            p.common_data.clear();
+            p.placement.as_mut().unwrap().text_wrap = TextWrap::Tight;
+        }),
+    ];
+    for (tag, damage) in cases {
+        let name = format!("hdr-{tag}");
+        let original = native_body_document(&name);
+        let mut doc = original.clone();
+        let p = body_picture(&mut doc);
+        p.treat_as_char = false;
+        p.placement = Some(edited.clone());
+        damage(p);
+        let err = hwp_outcome(&doc, &format!("{name}-edit")).expect_err(tag);
+        assert!(err.contains(NO_HEADER), "{tag}: {err}");
+        assert!(
+            err.contains("원래 값으로 되돌리거나") && err.contains(".hwpx로 출력"),
+            "{tag}: both next steps: {err}"
+        );
+        // Step 1: the original picture publishes to .hwp.
+        hwp_outcome(&original, &format!("{name}-orig")).expect(tag);
+        // Step 2: the same JSON publishes to .hwpx and reads back as given.
+        let json = json_ir(&doc, &format!("{name}-edit-x.json"));
+        let out = temp(&format!("{name}-edit.hwpx"));
+        let (outcome, all) = new_outcome(&json, &out);
+        assert_eq!(outcome, NewOutcome::Published, "{tag}: {all}");
+        let back = read_back_placement(&out).unwrap();
+        let given = body_picture(&mut doc).placement.clone().unwrap();
+        assert_eq!(
+            (back.vert_rel_to, back.horz_rel_to, back.text_wrap),
+            (given.vert_rel_to, given.horz_rel_to, given.text_wrap),
+            "{tag}: .hwpx keeps it"
+        );
+    }
+}
+
+/// Guards for finding A: an unedited native picture, a synthesized picture, JSON without
+/// `placement`, and a native picture whose unnamed relation code is edited to a valid
+/// placement all publish to `.hwp` (the last reads back as given).
+#[test]
+fn guard_native_synthesized_and_placementless_pictures_publish_to_hwp() {
+    hwp_outcome(&native_body_document("g-native"), "g-native").unwrap();
+    hwp_outcome(&document(Site::Body, Some(TextWrap::BehindText)), "g-synth").unwrap();
+    let mut doc = native_body_document("g-none");
+    body_picture(&mut doc).placement = None;
+    hwp_outcome(&doc, "g-none").unwrap();
+
+    // Vertical relation code 3 has no name: the reader gives no placement. Editing it to a
+    // named placement publishes and reads back as given.
+    let mut doc = native_body_document("g-unnamed");
+    let p = body_picture(&mut doc);
+    p.common_data[0] |= 0x3 << 3;
+    p.placement = Some(named(2, 3, 0, 0, TextWrap::TopAndBottom));
+    hwp_outcome(&doc, "g-unnamed").unwrap();
+    let back = hwp5::read_document(&temp("g-unnamed.hwp"))
+        .unwrap()
+        .document;
+    let back = pictures(&back)[0].placement.clone().unwrap();
+    assert_eq!(
+        (back.vert_rel_to, back.horz_rel_to, back.text_wrap),
+        (2, 3, TextWrap::TopAndBottom)
+    );
+}
+
+/// Codex's default-header case (decision 2): a native header equal to ahwp's default except
+/// for its vertical relation (PAGE, 0x04aa4308), edited in JSON back to PARA, would become
+/// the default and hide its code 5 from a later conversion. It is refused, with two next
+/// steps: restore the placement (publishes) or use a named wrap (publishes).
+#[test]
+fn an_edit_that_makes_a_foreign_header_our_default_is_refused() {
+    let (ours, _) = to_hwp(&document(Site::Body, None), "dflt-seed.hwp");
+    let mut doc = ours.clone();
+    let p = body_picture(&mut doc);
+    assert_eq!(attr(p), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    let foreign = 0x04aa_4308u32;
+    p.common_data[..4].copy_from_slice(&foreign.to_le_bytes());
+    let original = hwp_model::control::picture_placement_from_attr(foreign);
+    assert_eq!(original.as_ref().map(|o| o.vert_rel_to), Some(1));
+    let mut edited = original.clone().unwrap();
+    edited.vert_rel_to = 2;
+    p.placement = Some(edited.clone());
+    let err = hwp_outcome(&doc, "dflt-edit").unwrap_err();
+    assert!(err.contains(DEFAULT_HEADER), "{err}");
+    assert!(
+        err.contains("되돌리거나") && err.contains("InFrontOfText"),
+        "{err}"
+    );
+
+    // Step 1: the original placement publishes.
+    body_picture(&mut doc).placement = original;
+    hwp_outcome(&doc, "dflt-orig").unwrap();
+    // Step 2: a named wrap publishes.
+    let mut named_wrap = edited;
+    named_wrap.text_wrap = TextWrap::InFrontOfText;
+    body_picture(&mut doc).placement = Some(named_wrap);
+    hwp_outcome(&doc, "dflt-named").unwrap();
+
+    // Guards: our own default, unedited and with only its offset moved, still publishes.
+    hwp_outcome(&ours, "dflt-ours").unwrap();
+    let mut moved = ours;
+    body_picture(&mut moved).vert_offset += 1000;
+    hwp_outcome(&moved, "dflt-moved").unwrap();
+}
+
+/// A raw-kept `gso ` container built in JSON (non-empty `raw_children`, a picture in
+/// `paragraph_lists`). The check runs before anything is written, so the records only need to
+/// exist; nothing claims they make a valid `.hwp`.
+fn raw_shape(inner: Paragraph) -> Control {
+    let mut g = generic(*b"gso ", vec![0; 40], vec![inner]);
+    g.raw_children.push(hwp_model::OpaqueRecord {
+        tag: 0x4c,
+        data: vec![0; 8],
+        children: Vec::new(),
+    });
+    Control::Generic(g)
+}
+
+fn picture_with(placement: GsoPlacement) -> Paragraph {
+    let mut para = picture_paragraph(Some(TextWrap::Square));
+    if let Control::Picture(p) = &mut para.controls[0] {
+        p.placement = Some(placement);
+    }
+    para
+}
+
+fn doc_with(control: Control, code: u16, id: [u8; 4]) -> Document {
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    push_control(&mut doc.sections[0].paragraphs[0], code, id, control);
+    doc
+}
+
+/// Finding B: inside a shape, text box or other object kept as records the refusal names that
+/// object and gives only the restore step; inside notes only, both steps. Checked for a
+/// picture in a `gso `, a `gso ` inside a header, and a table inside a `gso `.
+#[test]
+fn a_raw_container_refusal_names_the_kind_of_object() {
+    let edited = named(0, 2, 1, 2, TextWrap::BehindText);
+    let shape = doc_with(raw_shape(picture_with(edited.clone())), 11, *b"gso ");
+
+    let mut header_para = Paragraph::default();
+    push_control(
+        &mut header_para,
+        11,
+        *b"gso ",
+        raw_shape(picture_with(edited.clone())),
+    );
+    let mut data = 0u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&0u32.to_le_bytes());
+    let mut header = generic(*b"head", data, vec![header_para]);
+    header.raw_children.push(hwp_model::OpaqueRecord {
+        tag: 0x48,
+        data: vec![0; 8],
+        children: Vec::new(),
+    });
+    let shape_in_header = doc_with(Control::Generic(header), 16, *b"head");
+
+    let mut table_para = Paragraph::default();
+    push_control(
+        &mut table_para,
+        11,
+        *b"tbl ",
+        Control::Table(table(vec![picture_with(edited.clone())], None)),
+    );
+    let table_in_shape = doc_with(raw_shape(table_para), 11, *b"gso ");
+
+    for (tag, doc) in [
+        ("shape", &shape),
+        ("shape-in-header", &shape_in_header),
+        ("table-in-shape", &table_in_shape),
+    ] {
+        let err = hwp_outcome(doc, &format!("kind-{tag}")).unwrap_err();
+        assert!(err.contains(RAW_OBJECT), "{tag}: {err}");
+        assert!(err.contains("원래 값으로 되돌리세요"), "{tag}: {err}");
+        assert!(!err.contains(".hwpx"), "{tag}: no .hwpx step: {err}");
+        assert!(!err.contains(RAW_NOTE), "{tag}: {err}");
+    }
+}
+
+/// Guard: the local `.hwp` fixtures, exported to JSON unedited, pass the `.hwp` check (the
+/// records read back as the JSON says).
+#[test]
+fn guard_unedited_fixture_json_passes_the_hwp_check() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hwp5");
+    if fixture_skip::fixture_missing(&dir.join("624-header-footer.hwp")) {
+        return;
+    }
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "hwp") {
+            continue;
+        }
+        let Ok(read) = hwp5::read_document(&path) else {
+            continue;
+        };
+        let json = hwp_convert::to_json(&read.document, true, true).unwrap();
+        let out = temp(&format!("fixture-{checked}.hwp"));
+        let jpath = temp(&format!("fixture-{checked}.json"));
+        std::fs::write(&jpath, json).unwrap();
+        let (ok, all) = run(&[
+            "new".as_ref(),
+            "--from".as_ref(),
+            jpath.as_os_str(),
+            "-o".as_ref(),
+            out.as_os_str(),
+        ]);
+        let refused = !ok
+            && (all.contains(RAW_NOTE)
+                || all.contains(RAW_OBJECT)
+                || all.contains(NO_HEADER)
+                || all.contains(DEFAULT_HEADER));
+        assert!(
+            !refused,
+            "fixture {checked}: unedited JSON is refused by the .hwp check"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
 }

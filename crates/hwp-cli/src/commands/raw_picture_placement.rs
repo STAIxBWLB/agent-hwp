@@ -1,20 +1,29 @@
-//! The `.hwp`-only check for picture placements inside controls kept as raw records (rule
-//! B20, #633).
+//! The `.hwp` check for floating picture placements in JSON IR (rule B20, #633).
 //!
-//! A header, footer, footnote or endnote read from `.hwp` keeps its original records
-//! (`GenericControl::raw_children`), and the HWP5 writer emits those records unchanged. Its
-//! children in the JSON (`paragraph_lists`) are a projection the writer does not read, so a
-//! picture placement edited there cannot reach the file. This check compares each such
-//! picture with what the records themselves hold: the records are parsed with the HWP5 reader
-//! (`hwp5::body_text::parse_generic_from_raw`), which is exactly what a `.hwp` output gives
-//! back. Comparing with the picture's own `common_data` would not do: that is a second editable
-//! JSON field the writer does not read here either.
+//! `new` runs it before writing `.hwp`. For every floating picture with `placement: Some` it
+//! works out the header `.hwp` will hold for that picture, then applies one rule: the header
+//! must read back as that placement. Where the header comes from depends on the picture:
 //!
-//! A picture whose `placement` is missing is never refused (a missing placement means "use the
-//! raw word", as in JSON exported by 2.1.1). Only wrap, relations and alignment are compared;
+//! - **Inside a control kept as raw records** (`GenericControl::raw_children`: a header,
+//!   footer, footnote, endnote, shape, text box or other object read from `.hwp`): the writer
+//!   emits those records unchanged and does not read the JSON children. The records are parsed
+//!   with the HWP5 reader (`hwp5::body_text::parse_generic_from_raw`) and the pictures are
+//!   compared by position. The picture's JSON `common_data` is not consulted, since the writer
+//!   does not read it there.
+//! - **Native, outside one** (`extras` non-empty): the writer emits the stored header with the
+//!   offsets patched and the placement applied (`hwp_model::control::hwp5_picture_header`, the
+//!   function the writer calls). A header that is empty, shorter than its fixed part or marked
+//!   inline reads back with no placement and is refused. TIGHT/THROUGH reach the writer, which
+//!   stores SQUARE and reports it. An edit must not make a header that is not ahwp's default
+//!   identical to it, which would hide its wrap code from a later conversion.
+//! - **Synthesized** (`extras` empty, outside a raw container): the writer builds the whole
+//!   header from the placement, so nothing is refused here.
+//!
+//! A picture whose `placement` is missing is never refused: a missing placement means "use the
+//! raw word", as in JSON exported by 2.1.1. Only wrap, relations and alignment are compared;
 //! offsets and size live on the picture.
 
-use hwp_model::{Control, Document, GenericControl, GsoPlacement, Paragraph, TextWrap};
+use hwp_model::{Control, Document, GenericControl, GsoPlacement, Paragraph, Picture, TextWrap};
 
 type PlacementKey = (u8, u8, u8, u8, TextWrap);
 
@@ -28,12 +37,41 @@ fn key(p: &GsoPlacement) -> PlacementKey {
     )
 }
 
-const REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주의 원래 레코드를 그대로 쓰므로, \
+/// What `.hwp` keeps of a placement: TIGHT/THROUGH are stored as SQUARE (and reported).
+fn written_key(p: &GsoPlacement) -> PlacementKey {
+    let wrap = match p.text_wrap {
+        TextWrap::Tight | TextWrap::Through => TextWrap::Square,
+        other => other,
+    };
+    (
+        p.vert_rel_to,
+        p.horz_rel_to,
+        p.vert_align,
+        p.horz_align,
+        wrap,
+    )
+}
+
+/// The note-like containers `.hwpx` output keeps a picture edit in (tested).
+const NOTE_LIKE: [[u8; 4]; 4] = [*b"head", *b"foot", *b"fn  ", *b"en  "];
+
+const RAW_NOTE_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주의 원래 레코드를 그대로 쓰므로, \
      그 안에 있는 그림의 바뀐 배치(placement)를 저장할 수 없습니다. \
      해결: 그 그림의 placement를 원래 값으로 되돌리거나, 같은 JSON을 .hwpx로 출력하세요";
 
-/// Refuses a document whose floating picture inside a raw-kept control has a `placement`
-/// the control's records do not hold.
+const RAW_OBJECT_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
+     그 안에 있는 그림의 바뀐 배치(placement)를 저장할 수 없습니다. \
+     해결: 그 그림의 placement를 원래 값으로 되돌리세요";
+
+const NO_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림을 .hwp에 그 배치(placement)로 쓸 수 없습니다: \
+     그림의 원래 개체 공통 헤더(common_data)가 글자처럼 취급한 그림의 것이거나, 비어 있거나 배치를 담기에 짧습니다. \
+     해결: 그 그림의 treat_as_char, common_data, placement를 원래 값으로 되돌리거나, 같은 JSON을 .hwpx로 출력하세요";
+
+const DEFAULT_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림 배치(placement) 편집이 그림의 개체 공통 헤더를 ahwp의 기본 헤더와 똑같게 만들어, \
+     이후 변환에서 그 배치 코드를 보고할 수 없게 됩니다. \
+     해결: 그 그림의 placement를 원래 값으로 되돌리거나, \"text_wrap\"을 \"InFrontOfText\" 같은 이름 있는 배치 방식으로 바꾸세요";
+
+/// Refuses a document with a floating picture whose `placement` `.hwp` output cannot hold.
 pub fn check_document(doc: &Document) -> Result<(), String> {
     for section in &doc.sections {
         check_paragraphs(&section.paragraphs)?;
@@ -41,12 +79,13 @@ pub fn check_document(doc: &Document) -> Result<(), String> {
     Ok(())
 }
 
-/// Walks to the outermost raw-kept controls; everything inside one is checked against its
-/// records as a whole.
+/// Walks the document outside raw-kept controls; each outermost raw-kept control is checked
+/// against its records as a whole.
 fn check_paragraphs(paragraphs: &[Paragraph]) -> Result<(), String> {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
         match control {
             Control::Picture(p) => {
+                check_picture(p)?;
                 if let Some(caption) = &p.caption {
                     check_paragraphs(&caption.paragraphs)?;
                 }
@@ -74,56 +113,109 @@ fn check_paragraphs(paragraphs: &[Paragraph]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_raw_control(g: &GenericControl) -> Result<(), String> {
-    let written = hwp5::body_text::parse_generic_from_raw(g.ctrl_id, &g.data, &g.raw_children);
-    let mut in_json = Vec::new();
-    collect_generic(g, &mut in_json);
-    let mut in_records = Vec::new();
-    collect_generic(&written, &mut in_records);
-    let edited = in_json.iter().enumerate().any(|(i, placement)| {
-        placement
-            .as_ref()
-            .is_some_and(|p| in_records.get(i).and_then(|r| r.as_ref()).map(key) != Some(key(p)))
-    });
-    // A picture the JSON adds or removes shifts the pairing; with a placement on any picture
-    // the records cannot be matched, so that is refused too.
-    let reshaped = in_json.len() != in_records.len() && in_json.iter().any(|p| p.is_some());
-    if edited || reshaped {
-        return Err(REFUSAL.to_string());
+/// A picture outside raw-kept controls. Inline pictures are skipped (no writer reads their
+/// placement), and synthesized ones (no `extras`) get a header built from their placement.
+fn check_picture(picture: &Picture) -> Result<(), String> {
+    let Some(placement) = &picture.placement else {
+        return Ok(());
+    };
+    if picture.treat_as_char || picture.extras.is_empty() {
+        return Ok(());
+    }
+    let after = hwp_model::control::hwp5_picture_header(picture, true);
+    let read_back = hwp_model::control::picture_placement_from_common_data(&after);
+    if read_back.as_ref().map(written_key) != Some(written_key(placement)) {
+        return Err(NO_HEADER_REFUSAL.to_string());
+    }
+    let before = hwp_model::control::hwp5_picture_header(picture, false);
+    let is_default = |common: Vec<u8>| {
+        let mut p = picture.clone();
+        p.common_data = common;
+        hwp_model::is_hwp5_generated_floating_picture_header(&p)
+    };
+    if !is_default(before) && is_default(after) {
+        return Err(DEFAULT_HEADER_REFUSAL.to_string());
     }
     Ok(())
 }
 
-/// Floating pictures' placements in document order, at any depth (tables included).
-fn collect_generic(g: &GenericControl, out: &mut Vec<Option<GsoPlacement>>) {
+/// One picture in document order: inline or not, its placement, and the controls around it
+/// (outermost first) within the raw-kept control.
+struct Listed {
+    treat_as_char: bool,
+    placement: Option<GsoPlacement>,
+    containers: Vec<[u8; 4]>,
+}
+
+fn check_raw_control(g: &GenericControl) -> Result<(), String> {
+    let written = hwp5::body_text::parse_generic_from_raw(g.ctrl_id, &g.data, &g.raw_children);
+    let mut in_json = Vec::new();
+    list_generic(g, &mut vec![g.ctrl_id], &mut in_json);
+    let mut in_records = Vec::new();
+    list_generic(&written, &mut vec![written.ctrl_id], &mut in_records);
+    let shifted = in_json.len() != in_records.len();
+    for (i, picture) in in_json.iter().enumerate() {
+        let Some(placement) = picture
+            .placement
+            .as_ref()
+            .filter(|_| !picture.treat_as_char)
+        else {
+            continue;
+        };
+        let kept = !shifted
+            && in_records.get(i).is_some_and(|r| {
+                // Raw records hold exactly what they hold: a TIGHT/THROUGH edit cannot reach
+                // them either, so the comparison is exact.
+                !r.treat_as_char && r.placement.as_ref().map(key) == Some(key(placement))
+            });
+        if !kept {
+            let note_like = picture.containers.iter().all(|id| NOTE_LIKE.contains(id));
+            return Err(if note_like {
+                RAW_NOTE_REFUSAL
+            } else {
+                RAW_OBJECT_REFUSAL
+            }
+            .to_string());
+        }
+    }
+    Ok(())
+}
+
+fn list_generic(g: &GenericControl, containers: &mut Vec<[u8; 4]>, out: &mut Vec<Listed>) {
     for list in &g.paragraph_lists {
-        collect(&list.paragraphs, out);
+        list_paragraphs(&list.paragraphs, containers, out);
     }
     if let Some(caption) = &g.caption {
-        collect(&caption.paragraphs, out);
+        list_paragraphs(&caption.paragraphs, containers, out);
     }
 }
 
-fn collect(paragraphs: &[Paragraph], out: &mut Vec<Option<GsoPlacement>>) {
+fn list_paragraphs(paragraphs: &[Paragraph], containers: &mut Vec<[u8; 4]>, out: &mut Vec<Listed>) {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
         match control {
             Control::Picture(p) => {
-                if !p.treat_as_char {
-                    out.push(p.placement.clone());
-                }
+                out.push(Listed {
+                    treat_as_char: p.treat_as_char,
+                    placement: p.placement.clone(),
+                    containers: containers.clone(),
+                });
                 if let Some(caption) = &p.caption {
-                    collect(&caption.paragraphs, out);
+                    list_paragraphs(&caption.paragraphs, containers, out);
                 }
             }
             Control::Table(t) => {
                 for cell in &t.cells {
-                    collect(&cell.paragraphs, out);
+                    list_paragraphs(&cell.paragraphs, containers, out);
                 }
                 if let Some(caption) = &t.caption {
-                    collect(&caption.paragraphs, out);
+                    list_paragraphs(&caption.paragraphs, containers, out);
                 }
             }
-            Control::Generic(g) => collect_generic(g, out),
+            Control::Generic(inner) => {
+                containers.push(inner.ctrl_id);
+                list_generic(inner, containers, out);
+                containers.pop();
+            }
             Control::SectionDef(_) => {}
         }
     }
