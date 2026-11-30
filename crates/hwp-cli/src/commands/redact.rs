@@ -498,9 +498,9 @@ fn name_locations(
 }
 
 /// `(memos, change-tracking authors)` in the stored records of `/DocInfo` and the body sections,
-/// whose names match in any letter case. Every byte must belong to a complete record. `limit`
-/// bounds the total size. The `/ViewText/` sections of a distribution document are decrypted
-/// first.
+/// whose names match in any letter case. Every byte must belong to a complete record, and
+/// compressed data must end as [`inflate_to_end`] expects. `limit` bounds the total size. The
+/// `/ViewText/` sections of a distribution document are decrypted first.
 ///
 /// The memo count is the largest of three counts, so a memo counts when part of it is missing or
 /// cannot be decoded: memo commands, `%%me` controls and `MEMO_LIST` bodies. Genuine memo files
@@ -521,12 +521,15 @@ fn stored_names(
         {
             continue;
         }
-        let records = if distribution && name.starts_with("/viewtext/") {
-            let raw = container.read_stream_raw_bounded(&path, remaining)?;
-            hwp5::distdoc::decrypt_view_text_section_bounded(&raw, compressed, remaining)?
-        } else {
-            container.read_record_stream_bounded(&path, remaining)?
-        };
+        let mut records = container.read_stream_raw_bounded(&path, remaining)?;
+        let mut block = 1;
+        if distribution && name.starts_with("/viewtext/") {
+            records = hwp5::distdoc::decrypt_view_text_section_bounded(&records, false, remaining)?;
+            block = 16;
+        }
+        if compressed {
+            records = inflate_to_end(&records, &path, block, remaining)?;
+        }
         remaining = remaining.saturating_sub(records.len() as u64);
         commands += stored_memo_fields(&records);
         let mut reader = hwp5::codec::ByteReader::new(&records);
@@ -542,6 +545,37 @@ fn stored_names(
         }
     }
     Ok((commands.max(controls).max(bodies), authors))
+}
+
+/// Inflates a record stream. The decoder refuses data without a final block but ignores what
+/// follows one, so anything there that genuine files do not have is refused: they have nothing,
+/// the CRC-32 and size of the records, or zeros. The CRC-32 and the size each start at a multiple
+/// of `block`, after zeros: 16 in a decrypted `/ViewText/` section, otherwise 1.
+fn inflate_to_end(
+    raw: &[u8],
+    path: &str,
+    block: usize,
+    limit: u64,
+) -> hwp5::error::Result<Vec<u8>> {
+    let records = hwp5::codec::decompress_bounded(raw, path, limit)?;
+    let mut decoder = flate2::bufread::DeflateDecoder::new(raw);
+    std::io::copy(&mut decoder, &mut std::io::sink())?;
+    let rest = decoder.into_inner();
+    let mut crc = flate2::Crc::new();
+    crc.update(&records);
+    let start = raw.len() - rest.len();
+    let mut end = Vec::new();
+    for value in [crc.sum(), crc.amount()] {
+        end.resize((start + end.len()).next_multiple_of(block) - start, 0);
+        end.extend(value.to_le_bytes());
+    }
+    let rest = rest.strip_prefix(&end[..]).unwrap_or(rest);
+    if rest.iter().any(|byte| *byte != 0) {
+        return Err(hwp5::Hwp5Error::MalformedRecord(format!(
+            "{path} 압축 데이터 뒤에 알 수 없는 바이트가 있습니다"
+        )));
+    }
+    Ok(records)
 }
 
 /// Memo fields in stored HWP5 record bytes: a `%unk` or `%%me` control id (stored reversed),
@@ -562,9 +596,9 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
 /// an unknown version is refused rather than missed.
 ///
 /// Values are compared with their character references resolved, as the document reader does.
-/// XML that could hide an element or a value from this check is an error: a DTD can define
-/// entities, an undeclared prefix has no namespace, and a NUL byte means another encoding, such
-/// as UTF-16.
+/// Anything but one complete XML document is an error, because it could hide an element or a
+/// value from this check: the document can be cut short, a DTD can define entities, an undeclared
+/// prefix has no namespace, and a NUL byte means another encoding, such as UTF-16.
 fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
     use quick_xml::escape::unescape;
     use quick_xml::events::Event;
@@ -572,21 +606,26 @@ fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
     anyhow::ensure!(!xml.contains(&0), "NUL byte");
     let mut reader = quick_xml::NsReader::from_reader(xml);
     let mut found = (0, 0, 0);
+    let (mut depth, mut root) = (0_usize, false);
     let mut buffer = Vec::new();
     loop {
-        match reader.read_resolved_event_into(&mut buffer)? {
-            (namespace, Event::Start(e) | Event::Empty(e)) => {
+        let (namespace, event) = reader.read_resolved_event_into(&mut buffer)?;
+        let outside = depth == 0;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                anyhow::ensure!(!(outside && root), "second root element");
+                root = true;
+                depth += usize::from(matches!(event, Event::Start(_)));
                 let local = e.local_name().as_ref().to_ascii_lowercase();
-                if local == "fieldbegin" {
-                    let mut memo = false;
-                    for attribute in e.attributes() {
-                        let attribute = attribute?;
-                        if attribute.key.local_name().as_ref() == "type" {
-                            memo |= unescape(&attribute.value)?.eq_ignore_ascii_case("MEMO");
-                        }
-                    }
-                    found.0 += usize::from(memo);
+                let mut memo = false;
+                for attribute in e.attributes() {
+                    let attribute = attribute?;
+                    anyhow::ensure!(!attribute.value.contains('<'), "`<` in an attribute");
+                    let value = unescape(&attribute.value)?;
+                    memo |= attribute.key.local_name().as_ref() == "type"
+                        && value.eq_ignore_ascii_case("MEMO");
                 }
+                found.0 += usize::from(memo && local == "fieldbegin");
                 if local.starts_with("trackch") && local.ends_with("author") {
                     found.1 += 1;
                 }
@@ -598,8 +637,24 @@ fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
                     ResolveResult::Unbound => {}
                 }
             }
-            (_, Event::DocType(_)) => anyhow::bail!("DTD"),
-            (_, Event::Eof) => return Ok(found),
+            Event::End(_) => depth = depth.checked_sub(1).context("unopened element")?,
+            Event::Text(text) if outside => {
+                let blank = text.as_bytes().iter().all(u8::is_ascii_whitespace);
+                anyhow::ensure!(blank, "text outside the root element");
+            }
+            Event::CData(_) | Event::GeneralRef(_) if outside => {
+                anyhow::bail!("text outside the root element")
+            }
+            Event::GeneralRef(reference) => anyhow::ensure!(
+                matches!(&reference[..], "amp" | "lt" | "gt" | "apos" | "quot")
+                    || matches!(reference.resolve_char_ref(), Ok(Some(_))),
+                "unresolvable reference"
+            ),
+            Event::DocType(_) => anyhow::bail!("DTD"),
+            Event::Eof => {
+                anyhow::ensure!(outside && root, "incomplete document");
+                return Ok(found);
+            }
             _ => {}
         }
         buffer.clear();
@@ -900,6 +955,14 @@ mod tests {
         assert_eq!(stored_memo_fields(&utf16("knu% 본문의 MEMO/1/2/")), 0);
     }
 
+    /// Guards what the decoder already does: this data holds every byte but has no final block.
+    #[test]
+    fn compressed_records_without_a_final_block_are_refused() {
+        let stored = |last: u8| [&[last, 3, 0, 0xfc, 0xff], &b"abc"[..]].concat();
+        assert_eq!(inflate_to_end(&stored(1), "", 1, 3).unwrap(), b"abc");
+        assert!(inflate_to_end(&stored(0), "", 1, 3).is_err());
+    }
+
     #[test]
     fn stored_names_bounds_the_record_streams_together_and_reads_nothing_else() {
         let path = std::env::temp_dir().join(format!(
@@ -1010,5 +1073,31 @@ mod tests {
             (0, 0, 0)
         );
         assert!(xml_name_locations(b"<a></b>").is_err());
+        // Allowed around and inside the root element.
+        assert_eq!(
+            found(
+                "\u{feff}<?xml version=\"1.0\"?>\n<!--c--><a b=\"&lt;&#65;\">&amp;&#x41;<![CDATA[<]]></a>\n<?p i?>"
+            ),
+            (0, 0, 0)
+        );
+        // Each of these alone is not one complete document.
+        for xml in [
+            "",
+            "<!--c-->",
+            "<a><b/>",
+            "<a/><a/>",
+            "<a/><a></a>",
+            "<a></a>x",
+            "x<a/>",
+            "<a/><![CDATA[x]]>",
+            "<a/>&amp;",
+            "<a>&m;</a>",
+            r#"<a b="&m;"/>"#,
+            r#"<a b="<"/>"#,
+            "<!DOCTYPE a><a/>",
+            "<a>\0</a>",
+        ] {
+            assert!(xml_name_locations(xml.as_bytes()).is_err(), "{xml:?}");
+        }
     }
 }

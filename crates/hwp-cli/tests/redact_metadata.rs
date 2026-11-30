@@ -833,15 +833,166 @@ fn refuses_an_hwp5_memo_in_a_section_named_in_another_case() {
     let dir = workdir("memo-case");
     let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
     let memo = record(hwp5::record::tag::MEMO_LIST, &1u32.to_le_bytes());
-    let mut container = cfb::open_rw(&hwp).unwrap();
-    container
-        .create_stream("/BodyText/section1")
-        .unwrap()
-        .write_all(&hwp5::codec::compress(&memo))
-        .unwrap();
-    container.flush().unwrap();
+    for stream in ["/BodyText/section1", "/VIEWTEXT/Section0"] {
+        let input = dir.join("case.hwp");
+        std::fs::copy(&hwp, &input).unwrap();
+        let mut container = cfb::open_rw(&input).unwrap();
+        let storage = Path::new(stream).parent().unwrap();
+        if !container.exists(storage) {
+            container.create_storage(storage).unwrap();
+        }
+        container
+            .create_stream(stream)
+            .unwrap()
+            .write_all(&hwp5::codec::compress(&memo))
+            .unwrap();
+        container.flush().unwrap();
+        drop(container);
+        eprintln!("case: {stream}");
+        assert_refused(&input, &dir, "memos");
+    }
+}
+
+/// Only the CRC-32 and size of the records, and zeros, may follow the compressed data.
+#[test]
+fn refuses_other_bytes_after_compressed_records() {
+    let dir = workdir("deflate-end");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let name: Vec<u8> = "Walrusson"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for stream in ["/BodyText/Section0", "/DocInfo"] {
+        let mut container = hwp5::Hwp5Container::open(&hwp).unwrap();
+        let records = container.read_record_stream(stream).unwrap();
+        drop(container);
+        let packed = hwp5::codec::compress(&records);
+        let mut crc = flate2::Crc::new();
+        crc.update(&records);
+        let end = [crc.sum().to_le_bytes(), crc.amount().to_le_bytes()].concat();
+        let input = dir.join("end.hwp");
+        for (case, bytes) in [
+            ("a name after it", [&packed[..], &name].concat()),
+            ("8 other bytes after it", [&packed[..], &name[..8]].concat()),
+            (
+                "a name after the CRC-32 and size",
+                [&packed[..], &end, &name].concat(),
+            ),
+        ] {
+            std::fs::copy(&hwp, &input).unwrap();
+            hwp5::container::replace_stream(&input, stream, &bytes).unwrap();
+            eprintln!("case: {case} in {stream}");
+            assert_unreadable(&input, &dir);
+        }
+        // Genuine files end in these ways, or with nothing.
+        for (case, tail) in [
+            ("CRC-32 and size", end.clone()),
+            ("zeros", vec![0; 20]),
+            ("CRC-32, size and zeros", [&end[..], &[0; 8]].concat()),
+        ] {
+            std::fs::copy(&hwp, &input).unwrap();
+            let bytes = [&packed[..], &tail].concat();
+            hwp5::container::replace_stream(&input, stream, &bytes).unwrap();
+            let output = dir.join("accepted.hwp");
+            let (run, _) = redact(&input, &output, &["--metadata-only"]);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{case} in {stream}: {stderr}");
+            std::fs::remove_file(&output).unwrap();
+        }
+    }
+}
+
+/// A `/ViewText/` stream that holds `plain` followed by zeros up to a 16-byte block. The key comes
+/// from a payload that decodes to zeros after its seed (see `hwp5::distdoc`).
+fn view_text(mut plain: Vec<u8>) -> Vec<u8> {
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    let mut random = 0_u32;
+    let mut next = || {
+        random = random.wrapping_mul(214_013).wrapping_add(2_531_011);
+        random >> 16 & 0x7fff
+    };
+    let mut payload = Vec::new();
+    while payload.len() < 256 {
+        let byte = next() as u8;
+        let run = (next() & 0xf) as usize + 1;
+        payload.resize(payload.len() + run, byte);
+    }
+    payload.truncate(256);
+    payload[..4].fill(0);
+    plain.resize(plain.len().next_multiple_of(16), 0);
+    let cipher = aes::Aes128::new(&Array::from([0; 16]));
+    for block in plain.as_chunks_mut::<16>().0 {
+        let mut encrypted = Array::from(*block);
+        cipher.encrypt_block(&mut encrypted);
+        block.copy_from_slice(&encrypted);
+    }
+    let mut stream = record(hwp5::record::tag::DISTRIBUTE_DOC_DATA, &payload);
+    stream.extend(plain);
+    stream
+}
+
+/// In a distribution document the compressed records, their CRC-32 and their size each start a
+/// 16-byte block, as in genuine files.
+#[test]
+fn checks_the_encrypted_sections_of_a_distribution_document() {
+    let dir = workdir("distribution");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let mut container = hwp5::Hwp5Container::open(&hwp).unwrap();
+    let records = container.read_record_stream("/BodyText/Section0").unwrap();
+    let mut header = container.read_stream_raw("/FileHeader").unwrap();
     drop(container);
-    assert_refused(&hwp, &dir, "memos");
+    header[36] |= 4;
+    hwp5::container::replace_stream(&hwp, "/FileHeader", &header).unwrap();
+    let mut file = cfb::open_rw(&hwp).unwrap();
+    file.create_storage("/ViewText").unwrap();
+    file.flush().unwrap();
+    drop(file);
+
+    let section = |records: &[u8]| {
+        let mut crc = flate2::Crc::new();
+        crc.update(records);
+        let mut plain = hwp5::codec::compress(records);
+        for value in [crc.sum(), crc.amount()] {
+            plain.resize(plain.len().next_multiple_of(16), 0);
+            plain.extend(value.to_le_bytes());
+        }
+        plain
+    };
+    let input = dir.join("view.hwp");
+    let write = |plain: Vec<u8>| {
+        std::fs::copy(&hwp, &input).unwrap();
+        hwp5::container::replace_stream(&input, "/ViewText/Section0", &view_text(plain)).unwrap();
+    };
+
+    write(section(&records));
+    let output = dir.join("accepted.hwp");
+    let (run, _) = redact(&input, &output, &["--metadata-only"]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+
+    let memo = record(hwp5::record::tag::MEMO_LIST, &1u32.to_le_bytes());
+    write(section(&[&records[..], &memo].concat()));
+    assert_refused(&input, &dir, "memos");
+
+    let name: Vec<u8> = "Walrusson"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut hidden = section(&records);
+    let crc = hidden.len().next_multiple_of(16) - 32;
+    // In the zeros after the CRC-32, then after the size.
+    hidden[crc + 4..crc + 12].copy_from_slice(&name[..8]);
+    for (case, plain) in [
+        ("a name between the CRC-32 and size", hidden),
+        (
+            "a name after the size",
+            [section(&records), name.clone()].concat(),
+        ),
+    ] {
+        write(plain);
+        eprintln!("case: {case}");
+        assert_unreadable(&input, &dir);
+    }
 }
 
 /// Nothing after a record that is cut short can be checked.
@@ -998,9 +1149,20 @@ fn refuses_a_package_part_that_cannot_be_read() {
     let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
     for xml in [
         "<a>Walrusson</b>",
-        r#"<!DOCTYPE a [<!ENTITY m "Walrusson">]><a>&m;</a>"#,
+        r#"<!DOCTYPE a [<!ENTITY m "Walrusson">]><a/>"#,
         r#"<a><fieldBegin type="&m;"/>Walrusson</a>"#,
         "<hhs:entry>Walrusson</hhs:entry>",
+        // Not one complete document.
+        "<a><b/>Walrusson",
+        "<a/><a>Walrusson</a>",
+        "<a/>Walrusson",
+        "<a/><![CDATA[Walrusson]]>",
+        "<a/>&amp;",
+        "<!--Walrusson-->",
+        // Content that is not resolved or not allowed.
+        "<a>&m;Walrusson</a>",
+        r#"<a b="&m;">Walrusson</a>"#,
+        r#"<a b="<">Walrusson</a>"#,
         "<\0a\0>\0W\0a\0<\0/\0a\0>\0",
     ] {
         let input = dir.join("bad.hwpx");
