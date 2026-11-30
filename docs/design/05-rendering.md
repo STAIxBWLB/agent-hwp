@@ -216,6 +216,12 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   flow, and neither does its caption; other wrap modes, and HWP5 codes with no measured meaning
   such as the writer's placement-less default (code 5), keep the flow position. Inside
   a table cell or a text box it still resolves against the body anchor paragraph (rule B20).
+  The frames are set only around a top-level body paragraph's object layout. Header and footer
+  furniture, notes (drawn, measured and reserved) and caption content clear them with
+  `gso::clear_anchor_frames` and keep the previous placement, even when they are laid out from
+  inside that object layout (a table split draws the page's notes, header and footer; a caption
+  is laid out at the origin and moved after). The guard restores the frames on drop, so the
+  rest of the paragraph's objects, such as the rows after a split, still use them.
 - **Text box (gso with paragraph_lists)**: positioned by `gso::parse_gso_box`. With `treat_as_char()`
   it uses the flow position (inline); otherwise `(horz_offset, vert_offset)` is page-absolute
   (floating). The frame is drawn first, behind the text, by `shape_draw::draw_gso_shapes`. Inner

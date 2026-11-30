@@ -249,6 +249,32 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
     }
 }
 
+/// Recovery for `text_wrap_unrepresentable` (rule B20, #633). It arises in either direction (an
+/// HWPX TIGHT/THROUGH wrap written to .hwp, an unmeasured HWP5 wrap code written to .hwpx), so
+/// the text names no direction. Contexts that can raise it:
+/// - `convert` (`convert.rs` `write_validated` reject), `merge` (`merge.rs:298`, `:432`): cross
+///   format writers.
+/// - `edit` (`edit.rs` `reject_edit_preservation_loss`) and `fill` (`fill.rs:687`, `:1100`):
+///   edit writes the other format; fill's table fill writes the other format for `.hwp` input.
+/// - A merged `.hwp` whose default picture stamp was renumbered reaches it on a later convert
+///   or edit to `.hwpx`.
+///
+/// It cannot arise from `new`, `compose` or `corpus` (their pictures carry no placement or are
+/// inline), nor from `split`, `redact` or `apply_form_bindings` (same format in and out).
+fn text_wrap_recovery(context: &str) -> &'static str {
+    match context {
+        "convert" => {
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 다시 실행하거나 MCP hwp_convert에 strict: false를 지정하세요."
+        }
+        "merge" => {
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다."
+        }
+        _ => {
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 입력(병합한 .hwp 포함)을 먼저 출력 형식으로 변환한 뒤, 변환된 파일로 원래 작업을 다시 실행하세요."
+        }
+    }
+}
+
 pub(crate) fn reject_loss(context: &str, report: &PreservationReport) -> anyhow::Result<()> {
     if report.is_lossless() {
         return Ok(());
@@ -283,6 +309,13 @@ pub(crate) fn reject_loss(context: &str, report: &PreservationReport) -> anyhow:
     {
         remedy.push_str("\n해결: 글꼴 분류 정보의 HWP5 변환 매핑이 확인되지 않았습니다. 원본 정보를 보존하려면 .hwpx 형식을 유지하세요.");
         remedy.push_str(font_type_info_acceptance_hint(context));
+    }
+    if report
+        .events
+        .iter()
+        .any(|event| event.code == PreservationCode::TextWrapUnrepresentable)
+    {
+        remedy.push_str(text_wrap_recovery(context));
     }
     if report
         .events
@@ -775,6 +808,76 @@ mod tests {
         assert!(report.events.iter().all(|event| {
             !event.code.as_str().contains("private") && !event.code.as_str().contains('/')
         }));
+    }
+
+    fn wrap_recovery(context: &str) -> String {
+        let mut report = PreservationReport::new();
+        report.record(PreservationEvent::new(
+            PreservationCode::TextWrapUnrepresentable,
+            PreservationResourceKind::Control,
+            PreservationDisposition::Unrepresentable,
+            1,
+        ));
+        reject_loss(context, &report).unwrap_err().to_string()
+    }
+
+    /// Rule B20 (#633): every context that can raise `text_wrap_unrepresentable` says how to
+    /// keep the wrap and how to accept the change, with that context's real opt-in.
+    #[test]
+    fn wrap_recovery_names_each_contexts_way_out() {
+        for (context, expected) in [
+            (
+                "convert",
+                &[
+                    "입력과 같은 형식",
+                    "ahwp convert를 --strict 없이 다시 실행",
+                    "hwp_convert에 strict: false",
+                ][..],
+            ),
+            (
+                "merge",
+                &[
+                    "그 그림이 든 입력 파일과 같은 형식",
+                    "ahwp merge를 --strict 없이 다시 실행",
+                    "hwp_merge에 strict: false",
+                    "병합한 .hwp를 나중에 .hwpx로",
+                ][..],
+            ),
+            (
+                "edit",
+                &[
+                    "입력과 같은 형식",
+                    "ahwp convert를 --strict 없이 실행",
+                    "변환된 파일로 원래 작업을 다시 실행",
+                ][..],
+            ),
+            (
+                "fill",
+                &[
+                    "입력과 같은 형식",
+                    "ahwp convert를 --strict 없이 실행",
+                    "변환된 파일로 원래 작업을 다시 실행",
+                ][..],
+            ),
+        ] {
+            let error = wrap_recovery(context);
+            assert!(
+                error.contains("text_wrap_unrepresentable: 1 item(s)"),
+                "{error}"
+            );
+            for text in expected {
+                assert!(
+                    error.contains(text),
+                    "{context} wrap recovery must name {text}: {error}"
+                );
+            }
+            if context == "merge" {
+                assert!(
+                    !error.contains("ahwp convert"),
+                    "merge names its own opt-in: {error}"
+                );
+            }
+        }
     }
 
     fn assert_font_recovery(context: &str, expected: &[&str]) {

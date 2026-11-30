@@ -2381,6 +2381,7 @@ impl Furniture<'_> {
         printed: u32,
         warnings: &mut RenderIssueAccumulator,
     ) {
+        let _no_frames = crate::gso::clear_anchor_frames();
         if let Some(h) = select_furniture(&self.header, printed) {
             let top = self.page_def.margin_top.to_pt() as f32;
             for list in &h.paragraph_lists {
@@ -2549,6 +2550,7 @@ fn render_one_note(
     y: f32,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
+    let _no_frames = crate::gso::clear_anchor_frames();
     // Rule B19 (#672): Hancom starts note text at the column left with the full column width
     // and draws no marker of its own. The number a reader sees is the note's own autoNum, laid
     // out inline by the paragraph shaper; a note without one shows no number (probe notes-a).
@@ -2819,6 +2821,9 @@ fn layout_caption_items(
     if caption.paragraphs.is_empty() {
         return (Vec::new(), 0.0);
     }
+    // Caption content is laid out at the origin and moved after, so it never resolves
+    // against the body frames (rule B20, #633).
+    let _no_frames = crate::gso::clear_anchor_frames();
     let mut scratch = PageList {
         width_pt: page.width_pt,
         height_pt: page.height_pt,
@@ -3016,6 +3021,8 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
 }
 
 /// The frames a top-level body paragraph's floating objects resolve against (rule B20, #633).
+/// They apply to the paragraph's own objects and to the cells and text boxes inside them; header
+/// and footer furniture, notes and caption content clear them (`gso::clear_anchor_frames`).
 /// `line_top` is the paragraph's first line top; the PARA frame top is that minus the
 /// paragraph's spacing-above (Hancom probe page 4: line cached at 232.20 with 3 pt above, a
 /// PARA TOP 30 pt picture at 259.08 = 229.20 + 30, measured at 600 dpi), and its left edge the
@@ -3907,7 +3914,10 @@ fn layout_table(
         let (ml, mr, mt, mb) = cell_margins(table, cell);
         let content_w = (cw - ml - mr).max(4.0);
         // The measure pass is a pure function of the cell, its width and the page
-        // size, so a repeat returns the memoized height (#321). Without this, a
+        // size, so a repeat returns the memoized height (#321). Anchor frames (rule
+        // B20) also change a cell's height, but each cell is measured in one scope
+        // only: body tables always run under the body paragraph's frames, while
+        // furniture, notes and captions clear them, and those are separate cells. Without this, a
         // nested table re-measured its cells inside the parent's draw pass as well,
         // and layout time doubled per nesting level.
         let measured_key = (

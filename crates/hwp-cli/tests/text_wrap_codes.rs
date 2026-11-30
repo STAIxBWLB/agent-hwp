@@ -988,3 +988,101 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
         "an in-range renumbered ID is still our default"
     );
 }
+
+const WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식";
+const CONVERT_HINT: &str = "ahwp convert를 --strict 없이 다시 실행";
+const RERUN_HINT: &str = "변환된 파일로 원래 작업을 다시 실행";
+
+fn convert_plain(input: &std::path::Path, output: &std::path::Path) {
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        output.as_ref(),
+    ]);
+    assert!(ok, "the advised plain convert publishes: {all}");
+}
+
+fn edit_to(input: &std::path::Path, output: &std::path::Path) -> (bool, String) {
+    run(&[
+        "edit".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        output.as_ref(),
+        "--set-meta".as_ref(),
+        "title=probe".as_ref(),
+    ])
+}
+
+/// Rule B20 (#633): a strict refusal for `text_wrap_unrepresentable` says what to do, in both
+/// directions and for a merged `.hwp`, and the advised commands work. The message names no
+/// file value, path or ID.
+#[test]
+fn a_wrap_refusal_says_how_to_keep_or_accept_the_change() {
+    // HWPX TIGHT -> .hwp, and an HWP5 code 6 -> .hwpx.
+    let tight = temp("advice-tight.hwpx");
+    hwpx::write_document(&document(Site::Body, Some(TextWrap::Tight)), &tight).unwrap();
+    let mut code6 = hwp5_default("advice-code6-src.hwp", None);
+    set_picture_attr(&mut code6, |a| (a & !(0x7 << 21)) | (6 << 21));
+    let code6_path = temp("advice-code6.hwp");
+    write_hwp(&code6, &code6_path);
+    // A merged .hwp whose default stamp was renumbered out of range.
+    let merged = temp("advice-merged.hwp");
+    let second = temp("advice-merge-second.hwp");
+    write_hwp(&hwp5_default("advice-merge-second-src.hwp", None), &second);
+    let low = primary_with_object_id(0x0000_0010, "advice-merge-low");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        low.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        merged.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+
+    for (tag, input, target, source) in [
+        ("tight", &tight, "hwp", "hwpx"),
+        ("code6", &code6_path, "hwpx", "hwp"),
+        ("merged", &merged, "hwpx", "hwp"),
+    ] {
+        // convert --strict: refused with the convert advice.
+        let out = temp(&format!("advice-{tag}-strict.{target}"));
+        let (ok, all) = run(&[
+            "convert".as_ref(),
+            input.as_ref(),
+            "-o".as_ref(),
+            out.as_ref(),
+            "--strict".as_ref(),
+        ]);
+        assert!(!ok && !out.exists(), "{tag}: refused");
+        assert!(
+            all.contains(WRAP_ADVICE) && all.contains(CONVERT_HINT),
+            "{tag}: {all}"
+        );
+        assert!(
+            !all.contains("0x") && !all.contains(input.to_str().unwrap()),
+            "{tag}: {all}"
+        );
+
+        // Keeping the source format keeps the wrap: edit to the source format is lossless.
+        let same = temp(&format!("advice-{tag}-same.{source}"));
+        let (ok, all) = edit_to(input, &same);
+        assert!(ok, "{tag}: the source format keeps the wrap: {all}");
+
+        // edit to the other format: refused with the convert-then-rerun advice.
+        let out = temp(&format!("advice-{tag}-edit.{target}"));
+        let (ok, all) = edit_to(input, &out);
+        assert!(!ok && !out.exists(), "{tag}: edit refused");
+        assert!(
+            all.contains(WRAP_ADVICE) && all.contains(RERUN_HINT),
+            "{tag}: {all}"
+        );
+
+        // The advice: plain convert, then rerun edit on the converted file.
+        let converted = temp(&format!("advice-{tag}-converted.{target}"));
+        convert_plain(input, &converted);
+        let out = temp(&format!("advice-{tag}-edit-after.{target}"));
+        let (ok, all) = edit_to(&converted, &out);
+        assert!(ok, "{tag}: edit on the converted file succeeds: {all}");
+    }
+}

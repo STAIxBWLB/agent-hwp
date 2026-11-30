@@ -151,9 +151,23 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// Sets the top-level anchor frames for the duration of the returned guard.
+/// Sets the top-level anchor frames for the duration of the returned guard. Only the two
+/// top-level body `layout_para_objects` calls do this; header and footer furniture, notes and
+/// caption content reached from inside them clear the frames again
+/// ([`clear_anchor_frames`]).
 pub(crate) fn enter_anchor_frames(frames: FloatFrames) -> AnchorFramesGuard {
     let previous = ANCHOR_FRAMES.with(|c| c.replace(Some(frames)));
+    AnchorFramesGuard { previous }
+}
+
+/// Clears the anchor frames for the duration of the returned guard and restores the previous
+/// value on drop. Header and footer furniture, notes (drawn, measured and reserved) and caption
+/// content are laid out under this guard, so a floating object there keeps main's placement
+/// even when it is reached from inside a body paragraph's object layout (a table split draws
+/// the page's notes, header and footer; a caption is laid out at the origin and moved after).
+/// Placement in those contexts is not measured (rule B20, #633).
+pub(crate) fn clear_anchor_frames() -> AnchorFramesGuard {
+    let previous = ANCHOR_FRAMES.with(|c| c.replace(None));
     AnchorFramesGuard { previous }
 }
 
