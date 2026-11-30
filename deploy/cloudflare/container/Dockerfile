@@ -10,8 +10,12 @@
 # checksum-verified release tarball on the slim base — that cuts the image and
 # the cold start considerably. See ../README.md.
 
+# The base tag only supplies rustup: it can lag the exact pin, so the build installs and uses
+# the version in rust-toolchain.toml.
 FROM rust:1.100-bookworm AS build
 WORKDIR /src
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && rustc --version
 COPY . .
 RUN cargo build --release -p agent-hwp --bin ahwp
 

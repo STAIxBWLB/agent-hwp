@@ -14,7 +14,7 @@ if [ -n "$toolchain" ] && rustup run "$toolchain" cargo --version >/dev/null 2>&
     CARGO="rustup run $toolchain cargo"
 else
     CARGO="cargo"
-    echo "[check] 경고: rustup ${toolchain:-?} 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음)" >&2
+    echo "[check] 경고: rustup ${toolchain:-?} 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음). 설치: rustup toolchain install ${toolchain:-<version>} --component rustfmt,clippy" >&2
 fi
 
 target_dir="${CARGO_TARGET_DIR:-target}"

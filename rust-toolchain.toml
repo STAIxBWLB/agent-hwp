@@ -1,4 +1,5 @@
-# The toolchain CI tests on (ci.yml pins dtolnay/rust-toolchain@1.100.1 = Cargo.toml rust-version).
+# The toolchain CI tests on (ci.yml passes `toolchain: 1.100.1` to dtolnay/rust-toolchain; its
+# minor version is Cargo.toml's rust-version).
 # release.yml builds the shipped binaries from this file, so a released asset comes from the
 # toolchain the tests used. Bump it together with the ci.yml and release-readiness.yml pins.
 [toolchain]
