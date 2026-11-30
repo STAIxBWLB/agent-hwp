@@ -5668,6 +5668,13 @@ fn canonical_document(
                             chart.part_id = None;
                         }
                     }
+                    // Chart text wrap is not part of the semantic signature (as before #633):
+                    // `chart_wrapper` always writes textWrap=TOP_AND_BOTTOM for an authored chart,
+                    // so the reread code is the writer's representation, not content. Rule B20
+                    // reads it only to decide whether a chart's offsets are resolved.
+                    if let Some(chart) = &mut generic.chart {
+                        chart.placement.text_wrap = 0;
+                    }
 
                     if matches!(target, Some(SemanticTarget::Hwp)) {
                         canonicalize_hwp_generic(generic);
