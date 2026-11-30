@@ -869,7 +869,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "redact",
         "metadata_only",
-        "--metadata와 같지만 본문은 그대로 둠 — 본문과 미리보기의 개인정보는 검사하지도 마스킹하지도 않음",
+        "--metadata와 같지만 본문은 그대로 둠: 본문과 미리보기의 개인정보는 검사하지도 마스킹하지도 않음",
     ),
     // lint
     (

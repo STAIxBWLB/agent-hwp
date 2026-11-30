@@ -121,7 +121,8 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             });
             if !verified {
                 anyhow::bail!(
-                    "redact 검증 실패: 출력의 문서 정보에 지우거나 마스킹할 값이 남아 있어 게시하지 않습니다"
+                    "redact 검증 실패: 출력의 문서 정보에 지우거나 마스킹할 값이 남아 있어 게시하지 않습니다. \
+                     한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 계속 실패하면 파일을 보내지 말고 --report 보고서(값 없음)와 함께 이슈로 알려 주세요"
                 );
             }
         }
@@ -342,8 +343,12 @@ fn write_metadata(
 type NameLocations = BTreeMap<&'static str, usize>;
 
 /// Finds those places (#694). How Hancom stores them once cleared is not established, so they
-/// are refused rather than rewritten. Memos are counted in the stored bytes as well as the model,
-/// because the model reader skips memos in raw-backed lists and memos it cannot parse.
+/// are refused rather than rewritten. Memos are counted in the stored sections as well as the
+/// model, because the model reader skips memos in raw-backed lists and memos it cannot parse.
+///
+/// No genuine file with HWPX history is available. An element in a history namespace counts
+/// whatever its prefix. So does a package part with `history` in its name, in case history is
+/// stored in another form; `BinData/` holds the user's own files and is skipped.
 fn name_locations(
     source: &Path,
     doc: &hwp_model::Document,
@@ -363,20 +368,22 @@ fn name_locations(
             }
             authors = track_change_authors(&doc.header.extras)
                 + track_change_authors(&doc.header.id_extras);
-            let mut history_streams = std::collections::BTreeSet::new();
-            for (name, bytes) in hwp5::container::all_stream_bytes(source, MAX_SWEEP_BYTES)? {
-                memos += stored_memo_fields(&bytes);
-                if name.starts_with("/DocHistory/") {
-                    history_streams.insert(name);
-                }
-            }
-            history = history_streams.len();
+            let mut container = hwp5::Hwp5Container::open(source)?;
+            history = container
+                .list_streams()
+                .iter()
+                .filter(|stream| stream.path.starts_with("/DocHistory/"))
+                .count();
+            memos = stored_memos(&mut container, MAX_SWEEP_BYTES).context(
+                "redact: 본문을 읽을 수 없거나 너무 커서 메모가 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
+                 한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요",
+            )?;
         }
         FileFormat::Hwpx => {
             let mut package = hwpx::HwpxPackage::open(source)?;
             for entry in package.entries()? {
                 let name = entry.name.to_ascii_lowercase();
-                if name.contains("history") {
+                if name.contains("history") && !name.starts_with("bindata/") {
                     history += 1;
                 }
                 if !(name.ends_with(".xml") || name.ends_with(".hpf")) {
@@ -385,7 +392,8 @@ fn name_locations(
                 let xml = package.read_entry_bounded(&entry.name, MAX_SWEEP_BYTES)?;
                 let found = xml_name_locations(&xml).map_err(|_| {
                     anyhow::anyhow!(
-                        "redact: 패키지의 XML을 해석할 수 없어 메모·변경 추적·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다"
+                        "redact: 패키지의 XML을 해석할 수 없어 메모·변경 추적·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
+                         한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
                     )
                 })?;
                 memos += found.0;
@@ -405,6 +413,43 @@ fn name_locations(
     .collect())
 }
 
+/// Memos in the stored body sections: the larger of the memo fields and the `MEMO_LIST` records,
+/// so a memo body still counts when its field cannot be decoded. Genuine memo files hold one
+/// record per field. Only the sections are read, one at a time, and `limit` bounds their total
+/// size. The `/ViewText/` sections of a distribution document are decrypted first.
+fn stored_memos(container: &mut hwp5::Hwp5Container, limit: u64) -> hwp5::error::Result<usize> {
+    let distribution = container.file_header().is_distribution();
+    let compressed = container.file_header().is_compressed();
+    let (mut remaining, mut fields, mut lists) = (limit, 0, 0);
+    let mut paths = container.body_sections();
+    paths.extend(container.view_text_sections());
+    for path in paths {
+        let section = if distribution && path.starts_with("/ViewText/") {
+            let raw = container.read_stream_raw_bounded(&path, remaining)?;
+            hwp5::distdoc::decrypt_view_text_section_bounded(&raw, compressed, remaining)?
+        } else {
+            container.read_record_stream_bounded(&path, remaining)?
+        };
+        remaining = remaining.saturating_sub(section.len() as u64);
+        fields += stored_memo_fields(&section);
+        lists += stored_memo_lists(&section);
+    }
+    Ok(fields.max(lists))
+}
+
+/// `MEMO_LIST` records in a section. Like the tolerant reader, stops at a truncated record.
+fn stored_memo_lists(section: &[u8]) -> usize {
+    let mut reader = hwp5::codec::ByteReader::new(section);
+    let mut found = 0;
+    while let Ok(header) = hwp5::record::RecordHeader::decode(&mut reader) {
+        found += usize::from(header.tag == hwp5::record::tag::MEMO_LIST);
+        if reader.read_bytes(header.size as usize).is_err() {
+            break;
+        }
+    }
+    found
+}
+
 /// Memo fields in stored HWP5 record bytes: a `%unk` or `%%me` control id (stored reversed),
 /// attributes (4), extra (1), length (2), then a Command that starts with `MEMO/`.
 fn stored_memo_fields(bytes: &[u8]) -> usize {
@@ -418,14 +463,18 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
 
 /// `(memo fields, change-tracking authors, history elements)` in one package XML part. The
 /// author name also matches Hancom's `trackchage` spelling of its change-tracking settings.
+/// History elements are matched by namespace. Hancom files declare
+/// `http://www.hancom.co.kr/hwpml/2011/history`; any namespace ending in `/history` counts, so
+/// an unknown version is refused rather than missed.
 fn xml_name_locations(xml: &[u8]) -> Result<(usize, usize, usize), quick_xml::Error> {
     use quick_xml::events::Event;
-    let mut reader = quick_xml::Reader::from_reader(xml);
+    use quick_xml::name::ResolveResult;
+    let mut reader = quick_xml::NsReader::from_reader(xml);
     let mut found = (0, 0, 0);
     let mut buffer = Vec::new();
     loop {
-        match reader.read_event_into(&mut buffer)? {
-            Event::Start(e) | Event::Empty(e) => {
+        match reader.read_resolved_event_into(&mut buffer)? {
+            (namespace, Event::Start(e) | Event::Empty(e)) => {
                 let local = e.local_name().as_ref().to_ascii_lowercase();
                 if local == "fieldbegin"
                     && e.try_get_attribute("type")?
@@ -436,11 +485,12 @@ fn xml_name_locations(xml: &[u8]) -> Result<(usize, usize, usize), quick_xml::Er
                 if local.starts_with("trackch") && local.ends_with("author") {
                     found.1 += 1;
                 }
-                if e.name().as_ref().starts_with("hhs:") {
+                if matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref().ends_with("/history"))
+                {
                     found.2 += 1;
                 }
             }
-            Event::Eof => return Ok(found),
+            (_, Event::Eof) => return Ok(found),
             _ => {}
         }
         buffer.clear();
@@ -720,19 +770,88 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn memo_field(id: &[u8; 4]) -> Vec<u8> {
+        let mut record = vec![0xff; 3];
+        record.extend_from_slice(id);
+        record.extend_from_slice(&[0; 5]);
+        record.extend_from_slice(&9u16.to_le_bytes());
+        record.extend(utf16("MEMO/1/2/"));
+        record
+    }
+
     #[test]
     fn a_stored_memo_field_counts_and_the_same_text_does_not() {
-        let utf16 =
-            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
         for id in [b"knu%", b"em%%"] {
-            let mut record = vec![0xff; 3];
-            record.extend_from_slice(id);
-            record.extend_from_slice(&[0; 5]);
-            record.extend_from_slice(&9u16.to_le_bytes());
-            record.extend(utf16("MEMO/1/2/"));
-            assert_eq!(stored_memo_fields(&record), 1);
+            assert_eq!(stored_memo_fields(&memo_field(id)), 1);
         }
         assert_eq!(stored_memo_fields(&utf16("knu% 본문의 MEMO/1/2/")), 0);
+    }
+
+    #[test]
+    fn stored_memos_bounds_the_sections_together_and_reads_nothing_else() {
+        let path = std::env::temp_dir().join(format!(
+            "hwp-cli-redact-stored-memos-{}.hwp",
+            std::process::id()
+        ));
+        let mut doc = hwp_convert::from_markdown("본문 문단");
+        let mut second = doc.sections[0].clone();
+        let memo = |data: &[u8]| hwp_model::OpaqueRecord {
+            tag: hwp5::record::tag::MEMO_LIST,
+            data: data.to_vec(),
+            children: Vec::new(),
+        };
+        // A memo body in each section, and three fields in a record the model does not parse:
+        // the larger count is the number of memos.
+        for section in [&mut doc.sections[0], &mut second] {
+            let last = section.paragraphs.last_mut().unwrap();
+            last.extras.push(memo(&1u32.to_le_bytes()));
+        }
+        let last = second.paragraphs.last_mut().unwrap();
+        last.extras.push(hwp_model::OpaqueRecord {
+            tag: 0x3fe,
+            data: memo_field(b"knu%").repeat(3),
+            children: Vec::new(),
+        });
+        doc.sections.push(second);
+        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+
+        let mut container = hwp5::Hwp5Container::open(&path).unwrap();
+        let sizes: Vec<u64> = container
+            .body_sections()
+            .iter()
+            .map(|section| container.read_record_stream(section).unwrap().len() as u64)
+            .collect();
+        drop(container);
+        let total: u64 = sizes.iter().sum();
+        assert!(sizes.len() == 2 && sizes.iter().all(|size| *size < total - 1));
+        // Larger than the whole limit, so reading it would fail.
+        let mut cfb = cfb::open_rw(&path).unwrap();
+        if !cfb.exists("/BinData") {
+            cfb.create_storage("/BinData").unwrap();
+        }
+        let unrelated = vec![0u8; total as usize * 2];
+        std::io::Write::write_all(
+            &mut cfb.create_stream("/BinData/BIN9999.png").unwrap(),
+            &unrelated,
+        )
+        .unwrap();
+        cfb.flush().unwrap();
+        drop(cfb);
+
+        let mut container = hwp5::Hwp5Container::open(&path).unwrap();
+        let within = stored_memos(&mut container, total);
+        let over = stored_memos(&mut container, total - 1);
+        drop(container);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(within.unwrap(), 3);
+        assert!(matches!(
+            over,
+            Err(hwp5::Hwp5Error::ResourceLimitExceeded { .. })
+        ));
     }
 
     #[test]
@@ -745,9 +864,32 @@ mod tests {
             (2, 0, 0)
         );
         assert_eq!(
-            found(r#"<a><hh:trackChangeAuthor name="x"/><hh:trackchageAuthor/><hhs:entry/></a>"#),
-            (0, 2, 1)
+            found(r#"<a><hh:trackChangeAuthor name="x"/><hh:trackchageAuthor/></a>"#),
+            (0, 2, 0)
         );
+        // History is matched by namespace, whatever the prefix. A declaration alone is not
+        // history: genuine files declare the namespace without using it.
+        for (xml, history) in [
+            (
+                r#"<a xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history"><hhs:entry/></a>"#,
+                1,
+            ),
+            (
+                r#"<a xmlns:x="http://www.hancom.co.kr/hwpml/2011/history"><x:entry/></a>"#,
+                1,
+            ),
+            (
+                r#"<entry xmlns="http://www.hancom.co.kr/hwpml/2011/history"/>"#,
+                1,
+            ),
+            (r#"<a xmlns:hhs="urn:other"><hhs:entry/></a>"#, 0),
+            (
+                r#"<a xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history"><b/></a>"#,
+                0,
+            ),
+        ] {
+            assert_eq!(found(xml), (0, 0, history), "{xml}");
+        }
         // Genuine files hold this settings element without any author.
         assert_eq!(
             found(

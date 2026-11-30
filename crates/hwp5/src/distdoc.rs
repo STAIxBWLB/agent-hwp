@@ -83,9 +83,9 @@ pub fn decrypt_view_text_section(raw: &[u8], compressed: bool) -> Result<Vec<u8>
     decrypt_view_text_section_with_limit(raw, compressed, None)
 }
 
-/// Password-aware variant of [`decrypt_view_text_section`] that limits the
-/// inflated section before the normal record parser receives it.
-pub(crate) fn decrypt_view_text_section_bounded(
+/// Variant of [`decrypt_view_text_section`] that limits the inflated section before any
+/// parser or scan receives it.
+pub fn decrypt_view_text_section_bounded(
     raw: &[u8],
     compressed: bool,
     limit: u64,

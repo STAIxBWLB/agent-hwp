@@ -450,6 +450,27 @@ fn refuses_memos() {
     }
 }
 
+/// A memo body that no field points to still holds its author and text.
+#[test]
+fn refuses_an_hwp5_memo_body_without_its_field() {
+    let dir = workdir("memo-body");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let mut doc = hwp5::read_document(&hwp).unwrap().document;
+    let last = doc.sections[0].paragraphs.last_mut().unwrap();
+    last.extras.push(hwp_model::OpaqueRecord {
+        tag: hwp5::record::tag::MEMO_LIST,
+        data: 1u32.to_le_bytes().to_vec(),
+        children: Vec::new(),
+    });
+    let orphan = dir.join("orphan.hwp");
+    let options = hwp5::WriteOptions {
+        preserve_linesegs: true,
+        ..Default::default()
+    };
+    hwp5::write_document(&doc, &orphan, &options).unwrap();
+    assert_refused(&orphan, &dir, "memos");
+}
+
 #[test]
 fn refuses_genuine_memo_files() {
     let dir = workdir("genuine-memos");
@@ -520,12 +541,54 @@ fn refuses_document_history() {
     drop(container);
     assert_refused(&hwp, &dir, "document_history");
 
+    // An element in the history namespace under another prefix, then a part known by its name.
+    for (part, xml) in [
+        (
+            "Contents/log0.xml",
+            r#"<x:log xmlns:x="http://www.hancom.co.kr/hwpml/2011/history"/>"#,
+        ),
+        ("Contents/history0.xml", "<log/>"),
+    ] {
+        let input = dir.join("history.hwpx");
+        std::fs::copy(&hwpx, &input).unwrap();
+        rewrite_zip(&input, |_, text| text, &[(part, xml)]);
+        assert_refused(&input, &dir, "document_history");
+    }
+}
+
+#[test]
+fn an_attached_file_named_history_is_not_document_history() {
+    let dir = workdir("history-name");
+    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
+    rewrite_zip(&hwpx, |_, text| text, &[("BinData/history.txt", "첨부")]);
+    let output = dir.join("out.hwpx");
+    let (run, report) = redact(&hwpx, &output, &["--metadata-only"]);
+    ok(run, "redact --metadata-only");
+    assert_eq!(report["metadata"]["refused_locations"], json!({}));
+    assert!(output.exists());
+}
+
+/// A part that cannot be parsed is refused with a next step and none of its text.
+#[test]
+fn refuses_a_package_part_that_is_not_xml() {
+    let dir = workdir("bad-xml");
+    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
     rewrite_zip(
         &hwpx,
         |_, text| text,
-        &[("Contents/history0.xml", "<history/>")],
+        &[("Contents/extra.xml", "<a>Walrusson</b>")],
     );
-    assert_refused(&hwpx, &dir, "document_history");
+    for mode in ["--metadata", "--metadata-only"] {
+        let output = dir.join("out.hwpx");
+        let (run, _) = redact(&hwpx, &output, &[mode]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && !output.exists(), "{mode}");
+        assert!(
+            stderr.contains("한컴에서 사본을 다시 저장"),
+            "{mode}: {stderr}"
+        );
+        assert!(!stderr.contains("Walrusson"), "{mode}: {stderr}");
+    }
 }
 
 #[test]
