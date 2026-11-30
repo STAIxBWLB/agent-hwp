@@ -767,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn native_cached_equations_move_the_page_break_without_replaying_the_old_reset() {
+    fn native_cached_equations_keep_all_lines_and_honor_explicit_page_breaks() {
         let mut blocks = Vec::new();
         for index in 0..55 {
             let label = format!("F{index:02}");
@@ -783,29 +783,18 @@ mod tests {
         }
         let doc = composed_equations_with_native_line_cache("pages", blocks);
         let paragraphs = &doc.sections[0].paragraphs;
-        let reset = paragraphs
-            .windows(2)
-            .find_map(|pair| {
-                let previous = pair[0].line_segs.last()?;
-                let start = pair[1].line_segs.first()?;
-                if start.v_pos >= previous.v_pos
-                    || start.flags & 3 != 0
-                    || pair[1].header.break_type & 4 != 0
-                {
-                    return None;
-                }
-                let text: String = pair[1]
-                    .chars
-                    .iter()
-                    .filter_map(|ch| match ch {
-                        hwp_model::HwpChar::Text(ch) => Some(*ch),
-                        _ => None,
-                    })
-                    .collect();
-                text.strip_prefix('F')
-                    .and_then(|label| label.parse::<usize>().ok())
-            })
-            .expect("structural writer's unflagged automatic reset");
+        assert!(
+            paragraphs.windows(2).any(|pair| {
+                matches!(
+                    (pair[0].line_segs.last(), pair[1].line_segs.first()),
+                    (Some(previous), Some(start))
+                        if start.v_pos < previous.v_pos
+                            && start.flags & 3 == 0
+                            && pair[1].header.break_type & 4 == 0
+                )
+            }),
+            "the structural writer should produce an unflagged automatic reset"
+        );
         let page_def = paragraphs
             .iter()
             .flat_map(|p| &p.controls)
@@ -849,13 +838,8 @@ mod tests {
         assert_eq!(pages.len(), 55, "all labels survive repagination");
         let first_moved = pages
             .iter()
-            .find_map(|(&line, &page)| (line < reset && page > pages[&0]).then_some(line))
-            .expect("a taller equation must move a line before the old page reset");
-        assert_eq!(
-            pages[&(reset - 1)],
-            pages[&reset],
-            "the stale reset must not eject the next paragraph"
-        );
+            .find_map(|(&line, &page)| (page > pages[&0]).then_some(line))
+            .expect("the document contains more than one page");
 
         let mut explicit = doc.clone();
         // Exercise the explicit break immediately after the line that opened a new page.

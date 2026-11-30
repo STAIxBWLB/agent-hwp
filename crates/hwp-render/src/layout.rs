@@ -6988,6 +6988,46 @@ mod cached_equation_flow_tests {
     }
 
     #[test]
+    fn cached_equation_growth_ignores_an_unflagged_reset_with_room_remaining() {
+        let mut doc = hwp_convert::from_markdown("i");
+        let mut paragraphs = Vec::new();
+        for (script, v_pos) in [
+            (
+                "matrix{LEFT ( RIGHT ) # LEFT ( RIGHT ) # LEFT ( RIGHT )}",
+                0,
+            ),
+            ("LEFT ( RIGHT )", 1000),
+            ("LEFT ( RIGHT )", 0),
+        ] {
+            let mut para = source_paragraph(&[true], script);
+            para.line_segs.push(hwp_model::LineSeg {
+                text_start: 0,
+                v_pos,
+                line_height: 100,
+                text_height: 100,
+                baseline_gap: 85,
+                line_spacing: 0,
+                col_start: 0,
+                seg_width: 40000,
+                flags: 0,
+            });
+            paragraphs.push(para);
+        }
+        doc.sections[0].paragraphs = paragraphs;
+        // The equation typesetter's fallback box metrics work without installed fonts.
+        let mut fonts = FontStore::new_isolated();
+        let mut warnings = RenderIssueAccumulator::new();
+        let (display, map) = layout_document_with_segments(&doc, &mut fonts, &mut warnings);
+        assert_eq!(map.rows.len(), 3);
+        assert!(map.rows.iter().all(|row| row.bbox.is_some()));
+        assert_eq!(
+            display.pages.len(),
+            1,
+            "the old automatic reset must not open a page when all three lines fit"
+        );
+    }
+
+    #[test]
     fn a_cell_reflow_keeps_the_offset_of_a_line_only_equation() {
         let doc = hwp_convert::from_markdown("i");
         let mut store = FontStore::new();
