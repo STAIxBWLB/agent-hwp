@@ -548,9 +548,12 @@ fn edit_picture(doc: &mut Document, f: &dyn Fn(&mut Picture)) {
     }
 }
 
+/// One header field to change on our default picture, named for the report.
+type HeaderEdit = (&'static str, Box<dyn Fn(&mut Picture)>);
+
 /// Header fields that differ from the HWP5 writer's generated header while the attribute word
 /// stays 0x04aa4310. Each name says which field differs.
-fn foreign_headers() -> Vec<(&'static str, Box<dyn Fn(&mut Picture)>)> {
+fn foreign_headers() -> Vec<HeaderEdit> {
     fn set_u32(p: &mut Picture, at: usize, v: u32) {
         p.common_data[at..at + 4].copy_from_slice(&v.to_le_bytes());
     }
