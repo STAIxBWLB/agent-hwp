@@ -2240,18 +2240,10 @@ fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
         base,
         (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21)
     );
+    // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored for both
+    // on save, and `emit_picture` reports the substitution.
     match &picture.placement {
-        Some(p) => {
-            // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored
-            // for both on save, and the caller reports the substitution.
-            let wrap = crate::body_text::text_wrap_code(p.text_wrap).unwrap_or(0);
-            (base & !0x1ff8 & !(0x7 << 21))
-                | (wrap << 21)
-                | (u32::from(p.vert_rel_to & 0x3) << 3)
-                | (u32::from(p.vert_align & 0x7) << 5)
-                | (u32::from(p.horz_rel_to & 0x3) << 8)
-                | (u32::from(p.horz_align & 0x7) << 10)
-        }
+        Some(p) => hwp_model::control::apply_picture_placement(base, p),
         None => base,
     }
 }
@@ -2906,17 +2898,9 @@ fn synth_pictures_para(
                 // area), since the specification says it overrides overlap-allowed bit14. The
                 // HWPX writer stamps this exact default as IN_FRONT_OF_TEXT without a loss,
                 // which is a writer convention, not a measured meaning of code 5.
+                // A TIGHT/THROUGH wrap is reported once, by `emit_picture`, which every
+                // written picture (synthesized or native) passes through.
                 let attr = generated_picture_attr(p);
-                if p.placement.as_ref().is_some_and(|placement| {
-                    crate::body_text::text_wrap_code(placement.text_wrap).is_none()
-                }) {
-                    warnings.loss(
-                        PreservationCode::TextWrapUnrepresentable,
-                        PreservationResourceKind::Control,
-                        PreservationDisposition::Unrepresentable,
-                        1,
-                    );
-                }
                 // Preserve offsets even for treat_as_char. Genuine body logos retain
                 // vertOffset=68401 with treatAsChar=1; zeroing it moves the logo to the upper-left
                 // and overlaps body text.
@@ -5289,6 +5273,26 @@ fn emit_picture(
         if common.len() >= 12 {
             common[4..8].copy_from_slice(&pic.vert_offset.to_le_bytes());
             common[8..12].copy_from_slice(&pic.horz_offset.to_le_bytes());
+        }
+        // The placement is the source of truth for a floating picture's relations, alignment
+        // and wrap too, native or synthesized: it is written into the attribute word and every
+        // other bit is kept. For an unedited picture the reader derived the placement from this
+        // word, so the word is unchanged and hwp5 identity holds. Without a placement, or for
+        // an inline picture, the word is kept as is.
+        if let Some(placement) = pic.placement.as_ref().filter(|_| !pic.treat_as_char)
+            && common.len() >= 4
+        {
+            let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
+            let applied = hwp_model::control::apply_picture_placement(word, placement);
+            common[..4].copy_from_slice(&applied.to_le_bytes());
+            if crate::body_text::text_wrap_code(placement.text_wrap).is_none() {
+                warnings.loss(
+                    PreservationCode::TextWrapUnrepresentable,
+                    PreservationResourceKind::Control,
+                    PreservationDisposition::Unrepresentable,
+                    1,
+                );
+            }
         }
         w.write_bytes(&common);
     }

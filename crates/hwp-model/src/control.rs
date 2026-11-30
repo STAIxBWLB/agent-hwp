@@ -336,6 +336,89 @@ impl TextWrap {
     }
 }
 
+/// The relation and alignment codes a floating picture's placement may hold (rule B20, #633):
+/// exactly the ones both readers produce. The HWPX reader names vertical PAPER/PAGE/PARA (0-2),
+/// horizontal PAPER/PAGE/COLUMN/PARA (0-3) and alignment TOP/LEFT, CENTER, BOTTOM/RIGHT (0-2);
+/// the HWP5 reader keeps a placement only within the same ranges and drops it otherwise. JSON
+/// IR is checked against this when read, so the writers never see another value.
+pub fn picture_relations_named(p: &GsoPlacement) -> bool {
+    p.vert_rel_to <= 2 && p.horz_rel_to <= 3 && p.vert_align <= 2 && p.horz_align <= 2
+}
+
+/// Object-common attribute bits (§4.3.9.1 table 70) a floating picture's placement owns:
+/// vertical relation 3-4, vertical alignment 5-7, horizontal relation 8-9, horizontal
+/// alignment 10-12 and text wrap 21-23.
+pub const PICTURE_PLACEMENT_ATTR_BITS: u32 = 0x1ff8 | (0x7 << 21);
+
+/// The HWP5 wrap code a text wrap is stored as, or None for a mode with no measured HWP5 code
+/// (TIGHT, THROUGH). Codes 0-3 are the ones Hancom writes (rule B20, #633); `Hwp5Code(n)` is a
+/// code kept as read and is stored as is.
+pub fn hwp5_wrap_code(wrap: TextWrap) -> Option<u32> {
+    match wrap {
+        TextWrap::Square => Some(0),
+        TextWrap::TopAndBottom => Some(1),
+        TextWrap::BehindText => Some(2),
+        TextWrap::InFrontOfText => Some(3),
+        TextWrap::Hwp5Code(code) => Some(u32::from(code & 0x7)),
+        TextWrap::Tight | TextWrap::Through => None,
+    }
+}
+
+/// The text wrap stored in attribute bits 21-23 (the inverse of [`hwp5_wrap_code`]).
+pub fn hwp5_wrap_from_attr(attr: u32) -> TextWrap {
+    match (attr >> 21) & 0x7 {
+        0 => TextWrap::Square,
+        1 => TextWrap::TopAndBottom,
+        2 => TextWrap::BehindText,
+        3 => TextWrap::InFrontOfText,
+        code => TextWrap::Hwp5Code(code as u8),
+    }
+}
+
+/// The placement the HWP5 reader derives for a picture from its object-common bytes (rule
+/// B20, #633): none for an inline picture (bit 0), a header shorter than the 24-byte fixed part,
+/// or a relation or alignment code with no name. The reader and the `.hwp` check for pictures
+/// kept as raw records both call this, so they cannot drift apart.
+pub fn picture_placement_from_common_data(common: &[u8]) -> Option<GsoPlacement> {
+    if common.len() < 24 {
+        return None;
+    }
+    let attr = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
+    if attr & 1 != 0 {
+        return None;
+    }
+    picture_placement_from_attr(attr)
+}
+
+/// The placement the HWP5 reader derives from a floating picture's attribute word: its
+/// relations, alignment and wrap, or None when a relation or alignment code is outside
+/// [`picture_relations_named`] (rule B20, #633).
+pub fn picture_placement_from_attr(attr: u32) -> Option<GsoPlacement> {
+    let p = GsoPlacement {
+        vert_rel_to: ((attr >> 3) & 0x3) as u8,
+        horz_rel_to: ((attr >> 8) & 0x3) as u8,
+        vert_align: ((attr >> 5) & 0x7) as u8,
+        horz_align: ((attr >> 10) & 0x7) as u8,
+        text_wrap: hwp5_wrap_from_attr(attr),
+        ..Default::default()
+    };
+    picture_relations_named(&p).then_some(p)
+}
+
+/// Writes a floating picture's relations, alignment and wrap into an attribute word and leaves
+/// every other bit as it was (rule B20, #633). TIGHT and THROUGH have no HWP5 code and are
+/// stored as SQUARE (what Hancom stored for both); the caller reports that. For a word the
+/// reader derived `p` from, the result is the same word.
+pub fn apply_picture_placement(attr: u32, p: &GsoPlacement) -> u32 {
+    let wrap = hwp5_wrap_code(p.text_wrap).unwrap_or(0);
+    (attr & !PICTURE_PLACEMENT_ATTR_BITS)
+        | ((wrap & 0x7) << 21)
+        | (u32::from(p.vert_rel_to & 0x3) << 3)
+        | (u32::from(p.vert_align & 0x7) << 5)
+        | (u32::from(p.horz_rel_to & 0x3) << 8)
+        | (u32::from(p.horz_align & 0x7) << 10)
+}
+
 impl GsoPlacement {
     /// hwp5 개체 공통 속성 attr(u32)로 합성. 상위 16비트는 관측 상수(0x082a:
     /// widthRelTo/heightRelTo=ABSOLUTE, textWrap 등)로 둔다.
@@ -887,6 +970,32 @@ pub struct ParagraphList {
 mod tests {
     use super::{Cell, GsoPlacement, Table, TablePageBreak};
     use crate::units::HwpUnit;
+
+    /// Rule B20 (#633): an unedited native picture stays byte-identical. For every combination
+    /// of the placement bits (3-12 and 21-23: 2^13 words), reading the word with the reader's
+    /// rules (its filter included) and applying the result gives back the same word, with the
+    /// other bits set and clear. A word the filter drops has no placement, and the writer keeps
+    /// it as is.
+    #[test]
+    fn applying_the_read_placement_keeps_every_word() {
+        let mut kept = 0;
+        for others in [0u32, !super::PICTURE_PLACEMENT_ATTR_BITS] {
+            for combo in 0u32..(1 << 13) {
+                let placement_bits = ((combo & 0x3ff) << 3) | ((combo >> 10) << 21);
+                let word = others | placement_bits;
+                if let Some(p) = super::picture_placement_from_attr(word) {
+                    assert_eq!(
+                        super::apply_picture_placement(word, &p),
+                        word,
+                        "{word:#010x}"
+                    );
+                    kept += 1;
+                }
+            }
+        }
+        // 3 vertical relations x 4 horizontal x 3 x 3 alignments x 8 wraps, twice.
+        assert_eq!(kept, 2 * 3 * 4 * 3 * 3 * 8);
+    }
 
     /// Rule B20 (#633): a default (SQUARE) wrap is not serialized, so a table's JSON IR and the
     /// form-plan fingerprint that hashes it stay as before; any other wrap round-trips.

@@ -1766,3 +1766,506 @@ fn new_from_json_tight_with_a_raw_only_picture_follows_the_advice() {
     new_publishes(&json, &hwpx);
     convert_publishes(&hwpx, &temp("new-tight-raw-converted.hwp"), 1);
 }
+
+// ── Rule B20 (#633): every wrap, relation and alignment in a floating picture's JSON
+//    placement is written as given, reported as a loss, or refused when the JSON is read. ──
+
+/// How `new --from <json> -o <out>` ended.
+#[derive(Debug, PartialEq)]
+enum NewOutcome {
+    /// Refused when the JSON was read (`from_json`): an invalid placement value.
+    RefusedOnRead,
+    /// Refused for `.hwp` because the picture sits in a container kept as raw records.
+    RefusedInRawContainer,
+    /// Refused through the loss report (`text_wrap_unrepresentable`).
+    RefusedWithLoss,
+    /// Published.
+    Published,
+}
+
+fn new_outcome(json: &std::path::Path, out: &std::path::Path) -> (NewOutcome, String) {
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    let outcome = if ok {
+        assert!(out.exists(), "{all}");
+        NewOutcome::Published
+    } else {
+        assert!(!out.exists(), "a refusal publishes nothing: {all}");
+        if all.contains("JSON IR의 떠 있는 그림") {
+            assert!(
+                all.contains("해결:"),
+                "the refusal names a next step: {all}"
+            );
+            NewOutcome::RefusedOnRead
+        } else if all.contains("원래 레코드를 그대로 쓰므로") {
+            NewOutcome::RefusedInRawContainer
+        } else {
+            assert!(all.contains("text_wrap_unrepresentable"), "{all}");
+            NewOutcome::RefusedWithLoss
+        }
+    };
+    (outcome, all)
+}
+
+/// The one floating picture's placement as written to `path`, read back by the format's own
+/// reader.
+fn read_back_placement(path: &std::path::Path) -> Option<GsoPlacement> {
+    let doc = if path.extension().is_some_and(|e| e == "hwp") {
+        hwp5::read_document(path).unwrap().document
+    } else {
+        hwpx::read_document(path).unwrap().document
+    };
+    pictures(&doc)
+        .into_iter()
+        .find(|p| !p.treat_as_char)
+        .and_then(|p| p.placement)
+}
+
+/// Native (read from `.hwp`, with `extras` and `common_data`) or synthesized (built in IR, both
+/// empty) floating picture, with this placement, in this site, as JSON IR text.
+fn picture_json(native: bool, site: Site, placement: GsoPlacement, name: &str) -> PathBuf {
+    let mut doc = if native {
+        let (doc, _) = to_hwp(
+            &document(site, Some(TextWrap::Square)),
+            &format!("{name}-seed.hwp"),
+        );
+        doc
+    } else {
+        document(site, Some(TextWrap::Square))
+    };
+    fn set(paragraphs: &mut [Paragraph], placement: &GsoPlacement) {
+        for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            match control {
+                Control::Picture(p) if !p.treat_as_char => p.placement = Some(placement.clone()),
+                Control::Table(t) => {
+                    for c in &mut t.cells {
+                        set(&mut c.paragraphs, placement);
+                    }
+                    if let Some(c) = &mut t.caption {
+                        set(&mut c.paragraphs, placement);
+                    }
+                }
+                Control::Generic(g) => {
+                    for l in &mut g.paragraph_lists {
+                        set(&mut l.paragraphs, placement);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for s in &mut doc.sections {
+        set(&mut s.paragraphs, &placement);
+    }
+    json_ir(&doc, &format!("{name}.json"))
+}
+
+fn named(
+    vert_rel_to: u8,
+    horz_rel_to: u8,
+    vert_align: u8,
+    horz_align: u8,
+    wrap: TextWrap,
+) -> GsoPlacement {
+    GsoPlacement {
+        vert_rel_to,
+        horz_rel_to,
+        vert_align,
+        horz_align,
+        text_wrap: wrap,
+        ..Default::default()
+    }
+}
+
+/// Sets one relation or alignment field of a placement.
+type SetField = fn(&mut GsoPlacement, u8);
+
+/// Every named wrap and `Hwp5Code` 0-8, native and synthesized, to both formats: each case is
+/// refused when read, refused with the loss report, or published so that it reads back exactly
+/// as given.
+#[test]
+fn json_placement_wraps_are_written_reported_or_refused() {
+    let mut wraps = vec![
+        TextWrap::Square,
+        TextWrap::TopAndBottom,
+        TextWrap::BehindText,
+        TextWrap::InFrontOfText,
+        TextWrap::Tight,
+        TextWrap::Through,
+    ];
+    wraps.extend((0..=8).map(TextWrap::Hwp5Code));
+    for native in [true, false] {
+        for wrap in &wraps {
+            let tag = format!("wrapm-{}-{wrap:?}", if native { "n" } else { "s" })
+                .replace(['(', ')'], "");
+            let json = picture_json(native, Site::Body, named(1, 1, 0, 0, *wrap), &tag);
+            for ext in ["hwp", "hwpx"] {
+                let out = temp(&format!("{tag}.{ext}"));
+                let (outcome, all) = new_outcome(&json, &out);
+                let expected = match (wrap, ext) {
+                    // A synthesized picture has no code kept as read; a native one keeps only
+                    // its own stored code (Square here, code 0).
+                    (TextWrap::Hwp5Code(_), _) => NewOutcome::RefusedOnRead,
+                    (TextWrap::Tight | TextWrap::Through, "hwp") => NewOutcome::RefusedWithLoss,
+                    _ => NewOutcome::Published,
+                };
+                assert_eq!(outcome, expected, "{tag} -> .{ext}: {all}");
+                if outcome == NewOutcome::Published {
+                    assert_eq!(
+                        read_back_placement(&out).map(|p| (
+                            p.vert_rel_to,
+                            p.horz_rel_to,
+                            p.vert_align,
+                            p.horz_align,
+                            p.text_wrap
+                        )),
+                        Some((1, 1, 0, 0, *wrap)),
+                        "{tag} -> .{ext} reads back as given"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Each relation and alignment field's valid values and its first invalid one, native and
+/// synthesized, in the body and nested in a table cell, to both formats.
+#[test]
+fn json_placement_relations_are_written_or_refused() {
+    // (field, valid range end, setter)
+    let fields: [(&str, u8, SetField); 4] = [
+        ("vrel", 2, |p, v| p.vert_rel_to = v),
+        ("hrel", 3, |p, v| p.horz_rel_to = v),
+        ("valign", 2, |p, v| p.vert_align = v),
+        ("halign", 2, |p, v| p.horz_align = v),
+    ];
+    for native in [true, false] {
+        for site in [Site::Body, Site::Cell] {
+            for (field, last, set) in fields {
+                for value in 0..=last + 1 {
+                    let mut p = named(2, 3, 0, 0, TextWrap::InFrontOfText);
+                    set(&mut p, value);
+                    let tag = format!(
+                        "rel-{}-{site:?}-{field}-{value}",
+                        if native { "n" } else { "s" }
+                    );
+                    let json = picture_json(native, site, p.clone(), &tag);
+                    for ext in ["hwp", "hwpx"] {
+                        let out = temp(&format!("{tag}.{ext}"));
+                        let (outcome, all) = new_outcome(&json, &out);
+                        if value > last {
+                            assert_eq!(outcome, NewOutcome::RefusedOnRead, "{tag}.{ext}: {all}");
+                        } else {
+                            assert_eq!(outcome, NewOutcome::Published, "{tag}.{ext}: {all}");
+                            let back = read_back_placement(&out).unwrap();
+                            assert_eq!(
+                                (
+                                    back.vert_rel_to,
+                                    back.horz_rel_to,
+                                    back.vert_align,
+                                    back.horz_align
+                                ),
+                                (p.vert_rel_to, p.horz_rel_to, p.vert_align, p.horz_align),
+                                "{tag}.{ext} reads back as given"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// OCR finding 1: an explicit `{"Hwp5Code": 5}` on a picture without `extras` no longer
+/// reaches `.hwp` as the writer's default header (which `.hwpx` would then stamp
+/// IN_FRONT_OF_TEXT without a report). It is refused when read.
+#[test]
+fn json_explicit_code_5_without_extras_is_refused_on_read() {
+    let json = picture_json(
+        false,
+        Site::Body,
+        named(2, 3, 0, 0, TextWrap::Hwp5Code(5)),
+        "find1",
+    );
+    let (outcome, all) = new_outcome(&json, &temp("find1.hwp"));
+    assert_eq!(outcome, NewOutcome::RefusedOnRead, "{all}");
+}
+
+/// OCR finding 2: an edited wrap, relation or alignment on a native picture reaches `.hwp`.
+/// Tight is reported (and refused by `new`); a named wrap, relation and alignment are written.
+#[test]
+fn json_edits_on_a_native_picture_reach_hwp() {
+    let json = picture_json(
+        true,
+        Site::Body,
+        named(2, 3, 0, 0, TextWrap::Tight),
+        "find2-tight",
+    );
+    let (outcome, all) = new_outcome(&json, &temp("find2-tight.hwp"));
+    assert_eq!(outcome, NewOutcome::RefusedWithLoss, "{all}");
+
+    let edited = named(0, 2, 1, 2, TextWrap::BehindText);
+    let json = picture_json(true, Site::Body, edited.clone(), "find2-edit");
+    let out = temp("find2-edit.hwp");
+    let (outcome, all) = new_outcome(&json, &out);
+    assert_eq!(outcome, NewOutcome::Published, "{all}");
+    let back = read_back_placement(&out).unwrap();
+    assert_eq!(
+        (
+            back.vert_rel_to,
+            back.horz_rel_to,
+            back.vert_align,
+            back.horz_align,
+            back.text_wrap
+        ),
+        (0, 2, 1, 2, TextWrap::BehindText)
+    );
+}
+
+/// OCR finding 3: `{"Hwp5Code": 8}` on a synthesized picture is refused when read instead of
+/// being masked to SQUARE.
+#[test]
+fn json_invalid_code_8_is_refused_on_read() {
+    let json = picture_json(
+        false,
+        Site::Body,
+        named(2, 3, 0, 0, TextWrap::Hwp5Code(8)),
+        "find3",
+    );
+    for ext in ["hwp", "hwpx"] {
+        let (outcome, all) = new_outcome(&json, &temp(&format!("find3.{ext}")));
+        assert_eq!(outcome, NewOutcome::RefusedOnRead, "{ext}: {all}");
+    }
+}
+
+// ── Rule B20 (#633): `.hwp` writes a header, footer, text box or note read from `.hwp` from
+//    its original records, so a picture placement edited inside one is refused for `.hwp`. ──
+
+/// A container read back from `.hwp`, holding one floating picture: a header, a text box, or a
+/// header holding a table whose cell holds the picture.
+#[derive(Clone, Copy, Debug)]
+enum RawSite {
+    Header,
+    Footer,
+    Footnote,
+    Endnote,
+    TableInHeader,
+}
+
+const RAW_SITES: [RawSite; 5] = [
+    RawSite::Header,
+    RawSite::Footer,
+    RawSite::Footnote,
+    RawSite::Endnote,
+    RawSite::TableInHeader,
+];
+
+/// The document read back from `.hwp`; its container keeps `raw_children`.
+fn raw_container_document(site: RawSite, name: &str) -> Document {
+    let doc = match site {
+        RawSite::Header => document(Site::Header, Some(TextWrap::Square)),
+        RawSite::Footer | RawSite::Footnote | RawSite::Endnote => {
+            let (code, id) = match site {
+                RawSite::Footer => (16, *b"foot"),
+                RawSite::Footnote => (17, *b"fn  "),
+                _ => (17, *b"en  "),
+            };
+            let mut doc = hwp_convert::from_markdown("anchor\n");
+            doc.bin_streams.push(BinStream {
+                name: "wrap-image".to_string(),
+                data: PNG.to_vec(),
+            });
+            let mut data = 0u32.to_le_bytes().to_vec();
+            data.extend_from_slice(&0u32.to_le_bytes());
+            push_control(
+                &mut doc.sections[0].paragraphs[0],
+                code,
+                id,
+                Control::Generic(generic(
+                    id,
+                    data,
+                    vec![picture_paragraph(Some(TextWrap::Square))],
+                )),
+            );
+            doc
+        }
+        RawSite::TableInHeader => {
+            let mut doc = hwp_convert::from_markdown("anchor\n");
+            doc.bin_streams.push(BinStream {
+                name: "wrap-image".to_string(),
+                data: PNG.to_vec(),
+            });
+            let mut cell_para = Paragraph::default();
+            push_control(
+                &mut cell_para,
+                11,
+                *b"tbl ",
+                Control::Table(table(vec![picture_paragraph(Some(TextWrap::Square))], None)),
+            );
+            let mut data = 0u32.to_le_bytes().to_vec();
+            data.extend_from_slice(&0u32.to_le_bytes());
+            push_control(
+                &mut doc.sections[0].paragraphs[0],
+                16,
+                *b"head",
+                Control::Generic(generic(*b"head", data, vec![cell_para])),
+            );
+            doc
+        }
+    };
+    let (doc, _) = to_hwp(&doc, &format!("{name}-seed.hwp"));
+    let raw = doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(|c| matches!(c, Control::Generic(g) if !g.raw_children.is_empty()));
+    assert!(
+        raw,
+        "{site:?}: the container read from .hwp keeps its records: {:?}",
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .map(|c| match c {
+                Control::Generic(g) => format!("G {:?} raw={}", g.ctrl_id, g.raw_children.len()),
+                Control::Picture(_) => "P".into(),
+                Control::Table(_) => "T".into(),
+                _ => "o".into(),
+            })
+            .collect::<Vec<_>>()
+    );
+    doc
+}
+
+/// Sets every floating picture's placement (Some or None) in the document.
+fn set_placements(doc: &mut Document, placement: Option<GsoPlacement>) {
+    fn walk(paragraphs: &mut [Paragraph], placement: &Option<GsoPlacement>) {
+        for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            match control {
+                Control::Picture(p) if !p.treat_as_char => p.placement = placement.clone(),
+                Control::Table(t) => {
+                    for c in &mut t.cells {
+                        walk(&mut c.paragraphs, placement);
+                    }
+                }
+                Control::Generic(g) => {
+                    for l in &mut g.paragraph_lists {
+                        walk(&mut l.paragraphs, placement);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for s in &mut doc.sections {
+        walk(&mut s.paragraphs, &placement);
+    }
+}
+
+fn raw_container_bytes(doc: &Document) -> Vec<Vec<u8>> {
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Generic(g) if !g.raw_children.is_empty() => Some(
+                g.raw_children
+                    .iter()
+                    .flat_map(|r| r.data.iter().copied())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An edited placement inside a container `.hwp` keeps as records is refused for `.hwp`, with
+/// both next steps; each next step then works: the original placement publishes to `.hwp`, and
+/// the same JSON publishes to `.hwpx` and reads back as given.
+#[test]
+fn an_edited_placement_inside_a_raw_container_is_refused_for_hwp() {
+    let edited = named(0, 2, 1, 2, TextWrap::BehindText);
+    for site in RAW_SITES {
+        let tag = format!("rawc-{site:?}");
+        let mut doc = raw_container_document(site, &tag);
+        let original = read_back_placement_in(&doc);
+        assert!(
+            original.is_some(),
+            "{site:?}: the reader derived a placement"
+        );
+        set_placements(&mut doc, Some(edited.clone()));
+        let json = json_ir(&doc, &format!("{tag}-edit.json"));
+
+        let (outcome, all) = new_outcome(&json, &temp(&format!("{tag}-edit.hwp")));
+        assert_eq!(
+            outcome,
+            NewOutcome::RefusedInRawContainer,
+            "{site:?}: {all}"
+        );
+        assert!(
+            all.contains("원래 값으로 되돌리거나") && all.contains(".hwpx로 출력"),
+            "{site:?}: both next steps: {all}"
+        );
+
+        // Step 2: the same JSON to .hwpx keeps the edit.
+        let out = temp(&format!("{tag}-edit.hwpx"));
+        let (outcome, all) = new_outcome(&json, &out);
+        assert_eq!(outcome, NewOutcome::Published, "{site:?}: {all}");
+        let back = read_back_placement(&out).unwrap();
+        assert_eq!(
+            (
+                back.vert_rel_to,
+                back.horz_rel_to,
+                back.vert_align,
+                back.horz_align,
+                back.text_wrap
+            ),
+            (0, 2, 1, 2, TextWrap::BehindText),
+            "{site:?}: .hwpx reads the edit back"
+        );
+
+        // Step 1: the original placement publishes to .hwp.
+        set_placements(&mut doc, original);
+        let json = json_ir(&doc, &format!("{tag}-orig.json"));
+        let (outcome, all) = new_outcome(&json, &temp(&format!("{tag}-orig.hwp")));
+        assert_eq!(outcome, NewOutcome::Published, "{site:?}: {all}");
+    }
+}
+
+/// Guard: unedited JSON from `.hwp` publishes to `.hwp` with its placement and without it (as
+/// JSON exported by 2.1.1 or main has none), and the container's records stay byte-identical.
+#[test]
+fn unedited_raw_container_json_publishes_to_hwp_unchanged() {
+    for site in RAW_SITES {
+        for keep in [true, false] {
+            let tag = format!("rawg-{site:?}-{keep}");
+            let mut doc = raw_container_document(site, &tag);
+            let before = raw_container_bytes(&doc);
+            if !keep {
+                set_placements(&mut doc, None);
+            }
+            let json = json_ir(&doc, &format!("{tag}.json"));
+            let out = temp(&format!("{tag}.hwp"));
+            let (outcome, all) = new_outcome(&json, &out);
+            assert_eq!(outcome, NewOutcome::Published, "{tag}: {all}");
+            let back = hwp5::read_document(&out).unwrap().document;
+            assert_eq!(
+                raw_container_bytes(&back),
+                before,
+                "{tag}: records unchanged"
+            );
+        }
+    }
+}
+
+fn read_back_placement_in(doc: &Document) -> Option<GsoPlacement> {
+    pictures(doc)
+        .into_iter()
+        .find(|p| !p.treat_as_char)
+        .and_then(|p| p.placement)
+}

@@ -24,6 +24,7 @@ pub mod merge;
 mod object_id_alloc;
 pub mod odt;
 pub mod official;
+pub mod picture_placement_check;
 pub mod redact;
 pub mod report_blocks;
 pub mod segment;
@@ -157,6 +158,9 @@ pub fn from_json(json: &str) -> Result<Document, String> {
             bin.data = bytes;
         }
     }
+    // Rule B20 (#633): a floating picture's placement holds only values a writer stores as
+    // given or reports; any other value is refused here, before a writer could mask it.
+    picture_placement_check::check_document(&doc)?;
     Ok(doc)
 }
 

@@ -159,7 +159,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `edit` to `.hwpx` now refuse a picture main accepted without a report. This is deliberate.
   Workaround: convert without `--strict`, then edit the `.hwpx`. A saved form-binding plan for a
   document whose floating picture now keeps its placement no longer matches the document's
-  structural fingerprint: run discovery and make the plan again. Rendering is unchanged (rule B20,
+  structural fingerprint: run discovery and make the plan again. An edited wrap, relation or
+  alignment on a picture read from `.hwp` now reaches `.hwp` output (it used to be ignored there),
+  and `new --from` refuses JSON IR whose floating picture holds a relation or alignment outside the
+  named values, or an `{"Hwp5Code": n}` that is not the picture's own stored code 4-7, instead of
+  writing it as another wrap. Placement edits inside a container that keeps its native records
+  (a header, footer, footnote or endnote read from `.hwp`) are refused for `.hwp`, which writes
+  that container from its original records; restore the original `placement` or write the same JSON
+  to `.hwpx`. Rendering is unchanged (rule B20,
   [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG

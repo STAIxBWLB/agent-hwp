@@ -490,24 +490,7 @@ fn parse_picture_gso(
         effects_raw,
         // Rule B20 (#633): a floating picture keeps its relations, alignment and wrap across
         // formats. Offsets, size and z-order stay on the Picture.
-        placement: (attr & 1 == 0)
-            .then(|| parse_gso_common_placement(common))
-            .flatten()
-            // A relation or alignment code outside the named ones (vertical 3, alignment 3-7)
-            // keeps no placement, so HWPX output writes main's fixed values instead of a name
-            // the file never held.
-            .filter(|p| p.vert_rel_to <= 2 && p.vert_align <= 2 && p.horz_align <= 2)
-            .map(|p| hwp_model::GsoPlacement {
-                vert_rel_to: p.vert_rel_to,
-                horz_rel_to: p.horz_rel_to,
-                vert_align: p.vert_align,
-                horz_align: p.horz_align,
-                text_wrap: common
-                    .get(..4)
-                    .map(|b| text_wrap_from_attr(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
-                    .unwrap_or_default(),
-                ..Default::default()
-            }),
+        placement: hwp_model::control::picture_placement_from_common_data(common),
         caption,
         bin_ref: hwp_model::BinRef::Id(hwp_model::BinDataId(bin_id)),
         extras,
@@ -753,28 +736,13 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
 /// example 0x040a4108, 0x042a4108, 0x044a4108, 0x046a4000). Codes 4-7 have no measured
 /// meaning and are kept as read.
 pub fn text_wrap_from_attr(attr: u32) -> hwp_model::TextWrap {
-    use hwp_model::TextWrap;
-    match (attr >> 21) & 0x7 {
-        0 => TextWrap::Square,
-        1 => TextWrap::TopAndBottom,
-        2 => TextWrap::BehindText,
-        3 => TextWrap::InFrontOfText,
-        code => TextWrap::Hwp5Code(code as u8),
-    }
+    hwp_model::control::hwp5_wrap_from_attr(attr)
 }
 
 /// The HWP5 code for a text wrap (the inverse of [`text_wrap_from_attr`]), or None for a
 /// mode with no measured HWP5 code (TIGHT, THROUGH).
 pub fn text_wrap_code(wrap: hwp_model::TextWrap) -> Option<u32> {
-    use hwp_model::TextWrap;
-    match wrap {
-        TextWrap::Square => Some(0),
-        TextWrap::TopAndBottom => Some(1),
-        TextWrap::BehindText => Some(2),
-        TextWrap::InFrontOfText => Some(3),
-        TextWrap::Hwp5Code(code) => Some(u32::from(code & 0x7)),
-        TextWrap::Tight | TextWrap::Through => None,
-    }
+    hwp_model::control::hwp5_wrap_code(wrap)
 }
 
 /// Parses the object-common attributes (§4.3.9.1 table 69, payload without ctrl_id) into a
