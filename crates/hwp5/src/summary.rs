@@ -1,10 +1,10 @@
-//! `\x05HwpSummaryInformation` 파서 (MS-OLEPS 속성 집합).
+//! `\x05HwpSummaryInformation` parser (an MS-OLEPS property set).
 //!
-//! `write.rs::hwp_summary_information`이 쓰는 구조의 역연산. 제목/주제/지은이/키워드
-//! (PIDSI 0x02/0x03/0x04/0x05, VT_LPWSTR)에 더해 설명(0x06)·마지막 저장자(0x08,
-//! VT_LPWSTR)와 작성/수정 일시(0x0C/0x0D, VT_FILETIME raw u64)를 추출한다.
-//! 최선 노력(best-effort): 어떤 단계에서든 형식이 어긋나면 그때까지 읽은 값으로
-//! [`Metadata`]를 돌려준다 (손상 파일도 `info`가 진단을 계속할 수 있도록).
+//! The inverse of `write.rs::hwp_summary_information`. Extracts the title, subject, author and
+//! keywords (PIDSI 0x02/0x03/0x04/0x05, VT_LPWSTR), the description (0x06) and last saver (0x08,
+//! VT_LPWSTR), and the creation and modification times (0x0C/0x0D, VT_FILETIME raw u64).
+//! Best effort: if the form is wrong at any step, it returns a [`Metadata`] with the values read
+//! so far, so `info` can keep diagnosing a damaged file.
 
 use hwp_model::Metadata;
 
@@ -15,14 +15,14 @@ const PID_TITLE: u32 = 0x02;
 const PID_SUBJECT: u32 = 0x03;
 const PID_AUTHOR: u32 = 0x04;
 const PID_KEYWORDS: u32 = 0x05;
-const PID_COMMENTS: u32 = 0x06; // 설명
-const PID_LASTAUTHOR: u32 = 0x08; // 마지막 저장자
-const PID_CREATE_DTM: u32 = 0x0C; // 작성 일시
-const PID_LASTSAVE_DTM: u32 = 0x0D; // 수정(마지막 저장) 일시
-// PID 0x14 = 한국어 KST 날짜 문자열(VT_LPWSTR). 정품 표본 전수 관찰상 이 값은
-// 작성일시(0x0C)의 KST 표현이라 **파생 가능**하므로 IR에 별도 필드를 두지 않는다.
-// 읽기는 무시하고(create_time만 보존) 쓰기 때 write.rs가 재생성한다 — 왕복 보존은
-// create_time 라운드트립으로 확보된다(과제2 요구 3의 '읽기 무시·쓰기 재생성' 선택).
+const PID_COMMENTS: u32 = 0x06; // Description
+const PID_LASTAUTHOR: u32 = 0x08; // Last saver
+const PID_CREATE_DTM: u32 = 0x0C; // Creation time
+const PID_LASTSAVE_DTM: u32 = 0x0D; // Modification (last-save) time
+// PID 0x14 is a Korean KST date string (VT_LPWSTR). In every genuine sample it is the creation
+// time (0x0C) in KST, so it can be **derived** and has no IR field. The reader ignores it, keeping
+// only create_time, and write.rs regenerates it, so round-tripping create_time preserves it.
+// `edit_stored` keeps the stored string instead.
 
 fn u16_at(b: &[u8], off: usize) -> Option<u16> {
     b.get(off..off + 2)
@@ -34,20 +34,20 @@ fn u32_at(b: &[u8], off: usize) -> Option<u32> {
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// VT_LPWSTR 값을 읽는다. `off`는 값의 시작(타입 코드 위치).
+/// Reads a VT_LPWSTR value. `off` is where the value starts (its type code).
 fn read_lpwstr(b: &[u8], off: usize) -> Option<String> {
     if u32_at(b, off)? != VT_LPWSTR {
         return None;
     }
-    let count = u32_at(b, off + 4)? as usize; // 코드 유닛 수(널 종단자 포함)
+    let count = u32_at(b, off + 4)? as usize; // Code units, including the NUL terminator
     let chars_start = off + 8;
-    // 손상/악의 count(최대 ~8.5GB 예약) 방어: 남은 바이트 기준 상한으로 capacity 클램프.
+    // A damaged or hostile count could reserve about 8.5 GB, so cap it by the bytes left.
     let max_units = b.len().saturating_sub(chars_start) / 2;
     let mut units = Vec::with_capacity(count.saturating_sub(1).min(max_units));
     for i in 0..count {
         let u = u16_at(b, chars_start + i * 2)?;
         if u == 0 {
-            break; // 널 종단자
+            break; // NUL terminator
         }
         units.push(u);
     }
@@ -55,8 +55,8 @@ fn read_lpwstr(b: &[u8], off: usize) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-/// VT_FILETIME 값을 raw u64로 읽는다. `off`는 값의 시작(타입 코드 위치).
-/// FILETIME은 dwLowDateTime(4) + dwHighDateTime(4) 순서(리틀엔디언). 0(미설정)은 None.
+/// Reads a VT_FILETIME value as a raw u64. `off` is where the value starts (its type code).
+/// A FILETIME is dwLowDateTime(4) then dwHighDateTime(4), little-endian. 0 (unset) is None.
 fn read_filetime(b: &[u8], off: usize) -> Option<u64> {
     if u32_at(b, off)? != VT_FILETIME {
         return None;
@@ -67,11 +67,11 @@ fn read_filetime(b: &[u8], off: usize) -> Option<u64> {
     if ft == 0 { None } else { Some(ft) }
 }
 
-/// 요약 정보 스트림 바이트에서 메타데이터를 파싱한다(최선 노력).
+/// Parses metadata from the summary stream's bytes (best effort).
 pub fn parse_summary(data: &[u8]) -> Metadata {
     let mut meta = Metadata::default();
-    // 헤더: byteorder(2) format(2) osver(4) clsid(16) sectioncount(4) = 28,
-    // 이어서 첫 섹션의 FMTID(16) + 섹션 오프셋(4).
+    // Header: byteorder(2) format(2) osver(4) clsid(16) sectioncount(4) = 28,
+    // then the first section's FMTID(16) and section offset(4).
     let Some(0xFFFE) = u16_at(data, 0) else {
         return meta;
     };
@@ -81,11 +81,11 @@ pub fn parse_summary(data: &[u8]) -> Metadata {
     if section_count == 0 {
         return meta;
     }
-    // 첫 섹션 오프셋(FMTID 16바이트 건너뜀, 위치 28).
+    // First section offset (after the 16-byte FMTID at position 28).
     let Some(sec_off) = u32_at(data, 28 + 16).map(|v| v as usize) else {
         return meta;
     };
-    // 섹션: section_size(4) prop_count(4) 이어서 [pid(4) offset(4)] 표.
+    // Section: section_size(4) prop_count(4), then a table of [pid(4) offset(4)].
     let Some(prop_count) = u32_at(data, sec_off + 4).map(|v| v as usize) else {
         return meta;
     };
@@ -95,7 +95,7 @@ pub fn parse_summary(data: &[u8]) -> Metadata {
         let (Some(pid), Some(val_off)) = (u32_at(data, entry), u32_at(data, entry + 4)) else {
             break;
         };
-        // 오프셋은 섹션 시작 기준.
+        // The offset is relative to the section start.
         let abs = sec_off + val_off as usize;
         match pid {
             PID_TITLE => meta.title = read_lpwstr(data, abs),
@@ -110,6 +110,41 @@ pub fn parse_summary(data: &[u8]) -> Metadata {
         }
     }
     meta
+}
+
+/// Applies `edit` to the properties in a stored summary stream and returns the new stream (#694).
+/// Only the edited values change, with the sizes and offsets that depend on them. Values
+/// [`Metadata`] doesn't hold (the header's OS version, the displayed date, the application, the
+/// print time and the two numbers) are kept as stored.
+///
+/// The reader above is tolerant, so a caller that must not leave a value behind can't rely on it.
+/// This function first writes the values it read in the one layout measured in files saved by
+/// Hangul. If the result isn't byte-identical to `data`, it returns `None`. A value in another
+/// type, property or section, after a string's NUL, or in padding, a gap or the dictionary is
+/// therefore never missed.
+pub fn edit_stored(data: &[u8], edit: impl FnOnce(&mut Metadata)) -> Option<Vec<u8>> {
+    let section = 48;
+    let value = |pid: u32| {
+        (0..14)
+            .map(|i| section + 8 + i * 8)
+            .find(|entry| u32_at(data, *entry) == Some(pid))
+            .and_then(|entry| u32_at(data, entry + 4))
+            .map(|offset| section + offset as usize)
+    };
+    let extras = crate::write::SummaryExtras {
+        os_version: u32_at(data, 4)?,
+        date: read_lpwstr(data, value(0x14)?).unwrap_or_default(),
+        application: read_lpwstr(data, value(0x09)?).unwrap_or_default(),
+        printed: read_filetime(data, value(0x0B)?).unwrap_or_default(),
+        pages: u32_at(data, value(0x0E)? + 4)?,
+        reserved: u32_at(data, value(0x15)? + 4)?,
+    };
+    let mut meta = parse_summary(data);
+    if crate::write::summary_stream(&meta, &extras) != data {
+        return None;
+    }
+    edit(&mut meta);
+    Some(crate::write::summary_stream(&meta, &extras))
 }
 
 #[cfg(test)]
@@ -131,7 +166,33 @@ mod tests {
         assert_eq!(parsed, meta);
     }
 
-    /// 확장 필드(설명·마지막 저장자·작성/수정 일시 raw u64) 왕복 보존.
+    #[test]
+    fn edit_stored_keeps_what_the_model_does_not_hold() {
+        let extras = || write::SummaryExtras {
+            os_version: 0x0002_0105,
+            date: "2026".into(),
+            application: "13, 0, 0, 1".into(),
+            printed: 5,
+            pages: 6,
+            reserved: 7,
+        };
+        let mut meta = Metadata {
+            author: Some("A".into()),
+            last_saved_by: Some("B".into()),
+            create_time: Some(9),
+            ..Default::default()
+        };
+        let stored = write::summary_stream(&meta, &extras());
+        let edited = edit_stored(&stored, |meta| meta.author = None).unwrap();
+        meta.author = None;
+        assert_eq!(edited, write::summary_stream(&meta, &extras()));
+        assert_eq!(edit_stored(&edited, |_| ()), Some(edited.clone()));
+        for end in 0..stored.len() {
+            assert_eq!(edit_stored(&stored[..end], |_| ()), None, "cut at {end}");
+        }
+    }
+
+    /// The description, last saver and raw u64 creation and modification times round-trip.
     #[test]
     fn 요약정보_확장필드_왕복() {
         let meta = Metadata {
@@ -141,7 +202,7 @@ mod tests {
             keywords: Some("키워드".into()),
             description: Some("문서 설명입니다".into()),
             last_saved_by: Some("최종 저장자".into()),
-            // FILETIME raw u64 (예: 2025-09-17 04:32:50Z 부근 실측값 근사).
+            // Raw u64 FILETIME, close to a measured value (about 2025-09-17 04:32:50Z).
             create_time: Some(133_713_837_705_000_000),
             modify_time: Some(133_713_839_930_000_000),
         };
@@ -150,20 +211,20 @@ mod tests {
         assert_eq!(parsed, meta);
     }
 
-    /// PID 0x14(날짜 문자열)이 create_time의 KST 표현으로 방출되는지(정품 정합).
-    /// 정품 표본: create=2004-04-19T06:24:11Z → "2004년 4월 19일 월요일 오후 3:24:11".
+    /// PID 0x14 (the date string) is written as create_time in KST, as in genuine files.
+    /// Genuine sample: create=2004-04-19T06:24:11Z gives "2004년 4월 19일 월요일 오후 3:24:11".
     #[test]
     fn 요약정보_pid14_날짜문자열_작성일시_kst() {
-        // 2004-04-19 06:24:11 UTC = FILETIME 127268294518110000(초 정밀 근사).
+        // 2004-04-19 06:24:11 UTC = FILETIME 127268294518110000 (to the second).
         let ft = hwp_model::iso8601_utc_to_filetime("2004-04-19T06:24:11Z").unwrap();
         let meta = Metadata {
             create_time: Some(ft),
-            // 수정일시가 달라도 0x14는 작성일시에서 나와야 한다.
+            // 0x14 comes from the creation time even when the modification time differs.
             modify_time: Some(hwp_model::iso8601_utc_to_filetime("2025-07-17T07:13:43Z").unwrap()),
             ..Default::default()
         };
         let bytes = write::hwp_summary_information(&meta);
-        // 스트림 안에 KST 날짜 문자열(UTF-16LE)이 포함돼야 한다.
+        // The stream must contain the KST date string (UTF-16LE).
         let needle: Vec<u8> = "2004년 4월 19일 월요일 오후 3:24:11"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -172,13 +233,13 @@ mod tests {
             bytes.windows(needle.len()).any(|w| w == needle.as_slice()),
             "PID 0x14에 작성일시 KST 문자열이 없다"
         );
-        // 파서는 0x14를 무시하므로 create_time/modify_time만 왕복 보존된다.
+        // The parser ignores 0x14, so only create_time and modify_time round-trip.
         let parsed = parse_summary(&bytes);
         assert_eq!(parsed.create_time, meta.create_time);
         assert_eq!(parsed.modify_time, meta.modify_time);
     }
 
-    /// create_time이 없으면 0x14는 modify_time으로 대체된다.
+    /// Without create_time, 0x14 falls back to modify_time.
     #[test]
     fn 요약정보_pid14_작성일시없으면_수정일시() {
         let ft = hwp_model::iso8601_utc_to_filetime("2025-09-17T04:32:50Z").unwrap();

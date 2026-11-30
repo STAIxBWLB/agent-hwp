@@ -48,7 +48,7 @@ edge가 있다고 전제하는 private hop이다. 인증된 Streamable HTTP, ten
 | `hwp_fill` | `input`, `output`, `values` | hwpx 템플릿 `{{name}}` 치환(패키지 보존) |
 | `hwp_diff` | `input`, `ref` | 지정 페이지를 렌더해 기준 PNG와 비교 |
 | `hwp_validate` | `path` | 구조 검증 `{valid, errors, warnings}` |
-| `hwp_redact` | `input`, `output` | 7개 범주 개인정보를 글자 수 보존 마스킹; 검출 값 없는 `hwp-redact-report-v1` 반환 |
+| `hwp_redact` | `input`, `output` | 7개 범주 개인정보를 글자 수 보존 마스킹; 검출 값 없는 `hwp-redact-report-v1` 반환. `metadata`는 문서 정보도, `metadata_only`는 문서 정보만 처리 |
 | `hwp_lint` | `path` | 공문서 표기법·구조 규칙 10개를 `hwp-lint-report-v1` 리포트로 반환 |
 | `hwp_merge` | `inputs`, `output` | 문서 두 개 이상을 합치고 보존 손실 원장을 반환 |
 | `hwp_split` | `input`, `out_dir` | Section 단위(또는 `pages` 범위)로 나누거나 `from`/`to`로 형식 있는 범위 하나를 추출하고, 발행된 조각 경로와 범위 추출 시 `hwp-range-extraction-v1` 보고서를 반환 |

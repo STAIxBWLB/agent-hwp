@@ -1409,7 +1409,9 @@ fn preflight_hwp5_record_stream(data: &[u8], total_records: &mut usize) -> Resul
     Ok(())
 }
 
-fn preflight_hwpx_xml(entry: &str, xml: &[u8], nodes: &mut usize) -> Result<()> {
+/// Refuses a part that is malformed, has a DTD, or nests or holds too many elements. `nodes`
+/// counts elements across calls.
+pub fn preflight_hwpx_xml(entry: &str, xml: &[u8], nodes: &mut usize) -> Result<()> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     let mut depth = 0usize;
     loop {

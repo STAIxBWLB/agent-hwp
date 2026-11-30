@@ -391,6 +391,8 @@ fn real_main() -> anyhow::Result<()> {
             report,
             dry_run,
             verify,
+            metadata,
+            metadata_only,
         } => {
             let options = hwp_convert::redact::RedactOptions {
                 detectors: hwp_convert::redact::DetectorSet::from_lists(&only, &exclude)
@@ -403,6 +405,7 @@ fn real_main() -> anyhow::Result<()> {
                 input: &input,
                 output: &output,
                 options,
+                metadata: commands::redact::MetadataMode::from_flags(metadata, metadata_only)?,
                 report: report.as_deref(),
                 dry_run,
                 verify,

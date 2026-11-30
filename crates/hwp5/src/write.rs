@@ -3773,6 +3773,47 @@ fn make_bullet_data(ch: char) -> Vec<u8> {
 /// and 0x0D=modification time (VT_FILETIME). Mirror the summary.rs parser, except 0x14 is derived
 /// from create_time, ignored while reading and regenerated while writing.
 pub(crate) fn hwp_summary_information(meta: &Metadata) -> Vec<u8> {
+    // PID 0x14 is a Korean KST date string. Across all 40 genuine samples it represents creation
+    // time (0x0C, create_time), not modification time: its year matches create_time rather than
+    // modify_time in every sample. Hangul's document-information date comes from this string. Fall
+    // back to modify_time when create_time is absent, and to an empty string when both are absent,
+    // retaining the existing structure/bytes and gate.
+    let date = meta
+        .create_time
+        .or(meta.modify_time)
+        .and_then(hwp_model::filetime_to_korean_kst)
+        .unwrap_or_default();
+    summary_stream(
+        meta,
+        &SummaryExtras {
+            os_version: 0x0002_0400, // Sample value.
+            date,
+            application: "hwp-cli".to_string(),
+            printed: 0,
+            pages: 0,
+            reserved: 0,
+        },
+    )
+}
+
+/// The stored summary values [`Metadata`] doesn't hold. They vary between files saved by Hangul.
+pub(crate) struct SummaryExtras {
+    /// OS version in the property-set header.
+    pub os_version: u32,
+    /// PID 0x14, the displayed date.
+    pub date: String,
+    /// PID 0x09.
+    pub application: String,
+    /// PID 0x0B (VT_FILETIME).
+    pub printed: u64,
+    /// PID 0x0E (VT_I4).
+    pub pages: u32,
+    /// PID 0x15 (VT_I4).
+    pub reserved: u32,
+}
+
+/// Serializes the property set from the model values and `extras`.
+pub(crate) fn summary_stream(meta: &Metadata, extras: &SummaryExtras) -> Vec<u8> {
     const HWP_FMTID: [u8; 16] = [
         0x60, 0xB6, 0xA2, 0x9F, 0x61, 0x10, 0xD4, 0x11, 0xB4, 0xC6, 0x00, 0x60, 0x97, 0xC0, 0x9D,
         0x8C,
@@ -3787,38 +3828,28 @@ pub(crate) fn hwp_summary_information(meta: &Metadata) -> Vec<u8> {
     // the gate.
     let create_time = meta.create_time.unwrap_or(0);
     let modify_time = meta.modify_time.unwrap_or(0);
-    // PID 0x14 is a Korean KST date string. Across all 40 genuine samples it represents creation
-    // time (0x0C, create_time), not modification time: its year matches create_time rather than
-    // modify_time in every sample. Hangul's document-information date comes from this string. Fall
-    // back to modify_time when create_time is absent, and to an empty string when both are absent,
-    // retaining the existing structure/bytes and gate.
-    let date_str = meta
-        .create_time
-        .or(meta.modify_time)
-        .and_then(hwp_model::filetime_to_korean_kst)
-        .unwrap_or_default();
     // Use the same property ID order/types as the genuine blank-document sample; fill metadata
     // only.
     enum Val<'a> {
         Str(&'a str),
         FileTime(u64),
-        I4,
+        I4(u32),
         Dictionary,
     }
     let props: [(u32, Val); 14] = [
-        (0x02, Val::Str(title)),         // Title.
-        (0x03, Val::Str(subject)),       // Subject.
-        (0x04, Val::Str(author)),        // Author.
-        (0x14, Val::Str(&date_str)),     // Date string: creation time in KST.
-        (0x05, Val::Str(keywords)),      // Keywords.
-        (0x06, Val::Str(description)),   // Description.
-        (0x08, Val::Str(last_saved_by)), // Last saver.
-        (0x09, Val::Str("hwp-cli")),     // Application.
+        (0x02, Val::Str(title)),               // Title.
+        (0x03, Val::Str(subject)),             // Subject.
+        (0x04, Val::Str(author)),              // Author.
+        (0x14, Val::Str(&extras.date)),        // Date string: creation time in KST.
+        (0x05, Val::Str(keywords)),            // Keywords.
+        (0x06, Val::Str(description)),         // Description.
+        (0x08, Val::Str(last_saved_by)),       // Last saver.
+        (0x09, Val::Str(&extras.application)), // Application.
         (0x0C, Val::FileTime(create_time)),
         (0x0D, Val::FileTime(modify_time)),
-        (0x0B, Val::FileTime(0)),
-        (0x0E, Val::I4),
-        (0x15, Val::I4),
+        (0x0B, Val::FileTime(extras.printed)),
+        (0x0E, Val::I4(extras.pages)),
+        (0x15, Val::I4(extras.reserved)),
         // PID 0 is PID_DICTIONARY (MS-OLEPS 2.17), requiring a dictionary rather than VT_NULL.
         // Hangul's hello_world sample has one entry (id=0, empty name). With VT_NULL, pyhwp and
         // similar parsers read count=1, expect an entry, and reject EOF as truncation.
@@ -3849,9 +3880,9 @@ pub(crate) fn hwp_summary_information(meta: &Metadata) -> Vec<u8> {
                 values.write_u32((*ft & 0xFFFF_FFFF) as u32);
                 values.write_u32((*ft >> 32) as u32);
             }
-            Val::I4 => {
+            Val::I4(value) => {
                 values.write_u32(3); // VT_I4
-                values.write_u32(0);
+                values.write_u32(*value);
             }
             Val::Dictionary => {
                 // MS-OLEPS Dictionary: entry count followed by DictionaryEntry (ID, name length,
@@ -3870,7 +3901,7 @@ pub(crate) fn hwp_summary_information(meta: &Metadata) -> Vec<u8> {
     let mut w = ByteWriter::new();
     w.write_u16(0xFFFE); // byte order
     w.write_u16(0); // format
-    w.write_u32(0x0002_0400); // OS version, sample value.
+    w.write_u32(extras.os_version);
     w.write_bytes(&HWP_FMTID); // CLSID
     w.write_u32(1); // Section count.
     w.write_bytes(&HWP_FMTID); // FMTID

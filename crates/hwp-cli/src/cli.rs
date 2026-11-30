@@ -584,6 +584,16 @@ pub enum Cmd {
         /// Also re-read the output and compare it with the masked document
         #[arg(long)]
         verify: bool,
+        /// Also clear the author and last saver, and mask the title, subject, keywords and
+        /// description. Every other stored property stays, and so does a name in those text
+        /// properties. Refuses a file with memos, change-tracking authors or document history, or
+        /// with properties stored in a form this version doesn't recognize
+        #[arg(long, conflicts_with = "metadata_only")]
+        metadata: bool,
+        /// Like --metadata, but leave the content alone: personal information in the body and
+        /// previews is neither scanned nor masked
+        #[arg(long)]
+        metadata_only: bool,
     },
 
     /// Lint official-document notation and structure rules; advisory by default

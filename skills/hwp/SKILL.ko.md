@@ -132,14 +132,30 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:
   파일 하나의 저수준 레코드·스트림 진단. `ahwp info`와 `ahwp validate`로 결함이 설명되지
   않을 때만 사용합니다. 문서 내용이 아니라 포맷 내부 구조를 출력합니다.
-- `ahwp redact {in.hwp|in.hwpx} -o {out} [--only rrn,phone,...] [--exclude email] [--mask-char '*'] [--strict-accounts true|false] [--report r.json] [--dry-run] [--verify]` —
+- `ahwp redact {in.hwp|in.hwpx} -o {out} [--only rrn,phone,...] [--exclude email] [--mask-char '*'] [--strict-accounts true|false] [--report r.json] [--dry-run] [--verify] [--metadata|--metadata-only]` —
   개인정보(rrn·phone·email·card·account·passport·driver)를 글자 수와 구분자를 그대로 둔 채
   마스킹합니다(`900101-1******`, `010-****-5678`). 본문·표 셀·캡션·머리말/꼬리말·각주·글상자·
   하이퍼링크/필드 명령·개체 설명과 PrvText 미리보기까지 처리하고, 임시 출력을 다시 읽어 재검사하고
   바이트 단위로 훑어(모든 스트림·항목, HWP5 빈 섹터 포함) 원래 값이 남지 않을 때만 게시합니다.
   검출이 없으면 검증된 사본을 게시합니다. 거부되면 위치는 `--report`로, 대처는
   `--exclude`/`--strict-accounts`로 안내합니다. `hwp-redact-report-v1` 보고서와 stderr에는 검출
-  값이 절대 들어가지 않습니다. 그림과 문서 정보(작성자 등)는 검사하지 않습니다.
+  값이 절대 들어가지 않습니다. 그림 픽셀은 검사하지 않습니다. 문서
+  정보는 다음 옵션을 줄 때만 처리합니다.
+  - `--metadata`는 작성자와 마지막 저장자도 지우고 제목·주제·키워드·설명을 마스킹합니다.
+    `--metadata-only`는 이 작업만 하고 본문은 그대로 두므로 본문과 미리보기의 개인정보는 남습니다.
+  - 날짜와 프로그램 이름 등 나머지 저장된 항목은 그대로 둡니다. 이런 항목이나 제목·주제·
+    키워드·설명에 적힌 이름은 검출되지 않아 남으므로 직접 확인하세요. 작성자가 이미
+    `hwp-cli`이면(작성자가 없을 때 `ahwp`가 HWPX에 쓰는 값) 그대로 둡니다.
+  - 문서에 넣은 그림과 첨부파일의 자체 메타데이터(사진을 찍은 위치, 첨부 문서의 작성자 등)는
+    남습니다. 넣기 전에 먼저 지우세요. HWPX는 `Contents/content.hpf`에 저장된 문서 정보만
+    처리하므로 패키지 안에 있는 다른 문서의 정보는 남을 수 있습니다.
+  - 메모·변경 추적 작성자·문서 이력이 있으면 이 명령으로 지울 수 없는 이름이 남을 수 있어
+    거부합니다. 한컴에서 사본의 해당 항목을 지운 뒤 다시 실행하세요.
+  - 이런 항목이 있는지 확인하려면 HWP 레코드와 HWPX XML을 끝까지 읽어야 하므로, 끝까지 읽을 수
+    없는 파일도 거부합니다. 한컴에서 사본을 다시 저장한 뒤 그 사본으로 다시 실행하세요.
+  - 문서 정보가 ahwp가 인식하지 못하는 형식이면 이름을 놓칠 수 있어 거부합니다
+    (`unrecognized_metadata`). 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 한컴은 저장한
+    사람을 기록하므로 그 사본이 아니라 새 출력 파일을 보내세요.
 - `ahwp lint {file.md|file.hwp|file.hwpx} [--json] [--strict] [--profile gongmun|report]` —
   공문서 표기·구조 규칙 열 가지를 검사합니다 (`-`는 표준 입력을 markdown으로 읽습니다).
   기본은 조언용이라 항상 종료 코드 0이며, `--strict`가 error 등급 지적을 찾았을 때만
@@ -512,7 +528,7 @@ Quick 설정을 도와줄 때는 JSON 임포트를 선호하고, 인수 안에 �
 | `hwp_template` | `output`, `template` (+`data`) | TemplateSpec/Data v1의 한정된 확장 |
 | `hwp_fill` | `input`, `output`, `values` | hwpx 템플릿의 `{{name}}` 채우기 (패키지 보존) |
 | `hwp_validate` | `path` | 구조 검증, `{valid, errors, warnings}` |
-| `hwp_redact` | `input`, `output`, 선택 `only`/`exclude`/`mask_char`/`strict_accounts`/`report`/`dry_run`/`verify` | 글자 수를 보존하는 개인정보 마스킹(7개 범주), 게시 전 재검사; 검출 값이 없는 hwp-redact-report-v1 반환 |
+| `hwp_redact` | `input`, `output`, 선택 `only`/`exclude`/`mask_char`/`strict_accounts`/`report`/`dry_run`/`verify`/`metadata`/`metadata_only` | 글자 수를 보존하는 개인정보 마스킹(7개 범주), 게시 전 재검사; 검출 값이 없는 hwp-redact-report-v1 반환 |
 | `hwp_lint` | `path` | 마크다운 파일의 공문서 표기법·구조 규칙 검사 (권고성; 경로만, `--root` 샌드박스 적용); hwp-lint-report-v1 findings JSON (`rule_id`/`severity`/`line`/`col`/`message`) 반환 |
 | `hwp_certify` | `input`, `policy`, `report` | 인증 실행 후 보고서를 원자적으로 발행 |
 | `hwp_diff` | `input`, `ref` | 한 페이지를 렌더링해 참조 PNG와 비교 |

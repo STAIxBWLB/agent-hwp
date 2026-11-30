@@ -1388,6 +1388,51 @@ pub fn scan_text(text: &str, opts: &RedactOptions) -> BTreeMap<Category, usize> 
     counts
 }
 
+/// The author the HWPX writer records for a document that has none. It names no person.
+const WRITER_AUTHOR: &str = "hwp-cli";
+
+/// What [`redact_metadata`] changed. It holds property names and counts, never a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetadataOutcome {
+    /// Properties that were removed.
+    pub cleared: Vec<&'static str>,
+    /// Masked hits per property and category.
+    pub masked: BTreeMap<&'static str, BTreeMap<Category, usize>>,
+}
+
+/// Clears the properties that name a person (author and last saver) and masks every enabled
+/// category in the free-text ones (#694). The times stay. A name in a free-text property matches
+/// no detector and stays too. A second run on the result changes nothing, so running it on a
+/// re-read file checks that file.
+pub fn redact_metadata(meta: &mut hwp_model::Metadata, opts: &RedactOptions) -> MetadataOutcome {
+    let mut outcome = MetadataOutcome::default();
+    if meta.author.as_deref().is_some_and(|a| a != WRITER_AUTHOR) {
+        meta.author = None;
+        outcome.cleared.push("author");
+    }
+    if meta.last_saved_by.take().is_some() {
+        outcome.cleared.push("last_saved_by");
+    }
+    for (name, field) in [
+        ("title", &mut meta.title),
+        ("subject", &mut meta.subject),
+        ("keywords", &mut meta.keywords),
+        ("description", &mut meta.description),
+    ] {
+        let Some(text) = field else { continue };
+        let (masked, hits) = mask_text(text, "", opts);
+        if hits.is_empty() {
+            continue;
+        }
+        *text = masked;
+        let counts = outcome.masked.entry(name).or_default();
+        for hit in hits {
+            *counts.entry(hit.category).or_insert(0) += 1;
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
