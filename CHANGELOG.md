@@ -117,6 +117,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Composing sized and unsized equations to HWP now passes read-back verification. The
+  verifier compares the native placement read from the file with the writer's default
+  when the authored equation omits placement ([#681](https://github.com/STAIxBWLB/agent-hwp/issues/681)).
+
 - `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).

@@ -5414,6 +5414,7 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
         generic.raw_children.clear();
         generic.extras.clear();
     }
+    let default_placement = hwp5::write::synthesized_equation_default_placement(generic);
     if let Some(equation) = &mut generic.equation
         && !equation.hwpx_only
         && generic.data.is_empty()
@@ -5422,6 +5423,11 @@ fn canonicalize_hwp_generic(generic: &mut hwp_model::GenericControl) {
         // HWP materializes these represented values in EQEDIT and the common header.
         equation.raw_attrs = None;
         equation.raw_props.clear();
+        // The HWP writer fills a missing placement with its common-header default.
+        // Compare that value with the re-read placement instead of ignoring the field.
+        if let Some(placement) = default_placement {
+            equation.placement = Some(placement);
+        }
     }
     if hwp_convert::field::is_field_ctrl_id(&generic.ctrl_id) {
         // HWP5 exposes CTRL_DATA both as raw and as an extracted extra.
@@ -9276,6 +9282,77 @@ mod tests {
         assert!(!summary.contains(secret));
         assert!(summary.contains("expected_sha256="));
         assert!(summary.contains("sections=1->2"));
+    }
+
+    #[test]
+    fn hwp_equation_with_a_different_native_placement_fails_verification() {
+        let spec = hwp_cli::document_spec::parse_spec(
+            r#"{
+                "version": "1.0",
+                "sections": [{"blocks": [{"type": "paragraph", "runs": [
+                    {"type": "equation", "script": "a^2 + b^2 = c^2", "width_mm": 35, "height_mm": 8}
+                ]}]}]
+            }"#,
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        fn authored_control(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(generic) if generic.equation.is_some() => {
+                        Some(generic)
+                    }
+                    _ => None,
+                })
+                .expect("authored equation")
+        }
+
+        for inline in [true, false] {
+            let output = std::env::temp_dir().join(format!(
+                "hwp-cli-equation-placement-{}-{inline}.hwp",
+                std::process::id()
+            ));
+            let mut expected = hwp_cli::document_spec::compile_spec(
+                &spec,
+                std::path::Path::new("."),
+                &output,
+                false,
+                false,
+                &[],
+            )
+            .unwrap()
+            .document;
+            let equation = authored_control(&mut expected).equation.as_mut().unwrap();
+            assert!(equation.placement.is_none(), "spec must omit placement");
+            // DocumentSpec v1 authors inline equations. Exercise the floating writer
+            // path with the same compiled IR by changing only its inline flag.
+            equation.inline = inline;
+            crate::commands::convert::write_hwp_structural(&expected, &output).unwrap();
+            let result = verify_document(&output, &expected);
+            assert!(
+                result.is_ok(),
+                "writer-default placement must verify (inline={inline}): {result:?}"
+            );
+
+            let mut changed = expected.clone();
+            let generic = authored_control(&mut changed);
+            let mut placement = hwp5::write::synthesized_equation_default_placement(generic)
+                .expect("authored default placement");
+            placement.out_margins[0] += 1;
+            generic.equation.as_mut().unwrap().placement = Some(placement);
+            crate::commands::convert::write_hwp_structural(&changed, &output).unwrap();
+            verify_document(&output, &changed)
+                .expect("explicit placement must verify against itself");
+            let result = verify_document(&output, &expected);
+            let _ = std::fs::remove_file(output);
+            assert!(
+                result.is_err(),
+                "a changed native outer margin must fail verification (inline={inline})"
+            );
+        }
     }
 
     #[test]

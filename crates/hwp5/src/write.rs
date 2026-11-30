@@ -2999,12 +2999,7 @@ fn synth_pictures_para(
                 }
             }
             Control::Generic(g) => {
-                if g.ctrl_id == *b"eqed"
-                    && g.data.is_empty()
-                    && let Some(equation) = &g.equation
-                    && !equation.hwpx_only
-                    && equation_strings_fit(equation)
-                {
+                if let Some(equation) = equation_for_common_synthesis(g) {
                     if let Some(id) = inst.next() {
                         g.data = synthesized_equation_common(equation, id);
                     } else {
@@ -4819,32 +4814,61 @@ fn equation_strings_fit(equation: &hwp_model::Equation) -> bool {
     .all(|text| text.encode_utf16().count() <= u16::MAX as usize)
 }
 
+/// Only controls on this path receive a synthesized common object header.
+fn equation_for_common_synthesis(
+    generic: &hwp_model::GenericControl,
+) -> Option<&hwp_model::Equation> {
+    generic.equation.as_deref().filter(|equation| {
+        generic.ctrl_id == *b"eqed"
+            && generic.data.is_empty()
+            && !equation.hwpx_only
+            && equation_strings_fit(equation)
+    })
+}
+
+fn default_equation_placement(equation: &hwp_model::Equation) -> hwp_model::GsoPlacement {
+    // The default inline flags and outer margins come from the genuine
+    // equation-ampersand-groundtruth.hwp common object headers (table 69).
+    hwp_model::GsoPlacement {
+        treat_as_char: equation.inline,
+        flow_with_text: true,
+        vert_rel_to: 2,
+        horz_rel_to: 3,
+        vert_offset: equation.y,
+        horz_offset: equation.x,
+        width: equation.width.max(0),
+        height: equation.height.max(0),
+        out_margins: [56, 56, 0, 0],
+        ..Default::default()
+    }
+}
+
+/// Default placement materialized on HWP5 read-back for an authored raw-free equation.
+///
+/// The writer can synthesize a common header whenever its bytes are empty. For verification,
+/// also require no raw children: a re-read native EQEDIT can have an empty common header but
+/// still retain its raw child. Supplying a default there would hide the missing native header.
+/// Explicit placements and existing native records stay part of semantic comparison.
+pub fn synthesized_equation_default_placement(
+    generic: &hwp_model::GenericControl,
+) -> Option<hwp_model::GsoPlacement> {
+    equation_for_common_synthesis(generic)
+        .filter(|equation| generic.raw_children.is_empty() && equation.placement.is_none())
+        .map(default_equation_placement)
+}
+
 fn synthesized_equation_common(equation: &hwp_model::Equation, instance_id: u32) -> Vec<u8> {
     let mut data = ByteWriter::new();
-    // Table 69. The fixed common flags and outer margins are from the inline
-    // controls in equation-ampersand-groundtruth.hwp.
-    let flags = equation
-        .placement
-        .as_ref()
-        .map_or(0x0c2a_2310, |placement| {
-            placement.synth_attr() | 0x0400_0000
-        });
+    let default = default_equation_placement(equation);
+    let placement = equation.placement.as_ref().unwrap_or(&default);
+    let flags = placement.synth_attr() | 0x0400_0000;
     data.write_u32((flags & !1) | u32::from(equation.inline));
     data.write_i32(equation.y);
     data.write_i32(equation.x);
     data.write_i32(equation.width.max(0));
     data.write_i32(equation.height.max(0));
-    data.write_i32(
-        equation
-            .placement
-            .as_ref()
-            .map_or(0, |placement| placement.z_order),
-    );
-    for margin in equation
-        .placement
-        .as_ref()
-        .map_or([56, 56, 0, 0], |placement| placement.out_margins)
-    {
+    data.write_i32(placement.z_order);
+    for margin in placement.out_margins {
         data.write_u16(margin);
     }
     data.write_u32(instance_id);
@@ -5279,6 +5303,32 @@ fn emit_picture(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn synthesized_equation_default_placement_keeps_the_old_common_header_bytes() {
+        for inline in [true, false] {
+            let equation = hwp_model::Equation {
+                inline,
+                x: 125,
+                y: -300,
+                width: 9921,
+                height: 2268,
+                ..hwp_model::Equation::authored()
+            };
+            let id = 0x3000_0010u32;
+            let mut expected = Vec::new();
+            expected.extend_from_slice(&(0x0c2a_2310u32 | u32::from(inline)).to_le_bytes());
+            for value in [-300i32, 125, 9921, 2268, 0] {
+                expected.extend_from_slice(&value.to_le_bytes());
+            }
+            for margin in [56u16, 56, 0, 0] {
+                expected.extend_from_slice(&margin.to_le_bytes());
+            }
+            expected.extend_from_slice(&id.to_le_bytes());
+            expected.extend_from_slice(&[0; 6]); // Split flag and empty description.
+            assert_eq!(super::synthesized_equation_common(&equation, id), expected);
+        }
+    }
+
     use super::*;
 
     fn hwpx_memo_document(cross_paragraph: bool, body_suffix: &str) -> Document {
