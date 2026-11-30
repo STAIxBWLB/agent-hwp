@@ -138,6 +138,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
 
+- Floating pictures and charts now sit where Hancom places them in SVG, PNG and PDF output:
+  their offsets are measured from the sheet, the body area, the column or the anchor paragraph
+  their position relation names, with left, centre and right (top, centre and bottom) alignment.
+  A floating picture used to flow at its anchor like an inline one, and a floating chart used its
+  raw offsets as page coordinates. A picture inside a table cell or a text box follows its body
+  paragraph, as in Hancom. Reading and writing HWPX, and converting HWPX to HWP5, now keep a
+  floating picture's relations and alignment, which used to fall back to paragraph-relative
+  (rule B20, [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
+
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG
   and PDF output, for HWPX and HWP5 alike, as Hancom draws and wraps it. It used to run the full
   box width, one left margin left of Hancom's. Footnote and endnote text now starts at the column

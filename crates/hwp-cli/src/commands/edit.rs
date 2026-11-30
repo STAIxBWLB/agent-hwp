@@ -5777,6 +5777,24 @@ fn canonical_document(
                     }
                 }
                 hwp_model::Control::Picture(picture) => {
+                    // Rule B20 (#633): only relations and alignment are placement semantics
+                    // (offsets, size and z-order are compared on the Picture itself); no
+                    // placement means the writers' PARA/PARA TOP/LEFT default.
+                    picture.placement = picture
+                        .placement
+                        .take()
+                        .filter(|_| !picture.treat_as_char)
+                        .map(|p| hwp_model::GsoPlacement {
+                            vert_rel_to: p.vert_rel_to,
+                            horz_rel_to: p.horz_rel_to,
+                            vert_align: p.vert_align,
+                            horz_align: p.horz_align,
+                            ..Default::default()
+                        })
+                        .filter(|p| {
+                            (p.vert_rel_to, p.horz_rel_to, p.vert_align, p.horz_align)
+                                != (2, 3, 0, 0)
+                        });
                     if let Some(bytes) = source_doc.resolve_bin(&picture.bin_ref) {
                         let writer_generated = matches!(target, Some(SemanticTarget::Hwp))
                             && hwp5::write::is_materialized_generated_picture(picture, bytes);
