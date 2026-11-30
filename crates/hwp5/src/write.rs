@@ -2226,8 +2226,9 @@ fn patch_picture_extras_fx(
 
 /// The object-common attribute the writer synthesizes for a picture without native
 /// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310); one that
-/// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment instead, so its
-/// offsets stay measured from the same frame (rule B20, #633; §4.3.9.1 table 70 bits 3-12).
+/// carries a `placement` (an HWPX `hp:pos`) keeps its relations, alignment and text wrap
+/// instead, so its offsets stay measured from the same frame (rule B20, #633; §4.3.9.1
+/// table 70 bits 3-12 and 21-23).
 fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     if picture.treat_as_char {
         return 0x042a_6001;
@@ -2235,7 +2236,8 @@ fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     let base = (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21); // = 0x04aa4310
     match &picture.placement {
         Some(p) => {
-            (base & !0x1ff8)
+            (base & !0x1ff8 & !(0x7 << 21))
+                | (u32::from(p.text_wrap & 0x7) << 21)
                 | (u32::from(p.vert_rel_to & 0x3) << 3)
                 | (u32::from(p.vert_align & 0x7) << 5)
                 | (u32::from(p.horz_rel_to & 0x3) << 8)
@@ -5324,7 +5326,15 @@ fn emit_picture(
         append_gso_description(&mut description, pic.description.as_deref(), warnings);
         w.write_bytes(&description);
     } else {
-        w.write_bytes(&pic.common_data);
+        // Rule B20 (#633): the Picture's offsets are the one source of truth, so an edited
+        // offset reaches the object-common bytes (@4 vertical, @8 horizontal, §4.3.9.1 table
+        // 69). An unedited picture writes the same bytes, keeping hwp5 identity.
+        let mut common = pic.common_data.clone();
+        if common.len() >= 12 {
+            common[4..8].copy_from_slice(&pic.vert_offset.to_le_bytes());
+            common[8..12].copy_from_slice(&pic.horz_offset.to_le_bytes());
+        }
+        w.write_bytes(&common);
     }
     // Table 71 caption follows common object properties and leads child records.
     let mut children = match &pic.caption {

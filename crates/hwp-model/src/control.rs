@@ -233,6 +233,11 @@ pub struct GsoPlacement {
     pub height: i32,
     /// 바깥 여백 (왼/오른/위/아래).
     pub out_margins: [u16; 4],
+    /// Text wrap as the HWP5 attribute code (bits 21-23, §4.3.9.1 table 70): 0 SQUARE,
+    /// 1 TIGHT, 2 THROUGH, 3 TOP_AND_BOTTOM, 4 BEHIND_TEXT, 5 IN_FRONT_OF_TEXT. Read for
+    /// pictures only (rule B20); other objects leave it 0.
+    #[serde(default)]
+    pub text_wrap: u8,
 }
 
 impl GsoPlacement {

@@ -23,6 +23,8 @@ fn placement(vert_rel_to: u8, horz_rel_to: u8, vert_align: u8, horz_align: u8) -
         horz_align,
         vert_offset: 1000,
         horz_offset: 1000,
+        // Every probe picture was IN_FRONT_OF_TEXT.
+        text_wrap: 5,
         ..Default::default()
     }
 }
@@ -481,4 +483,99 @@ fn bottom_caption_follows_the_resolved_picture() {
         "caption marker {cap:?} must start at the picture left, 3 pt below {:?}",
         (px, py + s)
     );
+}
+
+#[test]
+fn a_wrapping_picture_keeps_the_flow_reservation() {
+    // Only IN_FRONT_OF_TEXT was measured. A TOP_AND_BOTTOM (3) picture keeps the previous
+    // behaviour: it flows at the anchor and pushes the following content down.
+    let mut p = placement(1, 1, 2, 2);
+    p.text_wrap = 3;
+    let (x, y, f) = body_picture(p);
+    close(
+        (x, y),
+        (f[2], f[3]),
+        "TOP_AND_BOTTOM keeps the flow position",
+    );
+}
+
+#[test]
+fn the_picture_offsets_are_the_only_offset_source() {
+    // A placement offset that disagrees with the Picture's is ignored: the Picture's own
+    // offsets (the ones an edit changes) decide the position.
+    let mut doc = document();
+    let mut pic = picture(placement(1, 1, 0, 0));
+    pic.vert_offset = 2500;
+    pic.horz_offset = 4000;
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(pic));
+    let (x, y) = image_origin(&doc);
+    let f = frames(&doc);
+    close((x, y), (f[2] + 40.0, f[3] + 25.0), "Picture offsets");
+}
+
+/// An edited offset renders at the same place before and after a save and reload.
+#[test]
+fn an_edited_offset_survives_save_and_reload() {
+    let dir = std::env::temp_dir().join(format!("float-rel-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = document();
+    // A real 1x1 PNG so both writers keep the picture.
+    doc.bin_streams[0].data = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0,
+        0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 13, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0, 5, 0, 1, 0xFF, 0x0B, 0x7C, 0x45,
+        0x8F, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: Vec::new(),
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls
+        .push(Control::Picture(picture(placement(1, 1, 0, 0))));
+    let edit = |d: &mut Document| {
+        for c in d.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+        {
+            if let Control::Picture(pic) = c {
+                pic.vert_offset = 3456;
+                pic.horz_offset = 2345;
+            }
+        }
+    };
+    // Through HWPX once, so the HWP5 leg starts from native common_data bytes too.
+    let hwpx_path = dir.join("a.hwpx");
+    hwpx::write_document(&doc, &hwpx_path).unwrap();
+    let mut from_hwpx = hwpx::read_document(&hwpx_path).unwrap().document;
+    let hwp_path = dir.join("a.hwp");
+    hwp5::write_document(&from_hwpx, &hwp_path, &hwp5::WriteOptions::default()).unwrap();
+    let mut from_hwp = hwp5::read_document(&hwp_path).unwrap().document;
+    let f = frames(&doc);
+    let want = (f[2] + 23.45, f[3] + 34.56);
+    for (name, d) in [("HWPX", &mut from_hwpx), ("HWP5", &mut from_hwp)] {
+        for p in &mut d.sections[0].paragraphs {
+            p.line_segs.clear();
+        }
+        edit(d);
+        close(image_origin(d), want, &format!("{name} edited"));
+        let out = dir.join(format!("b.{}", if name == "HWPX" { "hwpx" } else { "hwp" }));
+        let mut back = if name == "HWPX" {
+            hwpx::write_document(d, &out).unwrap();
+            hwpx::read_document(&out).unwrap().document
+        } else {
+            hwp5::write_document(d, &out, &hwp5::WriteOptions::default()).unwrap();
+            hwp5::read_document(&out).unwrap().document
+        };
+        for p in &mut back.sections[0].paragraphs {
+            p.line_segs.clear();
+        }
+        close(image_origin(&back), want, &format!("{name} reloaded"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

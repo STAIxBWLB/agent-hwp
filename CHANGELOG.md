@@ -141,6 +141,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Floating pictures and charts now sit where Hancom places them in SVG, PNG and PDF output:
   their offsets are measured from the sheet, the body area, the column or the anchor paragraph
   their position relation names, with left, centre and right (top, centre and bottom) alignment.
+  This applies to pictures in front of text, the only wrap mode measured so far; other wrap modes
+  keep their previous position. An edited picture offset now also survives saving to HWP.
   A floating picture used to flow at its anchor like an inline one, and a floating chart used its
   raw offsets as page coordinates. A picture inside a table cell or a text box follows its body
   paragraph, as in Hancom. Reading and writing HWPX, and converting HWPX to HWP5, now keep a

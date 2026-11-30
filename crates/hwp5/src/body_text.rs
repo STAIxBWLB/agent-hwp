@@ -489,9 +489,18 @@ fn parse_picture_gso(
         effect_flags,
         effects_raw,
         // Rule B20 (#633): floating pictures resolve their offsets against these relations.
+        // Only relation, alignment and wrap: offsets, size and z-order stay on the Picture.
         placement: (attr & 1 == 0)
             .then(|| parse_gso_common_placement(common))
-            .flatten(),
+            .flatten()
+            .map(|p| hwp_model::GsoPlacement {
+                vert_rel_to: p.vert_rel_to,
+                horz_rel_to: p.horz_rel_to,
+                vert_align: p.vert_align,
+                horz_align: p.horz_align,
+                text_wrap: p.text_wrap,
+                ..Default::default()
+            }),
         caption,
         bin_ref: hwp_model::BinRef::Id(hwp_model::BinDataId(bin_id)),
         extras,
@@ -761,6 +770,7 @@ fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> 
         width,
         height,
         out_margins,
+        text_wrap: ((attr >> 21) & 0x7) as u8,
     })
 }
 

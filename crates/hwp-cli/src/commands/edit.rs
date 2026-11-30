@@ -5777,9 +5777,10 @@ fn canonical_document(
                     }
                 }
                 hwp_model::Control::Picture(picture) => {
-                    // Rule B20 (#633): only relations and alignment are placement semantics
-                    // (offsets, size and z-order are compared on the Picture itself); no
-                    // placement means the writers' PARA/PARA TOP/LEFT default.
+                    // Rule B20 (#633): only relations, alignment and wrap are placement
+                    // semantics (offsets, size and z-order are compared on the Picture
+                    // itself); no placement means the writers' PARA/PARA TOP/LEFT
+                    // IN_FRONT_OF_TEXT default.
                     picture.placement = picture
                         .placement
                         .take()
@@ -5789,11 +5790,17 @@ fn canonical_document(
                             horz_rel_to: p.horz_rel_to,
                             vert_align: p.vert_align,
                             horz_align: p.horz_align,
+                            text_wrap: p.text_wrap,
                             ..Default::default()
                         })
                         .filter(|p| {
-                            (p.vert_rel_to, p.horz_rel_to, p.vert_align, p.horz_align)
-                                != (2, 3, 0, 0)
+                            (
+                                p.vert_rel_to,
+                                p.horz_rel_to,
+                                p.vert_align,
+                                p.horz_align,
+                                p.text_wrap,
+                            ) != (2, 3, 0, 0, 5)
                         });
                     if let Some(bytes) = source_doc.resolve_bin(&picture.bin_ref) {
                         let writer_generated = matches!(target, Some(SemanticTarget::Hwp))

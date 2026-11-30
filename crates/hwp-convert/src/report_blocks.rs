@@ -150,6 +150,7 @@ fn table(rows: u16, cols: u16, cells: Vec<Cell>) -> Table {
             width,
             height,
             out_margins: [0; 4],
+            text_wrap: 0,
         }),
         attr: 0,
         rows,

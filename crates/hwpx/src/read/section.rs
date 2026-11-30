@@ -272,6 +272,10 @@ fn parse_paragraph(
                         // changes header/body logo stacking.
 
                         picture.z_order = attr_i32(e, "zOrder").unwrap_or(0).max(0) as u32;
+                        // textWrap is a pic start-tag attribute (rule B20 uses it).
+                        if let Some(p) = picture.placement.as_mut() {
+                            p.text_wrap = text_wrap_code(attr(e, "textWrap").as_deref());
+                        }
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"gso ");
                         para.controls.push(Control::Picture(picture));
                     }
@@ -1120,6 +1124,18 @@ fn horz_rel_to_code(s: Option<&str>) -> u8 {
     }
 }
 
+/// HWPX textWrap -> hwp5 code (§4.3.9.1 table 70 bits 21-23).
+fn text_wrap_code(s: Option<&str>) -> u8 {
+    match s {
+        Some("TIGHT") => 1,
+        Some("THROUGH") => 2,
+        Some("TOP_AND_BOTTOM") => 3,
+        Some("BEHIND_TEXT") => 4,
+        Some("IN_FRONT_OF_TEXT") => 5,
+        _ => 0, // SQUARE
+    }
+}
+
 /// HWPX vertAlign/horzAlign -> hwp5 code (TOP/LEFT=0, CENTER=1, BOTTOM/RIGHT=2).
 fn align_code(s: Option<&str>) -> u8 {
     match s {
@@ -1436,14 +1452,13 @@ fn parse_picture(
                         pic.vert_offset = attr_offset_i32(e, "vertOffset").unwrap_or(0);
                         pic.horz_offset = attr_offset_i32(e, "horzOffset").unwrap_or(0);
                         // Rule B20 (#633): a floating picture keeps its relations and
-                        // alignment, which decide what the offsets are measured from.
+                        // alignment, which decide what the offsets are measured from. The
+                        // offsets themselves live only in `vert_offset`/`horz_offset`.
                         pic.placement = (!pic.treat_as_char).then(|| hwp_model::GsoPlacement {
                             vert_rel_to: vert_rel_to_code(attr(e, "vertRelTo").as_deref()),
                             horz_rel_to: horz_rel_to_code(attr(e, "horzRelTo").as_deref()),
                             vert_align: align_code(attr(e, "vertAlign").as_deref()),
                             horz_align: align_code(attr(e, "horzAlign").as_deref()),
-                            vert_offset: pic.vert_offset,
-                            horz_offset: pic.horz_offset,
                             ..Default::default()
                         });
                     }

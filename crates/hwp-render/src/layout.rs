@@ -3186,19 +3186,22 @@ fn layout_para_objects(
                     continue;
                 }
                 // Rule B20 (#633): a floating picture sits at its relation frame plus its
-                // alignment and offset, against the top-level anchor paragraph even inside a
-                // cell or a text box, and takes no room in the flow. Without a placement or
-                // anchor frames it keeps the flow position.
+                // alignment and the Picture's own offsets, against the top-level anchor
+                // paragraph even inside a cell or a text box. Every probe picture was
+                // IN_FRONT_OF_TEXT (wrap 5), so only that mode is placed this way and takes no
+                // room in the flow; every other wrap mode keeps the previous flow reservation
+                // until measured. Without a
+                // placement or anchor frames the picture keeps the flow position.
                 let float_origin = (!pic.treat_as_char)
                     .then_some(())
                     .and(pic.placement.as_ref())
+                    .filter(|p| p.text_wrap == 5)
                     .zip(crate::gso::anchor_frames())
                     .map(|(p, frames)| {
-                        crate::gso::resolve_float_origin(
-                            &crate::gso::FloatPos::from_placement(p),
-                            (w, h),
-                            &frames,
-                        )
+                        let mut pos = crate::gso::FloatPos::from_placement(p);
+                        pos.vert_offset = pic.vert_offset;
+                        pos.horz_offset = pic.horz_offset;
+                        crate::gso::resolve_float_origin(&pos, (w, h), &frames)
                     });
                 let x = float_origin.map_or(x, |o| o.0);
                 match doc.resolve_bin(&pic.bin_ref) {

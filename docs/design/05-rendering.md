@@ -210,7 +210,8 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
 - **Picture**: `doc.resolve_bin(bin_ref)` → `Item::Image`. A floating picture with a `placement`
   (and a floating native chart) is placed by `gso::resolve_float_origin` against the top-level
   anchor paragraph's `FloatFrames` (PAPER sheet, PAGE body box, COLUMN column, PARA anchor
-  paragraph, with LEFT/TOP, CENTER and RIGHT/BOTTOM alignment) and takes no room in the flow; inside
+  paragraph, with LEFT/TOP, CENTER and RIGHT/BOTTOM alignment). An IN_FRONT_OF_TEXT picture takes no
+  room in the flow; other wrap modes keep the flow position. Inside
   a table cell or a text box it still resolves against the body anchor paragraph (rule B20).
 - **Text box (gso with paragraph_lists)**: positioned by `gso::parse_gso_box`. With `treat_as_char()`
   it uses the flow position (inline); otherwise `(horz_offset, vert_offset)` is page-absolute
