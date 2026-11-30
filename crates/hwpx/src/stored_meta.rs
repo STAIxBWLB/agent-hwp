@@ -7,61 +7,39 @@
 
 use hwp_model::Metadata;
 
-use crate::write::templates::esc;
+use crate::write::templates::{CONTAINER_XML, FULL_XMLNS, esc};
 
-const PART: &str = "Contents/content.hpf";
-const DECLARATION: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>"#;
-const NAMESPACE: &str = r#" xmlns:opf="http://www.idpf.org/2007/opf/""#;
-/// Each property: its start tag without the end, and its end tag. The longer title form is first.
-const PROPERTIES: [(&str, &str, &str); 11] = [
-    (
-        "title",
-        r#"<opf:title xml:space="preserve""#,
-        "</opf:title>",
-    ),
-    ("title", "<opf:title", "</opf:title>"),
-    ("language", "<opf:language", "</opf:language>"),
-    (
-        "creator",
-        r#"<opf:meta name="creator" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "subject",
-        r#"<opf:meta name="subject" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "description",
-        r#"<opf:meta name="description" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "lastsaveby",
-        r#"<opf:meta name="lastsaveby" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "CreatedDate",
-        r#"<opf:meta name="CreatedDate" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "ModifiedDate",
-        r#"<opf:meta name="ModifiedDate" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "date",
-        r#"<opf:meta name="date" content="text""#,
-        "</opf:meta>",
-    ),
-    (
-        "keyword",
-        r#"<opf:meta name="keyword" content="text""#,
-        "</opf:meta>",
-    ),
+/// Some files that Hancom appears to have saved don't declare this namespace on the package (#694).
+const OPTIONAL_NAMESPACE: &str =
+    r#" xmlns:hwpunitchar="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar""#;
+/// Some files that Hancom appears to have saved don't list this root file (#694).
+const OPTIONAL_ROOT_FILE: &str =
+    r#"<ocf:rootfile full-path="META-INF/container.rdf" media-type="application/rdf+xml"/>"#;
+/// Files that Hancom appears to have saved have this on some values (#694).
+const PRESERVE: &str = r#" xml:space="preserve""#;
+const PROPERTIES: [&str; 10] = [
+    "title",
+    "language",
+    "creator",
+    "subject",
+    "description",
+    "lastsaveby",
+    "CreatedDate",
+    "ModifiedDate",
+    "date",
+    "keyword",
 ];
+
+/// A property's start tag, without its end, and its end tag.
+fn tags(name: &str) -> (String, String) {
+    match name {
+        "title" | "language" => (format!("<opf:{name}"), format!("</opf:{name}>")),
+        _ => (
+            format!(r#"<opf:meta name="{name}" content="text""#),
+            "</opf:meta>".to_string(),
+        ),
+    }
+}
 
 /// The text property a stored name maps to. `edit_stored` doesn't offer the others for editing.
 fn field<'a>(meta: &'a mut Metadata, name: &str) -> Option<&'a mut Option<String>> {
@@ -91,17 +69,23 @@ pub fn edit_stored(part: &[u8], edit: impl FnOnce(&mut Metadata)) -> Option<Vec<
     }
 
     let mut before = Metadata::default();
-    let mut found: Vec<(&str, &str, &str, &str)> = Vec::new();
+    let mut found: Vec<(&str, &str, &str)> = Vec::new();
     while !block.is_empty() {
-        let (name, open, close, after) = PROPERTIES.iter().find_map(|(name, open, close)| {
-            Some((*name, *open, *close, block.strip_prefix(*open)?))
-        })?;
-        let (value, next) = if let Some(next) = after.strip_prefix("/>") {
+        let (name, (open, close)) = PROPERTIES
+            .iter()
+            .map(|name| (*name, tags(name)))
+            .find(|(_, (open, _))| block.starts_with(open))?;
+        let rest = &block[open.len()..];
+        let (space, rest) = match rest.strip_prefix(PRESERVE) {
+            Some(rest) => (PRESERVE, rest),
+            None => ("", rest),
+        };
+        let (value, next) = if let Some(next) = rest.strip_prefix("/>") {
             ("", next)
         } else {
-            let text = after.strip_prefix('>')?;
+            let text = rest.strip_prefix('>')?;
             let (value, next) = text.split_at(text.find('<')?);
-            (value, next.strip_prefix(close)?)
+            (value, next.strip_prefix(&close)?)
         };
         if found.iter().any(|(seen, ..)| *seen == name) {
             return None;
@@ -110,25 +94,27 @@ pub fn edit_stored(part: &[u8], edit: impl FnOnce(&mut Metadata)) -> Option<Vec<
         if let Some(slot) = field(&mut before, name) {
             *slot = Some(text.into_owned()).filter(|text| !text.is_empty());
         }
-        found.push((name, open, close, &block[..block.len() - next.len()]));
+        found.push((name, space, &block[..block.len() - next.len()]));
         block = next;
     }
 
     let mut after = before.clone();
     edit(&mut after);
     let mut out = format!("{head}<opf:metadata>");
-    for (name, open, close, stored) in found {
+    for (name, space, stored) in found {
         let new = field(&mut after, name).map(|slot| slot.take());
         if new == field(&mut before, name).map(|slot| slot.take()) {
             out.push_str(stored);
             continue;
         }
-        out.push_str(open);
+        let (open, close) = tags(name);
+        out.push_str(&open);
         match new.flatten().filter(|value| !value.is_empty()) {
             Some(value) => {
+                out.push_str(space);
                 out.push('>');
                 out.push_str(&esc(&value));
-                out.push_str(close);
+                out.push_str(&close);
             }
             None => out.push_str("/>"),
         }
@@ -138,18 +124,13 @@ pub fn edit_stored(part: &[u8], edit: impl FnOnce(&mut Metadata)) -> Option<Vec<
     Some(out.into_bytes())
 }
 
-/// True when `head` is only the XML declaration and the `opf:package` start tag, which binds the
-/// `opf` prefix. The metadata is then the package's first child. A single quote is refused so that
-/// the binding can't be text inside another attribute's value.
+/// True when `head` is exactly one of the two measured forms: the XML declaration and the
+/// `opf:package` start tag, with or without [`OPTIONAL_NAMESPACE`].
 fn is_package_start(head: &str) -> bool {
-    head.strip_prefix(DECLARATION)
-        .and_then(|rest| rest.strip_prefix("<opf:package"))
-        .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|attributes| {
-            attributes.contains(NAMESPACE)
-                && !attributes.ends_with('/')
-                && !attributes.contains(['<', '>', '\''])
-        })
+    let package = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><opf:package {FULL_XMLNS} version="" unique-identifier="" id="">"#
+    );
+    head == package || head == package.replace(OPTIONAL_NAMESPACE, "")
 }
 
 /// True when `tail` is only the manifest, the spine and the end of the package. This excludes
@@ -160,66 +141,43 @@ fn is_rest_of_package(tail: &str) -> bool {
         .and_then(|rest| rest.strip_suffix("</opf:spine></opf:package>"))
         .and_then(|rest| rest.split_once("</opf:manifest><opf:spine>"))
         .is_some_and(|(items, references)| {
-            only_empty_tags(items, "opf:item ") && only_empty_tags(references, "opf:itemref ")
+            let item = ["id", "href", "media-type", "isEmbeded", "hashkey"];
+            only_empty_tags(items, "<opf:item", &item)
+                && only_empty_tags(references, "<opf:itemref", &["idref", "linear"])
         })
 }
 
-/// True when `xml` is only self-closed tags that start with `name`, with nothing between them.
-fn only_empty_tags(xml: &str, name: &str) -> bool {
-    xml.is_empty()
-        || xml
-            .strip_prefix('<')
-            .and_then(|rest| rest.strip_suffix("/>"))
-            .is_some_and(|tags| {
-                tags.split("/><")
-                    .all(|tag| tag.starts_with(name) && !tag.contains(['<', '>']))
-            })
-}
-
-/// True when `META-INF/container.xml` names `Contents/content.hpf` as its only package document,
-/// and every other root file is one that Hancom saves. Any element other than
-/// `container/rootfiles/rootfile` in the OCF namespace is refused.
-pub fn is_only_package_document(container: &[u8]) -> bool {
-    use quick_xml::events::Event;
-    use quick_xml::name::ResolveResult;
-    const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
-    const LEVELS: [&str; 3] = ["container", "rootfiles", "rootfile"];
-    let mut reader = quick_xml::NsReader::from_reader(container);
-    let mut buffer = Vec::new();
-    let (mut depth, mut roots, mut packages) = (0, 0, 0);
-    loop {
-        let Ok((namespace, event)) = reader.read_resolved_event_into(&mut buffer) else {
+/// True when `xml` is only self-closed `open` tags with nothing between them. Each may have only
+/// `attributes`, in that order.
+fn only_empty_tags(mut xml: &str, open: &str, attributes: &[&str]) -> bool {
+    while !xml.is_empty() {
+        let Some(mut rest) = xml.strip_prefix(open) else {
             return false;
         };
-        match &event {
-            Event::Start(e) | Event::Empty(e) => {
-                let known = LEVELS.get(depth) == Some(&e.local_name().as_ref());
-                if !known || !matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == OCF) {
+        for name in attributes {
+            if let Some(value) = rest.strip_prefix(&format!(r#" {name}=""#)) {
+                let Some(end) = value.find(['"', '<']) else {
                     return false;
-                }
-                roots += usize::from(depth == 0);
-                if depth == 2 {
-                    let get = |name: &str| {
-                        e.try_get_attribute(name)
-                            .ok()
-                            .flatten()
-                            .map(|a| a.value.as_ref().to_owned())
-                    };
-                    match (get("full-path").as_deref(), get("media-type").as_deref()) {
-                        (Some(PART), Some("application/hwpml-package+xml")) => packages += 1,
-                        (Some("Preview/PrvText.txt"), Some("text/plain"))
-                        | (Some("META-INF/container.rdf"), Some("application/rdf+xml")) => {}
-                        _ => return false,
-                    }
-                }
-                depth += usize::from(matches!(event, Event::Start(_)));
+                };
+                let Some(next) = value[end..].strip_prefix('"') else {
+                    return false;
+                };
+                rest = next;
             }
-            Event::End(_) => depth -= 1,
-            Event::Eof => return depth == 0 && roots == 1 && packages == 1,
-            _ => {}
         }
-        buffer.clear();
+        let Some(next) = rest.strip_prefix("/>") else {
+            return false;
+        };
+        xml = next;
     }
+    true
+}
+
+/// True when `META-INF/container.xml` is exactly one of the two measured forms, with or without
+/// [`OPTIONAL_ROOT_FILE`]. Both name `Contents/content.hpf` as the only package document.
+pub fn is_only_package_document(container: &[u8]) -> bool {
+    container == CONTAINER_XML.as_bytes()
+        || container == CONTAINER_XML.replace(OPTIONAL_ROOT_FILE, "").as_bytes()
 }
 
 #[cfg(test)]
@@ -230,7 +188,7 @@ mod tests {
 
     fn part(block: &str) -> String {
         format!(
-            r#"{DECLARATION}<opf:package xmlns:opf="http://www.idpf.org/2007/opf/" version="" unique-identifier="" id=""><opf:metadata>{block}</opf:metadata>{TAIL}"#
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><opf:package {FULL_XMLNS} version="" unique-identifier="" id=""><opf:metadata>{block}</opf:metadata>{TAIL}"#
         )
     }
 
@@ -255,19 +213,27 @@ mod tests {
             meta("date", "2026-01-02"),
             meta("subject", " A &amp; B &#x41; "),
             r#"<opf:meta name="keyword" content="text"></opf:meta>"#.to_string(),
+            r#"<opf:meta name="description" content="text" xml:space="preserve"> D </opf:meta>"#
+                .to_string(),
         ]
         .concat();
         let title = r#"<opf:title xml:space="preserve"> "#;
         let input = part(&format!(
             "{title}a&#64;b &lt;</opf:title><opf:language>en</opf:language>{}{}{kept}",
             meta("creator", "A&amp;B"),
-            meta("lastsaveby", "C"),
+            r#"<opf:meta name="lastsaveby" content="text" xml:space="preserve"> C</opf:meta>"#,
         ));
         let expected = part(&format!(
             r#"{title}*** &lt;</opf:title><opf:language>en</opf:language><opf:meta name="creator" content="text"/><opf:meta name="lastsaveby" content="text"/>{kept}"#
         ));
         assert_eq!(clear(&input), Some(expected.clone()));
-        assert_eq!(clear(&expected), Some(expected));
+        assert_eq!(clear(&expected), Some(expected.clone()));
+        // The other measured package start.
+        assert!(input.contains(OPTIONAL_NAMESPACE));
+        assert_eq!(
+            clear(&input.replace(OPTIONAL_NAMESPACE, "")),
+            Some(expected.replace(OPTIONAL_NAMESPACE, ""))
+        );
     }
 
     #[test]
@@ -299,15 +265,22 @@ mod tests {
             (TAIL, format!("<!--A-->{TAIL}")),
             (TAIL, format!("{TAIL}A")),
             (TAIL, format!("<x:creator>A</x:creator>{TAIL}")),
-            (DECLARATION, format!("{DECLARATION}<!DOCTYPE a>")),
+            ("<opf:package", "<!DOCTYPE a><opf:package".to_string()),
             ("2007/opf/", "2007/other/".to_string()),
+            (
+                "<opf:package",
+                r#"<opf:package xmlns:opf="urn:x""#.to_string(),
+            ),
+            ("<opf:package", "<opf:packageExtra".to_string()),
+            (r#" id="">"#, r#" id="A">"#.to_string()),
+            ("?><opf", "?>\r\n<opf".to_string()),
             (TAIL, format!("<{TAIL}")),
             (TAIL, TAIL.replace("/><", "/><<")),
             (TAIL, TAIL.replace("/>", "></opf:item>")),
-            (
-                r#" xmlns:opf="http://www.idpf.org/2007/opf/""#,
-                r#" xmlns:opf="urn:x" a=' xmlns:opf="http://www.idpf.org/2007/opf/"'"#.to_string(),
-            ),
+            (TAIL, TAIL.replace(" href=", " id=")),
+            (TAIL, TAIL.replace(" href=", " name=")),
+            (TAIL, TAIL.replace("header.xml", "<")),
+            (TAIL, TAIL.replace(r#" linear="yes""#, " A")),
         ] {
             assert!(good.contains(from), "{from}");
             assert_eq!(clear(&good.replacen(from, &to, 1)), None, "{to}");
@@ -340,35 +313,20 @@ mod tests {
 
     #[test]
     fn only_one_package_document_is_accepted() {
-        let root = |path: &str, kind: &str| {
-            format!(r#"<ocf:rootfile full-path="{path}" media-type="{kind}"/>"#)
-        };
-        let package = root(PART, "application/hwpml-package+xml");
-        let preview = root("Preview/PrvText.txt", "text/plain");
-        const OCF: &str = "urn:oasis:names:tc:opendocument:xmlns:container";
-        let document = |namespace: &str, files: &str| {
-            format!(
-                r#"<ocf:container xmlns:ocf="{namespace}"><ocf:rootfiles>{files}</ocf:rootfiles></ocf:container>"#
-            )
-        };
-        let check = |files: &str| is_only_package_document(document(OCF, files).as_bytes());
-        assert!(check(&format!("{package}{preview}")));
-        assert!(!check(&preview));
-        assert!(!check(&format!("{package}{package}")));
-        let other = root("Contents/other.hpf", "application/hwpml-package+xml");
-        assert!(!check(&other));
-        assert!(!check(&format!("{package}{other}")));
-        assert!(!check(&format!("<ocf:other>{package}</ocf:other>")));
-        assert!(!check(&package.replace("ocf:", "x:")));
-        assert!(!is_only_package_document(
-            document("urn:other", &package).as_bytes()
-        ));
-        let twice = document(OCF, &package) + &document(OCF, "");
-        assert!(!is_only_package_document(twice.as_bytes()));
-        assert!(!is_only_package_document(
-            document(OCF, &package)
-                .trim_end_matches("</ocf:container>")
-                .as_bytes()
-        ));
+        let older = CONTAINER_XML.replace(OPTIONAL_ROOT_FILE, "");
+        assert_ne!(older, CONTAINER_XML);
+        assert!(is_only_package_document(CONTAINER_XML.as_bytes()));
+        assert!(is_only_package_document(older.as_bytes()));
+        let other = "<ocf:rootfiles><ocf:rootfile full-path=\"Contents/other.hpf\" media-type=\"application/hwpml-package+xml\"/>";
+        for (from, to) in [
+            ("Contents/content.hpf", "Contents/other.hpf"),
+            ("<ocf:rootfiles>", other),
+            ("<ocf:rootfiles>", "<ocf:rootfiles>A"),
+            ("<ocf:container", "<!DOCTYPE a><ocf:container"),
+        ] {
+            assert!(CONTAINER_XML.contains(from), "{from}");
+            let changed = CONTAINER_XML.replacen(from, to, 1);
+            assert!(!is_only_package_document(changed.as_bytes()), "{to}");
+        }
     }
 }

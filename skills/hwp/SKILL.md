@@ -159,7 +159,7 @@ syntax (used by `fill`, `slots` and the template tools).
     value `ahwp` writes to HWPX when there is no author) is left alone.
   - A file with memos, change-tracking authors or document history is refused, because they can
     hold names this command cannot clear. Remove them from a copy in Hancom, then run it again.
-  - A file whose properties are stored in any form other than the one Hancom saves is refused
+  - A file whose properties are stored in a form `ahwp` doesn't recognize is refused
     (`unrecognized_metadata`), because a name there could be missed. Save a copy again in Hancom,
     then run it again. Hancom records the person who saves the file, so send the new output, not
     that copy.

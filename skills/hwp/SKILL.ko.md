@@ -148,7 +148,7 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
     `hwp-cli`이면(작성자가 없을 때 `ahwp`가 HWPX에 쓰는 값) 그대로 둡니다.
   - 메모·변경 추적 작성자·문서 이력이 있으면 이 명령으로 지울 수 없는 이름이 남을 수 있어
     거부합니다. 한컴에서 사본의 해당 항목을 지운 뒤 다시 실행하세요.
-  - 문서 정보가 한컴이 저장하는 형식과 다르면 이름을 놓칠 수 있어 거부합니다
+  - 문서 정보가 ahwp가 인식하지 못하는 형식이면 이름을 놓칠 수 있어 거부합니다
     (`unrecognized_metadata`). 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 한컴은 저장한
     사람을 기록하므로 그 사본이 아니라 새 출력 파일을 보내세요.
 - `ahwp lint {file.md|file.hwp|file.hwpx} [--json] [--strict] [--profile gongmun|report]` —

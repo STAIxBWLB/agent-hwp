@@ -95,7 +95,7 @@
           }
         },
         "refused_locations": {
-          "description": "How many places of each kind can hold a name this command cannot clear. unrecognized_metadata is a stored metadata part in any form other than the one Hancom saves. Nothing is published when any is present.",
+          "description": "How many places of each kind can hold a name this command cannot clear. unrecognized_metadata is a stored metadata part in a form this version doesn't recognize. Nothing is published when any is present.",
           "type": "object",
           "propertyNames": { "enum": ["memos", "track_change_authors", "document_history", "unrecognized_metadata"] },
           "additionalProperties": { "type": "integer", "minimum": 1 }

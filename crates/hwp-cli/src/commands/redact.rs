@@ -391,7 +391,7 @@ fn read_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<Vec<u8>
 }
 
 /// Clears and masks the values in a stored metadata part, and returns the new part and what
-/// changed. `None` when the part isn't in the form Hancom saves.
+/// changed. `None` when the part isn't in an accepted form.
 fn redact_metadata_part(
     part: &[u8],
     format: FileFormat,

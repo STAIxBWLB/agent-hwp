@@ -72,7 +72,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   stays. `--metadata` also masks the content. `--metadata-only` leaves the content and previews
   alone, so personal information there stays. Both refuse a file with memos, change-tracking
   authors or document history, because those can hold names this version cannot clear. They also
-  refuse metadata stored in any form other than the one Hancom saves (`unrecognized_metadata`),
+  refuse metadata stored in a form this version doesn't recognize (`unrecognized_metadata`),
   because a name there could be missed. The output's stored metadata is checked in that same
   form. The report gains a `metadata` object and a `content_not_scanned` note.
 
