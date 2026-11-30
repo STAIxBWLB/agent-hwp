@@ -3583,8 +3583,14 @@ fn json_picture_settings_are_written_or_refused_without_creating_a_file() {
     let partial_json = temp("position-settings-authoring-partial.json");
     std::fs::write(&partial_json, partial).unwrap();
     let out = temp("position-settings-authoring-partial.hwp");
-    let (outcome, diagnostic) = new_outcome(&partial_json, &out);
-    assert_eq!(outcome, NewOutcome::Refused);
+    let (ok, diagnostic) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        partial_json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    assert!(!ok, "{diagnostic}");
     assert!(!out.exists());
     assert!(diagnostic.contains("flow_with_text"), "{diagnostic}");
     for (name, inline) in [("inline", true), ("unmeasured", false)] {
