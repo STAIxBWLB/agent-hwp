@@ -16,11 +16,11 @@
 //! `--metadata` (#694) also clears the author and last saver and masks the free-text document
 //! properties. `--metadata-only` does that alone and leaves the content and previews as they are.
 //! Both change only those values in the stored metadata part, after any content is masked. The
-//! document writers would rebuild the part from the model. Both refuse a part in any form other
-//! than the one measured in files saved by Hancom, because the model reader could miss a value
-//! there. They also refuse a file with memos, change-tracking authors or document history, which
-//! hold names this command cannot clear yet. The output's stored part must hold exactly the
-//! planned bytes, with nothing left to clear or mask.
+//! document writers would rebuild the part from the model. Both refuse a part in a form that is
+//! not recognized, because the model reader could miss a value there. They also refuse a file
+//! with memos, change-tracking authors or document history, which hold names this command cannot
+//! clear yet, and a file that cannot be read to the end to look for them. The output's stored
+//! part must hold exactly the planned bytes, with nothing left to clear or mask.
 //!
 //! Privacy: stderr, the report and every error message carry counts, categories and addresses
 //! only. No matched value, no prefix of one and no document text is ever printed.
@@ -439,6 +439,7 @@ type NameLocations = BTreeMap<&'static str, usize>;
 /// Finds those places (#694). How Hancom stores them once cleared is not established, so they
 /// are refused rather than rewritten. Memos are counted in the stored sections as well as the
 /// model, because the model reader skips memos in raw-backed lists and memos it cannot parse.
+/// Anything this check cannot read to the end is an error, because a name could be in the rest.
 ///
 /// No genuine file with HWPX history is available. An element in a history namespace counts
 /// whatever its prefix. So does a package part with `history` in its name, in case history is
@@ -451,25 +452,14 @@ fn name_locations(
     let (mut memos, mut authors, mut history) = (0, 0, 0);
     match format {
         FileFormat::Hwp5 => {
-            fn track_change_authors(records: &[hwp_model::OpaqueRecord]) -> usize {
-                records
-                    .iter()
-                    .map(|record| {
-                        usize::from(record.tag == hwp5::record::tag::TRACK_CHANGE_AUTHOR)
-                            + track_change_authors(&record.children)
-                    })
-                    .sum()
-            }
-            authors = track_change_authors(&doc.header.extras)
-                + track_change_authors(&doc.header.id_extras);
             let mut container = hwp5::Hwp5Container::open(source)?;
             history = container
                 .list_streams()
                 .iter()
-                .filter(|stream| stream.path.starts_with("/DocHistory/"))
+                .filter(|s| s.path.to_ascii_lowercase().starts_with("/dochistory"))
                 .count();
-            memos = stored_memos(&mut container, MAX_SWEEP_BYTES).context(
-                "redact: 본문을 읽을 수 없거나 너무 커서 메모가 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
+            (memos, authors) = stored_names(&mut container, MAX_SWEEP_BYTES).context(
+                "redact: 본문이나 문서 설정(DocInfo)을 끝까지 읽을 수 없거나 너무 커서 메모와 변경 추적 작성자가 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
                  한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요",
             )?;
         }
@@ -507,41 +497,51 @@ fn name_locations(
     .collect())
 }
 
-/// Memos in the stored body sections: the larger of the memo fields and the `MEMO_LIST` records,
-/// so a memo body still counts when its field cannot be decoded. Genuine memo files hold one
-/// record per field. Only the sections are read, one at a time, and `limit` bounds their total
-/// size. The `/ViewText/` sections of a distribution document are decrypted first.
-fn stored_memos(container: &mut hwp5::Hwp5Container, limit: u64) -> hwp5::error::Result<usize> {
+/// `(memos, change-tracking authors)` in the stored records of `/DocInfo` and the body sections,
+/// whose names match in any letter case. Every byte must belong to a complete record. `limit`
+/// bounds the total size. The `/ViewText/` sections of a distribution document are decrypted
+/// first.
+///
+/// The memo count is the largest of three counts, so a memo counts when part of it is missing or
+/// cannot be decoded: memo commands, `%%me` controls and `MEMO_LIST` bodies. Genuine memo files
+/// hold one body per command.
+fn stored_names(
+    container: &mut hwp5::Hwp5Container,
+    limit: u64,
+) -> hwp5::error::Result<(usize, usize)> {
+    use hwp5::record::tag;
     let distribution = container.file_header().is_distribution();
     let compressed = container.file_header().is_compressed();
-    let (mut remaining, mut fields, mut lists) = (limit, 0, 0);
-    let mut paths = container.body_sections();
-    paths.extend(container.view_text_sections());
-    for path in paths {
-        let section = if distribution && path.starts_with("/ViewText/") {
+    let (mut remaining, mut commands, mut controls) = (limit, 0, 0);
+    let (mut bodies, mut authors) = (0, 0);
+    for stream in container.list_streams() {
+        let path = stream.path;
+        let name = path.to_ascii_lowercase();
+        if name != "/docinfo" && !name.starts_with("/bodytext/") && !name.starts_with("/viewtext/")
+        {
+            continue;
+        }
+        let records = if distribution && name.starts_with("/viewtext/") {
             let raw = container.read_stream_raw_bounded(&path, remaining)?;
             hwp5::distdoc::decrypt_view_text_section_bounded(&raw, compressed, remaining)?
         } else {
             container.read_record_stream_bounded(&path, remaining)?
         };
-        remaining = remaining.saturating_sub(section.len() as u64);
-        fields += stored_memo_fields(&section);
-        lists += stored_memo_lists(&section);
-    }
-    Ok(fields.max(lists))
-}
-
-/// `MEMO_LIST` records in a section. Like the tolerant reader, stops at a truncated record.
-fn stored_memo_lists(section: &[u8]) -> usize {
-    let mut reader = hwp5::codec::ByteReader::new(section);
-    let mut found = 0;
-    while let Ok(header) = hwp5::record::RecordHeader::decode(&mut reader) {
-        found += usize::from(header.tag == hwp5::record::tag::MEMO_LIST);
-        if reader.read_bytes(header.size as usize).is_err() {
-            break;
+        remaining = remaining.saturating_sub(records.len() as u64);
+        commands += stored_memo_fields(&records);
+        let mut reader = hwp5::codec::ByteReader::new(&records);
+        while !reader.is_empty() {
+            let header = hwp5::record::RecordHeader::decode(&mut reader)?;
+            let data = reader.read_bytes(header.size as usize)?;
+            match header.tag {
+                tag::CTRL_HEADER if data.starts_with(b"em%%") => controls += 1,
+                tag::MEMO_LIST => bodies += 1,
+                tag::TRACK_CHANGE_AUTHOR => authors += 1,
+                _ => {}
+            }
         }
     }
-    found
+    Ok((commands.max(controls).max(bodies), authors))
 }
 
 /// Memo fields in stored HWP5 record bytes: a `%unk` or `%%me` control id (stored reversed),
@@ -560,9 +560,16 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
 /// History elements are matched by namespace. Hancom files declare
 /// `http://www.hancom.co.kr/hwpml/2011/history`; any namespace ending in `/history` counts, so
 /// an unknown version is refused rather than missed.
-fn xml_name_locations(xml: &[u8]) -> Result<(usize, usize, usize), quick_xml::Error> {
+///
+/// Values are compared with their character references resolved, as the document reader does.
+/// XML that could hide an element or a value from this check is an error: a DTD can define
+/// entities, an undeclared prefix has no namespace, and a NUL byte means another encoding, such
+/// as UTF-16.
+fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
+    use quick_xml::escape::unescape;
     use quick_xml::events::Event;
     use quick_xml::name::ResolveResult;
+    anyhow::ensure!(!xml.contains(&0), "NUL byte");
     let mut reader = quick_xml::NsReader::from_reader(xml);
     let mut found = (0, 0, 0);
     let mut buffer = Vec::new();
@@ -570,20 +577,28 @@ fn xml_name_locations(xml: &[u8]) -> Result<(usize, usize, usize), quick_xml::Er
         match reader.read_resolved_event_into(&mut buffer)? {
             (namespace, Event::Start(e) | Event::Empty(e)) => {
                 let local = e.local_name().as_ref().to_ascii_lowercase();
-                if local == "fieldbegin"
-                    && e.try_get_attribute("type")?
-                        .is_some_and(|a| a.value.as_ref() == "MEMO")
-                {
-                    found.0 += 1;
+                if local == "fieldbegin" {
+                    let mut memo = false;
+                    for attribute in e.attributes() {
+                        let attribute = attribute?;
+                        if attribute.key.local_name().as_ref() == "type" {
+                            memo |= unescape(&attribute.value)?.eq_ignore_ascii_case("MEMO");
+                        }
+                    }
+                    found.0 += usize::from(memo);
                 }
                 if local.starts_with("trackch") && local.ends_with("author") {
                     found.1 += 1;
                 }
-                if matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref().ends_with("/history"))
-                {
-                    found.2 += 1;
+                match namespace {
+                    ResolveResult::Bound(ns) => {
+                        found.2 += usize::from(unescape(ns.as_ref())?.ends_with("/history"));
+                    }
+                    ResolveResult::Unknown(_) => anyhow::bail!("undeclared prefix"),
+                    ResolveResult::Unbound => {}
                 }
             }
+            (_, Event::DocType(_)) => anyhow::bail!("DTD"),
             (_, Event::Eof) => return Ok(found),
             _ => {}
         }
@@ -886,9 +901,9 @@ mod tests {
     }
 
     #[test]
-    fn stored_memos_bounds_the_sections_together_and_reads_nothing_else() {
+    fn stored_names_bounds_the_record_streams_together_and_reads_nothing_else() {
         let path = std::env::temp_dir().join(format!(
-            "hwp-cli-redact-stored-memos-{}.hwp",
+            "hwp-cli-redact-stored-names-{}.hwp",
             std::process::id()
         ));
         let mut doc = hwp_convert::from_markdown("본문 문단");
@@ -917,11 +932,12 @@ mod tests {
         let sizes: Vec<u64> = container
             .body_sections()
             .iter()
+            .chain([&"/DocInfo".to_string()])
             .map(|section| container.read_record_stream(section).unwrap().len() as u64)
             .collect();
         drop(container);
         let total: u64 = sizes.iter().sum();
-        assert!(sizes.len() == 2 && sizes.iter().all(|size| *size < total - 1));
+        assert!(sizes.len() == 3 && sizes.iter().all(|size| *size < total - 1));
         // Larger than the whole limit, so reading it would fail.
         let mut cfb = cfb::open_rw(&path).unwrap();
         if !cfb.exists("/BinData") {
@@ -937,11 +953,11 @@ mod tests {
         drop(cfb);
 
         let mut container = hwp5::Hwp5Container::open(&path).unwrap();
-        let within = stored_memos(&mut container, total);
-        let over = stored_memos(&mut container, total - 1);
+        let within = stored_names(&mut container, total);
+        let over = stored_names(&mut container, total - 1);
         drop(container);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(within.unwrap(), 3);
+        assert_eq!(within.unwrap(), (3, 0));
         assert!(matches!(
             over,
             Err(hwp5::Hwp5Error::ResourceLimitExceeded { .. })
@@ -953,12 +969,14 @@ mod tests {
         let found = |xml: &str| xml_name_locations(xml.as_bytes()).unwrap();
         assert_eq!(
             found(
-                r#"<a><hp:fieldBegin id="1" type="MEMO"/><hp:fieldBegin type='MEMO'></hp:fieldBegin></a>"#
+                r#"<a xmlns:hp="urn:p"><hp:fieldBegin id="1" type="MEMO"/><hp:fieldBegin type='MEMO'></hp:fieldBegin></a>"#
             ),
             (2, 0, 0)
         );
         assert_eq!(
-            found(r#"<a><hh:trackChangeAuthor name="x"/><hh:trackchageAuthor/></a>"#),
+            found(
+                r#"<a xmlns:hh="urn:h"><hh:trackChangeAuthor name="x"/><hh:trackchageAuthor/></a>"#
+            ),
             (0, 2, 0)
         );
         // History is matched by namespace, whatever the prefix. A declaration alone is not
@@ -987,7 +1005,7 @@ mod tests {
         // Genuine files hold this settings element without any author.
         assert_eq!(
             found(
-                r#"<a><hh:trackchageConfig flags="56"/><hh:trackChangeAuthors itemCnt="0"/><hp:fieldBegin type="HYPERLINK"/>type="MEMO" trackChangeAuthor</a>"#
+                r#"<a xmlns:hh="urn:h" xmlns:hp="urn:p"><hh:trackchageConfig flags="56"/><hh:trackChangeAuthors itemCnt="0"/><hp:fieldBegin type="HYPERLINK"/>type="MEMO" trackChangeAuthor</a>"#
             ),
             (0, 0, 0)
         );

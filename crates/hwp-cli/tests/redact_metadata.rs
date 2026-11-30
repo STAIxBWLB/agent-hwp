@@ -787,6 +787,88 @@ fn refuses_an_hwp5_memo_body_without_its_field() {
     assert_refused(&orphan, &dir, "memos");
 }
 
+/// One stored HWP5 record.
+fn record(tag: u16, data: &[u8]) -> Vec<u8> {
+    let header = u32::from(tag) | (data.len() as u32) << 20;
+    [&header.to_le_bytes(), data].concat()
+}
+
+/// Adds `bytes` to the end of a record stream.
+fn append(path: &Path, stream: &str, bytes: &[u8]) {
+    let mut container = hwp5::Hwp5Container::open(path).unwrap();
+    assert!(container.file_header().is_compressed());
+    let records = container.read_record_stream(stream).unwrap();
+    drop(container);
+    let packed = hwp5::codec::compress(&[&records, bytes].concat());
+    hwp5::container::replace_stream(path, stream, &packed).unwrap();
+}
+
+/// The document reader resolves these spellings, so the check must too.
+#[test]
+fn refuses_hwpx_memos_in_another_spelling() {
+    let dir = workdir("memo-spelling");
+    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
+    for kind in [r#"type="MEM&#79;""#, r#"hp:type="MEMO""#] {
+        let input = dir.join("spelling.hwpx");
+        std::fs::copy(&hwpx, &input).unwrap();
+        let part = format!(r#"<a xmlns:hp="urn:a"><hp:fieldBegin {kind}/></a>"#);
+        rewrite_zip(&input, |_, text| text, &[("Contents/extra.xml", &part)]);
+        eprintln!("case: {kind}");
+        assert_refused(&input, &dir, "memos");
+    }
+}
+
+#[test]
+fn refuses_an_hwp5_memo_control_without_its_command() {
+    let dir = workdir("memo-control");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let control = record(hwp5::record::tag::CTRL_HEADER, b"em%%\0\0\0\0\0\0\0");
+    append(&hwp, "/BodyText/Section0", &control);
+    assert_refused(&hwp, &dir, "memos");
+}
+
+/// CFB names ignore letter case.
+#[test]
+fn refuses_an_hwp5_memo_in_a_section_named_in_another_case() {
+    let dir = workdir("memo-case");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let memo = record(hwp5::record::tag::MEMO_LIST, &1u32.to_le_bytes());
+    let mut container = cfb::open_rw(&hwp).unwrap();
+    container
+        .create_stream("/BodyText/section1")
+        .unwrap()
+        .write_all(&hwp5::codec::compress(&memo))
+        .unwrap();
+    container.flush().unwrap();
+    drop(container);
+    assert_refused(&hwp, &dir, "memos");
+}
+
+/// Nothing after a record that is cut short can be checked.
+#[test]
+fn refuses_records_that_cannot_be_read_to_the_end() {
+    let dir = workdir("cut-short");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+    let name: Vec<u8> = "Walrusson"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    // This header says that 4094 bytes follow it.
+    let cut_short = (0x3fe_u32 | 0xffe << 20).to_le_bytes();
+    for (stream, tag) in [
+        ("/BodyText/Section0", hwp5::record::tag::MEMO_LIST),
+        ("/DocInfo", hwp5::record::tag::TRACK_CHANGE_AUTHOR),
+    ] {
+        for tail in [[&cut_short[..], &record(tag, &name)].concat(), vec![0; 3]] {
+            let input = dir.join("cut.hwp");
+            std::fs::copy(&hwp, &input).unwrap();
+            append(&input, stream, &tail);
+            eprintln!("case: {} more bytes in {stream}", tail.len());
+            assert_unreadable(&input, &dir);
+        }
+    }
+}
+
 #[test]
 fn refuses_genuine_memo_files() {
     let dir = workdir("genuine-memos");
@@ -846,19 +928,29 @@ fn refuses_document_history() {
     let dir = workdir("history");
     let [hwpx, hwp] = inputs(&dir, "# 제목\n\n본문\n");
 
-    let mut container = cfb::open_rw(&hwp).unwrap();
-    container.create_storage("/DocHistory").unwrap();
-    container
-        .create_stream("/DocHistory/VersionLog0")
-        .unwrap()
-        .write_all(b"Walrusson")
-        .unwrap();
-    container.flush().unwrap();
-    drop(container);
-    assert_refused(&hwp, &dir, "document_history");
+    for storage in ["/DocHistory", "/dochistory"] {
+        let input = dir.join("history.hwp");
+        std::fs::copy(&hwp, &input).unwrap();
+        let mut container = cfb::open_rw(&input).unwrap();
+        container.create_storage(storage).unwrap();
+        container
+            .create_stream(format!("{storage}/VersionLog0"))
+            .unwrap()
+            .write_all(b"Walrusson")
+            .unwrap();
+        container.flush().unwrap();
+        drop(container);
+        eprintln!("case: {storage}");
+        assert_refused(&input, &dir, "document_history");
+    }
 
-    // An element in the history namespace under another prefix, then a part known by its name.
+    // An element in the history namespace under another prefix or with a character reference in
+    // the namespace, then a part known by its name.
     for (part, xml) in [
+        (
+            "Contents/log1.xml",
+            r#"<x:log xmlns:x="http://www.hancom.co.kr/hwpml/2011/histor&#121;"/>"#,
+        ),
         (
             "Contents/log0.xml",
             r#"<x:log xmlns:x="http://www.hancom.co.kr/hwpml/2011/history"/>"#,
@@ -884,19 +976,11 @@ fn an_attached_file_named_history_is_not_document_history() {
     assert!(output.exists());
 }
 
-/// A part that cannot be parsed is refused with a next step and none of its text.
-#[test]
-fn refuses_a_package_part_that_is_not_xml() {
-    let dir = workdir("bad-xml");
-    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
-    rewrite_zip(
-        &hwpx,
-        |_, text| text,
-        &[("Contents/extra.xml", "<a>Walrusson</b>")],
-    );
+/// Both modes refuse `input` with a next step and none of its text, and publish nothing.
+fn assert_unreadable(input: &Path, dir: &Path) {
     for mode in ["--metadata", "--metadata-only"] {
-        let output = dir.join("out.hwpx");
-        let (run, _) = redact(&hwpx, &output, &[mode]);
+        let output = dir.join(format!("unreadable.{}", ext(input)));
+        let (run, _) = redact(input, &output, &[mode]);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!run.status.success() && !output.exists(), "{mode}");
         assert!(
@@ -904,6 +988,26 @@ fn refuses_a_package_part_that_is_not_xml() {
             "{mode}: {stderr}"
         );
         assert!(!stderr.contains("Walrusson"), "{mode}: {stderr}");
+    }
+}
+
+/// A part that cannot be fully read is refused.
+#[test]
+fn refuses_a_package_part_that_cannot_be_read() {
+    let dir = workdir("bad-xml");
+    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
+    for xml in [
+        "<a>Walrusson</b>",
+        r#"<!DOCTYPE a [<!ENTITY m "Walrusson">]><a>&m;</a>"#,
+        r#"<a><fieldBegin type="&m;"/>Walrusson</a>"#,
+        "<hhs:entry>Walrusson</hhs:entry>",
+        "<\0a\0>\0W\0a\0<\0/\0a\0>\0",
+    ] {
+        let input = dir.join("bad.hwpx");
+        std::fs::copy(&hwpx, &input).unwrap();
+        rewrite_zip(&input, |_, text| text, &[("Contents/extra.xml", xml)]);
+        eprintln!("case: {}", xml.escape_default());
+        assert_unreadable(&input, &dir);
     }
 }
 

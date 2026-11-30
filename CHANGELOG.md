@@ -72,8 +72,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   stays. `--metadata` also masks the content. `--metadata-only` leaves the content and previews
   alone, so personal information there stays. Both refuse a file with memos, change-tracking
   authors or document history, because those can hold names this version cannot clear. They also
-  refuse metadata stored in a form this version doesn't recognize (`unrecognized_metadata`),
-  because a name there could be missed. The output's stored metadata is checked in that same
+  refuse a file whose records or XML can't be fully read to look for these, and metadata stored
+  in a form this version doesn't recognize (`unrecognized_metadata`), because a name there could
+  be missed. The output's stored metadata is checked in that same
   form. The report gains a `metadata` object and a `content_not_scanned` note.
 
 - Read-only HWPML (`.hml`) input (GJ-2). `cat`, `convert`, `render`, `info` and the other read
