@@ -1491,17 +1491,22 @@ fn is_hwp5_default_floating_picture(pic: &hwp_model::Picture) -> bool {
 /// True when a floating picture read from HWP5 carries a wrap code with no HWPX name (4-7,
 /// rule B20, #633), which HWPX output writes as IN_FRONT_OF_TEXT and so must report. The code
 /// comes from the read placement, or, when the reader kept none because a relation or
-/// alignment code has no name, from the object-common attribute word itself (bits 21-23):
-/// only the HWP5 reader fills `common_data`, so an HWPX-sourced or constructed picture never
-/// reaches that branch. The HWP5 writer's own default is exempt.
+/// alignment code has no name, from the object-common attribute word itself (bits 21-23).
+/// The word counts only for a picture that still has its native records (`extras`), the same
+/// rule the HWP5 writer uses: without `extras` it builds a new header and ignores
+/// `common_data`. So a picture with neither `extras` nor `placement` (hand-edited JSON IR) is
+/// written as on main by both writers, with no report. Every reader and edit path that keeps a
+/// native picture keeps its `extras`. The HWP5 writer's own default is exempt.
 fn hwp5_wrap_loss(pic: &hwp_model::Picture) -> bool {
     let unnamed = match pic.placement.as_ref().map(|p| p.text_wrap) {
         Some(hwp_model::TextWrap::Hwp5Code(_)) => true,
         Some(_) => false,
-        None => pic
-            .common_data
-            .get(..4)
-            .is_some_and(|b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 21) & 0x7 >= 4),
+        None => {
+            !pic.extras.is_empty()
+                && pic.common_data.get(..4).is_some_and(|b| {
+                    (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 21) & 0x7 >= 4
+                })
+        }
     };
     unnamed && !is_hwp5_default_floating_picture(pic)
 }

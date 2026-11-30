@@ -1500,7 +1500,7 @@ fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
 }
 
 /// The exact advice `new` gives for a wrap neither output format keeps (rule B20, #633).
-const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. .hwp로 만들 때 extras가 비어 있고 placement가 없는 그림은 common_data의 배치 코드가 기본값으로 바뀝니다: 먼저 그 그림에 같은 코드의 placement(\"text_wrap\": {\"Hwp5Code\": n})를 넣으세요.";
+const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요.";
 
 /// Writes `doc` as self-contained JSON IR (images embedded).
 fn json_ir(doc: &Document, name: &str) -> PathBuf {
@@ -1682,45 +1682,87 @@ fn new_from_mixed_json_refuses_both_formats_and_the_advice_works() {
     }
 }
 
-/// Rule B20 (#633): a code 4-7 carried only by `common_data`, with empty `extras` and no
-/// `placement` (hand-edited JSON IR). `new` to `.hwpx` refuses with the advice. Written to `.hwp`
-/// as is, the writer's default replaces the code (code 5, unreported, as on main), so the advice
-/// says to add a matching `placement` first: then `.hwp` keeps code 6 and a non-strict convert
-/// publishes `.hwpx` with one reported loss.
+/// Rule B20 (#633): a picture with a raw code 6 in `common_data`, empty `extras` and no
+/// `placement` (hand-edited JSON IR) is written as on main by both writers. Both ignore its raw
+/// header without native records, so `new` publishes `.hwpx` with no wrap loss. Expected
+/// values, checked against main's binary for the PR: `.hwpx` writes main's fixed
+/// PARA/PARA TOP/LEFT IN_FRONT_OF_TEXT, and `.hwp` writes the writer's default word.
 #[test]
-fn new_from_json_raw_code_without_extras_follows_the_placement_advice() {
+fn new_from_json_raw_code_without_extras_publishes_as_on_main() {
     let mut doc = hwp5_code_document(6, "seed-raw-code6");
     edit_picture(&mut doc, &|p| {
         p.placement = None;
         p.extras.clear();
     });
     let json = json_ir(&doc, "new-raw-code6.json");
-    assert_new_refuses(&json, &temp("new-raw-code6.hwpx"));
-    let as_is = temp("new-raw-code6-as-is.hwp");
-    new_publishes(&json, &as_is);
-    assert_eq!(
-        hwp_wrap_codes(&as_is),
-        vec![5],
-        "without a placement the writer's default replaces the code, which is why the advice exists"
+
+    let hwpx = temp("new-raw-code6.hwpx");
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        hwpx.as_os_str(),
+    ]);
+    assert!(
+        ok && hwpx.exists(),
+        "new publishes .hwpx with no wrap loss: {all}"
     );
-    let mut fixed = doc.clone();
-    edit_picture(&mut fixed, &|p| {
-        p.placement = Some(GsoPlacement {
-            vert_rel_to: 2,
-            horz_rel_to: 3,
-            text_wrap: TextWrap::Hwp5Code(6),
-            ..Default::default()
-        });
+    assert!(!all.contains("text_wrap_unrepresentable"), "{all}");
+    let section = {
+        let file = std::fs::File::open(&hwpx).unwrap();
+        let mut zip = zip::ZipArchive::new(file).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").unwrap(), &mut xml)
+            .unwrap();
+        xml
+    };
+    assert!(
+        section.contains("textWrap=\"IN_FRONT_OF_TEXT\""),
+        "{section}"
+    );
+    assert!(
+        section
+            .contains("vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\""),
+        "{section}"
+    );
+
+    let hwp = temp("new-raw-code6.hwp");
+    new_publishes(&json, &hwp);
+    let pic = the_picture(&hwp5::read_document(&hwp).unwrap().document, Site::Body);
+    assert_eq!(
+        attr(&pic),
+        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR,
+        ".hwp writes the writer's default word, as on main"
+    );
+}
+
+/// Rule B20 (#633): Tight next to a raw-only picture without `extras`. `.hwp` is refused for
+/// the Tight picture alone; following the advice (`new` to `.hwpx`, then `convert` without
+/// `--strict`) publishes with that one loss.
+#[test]
+fn new_from_json_tight_with_a_raw_only_picture_follows_the_advice() {
+    let mut doc = hwp5_code_document(6, "seed-tight-raw");
+    edit_picture(&mut doc, &|p| {
+        p.placement = None;
+        p.extras.clear();
     });
-    let text = std::fs::read_to_string(json_ir(&fixed, "new-raw-code6-placed.json")).unwrap();
-    assert!(text.contains("\"Hwp5Code\": 6"), "{text}");
-    let placed = temp("new-raw-code6-placed.json");
-    let hwp = temp("new-raw-code6-placed.hwp");
-    new_publishes(&placed, &hwp);
-    assert_eq!(
-        hwp_wrap_codes(&hwp),
-        vec![6],
-        "the added placement keeps code 6"
+    let mut tight = picture(Some(TextWrap::Tight));
+    // Its own image, which avoids #702.
+    tight.bin_ref = BinRef::ItemRef("tight-image".to_string());
+    doc.bin_streams.push(BinStream {
+        name: "tight-image".to_string(),
+        data: PNG.to_vec(),
+    });
+    push_control(
+        &mut doc.sections[0].paragraphs[0],
+        11,
+        *b"gso ",
+        Control::Picture(tight),
     );
-    convert_publishes(&hwp, &temp("new-raw-code6-placed.hwpx"), 1);
+    let json = json_ir(&doc, "new-tight-raw.json");
+    assert_new_refuses(&json, &temp("new-tight-raw.hwp"));
+    let hwpx = temp("new-tight-raw.hwpx");
+    new_publishes(&json, &hwpx);
+    convert_publishes(&hwpx, &temp("new-tight-raw-converted.hwp"), 1);
 }
