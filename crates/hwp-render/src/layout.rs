@@ -3142,7 +3142,7 @@ fn layout_para_objects<'s>(
 
     for (control_index, control) in para.controls.iter().enumerate() {
         if let Some(ctx) = split.as_deref_mut()
-            && matches!(control, Control::Generic(g) if g.ctrl_id == *b"gso ")
+            && matches!(control, Control::Generic(g) if footnote::is_text_box(g))
         {
             ctx.page_notes
                 .extend(footnote::object_footnotes(notes, control));

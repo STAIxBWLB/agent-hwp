@@ -327,30 +327,66 @@ fn a_clipped_cacheless_row_retains_its_footnote_text() {
 }
 
 #[test]
-fn text_box_endnote_marker_and_text_are_both_drawn() {
-    let mut doc = hwp_convert::from_markdown("Body\n\nBox[^e1]\n\n[^e1]: Box endnote.\n");
+fn both_text_box_representations_draw_markers_and_note_text() {
+    for native_hwp in [true, false] {
+        text_box_notes_are_drawn(native_hwp);
+    }
+}
+
+fn text_box_notes_are_drawn(native_hwp: bool) {
+    let mut doc = hwp_convert::from_markdown(
+        "Body\n\nBox[^1] [^e1]\n\n[^1]: Box footnote.\n[^e1]: Box endnote.\n",
+    );
+    let control_id = if native_hwp { *b"gso " } else { *b"rect" };
     let section = &mut doc.sections[0];
     let box_para = section.paragraphs.remove(1);
     let body = &mut section.paragraphs[0];
     body.chars.push(HwpChar::ExtCtrl {
         code: 11,
-        ctrl_id: *b"gso ",
+        ctrl_id: control_id,
         payload: vec![0; 12],
         ctrl_index: Some(body.controls.len() as u32),
     });
     body.controls.push(Control::Generic(GenericControl {
-        ctrl_id: *b"gso ",
-        data: [1i32, 0, 0, 15000, 3000]
-            .into_iter()
-            .flat_map(i32::to_le_bytes)
-            .collect(),
+        ctrl_id: control_id,
+        data: if native_hwp {
+            [1i32, 0, 0, 15000, 3000]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect()
+        } else {
+            Vec::new()
+        },
         paragraph_lists: vec![ParagraphList {
             header_data: Vec::new(),
             paragraphs: vec![box_para],
         }],
         extras: Vec::new(),
         raw_children: Vec::new(),
-        gso_shapes: Vec::new(),
+        gso_shapes: if native_hwp {
+            Vec::new()
+        } else {
+            vec![hwp_model::ShapeGeom {
+                kind: hwp_model::ShapeKind::Rect,
+                x: 0,
+                y: 0,
+                w: 15000,
+                h: 3000,
+                points: Vec::new(),
+                fill: 0xFFFF_FFFF,
+                fill_gradient: None,
+                border_color: 0xFFFF_FFFF,
+                border_width: 0,
+                round_ratio: 0,
+                border_style: 0,
+                arrow_start: 0,
+                arrow_end: 0,
+                anchored: true,
+                description: None,
+                image_fill_dropped: false,
+                text_margins: None,
+            }]
+        },
         equation: None,
         column_def: None,
         caption: None,
@@ -361,15 +397,18 @@ fn text_box_endnote_marker_and_text_are_both_drawn() {
     let texts = page_texts(&doc);
     let box_label = texts
         .iter()
-        .position(|text| text == "Box")
-        .expect("text box label");
-    assert_eq!(texts.get(box_label + 1).map(String::as_str), Some("1"));
+        .position(|text| text.trim_end() == "Box")
+        .unwrap_or_else(|| panic!("text box label (native_hwp={native_hwp}): {texts:?}"));
     assert_eq!(
-        texts
-            .iter()
-            .filter(|text| text.contains("Box endnote"))
-            .count(),
-        1,
-        "the text-box endnote is drawn once"
+        texts.get(box_label + 1..box_label + 3),
+        Some(["1".to_owned(), "1".to_owned()].as_slice()),
+        "both box note markers (native_hwp={native_hwp}): {texts:?}"
     );
+    for note in ["Box footnote", "Box endnote"] {
+        assert_eq!(
+            texts.iter().filter(|text| text.contains(note)).count(),
+            1,
+            "{note} must be drawn once (native_hwp={native_hwp}): {texts:?}"
+        );
+    }
 }

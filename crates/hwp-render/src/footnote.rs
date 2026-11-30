@@ -29,6 +29,17 @@ fn note_kind(g: &GenericControl) -> Option<NoteKind> {
     }
 }
 
+/// Native HWP uses a gso text list, while HWPX rectangles keep their own control ID.
+pub(crate) fn is_text_box(control: &GenericControl) -> bool {
+    !control.paragraph_lists.is_empty()
+        && (control.ctrl_id == *b"gso "
+            || (control.ctrl_id == *b"rect"
+                && control
+                    .gso_shapes
+                    .iter()
+                    .any(|shape| shape.kind == hwp_model::ShapeKind::Rect)))
+}
+
 /// Number footnotes and endnotes separately in depth-first anchor order (#677).
 pub fn collect_notes(paras: &[Paragraph]) -> Vec<Note<'_>> {
     let mut notes = Vec::new();
@@ -73,7 +84,7 @@ fn collect_in_paragraphs<'a>(
                             content: g,
                             body_object,
                         });
-                    } else if g.ctrl_id == *b"gso " {
+                    } else if is_text_box(g) {
                         for list in &g.paragraph_lists {
                             collect_in_paragraphs(&list.paragraphs, enclosing, numbers, notes);
                         }
