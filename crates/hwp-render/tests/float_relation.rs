@@ -5,8 +5,9 @@
 //! Every expected number is page geometry or a stored offset, so no assertion depends on a font.
 
 use hwp_model::{
-    BinRef, BinStream, BorderFillId, Cell, Chart, ChartData, ChartKind, ChartLegend, ChartSeries,
-    Control, Document, GenericControl, GsoPlacement, HwpUnit, PageDef, Paragraph, Picture, Table,
+    BinRef, BinStream, BorderFillId, Caption, CaptionDirection, CaptionSide, Cell, Chart,
+    ChartData, ChartKind, ChartLegend, ChartSeries, Control, Document, GenericControl,
+    GsoPlacement, HwpUnit, PageDef, Paragraph, ParagraphList, Picture, ShapeGeom, ShapeKind, Table,
 };
 use hwp_render::display::Item;
 use hwp_render::{FontStore, RenderIssueAccumulator};
@@ -262,4 +263,222 @@ fn page_relative_chart_offsets_from_the_body_box() {
     }
     let f = frames(&doc);
     close(min, (f[2] + 10.0, f[3] + 10.0), "chart PAGE/PAGE");
+}
+
+fn chart_control(p: GsoPlacement) -> Control {
+    Control::Generic(GenericControl {
+        ctrl_id: *b"chrt",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        chart: Some(Box::new(Chart {
+            placement: p,
+            part_id: None,
+            data: Some(std::sync::Arc::new(ChartData {
+                kind: ChartKind::Bar,
+                title: String::new(),
+                categories: Vec::new(),
+                series: vec![ChartSeries {
+                    name: String::new(),
+                    values: vec![2.0, 6.0],
+                    x_values: Vec::new(),
+                    color: Some("#173F73".into()),
+                }],
+                legend: ChartLegend::None,
+                x_label: String::new(),
+                y_label: String::new(),
+            })),
+        })),
+        hwpx_raw_xml: None,
+        container_box: None,
+    })
+}
+
+#[test]
+fn para_relative_chart_below_body_text_follows_its_paragraph() {
+    // Probe page 10: a PARA/PARA LEFT/TOP chart (20, 30 pt) anchored below body text frames at
+    // its paragraph's origin plus the offsets (104.5, 257.5 = 85.04 + 20, 229.2 + 30 within the
+    // raster). The anchor paragraph sits several lines below the body top, so a PAGE or raw
+    // reading lands elsewhere. A PARA picture (10, 10 pt) in the same paragraph marks its origin.
+    let mut doc = hwp_convert::from_markdown("one\n\ntwo\n\nthree\n\nanchor\n");
+    doc.bin_streams.push(BinStream {
+        name: "float-image".to_string(),
+        data: vec![0; 16],
+    });
+    for p in &mut doc.sections[0].paragraphs {
+        p.line_segs.clear();
+    }
+    let mut cp = placement(2, 3, 0, 0);
+    cp.horz_offset = 2000;
+    cp.vert_offset = 3000;
+    cp.width = 20000;
+    cp.height = 12000;
+    let last = doc.sections[0].paragraphs.last_mut().unwrap();
+    last.controls
+        .push(Control::Picture(picture(placement(2, 3, 0, 0))));
+    last.controls.push(chart_control(cp));
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let items = &list.pages[0].items;
+    let pic = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Image { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("picture");
+    let mut chart = (f32::INFINITY, f32::INFINITY);
+    for item in items {
+        if let Item::Rect { x, y, .. } = item {
+            chart = (chart.0.min(*x), chart.1.min(*y));
+        }
+    }
+    let f = frames(&doc);
+    assert!(
+        pic.1 - 10.0 > f[3] + 1.0,
+        "anchor paragraph {pic:?} must sit below the body top {}",
+        f[3]
+    );
+    close(
+        chart,
+        (pic.0 - 10.0 + 20.0, pic.1 - 10.0 + 30.0),
+        "chart PARA/PARA",
+    );
+}
+
+#[test]
+fn picture_in_a_text_box_resolves_against_the_body_anchor_paragraph() {
+    // Probe page 13: a PARA/PARA picture in a text box with 14.17 pt text margins lands at the
+    // body anchor paragraph's origin plus 10 pt, as in a table cell.
+    let mut doc = document();
+    let mut inner = Paragraph::default();
+    inner
+        .controls
+        .push(Control::Picture(picture(placement(2, 3, 0, 0))));
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Generic(GenericControl {
+            ctrl_id: *b"rect",
+            data: Vec::new(),
+            paragraph_lists: vec![ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![inner],
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: vec![ShapeGeom {
+                kind: ShapeKind::Rect,
+                x: 0,
+                y: 0,
+                w: 30_000,
+                h: 15_000,
+                points: Vec::new(),
+                fill: 0xFFFF_FFFF,
+                fill_gradient: None,
+                border_color: 0xFFFF_FFFF,
+                border_width: 0,
+                round_ratio: 0,
+                border_style: 0,
+                arrow_start: 0,
+                arrow_end: 0,
+                anchored: true,
+                description: None,
+                image_fill_dropped: false,
+                text_margins: Some([1417, 1417, 1417, 1417]),
+            }],
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+    let (x, y) = image_origin(&doc);
+    let f = frames(&doc);
+    close((x, y), (f[2] + 10.0, f[3] + 10.0), "text box PARA/PARA");
+}
+
+#[test]
+fn bottom_caption_follows_the_resolved_picture() {
+    // A bottom caption is placed from the picture box (gap below its bottom edge). The caption
+    // holds a filled inline marker table, whose cell rect starts at the caption origin, so the
+    // check needs no font: it must start at the resolved picture's left, gap below its bottom.
+    let mut doc = document();
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    let mut cap_para = Paragraph::default();
+    cap_para.controls.push(Control::Table(Table {
+        common_data: Vec::new(),
+        placement: Some(GsoPlacement {
+            treat_as_char: true,
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            ..Default::default()
+        }),
+        attr: 1,
+        rows: 1,
+        cols: 1,
+        cell_spacing: 0,
+        inner_margins: [0; 4],
+        row_cell_counts: vec![1],
+        border_fill: fill,
+        table_tail: Vec::new(),
+        cells: vec![Cell {
+            list_attr: 0,
+            col: 0,
+            row: 0,
+            col_span: 1,
+            row_span: 1,
+            width: HwpUnit(2000),
+            height: HwpUnit(1000),
+            margins: [0; 4],
+            border_fill: fill,
+            header_tail: Vec::new(),
+            paragraphs: vec![Paragraph::default()],
+        }],
+        caption: None,
+        extras: Vec::new(),
+    }));
+    let mut pic = picture(placement(1, 1, 2, 0));
+    pic.caption = Some(Caption {
+        side: CaptionSide::Bottom,
+        direction: CaptionDirection::Horizontal,
+        gap: 300,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![cap_para],
+    });
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(pic));
+    let (px, py) = image_origin(&doc);
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let cap = list.pages[0]
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rect { x, y, fill, .. } if *fill == 0x00ff_0000 => Some((*x, *y)),
+            _ => None,
+        })
+        .expect("caption marker");
+    let f = frames(&doc);
+    let s = SIZE as f32 / 100.0;
+    // PAGE/PAGE LEFT/BOTTOM 10 pt: the picture itself is resolved first.
+    close((px, py), (f[2] + 10.0, f[5] - 10.0 - s), "picture");
+    assert!(
+        (cap.0 - px).abs() < 0.02 && cap.1 >= py + s + 3.0 - 0.02 && cap.1 < py + s + 20.0,
+        "caption marker {cap:?} must start at the picture left, 3 pt below {:?}",
+        (px, py + s)
+    );
 }
