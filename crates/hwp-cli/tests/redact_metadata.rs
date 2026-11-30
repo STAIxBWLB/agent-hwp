@@ -75,7 +75,8 @@ fn rewrite_zip(path: &Path, edit: impl Fn(&str, String) -> String, added: &[(&st
     std::fs::rename(staged, path).unwrap();
 }
 
-/// `[hwpx, hwp]` inputs with `body` and every document property set.
+/// `[hwpx, hwp]` inputs with `body` and every document property set. The HWP5 file also has the
+/// last saver in free sectors: a removed stream that an in-place write leaves behind.
 fn inputs(dir: &Path, body: &str) -> [PathBuf; 2] {
     let md = dir.join("in.md");
     std::fs::write(&md, body).unwrap();
@@ -123,6 +124,25 @@ fn inputs(dir: &Path, body: &str) -> [PathBuf; 2] {
             hwp.as_ref(),
         ]),
         "convert",
+    );
+    let mut container = cfb::open_rw(&hwp).unwrap();
+    let remnant: Vec<u8> = "Walrusson "
+        .repeat(400)
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    container
+        .create_stream("/Remnant")
+        .unwrap()
+        .write_all(&remnant)
+        .unwrap();
+    container.flush().unwrap();
+    container.remove_stream("/Remnant").unwrap();
+    container.flush().unwrap();
+    drop(container);
+    assert!(
+        holds(&std::fs::read(&hwp).unwrap(), &"Walrusson ".repeat(8)),
+        "the input has no free-sector remnant"
     );
     for input in [&hwpx, &hwp] {
         let meta = properties(input);
