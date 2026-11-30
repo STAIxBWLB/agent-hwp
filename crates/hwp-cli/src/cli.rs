@@ -585,8 +585,9 @@ pub enum Cmd {
         #[arg(long)]
         verify: bool,
         /// Also clear the author and last saver, and mask the title, subject, keywords and
-        /// description. Dates stay, and so does a name in those text properties. Refuses a file
-        /// with memos, change-tracking authors or document history
+        /// description. Every other stored property stays, and so does a name in those text
+        /// properties. Refuses a file with memos, change-tracking authors or document history, or
+        /// with properties stored in any form other than the one Hancom saves
         #[arg(long, conflicts_with = "metadata_only")]
         metadata: bool,
         /// Like --metadata, but leave the content alone: personal information in the body and

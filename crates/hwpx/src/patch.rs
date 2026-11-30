@@ -900,6 +900,18 @@ pub fn replace_previews(
     Ok(done)
 }
 
+/// Replaces the bytes of the entry `name` in the package at `path`. Every other entry is
+/// raw-copied.
+pub fn replace_entry(path: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    process_package(
+        path,
+        path,
+        &PackageLimits::default(),
+        |entry| entry == name,
+        |_, _| Ok(Some(bytes.to_vec())),
+    )
+}
+
 /// Converts a UTF-8 decode failure into an I/O error.
 fn invalid_data(e: std::string::FromUtf8Error) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, e)

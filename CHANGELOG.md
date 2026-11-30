@@ -66,12 +66,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - `ahwp redact --metadata` and `--metadata-only`, and the same `hwp_redact` options `metadata` and
   `metadata_only` ([#694](https://github.com/STAIxBWLB/agent-hwp/issues/694)). Both clear the
-  author and last saver, mask the title, subject, keywords and description, and check the
-  properties of the output by reading them back. Dates stay, and so does a name written in
-  those four properties. `--metadata` also masks the content. `--metadata-only` leaves the content
-  and previews alone, so personal information there stays. Both refuse a file with memos,
-  change-tracking authors or document history, because those can hold names this version cannot
-  clear. The report gains a `metadata` object and a `content_not_scanned` note.
+  author and last saver, and mask the title, subject, keywords and description. Only those
+  values change in the stored metadata part. Every other stored property keeps its bytes,
+  including dates and the application name, and a name written there or in those four properties
+  stays. `--metadata` also masks the content. `--metadata-only` leaves the content and previews
+  alone, so personal information there stays. Both refuse a file with memos, change-tracking
+  authors or document history, because those can hold names this version cannot clear. They also
+  refuse metadata stored in any form other than the one Hancom saves (`unrecognized_metadata`),
+  because a name there could be missed. The output's stored metadata is checked in that same
+  form. The report gains a `metadata` object and a `content_not_scanned` note.
 
 - Read-only HWPML (`.hml`) input (GJ-2). `cat`, `convert`, `render`, `info` and the other read
   commands detect it by content and lower body text, tables with merged cells, embedded pictures

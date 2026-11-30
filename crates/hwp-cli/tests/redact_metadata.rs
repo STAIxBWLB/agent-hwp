@@ -256,10 +256,6 @@ fn assert_cleaned(input: &Path, output: &Path) {
     let fields = expected.as_object_mut().unwrap();
     fields.remove("author");
     fields.remove("last_saved_by");
-    if format == "hwpx" {
-        // The HWPX writer names itself when there is no author.
-        fields.insert("author".into(), "hwp-cli".into());
-    }
     fields["title"] = "안내 010-****-8642".into();
     assert_eq!(properties(output), expected, "{format}");
     let metadata_part = if format == "hwp" { SUMMARY } else { HPF };
@@ -332,6 +328,300 @@ fn metadata_only_cleans_the_properties_and_nothing_else() {
         ok(run, "second run");
         assert_eq!(report["metadata"]["cleared"], json!([]));
         assert_eq!(report["metadata"]["masked"], json!({}));
+    }
+}
+
+fn metadata_part(path: &Path) -> Vec<u8> {
+    let name = if ext(path) == "hwp" { SUMMARY } else { HPF };
+    parts(path).remove(&(name.to_string(), 0)).unwrap()
+}
+
+/// Where the value of summary property `pid` starts.
+fn property(summary: &[u8], pid: u32) -> usize {
+    let word = |at: usize| u32::from_le_bytes(summary[at..at + 4].try_into().unwrap());
+    let entry = (0..14).map(|i| 56 + i * 8).find(|at| word(*at) == pid);
+    48 + word(entry.unwrap() + 4) as usize
+}
+
+/// Removes one paragraph terminator from the stored body.
+fn remove_a_terminator(path: &Path) {
+    const SECTION: &str = "/BodyText/Section0";
+    let mut container = hwp5::Hwp5Container::open(path).unwrap();
+    let compressed = container.file_header().is_compressed();
+    let mut section = container.read_record_stream(SECTION).unwrap();
+    drop(container);
+    let (mut at, mut last) = (0, None);
+    while at < section.len() {
+        let header = u32::from_le_bytes(section[at..at + 4].try_into().unwrap());
+        let size = (header >> 20) as usize;
+        assert!(size < 0xfff, "a short record was expected");
+        at += 4 + size;
+        if (header & 0x3ff) as u16 == hwp5::record::tag::PARA_TEXT && section[at - 2..at] == [13, 0]
+        {
+            last = Some(at - 2);
+        }
+    }
+    let last = last.expect("no paragraph terminator");
+    section[last..last + 2].copy_from_slice(&[b'A', 0]);
+    if compressed {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&section).unwrap();
+        section = encoder.finish().unwrap();
+    }
+    hwp5::container::replace_stream(path, SECTION, &section).unwrap();
+}
+
+/// Neither mode changes the content or previews when there is nothing to mask in the content,
+/// even where the HWP5 writer would repair the body.
+#[test]
+fn a_missing_hwp5_paragraph_terminator_is_not_repaired() {
+    let dir = workdir("terminator");
+    let [_, hwp] = inputs(&dir, "# 제목\n\n개인정보 없음\n");
+    remove_a_terminator(&hwp);
+    for mode in ["--metadata-only", "--metadata"] {
+        let output = dir.join("out.hwp");
+        let (run, _) = redact(&hwp, &output, &[mode]);
+        ok(run, mode);
+        assert_rest_identical(&hwp, &output);
+    }
+}
+
+/// Every stored value that isn't cleared or masked keeps its bytes, including the dates and the
+/// values the model doesn't hold, with and without content to mask.
+#[test]
+fn other_stored_properties_keep_their_bytes() {
+    let dir = workdir("kept");
+    let bodies = ["개인정보 없음".to_string(), format!("연락처 {BODY_PHONE}")];
+    for (body, mode) in bodies
+        .iter()
+        .flat_map(|body| ["--metadata-only", "--metadata"].map(|mode| (body, mode)))
+    {
+        let [hwpx, hwp] = inputs(&dir, &format!("# 제목\n\n{body}\n"));
+        rewrite_zip(
+            &hwpx,
+            |name, text| {
+                if name != HPF {
+                    return text;
+                }
+                let changed = text
+                    .replace("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.1234567Z")
+                    .replace("2026-01-03T03:04:05Z", "2026-01-03T03:04:05+09:00")
+                    .replace("<opf:language>ko", "<opf:language>en")
+                    .replace(
+                        "</opf:metadata>",
+                        r#"<opf:meta name="date" content="text">2026-01-02</opf:meta></opf:metadata>"#,
+                    );
+                assert!(changed.contains(".1234567Z") && changed.contains("+09:00"));
+                assert!(changed.contains("<opf:language>en"));
+                changed
+            },
+            &[],
+        );
+        let before = String::from_utf8(metadata_part(&hwpx)).unwrap();
+        let output = dir.join("out.hwpx");
+        ok(redact(&hwpx, &output, &[mode]).0, mode);
+        let expected = before
+            .replace(
+                r#"<opf:meta name="creator" content="text">Zebrawood &amp; Co</opf:meta>"#,
+                r#"<opf:meta name="creator" content="text"/>"#,
+            )
+            .replace(
+                r#"<opf:meta name="lastsaveby" content="text">Walrusson</opf:meta>"#,
+                r#"<opf:meta name="lastsaveby" content="text"/>"#,
+            )
+            .replace(TITLE_PHONE, "010-****-8642");
+        assert_eq!(
+            String::from_utf8(metadata_part(&output)).unwrap(),
+            expected,
+            "{mode} {body}"
+        );
+
+        let mut summary = metadata_part(&hwp);
+        summary[4..8].copy_from_slice(&0x0002_0105u32.to_le_bytes());
+        let (application, date) = (property(&summary, 0x09) + 8, property(&summary, 0x14) + 8);
+        summary[application] = b'X';
+        summary[date] = b'7';
+        for (pid, value) in [(0x0B, 11), (0x0E, 12), (0x15, 13)] {
+            let at = property(&summary, pid) + 4;
+            summary[at] = value;
+        }
+        hwp5::container::replace_stream(&hwp, SUMMARY, &summary).unwrap();
+        let output = dir.join("out.hwp");
+        ok(redact(&hwp, &output, &[mode]).0, mode);
+        let after = metadata_part(&output);
+        assert_eq!(after[..48], summary[..48], "{mode} {body}: header");
+        for (pid, len) in [
+            (0x09, 22),
+            (0x14, 24),
+            (0x0B, 12),
+            (0x0C, 12),
+            (0x0D, 12),
+            (0x0E, 8),
+            (0x15, 8),
+        ] {
+            let value = |part: &[u8]| part[property(part, pid)..][..len].to_vec();
+            assert_eq!(value(&after), value(&summary), "{mode} {body}: {pid:#x}");
+        }
+    }
+}
+
+/// A name the model reader doesn't see must not pass as cleaned.
+#[test]
+fn refuses_an_unrecognized_metadata_part() {
+    const KIND: &str = "unrecognized_metadata";
+    let dir = workdir("unrecognized");
+    let [hwpx, hwp] = inputs(&dir, "# 제목\n\n본문\n");
+
+    let creator = r#"<opf:meta name="creator" content="text">Zebrawood &amp; Co</opf:meta>"#;
+    for (from, to) in [
+        (
+            creator,
+            r#"<opf:meta name="creator" content="Walrusson"/>"#.to_string(),
+        ),
+        (
+            creator,
+            format!(r#"{creator}<opf:meta name="creator" content="text">hwp-cli</opf:meta>"#),
+        ),
+        (
+            creator,
+            format!(r#"{creator}<opf:meta name="manager" content="text">Walrusson</opf:meta>"#),
+        ),
+        (creator, format!("{creator}<!--Walrusson-->")),
+        (
+            "</opf:metadata>",
+            "</opf:metadata><opf:metadata><opf:title>Walrusson</opf:title></opf:metadata>".into(),
+        ),
+    ] {
+        let input = dir.join("other.hwpx");
+        std::fs::copy(&hwpx, &input).unwrap();
+        rewrite_zip(
+            &input,
+            |name, text| {
+                if name != HPF {
+                    return text;
+                }
+                assert_eq!(text.matches(from).count(), 1);
+                text.replace(from, &to)
+            },
+            &[],
+        );
+        assert_refused(&input, &dir, KIND);
+    }
+
+    // A second package document, first unlisted and then listed as a root file.
+    let input = dir.join("second.hwpx");
+    std::fs::copy(&hwpx, &input).unwrap();
+    rewrite_zip(&input, |_, text| text, &[("Contents/other.hpf", "<a/>")]);
+    assert_refused(&input, &dir, KIND);
+    let container = parts(&hwpx)[&("META-INF/container.xml".to_string(), 0)].clone();
+    let container = String::from_utf8(container).unwrap();
+    let listed = container.replacen(HPF, "Contents/other.xml", 1);
+    assert_ne!(listed, container);
+    std::fs::copy(&hwpx, &input).unwrap();
+    hwpx::patch::replace_entry(&input, "META-INF/container.xml", listed.as_bytes()).unwrap();
+    assert_refused(&input, &dir, KIND);
+
+    type Edit = fn(&mut Vec<u8>);
+    let edits: [(&str, Edit); 10] = [
+        ("another string type", |s| {
+            let at = property(s, 0x04);
+            s[at] = 0x1e;
+        }),
+        ("text after a NUL", |s| {
+            let at = property(s, 0x04) + 8 + 2;
+            s[at..at + 2].fill(0);
+        }),
+        ("text after a NUL in a kept property", |s| {
+            let at = property(s, 0x09) + 8 + 2;
+            s[at..at + 2].fill(0);
+        }),
+        ("nonzero padding", |s| {
+            // "주제" and its NUL take 6 bytes, so 2 bytes of padding follow.
+            let at = property(s, 0x03) + 8 + 6;
+            assert_eq!(s[at..at + 2], [0, 0]);
+            s[at] = b'W';
+        }),
+        ("a dictionary name", |s| *s.last_mut().unwrap() = b'W'),
+        ("bytes after the section", |s| s.extend(b"Walrusson")),
+        ("a second section", |s| s[24] = 2),
+        ("a duplicate property", |s| {
+            assert_eq!(s[64], 0x03);
+            s[64] = 0x04;
+        }),
+        ("an unknown property", |s| {
+            assert_eq!(s[64], 0x03);
+            s[64] = 0x0F;
+        }),
+        ("an offset out of range", |s| s[68..72].fill(0x7f)),
+    ];
+    for (what, edit) in edits {
+        let input = dir.join("other.hwp");
+        std::fs::copy(&hwp, &input).unwrap();
+        let mut summary = metadata_part(&hwp);
+        edit(&mut summary);
+        hwp5::container::replace_stream(&input, SUMMARY, &summary).unwrap();
+        eprintln!("case: {what}");
+        assert_refused(&input, &dir, KIND);
+    }
+    let input = dir.join("none.hwp");
+    std::fs::copy(&hwp, &input).unwrap();
+    let mut container = cfb::open_rw(&input).unwrap();
+    container.remove_stream(SUMMARY).unwrap();
+    container.flush().unwrap();
+    drop(container);
+    assert_refused(&input, &dir, KIND);
+}
+
+/// The accepted form was measured in files saved by Hancom, so the local ones must be accepted,
+/// and an edit that changes nothing must return the same bytes.
+#[test]
+fn accepts_the_metadata_of_genuine_files() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for format in ["hwp5", "hwpx"] {
+        let dir = root.join(format);
+        let mut checked = 0;
+        if fixture_skip::fixture_missing(&dir.join(format!(
+            "memo1.{}",
+            if format == "hwp5" { "hwp" } else { "hwpx" }
+        ))) {
+            continue;
+        }
+        let mut pending = vec![dir];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let part = match path.extension().and_then(|e| e.to_str()) {
+                    Some("hwp") => hwp5::Hwp5Container::open(&path)
+                        .and_then(|mut c| c.read_stream_raw(SUMMARY))
+                        .unwrap(),
+                    Some("hwpx") => {
+                        let mut package = hwpx::HwpxPackage::open(&path).unwrap();
+                        let mut read = |name| package.read_entry_bounded(name, 1 << 24).unwrap();
+                        let container = read("META-INF/container.xml");
+                        assert!(
+                            hwpx::stored_meta::is_only_package_document(&container),
+                            "{}",
+                            path.display()
+                        );
+                        read(HPF)
+                    }
+                    _ => continue,
+                };
+                let same = if format == "hwp5" {
+                    hwp5::summary::edit_stored(&part, |_| ())
+                } else {
+                    hwpx::stored_meta::edit_stored(&part, |_| ())
+                };
+                assert!(same == Some(part), "{} is refused", path.display());
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "{format}: no file was checked");
     }
 }
 

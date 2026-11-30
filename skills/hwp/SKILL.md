@@ -153,11 +153,16 @@ syntax (used by `fill`, `slots` and the template tools).
   - `--metadata` also clears the author and last saver, and masks the title, subject, keywords
     and description. `--metadata-only` does just that and leaves the content alone, so personal
     information in the body and previews stays.
-  - Dates stay. A name written in the title, subject, keywords or description matches no
-    detector and stays too, so check those fields yourself. An HWPX file with no author reads
-    back as `hwp-cli`.
+  - Every other stored property stays as it is, including dates and the application name. A
+    name written there, or in the title, subject, keywords or description, matches no detector
+    and stays too, so check those fields yourself. An author that is already `hwp-cli` (the
+    value `ahwp` writes to HWPX when there is no author) is left alone.
   - A file with memos, change-tracking authors or document history is refused, because they can
     hold names this command cannot clear. Remove them from a copy in Hancom, then run it again.
+  - A file whose properties are stored in any form other than the one Hancom saves is refused
+    (`unrecognized_metadata`), because a name there could be missed. Save a copy again in Hancom,
+    then run it again. Hancom records the person who saves the file, so send the new output, not
+    that copy.
 - `ahwp lint {file.md|file.hwp|file.hwpx} [--json] [--strict] [--profile gongmun|report]` — ten
   official-document notation and structure rules (`-` reads stdin as markdown). Advisory: it
   always exits 0 unless `--strict` finds an error-severity finding. `--json` prints the

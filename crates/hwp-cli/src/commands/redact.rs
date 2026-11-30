@@ -15,8 +15,12 @@
 //!
 //! `--metadata` (#694) also clears the author and last saver and masks the free-text document
 //! properties. `--metadata-only` does that alone and leaves the content and previews as they are.
-//! Both refuse a file with memos, change-tracking authors or document history, which hold names
-//! this command cannot clear yet, and both check the properties of the re-read output.
+//! Both change only those values in the stored metadata part, after any content is masked. The
+//! document writers would rebuild the part from the model. Both refuse a part in any form other
+//! than the one measured in files saved by Hancom, because the model reader could miss a value
+//! there. They also refuse a file with memos, change-tracking authors or document history, which
+//! hold names this command cannot clear yet. The output's stored part must hold exactly the
+//! planned bytes, with nothing left to clear or mask.
 //!
 //! Privacy: stderr, the report and every error message carry counts, categories and addresses
 //! only. No matched value, no prefix of one and no document text is ever printed.
@@ -95,8 +99,13 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     } else {
         RedactOutcome::default()
     };
-    let metadata = (request.metadata != MetadataMode::Off)
-        .then(|| redact_metadata(&mut doc.metadata, &request.options));
+    // `doc` keeps its properties, so the writers leave the stored metadata part alone. This
+    // outcome is for a refused run's report; `write_staged` replaces it with the stored part's.
+    let scrub = request.metadata != MetadataMode::Off;
+    let metadata = std::cell::RefCell::new(
+        scrub.then(|| redact_metadata(&mut original.metadata.clone(), &request.options)),
+    );
+    let planned_part = std::cell::RefCell::new(Vec::new());
 
     if let Some(report) = request.report {
         crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
@@ -107,14 +116,34 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     // Nothing to mask: the output is still published (a verified copy of the input), so a
     // pipeline that uploads `-o` never picks up a stale or missing file.
     let content_clean = outcome.counts().is_empty() && outcome.raw_counts.is_empty();
-    let clean = content_clean && doc.metadata == original.metadata;
+    let is_clean = || {
+        content_clean
+            && metadata
+                .borrow()
+                .as_ref()
+                .is_none_or(|outcome| *outcome == MetadataOutcome::default())
+    };
 
     let opts = &request.options;
     let verify_staged = |staged: &Path, _: &()| -> anyhow::Result<()> {
         let reread = load_document(staged).context("redact 출력 재읽기 실패")?;
-        if metadata.is_some() {
-            let left = redact_metadata(&mut reread.metadata.clone(), opts);
-            let verified = left == MetadataOutcome::default();
+        let verify_semantics = || -> anyhow::Result<()> {
+            if request.verify && !is_clean() {
+                let mut expected = doc.clone();
+                if scrub {
+                    redact_metadata(&mut expected.metadata, opts);
+                }
+                crate::commands::edit::verify_output(staged, Some(&expected))?;
+            }
+            Ok(())
+        };
+        if scrub {
+            let none = MetadataOutcome::default();
+            let part = read_metadata_part(staged, input_format)?;
+            let verified = part == *planned_part.borrow()
+                && redact_metadata_part(&part, input_format, opts)
+                    .is_some_and(|(again, left)| again == part && left == none)
+                && redact_metadata(&mut reread.metadata.clone(), opts) == none;
             verification.set(Verification {
                 metadata: Some(verified),
                 ..Verification::default()
@@ -127,10 +156,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             }
         }
         if !content {
-            if request.verify && !clean {
-                crate::commands::edit::verify_output(staged, Some(&doc))?;
-            }
-            return Ok(());
+            return verify_semantics();
         }
         let body: usize = scan_document(&reread, opts).values().sum();
         let preview = read_preview(staged, input_format)?;
@@ -154,14 +180,20 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
                  계좌 오검출이면 --strict-accounts true로 다시 실행하세요"
             );
         }
-        if request.verify && !clean {
-            crate::commands::edit::verify_output(staged, Some(&doc))?;
-        }
-        Ok(())
+        verify_semantics()
     };
     let write_staged = |source: &Path, staged: &Path| -> anyhow::Result<()> {
-        if metadata.is_some() {
-            let found = name_locations(source, &original, input_format)?;
+        let mut edited = None;
+        if scrub {
+            let mut found = name_locations(source, &original, input_format)?;
+            if is_only_metadata_part(source, input_format)? {
+                let part = read_metadata_part(source, input_format)?;
+                edited = redact_metadata_part(&part, input_format, opts)
+                    .map(|(new, outcome)| (part, new, outcome));
+            }
+            if edited.is_none() {
+                found.insert("unrecognized_metadata", 1);
+            }
             let refusal = (!found.is_empty()).then(|| {
                 found
                     .iter()
@@ -173,16 +205,36 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             if let Some(refusal) = refusal {
                 anyhow::bail!(
                     "redact: 사람 이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 게시하지 않습니다 ({refusal}). \
-                     한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요"
+                     한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요. \
+                     문서 정보 형식을 확인할 수 없으면(unrecognized_metadata) 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
                 );
             }
         }
-        if clean {
+        if content_clean {
             std::fs::copy(source, staged).context("redact 출력 복사 실패")?;
-        } else if content_clean {
-            write_metadata(source, &original, &doc, staged, input_format)?;
         } else {
             write_masked(source, &original, &doc, staged, input_format)?;
+        }
+        if let Some((part, new, outcome)) = edited {
+            if read_metadata_part(staged, input_format)? != part {
+                anyhow::bail!(
+                    "redact: 본문을 마스킹하면서 저장된 문서 정보가 바뀌어 출력을 게시하지 않습니다. \
+                     한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 계속 실패하면 본문과 문서 정보를 따로 처리하세요 \
+                     (옵션 없이 실행한 뒤 그 출력에 --metadata-only)"
+                );
+            }
+            if new != part {
+                match input_format {
+                    FileFormat::Hwp5 => {
+                        hwp5::container::replace_stream(staged, HWP5_METADATA, &new)?;
+                    }
+                    FileFormat::Hwpx => {
+                        hwpx::patch::replace_entry(staged, HWPX_METADATA, &new)?;
+                    }
+                }
+            }
+            *planned_part.borrow_mut() = new;
+            *metadata.borrow_mut() = Some(outcome);
         }
         if input_format == FileFormat::Hwp5 {
             // The in-place stream rewrite frees old sectors without clearing them; a compacted
@@ -224,7 +276,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         request,
         input_format,
         &outcome,
-        metadata.as_ref(),
+        metadata.borrow().as_ref(),
         &locations.borrow(),
         &verification.get(),
     );
@@ -237,7 +289,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     emit(request, &report)?;
     let total: usize = outcome.counts().values().sum();
-    if let Some(metadata) = &metadata {
+    if let Some(metadata) = metadata.borrow().as_ref() {
         eprintln!(
             "redact 문서 정보: {}개 항목 삭제, {}건 마스킹",
             metadata.cleared.len(),
@@ -258,7 +310,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             )
         };
         eprintln!("{done}");
-    } else if clean && !request.dry_run {
+    } else if is_clean() && !request.dry_run {
         eprintln!(
             "redact 완료: 검출된 개인정보가 없어 검증된 사본을 게시했습니다 → {}",
             request.output.display()
@@ -315,28 +367,63 @@ fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
         .and_then(|out| out.pages.first().and_then(|page| page.encode_png().ok()))
 }
 
-/// Writes a run that changes only the document properties. The content and both previews stay
-/// as they are, so no preview is regenerated.
-fn write_metadata(
-    source: &Path,
-    original: &hwp_model::Document,
-    doc: &hwp_model::Document,
-    staged: &Path,
+const HWP5_METADATA: &str = "/\u{5}HwpSummaryInformation";
+const HWPX_METADATA: &str = "Contents/content.hpf";
+
+/// The stored metadata part, or no bytes (an unrecognized form) when the file has none.
+fn read_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<Vec<u8>> {
+    Ok(match format {
+        FileFormat::Hwp5 => {
+            let mut container = hwp5::Hwp5Container::open(path)?;
+            if !container
+                .list_streams()
+                .iter()
+                .any(|stream| stream.path == HWP5_METADATA)
+            {
+                return Ok(Vec::new());
+            }
+            container.read_stream_raw_bounded(HWP5_METADATA, MAX_SWEEP_BYTES)?
+        }
+        FileFormat::Hwpx => {
+            hwpx::HwpxPackage::open(path)?.read_entry_bounded(HWPX_METADATA, MAX_SWEEP_BYTES)?
+        }
+    })
+}
+
+/// Clears and masks the values in a stored metadata part, and returns the new part and what
+/// changed. `None` when the part isn't in the form Hancom saves.
+fn redact_metadata_part(
+    part: &[u8],
     format: FileFormat,
-) -> anyhow::Result<()> {
-    let report = match format {
-        FileFormat::Hwp5 => crate::commands::convert::write_hwp_preserving_source(
-            source, original, doc, staged, true, false,
-        )?,
-        FileFormat::Hwpx => crate::commands::edit::write_hwpx_surgical(
-            source,
-            original,
-            doc,
-            staged,
-            Some(Vec::new()),
-        )?,
-    };
-    crate::commands::reject_preservation_loss("redact", &report.preservation)
+    opts: &RedactOptions,
+) -> Option<(Vec<u8>, MetadataOutcome)> {
+    let mut outcome = MetadataOutcome::default();
+    let edit = |meta: &mut hwp_model::Metadata| outcome = redact_metadata(meta, opts);
+    let new = match format {
+        FileFormat::Hwp5 => hwp5::summary::edit_stored(part, edit),
+        FileFormat::Hwpx => hwpx::stored_meta::edit_stored(part, edit),
+    }?;
+    Some((new, outcome))
+}
+
+/// False when an HWPX package names or holds a package document other than
+/// `Contents/content.hpf`. That document could hold its own properties.
+fn is_only_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<bool> {
+    const CONTAINER: &str = "META-INF/container.xml";
+    if format == FileFormat::Hwp5 {
+        return Ok(true);
+    }
+    let mut package = hwpx::HwpxPackage::open(path)?;
+    let entries = package.entries()?;
+    let other = entries.iter().any(|entry| {
+        let name = entry.name.to_ascii_lowercase();
+        (name.ends_with(".hpf") || name.ends_with(".opf")) && entry.name != HWPX_METADATA
+    });
+    if other || !entries.iter().any(|entry| entry.name == CONTAINER) {
+        return Ok(false);
+    }
+    let container = package.read_entry_bounded(CONTAINER, MAX_SWEEP_BYTES)?;
+    Ok(hwpx::stored_meta::is_only_package_document(&container))
 }
 
 /// How many places of each kind can hold a person's name that this command cannot clear.

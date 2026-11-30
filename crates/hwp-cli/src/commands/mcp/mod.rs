@@ -3174,7 +3174,7 @@ fn tool_defs() -> Vec<Value> {
                     "report": {"type": "string", "description": "hwp-redact-report-v1 JSON을 기록할 경로(선택)"},
                     "dry_run": {"type": "boolean", "description": "검출·기록·검증만 하고 게시하지 않음; 기본 false"},
                     "verify": {"type": "boolean", "description": "출력을 다시 읽어 마스킹된 문서와 비교; 기본 false"},
-                    "metadata": {"type": "boolean", "description": "작성자·마지막 저장자도 지우고 제목·주제·키워드·설명을 마스킹(날짜와 이 항목에 적힌 이름은 유지). 메모·변경 추적 작성자·문서 이력이 있으면 거부; metadata_only와 함께 쓸 수 없음; 기본 false"},
+                    "metadata": {"type": "boolean", "description": "작성자·마지막 저장자도 지우고 제목·주제·키워드·설명을 마스킹(나머지 저장된 항목과 이 항목에 적힌 이름은 유지). 메모·변경 추적 작성자·문서 이력이 있거나 문서 정보가 한컴이 저장하는 형식과 다르면 거부; metadata_only와 함께 쓸 수 없음; 기본 false"},
                     "metadata_only": {"type": "boolean", "description": "metadata와 같지만 본문과 미리보기는 검사하지도 바꾸지도 않음; 기본 false"}
                 },
                 "required": ["input", "output"]
