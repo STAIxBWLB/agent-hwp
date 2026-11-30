@@ -1695,8 +1695,8 @@ fn synthesized_floating_picture_keeps_its_relations() {
 }
 
 /// Rule B20 (#633): an HWPX text wrap reaches the HWP5 object-common attribute as the code
-/// Hancom writes for it, and reads back as the same mode. Expected words are the ones Hancom
-/// saved for PARA/PARA TOP/LEFT pictures, with this picture's relation bits.
+/// Hancom writes for it (bits 21-23: 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT,
+/// 3 IN_FRONT_OF_TEXT), and reads back as the same mode. Only the wrap bits are checked.
 #[test]
 fn synthesized_floating_picture_writes_hancom_wrap_codes() {
     use hwp_model::TextWrap;

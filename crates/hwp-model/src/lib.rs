@@ -32,8 +32,9 @@ pub use chart::{Chart, ChartData, ChartKind, ChartLegend, ChartSeries};
 pub use control::{
     BinRef, Caption, CaptionDirection, CaptionSide, Cell, ColumnDef, ContainerBox, Control,
     Equation, GenericControl, GradientSpec, GsoPlacement, HWP5_GENERATED_FLOATING_PICTURE_ATTR,
-    PageDef, ParagraphList, Picture, SECPR_PAGEPR_SLOT, SectionDef, ShapeGeom, ShapeKind, Table,
-    TablePageBreak, TextWrap,
+    HWP5_GENERATED_PICTURE_INSTANCE_IDS, PageDef, ParagraphList, Picture, SECPR_PAGEPR_SLOT,
+    SectionDef, ShapeGeom, ShapeKind, Table, TablePageBreak, TextWrap,
+    is_hwp5_generated_floating_picture_header,
 };
 pub use document::{BinStream, DocMeta, Document, Metadata, Section};
 pub use header::{

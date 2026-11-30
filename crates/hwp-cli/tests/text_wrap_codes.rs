@@ -522,3 +522,248 @@ fn convert_reports_an_unmeasured_wrap_and_strict_refuses() {
     );
     assert!(!strict_output.exists(), "--strict must publish nothing");
 }
+
+/// The HWP5 writer's default floating picture as read back from `.hwp`, with or without a
+/// description.
+fn hwp5_default(name: &str, description: Option<&str>) -> Document {
+    let mut doc = document(Site::Body, None);
+    if let Some(Control::Picture(p)) = doc.sections[0].paragraphs[0].controls.last_mut() {
+        p.description = description.map(str::to_string);
+    }
+    let (hwp, _) = to_hwp(&doc, name);
+    let pic = the_picture(&hwp, Site::Body);
+    assert_eq!(attr(&pic), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    assert!(
+        hwp_model::is_hwp5_generated_floating_picture_header(&pic),
+        "the HWP5 writer's own default must pass the shared header check"
+    );
+    hwp
+}
+
+fn edit_picture(doc: &mut Document, f: &dyn Fn(&mut Picture)) {
+    if let Some(Control::Picture(p)) = doc.sections[0].paragraphs[0].controls.last_mut() {
+        f(p);
+    } else {
+        panic!("no body picture");
+    }
+}
+
+/// Header fields that differ from the HWP5 writer's generated header while the attribute word
+/// stays 0x04aa4310. Each name says which field differs.
+fn foreign_headers() -> Vec<(&'static str, Box<dyn Fn(&mut Picture)>)> {
+    fn set_u32(p: &mut Picture, at: usize, v: u32) {
+        p.common_data[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    vec![
+        ("nonzero margin", Box::new(|p| p.common_data[24] = 1)),
+        (
+            "instance ID below the range",
+            Box::new(|p| set_u32(p, 32, 0x2fff_ffff)),
+        ),
+        (
+            "instance ID above the range",
+            Box::new(|p| set_u32(p, 32, 0x3010_0000)),
+        ),
+        ("nonzero remaining u32", Box::new(|p| set_u32(p, 36, 1))),
+        (
+            "wrong description length",
+            Box::new(|p| p.common_data[40] = 1),
+        ),
+        (
+            "wrong description text",
+            Box::new(|p| {
+                let n = p.common_data.len();
+                p.common_data[n - 2] ^= 1;
+            }),
+        ),
+        (
+            "trailing bytes",
+            Box::new(|p| p.common_data.extend_from_slice(&[0, 0])),
+        ),
+        ("vertical offset differs", Box::new(|p| p.vert_offset += 1)),
+        (
+            "horizontal offset differs",
+            Box::new(|p| p.horz_offset += 1),
+        ),
+        ("width differs", Box::new(|p| p.width.0 += 1)),
+        ("height differs", Box::new(|p| p.height.0 += 1)),
+        ("z-order differs", Box::new(|p| p.z_order += 1)),
+        ("short header", Box::new(|p| p.common_data.truncate(20))),
+        ("only the word", Box::new(|p| p.common_data.truncate(4))),
+    ]
+}
+
+/// Rule B20 (#633): HWPX output exempts only the HWP5 writer's exact generated header from the
+/// wrap loss. The same word with any other header field is reported once, and a short header
+/// does not panic.
+#[test]
+fn only_the_exact_generated_header_is_exempt_from_the_wrap_loss() {
+    for description in [None, Some("대체 설명")] {
+        let hwp = hwp5_default(
+            &format!("hdr-default-{}.hwp", description.is_some()),
+            description,
+        );
+        let (x, report) = to_hwpx(&hwp, &format!("hdr-default-{}.hwpx", description.is_some()));
+        assert_eq!(
+            wrap_losses(&report),
+            0,
+            "exact default ({description:?}) is no loss"
+        );
+        assert_eq!(
+            the_picture(&x, Site::Body).placement.map(|p| p.text_wrap),
+            Some(TextWrap::InFrontOfText)
+        );
+        for (what, mutate) in foreign_headers() {
+            let mut doc = hwp.clone();
+            edit_picture(&mut doc, &*mutate);
+            assert!(
+                !hwp_model::is_hwp5_generated_floating_picture_header(&the_picture(
+                    &doc,
+                    Site::Body
+                )),
+                "{what}: must not pass the header check"
+            );
+            let (_, report) = to_hwpx(&doc, &format!("hdr-{what}-{}.hwpx", description.is_some()));
+            assert_eq!(
+                wrap_losses(&report),
+                1,
+                "{what} ({description:?}): same word, foreign header must be reported once"
+            );
+        }
+    }
+    // Changed extras keep the header: still the HWPX default (extras do not carry the wrap).
+    let mut doc = hwp5_default("hdr-extras.hwp", None);
+    edit_picture(&mut doc, &|p| {
+        p.extras.push(hwp_model::OpaqueRecord {
+            tag: 0x4c,
+            data: vec![1, 2, 3],
+            children: Vec::new(),
+        })
+    });
+    let (_, report) = to_hwpx(&doc, "hdr-extras.hwpx");
+    assert_eq!(
+        wrap_losses(&report),
+        0,
+        "changed extras alone are not a wrap loss in HWPX"
+    );
+}
+
+fn run(args: &[&std::ffi::OsStr]) -> (bool, String) {
+    let out = ahwp().args(args).output().unwrap();
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// Rule B20 (#633), through the CLI from `.hwp` to `.hwpx`: our exact default converts with
+/// and without `--strict`, and `edit --verify` accepts it; a same-word foreign header is
+/// reported by convert, refused by `convert --strict`, and refused by `edit` before
+/// publishing.
+#[test]
+fn cli_hwp_to_hwpx_accepts_the_exact_default_and_refuses_a_foreign_header() {
+    for description in [None, Some("대체 설명")] {
+        let tag = if description.is_some() {
+            "desc"
+        } else {
+            "nodesc"
+        };
+        let input = temp(&format!("cli-default-{tag}.hwp"));
+        hwp5::write::write_document_with_report(
+            &hwp5_default(&format!("cli-default-src-{tag}.hwp"), description),
+            &input,
+            &hwp5::WriteOptions::default(),
+        )
+        .unwrap();
+        for strict in [false, true] {
+            let out = temp(&format!("cli-default-{tag}-{strict}.hwpx"));
+            let mut args: Vec<&std::ffi::OsStr> = vec![
+                "convert".as_ref(),
+                input.as_ref(),
+                "-o".as_ref(),
+                out.as_ref(),
+            ];
+            if strict {
+                args.push("--strict".as_ref());
+            }
+            let (ok, all) = run(&args);
+            assert!(ok, "{tag} strict={strict}: default must convert: {all}");
+            assert!(!all.contains("text_wrap_unrepresentable"), "{tag}: {all}");
+        }
+        let out = temp(&format!("cli-default-{tag}-edit.hwpx"));
+        let (ok, all) = run(&[
+            "edit".as_ref(),
+            input.as_ref(),
+            "-o".as_ref(),
+            out.as_ref(),
+            "--set-meta".as_ref(),
+            "title=probe".as_ref(),
+            "--verify".as_ref(),
+        ]);
+        assert!(
+            ok,
+            "{tag}: edit --verify .hwp -> .hwpx must accept our default: {all}"
+        );
+        assert!(out.exists());
+    }
+
+    // Same word, nonzero margin: not our default.
+    let mut doc = hwp5_default("cli-foreign-src.hwp", None);
+    edit_picture(&mut doc, &|p| p.common_data[24] = 1);
+    let input = temp("cli-foreign.hwp");
+    hwp5::write::write_document_with_report(&doc, &input, &hwp5::WriteOptions::default()).unwrap();
+    let reread = the_picture(&hwp5::read_document(&input).unwrap().document, Site::Body);
+    assert_eq!(
+        attr(&reread),
+        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
+    );
+    assert!(!hwp_model::is_hwp5_generated_floating_picture_header(
+        &reread
+    ));
+
+    let out = temp("cli-foreign.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+    ]);
+    assert!(ok, "non-strict convert publishes: {all}");
+    assert!(
+        all.contains("text_wrap_unrepresentable"),
+        "the loss must be shown: {all}"
+    );
+
+    let out = temp("cli-foreign-strict.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(
+        !ok && all.contains("text_wrap_unrepresentable"),
+        "--strict refuses: {all}"
+    );
+    assert!(!out.exists(), "--strict publishes nothing");
+
+    let out = temp("cli-foreign-edit.hwpx");
+    let (ok, all) = run(&[
+        "edit".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--set-meta".as_ref(),
+        "title=probe".as_ref(),
+    ]);
+    assert!(
+        !ok && all.contains("text_wrap_unrepresentable"),
+        "edit refuses: {all}"
+    );
+    assert!(!out.exists(), "edit publishes nothing");
+}

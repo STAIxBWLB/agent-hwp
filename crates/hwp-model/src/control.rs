@@ -251,6 +251,59 @@ pub struct GsoPlacement {
 /// rebuild it from a placement, because a re-read derives the placement from the same word.
 pub const HWP5_GENERATED_FLOATING_PICTURE_ATTR: u32 = 0x04aa_4310;
 
+/// Instance IDs the HWP5 writer assigns to pictures it synthesizes (its allocator's range; the
+/// picture record IDs are these with bit 20 set).
+pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_0000..0x3010_0000;
+
+/// True when `picture.common_data` is byte for byte the object-common header the HWP5 writer
+/// synthesizes for a floating picture without a placement: the attribute word is
+/// [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] (compared with the constant, never rebuilt from a
+/// placement), followed by the picture's own offsets, size and z-order, zero margins, an
+/// instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero field and the description
+/// BSTR, with no trailing bytes (rule B20, #633).
+///
+/// This checks the header only. The HWP5 writer's full proof
+/// (`hwp5::write::is_materialized_generated_picture`) also rebuilds the picture extras from
+/// the media bytes, which a crate without hwp5 cannot do. The extras do not carry the wrap
+/// mode, so the HWPX writer uses this header check alone to decide whether a code-5 picture
+/// is the writer's own default.
+pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
+    if picture.treat_as_char {
+        return false;
+    }
+    let common = &picture.common_data;
+    let description: Vec<u16> = picture
+        .description
+        .as_deref()
+        .map(|d| d.encode_utf16().collect())
+        .unwrap_or_default();
+    let Ok(description_len) = u16::try_from(description.len()) else {
+        return false;
+    };
+    if common.len() != 42 + description.len() * 2 {
+        return false;
+    }
+    let instance_id = u32::from_le_bytes([common[32], common[33], common[34], common[35]]);
+    if !HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id) {
+        return false;
+    }
+    let mut expected = Vec::with_capacity(common.len());
+    expected.extend_from_slice(&HWP5_GENERATED_FLOATING_PICTURE_ATTR.to_le_bytes());
+    expected.extend_from_slice(&picture.vert_offset.to_le_bytes());
+    expected.extend_from_slice(&picture.horz_offset.to_le_bytes());
+    expected.extend_from_slice(&picture.width.0.to_le_bytes());
+    expected.extend_from_slice(&picture.height.0.to_le_bytes());
+    expected.extend_from_slice(&picture.z_order.to_le_bytes());
+    expected.extend_from_slice(&[0u8; 8]);
+    expected.extend_from_slice(&instance_id.to_le_bytes());
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.extend_from_slice(&description_len.to_le_bytes());
+    for unit in description {
+        expected.extend_from_slice(&unit.to_le_bytes());
+    }
+    *common == expected
+}
+
 /// Text wrap mode of a floating object (rule B20, #633).
 ///
 /// The four named modes are established by Hancom-saved files. Each HWP5 code comes from

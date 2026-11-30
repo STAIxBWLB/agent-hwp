@@ -1124,8 +1124,8 @@ fn horz_rel_to_code(s: Option<&str>) -> u8 {
     }
 }
 
-/// OWPML `textWrap` -> the named text wrap (rule B20, #633). An absent or unknown value
-/// reads as SQUARE, the OWPML default.
+/// OWPML `textWrap` -> the named text wrap (rule B20, #633). The reader uses SQUARE when the
+/// value is absent or unknown.
 pub(crate) fn text_wrap_code(s: Option<&str>) -> hwp_model::TextWrap {
     use hwp_model::TextWrap;
     match s {

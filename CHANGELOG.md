@@ -152,7 +152,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   A floating picture's text wrap now crosses HWP5 and HWPX in the codes Hancom writes
   (SQUARE, top and bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and
   an unknown HWP wrap code written to HWPX, become a measured mode and are reported as
-  `text_wrap_unrepresentable`, which `--strict` refuses
+  `text_wrap_unrepresentable`, which `--strict` refuses. The one exception is the HWP writer's
+  own placement-less default (its exact generated picture header), which HWPX output writes
+  as in front of text without a report, as before
   (rule B20, [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG

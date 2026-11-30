@@ -2283,7 +2283,7 @@ pub fn is_materialized_generated_picture(picture: &hwp_model::Picture, media: &[
     }
     let attr = generated_picture_attr(picture);
     let instance_id = u32::from_le_bytes(common[32..36].try_into().expect("checked length"));
-    if !(0x3000_0000..0x3010_0000).contains(&instance_id) {
+    if !hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id) {
         return false;
     }
     let mut expected_common = Vec::with_capacity(common.len());
@@ -2764,8 +2764,8 @@ struct InstanceIds {
 }
 
 impl InstanceIds {
-    const BASE: u32 = 0x3000_0000;
-    const END: u32 = 0x3010_0000;
+    const BASE: u32 = hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.start;
+    const END: u32 = hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.end;
     const PICTURE_RECORD_BIT: u32 = 0x0010_0000;
 
     fn new(doc: &Document) -> Self {
@@ -2970,8 +2970,9 @@ fn synth_pictures_para(
                 // 3 IN_FRONT_OF_TEXT (genuine annual attr 0x046a4000 is 3 = IN_FRONT_OF_TEXT,
                 // not TOP_AND_BOTTOM as first read), so code 5 has no measured meaning (#633).
                 // Also clear bit13 (restrict to body
-                // area), since the specification says it overrides overlap-allowed bit14. This
-                // mirrors HWPX floating-picture output fixed to IN_FRONT_OF_TEXT.
+                // area), since the specification says it overrides overlap-allowed bit14. The
+                // HWPX writer stamps this exact default as IN_FRONT_OF_TEXT without a loss,
+                // which is a writer convention, not a measured meaning of code 5.
                 let attr = generated_picture_attr(p);
                 if p.placement.as_ref().is_some_and(|placement| {
                     crate::body_text::text_wrap_code(placement.text_wrap).is_none()
