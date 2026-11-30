@@ -1476,6 +1476,9 @@ fn synthesized_line_starts(
                     wchar_offset = wchar_offset.saturating_add(source_wchar_len(source));
                 }
             }
+            InlineItem::Equation(_) => {
+                // Saved line-cache synthesis uses shape_range, which excludes render-only boxes.
+            }
             InlineItem::Tab => {
                 acc = crate::tab::next_tab(tabs, acc, TAB_INTERVAL_PT);
                 content = true;

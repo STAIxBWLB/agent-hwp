@@ -134,6 +134,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   verifier compares the native placement read from the file with the writer's default
   when the authored equation omits placement ([#681](https://github.com/STAIxBWLB/agent-hwp/issues/681)).
 
+- Measure unsized inline equations when rendering supported single-column body and table-cell
+  contexts. Their advances reserve space beside text, and their height can move following lines,
+  rows and automatic page breaks. Authored HWP/HWPX size placeholders remain unchanged
+  ([#680](https://github.com/STAIxBWLB/agent-hwp/issues/680)).
+
 - `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).

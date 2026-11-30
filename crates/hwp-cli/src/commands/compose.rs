@@ -390,6 +390,556 @@ fn compose_error(error: document_spec::ComposeError) -> anyhow::Error {
 mod tests {
     use super::*;
 
+    fn composed_equations_with_native_line_cache(
+        name: &str,
+        blocks: Vec<serde_json::Value>,
+    ) -> hwp_model::Document {
+        let input = serde_json::json!({
+            "version": "1.0",
+            "sections": [{"blocks": blocks}],
+        });
+        let spec = hwp_cli::document_spec::parse_spec(&input.to_string(), SpecInputFormat::Json)
+            .expect("equation document spec");
+        let output = std::env::temp_dir().join(format!(
+            "hwp-compose-cached-equation-{name}-{}.hwp",
+            std::process::id()
+        ));
+        let compiled =
+            hwp_cli::document_spec::compile_spec(&spec, Path::new("."), &output, false, false, &[])
+                .unwrap();
+        // Exercise the same structural writer as compose without the semantic gate from #681.
+        // The baseline regression must reach layout, rather than fail before publishing.
+        crate::commands::convert::write_hwp_structural(&compiled.document, &output).unwrap();
+        let reread = hwp5::read_document(&output).unwrap().document;
+        let _ = std::fs::remove_file(output);
+        assert!(
+            reread.sections[0]
+                .paragraphs
+                .iter()
+                .any(|p| !p.line_segs.is_empty())
+        );
+        reread
+    }
+
+    fn equation_test_line() -> serde_json::Value {
+        serde_json::json!({"type":"paragraph","runs":[
+            {"type":"text","text":"Before","bold":true},
+            {"type":"equation","script":"matrix{Q & Q # Q & Q # Q & Q}"},
+            {"type":"text","text":"After"},
+        ]})
+    }
+
+    fn equation_test_text(value: &str) -> serde_json::Value {
+        serde_json::json!({"type":"paragraph","runs":[{"type":"text","text":value}]})
+    }
+
+    fn equation_test_bounds(list: &hwp_render::display::DisplayList, label: &str) -> [f32; 4] {
+        list.pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter_map(|item| match item {
+                hwp_render::display::Item::Glyphs { x, y, run } if run.text == label => Some([
+                    *x,
+                    x + run.width_pt,
+                    y - run.size_pt * 0.8,
+                    y + run.size_pt * 0.25,
+                ]),
+                _ => None,
+            })
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].max(b[1]),
+                    a[2].min(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .unwrap_or_else(|| panic!("expected drawn run {label}"))
+    }
+
+    #[test]
+    fn native_cached_equation_moves_the_following_paragraph() {
+        let doc = composed_equations_with_native_line_cache(
+            "body",
+            vec![equation_test_line(), equation_test_text("Next")],
+        );
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let lead = equation_test_bounds(&list, "Before");
+        let equation = equation_test_bounds(&list, "Q");
+        let tail = equation_test_bounds(&list, "After");
+        let next = equation_test_bounds(&list, "Next");
+        assert!(
+            lead[1] <= equation[0] + 0.05 && equation[1] <= tail[0] + 0.05,
+            "equation overlaps adjacent text: {lead:?} {equation:?} {tail:?}"
+        );
+        assert!(
+            equation[3] <= next[2] + 0.05,
+            "equation overlaps the paragraph after it: {equation:?} {next:?}"
+        );
+    }
+
+    #[test]
+    fn native_cached_equation_grows_its_cell_and_moves_the_following_flow() {
+        let doc = composed_equations_with_native_line_cache(
+            "cell",
+            vec![
+                serde_json::json!({
+                    "type":"table",
+                    "columns":[{"width_mm":100}],
+                    "rows":[
+                        {"cells":[{"blocks":[equation_test_line()]}]},
+                        {"cells":[{"blocks":[equation_test_text("NextRow")]}]},
+                    ],
+                }),
+                equation_test_text("AfterTable"),
+            ],
+        );
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let equation = equation_test_bounds(&list, "Q");
+        let row = equation_test_bounds(&list, "NextRow");
+        let after = equation_test_bounds(&list, "AfterTable");
+        assert!(
+            equation[3] <= row[2] + 0.05 && row[3] <= after[2] + 0.05,
+            "equation must grow the row and advance the whole table: {equation:?} {row:?} {after:?}"
+        );
+    }
+
+    #[test]
+    fn native_cached_equations_move_the_page_break_without_replaying_the_old_reset() {
+        let mut blocks = Vec::new();
+        for index in 0..55 {
+            let label = format!("F{index:02}");
+            let text = serde_json::json!({"type":"text","text":label,"bold":true});
+            let mut runs = vec![text];
+            if index < 18 {
+                runs.push(serde_json::json!({
+                    "type":"equation",
+                    "script":"matrix{Q & Q # Q & Q # Q & Q # Q & Q}",
+                }));
+            }
+            blocks.push(serde_json::json!({"type":"paragraph","runs":runs}));
+        }
+        let doc = composed_equations_with_native_line_cache("pages", blocks);
+        let paragraphs = &doc.sections[0].paragraphs;
+        let reset = paragraphs
+            .windows(2)
+            .find_map(|pair| {
+                let previous = pair[0].line_segs.last()?;
+                let start = pair[1].line_segs.first()?;
+                if start.v_pos >= previous.v_pos
+                    || start.flags & 3 != 0
+                    || pair[1].header.break_type & 4 != 0
+                {
+                    return None;
+                }
+                let text: String = pair[1]
+                    .chars
+                    .iter()
+                    .filter_map(|ch| match ch {
+                        hwp_model::HwpChar::Text(ch) => Some(*ch),
+                        _ => None,
+                    })
+                    .collect();
+                text.strip_prefix('F')
+                    .and_then(|label| label.parse::<usize>().ok())
+            })
+            .expect("structural writer's unflagged automatic reset");
+        let page_def = paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| {
+                if let hwp_model::Control::SectionDef(def) = c {
+                    def.page
+                } else {
+                    None
+                }
+            })
+            .expect("page definition");
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let mut pages = std::collections::BTreeMap::new();
+        let bottom = (page_def.height.0 - page_def.margin_bottom.0 - page_def.margin_footer.0)
+            as f32
+            / 100.0;
+        for (page_index, page) in list.pages.iter().enumerate() {
+            for item in &page.items {
+                if let hwp_render::display::Item::Glyphs { y, run, .. } = item {
+                    assert!(
+                        *y + run.size_pt * 0.25 <= bottom + 0.05,
+                        "line exceeds the body bottom: page={page_index}, y={y}"
+                    );
+                    if let Some(label) = run
+                        .text
+                        .strip_prefix('F')
+                        .and_then(|v| v.parse::<usize>().ok())
+                    {
+                        assert!(
+                            pages.insert(label, page_index).is_none(),
+                            "a line appeared twice"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(pages.len(), 55, "all labels survive repagination");
+        let first_moved = pages
+            .iter()
+            .find_map(|(&line, &page)| (line < reset && page > pages[&0]).then_some(line))
+            .expect("a taller equation must move a line before the old page reset");
+        assert_eq!(
+            pages[&(reset - 1)],
+            pages[&reset],
+            "the stale reset must not eject the next paragraph"
+        );
+
+        let mut explicit = doc.clone();
+        // Exercise the explicit break immediately after the line that opened a new page.
+        // Keep the structural writer's cached coordinates to reproduce that exact transition.
+        let next = format!("F{:02}", first_moved + 1);
+        let target = explicit.sections[0]
+            .paragraphs
+            .iter_mut()
+            .find(|para| {
+                let text: String = para
+                    .chars
+                    .iter()
+                    .filter_map(|ch| match ch {
+                        hwp_model::HwpChar::Text(ch) => Some(*ch),
+                        _ => None,
+                    })
+                    .collect();
+                text == next
+            })
+            .expect("paragraph after the moved line");
+        target.header.break_type |= 0x04;
+        // A break before any content in the section must not make a blank page.
+        explicit.sections[0].paragraphs[0].header.break_type |= 0x04;
+        let explicit_layout = hwp_render::layout::layout_document(
+            &explicit,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let page_of = |label: &str| {
+            explicit_layout.pages.iter().position(|page| {
+                page.items.iter().any(|item| {
+                    matches!(item, hwp_render::display::Item::Glyphs { run, .. } if run.text == label)
+                })
+            }).unwrap_or_else(|| panic!("expected {label} after the break"))
+        };
+        let moved_label = format!("F{first_moved:02}");
+        assert!(
+            page_of(&next) > page_of(&moved_label),
+            "a dynamically opened page with content must still honor the next explicit break"
+        );
+        assert_eq!(page_of("F00"), 0, "no blank page before the first content");
+    }
+
+    #[test]
+    fn footnote_moves_with_the_cached_line_that_contains_its_anchor() {
+        let mut blocks = Vec::new();
+        for index in 0..55 {
+            let mut value = equation_test_line();
+            let runs = value["runs"].as_array_mut().unwrap();
+            runs[0]["text"] = format!("B{index:02}").into();
+            runs[2]["text"] = format!("A{index:02}").into();
+            blocks.push(value);
+        }
+        let mut doc = composed_equations_with_native_line_cache("footnotes", blocks);
+        let reference = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let moved = reference
+            .pages
+            .iter()
+            .skip(1)
+            .flat_map(|page| &page.items)
+            .find_map(|item| {
+                if let hwp_render::display::Item::Glyphs { run, .. } = item {
+                    run.text
+                        .strip_prefix('A')
+                        .and_then(|label| label.parse::<usize>().ok())
+                } else {
+                    None
+                }
+            })
+            .expect("a shifted line starts a new page");
+        let body_label = format!("B{moved:02}A{moved:02}");
+        let after_label = format!("A{moved:02}");
+        let note_input = hwp_convert::from_markdown("anchor[^1]\n\n[^1]: FootnoteOnly.\n");
+        let (anchor, control) =
+            note_input.sections[0]
+                .paragraphs
+                .iter()
+                .find_map(|p| {
+                    let anchor = p.chars.iter().find(|ch| matches!(
+                ch, hwp_model::HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"fn  "
+            ))?.clone();
+                    let control = p
+                        .controls
+                        .iter()
+                        .find(|control| {
+                            matches!(
+                                control, hwp_model::Control::Generic(g) if g.ctrl_id == *b"fn  "
+                            )
+                        })?
+                        .clone();
+                    Some((anchor, control))
+                })
+                .expect("note anchor and content");
+        let target = &mut doc.sections[0].paragraphs;
+        let index = target
+            .iter()
+            .position(|para| {
+                let value: String = para
+                    .chars
+                    .iter()
+                    .filter_map(|ch| {
+                        if let hwp_model::HwpChar::Text(ch) = ch {
+                            Some(*ch)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                value == body_label
+            })
+            .expect("target paragraph");
+        let para = &mut target[index];
+        let mut anchor = anchor;
+        if let hwp_model::HwpChar::ExtCtrl { ctrl_index, .. } = &mut anchor {
+            *ctrl_index = Some(para.controls.len() as u32);
+        }
+        para.chars.push(anchor);
+        para.controls.push(control);
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let found = |label: &str| -> Vec<usize> {
+            list.pages
+                .iter()
+                .enumerate()
+                .flat_map(|(page, list)| {
+                    list.items.iter().filter_map(move |item| match item {
+                        hwp_render::display::Item::Glyphs { run, .. }
+                            if run.text.contains(label) =>
+                        {
+                            Some(page)
+                        }
+                        _ => None,
+                    })
+                })
+                .collect()
+        };
+        let anchor_pages = found(&after_label);
+        assert_eq!(anchor_pages.len(), 1);
+        assert_eq!(
+            found("FootnoteOnly"),
+            anchor_pages,
+            "emit the note once on its anchor's page"
+        );
+    }
+
+    #[test]
+    fn native_cached_equation_reuses_saved_line_starts_and_moves_the_next_line() {
+        let mut multiline = equation_test_line();
+        multiline["runs"].as_array_mut().unwrap().extend([
+            serde_json::json!({"type":"line_break"}),
+            serde_json::json!({"type":"text","text":"Second"}),
+        ]);
+        let doc = composed_equations_with_native_line_cache(
+            "multiline",
+            vec![multiline, equation_test_text("AfterParagraph")],
+        );
+        assert!(
+            doc.sections[0].paragraphs.iter().any(|para| {
+                para.line_segs.len() >= 2 && para.controls.iter().any(|control| {
+                matches!(control, hwp_model::Control::Generic(g) if g.equation.is_some())
+            })
+            }),
+            "the structural output kept multiple saved lines"
+        );
+        let list = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let math = equation_test_bounds(&list, "Q");
+        let after = equation_test_bounds(&list, "After");
+        let second = equation_test_bounds(&list, "Second");
+        let after_para = equation_test_bounds(&list, "AfterParagraph");
+        assert!(
+            math[1] <= after[0] + 0.05,
+            "saved line must reserve horizontal advance"
+        );
+        assert!(
+            math[3] <= second[2] + 0.05,
+            "the following saved line must clear the equation"
+        );
+        assert!(
+            second[3] <= after_para[2] + 0.05,
+            "the next paragraph must clear the saved line"
+        );
+    }
+
+    #[test]
+    fn native_cached_equation_that_fits_keeps_text_positions() {
+        let mut doc = composed_equations_with_native_line_cache(
+            "adequate",
+            vec![equation_test_line(), equation_test_text("Next")],
+        );
+        let para = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .find(|para| {
+                para.controls.iter().any(|control| {
+                matches!(control, hwp_model::Control::Generic(g) if g.equation.is_some())
+            })
+            })
+            .unwrap();
+        // Issue #680 applies only when the stored band is short. Make it deliberately
+        // adequate without changing the native paragraph positions or its line starts.
+        para.line_segs[0].line_height = 8000;
+        para.line_segs[0].text_height = 8000;
+        para.line_segs[0].baseline_gap = 4500;
+        let mut no_equation = doc.clone();
+        for para in &mut no_equation.sections[0].paragraphs {
+            for control in &mut para.controls {
+                if let hwp_model::Control::Generic(g) = control {
+                    g.equation = None;
+                }
+            }
+        }
+        let render = |doc: &hwp_model::Document| {
+            hwp_render::layout::layout_document(
+                doc,
+                &mut hwp_render::FontStore::new(),
+                &mut hwp_render::RenderIssueAccumulator::new(),
+            )
+        };
+        let measured = render(&doc);
+        let reference = render(&no_equation);
+        for label in ["Before", "After", "Next"] {
+            let actual = equation_test_bounds(&measured, label);
+            let original = equation_test_bounds(&reference, label);
+            assert_eq!(
+                &actual[2..],
+                &original[2..],
+                "unchanged text band for {label}"
+            );
+        }
+        let math = equation_test_bounds(&measured, "Q");
+        let before = equation_test_bounds(&measured, "Before");
+        let after = equation_test_bounds(&measured, "After");
+        assert!(
+            before[1] <= math[0] + 0.05 && math[1] <= after[0] + 0.05,
+            "an adequate saved line still reserves the equation's width"
+        );
+    }
+
+    #[test]
+    fn native_overwide_equation_keeps_its_box_in_body_and_cell() {
+        for in_cell in [false, true] {
+            let mut line = equation_test_line();
+            line["runs"][0]["text"] = "B".into();
+            line["runs"][2]["text"] = "A".into();
+            let block = if in_cell {
+                serde_json::json!({
+                    "type":"table",
+                    "columns":[{"width_mm":100}],
+                    "rows":[{"cells":[{"blocks":[line]}]}],
+                })
+            } else {
+                line
+            };
+            let mut doc = composed_equations_with_native_line_cache(
+                &format!("overwide-{in_cell}"),
+                vec![block, equation_test_text("Next")],
+            );
+            let render = |doc: &hwp_model::Document| {
+                hwp_render::layout::layout_document(
+                    doc,
+                    &mut hwp_render::FontStore::new(),
+                    &mut hwp_render::RenderIssueAccumulator::new(),
+                )
+            };
+            let wide = equation_test_bounds(&render(&doc), "Q");
+            let natural_width = wide[1] - wide[0];
+            let narrowed = (natural_width * 76.0).round() as i32;
+            if in_cell {
+                let table = doc.sections[0]
+                    .paragraphs
+                    .iter_mut()
+                    .flat_map(|para| &mut para.controls)
+                    .find_map(|control| {
+                        if let hwp_model::Control::Table(table) = control {
+                            Some(table)
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("cached table cell");
+                let margins = table.cell_margins(&table.cells[0]);
+                let cell = &mut table.cells[0];
+                cell.width.0 = narrowed + i32::from(margins[0]) + i32::from(margins[1]);
+                for seg in &mut cell.paragraphs[0].line_segs {
+                    seg.seg_width = narrowed;
+                }
+            } else {
+                let page = doc.sections[0]
+                    .paragraphs
+                    .iter_mut()
+                    .flat_map(|para| &mut para.controls)
+                    .find_map(|control| {
+                        if let hwp_model::Control::SectionDef(def) = control {
+                            def.page.as_mut()
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("body page definition");
+                page.width.0 = page.margin_left.0 + page.margin_right.0 + narrowed;
+                for para in &mut doc.sections[0].paragraphs {
+                    if para.controls.iter().any(|control| {
+                        matches!(
+                            control, hwp_model::Control::Generic(g) if g.equation.is_some()
+                        )
+                    }) {
+                        for seg in &mut para.line_segs {
+                            seg.seg_width = narrowed;
+                        }
+                    }
+                }
+            }
+            let layout = render(&doc);
+            let before = equation_test_bounds(&layout, "B");
+            let after = equation_test_bounds(&layout, "A");
+            let math = equation_test_bounds(&layout, "Q");
+            assert!(
+                ((math[1] - math[0]) - natural_width).abs() < 0.05,
+                "natural equation size survives the narrow band (cell={in_cell})"
+            );
+            assert!(
+                before[3] <= math[2] + 0.05 && math[3] <= after[2] + 0.05,
+                "over-wide equation gets its own line (cell={in_cell}): {before:?} {math:?} {after:?}"
+            );
+        }
+    }
+
     const MINIMAL_SPEC: &str = r#"{
       "version": "1.0",
       "sections": [{

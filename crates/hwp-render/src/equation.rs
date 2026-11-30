@@ -405,6 +405,35 @@ impl EqBox {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_box(width: f32) -> Self {
+        let mut result = Self::empty();
+        result.width = width;
+        result.ascent = 7.0;
+        result.descent = 4.0;
+        result.rule(0.0, width, 0.0, 10.0);
+        result
+    }
+
+    /// Keep a measured box inside an adequate saved line without moving its text baseline.
+    pub(crate) fn fit_saved_line(&mut self, ascent: f32, descent: f32) {
+        if self.ascent + self.descent > ascent + descent {
+            return;
+        }
+        let shift = (self.ascent - ascent).max(0.0) - (self.descent - descent).max(0.0);
+        if shift == 0.0 {
+            return;
+        }
+        for (_, _, y) in &mut self.runs {
+            *y += shift;
+        }
+        for (path, _) in &mut self.strokes {
+            translate_path(path, 0.0, shift);
+        }
+        self.ascent -= shift;
+        self.descent += shift;
+    }
+
     fn place(&mut self, child: Self, x: f32, y: f32) {
         self.runs.extend(
             child
@@ -697,6 +726,25 @@ pub(crate) fn typeset_equation(
     };
     let mut result = typesetter.layout(&tree, size);
     result.color = equation.text_color;
+    result
+}
+
+/// Render-only sizing is established for authored inline equations with both dimensions absent.
+pub(crate) fn needs_inline_measurement(equation: &Equation) -> bool {
+    equation.inline && equation.width == 0 && equation.height == 0
+}
+
+/// Measure an unsized equation using its stored base unit and the regular equation typesetter.
+pub(crate) fn measure_inline(
+    store: &mut FontStore,
+    doc: &Document,
+    equation: &Equation,
+    anchor: u32,
+) -> EqBox {
+    let mut result = typeset_equation(store, doc, equation, 12.0);
+    for (run, ..) in &mut result.runs {
+        run.start_wchar = anchor;
+    }
     result
 }
 
