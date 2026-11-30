@@ -3574,6 +3574,19 @@ fn json_picture_settings_are_written_or_refused_without_creating_a_file() {
             Some(settings)
         );
     }
+    let complete = std::fs::read_to_string(&json).unwrap();
+    let group_start = complete.find("\"picture_settings\"").unwrap();
+    let field = complete[group_start..].find("\"flow_with_text\"").unwrap() + group_start;
+    let comma = complete[field..].find(',').unwrap() + field;
+    let mut partial = complete;
+    partial.replace_range(field..=comma, "");
+    let partial_json = temp("position-settings-authoring-partial.json");
+    std::fs::write(&partial_json, partial).unwrap();
+    let out = temp("position-settings-authoring-partial.hwp");
+    let (outcome, diagnostic) = new_outcome(&partial_json, &out);
+    assert_eq!(outcome, NewOutcome::Refused);
+    assert!(!out.exists());
+    assert!(diagnostic.contains("flow_with_text"), "{diagnostic}");
     for (name, inline) in [("inline", true), ("unmeasured", false)] {
         let mut changed = measured.clone();
         let p = body_picture(&mut changed);
