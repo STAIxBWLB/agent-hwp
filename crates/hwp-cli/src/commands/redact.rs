@@ -407,7 +407,8 @@ fn redact_metadata_part(
 }
 
 /// False when an HWPX package names or holds a package document other than
-/// `Contents/content.hpf`. That document could hold its own properties.
+/// `Contents/content.hpf`. That document could hold its own properties. `BinData/` holds the
+/// user's own files, so a file there counts only when `container.xml` names it.
 fn is_only_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<bool> {
     const CONTAINER: &str = "META-INF/container.xml";
     if format == FileFormat::Hwp5 {
@@ -417,7 +418,9 @@ fn is_only_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<bool
     let entries = package.entries()?;
     let other = entries.iter().any(|entry| {
         let name = entry.name.to_ascii_lowercase();
-        (name.ends_with(".hpf") || name.ends_with(".opf")) && entry.name != HWPX_METADATA
+        (name.ends_with(".hpf") || name.ends_with(".opf"))
+            && !name.starts_with("bindata/")
+            && entry.name != HWPX_METADATA
     });
     if other || !entries.iter().any(|entry| entry.name == CONTAINER) {
         return Ok(false);

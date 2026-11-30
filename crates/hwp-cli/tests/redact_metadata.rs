@@ -522,6 +522,17 @@ fn refuses_an_unrecognized_metadata_part() {
     hwpx::patch::replace_entry(&input, "META-INF/container.xml", listed.as_bytes()).unwrap();
     assert_refused(&input, &dir, KIND);
 
+    // An attached file counts only when it is listed as the package document.
+    std::fs::copy(&hwpx, &input).unwrap();
+    rewrite_zip(&input, |_, text| text, &[("BinData/guide.opf", "<a/>")]);
+    let output = dir.join("attached.hwpx");
+    for mode in ["--metadata", "--metadata-only"] {
+        ok(redact(&input, &output, &[mode]).0, mode);
+    }
+    let listed = container.replacen(HPF, "BinData/guide.opf", 1);
+    hwpx::patch::replace_entry(&input, "META-INF/container.xml", listed.as_bytes()).unwrap();
+    assert_refused(&input, &dir, KIND);
+
     type Edit = fn(&mut Vec<u8>);
     let edits: [(&str, Edit); 10] = [
         ("another string type", |s| {
