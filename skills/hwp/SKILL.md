@@ -157,6 +157,10 @@ syntax (used by `fill`, `slots` and the template tools).
     name written there, or in the title, subject, keywords or description, matches no detector
     and stays too, so check those fields yourself. An author that is already `hwp-cli` (the
     value `ahwp` writes to HWPX when there is no author) is left alone.
+  - Embedded images and attached files keep their own metadata, such as where a photo was taken
+    or who wrote an attached document. Clean them before inserting them. In HWPX, the only
+    properties are those in `Contents/content.hpf`; another document inside the package may keep
+    its own.
   - A file with memos, change-tracking authors or document history is refused, because they can
     hold names this command cannot clear. Remove them from a copy in Hancom, then run it again.
   - A file whose properties are stored in a form `ahwp` doesn't recognize is refused
