@@ -334,7 +334,8 @@
         "page_range_paragraph_rounded": { "$ref": "#/$defs/lossCount" },
         "paragraph_range_tag_unrepresentable": { "$ref": "#/$defs/lossCount" },
         "picture_control_removed": { "$ref": "#/$defs/lossCount" },
-        "section_border_fill_ref_unresolvable": { "$ref": "#/$defs/lossCount" }
+        "section_border_fill_ref_unresolvable": { "$ref": "#/$defs/lossCount" },
+        "text_wrap_unrepresentable": { "$ref": "#/$defs/lossCount" }
       }
     },
     "receiptShortString": {

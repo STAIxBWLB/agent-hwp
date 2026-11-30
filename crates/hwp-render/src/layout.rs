@@ -3190,7 +3190,7 @@ fn layout_para_objects(
                         // Rule B20 (#633): a floating picture sits at its relation frame plus its
                         // alignment and the Picture's own offsets, against the top-level anchor
                         // paragraph even inside a cell or a text box. Every probe picture was
-                        // IN_FRONT_OF_TEXT (wrap 5), so only that mode is placed this way and
+                        // IN_FRONT_OF_TEXT, so only that mode is placed this way and
                         // takes no room in the flow (neither the picture nor its caption moves
                         // the cursor); every other wrap mode keeps the previous flow
                         // reservation until measured. Without a placement or anchor frames the
@@ -3198,7 +3198,7 @@ fn layout_para_objects(
                         let float_pos = (!pic.treat_as_char)
                             .then_some(())
                             .and(pic.placement.as_ref())
-                            .filter(|p| p.text_wrap == 5)
+                            .filter(|p| p.text_wrap == hwp_model::TextWrap::InFrontOfText)
                             .zip(crate::gso::anchor_frames());
                         // A floating picture's bottom caption is laid out once, here, because its
                         // height sets the vertical extent; the same items are placed below.
@@ -3698,8 +3698,8 @@ fn layout_para_objects(
                     let height = dimension(placement.height, 120.0);
                     let (left, top) = if placement.treat_as_char {
                         (x, object_y)
-                    } else if let Some(frames) =
-                        crate::gso::anchor_frames().filter(|_| placement.text_wrap == 5)
+                    } else if let Some(frames) = crate::gso::anchor_frames()
+                        .filter(|_| placement.text_wrap == hwp_model::TextWrap::InFrontOfText)
                     {
                         // Rule B20 (#633): probe chart frames (PARA and PAGE, LEFT/TOP,
                         // IN_FRONT_OF_TEXT) land at the relation frame plus the offset, like

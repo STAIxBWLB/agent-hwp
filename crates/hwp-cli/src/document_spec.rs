@@ -2691,7 +2691,7 @@ impl<'a> BlockCompiler<'a> {
                 width: column_widths.iter().sum(),
                 height: 1700_i32.saturating_mul(i32::try_from(rows.len()).unwrap_or(i32::MAX)),
                 out_margins: [0; 4],
-                text_wrap: 0,
+                text_wrap: hwp_model::TextWrap::Square,
             }),
             attr: 0,
             rows: u16::try_from(rows.len()).expect("validated table rows"),

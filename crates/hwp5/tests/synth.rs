@@ -1693,3 +1693,77 @@ fn synthesized_floating_picture_keeps_its_relations() {
         (1, 2, 2, 1)
     );
 }
+
+/// Rule B20 (#633): an HWPX text wrap reaches the HWP5 object-common attribute as the code
+/// Hancom writes for it, and reads back as the same mode. Expected words are the ones Hancom
+/// saved for PARA/PARA TOP/LEFT pictures, with this picture's relation bits.
+#[test]
+fn synthesized_floating_picture_writes_hancom_wrap_codes() {
+    use hwp_model::TextWrap;
+    let png = {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend([0, 0, 0, 13]);
+        png.extend(b"IHDR");
+        png.extend(16u32.to_be_bytes());
+        png.extend(16u32.to_be_bytes());
+        png.extend([0u8; 8]);
+        png
+    };
+    let dir = std::env::temp_dir().join(format!("hwp5-float-wrap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.png"), &png).unwrap();
+    for (wrap, code) in [
+        (TextWrap::Square, 0u32),
+        (TextWrap::TopAndBottom, 1),
+        (TextWrap::BehindText, 2),
+        (TextWrap::InFrontOfText, 3),
+    ] {
+        let mut doc = hwp_convert::from_markdown_with(
+            "![alt](f.png)\n",
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&dir),
+                preset: None,
+                ..Default::default()
+            },
+        );
+        for control in doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+        {
+            if let hwp_model::Control::Picture(picture) = control {
+                picture.treat_as_char = false;
+                picture.placement = Some(hwp_model::GsoPlacement {
+                    vert_rel_to: 2,
+                    horz_rel_to: 3,
+                    text_wrap: wrap,
+                    ..Default::default()
+                });
+            }
+        }
+        let out = tmp(&format!("float_wrap_{code}.hwp"));
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let mut c = hwp5::Hwp5Container::open(&out).unwrap();
+        let bt = c.read_record_stream("/BodyText/Section0").unwrap();
+        let attr = all_records(&bt, 0x47)
+            .into_iter()
+            .find(|d| d.len() >= 8 && &d[..4] == b" osg")
+            .map(|d| u32::from_le_bytes([d[4], d[5], d[6], d[7]]))
+            .expect("picture CTRL_HEADER");
+        assert_eq!(
+            (attr >> 21) & 0x7,
+            code,
+            "{wrap:?} must be written as Hancom's code {code} (attr {attr:#010x})"
+        );
+        let reread = hwp5::read_document(&out).unwrap().document;
+        let got = reread.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                hwp_model::Control::Picture(pic) => pic.placement.as_ref().map(|p| p.text_wrap),
+                _ => None,
+            });
+        assert_eq!(got, Some(wrap), "{wrap:?} must read back");
+    }
+}

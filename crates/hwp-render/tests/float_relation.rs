@@ -8,6 +8,7 @@ use hwp_model::{
     BinRef, BinStream, BorderFillId, Caption, CaptionDirection, CaptionSide, Cell, Chart,
     ChartData, ChartKind, ChartLegend, ChartSeries, Control, Document, GenericControl,
     GsoPlacement, HwpUnit, PageDef, Paragraph, ParagraphList, Picture, ShapeGeom, ShapeKind, Table,
+    TextWrap,
 };
 use hwp_render::display::Item;
 use hwp_render::{FontStore, RenderIssueAccumulator};
@@ -24,7 +25,7 @@ fn placement(vert_rel_to: u8, horz_rel_to: u8, vert_align: u8, horz_align: u8) -
         vert_offset: 1000,
         horz_offset: 1000,
         // Every probe picture was IN_FRONT_OF_TEXT.
-        text_wrap: 5,
+        text_wrap: TextWrap::InFrontOfText,
         ..Default::default()
     }
 }
@@ -514,10 +515,10 @@ fn bottom_aligned_picture_rises_by_its_bottom_caption() {
 
 #[test]
 fn a_wrapping_picture_keeps_the_flow_reservation() {
-    // Only IN_FRONT_OF_TEXT was measured. A TOP_AND_BOTTOM (3) picture keeps the previous
+    // Only IN_FRONT_OF_TEXT was measured. A TOP_AND_BOTTOM picture keeps the previous
     // behaviour: it flows at the anchor and pushes the following content down.
     let mut p = placement(1, 1, 2, 2);
-    p.text_wrap = 3;
+    p.text_wrap = TextWrap::TopAndBottom;
     let (x, y, f) = body_picture(p);
     close(
         (x, y),
@@ -613,7 +614,7 @@ fn a_wrapping_chart_keeps_its_raw_offsets() {
     // its offsets are read as page coordinates (10, 10 pt), not resolved against PAGE.
     let mut doc = document();
     let mut p = placement(1, 1, 0, 0);
-    p.text_wrap = 3;
+    p.text_wrap = TextWrap::TopAndBottom;
     p.width = 20000;
     p.height = 12000;
     doc.sections[0].paragraphs[0]
@@ -676,7 +677,7 @@ fn marker_paragraph(doc: &mut Document, color: u32) -> Paragraph {
 
 /// A document whose first paragraph holds a captioned PAGE TOP picture with `wrap`, or no
 /// picture, followed by a paragraph with a green marker table.
-fn captioned_then_marker(wrap: Option<u8>) -> Document {
+fn captioned_then_marker(wrap: Option<TextWrap>) -> Document {
     let mut doc = document();
     if let Some(wrap) = wrap {
         let cap_para = marker_paragraph(&mut doc, 0x00ff_0000);
@@ -718,7 +719,7 @@ fn a_floating_picture_and_its_caption_leave_the_following_content_in_place() {
             .expect("following marker")
     };
     let without = marker_y(&captioned_then_marker(None));
-    let with = marker_y(&captioned_then_marker(Some(5)));
+    let with = marker_y(&captioned_then_marker(Some(TextWrap::InFrontOfText)));
     assert!(
         (with - without).abs() < 0.02,
         "the following marker moved from {without} to {with}"
@@ -731,7 +732,7 @@ fn a_floating_bottom_caption_is_laid_out_once() {
     // time to place it would charge its display items twice. The smallest display-item budget
     // the wrapping (flow) picture fits in must also fit the floating one, which draws the same
     // items.
-    let fits = |wrap: u8, limit: usize| {
+    let fits = |wrap: TextWrap, limit: usize| {
         let mut store = FontStore::new_isolated();
         let mut warns = RenderIssueAccumulator::new();
         warns.set_display_item_limit(limit);
@@ -743,10 +744,88 @@ fn a_floating_bottom_caption_is_laid_out_once() {
         !warns.display_item_budget_exceeded()
     };
     let need = (1..10_000)
-        .find(|&limit| fits(3, limit))
+        .find(|&limit| fits(TextWrap::TopAndBottom, limit))
         .expect("the flow picture fits some budget");
     assert!(
-        fits(5, need),
+        fits(TextWrap::InFrontOfText, need),
         "the floating picture exceeds the {need}-item budget the flow picture fits"
     );
+}
+
+/// A picture read from HWP5 with Hancom's IN_FRONT_OF_TEXT code (3) is placed by rule B20;
+/// our placement-less default word (code 5, no measured meaning) keeps main's flow position.
+#[test]
+fn an_hwp5_front_of_text_picture_is_placed_by_its_frame() {
+    let dir = std::env::temp_dir().join(format!("float-rel-hwp5-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0,
+        0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 13, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0, 5, 0, 1, 0xFF, 0x0B, 0x7C, 0x45,
+        0x8F, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let written = |pl: Option<GsoPlacement>, name: &str| {
+        let mut doc = document();
+        doc.bin_streams[0].data = png.clone();
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"gso ",
+            payload: Vec::new(),
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        let mut pic = picture(placement(1, 1, 0, 0));
+        pic.placement = pl;
+        para.controls.push(Control::Picture(pic));
+        let out = dir.join(name);
+        hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+        let mut back = hwp5::read_document(&out).unwrap().document;
+        for p in &mut back.sections[0].paragraphs {
+            p.line_segs.clear();
+        }
+        let attr = back.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                Control::Picture(p) => Some(u32::from_le_bytes([
+                    p.common_data[0],
+                    p.common_data[1],
+                    p.common_data[2],
+                    p.common_data[3],
+                ])),
+                _ => None,
+            })
+            .expect("picture");
+        (back, attr)
+    };
+    // PAGE/PAGE LEFT/TOP IN_FRONT_OF_TEXT: written with Hancom's code 3.
+    let (front, attr) = written(Some(placement(1, 1, 0, 0)), "front.hwp");
+    assert_eq!(
+        attr >> 21 & 0x7,
+        3,
+        "Hancom's IN_FRONT_OF_TEXT code ({attr:#010x})"
+    );
+    let f = frames(&front);
+    close(
+        image_origin(&front),
+        (f[2] + 10.0, f[3] + 10.0),
+        "HWP5 code 3",
+    );
+    // No placement: the writer's default word 0x04aa4310 (code 5) keeps main's flow position,
+    // the same place a placement-less picture takes.
+    let (default, attr) = written(None, "default.hwp");
+    assert_eq!(attr, hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    let mut flow_doc = document();
+    let mut bare = picture(placement(1, 1, 0, 0));
+    bare.placement = None;
+    flow_doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(bare));
+    close(
+        image_origin(&default),
+        image_origin(&flow_doc),
+        "code 5 keeps the flow position",
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

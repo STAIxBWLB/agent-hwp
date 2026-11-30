@@ -1124,15 +1124,17 @@ fn horz_rel_to_code(s: Option<&str>) -> u8 {
     }
 }
 
-/// HWPX textWrap -> hwp5 code (§4.3.9.1 table 70 bits 21-23).
-fn text_wrap_code(s: Option<&str>) -> u8 {
+/// OWPML `textWrap` -> the named text wrap (rule B20, #633). An absent or unknown value
+/// reads as SQUARE, the OWPML default.
+pub(crate) fn text_wrap_code(s: Option<&str>) -> hwp_model::TextWrap {
+    use hwp_model::TextWrap;
     match s {
-        Some("TIGHT") => 1,
-        Some("THROUGH") => 2,
-        Some("TOP_AND_BOTTOM") => 3,
-        Some("BEHIND_TEXT") => 4,
-        Some("IN_FRONT_OF_TEXT") => 5,
-        _ => 0, // SQUARE
+        Some("TIGHT") => TextWrap::Tight,
+        Some("THROUGH") => TextWrap::Through,
+        Some("TOP_AND_BOTTOM") => TextWrap::TopAndBottom,
+        Some("BEHIND_TEXT") => TextWrap::BehindText,
+        Some("IN_FRONT_OF_TEXT") => TextWrap::InFrontOfText,
+        _ => TextWrap::Square,
     }
 }
 

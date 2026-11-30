@@ -2225,19 +2225,28 @@ fn patch_picture_extras_fx(
 }
 
 /// The object-common attribute the writer synthesizes for a picture without native
-/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310); one that
-/// carries a `placement` (an HWPX `hp:pos`) keeps its relations, alignment and text wrap
-/// instead, so its offsets stay measured from the same frame (rule B20, #633; §4.3.9.1
-/// table 70 bits 3-12 and 21-23).
+/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310, unchanged
+/// from before #633: its wrap bits read as code 5, which has no measured meaning). One that
+/// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment (§4.3.9.1
+/// table 70 bits 3-12) and its text wrap in Hancom's codes (bits 21-23, see
+/// [`crate::body_text::text_wrap_code`]). A wrap with no measured HWP5 code (TIGHT,
+/// THROUGH) is written as SQUARE and reported by [`synth_pictures_para`] (rule B20, #633).
 fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     if picture.treat_as_char {
         return 0x042a_6001;
     }
-    let base = (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21); // = 0x04aa4310
+    let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR;
+    debug_assert_eq!(
+        base,
+        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21)
+    );
     match &picture.placement {
         Some(p) => {
+            // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored
+            // for both on save, and the caller reports the substitution.
+            let wrap = crate::body_text::text_wrap_code(p.text_wrap).unwrap_or(0);
             (base & !0x1ff8 & !(0x7 << 21))
-                | (u32::from(p.text_wrap & 0x7) << 21)
+                | (wrap << 21)
                 | (u32::from(p.vert_rel_to & 0x3) << 3)
                 | (u32::from(p.vert_align & 0x7) << 5)
                 | (u32::from(p.horz_rel_to & 0x3) << 8)
@@ -2954,13 +2963,26 @@ fn synth_pictures_para(
                 // non-overlap defect). Set PARA bits (vertRelTo=2<<3, horzRelTo=3<<8) to match HWPX
                 // D1 PARA placement and offset semantics.
                 //
-                // Set wrapping (bits21-23) to IN_FRONT_OF_TEXT=5. The sample's 0x040a6000 wrap=0
-                // (SQUARE) pushes body text away and prevents overlap (section 4.3.9.1, D2 hardware
-                // defect: seal shifted right). Cross-checked the value scheme with genuine annual
-                // attr 0x046a4000 -> wrap=3 (TOP_AND_BOTTOM). Also clear bit13 (restrict to body
+                // Set wrapping (bits21-23) to code 5, kept unchanged: GM-7 records Hancom opening
+                // this seal. The sample's 0x040a6000 wrap=0 (SQUARE) pushes body text away and
+                // prevents overlap (D2 hardware defect: seal shifted right). Hancom-saved pairs
+                // later showed its codes are 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT,
+                // 3 IN_FRONT_OF_TEXT (genuine annual attr 0x046a4000 is 3 = IN_FRONT_OF_TEXT,
+                // not TOP_AND_BOTTOM as first read), so code 5 has no measured meaning (#633).
+                // Also clear bit13 (restrict to body
                 // area), since the specification says it overrides overlap-allowed bit14. This
                 // mirrors HWPX floating-picture output fixed to IN_FRONT_OF_TEXT.
                 let attr = generated_picture_attr(p);
+                if p.placement.as_ref().is_some_and(|placement| {
+                    crate::body_text::text_wrap_code(placement.text_wrap).is_none()
+                }) {
+                    warnings.loss(
+                        PreservationCode::TextWrapUnrepresentable,
+                        PreservationResourceKind::Control,
+                        PreservationDisposition::Unrepresentable,
+                        1,
+                    );
+                }
                 // Preserve offsets even for treat_as_char. Genuine body logos retain
                 // vertOffset=68401 with treatAsChar=1; zeroing it moves the logo to the upper-left
                 // and overlaps body text.

@@ -148,7 +148,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   A floating picture used to flow at its anchor like an inline one, and a floating chart used its
   raw offsets as page coordinates. A picture inside a table cell or a text box follows its body
   paragraph, as in Hancom. Reading and writing HWPX, and converting HWPX to HWP5, now keep a
-  floating picture's relations and alignment, which used to fall back to paragraph-relative
+  floating picture's relations and alignment, which used to fall back to paragraph-relative.
+  A floating picture's text wrap now crosses HWP5 and HWPX in the codes Hancom writes
+  (SQUARE, top and bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and
+  an unknown HWP wrap code written to HWPX, become a measured mode and are reported as
+  `text_wrap_unrepresentable`, which `--strict` refuses
   (rule B20, [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG

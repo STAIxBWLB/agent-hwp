@@ -212,8 +212,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   anchor paragraph's `FloatFrames` (PAPER sheet, PAGE body box, COLUMN column, PARA anchor
   paragraph, with LEFT/TOP, CENTER and RIGHT/BOTTOM alignment for pictures). Only LEFT/TOP was
   measured for charts; other chart alignments use the same code but are not measured yet. An
-  IN_FRONT_OF_TEXT picture takes no room in the flow, and neither does its caption; other wrap
-  modes keep the flow position. Inside
+  IN_FRONT_OF_TEXT picture (the named `TextWrap::InFrontOfText`, HWP5 code 3) takes no room in the
+  flow, and neither does its caption; other wrap modes, and HWP5 codes with no measured meaning
+  such as the writer's placement-less default (code 5), keep the flow position. Inside
   a table cell or a text box it still resolves against the body anchor paragraph (rule B20).
 - **Text box (gso with paragraph_lists)**: positioned by `gso::parse_gso_box`. With `treat_as_char()`
   it uses the flow position (inline); otherwise `(horz_offset, vert_offset)` is page-absolute

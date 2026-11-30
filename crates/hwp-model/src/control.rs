@@ -233,17 +233,45 @@ pub struct GsoPlacement {
     pub height: i32,
     /// 바깥 여백 (왼/오른/위/아래).
     pub out_margins: [u16; 4],
-    /// Text wrap as the HWP5 attribute code (bits 21-23, §4.3.9.1 table 70): 0 SQUARE,
-    /// 1 TIGHT, 2 THROUGH, 3 TOP_AND_BOTTOM, 4 BEHIND_TEXT, 5 IN_FRONT_OF_TEXT.
+    /// How body text wraps around the object, by name; each format maps its own encoding.
     ///
     /// Filled by: the HWPX picture and chart readers (`textWrap` start-tag attribute) and the
-    /// HWP5 picture reader. Tables, equations and every synthesizing constructor leave it 0.
-    /// Used by: layout (rule B20 resolves picture and chart offsets only for 5), the HWP5
-    /// picture attribute synthesis and the HWPX picture writer. The semantic signature keeps
-    /// it, except that it zeroes it for a chart whose wrapper is exactly the one the HWPX
-    /// writer generates (always TOP_AND_BOTTOM).
+    /// HWP5 picture reader (object-common attribute bits 21-23). Tables, equations and every
+    /// synthesizing constructor leave the default. Used by: layout (rule B20 resolves picture
+    /// and chart offsets only for [`TextWrap::InFrontOfText`]), the HWP5 picture attribute
+    /// synthesis and the HWPX picture writer. The semantic signature keeps it, except that it
+    /// resets it for a chart whose wrapper is exactly the one the HWPX writer generates.
     #[serde(default)]
-    pub text_wrap: u8,
+    pub text_wrap: TextWrap,
+}
+
+/// The exact HWP5 object-common attribute word the HWP5 writer synthesizes for a floating
+/// picture without a placement: PARA/PARA, TOP/LEFT, wrap code 5 (unchanged from before #633;
+/// GM-7 records Hancom opening it). Recognizers compare against this constant and never
+/// rebuild it from a placement, because a re-read derives the placement from the same word.
+pub const HWP5_GENERATED_FLOATING_PICTURE_ATTR: u32 = 0x04aa_4310;
+
+/// Text wrap mode of a floating object (rule B20, #633).
+///
+/// The four named modes are established by Hancom-saved files. Each HWP5 code comes from
+/// object-common attribute bits 21-23 paired with the HWPX `textWrap` of the same object:
+/// SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3. TOP_AND_BOTTOM is also in a
+/// genuine HWP/HWPX pair; the other three come from Hancom resaves of our probes. TIGHT and
+/// THROUGH are OWPML names with no measured HWP5 code (Hancom stored both as SQUARE), and HWP5
+/// codes 4-7 have no measured meaning: those are kept as read and never treated as a named mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextWrap {
+    #[default]
+    Square,
+    TopAndBottom,
+    BehindText,
+    InFrontOfText,
+    /// OWPML `TIGHT`: no measured HWP5 code.
+    Tight,
+    /// OWPML `THROUGH`: no measured HWP5 code.
+    Through,
+    /// An HWP5 code 4-7 with no measured meaning, kept as read.
+    Hwp5Code(u8),
 }
 
 impl GsoPlacement {

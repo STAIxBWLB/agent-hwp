@@ -1479,6 +1479,17 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
     }
 }
 
+/// True when a picture read from HWP5 carries exactly the HWP5 writer's placement-less
+/// floating default word ([`hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR`]). Main wrote such
+/// a picture as IN_FRONT_OF_TEXT, so it is not a reported wrap loss (rule B20, #633).
+fn is_hwp5_default_floating_picture(pic: &hwp_model::Picture) -> bool {
+    !pic.treat_as_char
+        && pic.common_data.get(..4).is_some_and(|b| {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
+        })
+}
+
 /// Hancom macOS reads the chart data from the package path in chartIDRef.
 fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
     let placement = &chart.placement;
@@ -2406,14 +2417,27 @@ fn write_picture(
             horz_rel_to: 3,
             ..Default::default()
         });
-        // No placement keeps the writer's IN_FRONT_OF_TEXT stamp convention.
+        // No placement keeps the writer's IN_FRONT_OF_TEXT stamp convention (rule B20, #633).
+        // An HWP5 wrap code with no measured meaning gets that stamp too and is reported,
+        // except our own placement-less HWP5 default, which main wrote the same way.
         let wrap = match pic.placement.as_ref().map(|p| p.text_wrap) {
-            Some(0) => "SQUARE",
-            Some(1) => "TIGHT",
-            Some(2) => "THROUGH",
-            Some(3) => "TOP_AND_BOTTOM",
-            Some(4) => "BEHIND_TEXT",
-            _ => "IN_FRONT_OF_TEXT",
+            Some(hwp_model::TextWrap::Square) => "SQUARE",
+            Some(hwp_model::TextWrap::Tight) => "TIGHT",
+            Some(hwp_model::TextWrap::Through) => "THROUGH",
+            Some(hwp_model::TextWrap::TopAndBottom) => "TOP_AND_BOTTOM",
+            Some(hwp_model::TextWrap::BehindText) => "BEHIND_TEXT",
+            Some(hwp_model::TextWrap::Hwp5Code(_)) => {
+                if !is_hwp5_default_floating_picture(pic) {
+                    report.loss(
+                        PreservationCode::TextWrapUnrepresentable,
+                        PreservationResourceKind::Control,
+                        PreservationDisposition::Unrepresentable,
+                        1,
+                    );
+                }
+                "IN_FRONT_OF_TEXT"
+            }
+            Some(hwp_model::TextWrap::InFrontOfText) | None => "IN_FRONT_OF_TEXT",
         };
         let (vrel, hrel, valign, halign) = (
             vert_rel_to_name(placement.vert_rel_to),
