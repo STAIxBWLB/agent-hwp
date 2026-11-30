@@ -1,30 +1,34 @@
-//! The `.hwp` check for floating picture placements in JSON IR (rule B20, #633).
+//! The output check for floating picture placements in JSON IR (rule B20, #633).
 //!
-//! `new` runs it before writing `.hwp`. For every floating picture with `placement: Some` it
-//! works out the header `.hwp` will hold for that picture, then applies one rule: the header
-//! must read back as that placement. Where the header comes from depends on the picture:
+//! `new --from <JSON IR>` runs [`check_document`] once, before anything is written, for the
+//! output format it writes. It first refuses placement values no reader produces
+//! ([`hwp_convert::picture_placement_check`]: relations and alignments outside the named
+//! ranges, and an `{"Hwp5Code": n}` that is not the picture's own stored code). It then
+//! applies one rule to every floating picture with `placement: Some`: what the output will
+//! hold for that picture must read back as that placement.
 //!
-//! - **Inside a control kept as raw records** (`GenericControl::raw_children`: a header,
-//!   footer, footnote, endnote, shape, text box or other object read from `.hwp`): the writer
-//!   emits those records unchanged and does not read the JSON children. The records are parsed
-//!   the way `.hwp` writes them, read by the normal HWP5 reader (`hwp5::body_text::read_raw_control`, which may return a Picture or Table) and the pictures are
-//!   compared by position: a picture with a `placement` is refused when its position holds no
-//!   matching picture, which a placement edit or an added, removed or reordered picture can
-//!   cause; pictures without a placement never are (added ones are not written, as on main).
-//!   The picture's JSON `common_data` is not consulted, since the writer
-//!   does not read it there.
-//! - **Native, outside one** (`extras` non-empty): the writer emits the stored header with the
-//!   offsets patched and the placement applied (`hwp_model::control::hwp5_picture_header`, the
-//!   function the writer calls). A header that is empty, shorter than its fixed part or marked
-//!   inline reads back with no placement and is refused. TIGHT/THROUGH reach the writer, which
-//!   stores SQUARE and reports it. An edit must not make a header that is not ahwp's default
-//!   identical to it, which would hide its wrap code from a later conversion.
-//! - **Synthesized** (`extras` empty, outside a raw container): the writer builds the whole
-//!   header from the placement, so nothing is refused here.
+//! - **Inside a control the writer copies as is** (`.hwp`: `GenericControl::raw_children`, a
+//!   header, footer, footnote, endnote, shape, text box or other object read from `.hwp`;
+//!   `.hwpx`: `hwpx_raw_xml` where the HWPX writer copies it, see
+//!   `hwpx::write::section::writes_hwpx_raw_xml`): the copied source is read back by the
+//!   format's normal reader (`hwp5::body_text::read_raw_control`,
+//!   `hwpx::read::section::read_raw_run_object`), its pictures are listed with the same
+//!   visitor and compared by position. A picture with a `placement` is refused when its
+//!   position holds no matching picture, which a placement edit or an added, removed or
+//!   reordered picture can cause; a picture without one never is (an added picture is not
+//!   written, as on main). The picture's JSON `common_data` is not consulted there.
+//! - **`.hwp`, read from `.hwp`, outside such a control** (`extras` non-empty): the writer emits
+//!   the stored header with the offsets patched and the placement applied
+//!   (`hwp_model::control::hwp5_picture_header`, which the writer calls too). A header that is
+//!   empty, shorter than its fixed part or marked inline holds no placement and is refused.
+//!   TIGHT/THROUGH reach the writer, which stores SQUARE and reports it. An edit must not make
+//!   a header that is not ahwp's default identical to it, which would hide its wrap code from
+//!   a later conversion.
+//! - **Otherwise** the writer builds the placement from the JSON, so nothing is refused here.
 //!
-//! A picture whose `placement` is missing is never refused: a missing placement means "use the
-//! raw word", as in JSON exported by 2.1.1. Only wrap, relations and alignment are compared;
-//! offsets and size live on the picture.
+//! A missing `placement` is never refused: it means "use the raw word", as in JSON exported by
+//! 2.1.1. Only wrap, relations and alignment are compared; offsets and size live on the
+//! picture.
 
 use hwp_model::{Control, Document, GenericControl, GsoPlacement, Paragraph, Picture, TextWrap};
 
@@ -80,50 +84,90 @@ fn with_hwpx_step(refusal: &str, wrap: TextWrap) -> String {
     }
 }
 
+const RAW_HWPX_REFUSAL: &str = ".hwpx 출력은 그 개체의 원래 HWPX XML을 그대로 쓰므로, \
+     그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
+     해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
+
 const DEFAULT_HEADER_REFUSAL: &str = "JSON IR의 떠 있는 그림 배치(placement) 편집이 그림의 개체 공통 헤더를 ahwp의 기본 헤더와 똑같게 만들어, \
      이후 변환에서 그 배치 코드를 보고할 수 없게 됩니다. \
      해결: 그 그림의 placement를 원래 값으로 되돌리거나, \"text_wrap\"을 \"InFrontOfText\" 같은 이름 있는 배치 방식으로 바꾸세요";
 
-/// Refuses a document with a floating picture whose `placement` `.hwp` output cannot hold.
-pub fn check_document(doc: &Document) -> Result<(), String> {
+/// The output format `new` writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Hwp,
+    Hwpx,
+}
+
+/// Refuses JSON IR whose floating picture placement the output cannot hold (module docs).
+pub fn check_document(doc: &Document, output: Output) -> Result<(), String> {
+    hwp_convert::picture_placement_check::check_document(doc)?;
     for section in &doc.sections {
-        check_paragraphs(&section.paragraphs)?;
+        check_paragraphs(&section.paragraphs, output)?;
     }
     Ok(())
 }
 
-/// Walks the document outside raw-kept controls; each outermost raw-kept control is checked
-/// against its records as a whole.
-fn check_paragraphs(paragraphs: &[Paragraph]) -> Result<(), String> {
+/// Walks the document outside copied controls; each outermost copied control is checked
+/// against what the output will hold for it, as a whole.
+fn check_paragraphs(paragraphs: &[Paragraph], output: Output) -> Result<(), String> {
     for control in paragraphs.iter().flat_map(|p| &p.controls) {
         match control {
             Control::Picture(p) => {
-                check_picture(p)?;
+                if output == Output::Hwp {
+                    check_picture(p)?;
+                }
                 if let Some(caption) = &p.caption {
-                    check_paragraphs(&caption.paragraphs)?;
+                    check_paragraphs(&caption.paragraphs, output)?;
                 }
             }
             Control::Table(t) => {
                 for cell in &t.cells {
-                    check_paragraphs(&cell.paragraphs)?;
+                    check_paragraphs(&cell.paragraphs, output)?;
                 }
                 if let Some(caption) = &t.caption {
-                    check_paragraphs(&caption.paragraphs)?;
+                    check_paragraphs(&caption.paragraphs, output)?;
                 }
             }
-            Control::Generic(g) if !g.raw_children.is_empty() => check_raw_control(g)?,
             Control::Generic(g) => {
+                if let Some(written) = written_pictures(g, output) {
+                    compare(g, &written, output)?;
+                    continue;
+                }
                 for list in &g.paragraph_lists {
-                    check_paragraphs(&list.paragraphs)?;
+                    check_paragraphs(&list.paragraphs, output)?;
                 }
                 if let Some(caption) = &g.caption {
-                    check_paragraphs(&caption.paragraphs)?;
+                    check_paragraphs(&caption.paragraphs, output)?;
                 }
             }
             Control::SectionDef(_) => {}
         }
     }
     Ok(())
+}
+
+/// The pictures the output will hold for a control it copies as is, listed in document order,
+/// or `None` when the writer builds the control from the IR. Unreadable sources list none.
+fn written_pictures(g: &GenericControl, output: Output) -> Option<Vec<Listed>> {
+    let controls = match output {
+        Output::Hwp if !g.raw_children.is_empty() => vec![hwp5::body_text::read_raw_control(
+            g.ctrl_id,
+            &g.data,
+            &g.raw_children,
+        )],
+        Output::Hwpx => {
+            let in_ctrl = hwpx::write::section::writes_hwpx_raw_xml(g)?;
+            let raw = g.hwpx_raw_xml.as_deref()?;
+            hwpx::read::section::read_raw_run_object(raw, in_ctrl)
+        }
+        Output::Hwp => return None,
+    };
+    let mut out = Vec::new();
+    for control in &controls {
+        list_control(control, &mut Vec::new(), &mut out);
+    }
+    Some(out)
 }
 
 /// A picture outside raw-kept controls. Inline pictures are skipped (no writer reads their
@@ -160,16 +204,11 @@ struct Listed {
     containers: Vec<[u8; 4]>,
 }
 
-fn check_raw_control(g: &GenericControl) -> Result<(), String> {
-    // The outermost control is read back the normal way (`parse_control`), so it may come back
-    // as a Picture or Table; its pictures are then listed with the same visitor. A SectionDef
-    // (or anything unreadable) lists none, so only placed pictures are refused.
-    let written = hwp5::body_text::read_raw_control(g.ctrl_id, &g.data, &g.raw_children);
+/// One comparison for both formats: each placed floating JSON picture in `g` must find a
+/// floating picture with the same placement at its position in `written`.
+fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(), String> {
     let mut in_json = Vec::new();
     list_generic(g, &mut vec![g.ctrl_id], &mut in_json);
-    // The outermost control's own ID counts for both lists' advice; JSON is listed as a Generic.
-    let mut in_records = Vec::new();
-    list_control(&written, &mut Vec::new(), &mut in_records);
     for (i, picture) in in_json.iter().enumerate() {
         let Some(placement) = picture
             .placement
@@ -179,21 +218,22 @@ fn check_raw_control(g: &GenericControl) -> Result<(), String> {
             continue;
         };
         // Compared by position only: a picture added or removed without a placement changes
-        // nothing here (the records are written as they are, as on main), and a placed picture
-        // is refused only when its position no longer holds a matching picture.
-        let kept = in_records.get(i).is_some_and(|r| {
-            // Raw records hold exactly what they hold: a TIGHT/THROUGH edit cannot reach
-            // them either, so the comparison is exact.
+        // nothing here (the source is written as it is, as on main), and a placed picture is
+        // refused only when its position no longer holds a matching picture. The copied
+        // source holds exactly what it holds, so the comparison is exact.
+        let kept = written.get(i).is_some_and(|r| {
             !r.treat_as_char && r.placement.as_ref().map(key) == Some(key(placement))
         });
-        if !kept {
-            let note_like = picture.containers.iter().all(|id| NOTE_LIKE.contains(id));
-            return Err(if note_like {
-                with_hwpx_step(RAW_NOTE_REFUSAL, placement.text_wrap)
-            } else {
-                RAW_OBJECT_REFUSAL.to_string()
-            });
+        if kept {
+            continue;
         }
+        return Err(match output {
+            Output::Hwpx => RAW_HWPX_REFUSAL.to_string(),
+            Output::Hwp if picture.containers.iter().all(|id| NOTE_LIKE.contains(id)) => {
+                with_hwpx_step(RAW_NOTE_REFUSAL, placement.text_wrap)
+            }
+            Output::Hwp => RAW_OBJECT_REFUSAL.to_string(),
+        });
     }
     Ok(())
 }

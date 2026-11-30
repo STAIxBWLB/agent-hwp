@@ -438,10 +438,11 @@ pub fn execute(
     }
 
     // Rule B20 (#633): refuse, before anything is written, a floating picture whose JSON
-    // placement the `.hwp` header cannot hold (see `raw_picture_placement`).
-    if write_hwp && matches!(input_kind, InputKind::Json) {
-        crate::commands::raw_picture_placement::check_document(&doc)
-            .map_err(|e| anyhow::anyhow!(e))?;
+    // placement the output cannot hold (see `raw_picture_placement`).
+    if matches!(input_kind, InputKind::Json) {
+        use crate::commands::raw_picture_placement::{Output, check_document};
+        let output = if write_hwp { Output::Hwp } else { Output::Hwpx };
+        check_document(&doc, output).map_err(|e| anyhow::anyhow!(e))?;
     }
 
     // The direct HWP5 official-numbering record has evidence for one

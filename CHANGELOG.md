@@ -144,7 +144,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   name, keeps that previous output instead of an invented value; an HWP wrap code with no HWPX name
   is still reported then, for a picture that keeps its native HWP records (without them or a
   placement, both writers ignore the raw header, as on main). An edited picture offset now also
-  survives saving to HWP. The text wrap crosses formats in the codes Hancom writes (SQUARE, top and
+  survives saving to HWP, for inline pictures too (their placement bits are never changed). The text wrap crosses formats in the codes Hancom writes (SQUARE, top and
   bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and an unknown HWP wrap
   code written to HWPX, become a measured mode and are reported as `text_wrap_unrepresentable`,
   which `--strict` refuses with advice on keeping the wrap or accepting the change (for `new --from`
@@ -161,8 +161,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   document whose floating picture now keeps its placement no longer matches the document's
   structural fingerprint: run discovery and make the plan again. An edited wrap, relation or
   alignment on a picture read from `.hwp` now reaches `.hwp` output (it used to be ignored there),
-  and `new --from` refuses JSON IR whose floating picture holds a relation or alignment outside the
-  named values, or an `{"Hwp5Code": n}` that is not the picture's own stored code 4-7, instead of
+  and `new --from` refuses, before writing either format, JSON IR whose floating picture holds a
+  relation or alignment outside the named values (commands that only read JSON IR still load it), or an `{"Hwp5Code": n}` that is not the picture's own stored code 4-7, instead of
   writing it as another wrap. Before writing `.hwp`, `new` also refuses a floating picture whose
   `placement` the written header cannot hold: an edit inside a header, footer, note, shape, text
   box or other object read from `.hwp`, or an added, removed or reordered picture there that moves
@@ -170,7 +170,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   restore the `placement`, or for headers, footers and notes write `.hwpx`, again unless the wrap is an `Hwp5Code`), a picture read from `.hwp` whose
   header is inline, empty or too short (restore it, or write `.hwpx` unless its wrap is an
   `Hwp5Code`, which `.hwpx` refuses too), and an edit that would make
-  a picture's header identical to ahwp's default one (restore it, or use a named wrap). Rendering
+  a picture's header identical to ahwp's default one (restore it, or use a named wrap). `.hwpx` output
+  refuses the same kind of edit inside an object it copies from its original HWPX XML, such as
+  `hp:container` (undo and restore). Rendering
   is unchanged (rule B20,
   [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 

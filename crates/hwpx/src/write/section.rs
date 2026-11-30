@@ -19,6 +19,42 @@ use crate::write::templates::{color_attr, esc};
 // HWP5 range-tag record id (한글문서파일형식 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
 
+/// How the section writer emits a Generic whose `hwpx_raw_xml` is set (rule B20, #633),
+/// following its match arms in order: `Some(in_ctrl)` when the captured XML is copied as is
+/// (a memo `fieldBegin` inside `<hp:ctrl>`, a chart capture, or the final pass-through arm,
+/// e.g. `hp:container`), `None` when an earlier arm writes the control from the IR. The `.hwpx`
+/// check in `new` uses this to know which pictures `.hwpx` output takes from the raw XML.
+pub fn writes_hwpx_raw_xml(g: &hwp_model::GenericControl) -> Option<bool> {
+    g.hwpx_raw_xml.as_ref()?;
+    let id = &g.ctrl_id;
+    if id == b"cold" || id == b"head" || id == b"foot" {
+        return None;
+    }
+    if *id == *b"%unk" && hwp_convert::memo_raw_ids(g).is_some() {
+        return Some(true);
+    }
+    if hwp_convert::field::is_memo_anchor(g)
+        || hwp_convert::field::is_field_ctrl_id(id)
+        || id == b"bokm"
+        || (id == b"pgnp" && g.data.len() >= 12)
+        || (id == b"pghd" && g.data.len() >= 4)
+        || (id == b"nwno" && g.data.len() >= 6)
+        || id == b"atno"
+        || id == b"gso "
+        || id == b"fn  "
+        || id == b"en  "
+    {
+        return None;
+    }
+    if g.chart.is_some() {
+        return Some(false);
+    }
+    if g.equation.is_some() {
+        return None;
+    }
+    Some(false)
+}
+
 /// 동봉할 바이너리(이미지) 수집기.
 #[derive(Default)]
 pub struct BinCollector {

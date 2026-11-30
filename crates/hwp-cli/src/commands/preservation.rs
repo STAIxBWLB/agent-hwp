@@ -262,8 +262,10 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 ///   create that format and `convert` it without strict. JSON holding both kinds has no such
 ///   format: setting the TIGHT/THROUGH pictures' `"text_wrap"` to `"Square"` lets `.hwp` keep
 ///   the codes 4-7 (with or without `common_data`), and a later non-strict `convert` reaches
-///   `.hwpx`. No other command that writes `.hwp` or `.hwpx` reads JSON IR (`cat` reads it but
-///   writes neither), and `--toc` takes Markdown only. A picture with neither `extras` nor
+///   `.hwpx`. No other command writes `.hwp` or `.hwpx` from JSON IR: `cat`, `render` and `edit`
+///   load it, but `edit` cannot write from it (it needs a source `.hwp` or `.hwpx`), and
+///   `convert`, `split`, `merge` and `fill` (CLI and MCP) refuse it as input. `--toc` takes
+///   Markdown only. A picture with neither `extras` nor
 ///   `placement` never raises it: both writers ignore its raw header, as on main (see
 ///   `hwp5_wrap_loss` in the HWPX writer). The advice also warns that following it to `.hwp`
 ///   can lose an image when a picture read from `.hwp` and a synthesized one share it (#702).

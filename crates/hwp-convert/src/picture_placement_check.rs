@@ -1,8 +1,10 @@
-//! The read-time check for a floating picture's placement in JSON IR (rule B20, #633).
+//! The value check for a floating picture's placement in JSON IR (rule B20, #633).
 //!
 //! Every wrap, relation and alignment in a floating picture's `placement` must be written as
 //! given, reported as a loss, or refused here. The writers handle the first two; this check
-//! refuses the values no reader produces, so they never reach a writer that would mask them:
+//! refuses the values no reader produces, so they never reach a writer that would mask them.
+//! `new` runs it before writing either format. `from_json` does not, so commands that only
+//! read JSON IR (`cat`, `render`, ...) still load it, as on main:
 //! - relations and alignments outside [`hwp_model::control::picture_relations_named`];
 //! - `Hwp5Code(n)` unless it is a code kept as read: n is 4-7, the picture still has its native
 //!   HWP records (`extras`) and bits 21-23 of its own `common_data` word are n.

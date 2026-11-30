@@ -2861,3 +2861,225 @@ fn an_hwp5_code_refusal_offers_only_the_restore_step() {
     assert!(!err.contains(".hwpx"), "no .hwpx step for Hwp5Code: {err}");
     hwp_outcome(&original, "code6-hdr-restored").unwrap();
 }
+
+// ── Rule B20 (#633): `.hwpx` copies a captured object (e.g. `hp:container`) from its raw XML,
+//    so the same position rule applies to the pictures in it. ──
+
+const RAW_HWPX: &str = "그 개체의 원래 HWPX XML을 그대로 쓰므로";
+
+/// The `<hp:pic>` element a `.hwpx` save holds for a floating picture with this wrap.
+fn hwpx_pic_xml(wrap: TextWrap, name: &str) -> String {
+    let out = temp(&format!("{name}.hwpx"));
+    hwpx::write::write_document_with_report(&document(Site::Body, Some(wrap)), &out).unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").unwrap(), &mut xml)
+        .unwrap();
+    let start = xml.find("<hp:pic ").unwrap();
+    let end = xml[start..].find("</hp:pic>").unwrap() + start + "</hp:pic>".len();
+    xml[start..end].to_string()
+}
+
+/// A JSON document holding an `hp:container` read from `.hwpx`: its raw XML holds a subList
+/// with the given pictures, and the reader built its `paragraph_lists` from that XML.
+fn hwpx_container_document(pics: &[String]) -> Document {
+    let body: String = pics
+        .iter()
+        .map(|p| format!("<hp:p paraPrIDRef=\"0\" styleIDRef=\"0\"><hp:run charPrIDRef=\"0\">{p}</hp:run></hp:p>"))
+        .collect();
+    let raw = format!(
+        "<hp:container id=\"1\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"IN_FRONT_OF_TEXT\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" groupLevel=\"0\"><hp:sz width=\"2000\" widthRelTo=\"ABSOLUTE\" height=\"2000\" heightRelTo=\"ABSOLUTE\" protect=\"0\"/><hp:pos treatAsChar=\"0\" affectLSpacing=\"0\" flowWithText=\"1\" allowOverlap=\"1\" holdAnchorAndSO=\"0\" vertRelTo=\"PARA\" horzRelTo=\"PARA\" vertAlign=\"TOP\" horzAlign=\"LEFT\" vertOffset=\"0\" horzOffset=\"0\"/><hp:subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"TOP\">{body}</hp:subList></hp:container>"
+    );
+    let section = format!(
+        "<hs:sec xmlns:hs=\"s\" xmlns:hp=\"p\"><hp:p paraPrIDRef=\"0\" styleIDRef=\"0\"><hp:run charPrIDRef=\"0\">{raw}</hp:run></hp:p></hs:sec>"
+    );
+    let (read, _) = hwpx::read::section::parse_section(&section).unwrap();
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    doc.bin_streams.push(BinStream {
+        name: "wrap-image".to_string(),
+        data: PNG.to_vec(),
+    });
+    let container = read.paragraphs[0]
+        .controls
+        .iter()
+        .find(|c| matches!(c, Control::Generic(g) if g.hwpx_raw_xml.is_some()))
+        .expect("the container keeps its raw XML")
+        .clone();
+    push_control(&mut doc.sections[0].paragraphs[0], 11, *b"cont", container);
+    doc
+}
+
+fn container_list(doc: &mut Document) -> &mut Vec<Paragraph> {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Generic(g) if g.hwpx_raw_xml.is_some() => {
+                Some(&mut g.paragraph_lists[0].paragraphs)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn hwpx_outcome(doc: &Document, name: &str) -> Result<(), String> {
+    let json = json_ir(doc, &format!("{name}.json"));
+    let out = temp(&format!("{name}.hwpx"));
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    if ok {
+        assert!(out.exists(), "{all}");
+        Ok(())
+    } else {
+        assert!(!out.exists(), "a refusal publishes nothing: {all}");
+        Err(all)
+    }
+}
+
+/// A placement edit on a picture inside an `hp:container` copied from raw XML is refused for
+/// `.hwpx`, with only the restore step; restoring publishes.
+#[test]
+fn an_edited_placement_inside_a_raw_hwpx_container_is_refused() {
+    let pic = hwpx_pic_xml(TextWrap::Square, "hcont-pic");
+    let original = hwpx_container_document(std::slice::from_ref(&pic));
+    let placed: Vec<_> = pictures(&original)
+        .iter()
+        .map(|p| p.placement.as_ref().map(|p| p.text_wrap))
+        .collect();
+    assert_eq!(
+        placed,
+        [Some(TextWrap::Square)],
+        "the reader lists the nested picture"
+    );
+    let mut doc = original.clone();
+    if let Control::Picture(p) = &mut container_list(&mut doc)[0].controls[0] {
+        p.placement.as_mut().unwrap().text_wrap = TextWrap::BehindText;
+    }
+    let err = hwpx_outcome(&doc, "hcont-edit").unwrap_err();
+    assert!(err.contains(RAW_HWPX), "{err}");
+    assert!(
+        err.contains(LIST_EDIT_STEP) && err.contains("원래 값으로 되돌리세요"),
+        "{err}"
+    );
+    assert!(!err.contains("출력하세요"), "no other format step: {err}");
+    hwpx_outcome(&original, "hcont-restored").expect("restoring publishes");
+}
+
+/// Guards: unedited JSON, JSON without `placement`, and a placementless picture added at the
+/// end of the container still publish to `.hwpx`.
+#[test]
+fn guard_unedited_raw_hwpx_container_json_publishes() {
+    let pic = hwpx_pic_xml(TextWrap::Square, "hcont-g-pic");
+    let original = hwpx_container_document(std::slice::from_ref(&pic));
+    hwpx_outcome(&original, "hcont-g-unedited").unwrap();
+    let mut doc = original.clone();
+    if let Control::Picture(p) = &mut container_list(&mut doc)[0].controls[0] {
+        p.placement = None;
+    }
+    hwpx_outcome(&doc, "hcont-g-none").unwrap();
+    let mut doc = original;
+    let mut added = picture_paragraph(None);
+    if let Control::Picture(p) = &mut added.controls[0] {
+        p.placement = None;
+    }
+    container_list(&mut doc).push(added);
+    hwpx_outcome(&doc, "hcont-g-added").unwrap();
+}
+
+/// Guard: the local `.hwpx` fixtures, exported to JSON unedited, pass the `.hwpx` check.
+#[test]
+fn guard_unedited_hwpx_fixture_json_passes_the_hwpx_check() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hwpx");
+    if fixture_skip::fixture_missing(&dir.join("minimal.hwpx")) {
+        return;
+    }
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "hwpx") {
+            continue;
+        }
+        let Ok(read) = hwpx::read_document(&path) else {
+            continue;
+        };
+        let json = hwp_convert::to_json(&read.document, true, true).unwrap();
+        let jpath = temp(&format!("hfixture-{checked}.json"));
+        let out = temp(&format!("hfixture-{checked}.hwpx"));
+        std::fs::write(&jpath, json).unwrap();
+        let (ok, all) = run(&[
+            "new".as_ref(),
+            "--from".as_ref(),
+            jpath.as_os_str(),
+            "-o".as_ref(),
+            out.as_os_str(),
+        ]);
+        let refused = !ok && (all.contains(RAW_HWPX) || all.contains("JSON IR의 떠 있는 그림"));
+        assert!(
+            !refused,
+            "fixture {checked}: unedited JSON is refused by the .hwpx check"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+/// Commands that only read JSON IR (`cat`, `render`) still load an out-of-range placement, as
+/// on main; `new` refuses the same JSON for both formats.
+#[test]
+fn reading_commands_accept_an_out_of_range_placement_and_new_refuses_it() {
+    let mut doc = document(Site::Body, Some(TextWrap::Square));
+    body_picture(&mut doc)
+        .placement
+        .as_mut()
+        .unwrap()
+        .vert_rel_to = 3;
+    let json = json_ir(&doc, "oor.json");
+    let (ok, all) = run(&["cat".as_ref(), json.as_os_str()]);
+    assert!(ok, "cat loads it: {all}");
+    // An SVG render draws no text glyph from the anchor paragraph that needs a font to load
+    // the document; only success is asserted, never output.
+    let svg = temp("oor.svg");
+    let (ok, all) = run(&[
+        "render".as_ref(),
+        json.as_os_str(),
+        "--format".as_ref(),
+        "svg".as_ref(),
+        "-o".as_ref(),
+        svg.as_os_str(),
+    ]);
+    assert!(ok, "render loads it: {all}");
+    for ext in ["hwp", "hwpx"] {
+        let (outcome, all) = new_outcome(&json, &temp(&format!("oor.{ext}")));
+        assert_eq!(outcome, NewOutcome::RefusedOnRead, "{ext}: {all}");
+    }
+}
+
+/// An inline picture read from `.hwp` with an edited offset: only bytes 4-11 of its header
+/// change (the offsets); the placement bits and everything else stay. Main kept every byte.
+#[test]
+fn an_edited_inline_offset_changes_only_the_offset_bytes() {
+    let mut doc = native_body_document("inline-off");
+    let p = body_picture(&mut doc);
+    p.treat_as_char = true;
+    p.common_data[0] |= 1;
+    let before = p.common_data.clone();
+    p.vert_offset += 1234;
+    p.horz_offset -= 567;
+    let (v, h) = (p.vert_offset, p.horz_offset);
+    hwp_outcome(&doc, "inline-off").unwrap();
+    let back = hwp5::read_document(&temp("inline-off.hwp"))
+        .unwrap()
+        .document;
+    let after = pictures(&back)[0].common_data.clone();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(&after[4..8], &v.to_le_bytes(), "vertical offset written");
+    assert_eq!(&after[8..12], &h.to_le_bytes(), "horizontal offset written");
+    assert_eq!(&after[..4], &before[..4], "attribute word unchanged");
+    assert_eq!(&after[12..], &before[12..], "the rest unchanged");
+}

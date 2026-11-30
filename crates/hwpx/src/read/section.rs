@@ -140,6 +140,27 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
     Ok((section, warnings))
 }
 
+/// Reads a run-level object captured in `GenericControl::hwpx_raw_xml` back the way the
+/// HWPX writer emits it (rule B20, #633): `in_ctrl` wraps it in `<hp:ctrl>` (the memo
+/// `fieldBegin` capture), otherwise it sits directly in a run. The normal paragraph reader
+/// parses it, so the controls returned are what a `.hwpx` output gives back. Unreadable XML
+/// gives none.
+pub fn read_raw_run_object(raw: &str, in_ctrl: bool) -> Vec<Control> {
+    let xml = if in_ctrl {
+        format!("<hp:p><hp:run><hp:ctrl>{raw}</hp:ctrl></hp:run></hp:p>")
+    } else {
+        format!("<hp:p><hp:run>{raw}</hp:run></hp:p>")
+    };
+    match parse_section(&xml) {
+        Ok((section, _)) => section
+            .paragraphs
+            .into_iter()
+            .flat_map(|p| p.controls)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Consumes one hp:p element.
 fn parse_paragraph(
     reader: &mut XmlReader<'_>,
