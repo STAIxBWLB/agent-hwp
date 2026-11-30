@@ -2208,7 +2208,7 @@ fn an_edited_placement_inside_a_raw_container_is_refused_for_hwp() {
             "{site:?}: {all}"
         );
         assert!(
-            all.contains("원래 값으로 되돌리거나") && all.contains(".hwpx로 출력"),
+            all.contains("원래 값으로 되돌리세요") && all.contains("또는 같은 JSON을 .hwpx로 출력"),
             "{site:?}: both next steps: {all}"
         );
 
@@ -2396,7 +2396,7 @@ fn a_native_picture_whose_header_cannot_hold_its_placement_is_refused_for_hwp() 
         let err = hwp_outcome(&doc, &format!("{name}-edit")).expect_err(tag);
         assert!(err.contains(NO_HEADER), "{tag}: {err}");
         assert!(
-            err.contains("원래 값으로 되돌리거나") && err.contains(".hwpx로 출력"),
+            err.contains("원래 값으로 되돌리세요") && err.contains("또는 같은 JSON을 .hwpx로 출력"),
             "{tag}: both next steps: {err}"
         );
         // Step 1: the original picture publishes to .hwp.
@@ -2695,4 +2695,169 @@ fn a_picture_added_at_the_front_of_a_raw_container_is_refused() {
     );
     assert!(err.contains(".hwpx로 출력"), "{err}");
     hwp_outcome(&original, "add-front-undone").expect("undoing the list edit publishes");
+}
+
+// ── Rule B20 (#633): the outermost raw-kept control is read back the normal way, and the
+//    `.hwpx` step is offered only when `.hwpx` keeps the picture's wrap. ──
+
+/// The section's top-level PARA_HEADER records of a `.hwp`, as stored.
+fn section_paragraph_records(path: &std::path::Path) -> Vec<hwp_model::OpaqueRecord> {
+    let mut container = hwp5::Hwp5Container::open(path).unwrap();
+    let section = container.body_sections()[0].clone();
+    let bytes = container.read_record_stream(&section).unwrap();
+    let scan = hwp5::record::scan_stream(&bytes, hwp5::record::ScanMode::Strict).unwrap();
+    scan.roots.iter().map(hwp5::doc_info::to_opaque).collect()
+}
+
+fn find_gso(records: &[hwp_model::OpaqueRecord]) -> Option<hwp_model::OpaqueRecord> {
+    records.iter().find_map(|r| {
+        if r.tag == hwp5::record::tag::CTRL_HEADER && r.data.starts_with(b" osg") {
+            Some(r.clone())
+        } else {
+            find_gso(&r.children)
+        }
+    })
+}
+
+/// Codex's case: JSON holds an outer `gso ` as a Generic with raw records that, read the normal
+/// way, are a Picture (SQUARE) whose caption holds a second floating picture (BEHIND_TEXT).
+/// Listed as a forced Generic, the caption picture would sit at position 0; read normally the
+/// outer picture is there. A JSON caption picture with the BEHIND_TEXT placement matches only
+/// the forced reading, so it is refused.
+#[test]
+fn a_raw_gso_that_reads_as_a_picture_is_compared_the_normal_way() {
+    // Records: a native SQUARE picture node, and a body paragraph holding a BEHIND_TEXT one.
+    let (_, _) = to_hwp(
+        &document(Site::Body, Some(TextWrap::Square)),
+        "gso-pic-a.hwp",
+    );
+    let (_, _) = to_hwp(
+        &document(Site::Body, Some(TextWrap::BehindText)),
+        "gso-pic-b.hwp",
+    );
+    let outer = find_gso(&section_paragraph_records(&temp("gso-pic-a.hwp"))).unwrap();
+    let inner_para = section_paragraph_records(&temp("gso-pic-b.hwp"))
+        .into_iter()
+        .find(|r| find_gso(std::slice::from_ref(r)).is_some())
+        .unwrap();
+    // A caption LIST_HEADER (table 71: paragraph count 1, then the 22-byte caption prefix)
+    // followed by that paragraph, placed first among the picture's children.
+    let mut caption_header = vec![0u8; 34];
+    caption_header[..4].copy_from_slice(&1i32.to_le_bytes());
+    let mut raw = vec![
+        hwp_model::OpaqueRecord {
+            tag: hwp5::record::tag::LIST_HEADER,
+            data: caption_header,
+            children: Vec::new(),
+        },
+        inner_para,
+    ];
+    raw.extend(outer.children.clone());
+
+    // The reader, on those records, gives a Picture with a caption picture.
+    let read = hwp5::body_text::read_raw_control(*b"gso ", &outer.data[4..], &raw);
+    let Control::Picture(outer_pic) = &read else {
+        panic!("the records read as a Picture: {read:?}")
+    };
+    let caption_pic = pictures_in(&outer_pic.caption.as_ref().expect("a caption").paragraphs);
+    assert_eq!(
+        caption_pic
+            .first()
+            .and_then(|p| p.placement.as_ref())
+            .map(|p| p.text_wrap),
+        Some(TextWrap::BehindText)
+    );
+
+    // JSON: the outer control as a Generic holding only the caption picture, with BEHIND_TEXT.
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    let mut g = generic(
+        *b"gso ",
+        outer.data[4..].to_vec(),
+        vec![picture_with(named(
+            caption_pic[0].placement.as_ref().unwrap().vert_rel_to,
+            caption_pic[0].placement.as_ref().unwrap().horz_rel_to,
+            caption_pic[0].placement.as_ref().unwrap().vert_align,
+            caption_pic[0].placement.as_ref().unwrap().horz_align,
+            TextWrap::BehindText,
+        ))],
+    );
+    g.raw_children = raw;
+    push_control(
+        &mut doc.sections[0].paragraphs[0],
+        11,
+        *b"gso ",
+        Control::Generic(g),
+    );
+    let err = hwp_outcome(&doc, "gso-pic").unwrap_err();
+    assert!(err.contains(RAW_OBJECT), "{err}");
+}
+
+fn pictures_in(paragraphs: &[Paragraph]) -> Vec<Picture> {
+    paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Picture(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `.hwpx` step is left out when the refused picture's wrap is `{"Hwp5Code": n}` (`.hwpx`
+/// refuses that too): in a header, and for a native header that cannot hold the placement.
+/// Each restore step then publishes.
+#[test]
+fn an_hwp5_code_refusal_offers_only_the_restore_step() {
+    let set_code = |p: &mut Picture, code: u32, rel: u8| {
+        let mut word = u32::from_le_bytes(p.common_data[..4].try_into().unwrap());
+        word = (word & !(0x7 << 21)) | (code << 21);
+        p.common_data[..4].copy_from_slice(&word.to_le_bytes());
+        let mut placement = named(rel, 3, 0, 0, TextWrap::Hwp5Code(code as u8));
+        placement.horz_rel_to = 3;
+        p.placement = Some(placement);
+    };
+
+    // In a header: the nested picture claims code 6 (its common_data agrees), relation PAPER,
+    // while the header's records still hold SQUARE.
+    let original = raw_container_document(RawSite::Header, "code6-note");
+    let mut doc = original.clone();
+    fn first_picture(paragraphs: &mut [Paragraph]) -> Option<&mut Picture> {
+        for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            match control {
+                Control::Picture(p) => return Some(p),
+                Control::Generic(g) => {
+                    for l in &mut g.paragraph_lists {
+                        if let Some(p) = first_picture(&mut l.paragraphs) {
+                            return Some(p);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    set_code(
+        first_picture(&mut doc.sections[0].paragraphs).unwrap(),
+        6,
+        0,
+    );
+    let err = hwp_outcome(&doc, "code6-note").unwrap_err();
+    assert!(err.contains(RAW_NOTE), "{err}");
+    assert!(err.contains("원래 값으로 되돌리세요"), "{err}");
+    assert!(!err.contains(".hwpx"), "no .hwpx step for Hwp5Code: {err}");
+    hwp_outcome(&original, "code6-note-restored").unwrap();
+
+    // A native header marked inline with code 6 stored.
+    let original = native_body_document("code6-hdr");
+    let mut doc = original.clone();
+    let p = body_picture(&mut doc);
+    p.treat_as_char = false;
+    set_code(p, 6, 1);
+    p.common_data[0] |= 1;
+    let err = hwp_outcome(&doc, "code6-hdr").unwrap_err();
+    assert!(err.contains(NO_HEADER), "{err}");
+    assert!(err.contains("원래 값으로 되돌리세요"), "{err}");
+    assert!(!err.contains(".hwpx"), "no .hwpx step for Hwp5Code: {err}");
+    hwp_outcome(&original, "code6-hdr-restored").unwrap();
 }

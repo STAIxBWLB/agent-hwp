@@ -167,8 +167,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `placement` the written header cannot hold: an edit inside a header, footer, note, shape, text
   box or other object read from `.hwp`, or an added, removed or reordered picture there that moves
   a placed picture off its position (written from its original records; undo the list edit and
-  restore the `placement`, or for headers, footers and notes write `.hwpx`), a picture read from `.hwp` whose
-  header is inline, empty or too short (restore it, or write `.hwpx`), and an edit that would make
+  restore the `placement`, or for headers, footers and notes write `.hwpx`, again unless the wrap is an `Hwp5Code`), a picture read from `.hwp` whose
+  header is inline, empty or too short (restore it, or write `.hwpx` unless its wrap is an
+  `Hwp5Code`, which `.hwpx` refuses too), and an edit that would make
   a picture's header identical to ahwp's default one (restore it, or use a named wrap). Rendering
   is unchanged (rule B20,
   [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
