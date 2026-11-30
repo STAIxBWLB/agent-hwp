@@ -1120,3 +1120,57 @@ fn hwp_compose_with_header_and_footer_passes_its_self_check() {
         let _ = std::fs::remove_file(&spec_path);
     }
 }
+
+#[test]
+fn hwp_compose_sized_equation_passes_semantic_verification() {
+    assert_hwp_compose_equation("sized", Some((35, 8)));
+}
+
+#[test]
+fn hwp_compose_unsized_equation_passes_semantic_verification() {
+    assert_hwp_compose_equation("unsized", None);
+}
+
+fn assert_hwp_compose_equation(label: &str, size: Option<(u32, u32)>) {
+    let script = "a^2 + b^2 = c^2";
+    let mut equation = serde_json::json!({"type": "equation", "script": script});
+    if let Some((width, height)) = size {
+        equation["width_mm"] = width.into();
+        equation["height_mm"] = height.into();
+    }
+    let spec = serde_json::json!({
+        "version": "1.0",
+        "sections": [{"blocks": [{"type": "paragraph", "runs": [equation]}]}],
+    });
+    let spec_path = temp(&format!("equation-{label}.json"));
+    std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let output = temp(&format!("equation-{label}.hwp"));
+    let result = hwp()
+        .arg("compose")
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .expect("run compose");
+    assert!(
+        result.status.success(),
+        "{label} equation must pass HWP compose verification: {}",
+        String::from_utf8_lossy(&result.stderr),
+    );
+    let reread = hwp5::read_document(&output).unwrap().document;
+    let equation = reread.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .expect("native EQEDIT control");
+    assert_eq!(equation.script, script);
+    assert!(equation.inline);
+    let mm_to_hwp =
+        |mm: u32| (f64::from(mm) / 25.4 * f64::from(hwp_model::HwpUnit::PER_INCH)).round() as i32;
+    let expected = size.map_or((0, 0), |(w, h)| (mm_to_hwp(w), mm_to_hwp(h)));
+    assert_eq!((equation.width, equation.height), expected);
+}
