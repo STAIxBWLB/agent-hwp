@@ -2224,6 +2224,27 @@ fn patch_picture_extras_fx(
     p.data[69] = contrast.clamp(-100, 100) as u8;
 }
 
+/// The object-common attribute the writer synthesizes for a picture without native
+/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310); one that
+/// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment instead, so its
+/// offsets stay measured from the same frame (rule B20, #633; §4.3.9.1 table 70 bits 3-12).
+fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
+    if picture.treat_as_char {
+        return 0x042a_6001;
+    }
+    let base = (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21); // = 0x04aa4310
+    match &picture.placement {
+        Some(p) => {
+            (base & !0x1ff8)
+                | (u32::from(p.vert_rel_to & 0x3) << 3)
+                | (u32::from(p.vert_align & 0x7) << 5)
+                | (u32::from(p.horz_rel_to & 0x3) << 8)
+                | (u32::from(p.horz_align & 0x7) << 10)
+        }
+        None => base,
+    }
+}
+
 /// Returns true only for the exact Picture scaffolding synthesized by this
 /// writer from an IR picture whose `common_data`/`extras` were empty.
 ///
@@ -2249,11 +2270,7 @@ pub fn is_materialized_generated_picture(picture: &hwp_model::Picture, media: &[
     if common.len() != 42 + description_units.len() * 2 {
         return false;
     }
-    let attr: u32 = if picture.treat_as_char {
-        0x042a_6001
-    } else {
-        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21)
-    };
+    let attr = generated_picture_attr(picture);
     let instance_id = u32::from_le_bytes(common[32..36].try_into().expect("checked length"));
     if !(0x3000_0000..0x3010_0000).contains(&instance_id) {
         return false;
@@ -2941,11 +2958,7 @@ fn synth_pictures_para(
                 // attr 0x046a4000 -> wrap=3 (TOP_AND_BOTTOM). Also clear bit13 (restrict to body
                 // area), since the specification says it overrides overlap-allowed bit14. This
                 // mirrors HWPX floating-picture output fixed to IN_FRONT_OF_TEXT.
-                let attr: u32 = if p.treat_as_char {
-                    0x042a_6001
-                } else {
-                    (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21) // = 0x04aa4310
-                };
+                let attr = generated_picture_attr(p);
                 // Preserve offsets even for treat_as_char. Genuine body logos retain
                 // vertOffset=68401 with treatAsChar=1; zeroing it moves the logo to the upper-left
                 // and overlaps body text.
@@ -7608,6 +7621,7 @@ mod tests {
                 contrast: 0,
                 effect_flags: 0,
                 effects_raw: Vec::new(),
+                placement: None,
                 caption: None,
                 bin_ref: hwp_model::BinRef::ItemRef("missing-image".to_string()),
                 extras: Vec::new(),
@@ -7695,6 +7709,7 @@ mod tests {
                 contrast: 0,
                 effect_flags: 0,
                 effects_raw: Vec::new(),
+                placement: None,
                 caption: None,
                 bin_ref,
                 extras: Vec::new(),
@@ -7731,6 +7746,7 @@ mod tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: hwp_model::BinRef::ItemRef("x".to_string()),
             extras: Vec::new(),

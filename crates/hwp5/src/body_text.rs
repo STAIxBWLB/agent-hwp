@@ -488,6 +488,10 @@ fn parse_picture_gso(
         contrast,
         effect_flags,
         effects_raw,
+        // Rule B20 (#633): floating pictures resolve their offsets against these relations.
+        placement: (attr & 1 == 0)
+            .then(|| parse_gso_common_placement(common))
+            .flatten(),
         caption,
         bin_ref: hwp_model::BinRef::Id(hwp_model::BinDataId(bin_id)),
         extras,

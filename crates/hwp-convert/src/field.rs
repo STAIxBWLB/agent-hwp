@@ -1562,6 +1562,7 @@ mod tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: hwp_model::BinRef::ItemRef("bmp".into()),
             extras: Vec::new(),

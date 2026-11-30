@@ -1402,6 +1402,7 @@ fn default_picture() -> hwp_model::Picture {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: None,
         bin_ref: hwp_model::BinRef::ItemRef(String::new()),
         extras: Vec::new(),
@@ -1434,6 +1435,17 @@ fn parse_picture(
 
                         pic.vert_offset = attr_offset_i32(e, "vertOffset").unwrap_or(0);
                         pic.horz_offset = attr_offset_i32(e, "horzOffset").unwrap_or(0);
+                        // Rule B20 (#633): a floating picture keeps its relations and
+                        // alignment, which decide what the offsets are measured from.
+                        pic.placement = (!pic.treat_as_char).then(|| hwp_model::GsoPlacement {
+                            vert_rel_to: vert_rel_to_code(attr(e, "vertRelTo").as_deref()),
+                            horz_rel_to: horz_rel_to_code(attr(e, "horzRelTo").as_deref()),
+                            vert_align: align_code(attr(e, "vertAlign").as_deref()),
+                            horz_align: align_code(attr(e, "horzAlign").as_deref()),
+                            vert_offset: pic.vert_offset,
+                            horz_offset: pic.horz_offset,
+                            ..Default::default()
+                        });
                     }
                     b"img" => {
                         if let Some(item) = attr(e, "binaryItemIDRef") {

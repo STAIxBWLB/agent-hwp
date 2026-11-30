@@ -1628,3 +1628,68 @@ fn rewrite_repairs_an_unterminated_paragraph_in_an_unedited_section() {
         report.warnings
     );
 }
+
+/// Rule B20 (#633): a synthesized floating picture keeps its relations and alignment in the
+/// object-common attribute (HWP 5.0 §4.3.9.1), so its offsets stay measured from the same frame.
+#[test]
+fn synthesized_floating_picture_keeps_its_relations() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("hwp5-float-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([0, 0, 0, 13]);
+    png.extend(b"IHDR");
+    png.extend(16u32.to_be_bytes());
+    png.extend(16u32.to_be_bytes());
+    png.extend([0u8; 8]);
+    std::fs::File::create(dir.join("f.png"))
+        .unwrap()
+        .write_all(&png)
+        .unwrap();
+    let mut doc = hwp_convert::from_markdown_with(
+        "![alt](f.png)\n",
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&dir),
+            preset: None,
+            ..Default::default()
+        },
+    );
+    let mut found = false;
+    for paragraph in &mut doc.sections[0].paragraphs {
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Picture(picture) = control {
+                picture.treat_as_char = false;
+                picture.placement = Some(hwp_model::GsoPlacement {
+                    vert_rel_to: 1,
+                    horz_rel_to: 2,
+                    vert_align: 2,
+                    horz_align: 1,
+                    ..Default::default()
+                });
+                found = true;
+            }
+        }
+    }
+    assert!(found, "markdown image must import as a picture");
+    let out = tmp("float_rel.hwp");
+    hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let got = reread.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            hwp_model::Control::Picture(pic) => pic.placement.clone(),
+            _ => None,
+        })
+        .expect("floating picture placement");
+    assert_eq!(
+        (
+            got.vert_rel_to,
+            got.horz_rel_to,
+            got.vert_align,
+            got.horz_align
+        ),
+        (1, 2, 2, 1)
+    );
+}

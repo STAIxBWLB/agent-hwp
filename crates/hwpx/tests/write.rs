@@ -111,6 +111,7 @@ fn typed_report_records_missing_picture_binary_as_asset_loss() {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: hwp_model::BinRef::ItemRef("missing-image".to_string()),
             extras: Vec::new(),
@@ -519,6 +520,7 @@ fn caption_round_trip() {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: Some(Caption {
             side: CaptionSide::Left,
             direction: CaptionDirection::Vertical,
@@ -3546,4 +3548,90 @@ fn caption_memo_is_read_and_its_id_reserved() {
     );
     let back = hwpx::read_document(&out).unwrap().document;
     assert_eq!(hwp_model::memo::memos(&back).len(), 1);
+}
+
+/// Rule B20 (#633): a floating picture's relations and alignment decide what its offsets are
+/// measured from, so the HWPX writer must emit them and the reader keep them.
+#[test]
+fn floating_picture_relations_round_trip() {
+    let mut doc = hwp_convert::from_markdown("본문\n");
+    let placement = hwp_model::GsoPlacement {
+        vert_rel_to: 1,
+        horz_rel_to: 2,
+        vert_align: 2,
+        horz_align: 1,
+        vert_offset: 1000,
+        horz_offset: 2000,
+        ..Default::default()
+    };
+    let picture = hwp_model::Picture {
+        common_data: Vec::new(),
+        width: hwp_model::HwpUnit(1000),
+        height: hwp_model::HwpUnit(500),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: 1000,
+        horz_offset: 2000,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(placement),
+        caption: None,
+        bin_ref: hwp_model::BinRef::ItemRef("img".to_string()),
+        extras: Vec::new(),
+    };
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: Vec::new(),
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(hwp_model::Control::Picture(picture));
+
+    let out = tmp("floating-picture-relations.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&out).unwrap())).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("Contents/section0.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(
+        xml.contains(
+            r#"vertRelTo="PAGE" horzRelTo="COLUMN" vertAlign="BOTTOM" horzAlign="CENTER" vertOffset="1000" horzOffset="2000""#
+        ),
+        "{xml}"
+    );
+
+    let reread = hwpx::read_document(&out).unwrap().document;
+    let got = reread.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Picture(pic) => pic.placement.clone(),
+            _ => None,
+        })
+        .expect("round-tripped picture placement");
+    assert_eq!(
+        (
+            got.vert_rel_to,
+            got.horz_rel_to,
+            got.vert_align,
+            got.horz_align
+        ),
+        (1, 2, 2, 1)
+    );
 }

@@ -1528,6 +1528,14 @@ fn layout_document_pages(
                 // Whatever the band did not hand to an earlier page belongs to the page the
                 // paragraph ended on.
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
+                let col_left = body_left + (col_band % col_count) as f32 * (col_width + col_gap);
+                let _frames = crate::gso::enter_anchor_frames(anchor_frames(
+                    (w, h),
+                    (body_left, body_top, body_width, body_bottom - body_top),
+                    (col_left, col_width),
+                    &geom,
+                    para_top.unwrap_or(content_bottom),
+                ));
                 let (objects_bottom, objects_split, objects_moved_whole) = layout_para_objects(
                     doc,
                     store,
@@ -1797,6 +1805,14 @@ fn layout_document_pages(
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
             }
 
+            let col_left = body_left + (col_band % col_count) as f32 * (col_width + col_gap);
+            let _frames = crate::gso::enter_anchor_frames(anchor_frames(
+                (w, h),
+                (body_left, body_top, body_width, body_bottom - body_top),
+                (col_left, col_width),
+                &geom,
+                para_top.unwrap_or(content_bottom),
+            ));
             let (objects_bottom, objects_split, _) = layout_para_objects(
                 doc,
                 store,
@@ -2999,6 +3015,30 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
+/// The frames a top-level body paragraph's floating objects resolve against (rule B20, #633).
+/// `line_top` is the paragraph's first line top; the PARA frame top is that minus the
+/// paragraph's spacing-above (Hancom probe page 4: line cached at 232.20 with 3 pt above, a
+/// PARA TOP 30 pt picture at 259.08 = 229.20 + 30, measured at 600 dpi), and its left edge the
+/// column left plus the paragraph's left margin.
+fn anchor_frames(
+    paper: (f32, f32),
+    body: (f32, f32, f32, f32),
+    column: (f32, f32),
+    geom: &ParaGeom,
+    line_top: f32,
+) -> crate::gso::FloatFrames {
+    crate::gso::FloatFrames {
+        paper,
+        body,
+        column,
+        para: (
+            column.0 + geom.left,
+            line_top - geom.spacing_top,
+            (column.1 - geom.left - geom.right).max(0.0),
+        ),
+    }
+}
+
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
 fn layout_para_objects(
@@ -3145,6 +3185,22 @@ fn layout_para_objects(
                     warnings.push(RenderIssueCode::ImageSizeMissingOmitted, b"picture");
                     continue;
                 }
+                // Rule B20 (#633): a floating picture sits at its relation frame plus its
+                // alignment and offset, against the top-level anchor paragraph even inside a
+                // cell or a text box, and takes no room in the flow. Without a placement or
+                // anchor frames it keeps the flow position.
+                let float_origin = (!pic.treat_as_char)
+                    .then_some(())
+                    .and(pic.placement.as_ref())
+                    .zip(crate::gso::anchor_frames())
+                    .map(|(p, frames)| {
+                        crate::gso::resolve_float_origin(
+                            &crate::gso::FloatPos::from_placement(p),
+                            (w, h),
+                            &frames,
+                        )
+                    });
+                let x = float_origin.map_or(x, |o| o.0);
                 match doc.resolve_bin(&pic.bin_ref) {
                     Some(bytes) => {
                         // Picture effects from tables 108-116 are reported but not yet rendered.
@@ -3155,7 +3211,7 @@ fn layout_para_objects(
                             );
                         }
                         // Reserve space above the picture for a top caption.
-                        let mut img_y = object_y;
+                        let mut img_y = float_origin.map_or(object_y, |o| o.1);
                         let mut top_caption: Option<(Vec<Item>, f32)> = None;
                         if let Some(cap) = &pic.caption
                             && cap.side == CaptionSide::Top
@@ -3201,8 +3257,10 @@ fn layout_para_objects(
                                 contrast: pic.contrast,
                             });
                         }
-                        bottom = bottom.max(img_y + h);
-                        object_y = img_y + h;
+                        if float_origin.is_none() {
+                            bottom = bottom.max(img_y + h);
+                            object_y = img_y + h;
+                        }
                         // Place the caption; bottom is the default side.
                         if let Some(cap) = &pic.caption {
                             let wrap = caption_wrap_pt(cap, w);
@@ -3613,6 +3671,14 @@ fn layout_para_objects(
                     let height = dimension(placement.height, 120.0);
                     let (left, top) = if placement.treat_as_char {
                         (x, object_y)
+                    } else if let Some(frames) = crate::gso::anchor_frames() {
+                        // Rule B20 (#633): probe chart frames (PARA and PAGE, LEFT/TOP) land
+                        // at the relation frame plus the offset, like pictures.
+                        crate::gso::resolve_float_origin(
+                            &crate::gso::FloatPos::from_placement(placement),
+                            (width, height),
+                            &frames,
+                        )
                     } else {
                         (
                             placement.horz_offset as f32 / 100.0,
@@ -7360,6 +7426,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("shared-image".to_string()),
             extras: Vec::new(),
@@ -7392,6 +7459,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0x1, // Shadow effect.
             effects_raw: vec![1, 0, 0, 0],
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("fx-image".to_string()),
             extras: Vec::new(),
@@ -7500,6 +7568,7 @@ mod certification_budget_tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: None,
             bin_ref: BinRef::ItemRef("one-byte-image".to_string()),
             extras: Vec::new(),

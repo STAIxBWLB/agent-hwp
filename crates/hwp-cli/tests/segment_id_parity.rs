@@ -141,6 +141,7 @@ fn picture() -> Picture {
         contrast: 0,
         effect_flags: 0,
         effects_raw: Vec::new(),
+        placement: None,
         caption: None,
         bin_ref: BinRef::ItemRef("image1.png".into()),
         extras: Vec::new(),

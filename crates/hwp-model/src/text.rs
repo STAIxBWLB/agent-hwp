@@ -301,6 +301,7 @@ mod tests {
             contrast: 0,
             effect_flags: 0,
             effects_raw: Vec::new(),
+            placement: None,
             caption: Some(caption(CaptionSide::Bottom, "picture caption")),
             bin_ref: BinRef::ItemRef(String::new()),
             extras: Vec::new(),

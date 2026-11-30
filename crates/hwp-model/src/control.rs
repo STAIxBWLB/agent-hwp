@@ -84,6 +84,12 @@ pub struct Picture {
     /// including flags and payload. Preserved for reporting and future work.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex_bytes")]
     pub effects_raw: Vec<u8>,
+    /// Floating placement (relations, alignment) of a picture that is not treated as a
+    /// character: HWP5 object-common attribute (§4.3.9.1), HWPX `hp:pos`. `None` when the
+    /// source carried none (an inline or a synthesized picture); the offsets stay in
+    /// `vert_offset`/`horz_offset` either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<GsoPlacement>,
     /// Caption (HWP5: LIST_HEADER after common object properties; HWPX: `<hp:caption>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<Caption>,
