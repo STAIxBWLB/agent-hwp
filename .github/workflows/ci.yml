@@ -174,9 +174,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # MSRV pin (Cargo.toml rust-version): keeps rustfmt/clippy results deterministic
-      # (floating stable lets previously-passing code suddenly fail on version drift) and
-      # proves the declared minimum supported version actually builds.
+      # Toolchain pin (same minor version as Cargo.toml's rust-version): keeps rustfmt/clippy
+      # results deterministic (floating stable lets previously-passing code suddenly fail on
+      # version drift). It tests this patch release only, not an earlier one that rust-version
+      # also allows.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
