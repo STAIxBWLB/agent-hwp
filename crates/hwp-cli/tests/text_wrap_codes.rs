@@ -952,7 +952,7 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
 
     // Primary max keeps the new ID inside the range: still our default, no wrap loss.
     let inside = primary_with_object_id(0x3000_0100, "merge-inside");
-    let m = temp("merge-inside.hwp");
+    let m = temp("merge-inside-merged.hwp");
     let (ok, all) = run(&[
         "merge".as_ref(),
         inside.as_ref(),
@@ -968,7 +968,7 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
             && attr(p) == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR),
         "the second picture is renumbered to primary max + 1, inside the range"
     );
-    let out = temp("merge-inside.hwpx");
+    let out = temp("merge-inside-merged.hwpx");
     let report = temp("merge-inside-loss.json");
     let (ok, all) = run(&[
         "convert".as_ref(),
