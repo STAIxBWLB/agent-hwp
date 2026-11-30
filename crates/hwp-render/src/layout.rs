@@ -1143,11 +1143,13 @@ fn layout_document_pages(
             body_width,
         };
 
-        // Number notes across the section. Footnotes stay on their anchor page;
-        // endnotes accumulate for the section-closing block (GG-14).
+        // Number both kinds in anchor order. Endnotes form the section-closing block.
         let notes = footnote::collect_notes(&section.paragraphs);
         let mut page_notes: Vec<&Note> = Vec::new();
-        let mut pending_endnotes: Vec<&Note> = Vec::new();
+        let pending_endnotes: Vec<&Note> = notes
+            .iter()
+            .filter(|note| note.kind == footnote::NoteKind::End)
+            .collect();
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
@@ -1251,8 +1253,7 @@ fn layout_document_pages(
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
 
-            // Collect superscript footnote/endnote markers and notes belonging to this page.
-            // Split footnotes into the page queue and endnotes into the section queue.
+            // Collect the markers and directly anchored footnotes for this paragraph.
             let marks = footnote::para_marks(&notes, para);
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
             // page: the fallback band can break a page in the middle of this paragraph (#282),
@@ -1260,13 +1261,10 @@ fn layout_document_pages(
             // breaks mid-paragraph, so it queues the whole set at once.
             let has_inline_equation =
                 measure_equations && crate::shape::has_unsized_inline_equation(para);
-            let mut para_foot_notes: Vec<(u32, &Note)> = Vec::new();
-            for (at, note) in footnote::para_notes(&notes, para) {
-                match note.kind {
-                    footnote::NoteKind::Foot => para_foot_notes.push((at, note)),
-                    footnote::NoteKind::End => pending_endnotes.push(note),
-                }
-            }
+            let mut para_foot_notes: Vec<_> = footnote::para_notes(&notes, para)
+                .into_iter()
+                .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
+                .collect();
             if !para.line_segs.is_empty() && !has_inline_equation && !equation_flow.active {
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             }
@@ -1614,6 +1612,7 @@ fn layout_document_pages(
                         warnings,
                         rec,
                         measure_equations,
+                        &notes,
                     );
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
@@ -1960,6 +1959,7 @@ fn layout_document_pages(
                 warnings,
                 rec,
                 measure_equations,
+                &notes,
             );
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
@@ -2077,7 +2077,6 @@ fn layout_document_pages(
                     page_limit = body_bottom;
                 }
             }
-            pending_endnotes.clear();
         }
         rec.content_end(&page);
         page_numbers.finish(doc, store, &mut page, &furniture, warnings);
@@ -2624,7 +2623,10 @@ fn render_page_notes(
         items: Vec::new(),
     };
     let mut y = 0.0f32;
-    for note in notes {
+    // Object footnotes join the page after body notes at the same anchor paragraph.
+    let mut ordered = notes.to_vec();
+    ordered.sort_by_key(|note| note.number);
+    for note in ordered {
         y = render_one_note(
             doc,
             store,
@@ -3104,7 +3106,7 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
 
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
-fn layout_para_objects(
+fn layout_para_objects<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -3124,10 +3126,11 @@ fn layout_para_objects(
     // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
     // own geometry, and nested lists have no B11 evidence (#410).
     b11: bool,
-    mut split: Option<&mut TableSplitCtx<'_, '_>>,
+    mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
+    notes: &'s [Note<'s>],
 ) -> (f32, bool, bool, f32) {
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
@@ -3138,6 +3141,12 @@ fn layout_para_objects(
     let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
+        if let Some(ctx) = split.as_deref_mut()
+            && matches!(control, Control::Generic(g) if g.ctrl_id == *b"gso ")
+        {
+            ctx.page_notes
+                .extend(footnote::object_footnotes(notes, control));
+        }
         match control {
             // A bookmark is an invisible point marker by design (GG-25): it never reaches a
             // display item, so it is recorded directly instead of as a span (D-08a).
@@ -3145,6 +3154,21 @@ fn layout_para_objects(
                 rec.bookmark(control_index, generic, para);
             }
             Control::Table(table) => {
+                let mut first_page_notes = Vec::new();
+                let mut final_page_notes = Vec::new();
+                if split.is_some() {
+                    // The only measured continuation rule is a floating, CELL-splittable
+                    // single row. Unmeasured tables use their first emitted fragment.
+                    let defer = table.rows == 1
+                        && table.page_break_policy() == hwp_model::TablePageBreak::Cell
+                        && table.placement.as_ref().is_some_and(|p| !p.treat_as_char);
+                    let queue = if defer {
+                        &mut final_page_notes
+                    } else {
+                        &mut first_page_notes
+                    };
+                    queue.extend(footnote::object_footnotes(notes, control));
+                }
                 rec.begin_table(control_index, table, page);
                 // Measure a top caption before table planning so every fragment
                 // reserves the correct first-fragment offset. The table emitter
@@ -3211,8 +3235,16 @@ fn layout_para_objects(
                     warnings,
                     rec,
                     measure_table_equations,
+                    notes,
+                    &mut first_page_notes,
                 );
                 equation_row_growth += grew;
+                if let Some(ctx) = split.as_deref_mut() {
+                    // Keep notes from clipped or omitted anchors. If no fragment consumed
+                    // the first-page queue, the current page is the deterministic fallback.
+                    ctx.page_notes.append(&mut first_page_notes);
+                    ctx.page_notes.append(&mut final_page_notes);
+                }
                 rec.end_segment(page);
                 if table_split {
                     // After a split, the cursor uses the new page's coordinates, not the previous
@@ -3435,6 +3467,7 @@ fn layout_para_objects(
                         false,
                         measure_equations,
                         None,
+                        notes,
                     );
                     max_bottom = max_bottom.max(inner);
                 }
@@ -3553,6 +3586,7 @@ fn layout_para_objects(
                             false,
                             false,
                             None,
+                            notes,
                         );
                         flow_end = flow_end.max(inner);
                     } else {
@@ -3591,6 +3625,7 @@ fn layout_para_objects(
                                 false,
                                 false,
                                 None,
+                                notes,
                             );
                             first += list.paragraphs.len();
                             flow_end = flow_end.max(inner);
@@ -3668,6 +3703,7 @@ fn layout_para_objects(
                         false,
                         measure_equations,
                         None,
+                        notes,
                     );
                     flow_end = flow_end.max(inner);
                 }
@@ -4035,7 +4071,7 @@ fn reflow_equation_cell_lines(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_table(
+fn layout_table<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -4047,10 +4083,12 @@ fn layout_table(
     // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
     // fits at the body bottom when it is taller than the row grid.
     inline_line: Option<f32>,
-    mut split: Option<&mut TableSplitCtx<'_, '_>>,
+    mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
+    notes: &'s [Note<'s>],
+    first_page_notes: &mut Vec<&'s Note<'s>>,
 ) -> (f32, bool, f32, bool, f32) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
@@ -4114,6 +4152,7 @@ fn layout_table(
         row_h,
         false,
         &[],
+        notes,
     );
     let original_total: f32 = row_h.iter().sum();
 
@@ -4222,6 +4261,8 @@ fn layout_table(
             &mut split,
             warnings,
             rec,
+            notes,
+            first_page_notes,
         )
     {
         // The legacy plan splits a cell at this table position. Its emitter owns the
@@ -4280,6 +4321,7 @@ fn layout_table(
             original_grid,
             true,
             &equation_caches,
+            notes,
         );
         row_prefix = prefix_sums(&row_h, 0.0);
     }
@@ -4430,6 +4472,11 @@ fn layout_table(
             page_advanced = true;
         }
         if emitted_fragments == 0
+            && let Some(ctx) = split.as_deref_mut()
+        {
+            ctx.page_notes.append(first_page_notes);
+        }
+        if emitted_fragments == 0
             && let Some(prelude) = top_caption.take()
         {
             let caption_y = data_top - prelude.gap - prelude.height;
@@ -4456,6 +4503,7 @@ fn layout_table(
                 rec,
                 measure_equations,
                 &equation_caches,
+                notes,
             );
         }
         draw_table_rows(
@@ -4475,6 +4523,7 @@ fn layout_table(
             rec,
             measure_equations,
             &equation_caches,
+            notes,
         );
         end_y = data_top + (row_prefix[re] - row_prefix[rs]);
         final_fragment_top = data_top - if with_header { header_h } else { 0.0 };
@@ -4511,6 +4560,7 @@ fn measure_table_rows(
     mut row_h: Vec<f32>,
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
+    notes: &[Note],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -4581,6 +4631,7 @@ fn measure_table_rows(
                 true,
                 measure_cell_equations,
                 equation_caches.get(cell_index).and_then(Option::as_deref),
+                notes,
             );
             store.measured_cells.insert(measured_key, measured);
             measured
@@ -4674,7 +4725,7 @@ fn row_span_extent(table: &Table, row: usize, rows: usize, row_h: &[f32]) -> f32
 /// content must be selected from the cached line ranges rather than replaying
 /// the whole cell on every page.
 #[allow(clippy::too_many_arguments)]
-fn layout_table_cell_fragments(
+fn layout_table_cell_fragments<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -4689,9 +4740,11 @@ fn layout_table_cell_fragments(
     top_caption_extent: f32,
     header_rows: usize,
     top_caption: &mut Option<CaptionPrelude>,
-    split: &mut Option<&mut TableSplitCtx<'_, '_>>,
+    split: &mut Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
+    notes: &'s [Note<'s>],
+    first_page_notes: &mut Vec<&'s Note<'s>>,
 ) -> Option<(f32, bool, f32)> {
     let (body_top, body_bottom, first_body_bottom) = {
         let ctx = split.as_deref()?;
@@ -5116,6 +5169,7 @@ fn layout_table_cell_fragments(
                     rec,
                     false,
                     &[],
+                    notes,
                 );
                 cursor = body_top + row_h[..header_rows].iter().sum::<f32>();
                 if cursor + part_height > body_bottom + 0.5 {
@@ -5124,6 +5178,11 @@ fn layout_table_cell_fragments(
                         format!("cell row={row} header"),
                     );
                 }
+            }
+            if emitted_parts == 0
+                && let Some(ctx) = split.as_deref_mut()
+            {
+                ctx.page_notes.append(first_page_notes);
             }
             if emitted_parts == 0
                 && let Some(prelude) = top_caption.take()
@@ -5183,6 +5242,7 @@ fn layout_table_cell_fragments(
                     &mut cell_ls,
                     warnings,
                     rec,
+                    notes,
                 );
                 rec.end_segment(page);
             }
@@ -5227,6 +5287,7 @@ fn draw_table_cell_fragment(
     cell_ls: &mut crate::list::ListState,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
+    notes: &[Note],
 ) {
     let c = cell.col as usize;
     if c >= col_w.len() {
@@ -5288,6 +5349,7 @@ fn draw_table_cell_fragment(
             true,
             false,
             None,
+            notes,
         );
     }
 
@@ -5358,6 +5420,7 @@ fn draw_table_rows(
     rec: &mut SegmentRecorder,
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
+    notes: &[Note],
 ) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -5431,6 +5494,7 @@ fn draw_table_rows(
                 equation_caches.get(ci).and_then(Option::as_ref),
             ),
             equation_caches.get(ci).and_then(Option::as_deref),
+            notes,
         );
 
         // 3) Borders (left, right, top, bottom).
@@ -5520,6 +5584,7 @@ fn layout_box_paragraphs(
         false,
         false,
         None,
+        &[],
     )
 }
 
@@ -5607,6 +5672,7 @@ fn layout_box_para_iter<'a>(
     cacheless_cells: bool,
     measure_equations: bool,
     adjusted_cache: Option<&[Vec<hwp_model::LineSeg>]>,
+    notes: &[Note],
 ) -> f32 {
     let mut content_bottom = origin_y;
     // Only flow-placed content raises this floor; saved cache positions stay authoritative.
@@ -5657,6 +5723,7 @@ fn layout_box_para_iter<'a>(
             para.line_segs.as_slice()
         };
         let mut para_top: Option<f32> = None;
+        let marks = footnote::para_marks(notes, para);
         let tabs = crate::tab::tab_stops(doc, para);
         // Do not advance a list counter for a completely empty box paragraph.
         let marker = if line_segs.is_empty() && para.chars.is_empty() {
@@ -5691,7 +5758,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (0, end),
-                    &std::collections::HashMap::new(),
+                    &marks,
                     page_number,
                     measure_equations,
                     warnings,
@@ -5840,7 +5907,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (line_start, line_end),
-                    &std::collections::HashMap::new(),
+                    &marks,
                     page_number,
                     measure_equations,
                     warnings,
@@ -5968,6 +6035,7 @@ fn layout_box_para_iter<'a>(
                     None => &mut disabled,
                 },
                 measure_equations,
+                notes,
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {
@@ -7048,6 +7116,7 @@ mod cached_equation_flow_tests {
                 true,
                 true,
                 None,
+                &[],
             );
             let baselines: Vec<_> = page
                 .items

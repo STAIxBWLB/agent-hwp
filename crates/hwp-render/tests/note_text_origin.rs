@@ -65,14 +65,7 @@ fn add_fill(doc: &mut hwp_model::Document, color: u32) -> BorderFillId {
     BorderFillId(doc.header.border_fills.len() as u16)
 }
 
-/// (x, width) of the body marker (blue) and the footnote marker (red).
-fn markers(marker_w: i32) -> ((f32, f32), (f32, f32)) {
-    let mut doc = hwp_convert::from_markdown("x\n");
-    let red = add_fill(&mut doc, RED);
-    let blue = add_fill(&mut doc, BLUE);
-    let body = table_para(blue, marker_w);
-    let anchor = &mut doc.sections[0].paragraphs[0];
-    anchor.line_segs.clear();
+fn attach_note(anchor: &mut Paragraph, body: Paragraph) {
     let note_index = anchor.controls.len() as u32;
     anchor.chars.push(HwpChar::ExtCtrl {
         code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
@@ -85,7 +78,7 @@ fn markers(marker_w: i32) -> ((f32, f32), (f32, f32)) {
         data: Vec::new(),
         paragraph_lists: vec![ParagraphList {
             header_data: Vec::new(),
-            paragraphs: vec![table_para(red, marker_w)],
+            paragraphs: vec![body],
         }],
         extras: Vec::new(),
         raw_children: Vec::new(),
@@ -97,6 +90,17 @@ fn markers(marker_w: i32) -> ((f32, f32), (f32, f32)) {
         chart: None,
         container_box: None,
     }));
+}
+
+/// (x, width) of the body marker (blue) and the footnote marker (red).
+fn markers(marker_w: i32) -> ((f32, f32), (f32, f32)) {
+    let mut doc = hwp_convert::from_markdown("x\n");
+    let red = add_fill(&mut doc, RED);
+    let blue = add_fill(&mut doc, BLUE);
+    let body = table_para(blue, marker_w);
+    let anchor = &mut doc.sections[0].paragraphs[0];
+    anchor.line_segs.clear();
+    attach_note(anchor, table_para(red, marker_w));
     doc.sections[0].paragraphs.push(body);
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
@@ -189,16 +193,25 @@ fn note_shows_its_own_auto_number_and_none_without_one() {
     );
 }
 
-/// Rule B19 (#672): the note area prints the same number as the body marker. ahwp's markdown
-/// import numbers a table-cell note first, so the body note stores atno 2, while the body
-/// marker counts only the notes the layout collects. Both must show one number. (Which number
-/// Hancom gives cell notes is #677's open question; this only pins agreement.)
+/// Cell and body notes share a numbering sequence in anchor order (#677).
 #[test]
-fn note_area_number_matches_the_body_marker() {
+fn cell_and_body_notes_share_anchor_order_and_marker_numbers() {
     let doc = hwp_convert::from_markdown(
         "| h |\n|---|\n| D[^1] |\n\nA[^2].\n\n[^1]: Cell.\n[^2]: Body.\n",
     );
     let texts = page_texts(&doc);
+    let cell_note = texts
+        .iter()
+        .position(|text| text.contains("Cell"))
+        .unwrap_or_else(|| panic!("the cell note must be drawn: {texts:?}"));
+    assert!(cell_note > 0);
+    assert_eq!(texts[cell_note - 1], "1)", "cell note number");
+    let cell_marker = texts
+        .iter()
+        .position(|text| text == "D")
+        .and_then(|index| texts.get(index + 1))
+        .expect("cell marker after D");
+    assert_eq!(cell_marker, "1");
     let marker = texts
         .iter()
         .position(|t| t.starts_with("A"))
@@ -210,9 +223,153 @@ fn note_area_number_matches_the_body_marker() {
         .position(|t| t.contains("Body"))
         .and_then(|i| i.checked_sub(1).map(|j| texts[j].clone()))
         .expect("note number before the note text");
+    assert_eq!(marker, "2");
     assert_eq!(
         number,
         format!("{marker})"),
         "note number must match body marker: {texts:?}"
+    );
+}
+
+/// Colored cell geometry identifies the note body without relying on glyph metrics.
+fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, bool) {
+    let mut doc = hwp_convert::from_markdown("Anchor\n");
+    let red = add_fill(&mut doc, RED);
+    let blue = add_fill(&mut doc, BLUE);
+    let mut table = marker_table(blue, 20000);
+    table.attr = 2; // CELL.
+    table.cells[0].height = HwpUnit(90000);
+    let mut note_anchor = Paragraph {
+        chars: vec![HwpChar::Text('X')],
+        ..Default::default()
+    };
+    attach_note(&mut note_anchor, table_para(red, 5000));
+    if cached {
+        note_anchor.line_segs.push(hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 800,
+            line_spacing: 200,
+            col_start: 0,
+            seg_width: 20000,
+            flags: 0,
+        });
+    } else {
+        // The anchor is beyond the viewport of the clipped cacheless row.
+        table.cells[0].paragraphs = vec![Paragraph::default(); 100];
+    }
+    table.cells[0].paragraphs.push(note_anchor);
+    if multirow {
+        table.rows = 2;
+        table.row_cell_counts.push(1);
+        let mut next = marker_table(BorderFillId(0), 20000).cells.remove(0);
+        next.row = 1;
+        table.cells.push(next);
+    }
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"tbl ",
+        payload: vec![0; 12],
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(Control::Table(table));
+
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let pages_with = |color| {
+        list.pages
+            .iter()
+            .enumerate()
+            .flat_map(|(index, page)| {
+                page.items.iter().filter_map(move |item| {
+                    matches!(item, Item::Rect { fill, .. } if *fill == color).then_some(index)
+                })
+            })
+            .collect()
+    };
+    let clipped = warns
+        .finish()
+        .issues
+        .iter()
+        .any(|issue| issue.code == hwp_render::RenderIssueCode::TableRowTooTallClipped);
+    (pages_with(BLUE), pages_with(RED), clipped)
+}
+
+#[test]
+fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
+    let (row, note, clipped) = tall_table_note(true, false);
+    assert!(
+        !clipped && row.len() > 1,
+        "a cached row must split: {row:?}"
+    );
+    assert_eq!(note, [*row.last().unwrap()]);
+}
+
+#[test]
+fn unmeasured_multirow_tables_emit_the_note_once_on_the_first_fragment() {
+    let (row, note, clipped) = tall_table_note(true, true);
+    assert!(
+        !clipped && row.len() > 1,
+        "a cached row must split: {row:?}"
+    );
+    assert_eq!(note, [row[0]]);
+}
+
+#[test]
+fn a_clipped_cacheless_row_retains_its_footnote_text() {
+    let (row, note, clipped) = tall_table_note(false, false);
+    assert!(clipped, "fixture must exercise cacheless clipping");
+    assert_eq!(note, [*row.last().unwrap()]);
+}
+
+#[test]
+fn text_box_endnote_marker_and_text_are_both_drawn() {
+    let mut doc = hwp_convert::from_markdown("Body\n\nBox[^e1]\n\n[^e1]: Box endnote.\n");
+    let section = &mut doc.sections[0];
+    let box_para = section.paragraphs.remove(1);
+    let body = &mut section.paragraphs[0];
+    body.chars.push(HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: vec![0; 12],
+        ctrl_index: Some(body.controls.len() as u32),
+    });
+    body.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"gso ",
+        data: [1i32, 0, 0, 15000, 3000]
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect(),
+        paragraph_lists: vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![box_para],
+        }],
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+    let texts = page_texts(&doc);
+    let box_label = texts
+        .iter()
+        .position(|text| text == "Box")
+        .expect("text box label");
+    assert_eq!(texts.get(box_label + 1).map(String::as_str), Some("1"));
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| text.contains("Box endnote"))
+            .count(),
+        1,
+        "the text-box endnote is drawn once"
     );
 }
