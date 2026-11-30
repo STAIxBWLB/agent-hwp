@@ -257,15 +257,27 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 ///   fill's zero-match and part fills convert to the other format.
 /// - A `.hwp` whose default picture stamp `merge` or a table clone renumbered out of the
 ///   generated range reaches it on a later convert or edit to `.hwpx`.
+/// - `new` (CLI `--from <JSON IR>`, MCP `hwp_new` with `document_json`): the JSON can carry any
+///   wrap. Its own advice: TIGHT/THROUGH keep only in `.hwpx` and codes 4-7 only in `.hwp`, so
+///   create that format and `convert` it without strict. JSON holding both kinds has no such
+///   format: setting the TIGHT/THROUGH pictures' `"text_wrap"` to `"Square"` lets `.hwp` keep
+///   the codes 4-7 (with or without `common_data`), and a later non-strict `convert` reaches
+///   `.hwpx`. No other command reads JSON IR, and `--toc` takes Markdown only. Not covered: a
+///   picture with `common_data`, empty `extras` and no `placement` (only hand-edited JSON; ahwp's
+///   export of a picture read from `.hwp` never writes it). The HWP writer then replaces its
+///   attribute word with its default, code 5, and reports nothing, as on main, so `.hwp` does
+///   not keep its code 4-7.
 ///
-/// It cannot arise from `new`, `compose` or `corpus`: they build the document from Markdown or
-/// a spec instead of reading one, and the only wraps they set are SQUARE or no placement, which
-/// both formats store. Nor from `split`, `redact` or `apply_form_bindings` (same format in and
-/// out).
+/// It cannot arise from `compose` or `corpus` (they build from a spec; the only wraps they set
+/// are SQUARE or no placement, which both formats store), nor from `split`, `redact`,
+/// `template` or `apply_form_bindings` (same format in and out).
 fn text_wrap_recovery(context: &str) -> &'static str {
     match context {
         "convert" => {
             "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 다시 실행하거나 MCP hwp_convert에 strict: false를 지정하세요."
+        }
+        "new" => {
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요."
         }
         "merge" => {
             "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다."
@@ -860,6 +872,15 @@ mod tests {
                     "변환된 파일로 원래 작업을 다시 실행",
                 ][..],
             ),
+            (
+                "new",
+                &[
+                    "\"Tight\"/\"Through\" 그림은 .hwpx로",
+                    "{\"Hwp5Code\": n} 그림은 .hwp로",
+                    "hwp_convert에 strict: false",
+                    "\"text_wrap\"을 \"Square\"로",
+                ][..],
+            ),
         ] {
             let error = wrap_recovery(context);
             assert!(
@@ -870,6 +891,12 @@ mod tests {
                 assert!(
                     error.contains(text),
                     "{context} wrap recovery must name {text}: {error}"
+                );
+            }
+            if context == "merge" || context == "new" {
+                assert!(
+                    !error.contains("입력과 같은 형식") && !error.contains("원래 작업을 다시"),
+                    "{context} has its own advice: {error}"
                 );
             }
             if context == "merge" {

@@ -1498,3 +1498,185 @@ fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
         "edit on the converted file works: {all}"
     );
 }
+
+/// The exact advice `new` gives for a wrap neither output format keeps (rule B20, #633).
+const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요.";
+
+/// Writes `doc` as self-contained JSON IR (images embedded).
+fn json_ir(doc: &Document, name: &str) -> PathBuf {
+    let path = temp(name);
+    std::fs::write(&path, hwp_convert::to_json(doc, true, true).unwrap()).unwrap();
+    path
+}
+
+/// `ahwp new --from <json> -o <out>` refuses with `new`'s own wrap advice and publishes nothing.
+fn assert_new_refuses(json: &std::path::Path, out: &std::path::Path) {
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    assert!(!ok, "new must refuse {}: {all}", out.display());
+    assert!(all.contains("text_wrap_unrepresentable"), "{all}");
+    assert!(
+        all.contains(NEW_WRAP_ADVICE),
+        "new names its own way out: {all}"
+    );
+    assert!(!out.exists(), "new publishes nothing");
+}
+
+fn new_publishes(json: &std::path::Path, out: &std::path::Path) {
+    let (ok, all) = run(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+    ]);
+    assert!(
+        ok && out.exists(),
+        "new must publish {}: {all}",
+        out.display()
+    );
+}
+
+/// Non-strict convert publishes and reports exactly `losses` wrap losses.
+fn convert_publishes(input: &std::path::Path, out: &std::path::Path, losses: u64) {
+    let report = temp(&format!(
+        "{}-loss.json",
+        out.file_name().unwrap().to_string_lossy()
+    ));
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        input.as_os_str(),
+        "-o".as_ref(),
+        out.as_os_str(),
+        "--loss-report".as_ref(),
+        report.as_os_str(),
+    ]);
+    assert!(
+        ok && out.exists(),
+        "convert without --strict publishes: {all}"
+    );
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        losses,
+        "{all}"
+    );
+}
+
+/// The HWP5 wrap codes of every picture in a `.hwp`, in document order.
+fn hwp_wrap_codes(path: &std::path::Path) -> Vec<u32> {
+    pictures(&hwp5::read_document(path).unwrap().document)
+        .iter()
+        .map(|p| (attr(p) >> 21) & 0x7)
+        .collect()
+}
+
+/// A body picture read back from `.hwp` with this wrap code: `common_data`, `extras` and a
+/// placement as the HWP5 reader fills them.
+fn hwp5_code_document(code: u32, name: &str) -> Document {
+    let (mut doc, _) = to_hwp(
+        &document(Site::Body, Some(TextWrap::InFrontOfText)),
+        &format!("{name}-seed.hwp"),
+    );
+    set_picture_attr(&mut doc, |a| (a & !(0x7 << 21)) | (code << 21));
+    let path = temp(&format!("{name}.hwp"));
+    write_hwp(&doc, &path);
+    let doc = hwp5::read_document(&path).unwrap().document;
+    assert_eq!(hwp_wrap_codes(&path), vec![code]);
+    doc
+}
+
+/// Rule B20 (#633): `new --from <JSON IR>` refuses a wrap the output format cannot keep with
+/// advice that works when followed. TIGHT to `.hwp`: create `.hwpx`, then convert without
+/// `--strict`.
+#[test]
+fn new_from_json_tight_to_hwp_refuses_and_the_advice_works() {
+    let json = json_ir(
+        &document(Site::Body, Some(TextWrap::Tight)),
+        "new-tight.json",
+    );
+    assert_new_refuses(&json, &temp("new-tight.hwp"));
+    let hwpx = temp("new-tight.hwpx");
+    new_publishes(&json, &hwpx);
+    assert_eq!(
+        the_picture(&hwpx::read_document(&hwpx).unwrap().document, Site::Body)
+            .placement
+            .map(|p| p.text_wrap),
+        Some(TextWrap::Tight),
+        ".hwpx keeps the wrap"
+    );
+    convert_publishes(&hwpx, &temp("new-tight-converted.hwp"), 1);
+}
+
+/// Rule B20 (#633): an HWP5 wrap code 4-7 in JSON IR to `.hwpx`, with a placement and with only
+/// `common_data` (as `.hwp` to JSON gives it, extras included): create `.hwp`, then convert.
+#[test]
+fn new_from_json_hwp5_code_to_hwpx_refuses_and_the_advice_works() {
+    for (case, keep_placement) in [("placement", true), ("common-data", false)] {
+        let mut doc = hwp5_code_document(6, &format!("seed-code6-{case}"));
+        if !keep_placement {
+            edit_picture(&mut doc, &|p| p.placement = None);
+        }
+        let json = json_ir(&doc, &format!("new-code6-{case}.json"));
+        assert_new_refuses(&json, &temp(&format!("new-code6-{case}.hwpx")));
+        let hwp = temp(&format!("new-code6-{case}.hwp"));
+        new_publishes(&json, &hwp);
+        assert_eq!(hwp_wrap_codes(&hwp), vec![6], "{case}: .hwp keeps code 6");
+        convert_publishes(&hwp, &temp(&format!("new-code6-{case}-converted.hwpx")), 1);
+    }
+}
+
+/// Rule B20 (#633): JSON IR holding both kinds (TIGHT and an HWP5 code 4-7, the latter with a
+/// placement or only `common_data`) refuses for both formats. Following the advice, the TIGHT
+/// picture's `"text_wrap"` becomes `"Square"`; `.hwp` then keeps the code and SQUARE, and a
+/// non-strict convert publishes `.hwpx` with one reported loss.
+#[test]
+fn new_from_mixed_json_refuses_both_formats_and_the_advice_works() {
+    for (case, keep_placement) in [("placement", true), ("common-data", false)] {
+        let mut doc = hwp5_code_document(6, &format!("seed-mixed-{case}"));
+        if !keep_placement {
+            edit_picture(&mut doc, &|p| p.placement = None);
+        }
+        let mut tight = picture(Some(TextWrap::Tight));
+        // Its own image, so this test sees only the wrap (see the PR's binary_asset_removed limit).
+        tight.bin_ref = BinRef::ItemRef("tight-image".to_string());
+        doc.bin_streams.push(BinStream {
+            name: "tight-image".to_string(),
+            data: PNG.to_vec(),
+        });
+        push_control(
+            &mut doc.sections[0].paragraphs[0],
+            11,
+            *b"gso ",
+            Control::Picture(tight),
+        );
+        let json = json_ir(&doc, &format!("new-mixed-{case}.json"));
+        for ext in ["hwp", "hwpx"] {
+            assert_new_refuses(&json, &temp(&format!("new-mixed-{case}.{ext}")));
+        }
+        let text = std::fs::read_to_string(&json).unwrap();
+        assert_eq!(
+            text.matches("\"text_wrap\": \"Tight\"").count(),
+            1,
+            "{case}"
+        );
+        let edited = temp(&format!("new-mixed-{case}-square.json"));
+        std::fs::write(
+            &edited,
+            text.replace("\"text_wrap\": \"Tight\"", "\"text_wrap\": \"Square\""),
+        )
+        .unwrap();
+        let hwp = temp(&format!("new-mixed-{case}.hwp"));
+        new_publishes(&edited, &hwp);
+        assert_eq!(
+            hwp_wrap_codes(&hwp),
+            vec![6, 0],
+            "{case}: code 6 kept, edited is SQUARE"
+        );
+        convert_publishes(&hwp, &temp(&format!("new-mixed-{case}-converted.hwpx")), 1);
+    }
+}

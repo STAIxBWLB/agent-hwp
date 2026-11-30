@@ -146,13 +146,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   crosses formats in the codes Hancom writes (SQUARE, top and bottom, behind text, in front of
   text). TIGHT and THROUGH written to HWP, and an unknown HWP wrap code written to HWPX, become a
   measured mode and are reported as `text_wrap_unrepresentable`, which `--strict` refuses with
-  advice on keeping the wrap or accepting the change. The HWP writer's own placement-less default
+  advice on keeping the wrap or accepting the change (for `new --from` JSON IR, advice that names the format keeping each kind). The HWP writer's own placement-less default
   (its exact generated picture header) is still written to HWPX as in front of text without a
-  report. `merge` and table cloning never renumber another picture into that default's ID range,
-  so its wrap loss stays reported. When they move the default itself out of that range, it is
+  report. When `merge` or table cloning gives a picture a new ID, a picture that wasn't recognized
+  as that default never becomes recognized as it, so its wrap loss stays reported. When they move
+  the default itself out of the generated ID range, it is
   no longer recognized: strict `convert` and `edit` to `.hwpx` now refuse a picture main
   accepted without a report. This is deliberate. Workaround: convert without `--strict`, then
-  edit the `.hwpx`. Rendering is unchanged
+  edit the `.hwpx`. A saved form-binding plan for a document whose floating picture now keeps
+  its placement no longer matches the document's structural fingerprint: run discovery and make
+  the plan again. Rendering is unchanged
   (rule B20, [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG

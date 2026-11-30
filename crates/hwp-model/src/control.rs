@@ -240,8 +240,9 @@ pub struct GsoPlacement {
     /// reader (object-common attribute bits 21-23). Charts, tables, equations and every
     /// synthesizing constructor leave the default. Used by: the HWP5 picture attribute
     /// synthesis, the HWPX picture writer and the semantic signature (rule B20, #633). Layout
-    /// does not read it.
-    #[serde(default)]
+    /// does not read it. Not serialized at its default, so JSON IR (and the form-plan structural
+    /// fingerprint that hashes it) stays as before #633 for every object that keeps SQUARE.
+    #[serde(default, skip_serializing_if = "TextWrap::is_default")]
     pub text_wrap: TextWrap,
 }
 
@@ -325,6 +326,13 @@ pub enum TextWrap {
     Through,
     /// An HWP5 code 4-7 with no measured meaning, kept as read.
     Hwp5Code(u8),
+}
+
+impl TextWrap {
+    /// The serde skip predicate: true for the default (SQUARE).
+    pub fn is_default(&self) -> bool {
+        *self == TextWrap::default()
+    }
 }
 
 impl GsoPlacement {
@@ -878,6 +886,31 @@ pub struct ParagraphList {
 mod tests {
     use super::{Cell, GsoPlacement, Table, TablePageBreak};
     use crate::units::HwpUnit;
+
+    /// Rule B20 (#633): a default (SQUARE) wrap is not serialized, so a table's JSON IR and the
+    /// form-plan fingerprint that hashes it stay as before; any other wrap round-trips.
+    #[test]
+    fn a_default_text_wrap_is_not_serialized_and_others_round_trip() {
+        let json = serde_json::to_value(GsoPlacement::default()).unwrap();
+        assert!(
+            json.get("text_wrap").is_none(),
+            "default wrap must not be serialized: {json}"
+        );
+        for wrap in [
+            super::TextWrap::Square,
+            super::TextWrap::TopAndBottom,
+            super::TextWrap::Tight,
+            super::TextWrap::Hwp5Code(6),
+        ] {
+            let placement = GsoPlacement {
+                text_wrap: wrap,
+                ..Default::default()
+            };
+            let text = serde_json::to_string(&placement).unwrap();
+            let back: GsoPlacement = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, placement, "{text}");
+        }
+    }
 
     /// Locks the model accessors to the serialized attribute mappings.
     #[test]
