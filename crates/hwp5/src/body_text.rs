@@ -776,6 +776,7 @@ fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> 
         width,
         height,
         out_margins,
+        picture_settings: None,
         // Tables keep text_wrap at its default: the HWPX table reader does not carry it,
         // so filling it here would make an HWPX -> HWP5 table differ semantically.
         ..Default::default()

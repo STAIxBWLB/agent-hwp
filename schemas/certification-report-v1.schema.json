@@ -335,6 +335,14 @@
         "paragraph_range_tag_unrepresentable": { "$ref": "#/$defs/lossCount" },
         "picture_control_removed": { "$ref": "#/$defs/lossCount" },
         "section_border_fill_ref_unresolvable": { "$ref": "#/$defs/lossCount" },
+        "picture_affect_line_spacing_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_allow_overlap_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_flow_with_text_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_hold_anchor_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_margin_bottom_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_margin_left_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_margin_right_unrepresentable": { "$ref": "#/$defs/lossCount" },
+        "picture_margin_top_unrepresentable": { "$ref": "#/$defs/lossCount" },
         "text_wrap_unrepresentable": { "$ref": "#/$defs/lossCount" }
       }
     },

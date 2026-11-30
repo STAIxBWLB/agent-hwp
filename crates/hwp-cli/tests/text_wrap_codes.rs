@@ -3350,3 +3350,354 @@ fn guard_the_unedited_default_with_or_without_placement_publishes_to_hwpx() {
     let json = json_ir(&bare, "dpl-guard-bare.json");
     new_publishes(&json, &temp("dpl-guard-bare.hwpx"));
 }
+
+#[test]
+fn measured_floating_picture_settings_cross_the_format_boundary() {
+    let probe = hwpx_pic_xml(TextWrap::Square, "position-settings-seed")
+        .replace("vertRelTo=\"PAGE\"", "vertRelTo=\"PARA\"")
+        .replace("horzRelTo=\"PAGE\"", "horzRelTo=\"PARA\"");
+    let variants = [
+        (
+            "control",
+            "affectLSpacing=\"0\"",
+            "affectLSpacing=\"0\"",
+            1 << 14,
+            0,
+            [0; 4],
+        ),
+        (
+            "affect-line-spacing",
+            "affectLSpacing=\"0\"",
+            "affectLSpacing=\"1\"",
+            (1 << 14) | (1 << 2),
+            0,
+            [0; 4],
+        ),
+        (
+            "flow-with-text",
+            "flowWithText=\"0\"",
+            "flowWithText=\"1\"",
+            (1 << 14) | (1 << 13),
+            0,
+            [0; 4],
+        ),
+        (
+            "allow-overlap",
+            "allowOverlap=\"1\"",
+            "allowOverlap=\"0\"",
+            0,
+            0,
+            [0; 4],
+        ),
+        (
+            "hold-anchor",
+            "holdAnchorAndSO=\"0\"",
+            "holdAnchorAndSO=\"1\"",
+            1 << 14,
+            1,
+            [0; 4],
+        ),
+        (
+            "outer-margins",
+            "outMargin left=\"0\" right=\"0\" top=\"0\" bottom=\"0\"",
+            "outMargin left=\"283\" right=\"567\" top=\"850\" bottom=\"1134\"",
+            1 << 14,
+            0,
+            [283, 567, 850, 1134],
+        ),
+    ];
+    for (name, before, after, bits, hold, margins) in variants {
+        let pic_xml = probe.replace(before, after);
+        let section = format!(
+            "<hs:sec xmlns:hs=\"s\" xmlns:hp=\"p\"><hp:p paraPrIDRef=\"0\" styleIDRef=\"0\"><hp:run charPrIDRef=\"0\">{pic_xml}</hp:run></hp:p></hs:sec>"
+        );
+        let (section, _) = hwpx::read::section::parse_section(&section).unwrap();
+        let mut doc = document(Site::Body, Some(TextWrap::Square));
+        let mut imported = section.paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| {
+                if let Control::Picture(picture) = control {
+                    Some(picture.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let picture = body_picture(&mut doc);
+        imported.bin_ref = picture.bin_ref.clone();
+        *picture = imported;
+
+        let check_header = |pic: &Picture| {
+            assert_eq!(
+                attr(pic) & ((1 << 2) | (1 << 13) | (1 << 14)),
+                bits,
+                "{name}: flag bits"
+            );
+            assert_eq!(pic.common_data[36], hold, "{name}: hold anchor");
+            let actual = std::array::from_fn(|i| {
+                let n = 24 + 2 * i;
+                u16::from_le_bytes(pic.common_data[n..n + 2].try_into().unwrap())
+            });
+            assert_eq!(actual, margins, "{name}: four margins");
+        };
+        let (hwp, _) = to_hwp(&doc, &format!("position-settings-{name}.hwp"));
+        check_header(&the_picture(&hwp, Site::Body));
+        let (hwp_again, _) = to_hwp(&hwp, &format!("position-settings-{name}-native.hwp"));
+        check_header(&the_picture(&hwp_again, Site::Body));
+        for (label, input) in [("from-hwpx", &doc), ("from-hwp", &hwp)] {
+            let (hwpx, _) = to_hwpx(input, &format!("position-settings-{name}-{label}.hwpx"));
+            let (hwp, _) = to_hwp(&hwpx, &format!("position-settings-{name}-{label}.hwp"));
+            check_header(&the_picture(&hwp, Site::Body));
+        }
+    }
+}
+
+fn measured_placement(settings: hwp_model::control::PicturePositionSettings) -> GsoPlacement {
+    GsoPlacement {
+        picture_settings: Some(settings),
+        ..named(2, 3, 0, 0, TextWrap::Square)
+    }
+}
+
+#[test]
+fn native_picture_settings_preserve_every_flag_combination_and_other_header_bytes() {
+    use hwp_model::control::PicturePositionSettings;
+
+    let mut doc = native_body_document("position-settings-native-bits");
+    let p = body_picture(&mut doc);
+    p.placement = Some(measured_placement(PicturePositionSettings::default()));
+    for extra_bit in [0, 1 << 31] {
+        for bits in 0..16u8 {
+            let settings = PicturePositionSettings {
+                affect_line_spacing: bits & 1 != 0,
+                flow_with_text: bits & 2 != 0,
+                allow_overlap: bits & 4 != 0,
+                hold_anchor: bits & 8 != 0,
+                out_margins: [283, 567, 850, 1134],
+            };
+            p.placement.as_mut().unwrap().picture_settings = Some(settings);
+            let word = (attr(p) & !(1 << 31)) | extra_bit;
+            p.common_data[..4].copy_from_slice(&word.to_le_bytes());
+            p.common_data[37] = 0x80;
+            let written = hwp_model::control::hwp5_picture_header(p, true);
+            assert_eq!(written[37..], p.common_data[37..]);
+            assert_eq!(
+                u32::from_le_bytes(written[..4].try_into().unwrap()) & (1 << 31),
+                extra_bit
+            );
+
+            let mut native = p.clone();
+            native.common_data = written.clone();
+            native.placement = hwp_model::control::picture_placement_from_common_data(&written);
+            assert_eq!(
+                native.placement.as_ref().unwrap().picture_settings,
+                Some(settings)
+            );
+            assert_eq!(
+                hwp_model::control::hwp5_picture_header(&native, true),
+                written
+            );
+            native.placement.as_mut().unwrap().picture_settings = None;
+            assert_eq!(
+                hwp_model::control::hwp5_picture_header(&native, true),
+                written,
+                "older JSON without the group must keep native values"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_incomplete_hwpx_group_retains_the_b20_placement() {
+    let pic = hwpx_pic_xml(TextWrap::Square, "position-settings-partial")
+        .replace("vertRelTo=\"PAGE\"", "vertRelTo=\"PARA\"")
+        .replace("horzRelTo=\"PAGE\"", "horzRelTo=\"PARA\"");
+
+    for changed in [
+        pic.replace(" holdAnchorAndSO=\"0\"", ""),
+        pic.replace("flowWithText=\"0\"", "flowWithText=\"unknown\""),
+        pic.replace("<hp:outMargin left=\"0\"", "<hp:outMargin left=\"65536\""),
+        pic.replace("<hp:outMargin left=\"0\"", "<hp:outMargin"),
+    ] {
+        let doc = hwpx_container_document(&[changed]);
+        let placement = pictures(&doc)[0].placement.clone().unwrap();
+        assert_eq!(placement, named(2, 3, 0, 0, TextWrap::Square));
+        assert!(
+            serde_json::to_value(&placement)
+                .unwrap()
+                .get("picture_settings")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn edited_picture_settings_in_raw_hwpx_containers_are_refused() {
+    let xml = hwpx_pic_xml(TextWrap::Square, "position-settings-container")
+        .replace("vertRelTo=\"PAGE\"", "vertRelTo=\"PARA\"")
+        .replace("horzRelTo=\"PAGE\"", "horzRelTo=\"PARA\"");
+    let original = hwpx_container_document(&[xml]);
+    let mut changed = original.clone();
+    let Control::Picture(p) = &mut container_list(&mut changed)[0].controls[0] else {
+        panic!("expected picture inside copied XML");
+    };
+    p.placement
+        .as_mut()
+        .unwrap()
+        .picture_settings
+        .as_mut()
+        .unwrap()
+        .hold_anchor = true;
+    let err = hwpx_outcome(&changed, "position-settings-container-edit").unwrap_err();
+    assert!(err.contains(RAW_HWPX) && err.contains("placement"), "{err}");
+    hwpx_outcome(&original, "position-settings-container-restored").unwrap();
+}
+
+#[test]
+fn json_picture_settings_are_written_or_refused_without_creating_a_file() {
+    use hwp_model::control::PicturePositionSettings;
+
+    let mut measured = document(Site::Body, Some(TextWrap::Square));
+    let settings = PicturePositionSettings {
+        hold_anchor: true,
+        out_margins: [283, 567, 850, 1134],
+        ..Default::default()
+    };
+    body_picture(&mut measured).placement = Some(measured_placement(settings));
+    let json = json_ir(&measured, "position-settings-authoring.json");
+    for suffix in ["hwpx", "hwp"] {
+        let out = temp(&format!("position-settings-authoring.{suffix}"));
+        new_publishes(&json, &out);
+        assert_eq!(
+            read_back_placement(&out).unwrap().picture_settings,
+            Some(settings)
+        );
+    }
+    for (name, inline) in [("inline", true), ("unmeasured", false)] {
+        let mut changed = measured.clone();
+        let p = body_picture(&mut changed);
+        p.treat_as_char = inline;
+        if !inline {
+            p.placement.as_mut().unwrap().vert_rel_to = 1;
+        }
+        for (suffix, publish) in [
+            ("hwp", hwp_outcome as fn(&Document, &str) -> _),
+            ("hwpx", hwpx_outcome),
+        ] {
+            let tag = format!("position-settings-{name}-{suffix}");
+            let err = publish(&changed, &tag).unwrap_err();
+            assert!(
+                err.contains("picture_settings") && err.contains("지우세요"),
+                "{err}"
+            );
+            let mut restored = changed.clone();
+            body_picture(&mut restored)
+                .placement
+                .as_mut()
+                .unwrap()
+                .picture_settings = None;
+            publish(&restored, &format!("{tag}-restored")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_unrecognized_native_hold_anchor_byte_preserves_native_data_and_refuses_json_edit() {
+    use hwp_model::control::PicturePositionSettings;
+
+    let mut original = native_body_document("position-settings-native-unmeasured");
+    let p = body_picture(&mut original);
+    p.placement = Some(measured_placement(PicturePositionSettings::default()));
+    p.common_data = hwp_model::control::hwp5_picture_header(p, true);
+    p.common_data[36] = 0x80;
+    p.placement = hwp_model::control::picture_placement_from_common_data(&p.common_data);
+    assert!(p.placement.as_ref().unwrap().picture_settings.is_none());
+    assert_eq!(hwp_model::control::hwp5_picture_header(p, true)[36], 0x80);
+
+    let mut changed = original.clone();
+    let settings = PicturePositionSettings {
+        hold_anchor: true,
+        ..Default::default()
+    };
+    body_picture(&mut changed).placement = Some(measured_placement(settings));
+    let err = hwp_outcome(&changed, "position-settings-native-unmeasured-edit").unwrap_err();
+    assert!(
+        err.contains("common_data") && err.contains("picture_settings"),
+        "{err}"
+    );
+    hwp_outcome(&original, "position-settings-native-unmeasured-restored").unwrap();
+}
+
+#[test]
+fn edited_picture_settings_in_raw_hwp_containers_are_refused() {
+    use hwp_model::control::PicturePositionSettings;
+
+    let mut seed = hwp_convert::from_markdown("anchor");
+    seed.bin_streams.push(BinStream {
+        name: "wrap-image".into(),
+        data: PNG.to_vec(),
+    });
+    let data = vec![0; 8];
+    let settings = PicturePositionSettings {
+        hold_anchor: true,
+        ..Default::default()
+    };
+    push_control(
+        &mut seed.sections[0].paragraphs[0],
+        16,
+        *b"head",
+        Control::Generic(generic(
+            *b"head",
+            data,
+            vec![picture_with(measured_placement(settings))],
+        )),
+    );
+    let (original, _) = to_hwp(&seed, "position-settings-native-container.hwp");
+    let mut changed = original.clone();
+    let Control::Picture(p) = &mut header_list(&mut changed)[0].controls[0] else {
+        panic!("expected picture inside native raw container");
+    };
+    let group = p
+        .placement
+        .as_mut()
+        .unwrap()
+        .picture_settings
+        .as_mut()
+        .unwrap();
+    assert!(group.hold_anchor);
+    group.hold_anchor = false;
+    let err = hwp_outcome(&changed, "position-settings-native-container-edit").unwrap_err();
+    assert!(err.contains(RAW_HWP) && err.contains("placement"), "{err}");
+    hwp_outcome(&original, "position-settings-native-container-restored").unwrap();
+}
+
+#[test]
+fn unsupported_picture_settings_are_reported_by_name() {
+    use hwp_model::control::PicturePositionSettings;
+
+    let mut doc = document(Site::Body, Some(TextWrap::Square));
+    let settings = PicturePositionSettings {
+        flow_with_text: true,
+        ..Default::default()
+    };
+    let mut placement = measured_placement(settings);
+    placement.vert_rel_to = 1;
+    body_picture(&mut doc).placement = Some(placement);
+
+    let (_, report) = to_hwpx(&doc, "position-settings-loss.hwpx");
+    assert_eq!(report.preservation.events.len(), 1);
+    assert_eq!(
+        report.preservation.events[0].code,
+        PreservationCode::PictureFlowWithTextUnrepresentable,
+    );
+    let (_, taken) = to_hwp(&doc, "position-settings-loss.hwp");
+    assert!(
+        taken
+            .preservation
+            .events
+            .iter()
+            .any(|e| e.code == PreservationCode::PictureFlowWithTextUnrepresentable),
+        "{taken:?}"
+    );
+}

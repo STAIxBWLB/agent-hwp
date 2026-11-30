@@ -298,6 +298,9 @@ fn parse_paragraph(
                         // inventing a wrap the file never had (rule B20, #633).
                         picture.placement = picture.placement.take().and_then(|mut p| {
                             p.text_wrap = text_wrap_code(attr(e, "textWrap").as_deref())?;
+                            if !p.supports_picture_settings() {
+                                p.picture_settings = None;
+                            }
                             Some(p)
                         });
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"gso ");
@@ -1487,12 +1490,22 @@ fn default_picture() -> hwp_model::Picture {
 /// Parses an `<hp:pic>` image semantically: size, placement, binary reference,
 /// flip, rotation, crop, brightness, and contrast. `hp:imgRect` duplicates
 /// `hp:sz` and is therefore not read separately.
+fn picture_position_flag(event: &BytesStart<'_>, name: &str) -> Option<bool> {
+    match attr(event, name).as_deref() {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    }
+}
+
 fn parse_picture(
     reader: &mut XmlReader<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<hwp_model::Picture> {
     let mut pic = default_picture();
     let mut depth = 1u32;
+    let mut flags = None;
+    let mut margins = None;
     loop {
         let event = next_event(reader)?;
         match &event {
@@ -1503,6 +1516,17 @@ fn parse_picture(
                         pic.height = HwpUnit(attr_i32(e, "height").unwrap_or(0));
                     }
                     b"pos" => {
+                        flags = (|| {
+                            if attr(e, "treatAsChar").as_deref() != Some("0") {
+                                return None;
+                            }
+                            Some((
+                                picture_position_flag(e, "affectLSpacing")?,
+                                picture_position_flag(e, "flowWithText")?,
+                                picture_position_flag(e, "allowOverlap")?,
+                                picture_position_flag(e, "holdAnchorAndSO")?,
+                            ))
+                        })();
                         pic.treat_as_char = attr(e, "treatAsChar").as_deref() == Some("1");
                         // Floating object offsets, ignored for treat-as-character. HWPX stores negatives
                         // as unsigned two's-complement decimal (-77 = 4294967219), so parse as u32 then
@@ -1525,6 +1549,16 @@ fn parse_picture(
                                     ..Default::default()
                                 }
                             });
+                    }
+                    b"outMargin" => {
+                        margins = (|| {
+                            Some([
+                                attr_u16(e, "left")?,
+                                attr_u16(e, "right")?,
+                                attr_u16(e, "top")?,
+                                attr_u16(e, "bottom")?,
+                            ])
+                        })();
                     }
                     b"img" => {
                         if let Some(item) = attr(e, "binaryItemIDRef") {
@@ -1577,6 +1611,20 @@ fn parse_picture(
     // the semantic behavior of readers that ignored imgClip.
     if pic.crop == Some([0.0, 0.0, pic.width.0 as f32, pic.height.0 as f32]) {
         pic.crop = None;
+    }
+    if let (
+        Some(p),
+        Some((affect_line_spacing, flow_with_text, allow_overlap, hold_anchor)),
+        Some(out_margins),
+    ) = (&mut pic.placement, flags, margins)
+    {
+        p.picture_settings = Some(hwp_model::control::PicturePositionSettings {
+            affect_line_spacing,
+            flow_with_text,
+            allow_overlap,
+            hold_anchor,
+            out_margins,
+        });
     }
     Ok(pic)
 }

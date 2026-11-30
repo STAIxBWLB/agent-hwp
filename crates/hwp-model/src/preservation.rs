@@ -54,7 +54,15 @@ pub enum PreservationCode {
     PageRangeParagraphRounded,
     /// Opaque HWP5 PARA_RANGE_TAG records have no verified HWPX mapping.
     ParagraphRangeTagUnrepresentable,
+    PictureAffectLineSpacingUnrepresentable,
+    PictureAllowOverlapUnrepresentable,
     PictureControlRemoved,
+    PictureFlowWithTextUnrepresentable,
+    PictureHoldAnchorUnrepresentable,
+    PictureMarginBottomUnrepresentable,
+    PictureMarginLeftUnrepresentable,
+    PictureMarginRightUnrepresentable,
+    PictureMarginTopUnrepresentable,
     /// An hwpx-origin `hwp merge` input's `<hp:pageBorderFill>` passthrough
     /// carried a `borderFillIDRef` that is present but not numeric, so the
     /// tier-2 graft could not shift it onto the merged border-fill table and
@@ -92,6 +100,16 @@ impl PreservationCode {
             Self::OpaqueControlUnrepresentable => "opaque_control_unrepresentable",
             Self::PageRangeParagraphRounded => "page_range_paragraph_rounded",
             Self::ParagraphRangeTagUnrepresentable => "paragraph_range_tag_unrepresentable",
+            Self::PictureAffectLineSpacingUnrepresentable => {
+                "picture_affect_line_spacing_unrepresentable"
+            }
+            Self::PictureAllowOverlapUnrepresentable => "picture_allow_overlap_unrepresentable",
+            Self::PictureFlowWithTextUnrepresentable => "picture_flow_with_text_unrepresentable",
+            Self::PictureHoldAnchorUnrepresentable => "picture_hold_anchor_unrepresentable",
+            Self::PictureMarginBottomUnrepresentable => "picture_margin_bottom_unrepresentable",
+            Self::PictureMarginLeftUnrepresentable => "picture_margin_left_unrepresentable",
+            Self::PictureMarginRightUnrepresentable => "picture_margin_right_unrepresentable",
+            Self::PictureMarginTopUnrepresentable => "picture_margin_top_unrepresentable",
             Self::PictureControlRemoved => "picture_control_removed",
             Self::SectionBorderFillRefUnresolvable => "section_border_fill_ref_unresolvable",
             Self::TextWrapUnrepresentable => "text_wrap_unrepresentable",
@@ -244,6 +262,67 @@ impl WriteReport {
             .record(PreservationEvent::new(code, resource, disposition, count));
     }
 
+    /// Report each known setting the emitted picture could not carry.
+    pub fn picture_settings_losses(
+        &mut self,
+        expected: crate::control::PicturePositionSettings,
+        written: Option<crate::control::PicturePositionSettings>,
+    ) {
+        use PreservationCode::*;
+        let pairs = [
+            (
+                PictureAffectLineSpacingUnrepresentable,
+                u16::from(expected.affect_line_spacing),
+                written.map(|s| u16::from(s.affect_line_spacing)),
+            ),
+            (
+                PictureFlowWithTextUnrepresentable,
+                u16::from(expected.flow_with_text),
+                written.map(|s| u16::from(s.flow_with_text)),
+            ),
+            (
+                PictureAllowOverlapUnrepresentable,
+                u16::from(expected.allow_overlap),
+                written.map(|s| u16::from(s.allow_overlap)),
+            ),
+            (
+                PictureHoldAnchorUnrepresentable,
+                u16::from(expected.hold_anchor),
+                written.map(|s| u16::from(s.hold_anchor)),
+            ),
+            (
+                PictureMarginLeftUnrepresentable,
+                expected.out_margins[0],
+                written.map(|s| s.out_margins[0]),
+            ),
+            (
+                PictureMarginRightUnrepresentable,
+                expected.out_margins[1],
+                written.map(|s| s.out_margins[1]),
+            ),
+            (
+                PictureMarginTopUnrepresentable,
+                expected.out_margins[2],
+                written.map(|s| s.out_margins[2]),
+            ),
+            (
+                PictureMarginBottomUnrepresentable,
+                expected.out_margins[3],
+                written.map(|s| s.out_margins[3]),
+            ),
+        ];
+        for (code, expected, written) in pairs {
+            if written != Some(expected) {
+                self.loss(
+                    code,
+                    PreservationResourceKind::Control,
+                    PreservationDisposition::Unrepresentable,
+                    1,
+                );
+            }
+        }
+    }
+
     /// Compatibility rendering for callers that still consume the legacy list.
     pub fn into_legacy_warnings(mut self) -> Vec<String> {
         self.warnings
@@ -291,6 +370,14 @@ mod tests {
             OpaqueControlUnrepresentable,
             PageRangeParagraphRounded,
             ParagraphRangeTagUnrepresentable,
+            PictureAffectLineSpacingUnrepresentable,
+            PictureAllowOverlapUnrepresentable,
+            PictureFlowWithTextUnrepresentable,
+            PictureHoldAnchorUnrepresentable,
+            PictureMarginBottomUnrepresentable,
+            PictureMarginLeftUnrepresentable,
+            PictureMarginRightUnrepresentable,
+            PictureMarginTopUnrepresentable,
             PictureControlRemoved,
             SectionBorderFillRefUnresolvable,
             TextWrapUnrepresentable,
@@ -319,6 +406,14 @@ mod tests {
                 | OpaqueControlUnrepresentable
                 | PageRangeParagraphRounded
                 | ParagraphRangeTagUnrepresentable
+                | PictureAffectLineSpacingUnrepresentable
+                | PictureAllowOverlapUnrepresentable
+                | PictureFlowWithTextUnrepresentable
+                | PictureHoldAnchorUnrepresentable
+                | PictureMarginBottomUnrepresentable
+                | PictureMarginLeftUnrepresentable
+                | PictureMarginRightUnrepresentable
+                | PictureMarginTopUnrepresentable
                 | PictureControlRemoved
                 | SectionBorderFillRefUnresolvable
                 | TextWrapUnrepresentable => {}

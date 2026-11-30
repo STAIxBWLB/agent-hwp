@@ -44,7 +44,15 @@
             "opaque_control_unrepresentable",
             "page_range_paragraph_rounded",
             "paragraph_range_tag_unrepresentable",
+            "picture_affect_line_spacing_unrepresentable",
+            "picture_allow_overlap_unrepresentable",
             "picture_control_removed",
+            "picture_flow_with_text_unrepresentable",
+            "picture_hold_anchor_unrepresentable",
+            "picture_margin_bottom_unrepresentable",
+            "picture_margin_left_unrepresentable",
+            "picture_margin_right_unrepresentable",
+            "picture_margin_top_unrepresentable",
             "section_border_fill_ref_unresolvable",
             "text_wrap_unrepresentable"
           ]

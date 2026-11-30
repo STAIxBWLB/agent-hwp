@@ -5780,11 +5780,10 @@ fn canonical_document(
                     // Decided on the original header, before anything below clears or rewrites
                     // common_data: the HWPX writer exempts exactly these pictures from the wrap
                     // loss and writes their HWP5 code 5 as IN_FRONT_OF_TEXT (rule B20, #633).
-                    let hwpx_writes_own_default =
+                    let writer_default_header =
                         hwp_model::is_hwp5_generated_floating_picture_header(picture);
-                    // Rule B20 (#633): only relations, alignment and wrap are placement
-                    // semantics (offsets, size and z-order are compared on the Picture
-                    // itself).
+                    // Compare relations, alignment, wrap and the measured picture settings.
+                    // Offsets, size and z-order are compared on the Picture itself.
                     picture.placement = picture
                         .placement
                         .take()
@@ -5795,6 +5794,7 @@ fn canonical_document(
                             vert_align: p.vert_align,
                             horz_align: p.horz_align,
                             text_wrap: p.text_wrap,
+                            picture_settings: p.picture_settings,
                             ..Default::default()
                         });
                     // No placement means each writer's own floating default, which reads back
@@ -5807,11 +5807,7 @@ fn canonical_document(
                     if !picture.treat_as_char {
                         match target {
                             Some(SemanticTarget::Hwp) => {
-                                let default_word = picture.common_data.get(..4).is_some_and(|b| {
-                                    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-                                        == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
-                                });
-                                if default_word
+                                if writer_default_header
                                     && source_doc.resolve_bin(&picture.bin_ref).is_some_and(
                                         |bytes| {
                                             let mut probe = picture.clone();
@@ -5838,7 +5834,7 @@ fn canonical_document(
                             // header check. Only the wrap changes; relations, alignment,
                             // offsets and size stay compared. Any other code 4-7 picture keeps
                             // its code and is refused through the loss report instead.
-                            Some(SemanticTarget::Hwpx) if hwpx_writes_own_default => {
+                            Some(SemanticTarget::Hwpx) if writer_default_header => {
                                 if let Some(p) = picture.placement.as_mut()
                                     && p.text_wrap == hwp_model::TextWrap::Hwp5Code(5)
                                 {
@@ -5847,6 +5843,14 @@ fn canonical_document(
                             }
                             _ => {}
                         }
+                    }
+                    // A writer's default reads back as an explicit group, equivalent to
+                    // writing the historical defaults from an absent group.
+                    if target.is_some()
+                        && let Some(placement) = picture.placement.as_mut()
+                        && placement.picture_settings == Some(Default::default())
+                    {
+                        placement.picture_settings = None;
                     }
                     if let Some(bytes) = source_doc.resolve_bin(&picture.bin_ref) {
                         let writer_generated = matches!(target, Some(SemanticTarget::Hwp))
@@ -9811,6 +9815,27 @@ mod tests {
             hwpx(&stamped_as_in_front(&moved)),
             "an edited offset is not our default"
         );
+        for edit in [
+            (|s: &mut hwp_model::control::PicturePositionSettings| s.affect_line_spacing = true)
+                as fn(&mut hwp_model::control::PicturePositionSettings),
+            |s| s.flow_with_text = true,
+            |s| s.allow_overlap = false,
+            |s| s.hold_anchor = true,
+            |s| s.out_margins[0] = 283,
+            |s| s.out_margins[1] = 567,
+            |s| s.out_margins[2] = 850,
+            |s| s.out_margins[3] = 1134,
+        ] {
+            let mut changed = same.clone();
+            mutate_picture(&mut changed, &|p| {
+                let mut settings = hwp_model::control::PicturePositionSettings::default();
+                edit(&mut settings);
+                p.placement.as_mut().unwrap().picture_settings = Some(settings);
+                assert!(!hwp_model::is_hwp5_generated_floating_picture_header(p));
+            });
+            assert_ne!(signature(&source), signature(&changed));
+            assert_ne!(hwpx(&changed), hwpx(&stamped_as_in_front(&same)));
+        }
         // A relation changed only in the placement keeps the stored header, but the HWPX writer
         // writes the JSON placement, so it is not our default: code 5 stays in the signature,
         // as the writer reports it, and the relation itself is still compared.

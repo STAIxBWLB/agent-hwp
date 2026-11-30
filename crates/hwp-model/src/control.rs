@@ -245,6 +245,44 @@ pub struct GsoPlacement {
     /// A floating picture's JSON changes anyway, because its placement is now read.
     #[serde(default, skip_serializing_if = "TextWrap::is_default")]
     pub text_wrap: TextWrap,
+    /// Explicit settings measured for paragraph-relative SQUARE floating pictures (#705).
+    /// Missing settings leave native bytes and historical writer defaults in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_settings: Option<PicturePositionSettings>,
+}
+
+/// The complete settings group, independent of other objects' GSO placement fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PicturePositionSettings {
+    pub affect_line_spacing: bool,
+    pub flow_with_text: bool,
+    pub allow_overlap: bool,
+    pub hold_anchor: bool,
+    /// Left, right, top and bottom in HWPUNIT.
+    pub out_margins: [u16; 4],
+}
+
+impl Default for PicturePositionSettings {
+    fn default() -> Self {
+        Self {
+            affect_line_spacing: false,
+            flow_with_text: false,
+            allow_overlap: true,
+            hold_anchor: false,
+            out_margins: [0; 4],
+        }
+    }
+}
+
+impl GsoPlacement {
+    /// Only the placement measured in a genuine HWP/HWPX picture pair.
+    pub fn supports_picture_settings(&self) -> bool {
+        !self.treat_as_char
+            && self.vert_rel_to == 2
+            && self.horz_rel_to == 3
+            && self.text_wrap == TextWrap::Square
+    }
 }
 
 /// The exact HWP5 object-common attribute word the HWP5 writer synthesizes for a floating
@@ -311,6 +349,8 @@ pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
         && picture.placement.as_ref().is_none_or(|p| {
             apply_picture_placement(HWP5_GENERATED_FLOATING_PICTURE_ATTR, p)
                 == HWP5_GENERATED_FLOATING_PICTURE_ATTR
+                && p.picture_settings
+                    .is_none_or(|settings| settings == PicturePositionSettings::default())
         })
 }
 
@@ -396,7 +436,53 @@ pub fn picture_placement_from_common_data(common: &[u8]) -> Option<GsoPlacement>
     if attr & 1 != 0 {
         return None;
     }
-    picture_placement_from_attr(attr)
+    let mut placement = picture_placement_from_attr(attr)?;
+    if placement.supports_picture_settings() && has_measured_picture_header(common) {
+        placement.picture_settings = Some(PicturePositionSettings {
+            affect_line_spacing: attr & (1 << 2) != 0,
+            flow_with_text: attr & (1 << 13) != 0,
+            allow_overlap: attr & (1 << 14) != 0,
+            hold_anchor: common[36] != 0,
+            out_margins: std::array::from_fn(|index| {
+                let start = 24 + index * 2;
+                u16::from_le_bytes([common[start], common[start + 1]])
+            }),
+        });
+    }
+    Some(placement)
+}
+
+fn has_measured_picture_header(common: &[u8]) -> bool {
+    common.len() >= 42 && common[36] <= 1
+}
+
+/// Apply measured picture settings to a full common header, preserving other bits and bytes.
+pub fn apply_picture_settings(common: &mut [u8], placement: &GsoPlacement) {
+    let Some(settings) = placement.picture_settings else {
+        return;
+    };
+    if !placement.supports_picture_settings()
+        || !has_measured_picture_header(common)
+        || common[0] & 1 != 0
+    {
+        return;
+    }
+    const MASK: u32 = (1 << 2) | (1 << 13) | (1 << 14);
+    let attr = u32::from_le_bytes(common[..4].try_into().expect("full common header"));
+    let attr = (attr & !MASK)
+        | (u32::from(settings.affect_line_spacing) << 2)
+        | (u32::from(settings.flow_with_text) << 13)
+        | (u32::from(settings.allow_overlap) << 14);
+    common[..4].copy_from_slice(&attr.to_le_bytes());
+    for (slot, margin) in common[24..32]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(settings.out_margins)
+    {
+        *slot = margin.to_le_bytes();
+    }
+    common[36] = u8::from(settings.hold_anchor);
 }
 
 /// The object-common bytes the HWP5 writer emits for a picture that has its own header
@@ -425,6 +511,7 @@ pub fn hwp5_picture_header(picture: &Picture, with_placement: bool) -> Vec<u8> {
         let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
         let applied = apply_picture_placement(word, placement);
         common[..4].copy_from_slice(&applied.to_le_bytes());
+        apply_picture_settings(&mut common, placement);
     }
     common
 }

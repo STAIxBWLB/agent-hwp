@@ -171,6 +171,7 @@ impl TablePlacement {
             height: 0,
             out_margins: [283; 4],
             text_wrap: hwp_model::TextWrap::Square,
+            picture_settings: None,
         }
     }
 }

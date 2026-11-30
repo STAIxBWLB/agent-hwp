@@ -2451,6 +2451,17 @@ fn write_picture(
         .crop
         .map(|c| [c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32])
         .unwrap_or([0, 0, w, h]);
+    if let Some(placement) = &pic.placement
+        && let Some(expected) = placement.picture_settings
+        && (pic.treat_as_char || !placement.supports_picture_settings())
+    {
+        let mut written = hwp_model::control::PicturePositionSettings::default();
+        if pic.treat_as_char {
+            written.flow_with_text = true;
+            written.allow_overlap = false;
+        }
+        report.picture_settings_losses(expected, Some(written));
+    }
     if pic.treat_as_char {
         // 인라인 그림도 원본 z-순서를 보존한다(정품 소스는 인라인 그림에도 0이 아닌
         // zOrder를 싣는다 — 0으로 뭉개면 왕복 의미 검증이 깨진다).
@@ -2502,9 +2513,18 @@ fn write_picture(
             vert_align_name(placement.vert_align),
             horz_align_name(placement.horz_align),
         );
+        let settings = placement
+            .picture_settings
+            .filter(|_| placement.supports_picture_settings())
+            .unwrap_or_default();
+        let affect = u8::from(settings.affect_line_spacing);
+        let flow = u8::from(settings.flow_with_text);
+        let overlap = u8::from(settings.allow_overlap);
+        let hold = u8::from(settings.hold_anchor);
+        let [left, right, top, bottom] = settings.out_margins;
         let _ = write!(
             out,
-            r##"<hp:pic id="{id}" zOrder="{zorder}" numberingType="PICTURE" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/><hp:flip horizontal="{flip_h}" vertical="{flip_v}"/><hp:rotationInfo angle="{angle}" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="{item}" bright="{}" contrast="{}" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/></hp:imgRect><hp:imgClip left="{cl}" right="{cr}" top="{ct}" bottom="{cb}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="{w}" dimheight="{h}"/><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="{vrel}" horzRelTo="{hrel}" vertAlign="{valign}" horzAlign="{halign}" vertOffset="{voff}" horzOffset="{hoff}"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>{caption_xml}{description}</hp:pic>"##,
+            r##"<hp:pic id="{id}" zOrder="{zorder}" numberingType="PICTURE" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/><hp:flip horizontal="{flip_h}" vertical="{flip_v}"/><hp:rotationInfo angle="{angle}" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="{item}" bright="{}" contrast="{}" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/></hp:imgRect><hp:imgClip left="{cl}" right="{cr}" top="{ct}" bottom="{cb}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="{w}" dimheight="{h}"/><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="{affect}" flowWithText="{flow}" allowOverlap="{overlap}" holdAnchorAndSO="{hold}" vertRelTo="{vrel}" horzRelTo="{hrel}" vertAlign="{valign}" horzAlign="{halign}" vertOffset="{voff}" horzOffset="{hoff}"/><hp:outMargin left="{left}" right="{right}" top="{top}" bottom="{bottom}"/>{caption_xml}{description}</hp:pic>"##,
             w / 2,
             h / 2,
             brightness,
