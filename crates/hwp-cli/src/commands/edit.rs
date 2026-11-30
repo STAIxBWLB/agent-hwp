@@ -5666,14 +5666,12 @@ fn canonical_document(
                         generic.hwpx_raw_xml = None;
                         if let Some(chart) = &mut generic.chart {
                             chart.part_id = None;
+                            // This branch matches only the exact wrapper `chart_wrapper` writes,
+                            // whose textWrap is always TOP_AND_BOTTOM: that reread code is the
+                            // writer's representation, and an authored chart carries 0. Any other
+                            // chart keeps its wrap, which rule B20 uses to place it (#633).
+                            chart.placement.text_wrap = 0;
                         }
-                    }
-                    // Chart text wrap is not part of the semantic signature (as before #633):
-                    // `chart_wrapper` always writes textWrap=TOP_AND_BOTTOM for an authored chart,
-                    // so the reread code is the writer's representation, not content. Rule B20
-                    // reads it only to decide whether a chart's offsets are resolved.
-                    if let Some(chart) = &mut generic.chart {
-                        chart.placement.text_wrap = 0;
                     }
 
                     if matches!(target, Some(SemanticTarget::Hwp)) {
@@ -7580,6 +7578,88 @@ mod tests {
             signature(&base),
             signature(&changed),
             "unmapped hold-anchor semantics are not normalized away"
+        );
+    }
+
+    /// Rule B20 (#633) places a chart only when its wrap is IN_FRONT_OF_TEXT. A wrap-5 chart
+    /// that lost its source wrapper is rewritten by `chart_wrapper` as TOP_AND_BOTTOM and
+    /// would move, so verification must refuse it rather than zero the wrap on both sides.
+    #[test]
+    fn hwpx_verify_refuses_a_front_of_text_chart_rewritten_as_top_and_bottom() {
+        let mut doc = hwp_convert::from_markdown("Chart below.\n");
+        let chart = hwp_model::Chart {
+            placement: hwp_model::GsoPlacement {
+                width: 20000,
+                height: 12000,
+                vert_rel_to: 1,
+                horz_rel_to: 1,
+                text_wrap: 5,
+                ..Default::default()
+            },
+            part_id: None,
+            data: Some(std::sync::Arc::new(hwp_model::ChartData {
+                kind: hwp_model::ChartKind::Bar,
+                title: String::new(),
+                categories: Vec::new(),
+                series: vec![hwp_model::ChartSeries {
+                    name: String::new(),
+                    values: vec![2.0, 6.0],
+                    x_values: Vec::new(),
+                    color: Some("#173F73".into()),
+                }],
+                legend: hwp_model::ChartLegend::None,
+                x_label: String::new(),
+                y_label: String::new(),
+            })),
+        };
+        let paragraph = &mut doc.sections[0].paragraphs[0];
+        let mut payload = vec![0_u8; 12];
+        payload[..4].copy_from_slice(b"trhc");
+        paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"chrt",
+            payload,
+            ctrl_index: Some(paragraph.controls.len() as u32),
+        });
+        paragraph
+            .controls
+            .push(hwp_model::Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"chrt",
+                data: Vec::new(),
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                chart: Some(Box::new(chart)),
+                hwpx_raw_xml: None,
+                container_box: None,
+            }));
+        let output =
+            std::env::temp_dir().join(format!("hwp633-chart-wrap-{}.hwpx", std::process::id()));
+        hwpx::write_document(&doc, &output).unwrap();
+        let reread = hwpx::read_document(&output).unwrap().document;
+        let wraps: Vec<u8> = reread.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                hwp_model::Control::Generic(g) => g.chart.as_deref(),
+                _ => None,
+            })
+            .map(|c| c.placement.text_wrap)
+            .collect();
+        let verification = verify_document_quiet(&output, &doc);
+        std::fs::remove_file(&output).unwrap();
+        assert_eq!(
+            wraps,
+            [3],
+            "the writer rewrites the chart as TOP_AND_BOTTOM"
+        );
+        assert!(
+            verification.is_err(),
+            "a wrap-5 chart reread as wrap 3 must fail verification"
         );
     }
 

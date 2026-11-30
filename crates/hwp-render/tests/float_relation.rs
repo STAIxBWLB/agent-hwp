@@ -630,3 +630,123 @@ fn a_wrapping_chart_keeps_its_raw_offsets() {
     }
     close(min, (10.0, 10.0), "TOP_AND_BOTTOM chart raw offsets");
 }
+
+/// A paragraph holding one inline 20 x 10 pt table filled with `color`, a font-free marker.
+fn marker_paragraph(doc: &mut Document, color: u32) -> Paragraph {
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(color),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    let mut para = Paragraph::default();
+    para.controls.push(Control::Table(Table {
+        common_data: Vec::new(),
+        placement: Some(GsoPlacement {
+            treat_as_char: true,
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            ..Default::default()
+        }),
+        attr: 1,
+        rows: 1,
+        cols: 1,
+        cell_spacing: 0,
+        inner_margins: [0; 4],
+        row_cell_counts: vec![1],
+        border_fill: fill,
+        table_tail: Vec::new(),
+        cells: vec![Cell {
+            list_attr: 0,
+            col: 0,
+            row: 0,
+            col_span: 1,
+            row_span: 1,
+            width: HwpUnit(2000),
+            height: HwpUnit(1000),
+            margins: [0; 4],
+            border_fill: fill,
+            header_tail: Vec::new(),
+            paragraphs: vec![Paragraph::default()],
+        }],
+        caption: None,
+        extras: Vec::new(),
+    }));
+    para
+}
+
+/// A document whose first paragraph holds a captioned PAGE TOP picture with `wrap`, or no
+/// picture, followed by a paragraph with a green marker table.
+fn captioned_then_marker(wrap: Option<u8>) -> Document {
+    let mut doc = document();
+    if let Some(wrap) = wrap {
+        let cap_para = marker_paragraph(&mut doc, 0x00ff_0000);
+        let mut p = placement(1, 1, 0, 0);
+        p.text_wrap = wrap;
+        let mut pic = picture(p);
+        pic.caption = Some(Caption {
+            side: CaptionSide::Bottom,
+            direction: CaptionDirection::Horizontal,
+            gap: 850,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![cap_para],
+        });
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Picture(pic));
+    }
+    let following = marker_paragraph(&mut doc, 0x0000_ff00);
+    doc.sections[0].paragraphs.push(following);
+    doc
+}
+
+#[test]
+fn a_floating_picture_and_its_caption_leave_the_following_content_in_place() {
+    // IN_FRONT_OF_TEXT takes no flow room: neither the picture nor its bottom caption moves
+    // the content after it. The following marker sits where it sits without the picture.
+    let marker_y = |doc: &Document| {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+        list.pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .find_map(|i| match i {
+                Item::Rect { y, fill, .. } if *fill == 0x0000_ff00 => Some(*y),
+                _ => None,
+            })
+            .expect("following marker")
+    };
+    let without = marker_y(&captioned_then_marker(None));
+    let with = marker_y(&captioned_then_marker(Some(5)));
+    assert!(
+        (with - without).abs() < 0.02,
+        "the following marker moved from {without} to {with}"
+    );
+}
+
+#[test]
+fn a_floating_bottom_caption_is_laid_out_once() {
+    // The caption height sets a floating picture's extent; laying the caption out a second
+    // time to place it would charge its display items twice. The smallest display-item budget
+    // the wrapping (flow) picture fits in must also fit the floating one, which draws the same
+    // items.
+    let fits = |wrap: u8, limit: usize| {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        warns.set_display_item_limit(limit);
+        let _ = hwp_render::layout::layout_document(
+            &captioned_then_marker(Some(wrap)),
+            &mut store,
+            &mut warns,
+        );
+        !warns.display_item_budget_exceeded()
+    };
+    let need = (1..10_000)
+        .find(|&limit| fits(3, limit))
+        .expect("the flow picture fits some budget");
+    assert!(
+        fits(5, need),
+        "the floating picture exceeds the {need}-item budget the flow picture fits"
+    );
+}

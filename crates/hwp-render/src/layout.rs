@@ -3185,42 +3185,48 @@ fn layout_para_objects(
                     warnings.push(RenderIssueCode::ImageSizeMissingOmitted, b"picture");
                     continue;
                 }
-                // Rule B20 (#633): a floating picture sits at its relation frame plus its
-                // alignment and the Picture's own offsets, against the top-level anchor
-                // paragraph even inside a cell or a text box. Every probe picture was
-                // IN_FRONT_OF_TEXT (wrap 5), so only that mode is placed this way and takes no
-                // room in the flow; every other wrap mode keeps the previous flow reservation
-                // until measured. Without a
-                // placement or anchor frames the picture keeps the flow position.
-                let float_origin = (!pic.treat_as_char)
-                    .then_some(())
-                    .and(pic.placement.as_ref())
-                    .filter(|p| p.text_wrap == 5)
-                    .zip(crate::gso::anchor_frames())
-                    .map(|(p, frames)| {
-                        let mut pos = crate::gso::FloatPos::from_placement(p);
-                        pos.vert_offset = pic.vert_offset;
-                        pos.horz_offset = pic.horz_offset;
-                        // Round-2 probe page 14: a PAGE BOTTOM picture with a BOTTOM caption
-                        // (gap 8.5 pt) sits so that the caption, not the picture, ends at the
-                        // aligned edge (picture top 668.5 vs 690.0 without the caption, caption
-                        // end 746.8 = body bottom - 10). TOP and LEFT cases (pages 13, 15, 16)
-                        // match the captionless positions, so only the vertical extent grows.
-                        // Other caption sides and gaps are not measured and keep the bare size.
-                        let extent = match &pic.caption {
-                            Some(cap) if cap.side == CaptionSide::Bottom => {
-                                let wrap = caption_wrap_pt(cap, w);
-                                let (_, ch) =
-                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
-                                h + cap.gap as f32 / 100.0 + ch
-                            }
-                            _ => h,
-                        };
-                        crate::gso::resolve_float_origin(&pos, (w, extent), &frames)
-                    });
-                let x = float_origin.map_or(x, |o| o.0);
                 match doc.resolve_bin(&pic.bin_ref) {
                     Some(bytes) => {
+                        // Rule B20 (#633): a floating picture sits at its relation frame plus its
+                        // alignment and the Picture's own offsets, against the top-level anchor
+                        // paragraph even inside a cell or a text box. Every probe picture was
+                        // IN_FRONT_OF_TEXT (wrap 5), so only that mode is placed this way and
+                        // takes no room in the flow (neither the picture nor its caption moves
+                        // the cursor); every other wrap mode keeps the previous flow
+                        // reservation until measured. Without a placement or anchor frames the
+                        // picture keeps the flow position.
+                        let float_pos = (!pic.treat_as_char)
+                            .then_some(())
+                            .and(pic.placement.as_ref())
+                            .filter(|p| p.text_wrap == 5)
+                            .zip(crate::gso::anchor_frames());
+                        // A floating picture's bottom caption is laid out once, here, because its
+                        // height sets the vertical extent; the same items are placed below.
+                        let mut float_bottom_caption: Option<(Vec<Item>, f32)> = None;
+                        let float_origin = float_pos.map(|(p, frames)| {
+                            let mut pos = crate::gso::FloatPos::from_placement(p);
+                            pos.vert_offset = pic.vert_offset;
+                            pos.horz_offset = pic.horz_offset;
+                            // Round-2 probe page 14: a PAGE BOTTOM picture with a BOTTOM caption
+                            // (gap 8.5 pt) sits so that the caption, not the picture, ends at
+                            // the aligned edge (picture top 668.5 vs 690.0 without the caption,
+                            // caption end 746.8 = body bottom - 10). TOP and LEFT cases (pages
+                            // 13, 15, 16) match the captionless positions, so only the vertical
+                            // extent grows. Other caption sides are not measured and keep the
+                            // bare size.
+                            let mut extent = h;
+                            if let Some(cap) = &pic.caption
+                                && cap.side == CaptionSide::Bottom
+                            {
+                                let wrap = caption_wrap_pt(cap, w);
+                                let laid =
+                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
+                                extent += cap.gap as f32 / 100.0 + laid.1;
+                                float_bottom_caption = Some(laid);
+                            }
+                            crate::gso::resolve_float_origin(&pos, (w, extent), &frames)
+                        });
+                        let x = float_origin.map_or(x, |o| o.0);
                         // Picture effects from tables 108-116 are reported but not yet rendered.
                         if pic.effect_flags != 0 {
                             warnings.push(
@@ -3295,10 +3301,13 @@ fn layout_para_objects(
                                 }
                             } else {
                                 let (items, ch) =
-                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
+                                    float_bottom_caption.take().unwrap_or_else(|| {
+                                        layout_caption_items(doc, store, page, cap, wrap, warnings)
+                                    });
                                 let obj = (x, img_y, w, h);
                                 if let Some(cap_bottom) =
                                     place_caption_items(page, items, ch, cap, obj, wrap)
+                                    && float_origin.is_none()
                                 {
                                     bottom = bottom.max(cap_bottom);
                                     object_y = cap_bottom;

@@ -240,8 +240,8 @@ pub struct GsoPlacement {
     /// HWP5 picture reader. Tables, equations and every synthesizing constructor leave it 0.
     /// Used by: layout (rule B20 resolves picture and chart offsets only for 5), the HWP5
     /// picture attribute synthesis and the HWPX picture writer. The semantic signature keeps
-    /// it for pictures and zeroes it for charts, whose HWPX wrapper always writes
-    /// TOP_AND_BOTTOM.
+    /// it, except that it zeroes it for a chart whose wrapper is exactly the one the HWPX
+    /// writer generates (always TOP_AND_BOTTOM).
     #[serde(default)]
     pub text_wrap: u8,
 }
