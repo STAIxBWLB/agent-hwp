@@ -498,7 +498,11 @@ fn parse_picture_gso(
                 horz_rel_to: p.horz_rel_to,
                 vert_align: p.vert_align,
                 horz_align: p.horz_align,
-                text_wrap: p.text_wrap,
+                // Bits 21-23 of the object-common attribute (§4.3.9.1 table 70).
+                text_wrap: common
+                    .get(..4)
+                    .map(|b| ((u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 21) & 0x7) as u8)
+                    .unwrap_or_default(),
                 ..Default::default()
             }),
         caption,
@@ -740,9 +744,10 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
     table
 }
 
-/// 개체 공통 속성(표 69, ctrl_id 제외 페이로드)을 배치로 파싱한다.
-/// 레이아웃: 속성 u32(표 70), 세로/가로 오프셋 i32, 폭/높이 i32, z-order i32,
-/// 바깥 여백 u16×4. 24바이트 미만이면 None(합성·손상 — writer가 기본값 폴백).
+/// Parses the object-common attributes (§4.3.9.1 table 69, payload without ctrl_id) into a
+/// placement. Layout: attribute u32 (table 70), vertical/horizontal offset i32, width/height
+/// i32, z-order i32, outer margins u16 x 4. Under 24 bytes it returns None (synthesized or
+/// damaged, and the writer falls back to defaults).
 fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> {
     if common.len() < 24 {
         return None;
@@ -770,7 +775,9 @@ fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> 
         width,
         height,
         out_margins,
-        text_wrap: ((attr >> 21) & 0x7) as u8,
+        // Tables keep text_wrap at its default: the HWPX table reader does not carry it,
+        // so filling it here would make an HWPX -> HWP5 table differ semantically.
+        ..Default::default()
     })
 }
 
