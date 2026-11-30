@@ -606,3 +606,27 @@ fn an_edited_offset_survives_save_and_reload() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_wrapping_chart_keeps_its_raw_offsets() {
+    // Probe charts were IN_FRONT_OF_TEXT. A TOP_AND_BOTTOM chart keeps the previous behaviour:
+    // its offsets are read as page coordinates (10, 10 pt), not resolved against PAGE.
+    let mut doc = document();
+    let mut p = placement(1, 1, 0, 0);
+    p.text_wrap = 3;
+    p.width = 20000;
+    p.height = 12000;
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(chart_control(p));
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let mut min = (f32::INFINITY, f32::INFINITY);
+    for item in &list.pages[0].items {
+        if let Item::Rect { x, y, .. } = item {
+            min = (min.0.min(*x), min.1.min(*y));
+        }
+    }
+    close(min, (10.0, 10.0), "TOP_AND_BOTTOM chart raw offsets");
+}
