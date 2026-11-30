@@ -533,6 +533,21 @@ fn refuses_an_unrecognized_metadata_part() {
     hwpx::patch::replace_entry(&input, "META-INF/container.xml", listed.as_bytes()).unwrap();
     assert_refused(&input, &dir, KIND);
 
+    // Neither part that locates the metadata may be missing.
+    for missing in [HPF, "META-INF/container.xml"] {
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&hwpx).unwrap()).unwrap();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+        for index in 0..archive.len() {
+            let entry = archive.by_index_raw(index).unwrap();
+            if entry.name().unwrap() != missing {
+                writer.raw_copy_file(entry).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+        eprintln!("case: no {missing}");
+        assert_refused(&input, &dir, KIND);
+    }
+
     type Edit = fn(&mut Vec<u8>);
     let edits: [(&str, Edit); 10] = [
         ("another string type", |s| {
