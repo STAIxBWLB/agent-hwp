@@ -767,3 +767,178 @@ fn cli_hwp_to_hwpx_accepts_the_exact_default_and_refuses_a_foreign_header() {
     );
     assert!(!out.exists(), "edit publishes nothing");
 }
+
+fn write_hwp(doc: &Document, path: &std::path::Path) {
+    hwp5::write::write_document_with_report(doc, path, &hwp5::WriteOptions::default()).unwrap();
+}
+
+fn instance_id(pic: &Picture) -> u32 {
+    let b = &pic.common_data;
+    u32::from_le_bytes([b[32], b[33], b[34], b[35]])
+}
+
+/// A primary input whose only object is a picture with this instance ID, so merge numbers
+/// the second input's objects from `id + 1`.
+fn primary_with_object_id(id: u32, name: &str) -> PathBuf {
+    let mut doc = hwp5_default(&format!("{name}-seed.hwp"), None);
+    edit_picture(&mut doc, &|p| {
+        p.common_data[32..36].copy_from_slice(&id.to_le_bytes())
+    });
+    let path = temp(&format!("{name}.hwp"));
+    write_hwp(&doc, &path);
+    path
+}
+
+fn loss_codes(report: &std::path::Path) -> Vec<(String, u64)> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap().to_string(),
+                e["count"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn count_of(codes: &[(String, u64)], code: &str) -> u64 {
+    codes
+        .iter()
+        .filter(|(c, _)| c == code)
+        .map(|(_, n)| n)
+        .sum()
+}
+
+/// Rule B20 (#633): merge renumbers the second input's objects from the primary's maximum
+/// ID + 1. When that moves our default stamp's instance ID out of the generated range, its
+/// header no longer proves it is our default, so HWPX output reports the wrap. This is a
+/// deliberate behaviour change: a merge to .hwp followed by a convert to .hwpx used to report
+/// nothing for this picture. An ID that stays in range is still exempt.
+#[test]
+fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
+    let second = temp("merge-second.hwp");
+    write_hwp(&hwp5_default("merge-second-src.hwp", None), &second);
+
+    // Direct merge to .hwpx, primary max ID below the range.
+    let low = primary_with_object_id(0x0000_0010, "merge-low");
+    let out = temp("merge-direct.hwpx");
+    let report = temp("merge-direct-loss.json");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        low.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "non-strict merge publishes: {all}");
+    let codes = loss_codes(&report);
+    assert!(
+        count_of(&codes, "gso_object_id_renumbered") >= 1,
+        "{codes:?}"
+    );
+    assert_eq!(
+        count_of(&codes, "text_wrap_unrepresentable"),
+        1,
+        "{codes:?}"
+    );
+    let merged = hwpx::read_document(&out).unwrap().document;
+    assert!(
+        pictures(&merged)
+            .iter()
+            .all(|p| p.placement.as_ref().map(|p| p.text_wrap) == Some(TextWrap::InFrontOfText))
+    );
+    let out = temp("merge-direct-strict.hwpx");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        low.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(!ok, "--strict merge refuses: {all}");
+    assert!(!out.exists(), "--strict merge publishes nothing");
+
+    // Merge to .hwp, then convert/edit to .hwpx.
+    let m = temp("merge-two-step.hwp");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        low.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        m.as_ref(),
+    ]);
+    assert!(ok, "merge to .hwp publishes: {all}");
+    let merged = hwp5::read_document(&m).unwrap().document;
+    let moved = pictures(&merged)
+        .into_iter()
+        .find(|p| instance_id(p) == 0x0000_0011)
+        .expect("the second input's picture renumbered to primary max + 1");
+    assert_eq!(
+        attr(&moved),
+        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
+    );
+    assert!(!hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id(&moved)));
+    let out = temp("merge-two-step.hwpx");
+    let report = temp("merge-two-step-loss.json");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "plain convert publishes: {all}");
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        1,
+        "only the renumbered stamp is reported"
+    );
+    let out = temp("merge-two-step-strict.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(!ok && all.contains("text_wrap_unrepresentable"), "{all}");
+    assert!(!out.exists());
+    let out = temp("merge-two-step-edit.hwpx");
+    let (ok, all) = run(&[
+        "edit".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--set-meta".as_ref(),
+        "title=probe".as_ref(),
+    ]);
+    assert!(!ok && all.contains("text_wrap_unrepresentable"), "{all}");
+    assert!(!out.exists());
+
+    // Primary max keeps the new ID inside the range: still our default, no wrap loss.
+    let inside = primary_with_object_id(0x3000_0100, "merge-inside");
+    let out = temp("merge-inside.hwpx");
+    let report = temp("merge-inside-loss.json");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        inside.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        0,
+        "an in-range renumbered ID is still our default"
+    );
+}
