@@ -262,11 +262,17 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 ///   create that format and `convert` it without strict. JSON holding both kinds has no such
 ///   format: setting the TIGHT/THROUGH pictures' `"text_wrap"` to `"Square"` lets `.hwp` keep
 ///   the codes 4-7 (with or without `common_data`), and a later non-strict `convert` reaches
-///   `.hwpx`. No other command reads JSON IR, and `--toc` takes Markdown only. Not covered: a
-///   picture with `common_data`, empty `extras` and no `placement` (only hand-edited JSON; ahwp's
-///   export of a picture read from `.hwp` never writes it). The HWP writer then replaces its
-///   attribute word with its default, code 5, and reports nothing, as on main, so `.hwp` does
-///   not keep its code 4-7.
+///   `.hwpx`. No other command that writes `.hwp` or `.hwpx` reads JSON IR (`cat` reads it but
+///   writes neither), and `--toc` takes Markdown only. A picture with `common_data`, empty
+///   `extras` and no `placement` (only hand-edited JSON; ahwp's export of a picture read from
+///   `.hwp` always writes its `extras`) is written to `.hwp` with the writer's default attribute
+///   word, code 5, without a report, as on main. So the advice tells the user to add a
+///   `placement` with the same `{"Hwp5Code": n}` first, which keeps the code. Following the
+///   `.hwp` advice can also lose an image when a picture
+///   read from `.hwp` and a synthesized one share it (#702).
+/// - `merge` keeps the option to merge to the input's format, with a warning: merging several
+///   `.hwp` inputs to `.hwp` can give a later input's picture another image (#701). Remove that
+///   warning when #701 is fixed.
 ///
 /// It cannot arise from `compose` or `corpus` (they build from a spec; the only wraps they set
 /// are SQUARE or no placement, which both formats store), nor from `split`, `redact`,
@@ -277,10 +283,10 @@ fn text_wrap_recovery(context: &str) -> &'static str {
             "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 다시 실행하거나 MCP hwp_convert에 strict: false를 지정하세요."
         }
         "new" => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요."
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. .hwp로 만들 때 extras가 비어 있고 placement가 없는 그림은 common_data의 배치 코드가 기본값으로 바뀝니다: 먼저 그 그림에 같은 코드의 placement(\"text_wrap\": {\"Hwp5Code\": n})를 넣으세요."
         }
         "merge" => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다."
+            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다. 현재 .hwp 입력 여러 개를 .hwp로 병합하면 뒤쪽 입력의 그림이 다른 이미지로 바뀔 수 있으니(#701), 병합 결과에서 그림마다 이미지를 확인하세요."
         }
         _ => {
             "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 입력(병합한 .hwp 포함)을 먼저 출력 형식으로 변환한 뒤, 변환된 파일로 원래 작업을 다시 실행하세요."
@@ -854,6 +860,7 @@ mod tests {
                     "ahwp merge를 --strict 없이 다시 실행",
                     "hwp_merge에 strict: false",
                     "병합한 .hwp를 나중에 .hwpx로",
+                    "현재 .hwp 입력 여러 개를 .hwp로 병합하면 뒤쪽 입력의 그림이 다른 이미지로 바뀔 수 있으니(#701), 병합 결과에서 그림마다 이미지를 확인하세요.",
                 ][..],
             ),
             (
@@ -879,6 +886,7 @@ mod tests {
                     "{\"Hwp5Code\": n} 그림은 .hwp로",
                     "hwp_convert에 strict: false",
                     "\"text_wrap\"을 \"Square\"로",
+                    "같은 코드의 placement(\"text_wrap\": {\"Hwp5Code\": n})를 넣으세요",
                 ][..],
             ),
         ] {

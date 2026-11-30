@@ -241,7 +241,8 @@ pub struct GsoPlacement {
     /// synthesizing constructor leave the default. Used by: the HWP5 picture attribute
     /// synthesis, the HWPX picture writer and the semantic signature (rule B20, #633). Layout
     /// does not read it. Not serialized at its default, so JSON IR (and the form-plan structural
-    /// fingerprint that hashes it) stays as before #633 for every object that keeps SQUARE.
+    /// fingerprint that hashes it) stays as before #633 for tables, charts and inline pictures.
+    /// A floating picture's JSON changes anyway, because its placement is now read.
     #[serde(default, skip_serializing_if = "TextWrap::is_default")]
     pub text_wrap: TextWrap,
 }

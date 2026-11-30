@@ -1500,7 +1500,7 @@ fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
 }
 
 /// The exact advice `new` gives for a wrap neither output format keeps (rule B20, #633).
-const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요.";
+const NEW_WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. .hwp로 만들 때 extras가 비어 있고 placement가 없는 그림은 common_data의 배치 코드가 기본값으로 바뀝니다: 먼저 그 그림에 같은 코드의 placement(\"text_wrap\": {\"Hwp5Code\": n})를 넣으세요.";
 
 /// Writes `doc` as self-contained JSON IR (images embedded).
 fn json_ir(doc: &Document, name: &str) -> PathBuf {
@@ -1642,7 +1642,8 @@ fn new_from_mixed_json_refuses_both_formats_and_the_advice_works() {
             edit_picture(&mut doc, &|p| p.placement = None);
         }
         let mut tight = picture(Some(TextWrap::Tight));
-        // Its own image, so this test sees only the wrap (see the PR's binary_asset_removed limit).
+        // Its own image, which avoids #702 (a picture read from .hwp and a synthesized one sharing
+        // an image), so this test sees only the wrap.
         tight.bin_ref = BinRef::ItemRef("tight-image".to_string());
         doc.bin_streams.push(BinStream {
             name: "tight-image".to_string(),
@@ -1679,4 +1680,47 @@ fn new_from_mixed_json_refuses_both_formats_and_the_advice_works() {
         );
         convert_publishes(&hwp, &temp(&format!("new-mixed-{case}-converted.hwpx")), 1);
     }
+}
+
+/// Rule B20 (#633): a code 4-7 carried only by `common_data`, with empty `extras` and no
+/// `placement` (hand-edited JSON IR). `new` to `.hwpx` refuses with the advice. Written to `.hwp`
+/// as is, the writer's default replaces the code (code 5, unreported, as on main), so the advice
+/// says to add a matching `placement` first: then `.hwp` keeps code 6 and a non-strict convert
+/// publishes `.hwpx` with one reported loss.
+#[test]
+fn new_from_json_raw_code_without_extras_follows_the_placement_advice() {
+    let mut doc = hwp5_code_document(6, "seed-raw-code6");
+    edit_picture(&mut doc, &|p| {
+        p.placement = None;
+        p.extras.clear();
+    });
+    let json = json_ir(&doc, "new-raw-code6.json");
+    assert_new_refuses(&json, &temp("new-raw-code6.hwpx"));
+    let as_is = temp("new-raw-code6-as-is.hwp");
+    new_publishes(&json, &as_is);
+    assert_eq!(
+        hwp_wrap_codes(&as_is),
+        vec![5],
+        "without a placement the writer's default replaces the code, which is why the advice exists"
+    );
+    let mut fixed = doc.clone();
+    edit_picture(&mut fixed, &|p| {
+        p.placement = Some(GsoPlacement {
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            text_wrap: TextWrap::Hwp5Code(6),
+            ..Default::default()
+        });
+    });
+    let text = std::fs::read_to_string(json_ir(&fixed, "new-raw-code6-placed.json")).unwrap();
+    assert!(text.contains("\"Hwp5Code\": 6"), "{text}");
+    let placed = temp("new-raw-code6-placed.json");
+    let hwp = temp("new-raw-code6-placed.hwp");
+    new_publishes(&placed, &hwp);
+    assert_eq!(
+        hwp_wrap_codes(&hwp),
+        vec![6],
+        "the added placement keeps code 6"
+    );
+    convert_publishes(&hwp, &temp("new-raw-code6-placed.hwpx"), 1);
 }
