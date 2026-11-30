@@ -458,9 +458,11 @@ When the original CELL-policy plan at the table's actual position splits any cel
 whole table uses the original geometry and equation layout, including the unsplit rows and
 repeated headers. Floating and one-sided equations, multi-column layouts and explicit column
 breaks, over-height rows, nested tables, headers, footers and note bodies retain their old
-layout. Overlap can remain in these contexts. Explicit page breaks and saved page/column flags remain
-boundaries. Note placement and floating offsets use the existing page-finishing paths when the
-body flow advances, which has not been measured in Hancom.
+layout. Overlap can remain in these contexts. Explicit paragraph page breaks remain boundaries.
+Saved page/column flags are honored in paragraphs that keep their saved lines. A paragraph reflowed
+for equation width uses the renderer's new line breaks and does not use flags inside that paragraph.
+Note placement and floating offsets use the existing page-finishing paths when the body flow
+advances, which has not been measured in Hancom.
 
 An equation wider than its entire available line is an unmeasured exception. ahwp draws its
 natural size on a separate line starting at the line's own left edge. It can extend past the

@@ -5702,6 +5702,7 @@ fn layout_box_para_iter<'a>(
                 let avail = (width - geom.left - geom.right).max(4.0);
                 let baseline_y = content_bottom + geom.spacing_top + max_size * 1.2;
                 para_top = Some(content_bottom + geom.spacing_top);
+                let marker_start = page.items.len();
                 let mut marker_advance = 0.0;
                 if let Some(m) = &marker {
                     marker_advance = render_list_marker(
@@ -5745,6 +5746,11 @@ fn layout_box_para_iter<'a>(
                     record_lines.then_some(&mut lines),
                     warnings,
                 );
+                if marker.is_some()
+                    && let Some(first) = lines.first_mut()
+                {
+                    first.start = marker_start;
+                }
                 let extra = reserve_equation_lines(page, &mut lines, max_size);
                 content_bottom = last_y + max_size * 0.4 + extra + geom.spacing_bottom;
             }
@@ -6985,6 +6991,90 @@ mod cached_equation_flow_tests {
             }
         }
         para
+    }
+
+    #[test]
+    fn cacheless_cell_marker_moves_with_the_first_equation_line() {
+        let mut doc = hwp_convert::from_markdown("1. A");
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut para = doc.sections[0]
+            .paragraphs
+            .iter()
+            .find(|para| doc.header.para_shapes[para.para_shape.0 as usize].head_type() == 2)
+            .expect("a numbered paragraph")
+            .clone();
+        assert!(para.line_segs.is_empty());
+        let mut source = source_paragraph(
+            &[false, true],
+            "matrix{LEFT ( RIGHT ) # LEFT ( RIGHT ) # LEFT ( RIGHT ) # LEFT ( RIGHT )}",
+        );
+        source.chars[0] = HwpChar::Text('A');
+        let Control::Generic(generic) = &mut source.controls[0] else {
+            unreachable!("source_paragraph uses a generic equation control");
+        };
+        generic.equation.as_mut().unwrap().base_unit = 3000;
+        let draw = |fonts: &mut FontStore, para: &Paragraph| {
+            let mut page = PageList {
+                width_pt: 400.0,
+                height_pt: 400.0,
+                items: Vec::new(),
+            };
+            // Earlier page content keeps its original baseline.
+            let mut warnings = RenderIssueAccumulator::new();
+            render_list_marker(
+                &mut page,
+                fonts,
+                &doc,
+                "A",
+                (5.0, 10.0, 10.0),
+                &mut warnings,
+            );
+            let mut list = crate::list::ListState::default();
+            layout_box_para_iter(
+                &doc,
+                fonts,
+                &mut page,
+                std::iter::once((para, BoxParaSelection::All)),
+                20.0,
+                30.0,
+                300.0,
+                &mut warnings,
+                Some(&mut list),
+                None,
+                0,
+                None,
+                None,
+                None,
+                true,
+                true,
+                None,
+            );
+            let baselines: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Glyphs { y, .. } => Some(*y),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                baselines.len(),
+                3,
+                "expected prior text, list marker and body text"
+            );
+            assert_eq!(baselines[0], 10.0);
+            (baselines[1], baselines[2])
+        };
+        let plain = draw(&mut fonts, &para);
+        para.chars = source.chars;
+        para.controls = source.controls;
+        let tall = draw(&mut fonts, &para);
+        let text_shift = tall.1 - plain.1;
+        assert!(text_shift > 0.0, "the equation grows the first line");
+        assert!(
+            (tall.0 - plain.0 - text_shift).abs() < 0.001,
+            "the cell marker and first line move together: {plain:?} -> {tall:?}"
+        );
     }
 
     #[test]
