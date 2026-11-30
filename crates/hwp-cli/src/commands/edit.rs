@@ -9864,14 +9864,13 @@ mod tests {
 
         // Rule B20 (#633), HWPX output: the HWP5 writer's exact default reads back with code 5
         // and the HWPX writer stamps it IN_FRONT_OF_TEXT, so the semantic check expects that.
-        // Only the wrap is projected: a foreign code 4-7 header or an edited relation or offset
-        // still differs.
+        // Each document is compared with a copy of itself whose only change is that stamp, so a
+        // check that stamped every HWP5 code, or ignored the header, fails here.
         let hwpx =
             |doc: &hwp_model::Document| semantic_signature_for(doc, Some(SemanticTarget::Hwpx));
-        let stamped = materialized_hwpx_expectation(&same);
         assert_eq!(
             hwpx(&same),
-            hwpx(&stamped),
+            hwpx(&stamped_as_in_front(&same)),
             "our exact default is IN_FRONT_OF_TEXT in HWPX"
         );
         for code in [4u32, 6, 7] {
@@ -9879,46 +9878,47 @@ mod tests {
             reread_as(&mut foreign, (default_word & !(0x7 << 21)) | (code << 21));
             assert_ne!(
                 hwpx(&foreign),
-                hwpx(&stamped),
+                hwpx(&stamped_as_in_front(&foreign)),
                 "foreign code {code} must not project to IN_FRONT_OF_TEXT"
             );
         }
         let mut foreign_header = same.clone();
         mutate_picture(&mut foreign_header, &|picture| picture.common_data[24] = 1);
-        let foreign_stamped = materialized_hwpx_expectation(&foreign_header);
         assert_ne!(
             hwpx(&foreign_header),
-            hwpx(&foreign_stamped),
+            hwpx(&stamped_as_in_front(&foreign_header)),
             "a same-word foreign header keeps code 5"
         );
-        // An edited relation or offset on our default: the writer still exempts it (header
-        // unchanged) and stamps only the wrap, so it matches its own projection, and the
-        // edited field itself still differs from the unedited default.
-        let edits: [(&str, &dyn Fn(&mut hwp_model::Picture)); 2] = [
-            ("vertical relation PAGE", &|p| {
-                p.placement.as_mut().unwrap().vert_rel_to = 1
-            }),
-            ("vertical offset", &|p| p.vert_offset += 1),
-        ];
-        for (what, edit) in edits {
-            let mut moved = same.clone();
-            mutate_picture(&mut moved, edit);
-            assert_eq!(
-                hwpx(&moved),
-                hwpx(&materialized_hwpx_expectation(&moved)),
-                "edited {what}: only the wrap is projected"
-            );
-            assert_ne!(
-                hwpx(&moved),
-                hwpx(&stamped),
-                "edited {what} must still be compared"
-            );
-        }
+        // An edited offset leaves common_data behind the Picture, so the header no longer
+        // matches: the writer reports the loss and the check keeps code 5.
+        let mut moved = same.clone();
+        mutate_picture(&mut moved, &|p| p.vert_offset += 1);
+        assert_ne!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&moved)),
+            "an edited offset is not our default"
+        );
+        // A relation changed only in the placement keeps the header, so the writer still
+        // exempts it and stamps only the wrap; the relation itself is still compared.
+        let mut moved = same.clone();
+        mutate_picture(&mut moved, &|p| {
+            p.placement.as_mut().unwrap().vert_rel_to = 1
+        });
+        assert_eq!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&moved)),
+            "edited relation: only the wrap is projected"
+        );
+        assert_ne!(
+            hwpx(&moved),
+            hwpx(&stamped_as_in_front(&same)),
+            "the edited relation must still be compared"
+        );
     }
 
-    /// What the HWPX writer emits for a picture read from `.hwp`: the same picture with its
-    /// HWP5 code 5 written as IN_FRONT_OF_TEXT.
-    fn materialized_hwpx_expectation(doc: &hwp_model::Document) -> hwp_model::Document {
+    /// The same document with every floating picture's HWP5 wrap code (any of them) written as
+    /// IN_FRONT_OF_TEXT, nothing else changed.
+    fn stamped_as_in_front(doc: &hwp_model::Document) -> hwp_model::Document {
         let mut out = doc.clone();
         for picture in out.sections[0]
             .paragraphs
@@ -9930,7 +9930,7 @@ mod tests {
             })
         {
             if let Some(p) = picture.placement.as_mut()
-                && p.text_wrap == hwp_model::TextWrap::Hwp5Code(5)
+                && matches!(p.text_wrap, hwp_model::TextWrap::Hwp5Code(_))
             {
                 p.text_wrap = hwp_model::TextWrap::InFrontOfText;
             }
