@@ -510,7 +510,9 @@ fn srgb_icc() -> &'static [u8] {
                 .collect();
             assert!(digits.len().is_multiple_of(2), "invalid embedded ICC hex");
             digits
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| {
                     let hi = (pair[0] as char)
                         .to_digit(16)

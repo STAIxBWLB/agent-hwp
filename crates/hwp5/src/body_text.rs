@@ -123,7 +123,9 @@ fn parse_para_header(data: &[u8]) -> Result<(ParaShapeId, StyleId, ParaHeaderInf
 /// PARA_TEXT 디코딩 — 컨트롤 문자 분류표가 위치 산수의 기준.
 fn decode_para_text(data: &[u8], warnings: &mut Vec<String>) -> Vec<HwpChar> {
     let units: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     if !data.len().is_multiple_of(2) {
@@ -548,7 +550,9 @@ fn parse_gso_description(common: &[u8]) -> Option<String> {
     }
     let bytes = common.get(42..42usize.checked_add(len.checked_mul(2)?)?)?;
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
         .collect::<Vec<_>>();
     String::from_utf16(&units)

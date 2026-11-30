@@ -125,8 +125,8 @@ fn decrypt_view_text_section_with_limit(
 
     let cipher = Aes128::new(&Array::from(key));
     let mut plain = tail.to_vec();
-    for block in plain.chunks_exact_mut(16) {
-        let mut b = Array::from(<[u8; 16]>::try_from(&*block).expect("chunks_exact(16)"));
+    for block in plain.as_chunks_mut::<16>().0 {
+        let mut b = Array::from(*block);
         cipher.decrypt_block(&mut b);
         block.copy_from_slice(&b);
     }
@@ -186,8 +186,8 @@ pub(crate) fn encrypt_view_text_section_for_test(
     let padded_len = plain.len().div_ceil(16) * 16;
     plain.resize(padded_len, 0);
     let cipher = Aes128::new(&Array::from(key));
-    for block in plain.chunks_exact_mut(16) {
-        let mut value = Array::from(<[u8; 16]>::try_from(&*block).expect("16-byte block"));
+    for block in plain.as_chunks_mut::<16>().0 {
+        let mut value = Array::from(*block);
         cipher.encrypt_block(&mut value);
         block.copy_from_slice(&value);
     }
@@ -289,8 +289,8 @@ mod tests {
 
         let mut tail_plain = vec![fill; tail_len];
         let cipher = Aes128::new(&Array::from(key));
-        for block in tail_plain.chunks_exact_mut(16) {
-            let mut b = Array::from(<[u8; 16]>::try_from(&*block).unwrap());
+        for block in tail_plain.as_chunks_mut::<16>().0 {
+            let mut b = Array::from(*block);
             cipher.encrypt_block(&mut b);
             block.copy_from_slice(&b);
         }

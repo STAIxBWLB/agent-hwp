@@ -67,7 +67,9 @@ impl<'a> ByteReader<'a> {
     /// WCHAR(UTF-16LE 코드 유닛) n개를 읽는다.
     pub fn read_wchars(&mut self, n: usize) -> Result<Vec<u16>> {
         let b = self.read_bytes(n * 2)?;
-        Ok(b.chunks_exact(2)
+        Ok(b.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect())
     }

@@ -5,13 +5,15 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 
-# Use the same 1.93.0 toolchain as CI when installed, keeping fmt/clippy deterministic.
+# Use the toolchain CI pins (rust-toolchain.toml) when rustup has it, keeping fmt/clippy
+# deterministic. Its bin directory goes first on PATH, so the scripts below that call plain `cargo`
+# use it too, even when a non-rustup cargo (Homebrew's rust formula) comes earlier on PATH.
 # Otherwise use the host toolchain and print the existing warning.
-if rustup toolchain list 2>/dev/null | grep '^1\.93\.0' >/dev/null; then
-    CARGO="cargo +1.93.0"
+toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+if [ -n "$toolchain" ] && cargo_bin=$(rustup which --toolchain "$toolchain" cargo 2>/dev/null); then
+    export PATH="${cargo_bin%/*}:$PATH"
 else
-    CARGO="cargo"
-    echo "[check] 경고: rustup 1.93.0 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음)" >&2
+    echo "[check] 경고: rustup ${toolchain:-?} 툴체인 없음 — 호스트 도구 사용(rustfmt 버전 차이로 CI와 결과가 갈릴 수 있음). 설치: rustup toolchain install ${toolchain:-<version>} --component rustfmt,clippy" >&2
 fi
 
 target_dir="${CARGO_TARGET_DIR:-target}"
@@ -33,12 +35,13 @@ run() {
     "$@" || { fail=1; return 1; }
 }
 
-run $CARGO fmt --all --check
-run $CARGO clippy --workspace --all-targets -- -D warnings
+echo "== $(command -v cargo): $(cargo --version)"
+run cargo fmt --all --check
+run cargo clippy --workspace --all-targets -- -D warnings
 # cargo test stops at the first failing test binary, and a strict-mode failure panics before
 # it logs, so after a failed test step the fixture-skip tally is a partial count (#350).
 partial=""
-run $CARGO test --workspace || partial=" (partial)"
+run cargo test --workspace || partial=" (partial)"
 run python3 -m unittest tools/test_pdf_parity.py tools/test_ci_gate.py
 run bash scripts/tests/hancom-regression.sh
 run bash scripts/check-structured-corpus.sh

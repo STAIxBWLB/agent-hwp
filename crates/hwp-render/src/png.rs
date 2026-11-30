@@ -505,13 +505,13 @@ impl ImageDecodeContext {
         let mut rgba = dynamic.into_rgba8().into_raw();
         // Apply brightness and contrast to straight RGB before premultiplication.
         if brightness != 0 || contrast != 0 {
-            for pixel in rgba.chunks_exact_mut(4) {
+            for pixel in rgba.as_chunks_mut::<4>().0 {
                 for ch in &mut pixel[..3] {
                     *ch = crate::display::apply_brightness_contrast(*ch, brightness, contrast);
                 }
             }
         }
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             let alpha = u16::from(pixel[3]);
             pixel[0] = (u16::from(pixel[0]) * alpha / 255) as u8;
             pixel[1] = (u16::from(pixel[1]) * alpha / 255) as u8;

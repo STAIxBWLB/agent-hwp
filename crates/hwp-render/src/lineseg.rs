@@ -2509,11 +2509,11 @@ mod anchor_prepass_tests {
             page_top.starts_page,
             "fixture: the third paragraph's first line opens page 2"
         );
-        for pi in 0..3 {
+        for (pi, para) in doc.sections[0].paragraphs.iter().enumerate().take(3) {
             let anchor = anchors
                 .slot(0, pi)
                 .unwrap_or_else(|| panic!("paragraph {pi} visited"));
-            let first = &doc.sections[0].paragraphs[pi].line_segs[0];
+            let first = &para.line_segs[0];
             assert_eq!(
                 first.v_pos, anchor.v_pos,
                 "paragraph {pi} publishes its measured anchor, not a base-cursor position"

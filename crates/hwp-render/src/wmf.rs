@@ -850,14 +850,14 @@ impl Interpreter<'_> {
         match rop {
             ROP_SRCPAINT => {
                 // 밝은(흰) 픽셀만 불투명 — dst|mask의 동치 변환.
-                for px in img.rgba.chunks_exact_mut(4) {
+                for px in img.rgba.as_chunks_mut::<4>().0 {
                     let lum = u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]);
                     px[3] = if lum > 3 * 128 { 255 } else { 0 };
                 }
             }
             ROP_SRCAND => {
                 // 흰 픽셀은 dst 유지(투명), 나머지는 src 색.
-                for px in img.rgba.chunks_exact_mut(4) {
+                for px in img.rgba.as_chunks_mut::<4>().0 {
                     let white = px[0] >= 250 && px[1] >= 250 && px[2] >= 250;
                     px[3] = if white { 0 } else { 255 };
                 }

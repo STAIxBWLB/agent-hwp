@@ -178,7 +178,9 @@ fn field_command(data: &[u8]) -> Option<String> {
     let len = usize::from(u16::from_le_bytes([*data.get(5)?, *data.get(6)?]));
     let bytes = data.get(7..7 + len * 2)?;
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     Some(String::from_utf16_lossy(&units))
@@ -231,7 +233,9 @@ fn opaque_para_chars(para: &OpaqueRecord) -> Vec<HwpChar> {
     };
     let units: Vec<u16> = text
         .data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     // Lift each unit into the shared `HwpChar` form and project it with `text::char_text`, the

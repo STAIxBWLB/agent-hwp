@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
     if arguments.len() < 2 || arguments.len() % 2 != 0 {
         anyhow::bail!("expected one or more schema/document path pairs")
     }
-    for pair in arguments.chunks_exact(2) {
+    for pair in arguments.as_chunks::<2>().0 {
         let schema = read_json(Path::new(&pair[0]))?;
         let document = read_json(Path::new(&pair[1]))?;
         let validator = jsonschema::options()

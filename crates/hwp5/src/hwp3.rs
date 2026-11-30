@@ -197,7 +197,9 @@ fn unit(legacy: u16) -> HwpUnit {
 /// One 112-byte summary field. Undecodable characters become U+FFFD and add to `substituted`.
 fn summary_field(summary: &[u8], index: usize, substituted: &mut usize) -> Option<String> {
     let text: String = summary[index * 112..(index + 1) * 112]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|bytes| word(bytes, 0))
         .take_while(|&code| code != 0)
         .map(|code| {
@@ -776,7 +778,7 @@ fn grid_cells(entries: &[u8], content: Vec<Vec<Paragraph>>) -> Result<Vec<Cell>>
     // the grid and spans. Real-file tolerance for slightly shifted edges is unverified.
     let mut xs = Vec::new();
     let mut ys = Vec::new();
-    for entry in entries.chunks_exact(27) {
+    for entry in entries.as_chunks::<27>().0 {
         let (x, y, width, height) = rect(entry);
         if width == 0 || height == 0 {
             return Err(invalid("table cell has zero size"));
@@ -794,7 +796,7 @@ fn grid_cells(entries: &[u8], content: Vec<Vec<Paragraph>>) -> Result<Vec<Cell>>
     let col_count = xs.len() - 1;
     let mut occupied = vec![false; col_count * (ys.len() - 1)];
     let mut cells = Vec::new();
-    for (entry, paragraphs) in entries.chunks_exact(27).zip(content) {
+    for (entry, paragraphs) in entries.as_chunks::<27>().0.iter().zip(content) {
         let (x, y, width, height) = rect(entry);
         let col = xs.binary_search(&x).expect("recorded boundary");
         let row = ys.binary_search(&y).expect("recorded boundary");

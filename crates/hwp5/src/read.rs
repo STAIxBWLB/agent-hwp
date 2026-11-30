@@ -30,8 +30,8 @@ use password::{
 const HWP5_PASSWORD_MAX_RECORDS: usize = 131_072;
 const HWP5_PASSWORD_MAX_RECORD_DEPTH: usize = 128;
 
-// The protected reader is built with Rust 1.93.  Its Vec/String amortized
-// growth never keeps more than twice the requested element capacity live.
+// Vec/String amortized growth (std's RawVec::grow_amortized, checked at Rust
+// 1.100.1) never keeps more than twice the requested element capacity live.
 // Reserve that documented implementation bound explicitly at every owner;
 // never hide it in a semantic "multiplier" over source bytes.
 const PROTECTED_VEC_GROWTH_BOUND: u64 = 2;
@@ -219,7 +219,9 @@ fn parse_script_source(bytes: &[u8]) -> ScriptPresence {
         };
         for character in std::char::decode_utf16(
             source_bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
         ) {
             let Ok(character) = character else {

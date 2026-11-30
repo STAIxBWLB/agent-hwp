@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/STAIxBWLB/agent-hwp/main/scripts/in
 brew tap staixbwlb/hwp https://github.com/STAIxBWLB/agent-hwp
 brew install ahwp
 
-# 소스 빌드 (Rust edition 2024, rust-version 1.93 이상)
+# 소스 빌드 (Rust edition 2024, rust-version 1.100 이상)
 git clone https://github.com/STAIxBWLB/agent-hwp.git && cd agent-hwp
 cargo install --path crates/hwp-cli
 
