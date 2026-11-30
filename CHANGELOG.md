@@ -138,29 +138,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
 
-- Floating pictures and charts now sit where Hancom places them in SVG, PNG and PDF output:
-  their offsets are measured from the sheet, the body area, the column or the anchor paragraph
-  their position relation names. Pictures follow left, centre and right (top, centre and bottom)
-  alignment. Charts were measured left- and top-aligned only, so other chart alignments are not
-  measured yet, tracked in #633. This applies to pictures and charts in front of text, the only
-  wrap mode measured so far; other wrap modes keep their previous position. A bottom-aligned
-  picture with a caption below it now rises so the caption ends at the aligned edge, as in
-  Hancom. An edited picture offset now also survives saving to HWP.
-  A floating picture used to flow at its anchor like an inline one, and a floating chart used its
-  raw offsets as page coordinates. A picture inside a table cell or a text box follows its body
-  paragraph, as in Hancom. Pictures and charts in headers, footers, notes and captions keep
-  their previous placement, also on a page that ends in a split table. Reading and writing
-  HWPX, and converting HWPX to HWP5, now keep a
-  floating picture's relations and alignment, which used to fall back to paragraph-relative.
-  A floating picture's text wrap now crosses HWP5 and HWPX in the codes Hancom writes
-  (SQUARE, top and bottom, behind text, in front of text). TIGHT and THROUGH written to HWP, and
-  an unknown HWP wrap code written to HWPX, become a measured mode and are reported as
-  `text_wrap_unrepresentable`, which `--strict` refuses. The one exception is the HWP writer's
-  own placement-less default (its exact generated picture header), which HWPX output writes
-  as in front of text without a report, as before. After `merge` renumbers that picture's
-  object ID out of the writer's range, converting or editing the merged `.hwp` to `.hwpx`
-  now reports the wrap and `--strict` or `edit` refuses it, where it used to pass; convert
-  without `--strict` to publish and see the loss
+- A floating picture's position relations, alignment and text wrap now survive reading and
+  writing HWPX and HWP and converting between them. They used to fall back to paragraph-relative,
+  top-left and in front of text. A missing or unknown HWPX name, or an HWP relation or alignment code
+  with no name, keeps that previous output instead of an invented value; an HWP wrap code with no
+  HWPX name is still reported then. An edited picture offset now also survives saving to HWP. The text wrap
+  crosses formats in the codes Hancom writes (SQUARE, top and bottom, behind text, in front of
+  text). TIGHT and THROUGH written to HWP, and an unknown HWP wrap code written to HWPX, become a
+  measured mode and are reported as `text_wrap_unrepresentable`, which `--strict` refuses with
+  advice on keeping the wrap or accepting the change. The HWP writer's own placement-less default
+  (its exact generated picture header) is still written to HWPX as in front of text without a
+  report. `merge` and table cloning never renumber another picture into that default's ID range,
+  so its wrap loss stays reported. When they move the default itself out of that range, it is
+  no longer recognized: strict `convert` and `edit` to `.hwpx` now refuse a picture main
+  accepted without a report. This is deliberate. Workaround: convert without `--strict`, then
+  edit the `.hwpx`. Rendering is unchanged
   (rule B20, [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG

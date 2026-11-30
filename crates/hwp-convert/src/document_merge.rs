@@ -169,9 +169,12 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
     let primary_metadata = target.metadata.clone();
     let mut general_path_used = false;
     let mut losses: Vec<MergeLoss> = Vec::new();
-    let mut next_object_id = crate::edit::doc_max_object_id(&target)
-        .checked_add(1)
-        .ok_or_else(|| "개체 id 오버플로".to_string())?;
+    let mut next_object_id = crate::object_id_alloc::ObjectIdAllocator::new(
+        crate::edit::doc_max_object_id(&target)
+            .checked_add(1)
+            .ok_or_else(|| "개체 id 오버플로".to_string())?,
+        inputs,
+    );
     let mut next_z_order = crate::edit::doc_max_table_z_order(&target)
         .checked_add(1)
         .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
@@ -1127,7 +1130,7 @@ fn shift_secpr_page_border_fill(child: &str, offset: u16) -> Result<SecprBorderF
 /// them per input. Returns the number of objects renumbered.
 fn renumber_gso_objects(
     sections: &mut [Section],
-    next_id: &mut u32,
+    next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
 ) -> Result<usize, String> {
     let mut count = 0usize;
@@ -1141,7 +1144,7 @@ fn renumber_gso_objects(
 
 fn renumber_gso_objects_in_para(
     para: &mut Paragraph,
-    next_id: &mut u32,
+    next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
 ) -> Result<(), String> {
@@ -1150,11 +1153,7 @@ fn renumber_gso_objects_in_para(
             Control::Table(t) => renumber_table_object_id(t, next_id, next_z, count)?,
             Control::Picture(pic) => {
                 if pic.common_data.len() >= 36 {
-                    let id = *next_id;
-                    *next_id = next_id
-                        .checked_add(1)
-                        .ok_or_else(|| "개체 id 오버플로".to_string())?;
-                    pic.common_data[32..36].copy_from_slice(&id.to_le_bytes());
+                    next_id.assign_picture(pic)?;
                     *count += 1;
                 }
                 if let Some(cap) = &mut pic.caption {
@@ -1178,15 +1177,12 @@ fn renumber_gso_objects_in_para(
 
 fn renumber_table_object_id(
     table: &mut hwp_model::Table,
-    next_id: &mut u32,
+    next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
 ) -> Result<(), String> {
     if table.common_data.len() >= 36 {
-        let id = *next_id;
-        *next_id = next_id
-            .checked_add(1)
-            .ok_or_else(|| "개체 id 오버플로".to_string())?;
+        let id = next_id.take()?;
         table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         *count += 1;
     } else if table.common_data.is_empty()
@@ -3382,5 +3378,206 @@ mod tests {
         }];
         let error = renumber_inserted_objects(&target, &mut table).expect_err("no z-order left");
         assert!(error.contains("z-order"), "{error}");
+    }
+
+    // ── Rule B20 (#633): renumbering never makes a foreign header pass the stamp check ──
+
+    use crate::object_id_alloc::JUMP_TARGET;
+    use crate::object_id_alloc::tests::{
+        doc_with, generic, header_picture, id_of, raw_picture_record,
+    };
+
+    fn all_pictures(doc: &Document) -> Vec<hwp_model::Picture> {
+        fn walk(paras: &[Paragraph], out: &mut Vec<hwp_model::Picture>) {
+            for p in paras {
+                for c in &p.controls {
+                    match c {
+                        Control::Picture(pic) => {
+                            out.push(pic.clone());
+                            if let Some(cap) = &pic.caption {
+                                walk(&cap.paragraphs, out);
+                            }
+                        }
+                        Control::Table(t) => {
+                            for cell in &t.cells {
+                                walk(&cell.paragraphs, out);
+                            }
+                        }
+                        Control::Generic(g) => {
+                            for l in &g.paragraph_lists {
+                                walk(&l.paragraphs, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for s in &doc.sections {
+            walk(&s.paragraphs, &mut out);
+        }
+        out
+    }
+
+    /// A primary whose highest object ID is `id`, so a later input numbers from `id + 1`.
+    fn primary(id: u32) -> Document {
+        let mut p = header_picture(id);
+        p.z_order = 9; // never a stamp itself
+        doc_with(vec![Control::Picture(p)])
+    }
+
+    fn passes(p: &hwp_model::Picture) -> bool {
+        hwp_model::is_hwp5_generated_floating_picture_header(p)
+    }
+
+    #[test]
+    fn merge_never_renumbers_a_foreign_header_into_the_generated_range() {
+        let foreign = header_picture(0x10);
+        assert!(!passes(&foreign));
+        let later = doc_with(vec![Control::Picture(foreign)]);
+        let merged = merge_documents(&[primary(0x3000_0100), later])
+            .unwrap()
+            .document;
+        let pictures = all_pictures(&merged);
+        let moved = pictures.iter().find(|p| p.z_order == 3).expect("merged");
+        assert!(!passes(moved), "main's 0x3000_0101 would have made it pass");
+        assert_eq!(id_of(moved), JUMP_TARGET);
+    }
+
+    #[test]
+    fn a_foreign_header_in_a_caption_or_a_nested_list_is_kept_out_of_the_range() {
+        let mut host = header_picture(0x40);
+        host.z_order = 8;
+        host.caption = Some(hwp_model::Caption {
+            side: hwp_model::CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                controls: vec![Control::Picture(header_picture(0x10))],
+                ..Default::default()
+            }],
+        });
+        let boxed = generic(
+            *b"gso ",
+            Vec::new(),
+            vec![Paragraph {
+                controls: vec![Control::Picture(header_picture(0x11))],
+                ..Default::default()
+            }],
+        );
+        let later = doc_with(vec![Control::Picture(host), Control::Generic(boxed)]);
+        let merged = merge_documents(&[primary(0x3000_0100), later])
+            .unwrap()
+            .document;
+        let foreign: Vec<_> = all_pictures(&merged)
+            .into_iter()
+            .filter(|p| p.z_order == 3)
+            .collect();
+        assert_eq!(foreign.len(), 2, "caption and nested list pictures");
+        assert!(foreign.iter().all(|p| !passes(p)), "{foreign:?}");
+        let mut ids: Vec<u32> = all_pictures(&merged).iter().map(id_of).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "ids stay unique");
+    }
+
+    #[test]
+    fn after_the_jump_tables_and_pictures_skip_ids_any_input_holds() {
+        // The second input carries a raw picture record at JUMP_TARGET and an unchanged gso
+        // with JUMP_TARGET + 1; a third input's table holds JUMP_TARGET + 2.
+        let mut holder = header_picture(0x20);
+        holder.z_order = 7;
+        holder.extras.push(raw_picture_record(JUMP_TARGET));
+        let mut gso_data = vec![0u8; 44];
+        gso_data[32..36].copy_from_slice(&(JUMP_TARGET + 1).to_le_bytes());
+        let second = doc_with(vec![
+            Control::Picture(header_picture(0x10)),
+            Control::Picture(holder),
+            Control::Generic(generic(*b"gso ", gso_data, Vec::new())),
+        ]);
+        let mut third = from_markdown("c\n");
+        insert_table(&mut third, JUMP_TARGET + 2);
+        let merged = merge_documents(&[primary(0x3000_0100), second, third])
+            .unwrap()
+            .document;
+        let pictures = all_pictures(&merged);
+        let foreign = pictures.iter().find(|p| p.z_order == 3).unwrap();
+        let holder = pictures.iter().find(|p| p.z_order == 7).unwrap();
+        assert_eq!(
+            id_of(foreign),
+            JUMP_TARGET + 3,
+            "raw, gso and table ids are skipped"
+        );
+        assert_eq!(id_of(holder), JUMP_TARGET + 4);
+        let table = merged
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .flat_map(|p| &p.controls)
+            .find(|c| matches!(c, Control::Table(_)))
+            .unwrap();
+        assert_eq!(
+            table_object_id(table),
+            JUMP_TARGET + 5,
+            "a table also skips"
+        );
+        assert_eq!(
+            holder.extras[0].data[74..78],
+            JUMP_TARGET.to_le_bytes(),
+            "raw picture records stay byte-identical"
+        );
+    }
+
+    #[test]
+    fn without_a_flip_merge_ids_are_mains() {
+        // Our stamp in range, a foreign header that stays failing, a table.
+        let mut other = header_picture(0x10);
+        other.z_order = 5;
+        other.common_data[20..24].copy_from_slice(&6u32.to_le_bytes());
+        let mut later = doc_with(vec![
+            Control::Picture(header_picture(0x3000_0001)),
+            Control::Picture(other),
+        ]);
+        insert_table(&mut later, 1);
+        let merged = merge_documents(&[primary(0x3000_0100), later])
+            .unwrap()
+            .document;
+        let ids: Vec<u32> = merged.sections[0..]
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Picture(p) => Some(id_of(p)),
+                Control::Table(_) => Some(table_object_id(c)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![0x3000_0100, 0x3000_0101, 0x3000_0102, 0x3000_0103]
+        );
+        let stamp = all_pictures(&merged)
+            .into_iter()
+            .find(|p| p.z_order == 3)
+            .unwrap();
+        assert!(
+            passes(&stamp),
+            "our stamp staying in range stays recognized"
+        );
+    }
+
+    #[test]
+    fn our_stamp_leaving_the_range_fails_the_check() {
+        let later = doc_with(vec![Control::Picture(header_picture(0x3000_0001))]);
+        let merged = merge_documents(&[primary(0x10), later]).unwrap().document;
+        let stamp = all_pictures(&merged)
+            .into_iter()
+            .find(|p| p.z_order == 3)
+            .unwrap();
+        assert_eq!(id_of(&stamp), 0x11, "main's id");
+        assert!(!passes(&stamp), "so its wrap loss is reported");
     }
 }

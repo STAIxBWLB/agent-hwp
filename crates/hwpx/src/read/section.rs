@@ -272,10 +272,13 @@ fn parse_paragraph(
                         // changes header/body logo stacking.
 
                         picture.z_order = attr_i32(e, "zOrder").unwrap_or(0).max(0) as u32;
-                        // textWrap is a pic start-tag attribute (rule B20 uses it).
-                        if let Some(p) = picture.placement.as_mut() {
-                            p.text_wrap = text_wrap_code(attr(e, "textWrap").as_deref());
-                        }
+                        // textWrap is a pic start-tag attribute. A missing or unknown value
+                        // drops the placement, so the writers keep main's output instead of
+                        // inventing a wrap the file never had (rule B20, #633).
+                        picture.placement = picture.placement.take().and_then(|mut p| {
+                            p.text_wrap = text_wrap_code(attr(e, "textWrap").as_deref())?;
+                            Some(p)
+                        });
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"gso ");
                         para.controls.push(Control::Picture(picture));
                     }
@@ -1124,18 +1127,51 @@ fn horz_rel_to_code(s: Option<&str>) -> u8 {
     }
 }
 
-/// OWPML `textWrap` -> the named text wrap (rule B20, #633). The reader uses SQUARE when the
-/// value is absent or unknown.
-pub(crate) fn text_wrap_code(s: Option<&str>) -> hwp_model::TextWrap {
+/// OWPML `textWrap` -> the named text wrap (rule B20, #633), or None when the value is absent
+/// or unknown.
+fn text_wrap_code(s: Option<&str>) -> Option<hwp_model::TextWrap> {
     use hwp_model::TextWrap;
-    match s {
-        Some("TIGHT") => TextWrap::Tight,
-        Some("THROUGH") => TextWrap::Through,
-        Some("TOP_AND_BOTTOM") => TextWrap::TopAndBottom,
-        Some("BEHIND_TEXT") => TextWrap::BehindText,
-        Some("IN_FRONT_OF_TEXT") => TextWrap::InFrontOfText,
-        _ => TextWrap::Square,
-    }
+    Some(match s? {
+        "SQUARE" => TextWrap::Square,
+        "TIGHT" => TextWrap::Tight,
+        "THROUGH" => TextWrap::Through,
+        "TOP_AND_BOTTOM" => TextWrap::TopAndBottom,
+        "BEHIND_TEXT" => TextWrap::BehindText,
+        "IN_FRONT_OF_TEXT" => TextWrap::InFrontOfText,
+        _ => return None,
+    })
+}
+
+/// A floating picture's `hp:pos` relations and alignment as HWP5 codes (rule B20, #633), or
+/// None when any of the four is absent or unknown: the writers then keep main's fixed
+/// PARA/PARA TOP/LEFT instead of a default the file never named.
+fn picture_pos_codes(e: &BytesStart<'_>) -> Option<(u8, u8, u8, u8)> {
+    let vert_rel_to = match attr(e, "vertRelTo")?.as_str() {
+        "PAPER" => 0,
+        "PAGE" => 1,
+        "PARA" => 2,
+        _ => return None,
+    };
+    let horz_rel_to = match attr(e, "horzRelTo")?.as_str() {
+        "PAPER" => 0,
+        "PAGE" => 1,
+        "COLUMN" => 2,
+        "PARA" => 3,
+        _ => return None,
+    };
+    let vert_align = match attr(e, "vertAlign")?.as_str() {
+        "TOP" => 0,
+        "CENTER" => 1,
+        "BOTTOM" => 2,
+        _ => return None,
+    };
+    let horz_align = match attr(e, "horzAlign")?.as_str() {
+        "LEFT" => 0,
+        "CENTER" => 1,
+        "RIGHT" => 2,
+        _ => return None,
+    };
+    Some((vert_rel_to, horz_rel_to, vert_align, horz_align))
 }
 
 /// HWPX vertAlign/horzAlign -> hwp5 code (TOP/LEFT=0, CENTER=1, BOTTOM/RIGHT=2).
@@ -1456,13 +1492,18 @@ fn parse_picture(
                         // Rule B20 (#633): a floating picture keeps its relations and
                         // alignment, which decide what the offsets are measured from. The
                         // offsets themselves live only in `vert_offset`/`horz_offset`.
-                        pic.placement = (!pic.treat_as_char).then(|| hwp_model::GsoPlacement {
-                            vert_rel_to: vert_rel_to_code(attr(e, "vertRelTo").as_deref()),
-                            horz_rel_to: horz_rel_to_code(attr(e, "horzRelTo").as_deref()),
-                            vert_align: align_code(attr(e, "vertAlign").as_deref()),
-                            horz_align: align_code(attr(e, "horzAlign").as_deref()),
-                            ..Default::default()
-                        });
+                        pic.placement = (!pic.treat_as_char)
+                            .then(|| picture_pos_codes(e))
+                            .flatten()
+                            .map(|(vert_rel_to, horz_rel_to, vert_align, horz_align)| {
+                                hwp_model::GsoPlacement {
+                                    vert_rel_to,
+                                    horz_rel_to,
+                                    vert_align,
+                                    horz_align,
+                                    ..Default::default()
+                                }
+                            });
                     }
                     b"img" => {
                         if let Some(item) = attr(e, "binaryItemIDRef") {
@@ -1947,8 +1988,6 @@ fn parse_chart_control(
     let part_id = attr(start, "chartIDRef");
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
-        // Rule B20 (#633): chart position is resolved only for the measured wrap mode.
-        text_wrap: text_wrap_code(attr(start, "textWrap").as_deref()),
         ..Default::default()
     };
     if !empty {

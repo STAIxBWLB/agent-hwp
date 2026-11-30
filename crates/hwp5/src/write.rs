@@ -2728,23 +2728,6 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     }
 }
 
-fn collect_raw_picture_ids(records: &[OpaqueRecord], used: &mut BTreeSet<u32>) {
-    for record in records {
-        if record.tag == tag::SHAPE_COMPONENT_PICTURE {
-            // Field source: build_picture_extras writes 12 border bytes + 32 corners
-            // + 16 clip + 8 margins + 3 adjustments + 2 BinItem id + 1 transparency,
-            // then this little-endian u32 at 74..78 (also docs/design/03-hwp5-write.md §7).
-            // Read only that writer-authored field; short records have no complete id.
-            if let Some(bytes) = record.data.get(74..78) {
-                used.insert(u32::from_le_bytes(
-                    bytes.try_into().expect("slice len checked"),
-                ));
-            }
-        }
-        collect_raw_picture_ids(&record.children, used);
-    }
-}
-
 /// Allocator for the gso instance ids this writer synthesizes for pictures.
 ///
 /// Ids come from `0x3000_0000..0x3010_0000`. An id is handed out only when neither it nor the
@@ -2766,64 +2749,14 @@ struct InstanceIds {
 impl InstanceIds {
     const BASE: u32 = hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.start;
     const END: u32 = hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.end;
-    const PICTURE_RECORD_BIT: u32 = 0x0010_0000;
+    const PICTURE_RECORD_BIT: u32 = hwp_model::object_ids::PICTURE_RECORD_ID_BIT;
 
     fn new(doc: &Document) -> Self {
         Self::with_range(doc, Self::BASE, Self::END)
     }
 
     fn with_range(doc: &Document, base: u32, end: u32) -> Self {
-        fn common_id(common: &[u8]) -> Option<u32> {
-            common
-                .get(32..36)
-                .map(|b| u32::from_le_bytes(b.try_into().expect("slice len checked")))
-        }
-        fn walk(para: &Paragraph, used: &mut BTreeSet<u32>) {
-            collect_raw_picture_ids(&para.extras, used);
-            for control in &para.controls {
-                match control {
-                    Control::Picture(p) => {
-                        used.extend(common_id(&p.common_data));
-                        collect_raw_picture_ids(&p.extras, used);
-                        if let Some(caption) = &p.caption {
-                            caption.paragraphs.iter().for_each(|q| walk(q, used));
-                        }
-                    }
-                    Control::Table(t) => {
-                        used.extend(common_id(&t.common_data));
-                        collect_raw_picture_ids(&t.extras, used);
-                        if let Some(caption) = &t.caption {
-                            caption.paragraphs.iter().for_each(|q| walk(q, used));
-                        }
-                        for cell in &t.cells {
-                            cell.paragraphs.iter().for_each(|q| walk(q, used));
-                        }
-                    }
-                    Control::Generic(g) => {
-                        collect_raw_picture_ids(&g.extras, used);
-                        collect_raw_picture_ids(&g.raw_children, used);
-                        if matches!(&g.ctrl_id, b"gso " | b"eqed") {
-                            used.extend(common_id(&g.data));
-                        }
-                        for list in &g.paragraph_lists {
-                            list.paragraphs.iter().for_each(|q| walk(q, used));
-                        }
-                        // The reader keeps a shape's caption apart from its paragraph lists.
-                        if let Some(caption) = &g.caption {
-                            caption.paragraphs.iter().for_each(|q| walk(q, used));
-                        }
-                    }
-                    Control::SectionDef(definition) => {
-                        collect_raw_picture_ids(&definition.extras, used)
-                    }
-                }
-            }
-        }
-        let mut used = BTreeSet::new();
-        for section in &doc.sections {
-            collect_raw_picture_ids(&section.extras, &mut used);
-            section.paragraphs.iter().for_each(|p| walk(p, &mut used));
-        }
+        let used = hwp_model::used_object_ids(doc);
         Self {
             used,
             next: base,

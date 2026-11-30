@@ -252,15 +252,16 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 /// Recovery for `text_wrap_unrepresentable` (rule B20, #633). It arises in either direction (an
 /// HWPX TIGHT/THROUGH wrap written to .hwp, an unmeasured HWP5 wrap code written to .hwpx), so
 /// the text names no direction. Contexts that can raise it:
-/// - `convert` (`convert.rs` `write_validated` reject), `merge` (`merge.rs:298`, `:432`): cross
-///   format writers.
-/// - `edit` (`edit.rs` `reject_edit_preservation_loss`) and `fill` (`fill.rs:687`, `:1100`):
-///   edit writes the other format; fill's table fill writes the other format for `.hwp` input.
-/// - A merged `.hwp` whose default picture stamp was renumbered reaches it on a later convert
-///   or edit to `.hwpx`.
+/// - `convert` (the `write_validated` reject) and `merge`: cross-format writers.
+/// - `edit` (`reject_edit_preservation_loss`) and `fill`: edit writes the other format, and
+///   fill's zero-match and part fills convert to the other format.
+/// - A `.hwp` whose default picture stamp `merge` or a table clone renumbered out of the
+///   generated range reaches it on a later convert or edit to `.hwpx`.
 ///
-/// It cannot arise from `new`, `compose` or `corpus` (their pictures carry no placement or are
-/// inline), nor from `split`, `redact` or `apply_form_bindings` (same format in and out).
+/// It cannot arise from `new`, `compose` or `corpus`: they build the document from Markdown or
+/// a spec instead of reading one, and the only wraps they set are SQUARE or no placement, which
+/// both formats store. Nor from `split`, `redact` or `apply_form_bindings` (same format in and
+/// out).
 fn text_wrap_recovery(context: &str) -> &'static str {
     match context {
         "convert" => {

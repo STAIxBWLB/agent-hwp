@@ -21,6 +21,7 @@ pub mod image;
 pub mod lint;
 pub mod markdown;
 pub mod merge;
+mod object_id_alloc;
 pub mod odt;
 pub mod official;
 pub mod redact;

@@ -1488,6 +1488,24 @@ fn is_hwp5_default_floating_picture(pic: &hwp_model::Picture) -> bool {
     hwp_model::is_hwp5_generated_floating_picture_header(pic)
 }
 
+/// True when a floating picture read from HWP5 carries a wrap code with no HWPX name (4-7,
+/// rule B20, #633), which HWPX output writes as IN_FRONT_OF_TEXT and so must report. The code
+/// comes from the read placement, or, when the reader kept none because a relation or
+/// alignment code has no name, from the object-common attribute word itself (bits 21-23):
+/// only the HWP5 reader fills `common_data`, so an HWPX-sourced or constructed picture never
+/// reaches that branch. The HWP5 writer's own default is exempt.
+fn hwp5_wrap_loss(pic: &hwp_model::Picture) -> bool {
+    let unnamed = match pic.placement.as_ref().map(|p| p.text_wrap) {
+        Some(hwp_model::TextWrap::Hwp5Code(_)) => true,
+        Some(_) => false,
+        None => pic
+            .common_data
+            .get(..4)
+            .is_some_and(|b| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) >> 21) & 0x7 >= 4),
+    };
+    unnamed && !is_hwp5_default_floating_picture(pic)
+}
+
 /// Hancom macOS reads the chart data from the package path in chartIDRef.
 fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
     let placement = &chart.placement;
@@ -2418,24 +2436,23 @@ fn write_picture(
         // No placement keeps the writer's IN_FRONT_OF_TEXT stamp convention (rule B20, #633).
         // An HWP5 wrap code with no measured meaning gets that stamp too and is reported,
         // except our own placement-less HWP5 default, which main wrote the same way.
+        if hwp5_wrap_loss(pic) {
+            report.loss(
+                PreservationCode::TextWrapUnrepresentable,
+                PreservationResourceKind::Control,
+                PreservationDisposition::Unrepresentable,
+                1,
+            );
+        }
         let wrap = match pic.placement.as_ref().map(|p| p.text_wrap) {
             Some(hwp_model::TextWrap::Square) => "SQUARE",
             Some(hwp_model::TextWrap::Tight) => "TIGHT",
             Some(hwp_model::TextWrap::Through) => "THROUGH",
             Some(hwp_model::TextWrap::TopAndBottom) => "TOP_AND_BOTTOM",
             Some(hwp_model::TextWrap::BehindText) => "BEHIND_TEXT",
-            Some(hwp_model::TextWrap::Hwp5Code(_)) => {
-                if !is_hwp5_default_floating_picture(pic) {
-                    report.loss(
-                        PreservationCode::TextWrapUnrepresentable,
-                        PreservationResourceKind::Control,
-                        PreservationDisposition::Unrepresentable,
-                        1,
-                    );
-                }
+            Some(hwp_model::TextWrap::Hwp5Code(_) | hwp_model::TextWrap::InFrontOfText) | None => {
                 "IN_FRONT_OF_TEXT"
             }
-            Some(hwp_model::TextWrap::InFrontOfText) | None => "IN_FRONT_OF_TEXT",
         };
         let (vrel, hrel, valign, halign) = (
             vert_rel_to_name(placement.vert_rel_to),

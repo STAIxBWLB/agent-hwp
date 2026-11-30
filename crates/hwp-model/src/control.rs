@@ -86,8 +86,9 @@ pub struct Picture {
     pub effects_raw: Vec<u8>,
     /// Floating placement (relations, alignment) of a picture that is not treated as a
     /// character: HWP5 object-common attribute (§4.3.9.1), HWPX `hp:pos`. `None` when the
-    /// source carried none (an inline or a synthesized picture); the offsets stay in
-    /// `vert_offset`/`horz_offset` either way.
+    /// source carried none (an inline or a synthesized picture, or an HWPX `hp:pos` or
+    /// `textWrap` name that is missing or unknown); the offsets stay in
+    /// `vert_offset`/`horz_offset` either way. Layout does not read it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<GsoPlacement>,
     /// Caption (HWP5: LIST_HEADER after common object properties; HWPX: `<hp:caption>`).
@@ -235,12 +236,11 @@ pub struct GsoPlacement {
     pub out_margins: [u16; 4],
     /// How body text wraps around the object, by name; each format maps its own encoding.
     ///
-    /// Filled by: the HWPX picture and chart readers (`textWrap` start-tag attribute) and the
-    /// HWP5 picture reader (object-common attribute bits 21-23). Tables, equations and every
-    /// synthesizing constructor leave the default. Used by: layout (rule B20 resolves picture
-    /// and chart offsets only for [`TextWrap::InFrontOfText`]), the HWP5 picture attribute
-    /// synthesis and the HWPX picture writer. The semantic signature keeps it, except that it
-    /// resets it for a chart whose wrapper is exactly the one the HWPX writer generates.
+    /// Filled by: the HWPX picture reader (`textWrap` start-tag attribute) and the HWP5 picture
+    /// reader (object-common attribute bits 21-23). Charts, tables, equations and every
+    /// synthesizing constructor leave the default. Used by: the HWP5 picture attribute
+    /// synthesis, the HWPX picture writer and the semantic signature (rule B20, #633). Layout
+    /// does not read it.
     #[serde(default)]
     pub text_wrap: TextWrap,
 }

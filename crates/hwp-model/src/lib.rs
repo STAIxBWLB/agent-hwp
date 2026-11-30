@@ -21,6 +21,7 @@ pub mod header;
 pub mod ids;
 pub mod list;
 pub mod memo;
+pub mod object_ids;
 pub mod opaque;
 pub mod paragraph;
 pub mod preservation;
@@ -42,6 +43,7 @@ pub use header::{
     LANG_COUNT, NumFmt, NumLevel, ParaShape, RawEntry, Style, TabDef, TabItem,
 };
 pub use ids::{BinDataId, BorderFillId, CharShapeId, FaceNameId, ParaShapeId, StyleId};
+pub use object_ids::used_object_ids;
 pub use opaque::OpaqueRecord;
 pub use paragraph::{
     CharKind, Hwp5ParagraphChild, HwpChar, LineSeg, ParaHeaderInfo, Paragraph, char_kind, ctrl_char,

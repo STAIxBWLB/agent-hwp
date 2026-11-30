@@ -1528,14 +1528,6 @@ fn layout_document_pages(
                 // Whatever the band did not hand to an earlier page belongs to the page the
                 // paragraph ended on.
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
-                let col_left = body_left + (col_band % col_count) as f32 * (col_width + col_gap);
-                let _frames = crate::gso::enter_anchor_frames(anchor_frames(
-                    (w, h),
-                    (body_left, body_top, body_width, body_bottom - body_top),
-                    (col_left, col_width),
-                    &geom,
-                    para_top.unwrap_or(content_bottom),
-                ));
                 let (objects_bottom, objects_split, objects_moved_whole) = layout_para_objects(
                     doc,
                     store,
@@ -1805,14 +1797,6 @@ fn layout_document_pages(
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
             }
 
-            let col_left = body_left + (col_band % col_count) as f32 * (col_width + col_gap);
-            let _frames = crate::gso::enter_anchor_frames(anchor_frames(
-                (w, h),
-                (body_left, body_top, body_width, body_bottom - body_top),
-                (col_left, col_width),
-                &geom,
-                para_top.unwrap_or(content_bottom),
-            ));
             let (objects_bottom, objects_split, _) = layout_para_objects(
                 doc,
                 store,
@@ -2381,7 +2365,6 @@ impl Furniture<'_> {
         printed: u32,
         warnings: &mut RenderIssueAccumulator,
     ) {
-        let _no_frames = crate::gso::clear_anchor_frames();
         if let Some(h) = select_furniture(&self.header, printed) {
             let top = self.page_def.margin_top.to_pt() as f32;
             for list in &h.paragraph_lists {
@@ -2550,7 +2533,6 @@ fn render_one_note(
     y: f32,
     warnings: &mut RenderIssueAccumulator,
 ) -> f32 {
-    let _no_frames = crate::gso::clear_anchor_frames();
     // Rule B19 (#672): Hancom starts note text at the column left with the full column width
     // and draws no marker of its own. The number a reader sees is the note's own autoNum, laid
     // out inline by the paragraph shaper; a note without one shows no number (probe notes-a).
@@ -2821,9 +2803,6 @@ fn layout_caption_items(
     if caption.paragraphs.is_empty() {
         return (Vec::new(), 0.0);
     }
-    // Caption content is laid out at the origin and moved after, so it never resolves
-    // against the body frames (rule B20, #633).
-    let _no_frames = crate::gso::clear_anchor_frames();
     let mut scratch = PageList {
         width_pt: page.width_pt,
         height_pt: page.height_pt,
@@ -3020,32 +2999,6 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
-/// The frames a top-level body paragraph's floating objects resolve against (rule B20, #633).
-/// They apply to the paragraph's own objects and to the cells and text boxes inside them; header
-/// and footer furniture, notes and caption content clear them (`gso::clear_anchor_frames`).
-/// `line_top` is the paragraph's first line top; the PARA frame top is that minus the
-/// paragraph's spacing-above (Hancom probe page 4: line cached at 232.20 with 3 pt above, a
-/// PARA TOP 30 pt picture at 259.08 = 229.20 + 30, measured at 600 dpi), and its left edge the
-/// column left plus the paragraph's left margin.
-fn anchor_frames(
-    paper: (f32, f32),
-    body: (f32, f32, f32, f32),
-    column: (f32, f32),
-    geom: &ParaGeom,
-    line_top: f32,
-) -> crate::gso::FloatFrames {
-    crate::gso::FloatFrames {
-        paper,
-        body,
-        column,
-        para: (
-            column.0 + geom.left,
-            line_top - geom.spacing_top,
-            (column.1 - geom.left - geom.right).max(0.0),
-        ),
-    }
-}
-
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
 fn layout_para_objects(
@@ -3194,46 +3147,6 @@ fn layout_para_objects(
                 }
                 match doc.resolve_bin(&pic.bin_ref) {
                     Some(bytes) => {
-                        // Rule B20 (#633): a floating picture sits at its relation frame plus its
-                        // alignment and the Picture's own offsets, against the top-level anchor
-                        // paragraph even inside a cell or a text box. Every probe picture was
-                        // IN_FRONT_OF_TEXT, so only that mode is placed this way and
-                        // takes no room in the flow (neither the picture nor its caption moves
-                        // the cursor); every other wrap mode keeps the previous flow
-                        // reservation until measured. Without a placement or anchor frames the
-                        // picture keeps the flow position.
-                        let float_pos = (!pic.treat_as_char)
-                            .then_some(())
-                            .and(pic.placement.as_ref())
-                            .filter(|p| p.text_wrap == hwp_model::TextWrap::InFrontOfText)
-                            .zip(crate::gso::anchor_frames());
-                        // A floating picture's bottom caption is laid out once, here, because its
-                        // height sets the vertical extent; the same items are placed below.
-                        let mut float_bottom_caption: Option<(Vec<Item>, f32)> = None;
-                        let float_origin = float_pos.map(|(p, frames)| {
-                            let mut pos = crate::gso::FloatPos::from_placement(p);
-                            pos.vert_offset = pic.vert_offset;
-                            pos.horz_offset = pic.horz_offset;
-                            // Round-2 probe page 14: a PAGE BOTTOM picture with a BOTTOM caption
-                            // (gap 8.5 pt) sits so that the caption, not the picture, ends at
-                            // the aligned edge (picture top 668.5 vs 690.0 without the caption,
-                            // caption end 746.8 = body bottom - 10). TOP and LEFT cases (pages
-                            // 13, 15, 16) match the captionless positions, so only the vertical
-                            // extent grows. Other caption sides are not measured and keep the
-                            // bare size.
-                            let mut extent = h;
-                            if let Some(cap) = &pic.caption
-                                && cap.side == CaptionSide::Bottom
-                            {
-                                let wrap = caption_wrap_pt(cap, w);
-                                let laid =
-                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
-                                extent += cap.gap as f32 / 100.0 + laid.1;
-                                float_bottom_caption = Some(laid);
-                            }
-                            crate::gso::resolve_float_origin(&pos, (w, extent), &frames)
-                        });
-                        let x = float_origin.map_or(x, |o| o.0);
                         // Picture effects from tables 108-116 are reported but not yet rendered.
                         if pic.effect_flags != 0 {
                             warnings.push(
@@ -3242,7 +3155,7 @@ fn layout_para_objects(
                             );
                         }
                         // Reserve space above the picture for a top caption.
-                        let mut img_y = float_origin.map_or(object_y, |o| o.1);
+                        let mut img_y = object_y;
                         let mut top_caption: Option<(Vec<Item>, f32)> = None;
                         if let Some(cap) = &pic.caption
                             && cap.side == CaptionSide::Top
@@ -3288,10 +3201,8 @@ fn layout_para_objects(
                                 contrast: pic.contrast,
                             });
                         }
-                        if float_origin.is_none() {
-                            bottom = bottom.max(img_y + h);
-                            object_y = img_y + h;
-                        }
+                        bottom = bottom.max(img_y + h);
+                        object_y = img_y + h;
                         // Place the caption; bottom is the default side.
                         if let Some(cap) = &pic.caption {
                             let wrap = caption_wrap_pt(cap, w);
@@ -3308,13 +3219,10 @@ fn layout_para_objects(
                                 }
                             } else {
                                 let (items, ch) =
-                                    float_bottom_caption.take().unwrap_or_else(|| {
-                                        layout_caption_items(doc, store, page, cap, wrap, warnings)
-                                    });
+                                    layout_caption_items(doc, store, page, cap, wrap, warnings);
                                 let obj = (x, img_y, w, h);
                                 if let Some(cap_bottom) =
                                     place_caption_items(page, items, ch, cap, obj, wrap)
-                                    && float_origin.is_none()
                                 {
                                     bottom = bottom.max(cap_bottom);
                                     object_y = cap_bottom;
@@ -3705,17 +3613,6 @@ fn layout_para_objects(
                     let height = dimension(placement.height, 120.0);
                     let (left, top) = if placement.treat_as_char {
                         (x, object_y)
-                    } else if let Some(frames) = crate::gso::anchor_frames()
-                        .filter(|_| placement.text_wrap == hwp_model::TextWrap::InFrontOfText)
-                    {
-                        // Rule B20 (#633): probe chart frames (PARA and PAGE, LEFT/TOP,
-                        // IN_FRONT_OF_TEXT) land at the relation frame plus the offset, like
-                        // pictures. Other wrap modes keep the raw offsets until measured.
-                        crate::gso::resolve_float_origin(
-                            &crate::gso::FloatPos::from_placement(placement),
-                            (width, height),
-                            &frames,
-                        )
                     } else {
                         (
                             placement.horz_offset as f32 / 100.0,
@@ -3914,10 +3811,7 @@ fn layout_table(
         let (ml, mr, mt, mb) = cell_margins(table, cell);
         let content_w = (cw - ml - mr).max(4.0);
         // The measure pass is a pure function of the cell, its width and the page
-        // size, so a repeat returns the memoized height (#321). Anchor frames (rule
-        // B20) also change a cell's height, but each cell is measured in one scope
-        // only: body tables always run under the body paragraph's frames, while
-        // furniture, notes and captions clear them, and those are separate cells. Without this, a
+        // size, so a repeat returns the memoized height (#321). Without this, a
         // nested table re-measured its cells inside the parent's draw pass as well,
         // and layout time doubled per nesting level.
         let measured_key = (

@@ -989,6 +989,179 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
     );
 }
 
+/// Rule B20 (#633): merge numbering never makes a foreign header pass the stamp check. A
+/// second input whose picture is our default header except for an out-of-range instance ID
+/// would get primary max + 1 = 0x3000_0101 on main and then pass as our own stamp, hiding its
+/// code-5 wrap loss. Merge jumps past the generated range instead, so the loss is still
+/// reported, directly and after a merge to `.hwp`. Each step is a separate command.
+#[test]
+fn merge_never_hides_a_foreign_header_in_the_generated_range() {
+    let mut foreign = hwp5_default("foreign-merge-src.hwp", None);
+    edit_picture(&mut foreign, &|p| {
+        p.common_data[32..36].copy_from_slice(&0x10u32.to_le_bytes())
+    });
+    let second = temp("foreign-merge-second.hwp");
+    write_hwp(&foreign, &second);
+    let reread = hwp5::read_document(&second).unwrap().document;
+    assert!(!hwp_model::is_hwp5_generated_floating_picture_header(
+        &the_picture(&reread, Site::Body)
+    ));
+    let inside = primary_with_object_id(0x3000_0100, "foreign-merge-inside");
+
+    // Direct merge to .hwpx (not --strict: that already refuses gso_object_id_renumbered).
+    let out = temp("foreign-merge-direct.hwpx");
+    let report = temp("foreign-merge-direct-loss.json");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        inside.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        1,
+        "the foreign header's wrap loss is reported"
+    );
+
+    // Merge to .hwp, then a plain convert reports it, strict convert and edit refuse.
+    let m = temp("foreign-merge-merged.hwp");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        inside.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        m.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    let merged = pictures(&hwp5::read_document(&m).unwrap().document);
+    assert!(
+        merged
+            .iter()
+            .all(
+                |p| !hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id(p))
+                    || instance_id(p) == 0x3000_0100
+            ),
+        "the foreign picture is not numbered into the range"
+    );
+    let out = temp("foreign-merge-plain.hwpx");
+    let report = temp("foreign-merge-plain-loss.json");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        1
+    );
+    let out = temp("foreign-merge-strict.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(!ok && all.contains("text_wrap_unrepresentable"), "{all}");
+    assert!(!out.exists());
+    let out = temp("foreign-merge-edit.hwpx");
+    let (ok, all) = edit_to(&m, &out);
+    assert!(!ok && all.contains("text_wrap_unrepresentable"), "{all}");
+    assert!(!out.exists());
+}
+
+/// A primary with no image whose only object is a table holding this common instance ID, so
+/// merge numbers a later input's objects from `id + 1` and the merged file needs no second
+/// image.
+fn primary_with_table_id(id: u32, name: &str) -> PathBuf {
+    let mut doc = hwp_convert::from_markdown("primary\n");
+    let para = &mut doc.sections[0].paragraphs[0];
+    push_control(
+        para,
+        11,
+        *b"tbl ",
+        Control::Table(table(vec![Paragraph::default()], None)),
+    );
+    let seed = temp(&format!("{name}-seed.hwp"));
+    write_hwp(&doc, &seed);
+    let mut doc = hwp5::read_document(&seed).unwrap().document;
+    for c in &mut doc.sections[0].paragraphs[0].controls {
+        if let Control::Table(t) = c {
+            t.common_data[32..36].copy_from_slice(&id.to_le_bytes());
+        }
+    }
+    let path = temp(&format!("{name}.hwp"));
+    write_hwp(&doc, &path);
+    let reread = hwp5::read_document(&path).unwrap().document;
+    assert!(reread.bin_streams.is_empty(), "the primary holds no image");
+    path
+}
+
+/// Rule B20 (#633): our own stamp renumbered inside the range stays our default, directly and
+/// after a merge to `.hwp`: no wrap loss, and strict convert and edit to `.hwpx` succeed and
+/// publish.
+#[test]
+fn merge_keeps_our_stamp_recognized_while_it_stays_in_range() {
+    let second = temp("stamp-merge-second.hwp");
+    write_hwp(&hwp5_default("stamp-merge-second-src.hwp", None), &second);
+    let inside = primary_with_table_id(0x3000_0100, "stamp-merge-inside");
+    let out = temp("stamp-merge-direct.hwpx");
+    let report = temp("stamp-merge-direct-loss.json");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        inside.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--loss-report".as_ref(),
+        report.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    assert_eq!(
+        count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+        0
+    );
+    let m = temp("stamp-merge-merged.hwp");
+    let (ok, all) = run(&[
+        "merge".as_ref(),
+        inside.as_ref(),
+        second.as_ref(),
+        "-o".as_ref(),
+        m.as_ref(),
+    ]);
+    assert!(ok, "{all}");
+    let merged = pictures(&hwp5::read_document(&m).unwrap().document);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        instance_id(&merged[0]),
+        0x3000_0101,
+        "renumbered inside the range"
+    );
+    let out = temp("stamp-merge-strict.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        m.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(
+        ok && out.exists(),
+        "strict convert accepts our stamp: {all}"
+    );
+    let out = temp("stamp-merge-edit.hwpx");
+    let (ok, all) = edit_to(&m, &out);
+    assert!(ok && out.exists(), "edit accepts our stamp: {all}");
+}
+
 const WRAP_ADVICE: &str = "해결: 떠 있는 그림의 본문 배치 방식";
 const CONVERT_HINT: &str = "ahwp convert를 --strict 없이 다시 실행";
 const RERUN_HINT: &str = "변환된 파일로 원래 작업을 다시 실행";
@@ -1085,4 +1258,243 @@ fn a_wrap_refusal_says_how_to_keep_or_accept_the_change() {
         let (ok, all) = edit_to(&converted, &out);
         assert!(ok, "{tag}: edit on the converted file succeeds: {all}");
     }
+}
+
+/// A `.hwp` whose one floating picture has this object-common attribute word, written by
+/// patching our default and reread through the real reader.
+fn hwp_with_word(name: &str, word: u32) -> PathBuf {
+    let mut doc = hwp5_default(&format!("{name}-src.hwp"), None);
+    set_picture_attr(&mut doc, |_| word);
+    let path = temp(&format!("{name}.hwp"));
+    write_hwp(&doc, &path);
+    let reread = hwp5::read_document(&path).unwrap().document;
+    assert_eq!(
+        attr(&the_picture(&reread, Site::Body)),
+        word,
+        "{name}: word kept"
+    );
+    path
+}
+
+/// Rule B20 (#633): an HWP5 wrap code 4-7 is reported on HWPX output whatever the picture's
+/// relation and alignment codes, also when a code with no name (vertical relation 3, alignment
+/// 3) leaves the read picture without a placement. Plain convert reports it; strict convert and
+/// edit refuse and publish nothing.
+#[test]
+fn an_unnamed_wrap_code_is_reported_even_with_unnamed_relation_or_alignment() {
+    let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
+    for code in 4..=7u32 {
+        for (axis, word) in [
+            ("vert-rel-3", (base & !(0x3 << 3)) | (3 << 3)),
+            ("vert-align-3", (base & !(0x7 << 5)) | (3 << 5)),
+            ("horz-align-3", (base & !(0x7 << 10)) | (3 << 10)),
+        ] {
+            let tag = format!("unnamed-{code}-{axis}");
+            let input = hwp_with_word(&tag, word | (code << 21));
+            let reread = hwp5::read_document(&input).unwrap().document;
+            assert_eq!(the_picture(&reread, Site::Body).placement, None, "{tag}");
+            let out = temp(&format!("{tag}.hwpx"));
+            let report = temp(&format!("{tag}-loss.json"));
+            let (ok, all) = run(&[
+                "convert".as_ref(),
+                input.as_ref(),
+                "-o".as_ref(),
+                out.as_ref(),
+                "--loss-report".as_ref(),
+                report.as_ref(),
+            ]);
+            assert!(ok, "{tag}: {all}");
+            assert_eq!(
+                count_of(&loss_codes(&report), "text_wrap_unrepresentable"),
+                1,
+                "{tag}: the unnamed wrap code is reported"
+            );
+            let out = temp(&format!("{tag}-strict.hwpx"));
+            let (ok, all) = run(&[
+                "convert".as_ref(),
+                input.as_ref(),
+                "-o".as_ref(),
+                out.as_ref(),
+                "--strict".as_ref(),
+            ]);
+            assert!(
+                !ok && all.contains("text_wrap_unrepresentable"),
+                "{tag}: {all}"
+            );
+            assert!(!out.exists(), "{tag}");
+            let out = temp(&format!("{tag}-edit.hwpx"));
+            let (ok, all) = edit_to(&input, &out);
+            assert!(
+                !ok && all.contains("text_wrap_unrepresentable"),
+                "{tag}: {all}"
+            );
+            assert!(!out.exists(), "{tag}");
+        }
+    }
+}
+
+/// Rule B20 (#633): an unnamed relation or alignment code with a named wrap reads with no
+/// placement and keeps main's output: no wrap loss, `edit --verify` to `.hwpx` accepts it, and
+/// HWP5 -> HWP5 is byte-identical. The exact generated header still reports nothing.
+#[test]
+fn an_unnamed_relation_with_a_named_wrap_keeps_mains_output() {
+    let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
+    let input = hwp_with_word(
+        "unnamed-rel-named-wrap",
+        (base & !(0x7 << 10)) | (3 << 10) | (1 << 21),
+    );
+    let read = hwp5::read_document(&input).unwrap().document;
+    assert_eq!(the_picture(&read, Site::Body).placement, None);
+    let (_, report) = to_hwpx(&read, "unnamed-rel-named-wrap.hwpx");
+    assert_eq!(wrap_losses(&report), 0, "main reported nothing here either");
+    let out = temp("unnamed-rel-named-wrap-edit.hwpx");
+    let (ok, all) = run(&[
+        "edit".as_ref(),
+        input.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--set-meta".as_ref(),
+        "title=probe".as_ref(),
+        "--verify".as_ref(),
+    ]);
+    assert!(ok, "edit --verify accepts it, as on main: {all}");
+    let again = temp("unnamed-rel-named-wrap-again.hwp");
+    hwp5::write_document(&read, &again, &hwp5::WriteOptions::default()).unwrap();
+    assert_eq!(
+        std::fs::read(&again).unwrap(),
+        std::fs::read(&input).unwrap(),
+        "HWP5 -> HWP5 is byte-identical"
+    );
+    let stamp = temp("unnamed-stamp.hwp");
+    write_hwp(&hwp5_default("unnamed-stamp-src.hwp", None), &stamp);
+    let (_, report) = to_hwpx(
+        &hwp5::read_document(&stamp).unwrap().document,
+        "unnamed-stamp.hwpx",
+    );
+    assert_eq!(
+        wrap_losses(&report),
+        0,
+        "the exact generated header reports nothing"
+    );
+}
+
+/// Rule B20 (#633): an HWPX picture whose `hp:pos` relation is not a name on its axis keeps no
+/// placement, so `.hwp` output writes main's stamp and keeps the picture's signed offsets.
+#[test]
+fn an_unnamed_hwpx_relation_writes_mains_hwp_stamp_and_keeps_offsets() {
+    let mut doc = document(Site::Body, Some(TextWrap::BehindText));
+    edit_picture(&mut doc, &|p| {
+        p.vert_offset = -1500;
+        p.horz_offset = 2500;
+    });
+    let src = temp("unnamed-hwpx-src.hwpx");
+    hwpx::write_document(&doc, &src).unwrap();
+    let bytes = std::fs::read(&src).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("Contents/section0.xml").unwrap(),
+        &mut xml,
+    )
+    .unwrap();
+    let edited = xml.replacen(r#"vertRelTo="PAGE""#, r#"vertRelTo="COLUMN""#, 1);
+    assert_ne!(edited, xml);
+    let input = temp("unnamed-hwpx.hwpx");
+    {
+        let mut reader = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+        for i in 0..reader.len() {
+            let mut entry = reader.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let options =
+                zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+            writer.start_file(&name, options).unwrap();
+            if name == "Contents/section0.xml" {
+                std::io::Write::write_all(&mut writer, edited.as_bytes()).unwrap();
+            } else {
+                std::io::copy(&mut entry, &mut writer).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+    let read = hwpx::read_document(&input).unwrap().document;
+    assert_eq!(the_picture(&read, Site::Body).placement, None);
+    let (hwp, report) = to_hwp(&read, "unnamed-hwpx.hwp");
+    assert_eq!(wrap_losses(&report), 0);
+    let pic = the_picture(&hwp, Site::Body);
+    assert_eq!(
+        attr(&pic),
+        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR,
+        "main's stamp"
+    );
+    assert_eq!(
+        (pic.vert_offset, pic.horz_offset),
+        (-1500, 2500),
+        "offsets survive"
+    );
+}
+
+/// Rule B20 (#633): a table clone numbers the clone's objects from the document's highest ID +
+/// 1, which can move our default stamp inside the table out of the generated range. Strict
+/// convert and edit of that `.hwp` to `.hwpx` then refuse and publish nothing, and the printed
+/// advice (plain convert, then rerun the edit on the converted file) works.
+#[test]
+fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
+    let (mut doc, _) = to_hwp(&document(Site::Cell, None), "clone-stamp-seed.hwp");
+    assert!(hwp_model::is_hwp5_generated_floating_picture_header(
+        &the_picture(&doc, Site::Cell)
+    ));
+    // The table's own ID sits above the range, so the clone numbers from there + 1.
+    for c in &mut doc.sections[0].paragraphs[0].controls {
+        if let Control::Table(t) = c {
+            t.common_data[32..36].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        }
+    }
+    let src = temp("clone-stamp-src.hwp");
+    write_hwp(&doc, &src);
+    let cloned = temp("clone-stamp-cloned.hwp");
+    let (ok, all) = run(&[
+        "edit".as_ref(),
+        src.as_ref(),
+        "-o".as_ref(),
+        cloned.as_ref(),
+        "--clone-table".as_ref(),
+        "0=>anchor=>keep".as_ref(),
+    ]);
+    assert!(ok, "the clone publishes: {all}");
+    let ids: Vec<u32> = pictures(&hwp5::read_document(&cloned).unwrap().document)
+        .iter()
+        .map(instance_id)
+        .collect();
+    assert_eq!(ids.len(), 2, "source and clone pictures: {ids:?}");
+    assert!(
+        ids.iter()
+            .any(|id| !hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(id)),
+        "the clone's stamp leaves the range: {ids:?}"
+    );
+    let out = temp("clone-stamp-strict.hwpx");
+    let (ok, all) = run(&[
+        "convert".as_ref(),
+        cloned.as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        "--strict".as_ref(),
+    ]);
+    assert!(!ok && !out.exists(), "strict convert refuses: {all}");
+    assert!(
+        all.contains("text_wrap_unrepresentable") && all.contains(CONVERT_HINT),
+        "{all}"
+    );
+    let out = temp("clone-stamp-edit.hwpx");
+    let (ok, all) = edit_to(&cloned, &out);
+    assert!(!ok && !out.exists(), "edit refuses: {all}");
+    assert!(all.contains(RERUN_HINT), "{all}");
+    let converted = temp("clone-stamp-converted.hwpx");
+    convert_plain(&cloned, &converted);
+    let out = temp("clone-stamp-edit-after.hwpx");
+    let (ok, all) = edit_to(&converted, &out);
+    assert!(
+        ok && out.exists(),
+        "edit on the converted file works: {all}"
+    );
 }

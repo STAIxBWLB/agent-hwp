@@ -488,11 +488,15 @@ fn parse_picture_gso(
         contrast,
         effect_flags,
         effects_raw,
-        // Rule B20 (#633): floating pictures resolve their offsets against these relations.
-        // Only relation, alignment and wrap: offsets, size and z-order stay on the Picture.
+        // Rule B20 (#633): a floating picture keeps its relations, alignment and wrap across
+        // formats. Offsets, size and z-order stay on the Picture.
         placement: (attr & 1 == 0)
             .then(|| parse_gso_common_placement(common))
             .flatten()
+            // A relation or alignment code outside the named ones (vertical 3, alignment 3-7)
+            // keeps no placement, so HWPX output writes main's fixed values instead of a name
+            // the file never held.
+            .filter(|p| p.vert_rel_to <= 2 && p.vert_align <= 2 && p.horz_align <= 2)
             .map(|p| hwp_model::GsoPlacement {
                 vert_rel_to: p.vert_rel_to,
                 horz_rel_to: p.horz_rel_to,
