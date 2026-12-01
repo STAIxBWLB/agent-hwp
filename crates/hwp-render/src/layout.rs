@@ -2684,6 +2684,15 @@ fn page_notes_reservation_height(
     height + PAGE_NOTE_SEPARATOR_GAP
 }
 
+fn combined_page_note_reserve(earlier: f32, own: f32) -> f32 {
+    let shared_separator = if earlier > 0.0 && own > 0.0 {
+        PAGE_NOTE_SEPARATOR_GAP
+    } else {
+        0.0
+    };
+    earlier + own - shared_separator
+}
+
 /// The current page also carries earlier notes. If the first fragment moves, only its own
 /// notes follow it to the fresh page.
 fn table_first_fragment_bottoms(
@@ -2707,13 +2716,9 @@ fn table_first_fragment_bottoms(
         table_reserve
     };
     let earlier_reserve = reserve(store, ctx.page_notes);
-    let shared_separator = if table_reserve > 0.0 && earlier_reserve > 0.0 {
-        PAGE_NOTE_SEPARATOR_GAP
-    } else {
-        0.0
-    };
     (
-        (ctx.body_bottom - table_reserve - earlier_reserve + shared_separator).max(ctx.body_top),
+        (ctx.body_bottom - combined_page_note_reserve(earlier_reserve, table_reserve))
+            .max(ctx.body_top),
         (ctx.body_bottom - table_reserve).max(ctx.body_top),
     )
 }
@@ -4565,9 +4570,20 @@ fn layout_table<'s>(
             .placement
             .as_ref()
             .is_some_and(|placement| placement.treat_as_char)
-        && split
-            .as_deref()
-            .is_some_and(|ctx| y + original_total > ctx.body_bottom - final_note_reserve)
+        && split.as_deref().is_some_and(|ctx| {
+            let earlier = page_notes_reservation_height(
+                doc,
+                store,
+                page,
+                ctx.page_notes,
+                ctx.body_left,
+                ctx.body_width,
+            );
+            let bottom = (ctx.body_bottom
+                - combined_page_note_reserve(earlier, final_note_reserve))
+            .max(ctx.body_top);
+            y + original_total > bottom
+        })
         && let Some(result) = layout_table_cell_fragments(
             doc,
             store,

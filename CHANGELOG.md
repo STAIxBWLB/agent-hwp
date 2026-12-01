@@ -135,6 +135,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   line when it exceeds the remainder. A saved line with only text height retains block placement
   ([#674](https://github.com/STAIxBWLB/agent-hwp/issues/674)).
 
+- Count earlier page footnotes before planning a cached CELL row split, so a row can start on
+  its current page when the combined note area requires a split
+  ([#677](https://github.com/STAIxBWLB/agent-hwp/issues/677)).
+
 - Composing sized and unsized equations to HWP now passes read-back verification. The
   verifier compares the native placement read from the file with the writer's default
   when the authored equation omits placement ([#681](https://github.com/STAIxBWLB/agent-hwp/issues/681)).

@@ -238,12 +238,20 @@ fn tall_table_note(
     row_height: i32,
     note_height: i32,
     lead_in: bool,
+    earlier_note_height: Option<i32>,
 ) -> (Vec<usize>, Vec<usize>, bool) {
     let mut doc = hwp_convert::from_markdown(if lead_in {
         "Before\n\nAnchor\n"
     } else {
         "Anchor\n"
     });
+    if let Some(height) = earlier_note_height {
+        let mut marker = marker_table(BorderFillId(0), 5000);
+        marker.cells[0].height = HwpUnit(height);
+        let mut note = Paragraph::default();
+        note.controls.push(Control::Table(marker));
+        attach_note(&mut doc.sections[0].paragraphs[0], note);
+    }
     let red = add_fill(&mut doc, RED);
     let blue = add_fill(&mut doc, BLUE);
     let mut table = marker_table(blue, 20000);
@@ -318,7 +326,7 @@ fn tall_table_note(
 
 #[test]
 fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
-    let (row, note, clipped) = tall_table_note(true, false, 130000, 2000, false);
+    let (row, note, clipped) = tall_table_note(true, false, 130000, 2000, false, None);
     assert!(
         !clipped && row.len() > 1,
         "a cached row must split: {row:?}"
@@ -328,7 +336,7 @@ fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
 
 #[test]
 fn a_cell_row_that_reaches_the_note_band_splits_on_the_current_page() {
-    let (row, note, clipped) = tall_table_note(true, false, 62000, 2000, true);
+    let (row, note, clipped) = tall_table_note(true, false, 62000, 2000, true, None);
     assert!(!clipped);
     assert!(
         row.len() > 1 && row[0] == 0,
@@ -338,8 +346,19 @@ fn a_cell_row_that_reaches_the_note_band_splits_on_the_current_page() {
 }
 
 #[test]
+fn deferred_cell_row_with_earlier_notes_splits_on_current_page() {
+    let (row, note, clipped) = tall_table_note(true, false, 60000, 2000, true, Some(3500));
+    assert!(!clipped);
+    assert!(
+        row.len() > 1 && row[0] == 0,
+        "the earlier page note must leave a split row on the current page: {row:?}"
+    );
+    assert_eq!(note, [*row.last().unwrap()]);
+}
+
+#[test]
 fn an_unsplit_cell_row_keeps_its_deferred_note_on_the_same_page() {
-    let (row, note, clipped) = tall_table_note(true, false, 60000, 2000, true);
+    let (row, note, clipped) = tall_table_note(true, false, 60000, 2000, true, None);
     assert!(!clipped);
     assert_eq!(row, [0]);
     assert_eq!(note, row);
@@ -347,7 +366,7 @@ fn an_unsplit_cell_row_keeps_its_deferred_note_on_the_same_page() {
 
 #[test]
 fn unmeasured_multirow_tables_emit_the_note_once_on_the_first_fragment() {
-    let (row, note, clipped) = tall_table_note(true, true, 90000, 1000, false);
+    let (row, note, clipped) = tall_table_note(true, true, 90000, 1000, false, None);
     assert!(
         !clipped && row.len() > 1,
         "a cached row must split: {row:?}"
@@ -357,7 +376,7 @@ fn unmeasured_multirow_tables_emit_the_note_once_on_the_first_fragment() {
 
 #[test]
 fn a_clipped_cacheless_row_retains_its_footnote_text() {
-    let (row, note, clipped) = tall_table_note(false, false, 90000, 1000, false);
+    let (row, note, clipped) = tall_table_note(false, false, 90000, 1000, false, None);
     assert!(clipped, "fixture must exercise cacheless clipping");
     assert_eq!(note, [*row.last().unwrap()]);
 }
