@@ -408,6 +408,11 @@ the FIELD_END payload must carry the reversed 3B ctrl_id (without `%`) for the p
 
 ---
 
+For paragraph-relative SQUARE floating pictures, the GSO CTRL_HEADER additionally reads
+and writes the measured settings in [rule B20's picture settings note](07-hangul-compat-rules.md).
+The object-common offsets exclude the control ID. The attribute bits are 2, 13 and 14, the
+outer margins are u16 at +24/+26/+28/+30, and the observed hold-anchor byte is at +36.
+
 ## 7. Specification § to code index
 
 Cross-references by major topic. "Responsible code" is the entry function for that topic.

@@ -184,6 +184,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   is unchanged (rule B20,
   [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
+- Preserve the four position flags and outer margins on paragraph-relative SQUARE floating
+  pictures when converting between HWP and HWPX. Saved form plans for documents with the
+  new picture settings group require fresh discovery. Older JSON without the group keeps
+  the previous writer behavior ([#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
+
 - Text-box text now lays out inside the box minus its left and right text margins in SVG, PNG
   and PDF output, for HWPX and HWP5 alike, as Hancom draws and wraps it. It used to run the full
   box width, one left margin left of Hancom's. Footnote and endnote text now starts at the column

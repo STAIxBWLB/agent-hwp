@@ -55,12 +55,17 @@ fn check_paragraphs(paragraphs: &[Paragraph]) -> Result<(), String> {
 }
 
 fn check_picture(picture: &Picture) -> Result<(), String> {
-    if picture.treat_as_char {
-        return Ok(());
-    }
     let Some(placement) = &picture.placement else {
         return Ok(());
     };
+    if placement.picture_settings.is_some()
+        && (picture.treat_as_char || !placement.supports_picture_settings())
+    {
+        return Err("JSON IR의 picture_settings는 문단 기준(vert_rel_to 2, horz_rel_to 3) SQUARE 부유 그림에만 쓸 수 있습니다. 해결: 그 그림의 placement에서 picture_settings를 지우세요".to_string());
+    }
+    if picture.treat_as_char {
+        return Ok(());
+    }
     if !hwp_model::control::picture_relations_named(placement) {
         return Err(format!(
             "JSON IR의 떠 있는 그림 위치 기준 또는 정렬 값을 쓸 수 없습니다 (vert_rel_to {}, horz_rel_to {}, vert_align {}, horz_align {}). \

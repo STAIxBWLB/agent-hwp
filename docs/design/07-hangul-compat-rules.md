@@ -241,6 +241,29 @@ ends on its last page (5694, 5694, 1848), whatever the host position.
 
 ---
 
+### Floating picture settings (#705)
+
+The same six floating SQUARE pictures were saved as HWP and HWPX by Hancom Office. Both
+position relations were PARA. In the HWP5 object-common payload after the four-byte control
+ID, the attribute word at +0 carries affectLSpacing in bit 2, flowWithText in bit 13 and
+allowOverlap in bit 14. HoldAnchorAndSO is the byte at +36 after the instance ID, observed
+only as 0 and 1. Left, right, top and bottom outer margins are unsigned little-endian 16-bit
+values at +24, +26, +28 and +30. The margin-only probe held 283, 567, 850 and 1134 HU.
+The local evidence table records the matched IDs, sizes and SHA-256 digests.
+
+Both formats read and write these settings as the optional `placement.picture_settings`
+group for paragraph-relative floating SQUARE pictures. An incomplete or unknown HWPX group
+leaves the B20 placement intact and omits the group. A short HWP5 header or a +36 byte outside
+0 and 1 also leaves the group missing. Missing settings preserve an existing native HWP5
+header and use the historical writer defaults when a header is synthesized. JSON created
+before this change keeps that behavior. `new --from` rejects settings outside the measured
+placement and refuses edits that a raw copied container or an incompatible header cannot
+write. Readers used by `cat` and `render` do not run those authoring checks.
+
+Other relations, wrap modes, header variants and layout effects are unmeasured. Layout never
+reads the group. See [the format index](19-hwp5-spec-supplement.md).
+
+
 ## C. Table layout consistency
 
 | # | Symptom | Cause | Fix | Ground truth | File:function (commit) |

@@ -62,6 +62,12 @@ fn written_key(p: &GsoPlacement) -> PlacementKey {
     )
 }
 
+fn settings_match(expected: &GsoPlacement, written: Option<&GsoPlacement>) -> bool {
+    expected.picture_settings.is_none_or(|settings| {
+        written.and_then(|placement| placement.picture_settings) == Some(settings)
+    })
+}
+
 const RAW_HWP_REFUSAL: &str = ".hwp 출력은 .hwp에서 읽은 머리말, 꼬리말, 각주, 미주, 도형, 글상자 등 개체의 원래 레코드를 그대로 쓰므로, \
      그 안에서 바뀐 그림 배치(placement)나 그림의 추가, 삭제, 순서 변경을 저장할 수 없습니다. \
      해결: 그 개체에서 추가, 삭제, 순서 변경한 그림을 되돌리고 그림의 placement를 원래 값으로 되돌리세요";
@@ -170,6 +176,9 @@ fn check_picture(picture: &Picture) -> Result<(), String> {
     if read_back.as_ref().map(written_key) != Some(written_key(placement)) {
         return Err(NO_HEADER_REFUSAL.to_string());
     }
+    if !settings_match(placement, read_back.as_ref()) {
+        return Err("JSON IR의 떠 있는 그림의 개체 공통 헤더(common_data)에 picture_settings를 쓸 수 없습니다. 해결: 그 그림의 common_data와 placement를 원래 값으로 되돌리세요".to_string());
+    }
     let before = hwp_model::control::hwp5_picture_header(picture, false);
     let is_default = |common: Vec<u8>| {
         let mut p = picture.clone();
@@ -206,7 +215,9 @@ fn compare(g: &GenericControl, written: &[Listed], output: Output) -> Result<(),
         // refused only when its position no longer holds a matching picture. The copied
         // source holds exactly what it holds, so the comparison is exact.
         let kept = written.get(i).is_some_and(|r| {
-            !r.treat_as_char && r.placement.as_ref().map(key) == Some(key(placement))
+            !r.treat_as_char
+                && r.placement.as_ref().map(key) == Some(key(placement))
+                && settings_match(placement, r.placement.as_ref())
         });
         if kept {
             continue;

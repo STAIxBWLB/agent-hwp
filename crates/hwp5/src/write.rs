@@ -2292,6 +2292,9 @@ pub fn is_materialized_generated_picture(picture: &hwp_model::Picture, media: &[
     for unit in description_units {
         expected_common.extend_from_slice(&unit.to_le_bytes());
     }
+    if let Some(placement) = &picture.placement {
+        hwp_model::control::apply_picture_settings(&mut expected_common, placement);
+    }
     if common != &expected_common {
         return false;
     }
@@ -5248,6 +5251,12 @@ fn emit_picture(
 ) -> RecordNode {
     let mut w = ByteWriter::new();
     w.write_bytes(b" osg");
+    let common = hwp_model::control::hwp5_picture_header(pic, true);
+    if let Some(expected) = pic.placement.as_ref().and_then(|p| p.picture_settings) {
+        let written = hwp_model::control::picture_placement_from_common_data(&common)
+            .and_then(|p| p.picture_settings);
+        warnings.picture_settings_losses(expected, written);
+    }
     if pic.common_data.is_empty() {
         // HWPX/Markdown origin: minimal object-common attributes, treat-as-character.
         warnings.warning("그림 개체 공통 속성을 기본값으로 생성 — 한글에서 확인 필요");
@@ -5272,7 +5281,6 @@ fn emit_picture(
         // its stored bytes, as on main. An unedited picture writes the same bytes (hwp5
         // identity). The `.hwp` check in `new` calls the same function. TIGHT/THROUGH are
         // reported here, once per picture.
-        let common = hwp_model::control::hwp5_picture_header(pic, true);
         if let Some(placement) = pic.placement.as_ref().filter(|_| !pic.treat_as_char)
             && common.len() >= 4
             && crate::body_text::text_wrap_code(placement.text_wrap).is_none()

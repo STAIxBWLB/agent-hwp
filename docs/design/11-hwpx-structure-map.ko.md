@@ -211,6 +211,11 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 #### parse_picture (`hp:pic` 자식) / collect_shape (도형 자식) / parse_equation / parse_gradation / parse_linesegs
 
+문단 기준 SQUARE 부유 그림은 `hp:pos`의 `affectLSpacing`, `flowWithText`,
+`allowOverlap`, `holdAnchorAndSO`와 `hp:outMargin` 네 방향을 하나의 선택적 그룹으로 보존한다.
+[그림 위치 설정](07-hangul-compat-rules.ko.md) 참조.
+
+
 | 요소 | 부모 | 읽는 속성 | IR 대상 | 상태 | 근거 |
 |---|---|---|---|---|---|
 | `sz` | `pic` | width, height | `Picture.width/height` | 의미파싱 | :897 |

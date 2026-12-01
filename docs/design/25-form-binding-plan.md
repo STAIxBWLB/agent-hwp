@@ -63,6 +63,11 @@ overlapping or multiply owned targets refuse before publication. One `(occurrenc
 pair has one owner across the complete plan. Source-to-output addresses from #417 are provenance
 for an extracted source, not permission to guess shifted table indices.
 
+The IR fingerprint changes when a paragraph-relative SQUARE floating picture has an explicit
+`placement.picture_settings` group (#705). Run discovery again and generate a new plan
+for that document. Pictures without the group and other object types keep their prior
+structural representation.
+
 ## Approved compound apply and repetition
 
 `apply_form_bindings` is a standalone compound operation in the existing `edit-ops-v1` engine.
