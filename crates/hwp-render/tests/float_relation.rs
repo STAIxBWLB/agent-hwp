@@ -317,6 +317,10 @@ fn p13_a_picture_crossing_the_body_bottom_is_neither_moved_nor_clamped() {
     let mut pic = front((PAGE, END), (PAGE, START));
     pic.height = HwpUnit(17010);
     pic.vert_offset = -9000; // 90 pt below the aligned bottom edge
+    let doc = with_pictures(1, 0, vec![pic.clone()]);
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1, "P13: drawn exactly once: {img:?}");
+    assert_eq!(img[0].0, 0, "P13: on the anchor page");
     let (_, y, f) = para0_origin(&document(1), pic);
     let h = 170.1;
     assert!(
@@ -894,6 +898,55 @@ fn segments_c_an_exhausted_budget_leaves_no_dangling_row() {
     assert!(truncated > 0, "some limit must stop the layout");
 }
 
+#[test]
+fn segments_c_a_captioned_picture_keeps_its_image_before_its_caption() {
+    // The budget charges the image before its bottom caption, as main does: the smallest
+    // display-item limit that draws the image is the same with and without a caption whose
+    // paragraph draws items (a filled table).
+    fn first_limit_with_image(doc: &Document) -> usize {
+        (1..=4096)
+            .find(|&limit| {
+                let mut store = FontStore::new_isolated();
+                let mut warns = RenderIssueAccumulator::new();
+                warns.set_display_item_limit(limit);
+                let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+                !images(&list).is_empty()
+            })
+            .expect("the image draws under some limit")
+    }
+    let bare = with_body_tables(with_pictures(
+        1,
+        0,
+        vec![front((PAGE, START), (PAGE, START))],
+    ));
+    let mut captioned = bare.clone();
+    let fill = BorderFillId(captioned.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = captioned.sections[0].paragraphs[0]
+        .controls
+        .last_mut()
+        .unwrap()
+    else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let caption_items = {
+        let full = layout(&captioned);
+        let plain = layout(&bare);
+        full.pages[0].items.len() - plain.pages[0].items.len()
+    };
+    assert!(caption_items > 0, "setup: the caption draws items");
+    assert_eq!(
+        first_limit_with_image(&captioned),
+        first_limit_with_image(&bare),
+        "the caption must not take the image's display item"
+    );
+}
+
 /// A paragraph background (solid `color`) for paragraph `at`.
 fn with_background(mut doc: Document, at: usize, color: u32) -> Document {
     doc.header.border_fills.push(hwp_model::BorderFill {
@@ -973,6 +1026,61 @@ fn assert_same_rows(behind: &Document, front_doc: &Document, what: &str) {
         );
         assert_eq!(a.bbox, b.bbox, "{what}: row {} p{}", a.id, a.page);
     }
+}
+
+/// Many behind pictures and background slices on one page: the layer flush moves every fill to
+/// the front in order, then every behind picture in document order, then the rest of the page in
+/// its order, and no row changes. The front-layer document is the reference order (the front
+/// layer only appends), so this compares the reordered page against the order it came from.
+#[test]
+fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
+    fn build(wrap: TextWrap) -> Document {
+        let mut doc = with_body_tables(document(8));
+        for at in (1..8).step_by(2) {
+            doc = with_background(doc, at, BG);
+        }
+        for at in (0..8).step_by(2) {
+            for k in 0..2 {
+                let mut pic = picture(placement((PAGE, START), (PAGE, START), wrap));
+                pic.horz_offset = 1000 * (at as i32 + k);
+                doc.sections[0].paragraphs[at]
+                    .controls
+                    .push(Control::Picture(pic));
+            }
+        }
+        doc
+    }
+    let behind = build(TextWrap::BehindText);
+    let front_doc = build(TextWrap::InFrontOfText);
+    let (list_b, _) = segment_rows(&behind);
+    let (list_f, _) = segment_rows(&front_doc);
+    assert_eq!(images(&list_b).len(), 8, "setup: eight pictures draw");
+    assert_eq!(list_b.pages.len(), list_f.pages.len());
+    for (page, (pb, pf)) in list_b.pages.iter().zip(&list_f.pages).enumerate() {
+        let is_fill = |item: &Item| matches!(item, Item::Rect { fill, .. } if *fill == BG);
+        let is_image = |item: &Item| matches!(item, Item::Image { .. });
+        // Items have no Debug or PartialEq: identify each by its variant and position.
+        let key = |item: &Item| match item {
+            Item::Glyphs { x, y, .. } => format!("g {x} {y}"),
+            Item::Rect { x, y, w, h, fill } => format!("r {x} {y} {w} {h} {fill}"),
+            Item::Image { x, y, w, h, .. } => format!("i {x} {y} {w} {h}"),
+            other => format!("o {:?}", std::mem::discriminant(other)),
+        };
+        let mut want: Vec<String> = pf.items.iter().filter(|i| is_fill(i)).map(key).collect();
+        want.extend(pf.items.iter().filter(|i| is_image(i)).map(key));
+        want.extend(
+            pf.items
+                .iter()
+                .filter(|i| !is_fill(i) && !is_image(i))
+                .map(key),
+        );
+        let got: Vec<String> = pb.items.iter().map(key).collect();
+        assert_eq!(
+            got, want,
+            "page {page}: fills, then behind pictures, then the rest"
+        );
+    }
+    assert_same_rows(&behind, &front_doc, "many behind pictures and fills");
 }
 
 fn layered(doc: &Document, at: usize, wrap: TextWrap) -> Document {

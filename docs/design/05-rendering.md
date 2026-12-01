@@ -219,8 +219,8 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
   layer and after it for the front layer, so notes and furniture still paint last. The segment
   recorder attributes each placed or moved item to the row of the segment that owns it and
-  excludes it from every other row (`SegmentRecorder::items_attached`, `owner_at`,
-  `items_removed`). The
+  excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
+  `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
   still one column, dropped at any page or column boundary inside the paragraph and after a table
   in it splits or moves, and passed as `None` to every nested call, so pictures in cells, text

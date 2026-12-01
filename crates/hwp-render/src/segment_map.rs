@@ -346,80 +346,99 @@ impl SegmentRecorder {
         }
     }
 
-    /// The innermost span that holds item `index` of the page being filled, if any: the span a
-    /// layout step takes an existing item from when it moves it (rule B20 hoists paragraph
-    /// backgrounds under a behind layer, [`Self::items_removed`] then [`Self::items_attached`]).
-    pub(crate) fn owner_at(&self, index: usize, page_len: usize) -> Option<usize> {
+    /// The innermost span holding each of several items of the page being filled in one sweep: `indices`
+    /// ascending, one answer each. Every span covering the page is an interval; the innermost
+    /// holder of an index is the covering interval with the highest uid (a child opens after
+    /// its parent), kept on a max-heap that drops an interval once the sweep passes its end.
+    pub(crate) fn owners_at(&self, indices: &[usize], page_len: usize) -> Vec<Option<usize>> {
         if !self.enabled {
-            return None;
+            return vec![None; indices.len()];
         }
         let page = self.page;
-        let closed = self.spans.iter().filter_map(|s| {
-            let lo = if s.start_page == page {
-                s.start_item
-            } else {
-                0
-            };
-            let hi = if s.end_page == page {
-                s.end_item
-            } else {
-                page_len
-            };
-            (s.start_page <= page && s.end_page >= page && (lo..hi).contains(&index))
-                .then_some(s.uid)
-        });
-        let open = self.open.iter().filter_map(|o| {
-            let lo = if o.start_page == page {
-                o.start_item
-            } else {
-                0
-            };
-            (!o.dropped && o.start_page <= page && (lo..page_len).contains(&index)).then_some(o.uid)
-        });
-        // A child opens after its parent, so the innermost holder has the highest uid.
-        closed.chain(open).max()
+        let mut intervals: Vec<(usize, usize, usize)> = self
+            .spans
+            .iter()
+            .filter(|s| s.start_page <= page && s.end_page >= page)
+            .map(|s| {
+                let lo = if s.start_page == page {
+                    s.start_item
+                } else {
+                    0
+                };
+                let hi = if s.end_page == page {
+                    s.end_item
+                } else {
+                    page_len
+                };
+                (lo, hi, s.uid)
+            })
+            .chain(
+                self.open
+                    .iter()
+                    .filter(|o| !o.dropped && o.start_page <= page)
+                    .map(|o| {
+                        let lo = if o.start_page == page {
+                            o.start_item
+                        } else {
+                            0
+                        };
+                        (lo, page_len, o.uid)
+                    }),
+            )
+            .filter(|&(lo, hi, _)| lo < hi)
+            .collect();
+        intervals.sort_unstable();
+        let mut heap = std::collections::BinaryHeap::new();
+        let mut next = 0;
+        indices
+            .iter()
+            .map(|&index| {
+                while next < intervals.len() && intervals[next].0 <= index {
+                    let (_, hi, uid) = intervals[next];
+                    heap.push((uid, hi));
+                    next += 1;
+                }
+                while heap.peek().is_some_and(|&(_, hi)| hi <= index) {
+                    heap.pop();
+                }
+                heap.peek().map(|&(uid, _)| uid)
+            })
+            .collect()
     }
 
-    /// `count` items at `at` on the page being filled were removed; the inverse of
-    /// [`Self::items_inserted`], with the same comparisons.
-    pub(crate) fn items_removed(&mut self, at: usize, count: usize) {
-        if !self.enabled || count == 0 {
+    /// The head of the page being filled was rebuilt in one step (rule B20's behind layer):
+    /// the items at `moved` (old indices, ascending) now open the page in their order,
+    /// `inserted` new items follow them, and every other item keeps its order after both.
+    /// Every index the recorder holds for this page maps as those remaining items do, so a
+    /// boundary `v` becomes `moved.len() + inserted + v - (moved items before v)`. One pass
+    /// over the spans and attached ranges, whatever the number of moved or inserted items.
+    pub(crate) fn page_head_reordered(&mut self, moved: &[usize], inserted: usize) {
+        if !self.enabled || (moved.is_empty() && inserted == 0) {
             return;
         }
         let page = self.page;
-        let shift = |v: &mut usize| {
-            *v = if *v >= at + count {
-                *v - count
-            } else {
-                (*v).min(at)
-            }
-        };
+        let head = moved.len() + inserted;
+        let map = |v: &mut usize| *v = head + *v - moved.partition_point(|&m| m < *v);
         for open in &mut self.open {
             if open.start_page == page {
-                if open.start_item > at {
-                    shift(&mut open.start_item);
-                }
-                if open.chars_from > at {
-                    shift(&mut open.chars_from);
-                }
+                map(&mut open.start_item);
+                map(&mut open.chars_from);
             }
         }
         for span in &mut self.spans {
-            if span.start_page == page && span.start_item > at {
-                shift(&mut span.start_item);
+            if span.start_page == page {
+                map(&mut span.start_item);
+                map(&mut span.chars_from);
             }
-            if span.start_page == page && span.chars_from > at {
-                shift(&mut span.chars_from);
-            }
-            if span.end_page == page && span.end_item > at {
-                shift(&mut span.end_item);
+            if span.end_page == page {
+                map(&mut span.end_item);
             }
         }
         for ranges in self.attached.values_mut() {
             for (p, a, b) in ranges.iter_mut() {
-                if *p == page && *a > at {
-                    shift(a);
-                    shift(b);
+                if *p == page {
+                    map(a);
+                    map(b);
                 }
             }
         }

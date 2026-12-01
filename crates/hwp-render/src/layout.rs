@@ -2396,29 +2396,52 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
     // stay below. A behind layer exists, so the page's background fills move, in their order,
     // to the front of the page (each still attributed to the segment that held it), and the
     // behind items follow them. A page without a behind object keeps its order.
-    let mut at = 0usize;
+    // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
+    // linear in the page however many fills and behind objects it holds.
     if !layers.behind.is_empty() {
         bg_fills.sort_unstable();
         bg_fills.dedup();
         let len = page.items.len();
         bg_fills.retain(|&i| i < len);
-        for index in bg_fills {
-            // Earlier moves only reordered items before `index`, so it still names its fill.
-            let owner = rec.owner_at(index, page.items.len());
-            let item = page.items.remove(index);
-            rec.items_removed(index, 1);
-            page.items.insert(at, item);
-            rec.items_inserted(at, 1);
-            rec.items_attached(owner, at, 1);
-            at += 1;
+        let owners = rec.owners_at(&bg_fills, len);
+        let behind = std::mem::take(&mut layers.behind);
+        let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
+        let mut is_fill = vec![false; len];
+        for &i in &bg_fills {
+            is_fill[i] = true;
         }
-    }
-    for entry in layers.behind.drain(..) {
-        let count = entry.items.len();
-        page.items.splice(at..at, entry.items);
-        rec.items_inserted(at, count);
-        rec.items_attached(entry.owner, at, count);
-        at += count;
+        let old = std::mem::take(&mut page.items);
+        let mut head = Vec::with_capacity(bg_fills.len() + inserted);
+        let mut rest = Vec::with_capacity(len - bg_fills.len());
+        for (index, item) in old.into_iter().enumerate() {
+            if is_fill[index] {
+                head.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        rec.page_head_reordered(&bg_fills, inserted);
+        // Each moved fill stays with the segment that held it; runs of one owner attach once.
+        let mut start = 0;
+        for end in 1..=owners.len() {
+            if end == owners.len() || owners[end] != owners[start] {
+                rec.items_attached(owners[start], start, end - start);
+                start = end;
+            }
+        }
+        let mut at = head.len();
+        let mut entries = Vec::with_capacity(behind.len());
+        for entry in behind {
+            let count = entry.items.len();
+            entries.push((entry.owner, at, count));
+            head.extend(entry.items);
+            at += count;
+        }
+        head.extend(rest);
+        page.items = head;
+        for (owner, at, count) in entries {
+            rec.items_attached(owner, at, count);
+        }
     }
     // Body content ends here: front items and everything after them are outside the open
     // spans' ranges, and each front object is attributed to its own paragraph instead.
@@ -3676,6 +3699,18 @@ fn place_b20_picture(
     rec: &SegmentRecorder,
 ) -> bool {
     let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
+    // The image is charged before its caption is laid out, as main's picture arm emits the
+    // image before a bottom caption: with one display item left the picture survives and the
+    // caption is what the budget drops. A WMF draws its own items at the resolved origin, so it
+    // is charged where it is drawn.
+    let untransformed = pic.flip == 0
+        && pic.rotation.unwrap_or(0.0) == 0.0
+        && pic.brightness == 0
+        && pic.contrast == 0;
+    let wmf_candidate = untransformed && crate::wmf::is_wmf(bytes);
+    if !wmf_candidate && !warnings.charge_display_items(1) {
+        return false;
+    }
     let caption = pic.caption.as_ref().map(|cap| {
         let wrap = caption_wrap_pt(cap, w);
         let laid = layout_caption_items(doc, store, page, cap, wrap, warnings);
@@ -3697,16 +3732,12 @@ fn place_b20_picture(
         items: Vec::new(),
     };
     // The same drawing as main's picture arm, at the resolved origin.
-    let untransformed = pic.flip == 0
-        && pic.rotation.unwrap_or(0.0) == 0.0
-        && pic.brightness == 0
-        && pic.contrast == 0;
-    let wmf_handled = untransformed
-        && crate::wmf::is_wmf(bytes)
+    let wmf_handled = wmf_candidate
         && crate::wmf::draw_wmf(bytes, x, y, w, h, pic.crop, &mut scratch, store, warnings)
             != crate::wmf::WmfOutcome::Fallback;
     if !wmf_handled {
-        if !warnings.charge_display_items(1) {
+        // A WMF that fell back to the raster image is charged here; any other image already was.
+        if wmf_candidate && !warnings.charge_display_items(1) {
             return false;
         }
         scratch.items.push(Item::Image {
