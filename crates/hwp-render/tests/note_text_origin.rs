@@ -280,6 +280,9 @@ fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, boo
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    if multirow {
+        assert_first_fragment_clears_note(&list);
+    }
     let pages_with = |color| {
         list.pages
             .iter()
@@ -411,4 +414,75 @@ fn text_box_notes_are_drawn(native_hwp: bool) {
             "{note} must be drawn once (native_hwp={native_hwp}): {texts:?}"
         );
     }
+}
+
+fn assert_first_fragment_clears_note(list: &hwp_render::display::DisplayList) {
+    let page = list
+        .pages
+        .iter()
+        .find(|page| {
+            page.items
+                .iter()
+                .any(|item| matches!(item, Item::Rect { fill: BLUE, .. }))
+        })
+        .expect("the first table fragment is drawn");
+    let last_row_bottom = page
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                y, h, fill: BLUE, ..
+            } => Some(y + h),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    let note_top = page
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Rect { y, fill: RED, .. } => Some(*y),
+            _ => None,
+        })
+        .expect("the note is on the first fragment's page");
+    assert!(
+        last_row_bottom <= note_top,
+        "the first table fragment ends at {last_row_bottom:.2} pt and overlaps the note at {note_top:.2} pt"
+    );
+}
+
+#[test]
+fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
+    let mut doc = hwp_convert::from_markdown("Anchor\n");
+    let blue = add_fill(&mut doc, BLUE);
+    let red = add_fill(&mut doc, RED);
+    let mut note = marker_table(red, 5000);
+    note.cells[0].height = HwpUnit(15000);
+    let mut note_para = Paragraph::default();
+    note_para.controls.push(Control::Table(note));
+    let mut table = marker_table(blue, 20000);
+    table.rows = 9;
+    table.row_cell_counts = vec![1; 9];
+    table.cells[0].height = HwpUnit(10000);
+    table.cells = (0..table.rows)
+        .map(|row| Cell {
+            row,
+            ..table.cells[0].clone()
+        })
+        .collect();
+    attach_note(&mut table.cells[0].paragraphs[0], note_para);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.chars.push(HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"tbl ",
+        payload: vec![0; 12],
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(Control::Table(table));
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut FontStore::new_isolated(),
+        &mut RenderIssueAccumulator::new(),
+    );
+    assert!(list.pages.len() > 1, "the table must split");
+    assert_first_fragment_clears_note(&list);
 }

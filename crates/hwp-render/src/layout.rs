@@ -2477,6 +2477,8 @@ fn head_foot_apply(g: &hwp_model::GenericControl) -> u8 {
     })
 }
 
+const PAGE_NOTE_SEPARATOR_GAP: f32 = 5.0;
+
 /// Selects an exact parity entry, then a BOTH fallback. A parity-specific
 /// header must not leak onto the opposite page when no fallback exists.
 fn select_furniture<'a>(
@@ -2597,7 +2599,32 @@ fn page_notes_reservation_height(
         );
         height += 3.0;
     }
-    height + 5.0
+    height + PAGE_NOTE_SEPARATOR_GAP
+}
+
+/// The current page also carries earlier notes. If the first fragment moves, only its own
+/// notes follow it to the fresh page.
+fn table_first_fragment_bottoms(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    ctx: &TableSplitCtx<'_, '_>,
+    first_page_notes: &[&Note],
+) -> (f32, f32) {
+    let reserve = |store: &mut FontStore, notes: &[&Note]| {
+        page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.body_width)
+    };
+    let table_reserve = reserve(store, first_page_notes);
+    let earlier_reserve = reserve(store, ctx.page_notes);
+    let shared_separator = if table_reserve > 0.0 && earlier_reserve > 0.0 {
+        PAGE_NOTE_SEPARATOR_GAP
+    } else {
+        0.0
+    };
+    (
+        (ctx.body_bottom - table_reserve - earlier_reserve + shared_separator).max(ctx.body_top),
+        (ctx.body_bottom - table_reserve).max(ctx.body_top),
+    )
 }
 
 /// Draw the footnote/endnote area at the page bottom (separator, numbers and content).
@@ -2641,7 +2668,7 @@ fn render_page_notes(
     }
     // 2) Move up so the block bottom meets body_bottom; retain any overlap with body content.
     let top = (body_bottom - y).max(0.0);
-    let sep_gap = 5.0;
+    let sep_gap = PAGE_NOTE_SEPARATOR_GAP;
     if !warnings.charge_display_items(1) {
         return;
     }
@@ -4336,17 +4363,9 @@ fn layout_table<'s>(
     if let Some(ctx) = split.as_deref() {
         let body_top = ctx.body_top;
         let body_bottom = ctx.body_bottom;
-        let first_body_bottom = (body_bottom
-            - page_notes_reservation_height(
-                doc,
-                store,
-                page,
-                ctx.page_notes,
-                ctx.body_left,
-                ctx.body_width,
-            ))
-        .max(body_top);
-        let page_h = body_bottom - body_top;
+        let (first_body_bottom, fresh_first_bottom) =
+            table_first_fragment_bottoms(doc, store, page, ctx, first_page_notes);
+        let page_h = fresh_first_bottom - body_top;
         let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
         // Rule A with rule B11 (#644): an inline anchor's line is the larger of the row grid and
         // the object block, as in synthesis; fitting only the rows leaves that line ending below
@@ -4406,7 +4425,11 @@ fn layout_table<'s>(
                         && fragment_top > fresh_top + 0.5
                     {
                         fragment_top = fresh_top;
-                        fragment_bottom = body_bottom;
+                        fragment_bottom = if fragment_start == 0 {
+                            fresh_first_bottom
+                        } else {
+                            body_bottom
+                        };
                         break_before = true;
                     }
 
@@ -4746,19 +4769,18 @@ fn layout_table_cell_fragments<'s>(
     notes: &'s [Note<'s>],
     first_page_notes: &mut Vec<&'s Note<'s>>,
 ) -> Option<(f32, bool, f32)> {
-    let (body_top, body_bottom, first_body_bottom) = {
+    let (body_top, body_bottom, first_body_bottom, fresh_first_bottom) = {
         let ctx = split.as_deref()?;
-        let first_body_bottom = (ctx.body_bottom
-            - page_notes_reservation_height(
-                doc,
-                store,
-                page,
-                ctx.page_notes,
-                ctx.body_left,
-                ctx.body_width,
-            ))
-        .max(ctx.body_top);
-        (ctx.body_top, ctx.body_bottom, first_body_bottom)
+        let (first, fresh_first) =
+            table_first_fragment_bottoms(doc, store, page, ctx, first_page_notes);
+        (ctx.body_top, ctx.body_bottom, first, fresh_first)
+    };
+    let continuation_bottom = |emitted| {
+        if emitted == 0 {
+            fresh_first_bottom
+        } else {
+            body_bottom
+        }
     };
     let header_height: f32 = row_h[..header_rows].iter().sum();
 
@@ -4815,7 +4837,9 @@ fn layout_table_cell_fragments<'s>(
             // the table still sits at the page top, so that case cannot move.
             let can_move =
                 planned_emitted_parts > 0 || planned_cursor > body_top + top_caption_extent + 0.5;
-            if !can_move || span_extent > body_bottom - continuation_top + 0.5 {
+            if !can_move
+                || span_extent > continuation_bottom(planned_emitted_parts) - continuation_top + 0.5
+            {
                 // The span fits nowhere this row can be placed: keep the
                 // fail-closed contract instead of clipping or splitting it.
                 warnings.push(
@@ -4827,7 +4851,7 @@ fn layout_table_cell_fragments<'s>(
             planned_page += 1;
             row_start_page[row] = planned_page;
             planned_cursor = continuation_top + row_h[row];
-            planned_bottom = body_bottom;
+            planned_bottom = continuation_bottom(planned_emitted_parts);
             planned_emitted_parts += 1;
             continue;
         }
@@ -4841,7 +4865,8 @@ fn layout_table_cell_fragments<'s>(
             } else {
                 0.0
             };
-        let continuation_height = (body_bottom - continuation_top).max(1.0);
+        let continuation_height =
+            (continuation_bottom(planned_emitted_parts) - continuation_top).max(1.0);
         // The blank-remainder contract is the declared row height, decided
         // once per row after all cell plans are known.
         let declared_h: f32 = table
@@ -5006,7 +5031,7 @@ fn layout_table_cell_fragments<'s>(
             planned_page += 1;
             row_start_page[row] = planned_page;
             planned_cursor = continuation_top + row_h[row];
-            planned_bottom = body_bottom;
+            planned_bottom = continuation_bottom(planned_emitted_parts);
             planned_emitted_parts += 1;
             continue;
         }
@@ -5038,7 +5063,7 @@ fn layout_table_cell_fragments<'s>(
                     } else {
                         0.0
                     };
-                planned_bottom = body_bottom;
+                planned_bottom = continuation_bottom(planned_emitted_parts);
             }
             if planned_cursor + part_height > planned_bottom + 0.5 {
                 warnings.push(
@@ -5146,7 +5171,7 @@ fn layout_table_cell_fragments<'s>(
                         } else {
                             0.0
                         };
-                    current_bottom = body_bottom;
+                    current_bottom = continuation_bottom(emitted_parts);
                     replay_header = header_rows > 0 && row >= header_rows && emitted_parts > 0;
                 }
             }
