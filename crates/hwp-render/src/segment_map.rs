@@ -273,6 +273,12 @@ pub(crate) struct SegmentRecorder {
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
     /// which `finish` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
+    /// Item ranges placed away from their span's contiguous range, by span uid: (page, start,
+    /// end). Rule B20 (#633) queues a floating picture in a paint layer and places it when the
+    /// page's body content ends, after later paragraphs or before the first one, so its items
+    /// cannot sit inside its paragraph's index span. [`Self::resolve`] adds them to that
+    /// paragraph's row on that page.
+    attached: std::collections::HashMap<usize, Vec<(usize, usize, usize)>>,
     map: SegmentMap,
 }
 
@@ -300,6 +306,7 @@ impl SegmentRecorder {
             next_uid: 0,
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
+            attached: std::collections::HashMap::new(),
             map: SegmentMap::default(),
         }
     }
@@ -314,6 +321,126 @@ impl SegmentRecorder {
             self.content_end
                 .entry(self.page)
                 .or_insert(page.items.len());
+        }
+    }
+
+    /// The innermost open span, which owns items a layout step sets aside now and places
+    /// later ([`Self::items_attached`]).
+    pub(crate) fn current_owner(&self) -> Option<usize> {
+        self.open
+            .last()
+            .filter(|open| self.enabled && !open.dropped)
+            .map(|open| open.uid)
+    }
+
+    /// `count` items owned by span `owner` were placed at `at` on the page being filled,
+    /// outside that span's own index range. Call it after any [`Self::items_inserted`] for the
+    /// same insert; later inserts on the page must not precede them (rule B20 places them
+    /// when the page's body content ends, so none does).
+    pub(crate) fn items_attached(&mut self, owner: Option<usize>, at: usize, count: usize) {
+        if let Some(owner) = owner.filter(|_| self.enabled && count > 0) {
+            self.attached
+                .entry(owner)
+                .or_default()
+                .push((self.page, at, at + count));
+        }
+    }
+
+    /// The innermost span holding each of several items of the page being filled in one sweep: `indices`
+    /// ascending, one answer each. Every span covering the page is an interval; the innermost
+    /// holder of an index is the covering interval with the highest uid (a child opens after
+    /// its parent), kept on a max-heap that drops an interval once the sweep passes its end.
+    pub(crate) fn owners_at(&self, indices: &[usize], page_len: usize) -> Vec<Option<usize>> {
+        if !self.enabled {
+            return vec![None; indices.len()];
+        }
+        let page = self.page;
+        let mut intervals: Vec<(usize, usize, usize)> = self
+            .spans
+            .iter()
+            .filter(|s| s.start_page <= page && s.end_page >= page)
+            .map(|s| {
+                let lo = if s.start_page == page {
+                    s.start_item
+                } else {
+                    0
+                };
+                let hi = if s.end_page == page {
+                    s.end_item
+                } else {
+                    page_len
+                };
+                (lo, hi, s.uid)
+            })
+            .chain(
+                self.open
+                    .iter()
+                    .filter(|o| !o.dropped && o.start_page <= page)
+                    .map(|o| {
+                        let lo = if o.start_page == page {
+                            o.start_item
+                        } else {
+                            0
+                        };
+                        (lo, page_len, o.uid)
+                    }),
+            )
+            .filter(|&(lo, hi, _)| lo < hi)
+            .collect();
+        intervals.sort_unstable();
+        let mut heap = std::collections::BinaryHeap::new();
+        let mut next = 0;
+        indices
+            .iter()
+            .map(|&index| {
+                while next < intervals.len() && intervals[next].0 <= index {
+                    let (_, hi, uid) = intervals[next];
+                    heap.push((uid, hi));
+                    next += 1;
+                }
+                while heap.peek().is_some_and(|&(_, hi)| hi <= index) {
+                    heap.pop();
+                }
+                heap.peek().map(|&(uid, _)| uid)
+            })
+            .collect()
+    }
+
+    /// The head of the page being filled was rebuilt in one step (rule B20's behind layer):
+    /// the items at `moved` (old indices, ascending) now open the page in their order,
+    /// `inserted` new items follow them, and every other item keeps its order after both.
+    /// Every index the recorder holds for this page maps as those remaining items do, so a
+    /// boundary `v` becomes `moved.len() + inserted + v - (moved items before v)`. One pass
+    /// over the spans and attached ranges, whatever the number of moved or inserted items.
+    pub(crate) fn page_head_reordered(&mut self, moved: &[usize], inserted: usize) {
+        if !self.enabled || (moved.is_empty() && inserted == 0) {
+            return;
+        }
+        let page = self.page;
+        let head = moved.len() + inserted;
+        let map = |v: &mut usize| *v = head + *v - moved.partition_point(|&m| m < *v);
+        for open in &mut self.open {
+            if open.start_page == page {
+                map(&mut open.start_item);
+                map(&mut open.chars_from);
+            }
+        }
+        for span in &mut self.spans {
+            if span.start_page == page {
+                map(&mut span.start_item);
+                map(&mut span.chars_from);
+            }
+            if span.end_page == page {
+                map(&mut span.end_item);
+            }
+        }
+        for ranges in self.attached.values_mut() {
+            for (p, a, b) in ranges.iter_mut() {
+                if *p == page {
+                    map(a);
+                    map(b);
+                }
+            }
         }
     }
 
@@ -583,6 +710,14 @@ impl SegmentRecorder {
                 span.end_item += count;
             }
         }
+        for ranges in self.attached.values_mut() {
+            for (p, a, b) in ranges.iter_mut() {
+                if *p == page && *a >= at {
+                    *a += count;
+                    *b += count;
+                }
+            }
+        }
     }
 
     /// A list marker was just drawn at the head of the innermost open span: its glyphs are
@@ -637,6 +772,37 @@ impl SegmentRecorder {
             self.map.truncated = true;
         }
         let spans = std::mem::take(&mut self.spans);
+        // Attached ranges of spans that never closed (an abort) are dropped with them.
+        let mut attached_by_uid = std::mem::take(&mut self.attached);
+        // Every attached range is a hole in whatever span's index range it landed in: it
+        // belongs to its owner only, which gets it back below.
+        let mut holes: std::collections::HashMap<usize, Vec<(usize, usize)>> =
+            std::collections::HashMap::new();
+        for ranges in attached_by_uid.values() {
+            for &(page, a, b) in ranges {
+                if a < b {
+                    holes.entry(page).or_default().push((a, b));
+                }
+            }
+        }
+        // Sorted and merged per page, so each membership query is one binary search.
+        for ranges in holes.values_mut() {
+            ranges.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+            for &(a, b) in ranges.iter() {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            *ranges = merged;
+        }
+        let in_hole = |page: usize, index: usize| {
+            holes.get(&page).is_some_and(|h| {
+                let next = h.partition_point(|&(a, _)| a <= index);
+                next > 0 && index < h[next - 1].1
+            })
+        };
         // Direct children, so a paragraph's own character range excludes the glyphs of a table
         // laid out inside it: those belong to cell paragraphs and index a different string.
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); spans.len()];
@@ -652,7 +818,12 @@ impl SegmentRecorder {
         }
         for (index, span) in spans.iter().enumerate() {
             let mut emitted = false;
-            for page_index in span.start_page..=span.end_page {
+            let attached = attached_by_uid.remove(&span.uid).unwrap_or_default();
+            let last_page = attached
+                .iter()
+                .map(|&(page, _, _)| page)
+                .fold(span.end_page, usize::max);
+            for page_index in span.start_page..=last_page {
                 let Some(page) = pages.get(page_index) else {
                     continue;
                 };
@@ -675,7 +846,19 @@ impl SegmentRecorder {
                 }
                 .min(content_end)
                 .min(page.items.len());
-                if hi <= lo {
+                let hi = if page_index > span.end_page { lo } else { hi };
+                // Rule B20: the span's items placed elsewhere on this page (paint layers).
+                let extra: Vec<(usize, usize)> = attached
+                    .iter()
+                    .filter(|&&(page, _, _)| page == page_index)
+                    .map(|&(_, a, b)| (a.min(page.items.len()), b.min(page.items.len())))
+                    .filter(|&(a, b)| b > a)
+                    .collect();
+                let hi = hi.max(lo);
+                let mut indices: Vec<usize> =
+                    (lo..hi).filter(|&i| !in_hole(page_index, i)).collect();
+                indices.extend(extra.iter().flat_map(|&(a, b)| a..b));
+                if indices.is_empty() {
                     continue;
                 }
                 let source_lo = if page_index == span.start_page {
@@ -683,16 +866,19 @@ impl SegmentRecorder {
                 } else {
                     lo
                 };
-                let own = own_indices(&spans, &children[index], page_index, source_lo, hi);
+                let mut own = own_indices(&spans, &children[index], page_index, source_lo, hi);
+                own.retain(|&i| !in_hole(page_index, i));
                 self.map.rows.push(SegmentRow {
                     page: page_index,
                     kind: span.kind,
                     id: span.id.clone(),
-                    bbox: union_bounds(&page.items[lo..hi]),
+                    bbox: indices.iter().fold(None, |acc, &i| {
+                        union_boxes(acc, union_bounds(std::slice::from_ref(&page.items[i])))
+                    }),
                     chars: (span.kind == kind::PARA)
                         .then(|| char_range(page, &own))
                         .flatten(),
-                    item_count: hi - lo,
+                    item_count: indices.len(),
                 });
                 emitted = true;
             }
@@ -854,6 +1040,18 @@ fn touches(a: BoxPt, b: BoxPt) -> bool {
 }
 
 /// The union of every item's box, or `None` when no item has one.
+fn union_boxes(a: Option<BoxPt>, b: Option<BoxPt>) -> Option<BoxPt> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(BoxPt {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        }),
+        (a, b) => a.or(b),
+    }
+}
+
 fn union_bounds(items: &[Item]) -> Option<BoxPt> {
     items.iter().filter_map(item_bounds).fold(None, |acc, b| {
         Some(match acc {

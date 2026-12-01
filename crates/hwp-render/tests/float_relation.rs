@@ -1,0 +1,1552 @@
+//! Rule B20 (#633): a floating picture that is IN_FRONT_OF_TEXT or BEHIND_TEXT, anchored in a
+//! top-level body paragraph of a one-column section, sits at the frame its relation names (PAPER
+//! the sheet, PAGE the body box, COLUMN the column, PARA the anchor paragraph) plus its alignment
+//! and offsets, takes no room in the flow, and paints in front of or behind the page's body text,
+//! as the Hancom probes in `corpus/hancom-repro/issue-633` measured. Every other case keeps the
+//! placement, flow and paint order it had before (main), and the `main_*` tests pin that.
+//!
+//! Each test names its design row (`design-152.md`). Every expected number is page geometry, a
+//! stored offset or another item's position in the same layout, so no assertion depends on a
+//! host font, and none counts pages or glyphs.
+
+use hwp_model::{
+    BinRef, BinStream, BorderFillId, Caption, CaptionDirection, CaptionSide, Cell, Chart,
+    ChartData, ChartKind, ChartLegend, ChartSeries, ColumnDef, Control, Document, GenericControl,
+    GsoPlacement, HwpChar, HwpUnit, LineSeg, PageDef, Paragraph, ParagraphList, Picture, Table,
+    TextWrap,
+};
+use hwp_render::display::{DisplayList, Item};
+use hwp_render::{FontStore, RenderIssueAccumulator};
+
+/// 56.70 pt square, the probes' picture size.
+const SIZE: i32 = 5670;
+const PAPER: u8 = 0;
+const PAGE: u8 = 1;
+const PARA_V: u8 = 2;
+const COLUMN: u8 = 2;
+const PARA_H: u8 = 3;
+const START: u8 = 0;
+const CENTER: u8 = 1;
+const END: u8 = 2;
+
+fn placement(vert: (u8, u8), horz: (u8, u8), wrap: TextWrap) -> GsoPlacement {
+    GsoPlacement {
+        vert_rel_to: vert.0,
+        vert_align: vert.1,
+        horz_rel_to: horz.0,
+        horz_align: horz.1,
+        vert_offset: 1000,
+        horz_offset: 1000,
+        text_wrap: wrap,
+        ..Default::default()
+    }
+}
+
+fn front(vert: (u8, u8), horz: (u8, u8)) -> Picture {
+    picture(placement(vert, horz, TextWrap::InFrontOfText))
+}
+
+fn picture(p: GsoPlacement) -> Picture {
+    Picture {
+        common_data: Vec::new(),
+        width: HwpUnit(SIZE),
+        height: HwpUnit(SIZE),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: p.vert_offset,
+        horz_offset: p.horz_offset,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(p),
+        caption: None,
+        bin_ref: BinRef::ItemRef("float-image".to_string()),
+        extras: Vec::new(),
+    }
+}
+
+/// A cacheless document of `paras` text paragraphs; paragraph 0 holds the section definition.
+fn document(paras: usize) -> Document {
+    let text: Vec<String> = (0..paras).map(|i| format!("p{i} text\n")).collect();
+    let mut doc = hwp_convert::from_markdown(&text.join("\n"));
+    doc.bin_streams.push(BinStream {
+        name: "float-image".to_string(),
+        data: vec![0; 16],
+    });
+    for para in &mut doc.sections[0].paragraphs {
+        para.line_segs.clear();
+    }
+    assert_eq!(doc.sections[0].paragraphs.len(), paras);
+    doc
+}
+
+fn page_def(doc: &Document) -> PageDef {
+    doc.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|c| match c {
+            Control::SectionDef(s) => s.page,
+            _ => None,
+        })
+        .expect("section page definition")
+}
+
+/// Page geometry in pt: the paper size and the body box, which starts below the header band
+/// and ends above the footer band (`lineseg::body_box`).
+struct Frames {
+    paper_w: f32,
+    paper_h: f32,
+    left: f32,
+    top: f32,
+    width: f32,
+    bottom: f32,
+}
+
+fn frames(doc: &Document) -> Frames {
+    let p = page_def(doc);
+    let pt = |h: HwpUnit| h.0 as f32 / 100.0;
+    Frames {
+        paper_w: pt(p.width),
+        paper_h: pt(p.height),
+        left: pt(p.margin_left),
+        top: pt(p.margin_top) + pt(p.margin_header),
+        width: pt(p.width) - pt(p.margin_left) - pt(p.margin_right),
+        bottom: pt(p.height) - pt(p.margin_bottom) - pt(p.margin_footer),
+    }
+}
+
+fn layout(doc: &Document) -> DisplayList {
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    hwp_render::layout::layout_document(doc, &mut store, &mut warns)
+}
+
+/// Every image box in document order: (page, item index, x, y, w, h).
+fn images(list: &DisplayList) -> Vec<(usize, usize, f32, f32, f32, f32)> {
+    let mut out = Vec::new();
+    for (page, p) in list.pages.iter().enumerate() {
+        for (index, item) in p.items.iter().enumerate() {
+            if let Item::Image { x, y, w, h, .. } = item {
+                out.push((page, index, *x, *y, *w, *h));
+            }
+        }
+    }
+    out
+}
+
+fn origin(doc: &Document) -> (f32, f32) {
+    let img = images(&layout(doc));
+    let first = img.first().expect("the picture must draw");
+    (first.2, first.3)
+}
+
+fn with_pictures(paras: usize, at: usize, pics: Vec<Picture>) -> Document {
+    let mut doc = document(paras);
+    for pic in pics {
+        doc.sections[0].paragraphs[at]
+            .controls
+            .push(Control::Picture(pic));
+    }
+    doc
+}
+
+fn close(got: (f32, f32), want: (f32, f32), what: &str) {
+    assert!(
+        (got.0 - want.0).abs() < 0.02 && (got.1 - want.1).abs() < 0.02,
+        "{what}: picture at {got:?}, expected {want:?}"
+    );
+}
+
+const S: f32 = SIZE as f32 / 100.0;
+
+/// The PARA frame top of paragraph 0 of a cacheless document: its line top minus its
+/// spacing-above, which is the body top.
+fn para0_origin(doc: &Document, pic: Picture) -> (f32, f32, Frames) {
+    let mut doc = doc.clone();
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(pic));
+    let (x, y) = origin(&doc);
+    (x, y, frames(&doc))
+}
+
+// ---- Position rows (measured / derived): each fails on main, where the picture sits at the
+// ---- body left edge and the anchor line top.
+
+#[test]
+fn p1_paper_left_top_adds_offsets_to_the_sheet() {
+    let (x, y, _) = para0_origin(&document(1), front((PAPER, START), (PAPER, START)));
+    close((x, y), (10.0, 10.0), "P1 PAPER L/T (floats p1)");
+}
+
+#[test]
+fn p2_page_and_column_left_top_add_offsets_to_the_body_box() {
+    let (x, y, f) = para0_origin(&document(1), front((PAGE, START), (PAGE, START)));
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "P2 PAGE L/T (floats p2)",
+    );
+    let (x, y, f) = para0_origin(&document(1), front((PAGE, START), (COLUMN, START)));
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "P2 COLUMN L / PAGE T (floats p3)",
+    );
+}
+
+#[test]
+fn p3_para_left_top_adds_offsets_to_the_anchor_paragraph() {
+    let (x, y, f) = para0_origin(&document(1), front((PARA_V, START), (PARA_H, START)));
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "P3 PARA L/T (floats p4)",
+    );
+}
+
+#[test]
+fn p4_center_and_far_edges_align_inside_their_frame() {
+    let (x, y, f) = para0_origin(&document(1), front((PAGE, CENTER), (PAGE, CENTER)));
+    close(
+        (x, y),
+        (
+            f.left + (f.width - S) / 2.0 + 10.0,
+            f.top + (f.bottom - f.top - S) / 2.0 + 10.0,
+        ),
+        "P4 PAGE C/C (floats p5)",
+    );
+    let (x, y, f) = para0_origin(&document(1), front((PAGE, END), (PAGE, END)));
+    close(
+        (x, y),
+        (f.left + f.width - 10.0 - S, f.bottom - 10.0 - S),
+        "P4 PAGE R/B (floats p6)",
+    );
+    let (x, y, f) = para0_origin(&document(1), front((PAPER, END), (PAPER, END)));
+    close(
+        (x, y),
+        (f.paper_w - 10.0 - S, f.paper_h - 10.0 - S),
+        "P4 PAPER R/B (floats p7)",
+    );
+}
+
+#[test]
+fn p5_para_right_and_column_center_with_para_top() {
+    let (x, y, f) = para0_origin(&document(1), front((PARA_V, START), (PARA_H, END)));
+    close(
+        (x, y),
+        (f.left + f.width - 10.0 - S, f.top + 10.0),
+        "P5 PARA R / PARA T (floats p8)",
+    );
+    let (x, y, f) = para0_origin(&document(1), front((PARA_V, START), (COLUMN, CENTER)));
+    close(
+        (x, y),
+        (f.left + (f.width - S) / 2.0 + 10.0, f.top + 10.0),
+        "P5 COLUMN C / PARA T (floats p9)",
+    );
+}
+
+#[test]
+fn p6_para_vertical_center_and_bottom_resolve_as_top() {
+    for align in [CENTER, END] {
+        let (x, y, f) = para0_origin(&document(1), front((PARA_V, align), (PARA_H, START)));
+        close(
+            (x, y),
+            (f.left + 10.0, f.top + 10.0),
+            "P6 PARA vert CENTER/BOTTOM (floats2 p17-18)",
+        );
+    }
+}
+
+fn caption(side: CaptionSide, gap: i32) -> Caption {
+    Caption {
+        side,
+        direction: CaptionDirection::Horizontal,
+        gap,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![Paragraph::default()],
+    }
+}
+
+#[test]
+fn p7_a_bottom_caption_joins_the_box_aligned_to_the_bottom() {
+    // floats2 p14: PAGE BOTTOM 10 with a BOTTOM caption ends the caption, not the picture, at
+    // the aligned edge, so the picture rises by the gap plus the caption height.
+    let doc = document(1);
+    let (_, bare, f) = para0_origin(&doc, front((PAGE, END), (PAGE, START)));
+    let mut pic = front((PAGE, END), (PAGE, START));
+    pic.caption = Some(caption(CaptionSide::Bottom, 850));
+    let (x, y, _) = para0_origin(&doc, pic);
+    assert!((x - (f.left + 10.0)).abs() < 0.02, "P7 caption x {x}");
+    assert!(
+        y <= bare - 8.5 + 0.02,
+        "P7 picture top {y} must rise at least the 8.5 pt gap above {bare}"
+    );
+    assert!(y + S + 8.5 < f.bottom - 10.0 + 0.02, "P7 caption inside");
+    // TOP alignment keeps the captionless position (floats2 p13, p15, p16).
+    let mut pic = front((PAGE, START), (PAGE, START));
+    pic.caption = Some(caption(CaptionSide::Bottom, 850));
+    let (x, y, f) = para0_origin(&doc, pic);
+    close((x, y), (f.left + 10.0, f.top + 10.0), "P7 TOP with caption");
+}
+
+#[test]
+fn p11_behind_text_takes_the_same_position() {
+    let pic = picture(placement(
+        (PAGE, START),
+        (PAGE, START),
+        TextWrap::BehindText,
+    ));
+    let (x, y, f) = para0_origin(&document(1), pic);
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "P11 BEHIND_TEXT (wrap p5)",
+    );
+}
+
+#[test]
+fn p13_a_picture_crossing_the_body_bottom_is_neither_moved_nor_clamped() {
+    // cont2 Q1-Q4: drawn once at full size from the anchor, past the body bottom.
+    let mut pic = front((PAGE, END), (PAGE, START));
+    pic.height = HwpUnit(17010);
+    pic.vert_offset = -9000; // 90 pt below the aligned bottom edge
+    let doc = with_pictures(1, 0, vec![pic.clone()]);
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1, "P13: drawn exactly once: {img:?}");
+    assert_eq!(img[0].0, 0, "P13: on the anchor page");
+    let (_, y, f) = para0_origin(&document(1), pic);
+    let h = 170.1;
+    assert!(
+        (y - (f.bottom - h + 90.0)).abs() < 0.02,
+        "P13 y {y}, expected {}",
+        f.bottom - h + 90.0
+    );
+}
+
+#[test]
+fn p14_an_empty_anchor_paragraph_resolves_from_its_own_line_top() {
+    let mut doc = document(1);
+    doc.sections[0].paragraphs[0].chars.clear();
+    let (x, y, f) = para0_origin(&doc, front((PARA_V, START), (PARA_H, START)));
+    close((x, y), (f.left + 10.0, f.top + 10.0), "P14 empty anchor");
+}
+
+fn cached_line(v_pos: i32) -> LineSeg {
+    LineSeg {
+        text_start: 0,
+        v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 42520,
+        flags: 0,
+    }
+}
+
+#[test]
+fn p15_a_multi_line_anchor_resolves_from_its_first_line() {
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    let mut second = cached_line(1600);
+    second.text_start = 2;
+    para.line_segs = vec![cached_line(0), second];
+    let (x, y, f) = para0_origin(&doc, front((PARA_V, START), (PARA_H, START)));
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "P15 multi-line cached anchor",
+    );
+}
+
+#[test]
+fn p20_several_pictures_on_one_anchor_resolve_independently() {
+    let doc = with_pictures(
+        1,
+        0,
+        vec![
+            front((PARA_V, START), (PARA_H, START)),
+            front((PARA_V, START), (PARA_H, START)),
+        ],
+    );
+    let f = frames(&doc);
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 2);
+    for (_, _, x, y, _, _) in img {
+        close((x, y), (f.left + 10.0, f.top + 10.0), "P20 each picture");
+    }
+}
+
+#[test]
+fn p24_negative_offsets_and_oversize_pictures_use_the_same_sum() {
+    let mut pic = front((PAPER, START), (PAPER, START));
+    pic.horz_offset = -1000;
+    pic.vert_offset = -2000;
+    let (x, y, _) = para0_origin(&document(1), pic);
+    close((x, y), (-10.0, -20.0), "P24 negative offsets");
+    let mut pic = front((PAPER, START), (PAPER, START));
+    pic.width = HwpUnit(70000);
+    pic.height = HwpUnit(100000);
+    let mut doc = document(1);
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(pic));
+    let img = images(&layout(&doc));
+    let (_, _, x, y, w, h) = img[0];
+    close((x, y), (10.0, 10.0), "P24 oversize origin");
+    assert!(
+        (w - 700.0).abs() < 0.02 && (h - 1000.0).abs() < 0.02,
+        "P24 full size"
+    );
+}
+
+// ---- Flow rows.
+
+/// The top of paragraph `at`, read from a main-placed (SQUARE) floating picture it holds:
+/// main draws such a picture at its anchor line top.
+fn probe_para_top(mut doc: Document, at: usize) -> f32 {
+    let probe = picture(placement(
+        (PARA_V, START),
+        (PARA_H, START),
+        TextWrap::Square,
+    ));
+    doc.sections[0].paragraphs[at]
+        .controls
+        .push(Control::Picture(probe));
+    let list = layout(&doc);
+    let img = images(&list);
+    img.last().expect("probe picture").3
+}
+
+/// A B20-capable picture 0.01 pt tall: the reference for "as if the picture were not there"
+/// (removing the picture altogether would also change the host paragraph's synthesized cache).
+fn sliver(wrap: TextWrap) -> Picture {
+    let mut pic = picture(placement((PARA_V, START), (PARA_H, START), wrap));
+    pic.height = HwpUnit(1);
+    pic
+}
+
+#[test]
+fn f1_the_next_paragraph_ignores_a_b20_picture() {
+    // cont2 Q1-Q5 (IN_FRONT) and wrap p5 (BEHIND): the paragraph after the anchor starts one
+    // line step below it, as if the picture were not there. On main the 56.7 pt picture pushed
+    // it down by its height.
+    for wrap in [TextWrap::InFrontOfText, TextWrap::BehindText] {
+        let reference = probe_para_top(with_pictures(2, 0, vec![sliver(wrap)]), 1);
+        let doc = with_pictures(
+            2,
+            0,
+            vec![picture(placement((PARA_V, START), (PARA_H, START), wrap))],
+        );
+        let with = probe_para_top(doc, 1);
+        assert!(
+            (with - reference).abs() < 0.02,
+            "F1 {wrap:?}: next paragraph at {with}, with a 0.01 pt picture {reference}"
+        );
+    }
+}
+
+fn table(height: i32) -> Table {
+    Table {
+        common_data: Vec::new(),
+        placement: Some(GsoPlacement {
+            treat_as_char: true,
+            ..Default::default()
+        }),
+        attr: 1,
+        rows: 1,
+        cols: 1,
+        cell_spacing: 0,
+        inner_margins: [0; 4],
+        row_cell_counts: vec![1],
+        border_fill: BorderFillId(1),
+        table_tail: Vec::new(),
+        cells: vec![Cell {
+            list_attr: 0,
+            col: 0,
+            row: 0,
+            col_span: 1,
+            row_span: 1,
+            width: HwpUnit(10000),
+            height: HwpUnit(height),
+            margins: [0; 4],
+            border_fill: BorderFillId(1),
+            header_tail: Vec::new(),
+            paragraphs: vec![Paragraph::default()],
+        }],
+        caption: None,
+        extras: Vec::new(),
+    }
+}
+
+#[test]
+fn f3_a_flow_object_before_a_b20_picture_keeps_its_chain() {
+    let mut base = document(2);
+    base.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(table(3000)));
+    let mut reference = base.clone();
+    reference.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(sliver(TextWrap::InFrontOfText)));
+    let without = probe_para_top(reference, 1);
+    let mut doc = base;
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PARA_V, START), (PARA_H, START))));
+    let f = frames(&doc);
+    let list = layout(&doc);
+    let (_, _, x, y, _, _) = images(&list)[0];
+    close(
+        (x, y),
+        (f.left + 10.0, f.top + 10.0),
+        "F3 picture after a table",
+    );
+    let with = probe_para_top(doc, 1);
+    assert!(
+        (with - without).abs() < 0.02,
+        "F3 next paragraph at {with}, with a 0.01 pt picture {without}"
+    );
+}
+
+// ---- Paint order rows.
+
+/// Indices of the page's body content: text glyphs (when a font is present) and filled rects
+/// (the cell backgrounds of [`with_body_tables`]).
+fn body_indices(list: &DisplayList, page: usize) -> Vec<usize> {
+    list.pages[page]
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(item, Item::Glyphs { .. }) || matches!(item, Item::Rect { .. })
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Gives every paragraph a filled inline table, so each paragraph draws body content without
+/// depending on a host font.
+fn with_body_tables(mut doc: Document) -> Document {
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    for para in &mut doc.sections[0].paragraphs {
+        let mut t = table(2000);
+        t.border_fill = fill;
+        t.cells[0].border_fill = fill;
+        para.controls.insert(0, Control::Table(t));
+    }
+    doc
+}
+
+#[test]
+fn z1_z2_front_pictures_paint_after_all_body_text_of_their_page() {
+    // floats p2 covers the earlier body text (Z1); later text must not paint over it (Z2).
+    let doc = with_body_tables(with_pictures(
+        3,
+        0,
+        vec![front((PAGE, START), (PAGE, START))],
+    ));
+    let list = layout(&doc);
+    let glyphs = body_indices(&list, 0);
+    assert!(
+        glyphs.len() >= 3,
+        "every paragraph draws body content: {glyphs:?}"
+    );
+    let (page, index, ..) = images(&list)[0];
+    assert_eq!(page, 0);
+    assert!(
+        glyphs.iter().all(|&g| g < index),
+        "Z2: image index {index} must follow every text item {glyphs:?}"
+    );
+}
+
+#[test]
+fn z3_behind_pictures_paint_before_the_first_body_text() {
+    let doc = with_body_tables(with_pictures(
+        3,
+        1,
+        vec![
+            picture(placement(
+                (PAGE, START),
+                (PAGE, START),
+                TextWrap::BehindText,
+            )),
+            picture(placement((PAGE, END), (PAGE, END), TextWrap::BehindText)),
+        ],
+    ));
+    let list = layout(&doc);
+    let glyphs = body_indices(&list, 0);
+    assert!(
+        glyphs.len() >= 3,
+        "every paragraph draws body content: {glyphs:?}"
+    );
+    let img = images(&list);
+    assert_eq!(img.len(), 2);
+    assert!(img[0].1 < img[1].1, "Z3 document order");
+    assert!(
+        img.iter().all(|&(_, i, ..)| glyphs.iter().all(|&g| i < g)),
+        "Z3: images {img:?} before every text item {glyphs:?}"
+    );
+}
+
+#[test]
+fn z4_two_front_pictures_keep_document_order() {
+    let doc = with_pictures(
+        2,
+        0,
+        vec![
+            front((PAGE, START), (PAGE, START)),
+            front((PAGE, END), (PAGE, END)),
+        ],
+    );
+    let f = frames(&doc);
+    let img = images(&layout(&doc));
+    assert!(img[0].1 < img[1].1);
+    close(
+        (img[0].2, img[0].3),
+        (f.left + 10.0, f.top + 10.0),
+        "Z4 first",
+    );
+}
+
+// ---- Main rows: each keeps main's position (body left, anchor line top) and flow, and fails
+// ---- if the eligibility were broader.
+
+/// Main draws a floating picture at the body left edge and the anchor line top.
+fn assert_main(x: f32, y: f32, f: &Frames, what: &str) {
+    assert!(
+        (x - f.left).abs() < 0.02,
+        "{what}: x {x} must stay at main's body left {}",
+        f.left
+    );
+    assert!(
+        (y - f.top).abs() < 0.02,
+        "{what}: y {y} must stay at main's anchor top {}",
+        f.top
+    );
+}
+
+#[test]
+fn main_p8_p9_top_and_side_captions() {
+    for side in [CaptionSide::Top, CaptionSide::Left, CaptionSide::Right] {
+        let mut pic = front((PAGE, START), (PAGE, START));
+        pic.caption = Some(caption(side, 850));
+        let (x, _, f) = para0_origin(&document(1), pic);
+        assert!(
+            (x - f.left).abs() < 0.02,
+            "P8/P9 {side:?}: x {x} must stay at main's {}",
+            f.left
+        );
+    }
+}
+
+#[test]
+fn main_p10_p12_other_wrap_modes() {
+    for wrap in [
+        TextWrap::Square,
+        TextWrap::TopAndBottom,
+        TextWrap::Tight,
+        TextWrap::Through,
+        TextWrap::Hwp5Code(5),
+    ] {
+        let pic = picture(placement((PAGE, START), (PAGE, START), wrap));
+        let (x, y, f) = para0_origin(&document(1), pic);
+        assert_main(x, y, &f, &format!("P10/P12 {wrap:?}"));
+    }
+}
+
+#[test]
+fn main_unknown_codes_and_missing_placement() {
+    let mut p = placement((PAGE, START), (PAGE, START), TextWrap::InFrontOfText);
+    p.vert_align = 3;
+    let (x, y, f) = para0_origin(&document(1), picture(p));
+    assert_main(x, y, &f, "unknown alignment code");
+    let mut pic = front((PAGE, START), (PAGE, START));
+    pic.placement = None;
+    let (x, y, f) = para0_origin(&document(1), pic);
+    assert_main(x, y, &f, "no placement");
+    let mut pic = front((PAGE, START), (PAGE, START));
+    pic.treat_as_char = true;
+    let (x, _, f) = para0_origin(&document(1), pic);
+    assert!((x - f.left).abs() < 0.02, "inline picture");
+}
+
+#[test]
+fn main_p16_p17_boundaries_in_the_anchor_paragraph() {
+    // A cached anchor whose second line starts a new page (P16), and one whose cache starts
+    // with a page-break flag (P17).
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    let mut second = cached_line(0);
+    second.text_start = 2;
+    second.flags = 0x1;
+    para.line_segs = vec![cached_line(0), second];
+    let (x, _, f) = para0_origin(&doc, front((PAGE, START), (PAGE, START)));
+    assert!((x - f.left).abs() < 0.02, "P16 crossing paragraph: x {x}");
+
+    let mut doc = document(1);
+    let mut first = cached_line(0);
+    first.flags = 0x1;
+    doc.sections[0].paragraphs[0].line_segs = vec![first];
+    let (x, _, f) = para0_origin(&doc, front((PAGE, START), (PAGE, START)));
+    assert!((x - f.left).abs() < 0.02, "P17 break flag on line 0: x {x}");
+}
+
+#[test]
+fn main_p18_after_a_table_splits_across_pages() {
+    // A 200-row table splits across pages; the picture after it in the same paragraph keeps
+    // main's placement, because the anchor no longer describes the page it lands on.
+    let mut md = String::from("| a | b |\n|---|---|\n");
+    for i in 0..200 {
+        md.push_str(&format!("| {i} | v |\n"));
+    }
+    let mut doc = hwp_convert::from_markdown(&md);
+    doc.bin_streams.push(BinStream {
+        name: "float-image".to_string(),
+        data: vec![0; 16],
+    });
+    let host = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .expect("table paragraph");
+    host.controls
+        .push(Control::Picture(front((PAGE, START), (PAGE, START))));
+    let f = frames(&doc);
+    let list = layout(&doc);
+    let (page, _, x, ..) = images(&list)[0];
+    assert!(
+        page > 0,
+        "P18 setup: the table must split before the picture"
+    );
+    assert!((x - f.left).abs() < 0.02, "P18: x {x}");
+}
+
+#[test]
+fn main_p17_an_empty_first_cached_line_creates_no_anchor() {
+    // The first cached line holds no text (the next line starts at the same offset), so the
+    // line loop skips it before the anchor is made and the picture keeps main's placement.
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.line_segs = vec![cached_line(0), cached_line(1600)];
+    para.controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P17 empty first cached line keeps main: {img:?}"
+    );
+}
+
+#[test]
+fn main_p18_after_a_table_moves_whole_to_the_next_page() {
+    // An unsplittable table that does not fit the rest of page 1 moves whole to page 2; the
+    // picture after it in the same paragraph keeps main's placement.
+    let mut doc = document(31);
+    let mut t = table(25000);
+    t.attr = 0; // no page split: the table moves as one fragment
+    let host = &mut doc.sections[0].paragraphs[30];
+    host.controls.push(Control::Table(t));
+    host.controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        img[0].0 > 0,
+        "P18 setup: the table must move to the next page: {img:?}"
+    );
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P18 whole move keeps main: {img:?}"
+    );
+}
+
+#[test]
+fn main_p19_a_multi_column_section() {
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.header.break_type |= 0x08; // a column break: the section is not one column throughout
+    let (x, _, f) = para0_origin(&doc, front((PAGE, START), (PAGE, START)));
+    assert!((x - f.left).abs() < 0.02, "P19: x {x}");
+}
+
+#[test]
+fn main_p21_a_picture_in_a_table_cell() {
+    let mut doc = document(1);
+    let mut t = table(8000);
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(t));
+    let (x, y) = origin(&doc);
+    assert!(
+        x > 10.5 && y > 10.5,
+        "P21: a cell picture must not resolve against the sheet: ({x}, {y})"
+    );
+}
+
+#[test]
+fn main_f2_an_object_after_a_b20_picture_keeps_the_whole_paragraph_at_main() {
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls
+        .push(Control::Picture(front((PAGE, START), (PAGE, START))));
+    para.controls.push(Control::Table(table(3000)));
+    let (x, y, f) = {
+        let f = frames(&doc);
+        let (x, y) = origin(&doc);
+        (x, y, f)
+    };
+    assert_main(x, y, &f, "F2 picture before a table");
+}
+
+#[test]
+fn main_p25_a_zero_size_picture_is_omitted() {
+    let mut pic = front((PAGE, START), (PAGE, START));
+    pic.width = HwpUnit(0);
+    let doc = with_pictures(1, 0, vec![pic]);
+    assert!(images(&layout(&doc)).is_empty());
+}
+
+// ---- Segment output.
+
+fn segment_rows(doc: &Document) -> (DisplayList, hwp_render::segment_map::SegmentMap) {
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    hwp_render::layout::layout_document_with_segments(doc, &mut store, &mut warns)
+}
+
+fn contains(outer: &hwp_render::segment_map::BoxPt, b: (f32, f32, f32, f32)) -> bool {
+    outer.x0 <= b.0 + 0.01
+        && outer.y0 <= b.1 + 0.01
+        && outer.x1 + 0.01 >= b.2
+        && outer.y1 + 0.01 >= b.3
+}
+
+#[test]
+fn segments_a_front_picture_belongs_to_its_paragraph_row() {
+    let doc = with_body_tables(with_pictures(3, 0, vec![front((PAGE, END), (PAGE, END))]));
+    let (list, map) = segment_rows(&doc);
+    let (_, _, x, y, w, h) = images(&list)[0];
+    let paras: Vec<_> = map.rows.iter().filter(|r| r.kind == "para").collect();
+    let owner: Vec<_> = paras
+        .iter()
+        .filter(|r| {
+            r.bbox
+                .as_ref()
+                .is_some_and(|b| contains(b, (x, y, x + w, y + h)))
+        })
+        .collect();
+    assert_eq!(
+        owner.len(),
+        1,
+        "exactly one paragraph row holds the front picture: {paras:?}"
+    );
+    assert!(
+        owner[0].id == paras[0].id,
+        "the anchor paragraph owns it: {:?}",
+        owner[0]
+    );
+}
+
+#[test]
+fn segments_b_a_behind_picture_shifts_no_other_row() {
+    let behind = with_body_tables(with_pictures(
+        3,
+        1,
+        vec![picture(placement(
+            (PAGE, END),
+            (PAGE, END),
+            TextWrap::BehindText,
+        ))],
+    ));
+    let front_doc = with_body_tables(with_pictures(3, 1, vec![front((PAGE, END), (PAGE, END))]));
+    let (list, rows_behind) = segment_rows(&behind);
+    let (_, rows_front) = segment_rows(&front_doc);
+    let (_, index, x, y, w, h) = images(&list)[0];
+    assert!(body_indices(&list, 0).iter().all(|&g| index < g));
+    // Same flow, only the layer differs: every row is identical, and the anchor's row holds
+    // the picture in both.
+    assert_eq!(rows_behind.rows.len(), rows_front.rows.len());
+    for (a, b) in rows_behind.rows.iter().zip(&rows_front.rows) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.item_count, b.item_count, "row {}", a.id);
+        assert_eq!(a.bbox, b.bbox, "row {}", a.id);
+    }
+    let anchor = &rows_behind
+        .rows
+        .iter()
+        .filter(|r| r.kind == "para")
+        .nth(1)
+        .unwrap();
+    assert!(contains(
+        anchor.bbox.as_ref().unwrap(),
+        (x, y, x + w, y + h)
+    ));
+}
+
+#[test]
+fn segments_c_an_exhausted_budget_leaves_no_dangling_row() {
+    // Every display-item limit from 1 up to the full count: layout stops at a different
+    // object each time, sometimes with B20 pictures still queued in a layer, and every row the
+    // recorder publishes must still describe items that exist on its page.
+    let doc = with_body_tables(with_pictures(
+        3,
+        1,
+        vec![
+            front((PAGE, START), (PAGE, START)),
+            picture(placement((PAGE, END), (PAGE, END), TextWrap::BehindText)),
+        ],
+    ));
+    let full: usize = segment_rows(&doc)
+        .0
+        .pages
+        .iter()
+        .map(|p| p.items.len())
+        .sum();
+    let mut truncated = 0;
+    for limit in 1..=full {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        warns.set_display_item_limit(limit);
+        let (list, map) =
+            hwp_render::layout::layout_document_with_segments(&doc, &mut store, &mut warns);
+        truncated += usize::from(warns.display_item_budget_exceeded());
+        for row in &map.rows {
+            let page = list.pages.get(row.page).expect("row page exists");
+            assert!(
+                row.item_count <= page.items.len(),
+                "limit {limit}: row {row:?} counts more items than its page holds"
+            );
+        }
+    }
+    assert!(truncated > 0, "some limit must stop the layout");
+}
+
+#[test]
+fn segments_c_a_captioned_picture_keeps_its_image_before_its_caption() {
+    // The budget charges the image before its bottom caption, as main does: the smallest
+    // display-item limit that draws the image is the same with and without a caption whose
+    // paragraph draws items (a filled table).
+    fn first_limit_with_image(doc: &Document) -> usize {
+        (1..=4096)
+            .find(|&limit| {
+                let mut store = FontStore::new_isolated();
+                let mut warns = RenderIssueAccumulator::new();
+                warns.set_display_item_limit(limit);
+                let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+                !images(&list).is_empty()
+            })
+            .expect("the image draws under some limit")
+    }
+    let bare = with_body_tables(with_pictures(
+        1,
+        0,
+        vec![front((PAGE, START), (PAGE, START))],
+    ));
+    let mut captioned = bare.clone();
+    let fill = BorderFillId(captioned.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = captioned.sections[0].paragraphs[0]
+        .controls
+        .last_mut()
+        .unwrap()
+    else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let caption_items = {
+        let full = layout(&captioned);
+        let plain = layout(&bare);
+        full.pages[0].items.len() - plain.pages[0].items.len()
+    };
+    assert!(caption_items > 0, "setup: the caption draws items");
+    assert_eq!(
+        first_limit_with_image(&captioned),
+        first_limit_with_image(&bare),
+        "the caption must not take the image's display item"
+    );
+}
+
+#[test]
+fn segments_c_a_bottom_aligned_captioned_picture_keeps_its_image_with_one_item_left() {
+    // PAGE BOTTOM uses the caption height, so the caption is measured first. The measure is
+    // held to the items left after the image, and the image still charges live before the
+    // caption: with one item left the image draws, as on main.
+    let mut bare = with_body_tables(with_pictures(1, 0, vec![front((PAGE, END), (PAGE, START))]));
+    let before_picture = {
+        let mut d = bare.clone();
+        d.sections[0].paragraphs[0].controls.pop();
+        layout(&d)
+            .pages
+            .iter()
+            .map(|p| p.items.len())
+            .sum::<usize>()
+    };
+    bare.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(bare.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = bare.sections[0].paragraphs[0].controls.last_mut().unwrap() else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    warns.set_display_item_limit(before_picture + 1);
+    let list = hwp_render::layout::layout_document(&bare, &mut store, &mut warns);
+    assert_eq!(images(&list).len(), 1, "the image keeps the last item");
+    assert!(warns.display_item_budget_exceeded(), "the caption runs out");
+}
+
+/// A native WMF with no drawing record: it draws no item.
+fn empty_wmf() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&9u16.to_le_bytes());
+    out.extend_from_slice(&0x0300u16.to_le_bytes());
+    out.extend_from_slice(&(((18 + 6) / 2) as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn z3_an_empty_behind_wmf_leaves_the_page_order_as_main() {
+    // A behind picture that draws nothing queues no layer entry, so the paragraph fills are
+    // not hoisted and the page equals the same page without the picture.
+    let base = with_background(with_body_tables(document(3)), 1, BG);
+    let mut with_pic = base.clone();
+    with_pic.sections[0].paragraphs[2]
+        .controls
+        .push(Control::Picture(picture(placement(
+            (PAGE, START),
+            (PAGE, START),
+            TextWrap::BehindText,
+        ))));
+    for stream in &mut with_pic.bin_streams {
+        if stream.name == "float-image" {
+            stream.data = empty_wmf();
+        }
+    }
+    let key = |list: &DisplayList| -> Vec<String> {
+        list.pages[0]
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Glyphs { x, y, .. } => format!("g {x} {y}"),
+                Item::Rect { x, y, w, h, fill } => format!("r {x} {y} {w} {h} {fill}"),
+                Item::Image { x, y, .. } => format!("i {x} {y}"),
+                other => format!("o {:?}", std::mem::discriminant(other)),
+            })
+            .collect()
+    };
+    let got = layout(&with_pic);
+    assert!(
+        images(&got).is_empty(),
+        "setup: the empty WMF draws no raster"
+    );
+    assert!(
+        !rect_indices(&got, 0, BG).is_empty(),
+        "setup: P1 draws its background"
+    );
+    assert_eq!(key(&got), key(&layout(&base)));
+}
+
+/// A minimal native WMF: window 200 x 100, one polyline stroke with the default pen.
+fn stroke_wmf() -> Vec<u8> {
+    let mut recs = Vec::new();
+    let mut rec = |func: u16, params: &[i16]| {
+        recs.extend_from_slice(&(3 + params.len() as u32).to_le_bytes());
+        recs.extend_from_slice(&func.to_le_bytes());
+        for p in params {
+            recs.extend_from_slice(&p.to_le_bytes());
+        }
+    };
+    rec(0x020B, &[0, 0]); // SetWindowOrg
+    rec(0x020C, &[100, 200]); // SetWindowExt (y, x)
+    rec(0x0325, &[2, 10, 10, 190, 90]); // Polyline, two points
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&9u16.to_le_bytes());
+    out.extend_from_slice(&0x0300u16.to_le_bytes());
+    out.extend_from_slice(&(((18 + recs.len() + 6) / 2) as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&recs);
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn segments_c_a_captioned_wmf_keeps_its_stroke_before_its_caption() {
+    // A native WMF draws its own items. As on main they come before the bottom caption's, so
+    // the smallest display-item limit that draws the stroke does not grow with a caption.
+    fn first_limit_with_stroke(doc: &Document) -> usize {
+        (1..=4096)
+            .find(|&limit| {
+                let mut store = FontStore::new_isolated();
+                let mut warns = RenderIssueAccumulator::new();
+                warns.set_display_item_limit(limit);
+                let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+                list.pages
+                    .iter()
+                    .any(|p| p.items.iter().any(|i| matches!(i, Item::Path { .. })))
+            })
+            .expect("the stroke draws under some limit")
+    }
+    let mut bare = with_pictures(1, 0, vec![front((PAGE, START), (PAGE, START))]);
+    for stream in &mut bare.bin_streams {
+        if stream.name == "float-image" {
+            stream.data = stroke_wmf();
+        }
+    }
+    let mut captioned = bare.clone();
+    captioned.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(captioned.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = captioned.sections[0].paragraphs[0]
+        .controls
+        .last_mut()
+        .unwrap()
+    else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let paths = |doc: &Document| {
+        layout(doc).pages[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count()
+    };
+    assert!(paths(&bare) > 0, "setup: the WMF draws a stroke");
+    assert!(
+        layout(&captioned).pages[0].items.len() > layout(&bare).pages[0].items.len(),
+        "setup: the caption draws items"
+    );
+    assert_eq!(
+        first_limit_with_stroke(&captioned),
+        first_limit_with_stroke(&bare),
+        "the caption must not take the WMF's display items"
+    );
+}
+
+/// A paragraph background (solid `color`) for paragraph `at`.
+fn with_background(mut doc: Document, at: usize, color: u32) -> Document {
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(color),
+        ..Default::default()
+    });
+    let fill = doc.header.border_fills.len() as u16;
+    let current = doc.sections[0].paragraphs[at].para_shape.0 as usize;
+    let mut shape = doc.header.para_shapes[current].clone();
+    shape.border_fill_id = fill;
+    doc.header.para_shapes.push(shape);
+    let id = (doc.header.para_shapes.len() - 1) as u16;
+    doc.sections[0].paragraphs[at].para_shape = hwp_model::ParaShapeId(id);
+    doc
+}
+
+fn rect_indices(list: &DisplayList, page: usize, color: u32) -> Vec<usize> {
+    list.pages[page]
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| matches!(item, Item::Rect { fill, .. } if *fill == color))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+const BG: u32 = 0x0000_ff00;
+
+#[test]
+fn z3_behind_pictures_paint_above_every_paragraph_background() {
+    // P0 has no background, P1 an opaque one, and P2 anchors a behind picture: the picture
+    // paints above P1's fill (main drew it visibly) and below every body item.
+    let doc = with_background(
+        with_body_tables(with_pictures(
+            3,
+            2,
+            vec![picture(placement(
+                (PAGE, START),
+                (PAGE, START),
+                TextWrap::BehindText,
+            ))],
+        )),
+        1,
+        BG,
+    );
+    let list = layout(&doc);
+    let fills = rect_indices(&list, 0, BG);
+    assert!(!fills.is_empty(), "setup: P1 draws its background");
+    let (_, index, ..) = images(&list)[0];
+    assert!(
+        fills.iter().all(|&f| f < index),
+        "Z3: picture {index} above backgrounds {fills:?}"
+    );
+    let body: Vec<usize> = body_indices(&list, 0)
+        .into_iter()
+        .filter(|i| !fills.contains(i))
+        .collect();
+    assert!(
+        !body.is_empty() && body.iter().all(|&b| index < b),
+        "Z3: picture {index} below body {body:?}"
+    );
+}
+
+/// The rows of two documents that differ only in the picture's layer must match exactly: the
+/// layer moves the picture, never what any row holds.
+fn assert_same_rows(behind: &Document, front_doc: &Document, what: &str) {
+    let (list, rows_behind) = segment_rows(behind);
+    let (_, rows_front) = segment_rows(front_doc);
+    assert!(!images(&list).is_empty(), "{what}: setup draws the picture");
+    assert_eq!(rows_behind.rows.len(), rows_front.rows.len(), "{what}");
+    for (a, b) in rows_behind.rows.iter().zip(&rows_front.rows) {
+        assert_eq!((a.page, &a.id), (b.page, &b.id), "{what}");
+        assert_eq!(
+            a.item_count, b.item_count,
+            "{what}: row {} p{}",
+            a.id, a.page
+        );
+        assert_eq!(a.bbox, b.bbox, "{what}: row {} p{}", a.id, a.page);
+    }
+}
+
+/// Many behind pictures and background slices on one page: the layer flush moves every fill to
+/// the front in order, then every behind picture in document order, then the rest of the page in
+/// its order, and no row changes. The front-layer document is the reference order (the front
+/// layer only appends), so this compares the reordered page against the order it came from.
+#[test]
+fn z3_many_behind_pictures_and_fills_keep_the_reference_order_and_rows() {
+    fn build(wrap: TextWrap) -> Document {
+        let mut doc = with_body_tables(document(8));
+        for at in (1..8).step_by(2) {
+            doc = with_background(doc, at, BG);
+        }
+        for at in (0..8).step_by(2) {
+            for k in 0..2 {
+                let mut pic = picture(placement((PAGE, START), (PAGE, START), wrap));
+                pic.horz_offset = 1000 * (at as i32 + k);
+                doc.sections[0].paragraphs[at]
+                    .controls
+                    .push(Control::Picture(pic));
+            }
+        }
+        doc
+    }
+    let behind = build(TextWrap::BehindText);
+    let front_doc = build(TextWrap::InFrontOfText);
+    let (list_b, _) = segment_rows(&behind);
+    let (list_f, _) = segment_rows(&front_doc);
+    assert_eq!(images(&list_b).len(), 8, "setup: eight pictures draw");
+    assert_eq!(list_b.pages.len(), list_f.pages.len());
+    for (page, (pb, pf)) in list_b.pages.iter().zip(&list_f.pages).enumerate() {
+        let is_fill = |item: &Item| matches!(item, Item::Rect { fill, .. } if *fill == BG);
+        let is_image = |item: &Item| matches!(item, Item::Image { .. });
+        // Items have no Debug or PartialEq: identify each by its variant and position.
+        let key = |item: &Item| match item {
+            Item::Glyphs { x, y, .. } => format!("g {x} {y}"),
+            Item::Rect { x, y, w, h, fill } => format!("r {x} {y} {w} {h} {fill}"),
+            Item::Image { x, y, w, h, .. } => format!("i {x} {y} {w} {h}"),
+            other => format!("o {:?}", std::mem::discriminant(other)),
+        };
+        let mut want: Vec<String> = pf.items.iter().filter(|i| is_fill(i)).map(key).collect();
+        want.extend(pf.items.iter().filter(|i| is_image(i)).map(key));
+        want.extend(
+            pf.items
+                .iter()
+                .filter(|i| !is_fill(i) && !is_image(i))
+                .map(key),
+        );
+        let got: Vec<String> = pb.items.iter().map(key).collect();
+        assert_eq!(
+            got, want,
+            "page {page}: fills, then behind pictures, then the rest"
+        );
+    }
+    assert_same_rows(&behind, &front_doc, "many behind pictures and fills");
+}
+
+fn layered(doc: &Document, at: usize, wrap: TextWrap) -> Document {
+    let mut doc = doc.clone();
+    doc.sections[0].paragraphs[at]
+        .controls
+        .push(Control::Picture(picture(placement(
+            (PAGE, END),
+            (PAGE, END),
+            wrap,
+        ))));
+    doc
+}
+
+#[test]
+fn segments_d_a_behind_picture_stays_out_of_a_continued_paragraph() {
+    // Page 2 opens with P0 continued from page 1 (its second cached line starts a page), and
+    // P1 on page 2 anchors the picture.
+    let mut doc = with_background(with_body_tables(document(2)), 0, BG);
+    let mut second = cached_line(0);
+    second.text_start = 2;
+    second.flags = 0x1;
+    doc.sections[0].paragraphs[0].line_segs = vec![cached_line(0), second];
+    doc.sections[0].paragraphs[1].line_segs = vec![cached_line(1600)];
+    let behind = layered(&doc, 1, TextWrap::BehindText);
+    let front_doc = layered(&doc, 1, TextWrap::InFrontOfText);
+    let (list, _) = segment_rows(&behind);
+    assert!(
+        list.pages.len() > 1 && images(&list)[0].0 == 1,
+        "setup: P0 continues onto page 2, where P1 anchors the picture"
+    );
+    assert_same_rows(&behind, &front_doc, "continued paragraph");
+}
+
+#[test]
+fn segments_e_a_behind_picture_stays_out_of_a_first_paragraph_with_a_background() {
+    // P0's fill and its table both sit on the page before P1's picture.
+    let doc = with_background(with_body_tables(document(3)), 0, BG);
+    assert_same_rows(
+        &layered(&doc, 1, TextWrap::BehindText),
+        &layered(&doc, 1, TextWrap::InFrontOfText),
+        "first paragraph background",
+    );
+}
+
+// ---- More main rows: nested contexts, charts and multi-column sections.
+
+fn list_control(ctrl_id: [u8; 4], paragraphs: Vec<Paragraph>) -> GenericControl {
+    GenericControl {
+        ctrl_id,
+        data: vec![0; 8],
+        paragraph_lists: vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs,
+        }],
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }
+}
+
+fn push_ctrl(para: &mut Paragraph, code: u16, ctrl_id: [u8; 4], control: Control) {
+    let index = para.controls.len() as u32;
+    para.chars.push(HwpChar::ExtCtrl {
+        code,
+        ctrl_id,
+        payload: vec![0; 12],
+        ctrl_index: Some(index),
+    });
+    para.controls.push(control);
+}
+
+fn picture_para() -> Paragraph {
+    let mut p = Paragraph::default();
+    p.controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    p
+}
+
+fn off_corner((x, y): (f32, f32)) -> bool {
+    (x - 10.0).abs() > 0.5 || (y - 10.0).abs() > 0.5
+}
+
+#[test]
+fn main_p22_z6_header_footer_note_and_caption_pictures() {
+    // A PAPER L/T 10 pt picture would land at (10, 10) under B20; in these contexts it keeps
+    // main's flow placement, which never reaches the sheet's corner.
+    for (code, ctrl_id) in [
+        (16u16, *b"head"),
+        (16, *b"foot"),
+        (hwp_model::ctrl_char::FOOTNOTE_ENDNOTE, *b"fn  "),
+    ] {
+        let mut doc = document(1);
+        push_ctrl(
+            &mut doc.sections[0].paragraphs[0],
+            code,
+            ctrl_id,
+            Control::Generic(list_control(ctrl_id, vec![picture_para()])),
+        );
+        let got = origin(&doc);
+        assert!(
+            off_corner(got),
+            "P22 {}: picture at {got:?}",
+            String::from_utf8_lossy(&ctrl_id)
+        );
+    }
+    let mut doc = document(1);
+    let mut t = table(2000);
+    let mut cap = caption(CaptionSide::Bottom, 0);
+    cap.paragraphs = vec![picture_para()];
+    t.caption = Some(cap);
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(t));
+    let got = origin(&doc);
+    assert!(off_corner(got), "P22 caption: picture at {got:?}");
+}
+
+fn chart_control(p: GsoPlacement) -> Control {
+    Control::Generic(GenericControl {
+        chart: Some(Box::new(Chart {
+            placement: p,
+            part_id: None,
+            data: Some(std::sync::Arc::new(ChartData {
+                kind: ChartKind::Bar,
+                title: String::new(),
+                categories: Vec::new(),
+                series: vec![ChartSeries {
+                    name: String::new(),
+                    values: vec![2.0, 6.0],
+                    x_values: Vec::new(),
+                    color: Some("#173F73".into()),
+                }],
+                legend: ChartLegend::None,
+                x_label: String::new(),
+                y_label: String::new(),
+            })),
+        })),
+        ..list_control(*b"chrt", Vec::new())
+    })
+}
+
+#[test]
+fn main_p23_a_chart_keeps_its_raw_offsets() {
+    let mut p = placement((PAGE, START), (PAGE, START), TextWrap::InFrontOfText);
+    p.width = 6000;
+    p.height = 4000;
+    let mut doc = document(1);
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(chart_control(p));
+    let list = layout(&doc);
+    let frame = list.pages[0].items.iter().find_map(|item| match item {
+        Item::Rect { x, y, w, h, .. } if (*w - 60.0).abs() < 0.01 && (*h - 40.0).abs() < 0.01 => {
+            Some((*x, *y))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        frame,
+        Some((10.0, 10.0)),
+        "P23: main's raw offsets, not the PAGE frame"
+    );
+}
+
+fn column_def(count: u16) -> Control {
+    Control::Generic(GenericControl {
+        column_def: Some(ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 2268,
+            widths: Vec::new(),
+            divider: None,
+        }),
+        ..list_control(*b"cold", Vec::new())
+    })
+}
+
+#[test]
+fn main_p19_after_the_measured_one_to_two_column_switch() {
+    // #710's measured switch: one column at the section start, then an equal-width two-column
+    // definition at an explicit page break. The body flow is in the active columns from there,
+    // so a picture anchored after the switch keeps main's placement (P19). A gate that read
+    // the section's first column definition (one column) would place it at the sheet corner.
+    let mut doc = document(4);
+    doc.sections[0].paragraphs[0].controls.push(column_def(1));
+    doc.sections[0].paragraphs[1].controls.push(column_def(2));
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    doc.sections[0].paragraphs[3]
+        .controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P19 after the switch keeps main: {img:?}"
+    );
+}
+
+#[test]
+fn main_p19_multi_column_definitions() {
+    // A two-column definition in the first paragraph: the whole section keeps main.
+    let mut doc = document(1);
+    doc.sections[0].paragraphs[0].controls.push(column_def(2));
+    let (x, _, f) = para0_origin(&doc, front((PAGE, START), (PAGE, START)));
+    assert!((x - f.left).abs() < 0.02, "P19 two columns: x {x}");
+    // A mid-section change to two columns: paragraphs before it keep B20, those from it on
+    // keep main.
+    // Layout reads the section's first definition (one column here), as the probe floats.hwpx
+    // does before its two-column page.
+    let mut doc = document(3);
+    doc.sections[0].paragraphs[0].controls.push(column_def(1));
+    doc.sections[0].paragraphs[1].controls.push(column_def(2));
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    doc.sections[0].paragraphs[2]
+        .controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 2);
+    // The main-placed picture paints in the flow, the B20 one in the front layer after it.
+    let b20: Vec<_> = img.iter().filter(|i| !off_corner((i.2, i.3))).collect();
+    assert_eq!(
+        b20.len(),
+        1,
+        "P19: only the picture before the change takes B20: {img:?}"
+    );
+    let before = images(&layout(&{
+        let mut d = doc.clone();
+        d.sections[0].paragraphs[2].controls.pop();
+        d
+    }));
+    close(
+        (before[0].2, before[0].3),
+        (10.0, 10.0),
+        "P19 before the change",
+    );
+}

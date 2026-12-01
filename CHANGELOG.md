@@ -134,6 +134,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   text box. The grid and trailing text clear both outer margins, and the table wraps to the next
   line when it exceeds the remainder. A saved line with only text height retains block placement
   ([#674](https://github.com/STAIxBWLB/agent-hwp/issues/674)).
+- Floating pictures that are in front of or behind the text now render where Hancom draws
+  them: at the paper, page, column or paragraph their position is measured from, with their
+  alignment and offsets (a bottom caption counts toward bottom alignment). They no longer push
+  the following text down, and they paint over the page's text (in front) or under it (behind).
+  Measured on the Hancom PDFs of the local issue-633 probes: 20 of 21 cases within 1 pt from the
+  HWPX source and 21 of 21 from Hancom's HWP resave, against 0 of 21 before. Square and
+  top-and-bottom pictures, top and side captions, charts, pictures in table cells, text boxes,
+  headers, footers and notes, multi-column sections, and paragraphs that cross a page keep the
+  previous placement until measured ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - Count earlier page footnotes before planning a cached CELL row split, so a row can start on
   its current page when the combined note area requires a split

@@ -207,7 +207,25 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   page-spanning paragraph is re-anchored to the new page's flow position: `para_top` is cleared at
   every cached-lineseg page break, so the object no longer lands at the stale first-page y on the
   final page.
-- **Picture**: `doc.resolve_bin(bin_ref)` → `Item::Image`.
+- **Picture**: `doc.resolve_bin(bin_ref)` → `Item::Image`. A floating picture that
+  `gso::b20_plan` admits (rule B20) is placed by `place_b20_picture` instead: at the frame its
+  relation names (PAPER the sheet, PAGE the body box, COLUMN the column, PARA the anchor paragraph,
+  whose top is the first line top minus its spacing-above) plus its alignment and offsets
+  (`gso::resolve_float_origin`), with a BOTTOM caption joining the vertically aligned box. It takes
+  no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
+  to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
+  BEHIND_TEXT after every paragraph background fill on the page and before its first body item
+  (a behind layer moves the page's background fills, in their order, to the front first).
+  `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
+  layer and after it for the front layer, so notes and furniture still paint last. The segment
+  recorder attributes each placed or moved item to the row of the segment that owns it and
+  excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
+  `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
+  paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
+  still one column, dropped at any page or column boundary inside the paragraph and after a table
+  in it splits or moves, and passed as `None` to every nested call, so pictures in cells, text
+  boxes, captions, headers, footers and notes keep the flow placement. A paragraph that holds
+  another object after such a picture keeps the flow placement for all of its objects.
 - **Text box (gso with paragraph_lists)**: positioned by `gso::parse_gso_box`. With `treat_as_char()`
   it uses the flow position (inline); otherwise `(horz_offset, vert_offset)` is page-absolute
   (floating). The frame is drawn first, behind the text, by `shape_draw::draw_gso_shapes`. Inner

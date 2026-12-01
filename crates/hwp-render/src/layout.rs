@@ -1142,6 +1142,12 @@ fn layout_document_pages(
                 .paragraphs
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
+        // Rule B20 (#633): floating pictures take the measured placement only while the section
+        // is still one column (design row P19). The gate starts from the column count in force
+        // at the section start and is re-read at every paragraph from the active layout state
+        // (`col_count`, `switched_columns`, #710), so from the first multi-column definition,
+        // column switch or column break on, paragraphs keep main's placement.
+        let mut b20_single_column = col_count == 1;
         let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
         let mut col_width = if col_count > 1 {
             (body_width - col_gap * (col_count - 1) as f32) / col_count as f32
@@ -1187,6 +1193,8 @@ fn layout_document_pages(
             .iter()
             .filter(|note| note.kind == footnote::NoteKind::End)
             .collect();
+        // Rule B20 (#633): front and behind paint layers of the page being filled.
+        let mut layers = PageLayers::default();
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
@@ -1235,6 +1243,7 @@ fn layout_document_pages(
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
             } else if body_overflow {
+                flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
                 render_page_notes(
                     doc,
@@ -1266,6 +1275,7 @@ fn layout_document_pages(
             // Explicit page break (PARA_HEADER break_type bit2 / hp:p pageBreak).
             // Break after prior paragraphs even when they contain only text boxes and no display items.
             if explicit_page && paras_on_page > 0 {
+                flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
                 render_page_notes(
                     doc,
@@ -1372,6 +1382,38 @@ fn layout_document_pages(
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
+            // Rule B20 (#633): the anchor this paragraph's floating pictures resolve against
+            // (design section 3). Set once from the first placed line and dropped, never
+            // re-pointed, when the paragraph crosses a page or column boundary. Once the active
+            // layout is not one column, the rest of the section keeps main's placement (row
+            // P19, #710): after the one-to-two switch the body flow is in the right column, and
+            // main already places the picture there.
+            b20_single_column &= col_count == 1
+                && !switched_columns
+                && para.header.break_type & 0x08 == 0
+                && para.controls.iter().all(|c| match c {
+                    Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
+                    _ => true,
+                });
+            // Design row F2, decided once per paragraph: a paragraph where another object
+            // follows a B20-capable picture gets no anchor, so all its objects keep main.
+            let single_column = b20_single_column && !crate::gso::mixed_after_b20(para);
+            let b20_anchor_at = |line_top: f32| {
+                single_column.then(|| crate::gso::AnchorCtx {
+                    frames: crate::gso::FloatFrames {
+                        paper: (w, h),
+                        body: (body_left, body_top, body_width, body_bottom - body_top),
+                        column: (body_left, body_width),
+                        para: (
+                            body_left + geom.left,
+                            line_top - geom.spacing_top,
+                            (body_width - geom.left - geom.right).max(0.0),
+                        ),
+                    },
+                })
+            };
+            let mut b20_anchor: Option<crate::gso::AnchorCtx> = None;
+            let mut b20_boundary = false;
 
             // Paragraph background/border pass (border_fill). Split the background into per-page
             // fragments when a paragraph crosses a page or column boundary (GC-9). Fragment state:
@@ -1407,6 +1449,9 @@ fn layout_document_pages(
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
                 if para.chars.is_empty() {
+                    // Design row P14: the line top the flow gives this empty paragraph, before
+                    // it advances past it.
+                    b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top);
                     // The anchor recorded above already carries this paragraph's space-before, so
                     // the flow has to consume that position, not skip past it, and the paragraph
                     // then owns the one line synthesis writes for it (its own line advance) (#422).
@@ -1449,6 +1494,10 @@ fn layout_document_pages(
                     };
                     let baseline_y = top + max_size * 1.2;
                     para_top = Some(top);
+                    // An equation reflow re-wraps a saved cache: not a measured B20 anchor.
+                    if !equation_wraps {
+                        b20_anchor = b20_anchor_at(top);
+                    }
                     // A fallback paragraph carries no cached line geometry, so no line here can
                     // declare a page boundary the way the cached band's `LineSeg` flags do.
                     // Wrap into a scratch page first, then move whole lines onto real pages,
@@ -1608,6 +1657,7 @@ fn layout_document_pages(
                                 .position(|&(at, _)| at >= cut)
                                 .unwrap_or(para_foot_notes.len());
                             page_notes.extend(para_foot_notes.drain(..split).map(|(_, note)| note));
+                            flush_layers(&mut page, &mut layers, rec);
                             rec.content_end(&page);
                             render_page_notes(
                                 doc,
@@ -1694,6 +1744,8 @@ fn layout_document_pages(
                         // page it ended on, not to the one it started on.
                         para_top = Some(body_top);
                         anchor_band = col_band;
+                        // Design row P16: a crossing paragraph keeps main's object placement.
+                        b20_anchor = None;
                     }
                 }
                 // Whatever the band did not hand to an earlier page belongs to the page the
@@ -1711,6 +1763,7 @@ fn layout_document_pages(
                         body_width,
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         true,
+                        b20_anchor.as_ref(),
                         Some(&mut TableSplitCtx {
                             pages: &mut pages,
                             page_numbers: &mut page_numbers,
@@ -1725,6 +1778,7 @@ fn layout_document_pages(
                             paras_on_page: &mut paras_on_page,
                             col_band: &mut col_band,
                             has_flow: &mut has_flow_in_current_band,
+                            layers: &mut layers,
                         }),
                         warnings,
                         rec,
@@ -1786,6 +1840,7 @@ fn layout_document_pages(
                         warnings,
                     );
                     rec.items_inserted(slice_insert, inserted);
+                    layers.bg_inserted(slice_insert, inserted);
                 }
                 if let Some(shift) = reflow_shift {
                     equation_flow.shift = shift + row_growth;
@@ -1845,6 +1900,12 @@ fn layout_document_pages(
                     && shifted_top + height > body_bottom;
                 let is_boundary = saved_boundary || overflow;
                 let page_break = saved_page_break || overflow;
+                if is_boundary {
+                    // Design rows P16-P17: any page or column boundary in the paragraph, even
+                    // before its first line, leaves its objects at main's placement.
+                    b20_boundary = true;
+                    b20_anchor = None;
+                }
                 if saved_boundary {
                     equation_flow = CachedEquationFlow::default();
                 } else if overflow {
@@ -1869,11 +1930,13 @@ fn layout_document_pages(
                             warnings,
                         );
                         rec.items_inserted(bg_slice_insert, inserted);
+                        layers.bg_inserted(bg_slice_insert, inserted);
                         bg_first_slice = false;
                     }
                     if page_break {
                         // A page starts in band zero.
                         col_band = 0;
+                        flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
                         render_page_notes(
                             doc,
@@ -1997,6 +2060,9 @@ fn layout_document_pages(
                 if i == 0 || (switched_columns && para_top.is_none()) {
                     anchor_band = col_band;
                     para_top = Some(baseline_y - baseline_gap_pt);
+                    if i == 0 && !b20_boundary {
+                        b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt);
+                    }
                 }
                 if i == 0
                     && let Some(m) = &marker
@@ -2083,6 +2149,7 @@ fn layout_document_pages(
                 body_width,
                 (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                 false,
+                b20_anchor.as_ref(),
                 Some(&mut TableSplitCtx {
                     pages: &mut pages,
                     page_numbers: &mut page_numbers,
@@ -2097,6 +2164,7 @@ fn layout_document_pages(
                     paras_on_page: &mut paras_on_page,
                     col_band: &mut col_band,
                     has_flow: &mut has_flow_in_current_band,
+                    layers: &mut layers,
                 }),
                 warnings,
                 rec,
@@ -2128,6 +2196,7 @@ fn layout_document_pages(
                     warnings,
                 );
                 rec.items_inserted(slice_insert, inserted);
+                layers.bg_inserted(slice_insert, inserted);
             }
             rec.end_segment(&page);
         }
@@ -2137,6 +2206,8 @@ fn layout_document_pages(
                 skipped_controls.to_le_bytes(),
             );
         }
+        // Rule B20: the section's last body page closes its layers before its notes.
+        flush_layers(&mut page, &mut layers, rec);
         let final_footnote_height =
             page_notes_reservation_height(doc, store, &page, &page_notes, body_left, body_width);
         render_page_notes(
@@ -2269,6 +2340,124 @@ fn layout_document_pages(
     DisplayList { pages }
 }
 
+/// The B20 paint layers of the page being filled (rule B20, #633; design rows Z1-Z5).
+///
+/// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
+/// when the page's body content ends: BEHIND_TEXT items after every paragraph background fill
+/// on the page and before its first body item, IN_FRONT_OF_TEXT items after every body item
+/// and before notes and furniture. Each kind keeps document order. The display budget is
+/// charged when the items are created, as on main, so an exhausted budget stops at the same
+/// object.
+#[derive(Default)]
+struct PageLayers {
+    front: Vec<LayerEntry>,
+    behind: Vec<LayerEntry>,
+    /// Indices of the paragraph background fills `draw_para_bg_slice` inserted on this page,
+    /// ascending and kept current under later inserts.
+    bg_fills: Vec<usize>,
+}
+
+/// One B20 object's items and the segment span (paragraph) that owns them.
+struct LayerEntry {
+    items: Vec<Item>,
+    owner: Option<usize>,
+}
+
+impl PageLayers {
+    fn push(&mut self, layer: crate::gso::Layer, items: Vec<Item>, owner: Option<usize>) {
+        let entry = LayerEntry { items, owner };
+        match layer {
+            crate::gso::Layer::Front => self.front.push(entry),
+            crate::gso::Layer::Behind => self.behind.push(entry),
+        }
+    }
+
+    /// A paragraph background slice inserted `count` items (its fill) at `at` on this page.
+    /// Runs for every background slice of every page, B20 or not, so it touches only the
+    /// fills at or after `at` (none in the common append case), keeping the list sorted.
+    fn bg_inserted(&mut self, at: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let p = self.bg_fills.partition_point(|&i| i < at);
+        for index in &mut self.bg_fills[p..] {
+            *index += count;
+        }
+        self.bg_fills.splice(p..p, at..at + count);
+    }
+}
+
+/// Closes the page's B20 layers (rule B20, #633). Called at every page finalization site
+/// before `rec.content_end` and the notes; with nothing queued it changes nothing, so a page
+/// without B20 objects is finalized exactly as on main.
+fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentRecorder) {
+    let mut bg_fills = std::mem::take(&mut layers.bg_fills);
+    if layers.front.is_empty() && layers.behind.is_empty() {
+        return;
+    }
+    // Design row Z3: after the page border and every paragraph background on the page, before
+    // its first body item. Page borders and column dividers are prepended after layout, so they
+    // stay below. A behind layer exists, so the page's background fills move, in their order,
+    // to the front of the page (each still attributed to the segment that held it), and the
+    // behind items follow them. A page without a behind object keeps its order.
+    // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
+    // linear in the page however many fills and behind objects it holds.
+    if !layers.behind.is_empty() {
+        // `bg_inserted` keeps the list sorted and distinct; this only drops stale indices.
+        debug_assert!(bg_fills.windows(2).all(|w| w[0] < w[1]));
+        let len = page.items.len();
+        bg_fills.retain(|&i| i < len);
+        let owners = rec.owners_at(&bg_fills, len);
+        let behind = std::mem::take(&mut layers.behind);
+        let inserted: usize = behind.iter().map(|e| e.items.len()).sum();
+        let mut is_fill = vec![false; len];
+        for &i in &bg_fills {
+            is_fill[i] = true;
+        }
+        let old = std::mem::take(&mut page.items);
+        let mut head = Vec::with_capacity(bg_fills.len() + inserted);
+        let mut rest = Vec::with_capacity(len - bg_fills.len());
+        for (index, item) in old.into_iter().enumerate() {
+            if is_fill[index] {
+                head.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        rec.page_head_reordered(&bg_fills, inserted);
+        // Each moved fill stays with the segment that held it; runs of one owner attach once.
+        let mut start = 0;
+        for end in 1..=owners.len() {
+            if end == owners.len() || owners[end] != owners[start] {
+                rec.items_attached(owners[start], start, end - start);
+                start = end;
+            }
+        }
+        let mut at = head.len();
+        let mut entries = Vec::with_capacity(behind.len());
+        for entry in behind {
+            let count = entry.items.len();
+            entries.push((entry.owner, at, count));
+            head.extend(entry.items);
+            at += count;
+        }
+        head.extend(rest);
+        page.items = head;
+        for (owner, at, count) in entries {
+            rec.items_attached(owner, at, count);
+        }
+    }
+    // Body content ends here: front items and everything after them are outside the open
+    // spans' ranges, and each front object is attributed to its own paragraph instead.
+    rec.content_end(page);
+    for entry in layers.front.drain(..) {
+        let at = page.items.len();
+        let count = entry.items.len();
+        page.items.extend(entry.items);
+        rec.items_attached(entry.owner, at, count);
+    }
+}
+
 fn push_page_checked(
     pages: &mut Vec<PageList>,
     page: &mut PageList,
@@ -2315,6 +2504,8 @@ struct TableSplitCtx<'a, 's: 'a> {
     paras_on_page: &'a mut usize,
     col_band: &'a mut usize,
     has_flow: &'a mut bool,
+    /// Rule B20 (#633): the paint layers of the page being filled, closed at every page break.
+    layers: &'a mut PageLayers,
 }
 
 impl TableSplitCtx<'_, '_> {
@@ -2328,6 +2519,7 @@ impl TableSplitCtx<'_, '_> {
         warnings: &mut RenderIssueAccumulator,
         rec: &mut SegmentRecorder,
     ) -> bool {
+        flush_layers(page, self.layers, rec);
         rec.content_end(page);
         render_page_notes(
             doc,
@@ -3491,6 +3683,115 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
+/// The height (gap plus laid-out caption) a bottom caption adds to a B20 picture's extent,
+/// measured on a scratch accumulator held to `allowance` display items (`None`: no limit), and
+/// the number of items that pass charged. On overflow it stops and returns the height it
+/// reached; the live caption layout then stops at the live budget as on main.
+fn measure_caption_height(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    cap: &Caption,
+    picture_width: f32,
+    allowance: Option<usize>,
+) -> (f32, usize) {
+    let mut measure = RenderIssueAccumulator::new();
+    if let Some(allowance) = allowance {
+        measure.set_display_item_limit(allowance);
+    }
+    let wrap = caption_wrap_pt(cap, picture_width);
+    let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
+    (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
+}
+
+/// Places a floating picture that takes the B20 placement (rule B20, #633): at its relation
+/// frame plus its alignment and its own offsets, queued in its paint layer, and outside the
+/// flow, so neither the picture nor its caption moves the cursor or the paragraph bottom
+/// (design rows P1-P7, P11, P13, F1). A BOTTOM caption joins the box that is aligned (round-2
+/// probe `floats2.hwpx` page 14: a PAGE BOTTOM picture with a BOTTOM caption ends the caption,
+/// not the picture, at the aligned edge); horizontally only the picture width counts.
+/// Returns false when the display budget stops layout, as main's picture arm does.
+#[allow(clippy::too_many_arguments)]
+fn place_b20_picture(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    pic: &hwp_model::Picture,
+    bytes: &[u8],
+    plan: &crate::gso::B20Plan,
+    layers: &mut PageLayers,
+    warnings: &mut RenderIssueAccumulator,
+    rec: &SegmentRecorder,
+) -> bool {
+    let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
+    // The picture's own items come before its bottom caption's, as in main's picture arm, so
+    // a nearly exhausted display-item budget drops the caption, not the picture. Bottom and
+    // center alignment need the caption height first, so the caption is measured on a scratch
+    // accumulator (its budget and warnings are discarded) and laid out for real after the
+    // picture is drawn. The measuring pass runs only when the alignment uses the extent, and
+    // it is held to the display items the live budget still allows, so it never lays out more
+    // than the live caption could.
+    let measured_caption = pic
+        .caption
+        .as_ref()
+        .filter(|_| crate::gso::uses_vertical_extent(&plan.pos));
+    // The image takes one of the remaining items first, so the measure gets the rest.
+    let allowance = warnings
+        .remaining_display_items()
+        .map(|remaining| remaining.saturating_sub(1));
+    let caption_height = measured_caption.map_or(0.0, |cap| {
+        measure_caption_height(doc, store, page, cap, w, allowance).0
+    });
+    let (x, y) = crate::gso::resolve_float_origin(&plan.pos, (w, h + caption_height), &plan.frames);
+    if pic.effect_flags != 0 {
+        warnings.push(
+            RenderIssueCode::PictureEffectsUnsupported,
+            format!("flags={:#010x}", pic.effect_flags),
+        );
+    }
+    let mut scratch = PageList {
+        width_pt: page.width_pt,
+        height_pt: page.height_pt,
+        items: Vec::new(),
+    };
+    // The same drawing as main's picture arm, at the resolved origin.
+    let untransformed = pic.flip == 0
+        && pic.rotation.unwrap_or(0.0) == 0.0
+        && pic.brightness == 0
+        && pic.contrast == 0;
+    let wmf_handled = untransformed
+        && crate::wmf::is_wmf(bytes)
+        && crate::wmf::draw_wmf(bytes, x, y, w, h, pic.crop, &mut scratch, store, warnings)
+            != crate::wmf::WmfOutcome::Fallback;
+    if !wmf_handled {
+        if !warnings.charge_display_items(1) {
+            return false;
+        }
+        scratch.items.push(Item::Image {
+            x,
+            y,
+            w,
+            h,
+            data: warnings.cached_binary(bytes),
+            crop: pic.crop,
+            flip: pic.flip,
+            rotation_deg: pic.rotation.unwrap_or(0.0),
+            brightness: pic.brightness,
+            contrast: pic.contrast,
+        });
+    }
+    if let Some(cap) = pic.caption.as_ref() {
+        let wrap = caption_wrap_pt(cap, w);
+        let (items, ch) = layout_caption_items(doc, store, page, cap, wrap, warnings);
+        place_caption_items(&mut scratch, items, ch, cap, (x, y, w, h), wrap);
+    }
+    // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
+    if !scratch.items.is_empty() {
+        layers.push(plan.layer, scratch.items, rec.current_owner());
+    }
+    true
+}
+
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
 fn layout_para_objects<'s>(
@@ -3513,6 +3814,9 @@ fn layout_para_objects<'s>(
     // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
     // own geometry, and nested lists have no B11 evidence (#410).
     b11: bool,
+    // Rule B20 (#633): the paragraph's resolved anchor. Only the two top-level body calls pass
+    // one; every nested call passes `None`, so its objects keep main's placement.
+    anchor: Option<&crate::gso::AnchorCtx>,
     mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
@@ -3520,6 +3824,7 @@ fn layout_para_objects<'s>(
     notes: &'s [Note<'s>],
     inline_table_index: Option<usize>,
 ) -> (f32, bool, bool, f32) {
+    let mut anchor = anchor;
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
     // After a split, the returned cursor is relative to the final page.
@@ -3529,6 +3834,11 @@ fn layout_para_objects<'s>(
     let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
+        // Design row P18: once a table split or moved to another page, the anchor no longer
+        // describes the page later objects land on, so they keep main's placement.
+        if page_split || moved_whole {
+            anchor = None;
+        }
         if let Some(ctx) = split.as_deref_mut()
             && matches!(control, Control::Generic(g) if footnote::is_text_box(g))
         {
@@ -3676,6 +3986,16 @@ fn layout_para_objects<'s>(
                     continue;
                 }
                 match doc.resolve_bin(&pic.bin_ref) {
+                    Some(bytes)
+                        if let Some(plan) = crate::gso::b20_plan(para, control_index, anchor)
+                            && let Some(ctx) = split.as_deref_mut() =>
+                    {
+                        if !place_b20_picture(
+                            doc, store, page, pic, bytes, &plan, ctx.layers, warnings, rec,
+                        ) {
+                            return (bottom, page_split, moved_whole, equation_row_growth);
+                        }
+                    }
                     Some(bytes) => {
                         // Picture effects from tables 108-116 are reported but not yet rendered.
                         if pic.effect_flags != 0 {
@@ -6642,6 +6962,7 @@ fn layout_box_para_iter<'a>(
                 width,
                 (origin_x, origin_y), // Nested shapes are relative to this box's own origin.
                 false,                // No B11 in nested lists (#410).
+                None,                 // No B20 anchor in nested lists (design section 4).
                 None,                 // Nested objects inside a cell/text box do not cross pages.
                 warnings,
                 // A recorded paragraph's own tables, bookmarks and drawing objects nest under
@@ -11655,5 +11976,58 @@ mod inline_table_anchor_cursor_tests {
             moved_by_the_table,
             "no filler count moved the table whole while its text line would have fit"
         );
+    }
+}
+
+#[cfg(test)]
+mod page_layers_tests {
+    use super::*;
+
+    #[test]
+    fn the_caption_pre_measure_never_charges_past_its_allowance() {
+        let doc = hwp_convert::from_markdown(
+            "| a | b | c |\n|---|---|---|\n| d | e | f |\n| g | h | i |\n| j | k | l |\n",
+        );
+        let cap = Caption {
+            side: CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 850,
+            width: None,
+            last_width: 0,
+            paragraphs: doc.sections[0].paragraphs.clone(),
+        };
+        let page = PageList {
+            width_pt: 595.0,
+            height_pt: 842.0,
+            items: Vec::new(),
+        };
+        let mut store = FontStore::new_isolated();
+        let (_, unbounded) = measure_caption_height(&doc, &mut store, &page, &cap, 300.0, None);
+        assert!(unbounded > 2, "setup: the caption draws {unbounded} items");
+        for allowance in 0..unbounded {
+            let (_, charged) =
+                measure_caption_height(&doc, &mut store, &page, &cap, 300.0, Some(allowance));
+            assert!(
+                charged <= allowance,
+                "allowance {allowance}: the measure charged {charged}"
+            );
+        }
+    }
+
+    #[test]
+    fn bg_inserted_appends_and_shifts_only_the_fills_at_or_after_the_insert() {
+        let mut layers = PageLayers::default();
+        // The common case: each slice appends after the earlier ones.
+        layers.bg_inserted(2, 1);
+        layers.bg_inserted(5, 2);
+        assert_eq!(layers.bg_fills, vec![2, 5, 6]);
+        // An insert before existing fills shifts them and keeps the list sorted.
+        layers.bg_inserted(3, 2);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 7, 8]);
+        // An insert at a fill's own index pushes that fill right.
+        layers.bg_inserted(2, 1);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
+        layers.bg_inserted(0, 0);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
     }
 }
