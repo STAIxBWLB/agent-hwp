@@ -92,6 +92,12 @@ fn axis(start: f32, len: f32, size: f32, align: u8, offset: f32) -> f32 {
     }
 }
 
+/// Whether the vertical position depends on the object's height: CENTER or BOTTOM against
+/// PAPER or PAGE. A PARA relation resolves as TOP (see [`resolve_float_origin`]).
+pub(crate) fn uses_vertical_extent(pos: &FloatPos) -> bool {
+    pos.vert_rel_to <= 1 && pos.vert_align != 0
+}
+
 /// The page position (left, top) in pt of a floating object of `size` (pt) (rule B20, #633).
 ///
 /// A PARA vertical relation always resolves as TOP: Hancom places a PARA CENTER or BOTTOM

@@ -414,6 +414,17 @@ impl RenderIssueAccumulator {
         self.display_item_limit = Some(limit);
     }
 
+    /// Display items charged so far.
+    pub(crate) fn display_items_charged(&self) -> usize {
+        self.display_item_count
+    }
+
+    /// Display items still allowed under the limit, `None` when there is no limit.
+    pub(crate) fn remaining_display_items(&self) -> Option<usize> {
+        self.display_item_limit
+            .map(|limit| limit.saturating_sub(self.display_item_count))
+    }
+
     /// Call before putting a display item into a Vec. On false the caller must not push or
     /// insert, and the bounded layout switches to its failed state at once.
     pub fn charge_display_items(&mut self, count: usize) -> bool {

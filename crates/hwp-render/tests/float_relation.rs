@@ -947,6 +947,43 @@ fn segments_c_a_captioned_picture_keeps_its_image_before_its_caption() {
     );
 }
 
+#[test]
+fn segments_c_a_bottom_aligned_captioned_picture_keeps_its_image_with_one_item_left() {
+    // PAGE BOTTOM uses the caption height, so the caption is measured first. The measure is
+    // held to the items left after the image, and the image still charges live before the
+    // caption: with one item left the image draws, as on main.
+    let mut bare = with_body_tables(with_pictures(1, 0, vec![front((PAGE, END), (PAGE, START))]));
+    let before_picture = {
+        let mut d = bare.clone();
+        d.sections[0].paragraphs[0].controls.pop();
+        layout(&d)
+            .pages
+            .iter()
+            .map(|p| p.items.len())
+            .sum::<usize>()
+    };
+    bare.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(bare.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = bare.sections[0].paragraphs[0].controls.last_mut().unwrap() else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let mut store = FontStore::new_isolated();
+    let mut warns = RenderIssueAccumulator::new();
+    warns.set_display_item_limit(before_picture + 1);
+    let list = hwp_render::layout::layout_document(&bare, &mut store, &mut warns);
+    assert_eq!(images(&list).len(), 1, "the image keeps the last item");
+    assert!(warns.display_item_budget_exceeded(), "the caption runs out");
+}
+
 /// A minimal native WMF: window 200 x 100, one polyline stroke with the default pen.
 fn stroke_wmf() -> Vec<u8> {
     let mut recs = Vec::new();

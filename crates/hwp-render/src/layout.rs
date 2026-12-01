@@ -3683,6 +3683,27 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
+/// The height (gap plus laid-out caption) a bottom caption adds to a B20 picture's extent,
+/// measured on a scratch accumulator held to `allowance` display items (`None`: no limit), and
+/// the number of items that pass charged. On overflow it stops and returns the height it
+/// reached; the live caption layout then stops at the live budget as on main.
+fn measure_caption_height(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    cap: &Caption,
+    picture_width: f32,
+    allowance: Option<usize>,
+) -> (f32, usize) {
+    let mut measure = RenderIssueAccumulator::new();
+    if let Some(allowance) = allowance {
+        measure.set_display_item_limit(allowance);
+    }
+    let wrap = caption_wrap_pt(cap, picture_width);
+    let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
+    (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
+}
+
 /// Places a floating picture that takes the B20 placement (rule B20, #633): at its relation
 /// frame plus its alignment and its own offsets, queued in its paint layer, and outside the
 /// flow, so neither the picture nor its caption moves the cursor or the paragraph bottom
@@ -3707,12 +3728,19 @@ fn place_b20_picture(
     // a nearly exhausted display-item budget drops the caption, not the picture. Bottom and
     // center alignment need the caption height first, so the caption is measured on a scratch
     // accumulator (its budget and warnings are discarded) and laid out for real after the
-    // picture is drawn.
-    let caption_height = pic.caption.as_ref().map_or(0.0, |cap| {
-        let mut measure = RenderIssueAccumulator::new();
-        let wrap = caption_wrap_pt(cap, w);
-        let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
-        cap.gap as f32 / 100.0 + ch
+    // picture is drawn. The measuring pass runs only when the alignment uses the extent, and
+    // it is held to the display items the live budget still allows, so it never lays out more
+    // than the live caption could.
+    let measured_caption = pic
+        .caption
+        .as_ref()
+        .filter(|_| crate::gso::uses_vertical_extent(&plan.pos));
+    // The image takes one of the remaining items first, so the measure gets the rest.
+    let allowance = warnings
+        .remaining_display_items()
+        .map(|remaining| remaining.saturating_sub(1));
+    let caption_height = measured_caption.map_or(0.0, |cap| {
+        measure_caption_height(doc, store, page, cap, w, allowance).0
     });
     let (x, y) = crate::gso::resolve_float_origin(&plan.pos, (w, h + caption_height), &plan.frames);
     if pic.effect_flags != 0 {
@@ -11951,6 +11979,37 @@ mod inline_table_anchor_cursor_tests {
 #[cfg(test)]
 mod page_layers_tests {
     use super::*;
+
+    #[test]
+    fn the_caption_pre_measure_never_charges_past_its_allowance() {
+        let doc = hwp_convert::from_markdown(
+            "| a | b | c |\n|---|---|---|\n| d | e | f |\n| g | h | i |\n| j | k | l |\n",
+        );
+        let cap = Caption {
+            side: CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 850,
+            width: None,
+            last_width: 0,
+            paragraphs: doc.sections[0].paragraphs.clone(),
+        };
+        let page = PageList {
+            width_pt: 595.0,
+            height_pt: 842.0,
+            items: Vec::new(),
+        };
+        let mut store = FontStore::new_isolated();
+        let (_, unbounded) = measure_caption_height(&doc, &mut store, &page, &cap, 300.0, None);
+        assert!(unbounded > 2, "setup: the caption draws {unbounded} items");
+        for allowance in 0..unbounded {
+            let (_, charged) =
+                measure_caption_height(&doc, &mut store, &page, &cap, 300.0, Some(allowance));
+            assert!(
+                charged <= allowance,
+                "allowance {allowance}: the measure charged {charged}"
+            );
+        }
+    }
 
     #[test]
     fn bg_inserted_appends_and_shifts_only_the_fills_at_or_after_the_insert() {
