@@ -1520,6 +1520,7 @@ fn layout_document_pages(
                     para_split = plan.iter().any(|&(_, _, opens)| opens.is_some());
                     let mut src = scratch.items.into_iter();
                     let mut page_budget_spent = false;
+                    let mut grid_bottom = 0.0f32;
                     for (i, &(start_item, dy, opens_page)) in plan.iter().enumerate() {
                         let end = plan.get(i + 1).map_or(total_items, |next| next.0);
                         if let Some(cut) = opens_page {
@@ -1553,6 +1554,7 @@ fn layout_document_pages(
                                 page_budget_spent = true;
                                 break;
                             }
+                            grid_bottom = 0.0;
                             prev_v_pos = -1;
                             col_band = 0;
                             // The continuation is real flow on the new page: a later explicit
@@ -1567,7 +1569,7 @@ fn layout_document_pages(
                             });
                         }
                         if let (Some(table), Some(x)) = (&inline_table, lines[i].table_x) {
-                            draw_inline_table(
+                            grid_bottom = draw_inline_table(
                                 doc,
                                 store,
                                 &mut page,
@@ -1587,7 +1589,7 @@ fn layout_document_pages(
                         return DisplayList { pages };
                     }
                     let last_dy = plan.last().map_or(0.0, |&(_, dy, _)| dy);
-                    let text_bottom = last_y + last_dy + descent + extra;
+                    let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
                     if equation_wraps {
@@ -1957,10 +1959,11 @@ fn layout_document_pages(
                     warnings,
                     None,
                 );
+                content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
                 if let Some(table) = &inline_table {
                     for line in &lines {
                         if let Some(x) = line.table_x {
-                            draw_inline_table(
+                            let bottom = draw_inline_table(
                                 doc,
                                 store,
                                 &mut page,
@@ -1971,10 +1974,10 @@ fn layout_document_pages(
                                 rec,
                                 measure_equations,
                             );
+                            content_bottom = content_bottom.max(bottom);
                         }
                     }
                 }
-                content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
             }
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
@@ -3209,6 +3212,7 @@ fn inline_table_in_text<'a>(
     let (index, table) = tables.next()?;
     if tables.next().is_some()
         || table.caption.is_some()
+        || crate::shape::has_unsized_inline_equation(para)
         || table.rows != 1
         || table.cells.iter().any(|cell| cell.row_span != 1)
     {
@@ -6402,11 +6406,13 @@ fn layout_box_para_iter<'a>(
                     warnings,
                     None,
                 );
+                let text_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
+                content_bottom = text_bottom;
                 if let Some(table) = &inline_table {
                     let mut disabled = SegmentRecorder::disabled();
                     for line in &lines {
                         if let Some(x) = line.table_x {
-                            draw_inline_table(
+                            let bottom = draw_inline_table(
                                 doc,
                                 store,
                                 page,
@@ -6417,14 +6423,14 @@ fn layout_box_para_iter<'a>(
                                 rec.as_deref_mut().unwrap_or(&mut disabled),
                                 measure_equations,
                             );
+                            content_bottom = content_bottom.max(bottom);
                         }
                     }
                 }
-                content_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
                 // If our wrapping extends below the saved line (such as additional wrapping within
                 // a single-segment paragraph), raise the flow floor to prevent later cache overlap.
                 // Multiple segments use wrap_width=INFINITY, so last_y == baseline_y and the floor stays unchanged.
-                if last_y > baseline_y {
+                if last_y > baseline_y || content_bottom > text_bottom {
                     flow_floor = flow_floor.max(content_bottom);
                 }
             }
@@ -6486,6 +6492,11 @@ fn layout_box_para_iter<'a>(
                 uncached_next_v = last
                     .v_pos
                     .saturating_add(crate::lineseg::paragraph_metrics(doc, para).advance);
+            } else if inline_table.is_some() {
+                // The mixed paragraph used generic wrapping. Its measured bottom
+                // is the start of the next uncached line, including a blank line.
+                let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
+                uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }
         }
     }

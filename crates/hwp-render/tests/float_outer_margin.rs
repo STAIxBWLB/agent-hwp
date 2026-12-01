@@ -656,11 +656,28 @@ struct InlineGeometry {
     outer_row_height: Option<f32>,
 }
 
+#[derive(Clone, Copy)]
+enum InlineCase {
+    Normal,
+    TallGrid,
+    TrailingBlank,
+}
+
 fn mixed_inline_table(
     context: InlineContext,
     native: bool,
     wraps: bool,
     short_cache: bool,
+) -> InlineGeometry {
+    mixed_inline_table_case(context, native, wraps, short_cache, InlineCase::Normal)
+}
+
+fn mixed_inline_table_case(
+    context: InlineContext,
+    native: bool,
+    wraps: bool,
+    short_cache: bool,
+    case: InlineCase,
 ) -> InlineGeometry {
     use hwp_model::{CharShapeId, GenericControl, HwpChar, LineSeg, ParagraphList};
 
@@ -702,6 +719,12 @@ fn mixed_inline_table(
         table
     };
     table.cells[0].border_fill = fill;
+    if matches!(case, InlineCase::TallGrid) {
+        table.cells[0].height = HwpUnit(5500);
+        if let Some(placement) = &mut table.placement {
+            placement.height = 2000;
+        }
+    }
     text.controls.push(Control::Table(table));
     text.chars.insert(
         before.len(),
@@ -743,6 +766,17 @@ fn mixed_inline_table(
         };
         text.line_segs.push(next);
     }
+    let mut nested_tail = Vec::new();
+    if matches!(case, InlineCase::TallGrid) && !matches!(context, InlineContext::Body) {
+        nested_tail.push(
+            doc.sections[0]
+                .paragraphs
+                .pop()
+                .expect("following paragraph"),
+        );
+    } else if matches!(case, InlineCase::TrailingBlank) {
+        nested_tail.push(Paragraph::default());
+    }
     let host = &mut doc.sections[0].paragraphs[0];
     host.chars.clear();
     host.controls.clear();
@@ -755,7 +789,7 @@ fn mixed_inline_table(
             outer.cells[0].height = HwpUnit(if native { 8000 } else { 0 });
             outer.cells[0].border_fill = outer_fill;
             outer.cells[0].width = HwpUnit(30000);
-            outer.cells[0].paragraphs = vec![text];
+            outer.cells[0].paragraphs = std::iter::once(text).chain(nested_tail).collect();
             host.controls.push(Control::Table(outer));
         }
         InlineContext::Box => {
@@ -768,7 +802,7 @@ fn mixed_inline_table(
                     .collect(),
                 paragraph_lists: vec![ParagraphList {
                     header_data: Vec::new(),
-                    paragraphs: vec![text],
+                    paragraphs: std::iter::once(text).chain(nested_tail).collect(),
                 }],
                 extras: Vec::new(),
                 raw_children: Vec::new(),
@@ -885,5 +919,38 @@ fn a_text_only_saved_line_keeps_following_content_below_the_table() {
         "the following baseline {} must clear the grid bottom {}",
         geometry.following_y,
         geometry.grid_bottom
+    );
+}
+
+#[test]
+fn the_next_paragraph_clears_the_drawn_grid_of_a_taller_inline_table() {
+    for context in [InlineContext::Body, InlineContext::Cell, InlineContext::Box] {
+        for native in [false, true] {
+            let geometry =
+                mixed_inline_table_case(context, native, false, false, InlineCase::TallGrid);
+            assert!(
+                geometry.following_y >= geometry.grid_bottom,
+                "{context:?}, native={native}: following baseline {} must clear the actual grid bottom {}",
+                geometry.following_y,
+                geometry.grid_bottom
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blank_cacheless_cell_line_after_the_inline_table_adds_height() {
+    let plain = mixed_inline_table(InlineContext::Cell, false, false, false);
+    let with_blank = mixed_inline_table_case(
+        InlineContext::Cell,
+        false,
+        false,
+        false,
+        InlineCase::TrailingBlank,
+    );
+    let added = with_blank.outer_row_height.unwrap() - plain.outer_row_height.unwrap();
+    assert!(
+        added >= 5.99,
+        "the trailing blank cell line must add its own height: {added}"
     );
 }
