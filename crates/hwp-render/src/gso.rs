@@ -202,7 +202,9 @@ fn is_laid_object(control: &hwp_model::Control) -> bool {
 /// - with a valid top-level body anchor (`anchor` is `None` in every nested context and after
 ///   the anchor was dropped, P16-P18, P21-P22);
 /// - when no other object follows a B20-capable picture in the same paragraph (F2: the flow of
-///   an object after a B20 picture is not measured, so the whole paragraph keeps main).
+///   an object after a B20 picture is not measured, so the whole paragraph keeps main). The
+///   layout checks [`mixed_after_b20`] once per paragraph and passes no anchor for such a
+///   paragraph, so this function never rescans the controls.
 pub(crate) fn b20_plan(
     para: &hwp_model::Paragraph,
     control_index: usize,
@@ -213,9 +215,6 @@ pub(crate) fn b20_plan(
         return None;
     };
     let layer = picture_layer(pic)?;
-    if mixed_after_b20(para) {
-        return None;
-    }
     let placement = pic.placement.as_ref()?;
     Some(B20Plan {
         pos: FloatPos {
@@ -233,7 +232,7 @@ pub(crate) fn b20_plan(
 }
 
 /// Design row F2: an object that is not a B20-capable picture follows a B20-capable one.
-fn mixed_after_b20(para: &hwp_model::Paragraph) -> bool {
+pub(crate) fn mixed_after_b20(para: &hwp_model::Paragraph) -> bool {
     let mut seen_b20 = false;
     for control in &para.controls {
         let capable =

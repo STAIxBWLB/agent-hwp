@@ -1391,7 +1391,9 @@ fn layout_document_pages(
                     Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
                     _ => true,
                 });
-            let single_column = b20_single_column;
+            // Design row F2, decided once per paragraph: a paragraph where another object
+            // follows a B20-capable picture gets no anchor, so all its objects keep main.
+            let single_column = b20_single_column && !crate::gso::mixed_after_b20(para);
             let b20_anchor_at = |line_top: f32| {
                 single_column.then(|| crate::gso::AnchorCtx {
                     frames: crate::gso::FloatFrames {

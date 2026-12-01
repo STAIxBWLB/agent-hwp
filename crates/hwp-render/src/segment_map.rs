@@ -761,13 +761,28 @@ impl SegmentRecorder {
             std::collections::HashMap::new();
         for ranges in attached_by_uid.values() {
             for &(page, a, b) in ranges {
-                holes.entry(page).or_default().push((a, b));
+                if a < b {
+                    holes.entry(page).or_default().push((a, b));
+                }
             }
         }
+        // Sorted and merged per page, so each membership query is one binary search.
+        for ranges in holes.values_mut() {
+            ranges.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+            for &(a, b) in ranges.iter() {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            *ranges = merged;
+        }
         let in_hole = |page: usize, index: usize| {
-            holes
-                .get(&page)
-                .is_some_and(|h| h.iter().any(|&(a, b)| (a..b).contains(&index)))
+            holes.get(&page).is_some_and(|h| {
+                let next = h.partition_point(|&(a, _)| a <= index);
+                next > 0 && index < h[next - 1].1
+            })
         };
         // Direct children, so a paragraph's own character range excludes the glyphs of a table
         // laid out inside it: those belong to cell paragraphs and index a different string.
