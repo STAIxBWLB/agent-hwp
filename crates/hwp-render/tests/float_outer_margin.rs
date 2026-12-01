@@ -638,3 +638,186 @@ fn inline_table_wider_than_the_column_keeps_its_width() {
         "a floating grid stays clamped"
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+enum InlineContext {
+    Body,
+    Cell,
+    Box,
+}
+
+struct InlineGeometry {
+    leading: (f32, f32, f32),
+    grid: (f32, f32),
+    trailing: (f32, f32, f32),
+}
+
+fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> InlineGeometry {
+    use hwp_model::{CharShapeId, GenericControl, HwpChar, LineSeg, ParagraphList};
+
+    let before = if wraps { "WWWWWW" } else { "LL" };
+    let mut doc = hwp_convert::from_markdown(&format!("{before}RR\n"));
+    let fill = BorderFillId(doc.header.border_fills.len() as u16 + 1);
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let mut text = doc.sections[0].paragraphs[0].clone();
+    text.controls.clear();
+    text.chars = before
+        .chars()
+        .chain("RR".chars())
+        .map(HwpChar::Text)
+        .collect();
+    let margins = [1417, 567, 283, 283];
+    let mut table = if native {
+        let mut table = hwp5_table(3, 0, 1417, margins);
+        table.common_data[0] |= 1;
+        table.common_data[16..20].copy_from_slice(&2000i32.to_le_bytes());
+        table
+    } else {
+        let mut table = floating_table(3, 0, margins);
+        let placement = table.placement.as_mut().unwrap();
+        placement.treat_as_char = true;
+        placement.horz_offset = 1417;
+        table
+    };
+    table.cells[0].border_fill = fill;
+    text.controls.push(Control::Table(table));
+    text.chars.insert(
+        before.len(),
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        },
+    );
+    // A style boundary lets the baseline expose the right run's x even when it ignores the table.
+    let last_shape = doc.header.char_shapes[0].clone();
+    let right_shape = CharShapeId(doc.header.char_shapes.len() as u16);
+    doc.header.char_shapes.push(last_shape);
+    text.char_shape_runs = vec![(0, CharShapeId(0)), (before.len() as u32 + 8, right_shape)];
+    text.line_segs.clear();
+    if native {
+        text.line_segs.push(LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 2566,
+            text_height: 2566,
+            baseline_gap: 2181,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 30000,
+            flags: 0,
+        });
+    }
+    let host = &mut doc.sections[0].paragraphs[0];
+    host.chars.clear();
+    host.controls.clear();
+    host.line_segs.clear();
+    match context {
+        InlineContext::Body => *host = text,
+        InlineContext::Cell => {
+            let mut outer = floating_table(3, 0, [0; 4]);
+            outer.placement.as_mut().unwrap().treat_as_char = true;
+            outer.cells[0].height = HwpUnit(8000);
+            outer.cells[0].width = HwpUnit(30000);
+            outer.cells[0].paragraphs = vec![text];
+            host.controls.push(Control::Table(outer));
+        }
+        InlineContext::Box => {
+            let box_width = if wraps { 14500i32 } else { 30000 };
+            host.controls.push(Control::Generic(GenericControl {
+                ctrl_id: *b"gso ",
+                data: [1i32, 0, 0, box_width, 8000]
+                    .into_iter()
+                    .flat_map(i32::to_le_bytes)
+                    .collect(),
+                paragraph_lists: vec![ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: vec![text],
+                }],
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        }
+    }
+    let mut store = FontStore::new();
+    let mut warnings = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warnings);
+    let items = &list.pages[0].items;
+    let run = |label| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs { x, y, run } if run.text == label => Some((*x, *y, run.width_pt)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label} in {context:?}, native={native}"))
+    };
+    let grids: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                w,
+                fill: 0x00ff_0000,
+                ..
+            } => Some((*x, *w)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grids.len(), 1, "draw the inline table once");
+    InlineGeometry {
+        leading: run(before),
+        grid: grids[0],
+        trailing: run("RR"),
+    }
+}
+
+#[test]
+fn mixed_inline_table_advances_the_pen_in_body_cells_and_text_boxes() {
+    for context in [InlineContext::Body, InlineContext::Cell, InlineContext::Box] {
+        for native in [false, true] {
+            let InlineGeometry {
+                leading: (left, y, width),
+                grid: (grid, grid_width),
+                trailing: (right, right_y, _),
+            } = mixed_inline_table(context, native, false);
+            assert!(
+                (grid - left - width - 14.17).abs() < 0.01,
+                "{context:?}, native={native}: grid {grid} must follow the leading run ending at {}",
+                left + width
+            );
+            assert!((right - grid - grid_width - 5.67).abs() < 0.01);
+            assert!((right_y - y).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn a_mixed_inline_table_that_exceeds_the_line_remainder_wraps_as_a_unit() {
+    let InlineGeometry {
+        leading: (left, left_y, width),
+        grid: (grid, grid_width),
+        trailing: (right, right_y, _),
+    } = mixed_inline_table(InlineContext::Box, false, true);
+    assert!(
+        width + 14.17 + grid_width + 5.67 > 145.0,
+        "the table must exceed the remainder"
+    );
+    assert!(
+        right_y > left_y,
+        "the table and following run must move to a new line"
+    );
+    assert!((grid - left - 14.17).abs() < 0.01);
+    assert!((right - grid - grid_width - 5.67).abs() < 0.01);
+}

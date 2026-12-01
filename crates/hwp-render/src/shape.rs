@@ -228,6 +228,12 @@ pub enum InlineItem {
     Run(ShapedRun),
     /// A measured, non-splittable equation measured only for display layout.
     Equation(Box<crate::equation::EqBox>),
+    /// An inline table occupies one indivisible advance in a mixed text line.
+    Table {
+        width: f32,
+        height: f32,
+        start: u32,
+    },
     /// 다음 탭 위치까지 진행 (v1: 고정 간격)
     Tab,
     /// 강제 줄바꿈 (CharCtrl LINE_BREAK=10) — 같은 문단 안에서 줄을 나눈다(코드블록 등).
@@ -356,7 +362,7 @@ pub fn shape_range_notes(
     marks: &HashMap<u32, u32>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    shape_range_dynamic(store, doc, para, range, marks, None, false, warnings)
+    shape_range_dynamic(store, doc, para, range, marks, None, false, None, warnings)
 }
 
 /// `shape_range_notes` with page-aware automatic-number substitution.
@@ -383,6 +389,33 @@ pub(crate) fn shape_range_page(
         marks,
         page_number,
         measure_equations,
+        None,
+        warnings,
+    )
+}
+
+/// Shape a body or nested flow, with the eligible table at its source anchor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shape_range_flow(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &Paragraph,
+    range: (u32, u32),
+    marks: &HashMap<u32, u32>,
+    page_number: Option<u32>,
+    measure_equations: bool,
+    table: Option<(usize, f32, f32)>,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<InlineItem> {
+    shape_range_dynamic(
+        store,
+        doc,
+        para,
+        range,
+        marks,
+        page_number,
+        measure_equations,
+        table,
         warnings,
     )
 }
@@ -396,6 +429,7 @@ fn shape_range_dynamic(
     marks: &HashMap<u32, u32>,
     page_number: Option<u32>,
     measure_equations: bool,
+    table: Option<(usize, f32, f32)>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
     // 1. (문자모양, 언어) 경계로 텍스트 조각 수집
@@ -447,6 +481,26 @@ fn shape_range_dynamic(
                     if let Some(run) = note_mark_run(store, doc, para, pos, marks[ci]) {
                         items.push((pieces.len(), InlineItem::Run(run)));
                     }
+                }
+                HwpChar::ExtCtrl {
+                    ctrl_index: Some(ci),
+                    ..
+                } if table.is_some_and(|(index, _, _)| index == *ci as usize) => {
+                    let (_, width, height) = table.expect("matched the inline table");
+                    items.push((
+                        pieces.len(),
+                        InlineItem::Table {
+                            width,
+                            height,
+                            start: pos,
+                        },
+                    ));
+                    pieces.push(Piece {
+                        shape_id: shape_id_at(para, pos + w),
+                        lang: 0,
+                        text: String::new(),
+                        start: pos + w,
+                    });
                 }
                 HwpChar::ExtCtrl {
                     ctrl_id,
