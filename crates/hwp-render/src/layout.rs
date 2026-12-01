@@ -1162,6 +1162,7 @@ fn layout_document_pages(
                         &para.line_segs,
                         body_width,
                         body_bottom - body_top,
+                        &notes,
                     )
                 })
                 .flatten();
@@ -3200,6 +3201,7 @@ fn inline_table_in_text<'a>(
     saved_lines: &[hwp_model::LineSeg],
     width: f32,
     height_limit: f32,
+    notes: &[Note],
 ) -> Option<InlineTable<'a>> {
     let mut tables =
         para.controls
@@ -3229,6 +3231,16 @@ fn inline_table_in_text<'a>(
         text_before |= matches!(ch, HwpChar::Text(c) if !c.is_whitespace());
     }
     if !text_before || !chars.any(|ch| matches!(ch, HwpChar::Text(c) if !c.is_whitespace())) {
+        return None;
+    }
+    // B21 assigns notes to the block table and its fragments. The B18 mixed-line
+    // probe carries no nested notes, so keep that established path for these tables.
+    if !notes.is_empty()
+        && table
+            .cells
+            .iter()
+            .any(|cell| !footnote::collect_notes(&cell.paragraphs).is_empty())
+    {
         return None;
     }
     let left = inline_table_left_margin(table)?;
@@ -3301,6 +3313,9 @@ fn draw_inline_table(
         warnings,
         rec,
         measure_equations,
+        &[],
+        &mut Vec::new(),
+        &[],
     );
     rec.end_segment(page);
     bottom
@@ -6107,7 +6122,7 @@ fn layout_box_para_iter<'a>(
         let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
         let inline_table = match text_kind {
             BoxTextKind::Cell | BoxTextKind::TextBox => {
-                inline_table_in_text(doc, para, saved_lines, width, page.height_pt)
+                inline_table_in_text(doc, para, saved_lines, width, page.height_pt, notes)
             }
             BoxTextKind::Other => None,
         };
