@@ -645,6 +645,7 @@ enum InlineContext {
     Body,
     Cell,
     Box,
+    Header,
 }
 
 struct InlineGeometry {
@@ -652,7 +653,7 @@ struct InlineGeometry {
     grid: (f32, f32),
     trailing: (f32, f32, f32),
     grid_bottom: f32,
-    following_y: f32,
+    following_top: f32,
     outer_row_height: Option<f32>,
 }
 
@@ -792,14 +793,22 @@ fn mixed_inline_table_case(
             outer.cells[0].paragraphs = std::iter::once(text).chain(nested_tail).collect();
             host.controls.push(Control::Table(outer));
         }
-        InlineContext::Box => {
+        InlineContext::Box | InlineContext::Header => {
             let box_width = if wraps { 14500i32 } else { 30000 };
             host.controls.push(Control::Generic(GenericControl {
-                ctrl_id: *b"gso ",
-                data: [1i32, 0, 0, box_width, 8000]
-                    .into_iter()
-                    .flat_map(i32::to_le_bytes)
-                    .collect(),
+                ctrl_id: if matches!(context, InlineContext::Header) {
+                    *b"head"
+                } else {
+                    *b"gso "
+                },
+                data: if matches!(context, InlineContext::Header) {
+                    Vec::new()
+                } else {
+                    [1i32, 0, 0, box_width, 8000]
+                        .into_iter()
+                        .flat_map(i32::to_le_bytes)
+                        .collect()
+                },
                 paragraph_lists: vec![ParagraphList {
                     header_data: Vec::new(),
                     paragraphs: std::iter::once(text).chain(nested_tail).collect(),
@@ -848,7 +857,21 @@ fn mixed_inline_table_case(
         grid: (grids[0].0, grids[0].1),
         trailing: run("RR"),
         grid_bottom: grids[0].2,
-        following_y: run("AFTER").1,
+        following_top: items
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs { y, run, .. } if run.text == "AFTER" => {
+                    // Cacheless cells synthesize a saved-style line for AFTER. The body and
+                    // other boxes use the generic cacheless baseline instead.
+                    let synthesized_cell = matches!(context, InlineContext::Cell)
+                        && !native
+                        && matches!(case, InlineCase::TallGrid);
+                    let ascent = if synthesized_cell { 0.85 } else { 1.2 };
+                    Some(y - run.size_pt * ascent)
+                }
+                _ => None,
+            })
+            .expect("the following line is drawn"),
         outer_row_height: items.iter().find_map(|item| match item {
             Item::Rect {
                 h,
@@ -915,9 +938,9 @@ fn a_cacheless_cell_row_measures_the_inline_table_in_line_flow() {
 fn a_text_only_saved_line_keeps_following_content_below_the_table() {
     let geometry = mixed_inline_table(InlineContext::Body, true, false, true);
     assert!(
-        geometry.following_y >= geometry.grid_bottom,
-        "the following baseline {} must clear the grid bottom {}",
-        geometry.following_y,
+        geometry.following_top >= geometry.grid_bottom,
+        "the following line top {} must clear the grid bottom {}",
+        geometry.following_top,
         geometry.grid_bottom
     );
 }
@@ -929,9 +952,9 @@ fn the_next_paragraph_clears_the_drawn_grid_of_a_taller_inline_table() {
             let geometry =
                 mixed_inline_table_case(context, native, false, false, InlineCase::TallGrid);
             assert!(
-                geometry.following_y >= geometry.grid_bottom,
-                "{context:?}, native={native}: following baseline {} must clear the actual grid bottom {}",
-                geometry.following_y,
+                geometry.following_top >= geometry.grid_bottom,
+                "{context:?}, native={native}: following line top {} must clear the actual grid bottom {}",
+                geometry.following_top,
                 geometry.grid_bottom
             );
         }
@@ -953,4 +976,17 @@ fn a_blank_cacheless_cell_line_after_the_inline_table_adds_height() {
         added >= 5.99,
         "the trailing blank cell line must add its own height: {added}"
     );
+}
+
+#[test]
+fn mixed_header_table_keeps_block_placement() {
+    let geometry = mixed_inline_table(InlineContext::Header, false, false, false);
+    let (left, _, leading_width) = geometry.leading;
+    let (grid, _) = geometry.grid;
+    let (right, _, _) = geometry.trailing;
+    assert!(
+        (grid - left - 14.17).abs() < 0.01,
+        "the header grid must keep its block x: {grid} vs {left}"
+    );
+    assert!((right - left - leading_width).abs() < 0.01);
 }

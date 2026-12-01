@@ -3710,7 +3710,15 @@ fn layout_para_objects<'s>(
                         // it stopped.
                         Some(&mut *rec),
                         Some((control_index, range.start)),
-                        false,
+                        if columns.len() == 1
+                            && g.gso_shapes
+                                .first()
+                                .is_none_or(|shape| shape.kind == hwp_model::ShapeKind::Rect)
+                        {
+                            BoxTextKind::TextBox
+                        } else {
+                            BoxTextKind::Other
+                        },
                         measure_equations,
                         None,
                         notes,
@@ -3829,7 +3837,7 @@ fn layout_para_objects<'s>(
                             None,
                             Some(&mut *rec),
                             Some((control_index, 0)),
-                            false,
+                            BoxTextKind::Other,
                             false,
                             None,
                             notes,
@@ -3868,7 +3876,7 @@ fn layout_para_objects<'s>(
                                 None,
                                 Some(&mut *rec),
                                 Some((control_index, first)),
-                                false,
+                                BoxTextKind::Other,
                                 false,
                                 None,
                                 notes,
@@ -3946,7 +3954,11 @@ fn layout_para_objects<'s>(
                         None,
                         Some(&mut *rec),
                         Some((control_index, 0)),
-                        false,
+                        if g.ctrl_id == *b"rect" && source.kind == hwp_model::ShapeKind::Rect {
+                            BoxTextKind::TextBox
+                        } else {
+                            BoxTextKind::Other
+                        },
                         measure_equations,
                         None,
                         notes,
@@ -4915,7 +4927,7 @@ fn measure_table_rows(
                 None,
                 None,
                 None,
-                true,
+                BoxTextKind::Cell,
                 measure_cell_equations,
                 equation_caches.get(cell_index).and_then(Option::as_deref),
                 notes,
@@ -5733,7 +5745,7 @@ fn draw_table_cell_fragment(
             Some(cy + ch - mb),
             Some(rec),
             None,
-            true,
+            BoxTextKind::Cell,
             false,
             None,
             notes,
@@ -5874,7 +5886,7 @@ fn draw_table_rows(
             Some(cy + ch - mb),
             Some(rec),
             None,
-            true,
+            BoxTextKind::Cell,
             can_measure_cell_equations(
                 measure_equations,
                 cell,
@@ -5968,7 +5980,7 @@ fn layout_box_paragraphs(
         // to nothing. Cell measurement calls layout_box_para_iter directly with no recorder.
         None,
         None,
-        false,
+        BoxTextKind::Other,
         false,
         None,
         &[],
@@ -5984,6 +5996,13 @@ enum BoxParaSelection {
     All,
     Segments(std::ops::Range<usize>),
     Empty,
+}
+
+#[derive(Clone, Copy)]
+enum BoxTextKind {
+    Cell,
+    TextBox,
+    Other,
 }
 
 // Render-only cell caches are not serialized by synthesize_linesegs.
@@ -6056,11 +6075,12 @@ fn layout_box_para_iter<'a>(
     // the position, across all of its lists, of the first paragraph laid out here. `None`
     // records the paragraphs as a cell's.
     drawing: Option<(usize, usize)>,
-    cacheless_cells: bool,
+    text_kind: BoxTextKind,
     measure_equations: bool,
     adjusted_cache: Option<&[Vec<hwp_model::LineSeg>]>,
     notes: &[Note],
 ) -> f32 {
+    let cacheless_cells = matches!(text_kind, BoxTextKind::Cell);
     let mut content_bottom = origin_y;
     // Only flow-placed content raises this floor; saved cache positions stay authoritative.
     let mut flow_floor = origin_y;
@@ -6085,7 +6105,12 @@ fn layout_box_para_iter<'a>(
         }
         let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
         let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
-        let inline_table = inline_table_in_text(doc, para, saved_lines, width, page.height_pt);
+        let inline_table = match text_kind {
+            BoxTextKind::Cell | BoxTextKind::TextBox => {
+                inline_table_in_text(doc, para, saved_lines, width, page.height_pt)
+            }
+            BoxTextKind::Other => None,
+        };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let synthesized;
         let was_uncached = para.line_segs.is_empty();
@@ -7556,7 +7581,7 @@ mod cached_equation_flow_tests {
                 None,
                 None,
                 None,
-                true,
+                BoxTextKind::Cell,
                 true,
                 None,
                 &[],
