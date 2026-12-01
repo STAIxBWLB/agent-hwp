@@ -26,12 +26,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
 - Floating pictures keep their named position relations, alignment and wrap across HWP and
   HWPX, and paragraph-relative SQUARE pictures also keep their position flags and outer margins.
-  An HWP relation or alignment code with no HWPX name keeps the previous output without a report;
-  an unsupported wrap and flag or margin differences are reported with the new loss codes (see
-  the #633 and #705 entries below). A `--strict` `convert` or `edit` to `.hwpx` can now refuse a picture
-  2.1.1 accepted without a report, `new --from` refuses JSON IR with a relation or alignment
-  outside the named values, and a saved form-binding plan for a document with such a picture
-  needs fresh discovery ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
+  An HWP relation or alignment code with no HWPX name keeps the previous output, and that
+  fallback itself emits no loss code; an unsupported wrap (even on such a picture) and flag or
+  margin differences are reported with the new loss codes (see the #633 and #705 entries below).
+  A `--strict` `convert` or `edit` to `.hwpx` can now refuse a picture 2.1.1 accepted without a
+  report, and `new --from` refuses JSON IR with a relation or alignment outside the named values.
+  A saved form-binding plan for any document with a floating picture whose placement or settings
+  are now read needs fresh discovery, even when the file is unchanged ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
   [#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
 - `validate` fails an `.hwp` paragraph that has text but no paragraph-end character, and the HWP
   writer appends the missing character, so such input is written with different bytes. Hancom
