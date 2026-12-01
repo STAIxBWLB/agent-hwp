@@ -3785,7 +3785,10 @@ fn place_b20_picture(
         let (items, ch) = layout_caption_items(doc, store, page, cap, wrap, warnings);
         place_caption_items(&mut scratch, items, ch, cap, (x, y, w, h), wrap);
     }
-    layers.push(plan.layer, scratch.items, rec.current_owner());
+    // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
+    if !scratch.items.is_empty() {
+        layers.push(plan.layer, scratch.items, rec.current_owner());
+    }
     true
 }
 

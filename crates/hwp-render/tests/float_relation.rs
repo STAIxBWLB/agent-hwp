@@ -735,6 +735,46 @@ fn main_p18_after_a_table_splits_across_pages() {
 }
 
 #[test]
+fn main_p17_an_empty_first_cached_line_creates_no_anchor() {
+    // The first cached line holds no text (the next line starts at the same offset), so the
+    // line loop skips it before the anchor is made and the picture keeps main's placement.
+    let mut doc = document(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.line_segs = vec![cached_line(0), cached_line(1600)];
+    para.controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P17 empty first cached line keeps main: {img:?}"
+    );
+}
+
+#[test]
+fn main_p18_after_a_table_moves_whole_to_the_next_page() {
+    // An unsplittable table that does not fit the rest of page 1 moves whole to page 2; the
+    // picture after it in the same paragraph keeps main's placement.
+    let mut doc = document(31);
+    let mut t = table(25000);
+    t.attr = 0; // no page split: the table moves as one fragment
+    let host = &mut doc.sections[0].paragraphs[30];
+    host.controls.push(Control::Table(t));
+    host.controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        img[0].0 > 0,
+        "P18 setup: the table must move to the next page: {img:?}"
+    );
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P18 whole move keeps main: {img:?}"
+    );
+}
+
+#[test]
 fn main_p19_a_multi_column_section() {
     let mut doc = document(1);
     let para = &mut doc.sections[0].paragraphs[0];
@@ -982,6 +1022,63 @@ fn segments_c_a_bottom_aligned_captioned_picture_keeps_its_image_with_one_item_l
     let list = hwp_render::layout::layout_document(&bare, &mut store, &mut warns);
     assert_eq!(images(&list).len(), 1, "the image keeps the last item");
     assert!(warns.display_item_budget_exceeded(), "the caption runs out");
+}
+
+/// A native WMF with no drawing record: it draws no item.
+fn empty_wmf() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&9u16.to_le_bytes());
+    out.extend_from_slice(&0x0300u16.to_le_bytes());
+    out.extend_from_slice(&(((18 + 6) / 2) as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn z3_an_empty_behind_wmf_leaves_the_page_order_as_main() {
+    // A behind picture that draws nothing queues no layer entry, so the paragraph fills are
+    // not hoisted and the page equals the same page without the picture.
+    let base = with_background(with_body_tables(document(3)), 1, BG);
+    let mut with_pic = base.clone();
+    with_pic.sections[0].paragraphs[2]
+        .controls
+        .push(Control::Picture(picture(placement(
+            (PAGE, START),
+            (PAGE, START),
+            TextWrap::BehindText,
+        ))));
+    for stream in &mut with_pic.bin_streams {
+        if stream.name == "float-image" {
+            stream.data = empty_wmf();
+        }
+    }
+    let key = |list: &DisplayList| -> Vec<String> {
+        list.pages[0]
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Glyphs { x, y, .. } => format!("g {x} {y}"),
+                Item::Rect { x, y, w, h, fill } => format!("r {x} {y} {w} {h} {fill}"),
+                Item::Image { x, y, .. } => format!("i {x} {y}"),
+                other => format!("o {:?}", std::mem::discriminant(other)),
+            })
+            .collect()
+    };
+    let got = layout(&with_pic);
+    assert!(
+        images(&got).is_empty(),
+        "setup: the empty WMF draws no raster"
+    );
+    assert!(
+        !rect_indices(&got, 0, BG).is_empty(),
+        "setup: P1 draws its background"
+    );
+    assert_eq!(key(&got), key(&layout(&base)));
 }
 
 /// A minimal native WMF: window 200 x 100, one polyline stroke with the default pen.
