@@ -239,8 +239,8 @@ pub struct GsoPlacement {
     /// Filled by: the HWPX picture reader (`textWrap` start-tag attribute) and the HWP5 picture
     /// reader (object-common attribute bits 21-23). Charts, tables, equations and every
     /// synthesizing constructor leave the default. Used by: the HWP5 picture attribute
-    /// synthesis, the HWPX picture writer and the semantic signature (rule B20, #633). Layout
-    /// does not read it. Not serialized at its default, so JSON IR (and the form-plan structural
+    /// synthesis, the HWPX picture writer, the semantic signature and the render layout's B20
+    /// eligibility (`hwp-render` `gso::b20_plan`, rule B20, #633). Not serialized at its default, so JSON IR (and the form-plan structural
     /// fingerprint that hashes it) stays as before #633 for tables, charts and inline pictures.
     /// A floating picture's JSON changes anyway, because its placement is now read.
     #[serde(default, skip_serializing_if = "TextWrap::is_default")]
