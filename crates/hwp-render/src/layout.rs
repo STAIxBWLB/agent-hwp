@@ -2353,7 +2353,7 @@ struct PageLayers {
     front: Vec<LayerEntry>,
     behind: Vec<LayerEntry>,
     /// Indices of the paragraph background fills `draw_para_bg_slice` inserted on this page,
-    /// kept current under later inserts.
+    /// ascending and kept current under later inserts.
     bg_fills: Vec<usize>,
 }
 
@@ -2373,13 +2373,17 @@ impl PageLayers {
     }
 
     /// A paragraph background slice inserted `count` items (its fill) at `at` on this page.
+    /// Runs for every background slice of every page, B20 or not, so it touches only the
+    /// fills at or after `at` (none in the common append case), keeping the list sorted.
     fn bg_inserted(&mut self, at: usize, count: usize) {
-        for index in &mut self.bg_fills {
-            if *index >= at {
-                *index += count;
-            }
+        if count == 0 {
+            return;
         }
-        self.bg_fills.extend(at..at + count);
+        let p = self.bg_fills.partition_point(|&i| i < at);
+        for index in &mut self.bg_fills[p..] {
+            *index += count;
+        }
+        self.bg_fills.splice(p..p, at..at + count);
     }
 }
 
@@ -2399,8 +2403,8 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
     // The page is rebuilt once and the recorder remapped in one pass, so the flush stays
     // linear in the page however many fills and behind objects it holds.
     if !layers.behind.is_empty() {
-        bg_fills.sort_unstable();
-        bg_fills.dedup();
+        // `bg_inserted` keeps the list sorted and distinct; this only drops stale indices.
+        debug_assert!(bg_fills.windows(2).all(|w| w[0] < w[1]));
         let len = page.items.len();
         bg_fills.retain(|&i| i < len);
         let owners = rec.owners_at(&bg_fills, len);
@@ -3699,27 +3703,18 @@ fn place_b20_picture(
     rec: &SegmentRecorder,
 ) -> bool {
     let (w, h) = (pic.width.to_pt() as f32, pic.height.to_pt() as f32);
-    // The image is charged before its caption is laid out, as main's picture arm emits the
-    // image before a bottom caption: with one display item left the picture survives and the
-    // caption is what the budget drops. A WMF draws its own items at the resolved origin, so it
-    // is charged where it is drawn.
-    let untransformed = pic.flip == 0
-        && pic.rotation.unwrap_or(0.0) == 0.0
-        && pic.brightness == 0
-        && pic.contrast == 0;
-    let wmf_candidate = untransformed && crate::wmf::is_wmf(bytes);
-    if !wmf_candidate && !warnings.charge_display_items(1) {
-        return false;
-    }
-    let caption = pic.caption.as_ref().map(|cap| {
+    // The picture's own items come before its bottom caption's, as in main's picture arm, so
+    // a nearly exhausted display-item budget drops the caption, not the picture. Bottom and
+    // center alignment need the caption height first, so the caption is measured on a scratch
+    // accumulator (its budget and warnings are discarded) and laid out for real after the
+    // picture is drawn.
+    let caption_height = pic.caption.as_ref().map_or(0.0, |cap| {
+        let mut measure = RenderIssueAccumulator::new();
         let wrap = caption_wrap_pt(cap, w);
-        let laid = layout_caption_items(doc, store, page, cap, wrap, warnings);
-        (cap, wrap, laid)
+        let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
+        cap.gap as f32 / 100.0 + ch
     });
-    let extent = h + caption
-        .as_ref()
-        .map_or(0.0, |(cap, _, laid)| cap.gap as f32 / 100.0 + laid.1);
-    let (x, y) = crate::gso::resolve_float_origin(&plan.pos, (w, extent), &plan.frames);
+    let (x, y) = crate::gso::resolve_float_origin(&plan.pos, (w, h + caption_height), &plan.frames);
     if pic.effect_flags != 0 {
         warnings.push(
             RenderIssueCode::PictureEffectsUnsupported,
@@ -3732,12 +3727,16 @@ fn place_b20_picture(
         items: Vec::new(),
     };
     // The same drawing as main's picture arm, at the resolved origin.
-    let wmf_handled = wmf_candidate
+    let untransformed = pic.flip == 0
+        && pic.rotation.unwrap_or(0.0) == 0.0
+        && pic.brightness == 0
+        && pic.contrast == 0;
+    let wmf_handled = untransformed
+        && crate::wmf::is_wmf(bytes)
         && crate::wmf::draw_wmf(bytes, x, y, w, h, pic.crop, &mut scratch, store, warnings)
             != crate::wmf::WmfOutcome::Fallback;
     if !wmf_handled {
-        // A WMF that fell back to the raster image is charged here; any other image already was.
-        if wmf_candidate && !warnings.charge_display_items(1) {
+        if !warnings.charge_display_items(1) {
             return false;
         }
         scratch.items.push(Item::Image {
@@ -3753,7 +3752,9 @@ fn place_b20_picture(
             contrast: pic.contrast,
         });
     }
-    if let Some((cap, wrap, (items, ch))) = caption {
+    if let Some(cap) = pic.caption.as_ref() {
+        let wrap = caption_wrap_pt(cap, w);
+        let (items, ch) = layout_caption_items(doc, store, page, cap, wrap, warnings);
         place_caption_items(&mut scratch, items, ch, cap, (x, y, w, h), wrap);
     }
     layers.push(plan.layer, scratch.items, rec.current_owner());
@@ -11944,5 +11945,27 @@ mod inline_table_anchor_cursor_tests {
             moved_by_the_table,
             "no filler count moved the table whole while its text line would have fit"
         );
+    }
+}
+
+#[cfg(test)]
+mod page_layers_tests {
+    use super::*;
+
+    #[test]
+    fn bg_inserted_appends_and_shifts_only_the_fills_at_or_after_the_insert() {
+        let mut layers = PageLayers::default();
+        // The common case: each slice appends after the earlier ones.
+        layers.bg_inserted(2, 1);
+        layers.bg_inserted(5, 2);
+        assert_eq!(layers.bg_fills, vec![2, 5, 6]);
+        // An insert before existing fills shifts them and keeps the list sorted.
+        layers.bg_inserted(3, 2);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 7, 8]);
+        // An insert at a fill's own index pushes that fill right.
+        layers.bg_inserted(2, 1);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
+        layers.bg_inserted(0, 0);
+        assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
     }
 }

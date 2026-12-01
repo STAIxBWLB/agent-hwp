@@ -947,6 +947,94 @@ fn segments_c_a_captioned_picture_keeps_its_image_before_its_caption() {
     );
 }
 
+/// A minimal native WMF: window 200 x 100, one polyline stroke with the default pen.
+fn stroke_wmf() -> Vec<u8> {
+    let mut recs = Vec::new();
+    let mut rec = |func: u16, params: &[i16]| {
+        recs.extend_from_slice(&(3 + params.len() as u32).to_le_bytes());
+        recs.extend_from_slice(&func.to_le_bytes());
+        for p in params {
+            recs.extend_from_slice(&p.to_le_bytes());
+        }
+    };
+    rec(0x020B, &[0, 0]); // SetWindowOrg
+    rec(0x020C, &[100, 200]); // SetWindowExt (y, x)
+    rec(0x0325, &[2, 10, 10, 190, 90]); // Polyline, two points
+    let mut out = Vec::new();
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&9u16.to_le_bytes());
+    out.extend_from_slice(&0x0300u16.to_le_bytes());
+    out.extend_from_slice(&(((18 + recs.len() + 6) / 2) as u32).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&recs);
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn segments_c_a_captioned_wmf_keeps_its_stroke_before_its_caption() {
+    // A native WMF draws its own items. As on main they come before the bottom caption's, so
+    // the smallest display-item limit that draws the stroke does not grow with a caption.
+    fn first_limit_with_stroke(doc: &Document) -> usize {
+        (1..=4096)
+            .find(|&limit| {
+                let mut store = FontStore::new_isolated();
+                let mut warns = RenderIssueAccumulator::new();
+                warns.set_display_item_limit(limit);
+                let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
+                list.pages
+                    .iter()
+                    .any(|p| p.items.iter().any(|i| matches!(i, Item::Path { .. })))
+            })
+            .expect("the stroke draws under some limit")
+    }
+    let mut bare = with_pictures(1, 0, vec![front((PAGE, START), (PAGE, START))]);
+    for stream in &mut bare.bin_streams {
+        if stream.name == "float-image" {
+            stream.data = stroke_wmf();
+        }
+    }
+    let mut captioned = bare.clone();
+    captioned.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let fill = BorderFillId(captioned.header.border_fills.len() as u16);
+    let mut cap = caption(CaptionSide::Bottom, 850);
+    let mut t = table(2000);
+    t.border_fill = fill;
+    t.cells[0].border_fill = fill;
+    cap.paragraphs[0].controls.push(Control::Table(t));
+    let Control::Picture(pic) = captioned.sections[0].paragraphs[0]
+        .controls
+        .last_mut()
+        .unwrap()
+    else {
+        unreachable!("with_pictures pushes the picture last")
+    };
+    pic.caption = Some(cap);
+    let paths = |doc: &Document| {
+        layout(doc).pages[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count()
+    };
+    assert!(paths(&bare) > 0, "setup: the WMF draws a stroke");
+    assert!(
+        layout(&captioned).pages[0].items.len() > layout(&bare).pages[0].items.len(),
+        "setup: the caption draws items"
+    );
+    assert_eq!(
+        first_limit_with_stroke(&captioned),
+        first_limit_with_stroke(&bare),
+        "the caption must not take the WMF's display items"
+    );
+}
+
 /// A paragraph background (solid `color`) for paragraph `at`.
 fn with_background(mut doc: Document, at: usize, color: u32) -> Document {
     doc.header.border_fills.push(hwp_model::BorderFill {
