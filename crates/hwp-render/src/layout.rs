@@ -28,7 +28,7 @@ use crate::fonts::FontStore;
 use crate::footnote::{self, Note};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 use crate::segment_map::{SegmentMap, SegmentRecorder};
-use crate::shape::{InlineItem, shape_range_page};
+use crate::shape::{InlineItem, shape_range_flow, shape_range_page};
 use crate::tab::TabStop;
 
 /// Work and memory budgets applied before certification layout begins.
@@ -1154,6 +1154,21 @@ fn layout_document_pages(
         let mut list_state = crate::list::ListState::default();
 
         for (para_index, para) in section.paragraphs.iter().enumerate() {
+            let inline_table = (col_count == 1)
+                .then(|| {
+                    inline_table_in_text(
+                        doc,
+                        store,
+                        &page,
+                        para,
+                        &para.line_segs,
+                        body_width,
+                        body_bottom - body_top,
+                        &notes,
+                    )
+                })
+                .flatten();
+            let inline_shape = inline_table.as_ref().map(InlineTable::shape);
             skipped_controls += para
                 .controls
                 .iter()
@@ -1335,7 +1350,7 @@ fn layout_document_pages(
                         + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
                 } else {
                     let end = para.wchar_len();
-                    let mut items = shape_range_page(
+                    let mut items = shape_range_flow(
                         store,
                         doc,
                         para,
@@ -1343,6 +1358,7 @@ fn layout_document_pages(
                         &marks,
                         page_numbers.visible_number(),
                         measure_equations,
+                        inline_shape,
                         warnings,
                     );
                     crate::shape::apply_link_style(&mut items, &links);
@@ -1429,13 +1445,15 @@ fn layout_document_pages(
                     if let Some(first) = lines.first_mut() {
                         first.start = 0;
                     }
-                    let extra = reserve_equation_lines(&mut scratch, &mut lines, max_size);
+                    let extra = reserve_inline_lines(&mut scratch, &mut lines, max_size);
                     let total_items = scratch.items.len();
                     // `place_wrapped` keeps advancing the baseline after `charge_display_items`
                     // stops accepting items, so a truncated wrap ends in a run of lines that
                     // carry nothing. Planning a page for each of those emits blank pages.
                     while lines.len() > 1
-                        && lines.last().is_some_and(|line| line.start >= total_items)
+                        && lines
+                            .last()
+                            .is_some_and(|line| line.start >= total_items && line.table_x.is_none())
                     {
                         lines.pop();
                     }
@@ -1505,6 +1523,7 @@ fn layout_document_pages(
                     para_split = plan.iter().any(|&(_, _, opens)| opens.is_some());
                     let mut src = scratch.items.into_iter();
                     let mut page_budget_spent = false;
+                    let mut grid_bottom = 0.0f32;
                     for (i, &(start_item, dy, opens_page)) in plan.iter().enumerate() {
                         let end = plan.get(i + 1).map_or(total_items, |next| next.0);
                         if let Some(cut) = opens_page {
@@ -1538,6 +1557,7 @@ fn layout_document_pages(
                                 page_budget_spent = true;
                                 break;
                             }
+                            grid_bottom = 0.0;
                             prev_v_pos = -1;
                             col_band = 0;
                             // The continuation is real flow on the new page: a later explicit
@@ -1551,6 +1571,19 @@ fn layout_document_pages(
                                 translate_item(item, 0.0, dy)
                             });
                         }
+                        if let (Some(table), Some(x)) = (&inline_table, lines[i].table_x) {
+                            grid_bottom = draw_inline_table(
+                                doc,
+                                store,
+                                &mut page,
+                                table,
+                                x,
+                                lines[i].baseline + dy - lines[i].ascent(max_size),
+                                warnings,
+                                rec,
+                                measure_equations,
+                            );
+                        }
                     }
                     if page_budget_spent {
                         // The returned pages carry content whose provenance was recorded;
@@ -1559,7 +1592,7 @@ fn layout_document_pages(
                         return DisplayList { pages };
                     }
                     let last_dy = plan.last().map_or(0.0, |&(_, dy, _)| dy);
-                    let text_bottom = last_y + last_dy + descent + extra;
+                    let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
                     if equation_wraps {
@@ -1613,6 +1646,7 @@ fn layout_document_pages(
                         rec,
                         measure_equations,
                         &notes,
+                        inline_table.as_ref().map(|table| table.index),
                     );
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
@@ -1805,7 +1839,7 @@ fn layout_document_pages(
                 let note_end = para_foot_notes.partition_point(|&(offset, _)| offset < line_end);
                 page_notes.extend(para_foot_notes.drain(..note_end).map(|(_, note)| note));
 
-                let mut items = shape_range_page(
+                let mut items = shape_range_flow(
                     store,
                     doc,
                     para,
@@ -1813,6 +1847,7 @@ fn layout_document_pages(
                     &marks,
                     page_numbers.visible_number(),
                     has_inline_equation,
+                    inline_shape,
                     warnings,
                 );
                 // The next saved line already accounts for a terminal hard break. On the
@@ -1911,6 +1946,7 @@ fn layout_document_pages(
                 } else {
                     f32::INFINITY
                 };
+                let mut lines = Vec::new();
                 let last_y = place_wrapped(
                     &mut page,
                     items,
@@ -1922,11 +1958,29 @@ fn layout_document_pages(
                     &tabs,
                     0.0, // The line offset is already included in x.
                     &doc.header.border_fills,
-                    None,
+                    inline_shape.map(|_| &mut lines),
                     warnings,
                     None,
                 );
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
+                if let Some(table) = &inline_table {
+                    for line in &lines {
+                        if let Some(x) = line.table_x {
+                            let bottom = draw_inline_table(
+                                doc,
+                                store,
+                                &mut page,
+                                table,
+                                x,
+                                line.baseline - baseline_gap_pt,
+                                warnings,
+                                rec,
+                                measure_equations,
+                            );
+                            content_bottom = content_bottom.max(bottom);
+                        }
+                    }
+                }
             }
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
@@ -1960,6 +2014,7 @@ fn layout_document_pages(
                 rec,
                 measure_equations,
                 &notes,
+                inline_table.as_ref().map(|table| table.index),
             );
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
@@ -3126,6 +3181,181 @@ fn inline_table_left_margin(table: &Table) -> Option<f32> {
     Some(f32::from(left) / 100.0)
 }
 
+/// B18 (#674): the measured mixed paragraph has one inline table between text runs.
+struct InlineTable<'a> {
+    index: usize,
+    table: &'a Table,
+    width: f32,
+    height: f32,
+    left: f32,
+    top: f32,
+}
+
+impl InlineTable<'_> {
+    fn shape(&self) -> (usize, f32, f32) {
+        (self.index, self.width, self.height)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inline_table_in_text<'a>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &'a Paragraph,
+    saved_lines: &[hwp_model::LineSeg],
+    width: f32,
+    height_limit: f32,
+    notes: &[Note],
+) -> Option<InlineTable<'a>> {
+    let mut tables =
+        para.controls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, control)| match control {
+                Control::Table(table) => Some((index, table)),
+                _ => None,
+            });
+    let (index, table) = tables.next()?;
+    if tables.next().is_some()
+        || table.caption.is_some()
+        || crate::shape::has_unsized_inline_equation(para)
+        || table.rows != 1
+        || table.cells.is_empty()
+        || table.cells.iter().any(|cell| {
+            cell.row_span != 1
+                || cell.row != 0
+                || cell.col >= table.cols.max(1)
+                || cell
+                    .paragraphs
+                    .iter()
+                    .any(crate::shape::has_unsized_inline_equation)
+        })
+    {
+        return None;
+    }
+    let mut chars = para.chars.iter();
+    let mut text_before = false;
+    let mut anchor = 0u32;
+    for ch in chars.by_ref() {
+        if matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if *i as usize == index) {
+            break;
+        }
+        anchor = anchor.saturating_add(ch.wchar_width());
+        text_before |= matches!(ch, HwpChar::Text(c) if !c.is_whitespace());
+    }
+    if !text_before || !chars.any(|ch| matches!(ch, HwpChar::Text(c) if !c.is_whitespace())) {
+        return None;
+    }
+    // B21 assigns notes to the block table and its fragments. The B18 mixed-line
+    // probe carries no nested notes, so keep that established path for these tables.
+    if !notes.is_empty()
+        && table
+            .cells
+            .iter()
+            .any(|cell| !footnote::collect_notes(&cell.paragraphs).is_empty())
+    {
+        return None;
+    }
+    let left = inline_table_left_margin(table)?;
+    let right = if let Some(placement) = &table.placement {
+        placement.out_margins[1]
+    } else {
+        u16::from_le_bytes(table.common_data.get(26..28)?.try_into().ok()?)
+    };
+    let (height, top, bottom) = crate::lineseg::inline_table_object_extent(table)?;
+    if height <= 0 {
+        return None;
+    }
+    let columns = table_col_widths(table, usize::from(table.cols.max(1)), 0.0);
+    let advance = columns.iter().sum::<f32>() + left + f32::from(right) / 100.0;
+    let geom = para_geometry(doc, para);
+    if advance > width - geom.left - geom.right {
+        return None;
+    }
+    let row_height = table
+        .cells
+        .iter()
+        .filter(|cell| cell.row == 0)
+        .map(|cell| cell.height.to_pt() as f32)
+        .fold(0.0, f32::max);
+    let (grid_heights, _, _) = measure_table_rows(
+        doc,
+        store,
+        page,
+        table,
+        &columns,
+        &[true],
+        vec![if row_height > 0.0 { row_height } else { 18.0 }],
+        false,
+        &[],
+        &[],
+    );
+    let grid_height = grid_heights[0].max(height as f32 / 100.0);
+    let height = grid_height + (top + bottom) as f32 / 100.0;
+    // Saved geometry stays authoritative only if the anchor line can contain the
+    // measured grid. Text-only caches and smaller stored lines keep block flow.
+    if !saved_lines.is_empty()
+        && !saved_lines
+            .iter()
+            .rfind(|line| line.text_start <= anchor)
+            .is_some_and(|line| line.line_height as f32 / 100.0 + 0.001 >= height)
+    {
+        return None;
+    }
+    if height > height_limit {
+        return None;
+    }
+    Some(InlineTable {
+        index,
+        table,
+        width: advance,
+        height,
+        left,
+        top: top as f32 / 100.0,
+    })
+}
+
+/// The 2266 HU mixed anchor lines in C-F have a 1926 HU baseline gap.
+fn table_baseline_gap(height: f32) -> f32 {
+    (height * 85.0).round() / 100.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_table(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &mut PageList,
+    table: &InlineTable<'_>,
+    x: f32,
+    line_top: f32,
+    warnings: &mut RenderIssueAccumulator,
+    rec: &mut SegmentRecorder,
+    measure_equations: bool,
+) -> f32 {
+    rec.begin_table(table.index, table.table, page);
+    let (bottom, _, _, _, _) = layout_table(
+        doc,
+        store,
+        page,
+        table.table,
+        x + table.left,
+        line_top + table.top,
+        table.width,
+        None,
+        None,
+        None,
+        warnings,
+        rec,
+        measure_equations,
+        &[],
+        &mut Vec::new(),
+        &[],
+    );
+    rec.end_segment(page);
+    bottom
+}
+
 /// A text box's line box inside its frame (rule B19, #672): the left offset and width in pt
 /// after removing the left and right text margins (HWPUNIT). Hancom PDFs of
 /// `corpus/hancom-repro/issue-672/textbox.hwpx` (margins 283x4, 1417/567, 283/2834, 0x4) put
@@ -3194,6 +3424,7 @@ fn layout_para_objects<'s>(
     rec: &mut SegmentRecorder,
     measure_equations: bool,
     notes: &'s [Note<'s>],
+    inline_table_index: Option<usize>,
 ) -> (f32, bool, bool, f32) {
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
@@ -3216,6 +3447,7 @@ fn layout_para_objects<'s>(
             Control::Generic(generic) if generic.ctrl_id == *b"bokm" => {
                 rec.bookmark(control_index, generic, para);
             }
+            Control::Table(_) if inline_table_index == Some(control_index) => {}
             Control::Table(table) => {
                 let mut first_page_notes = Vec::new();
                 let mut final_page_notes = Vec::new();
@@ -3528,7 +3760,11 @@ fn layout_para_objects<'s>(
                         // it stopped.
                         Some(&mut *rec),
                         Some((control_index, range.start)),
-                        false,
+                        if columns.len() == 1 && crate::shape_draw::native_rectangle_text_box(g) {
+                            BoxTextKind::TextBox
+                        } else {
+                            BoxTextKind::Other
+                        },
                         measure_equations,
                         None,
                         notes,
@@ -3647,7 +3883,7 @@ fn layout_para_objects<'s>(
                             None,
                             Some(&mut *rec),
                             Some((control_index, 0)),
-                            false,
+                            BoxTextKind::Other,
                             false,
                             None,
                             notes,
@@ -3686,7 +3922,7 @@ fn layout_para_objects<'s>(
                                 None,
                                 Some(&mut *rec),
                                 Some((control_index, first)),
-                                false,
+                                BoxTextKind::Other,
                                 false,
                                 None,
                                 notes,
@@ -3764,7 +4000,11 @@ fn layout_para_objects<'s>(
                         None,
                         Some(&mut *rec),
                         Some((control_index, 0)),
-                        false,
+                        if g.ctrl_id == *b"rect" && source.kind == hwp_model::ShapeKind::Rect {
+                            BoxTextKind::TextBox
+                        } else {
+                            BoxTextKind::Other
+                        },
                         measure_equations,
                         None,
                         notes,
@@ -4097,7 +4337,7 @@ fn reflow_equation_cell_lines(
         Some(&mut lines),
         &mut warnings,
     );
-    reserve_equation_lines(&mut scratch, &mut lines, size);
+    reserve_inline_lines(&mut scratch, &mut lines, size);
     let hu = |pt: f32| (pt * 100.0).round() as i32;
     lines
         .iter()
@@ -4733,7 +4973,7 @@ fn measure_table_rows(
                 None,
                 None,
                 None,
-                true,
+                BoxTextKind::Cell,
                 measure_cell_equations,
                 equation_caches.get(cell_index).and_then(Option::as_deref),
                 notes,
@@ -5551,7 +5791,7 @@ fn draw_table_cell_fragment(
             Some(cy + ch - mb),
             Some(rec),
             None,
-            true,
+            BoxTextKind::Cell,
             false,
             None,
             notes,
@@ -5692,7 +5932,7 @@ fn draw_table_rows(
             Some(cy + ch - mb),
             Some(rec),
             None,
-            true,
+            BoxTextKind::Cell,
             can_measure_cell_equations(
                 measure_equations,
                 cell,
@@ -5786,7 +6026,7 @@ fn layout_box_paragraphs(
         // to nothing. Cell measurement calls layout_box_para_iter directly with no recorder.
         None,
         None,
-        false,
+        BoxTextKind::Other,
         false,
         None,
         &[],
@@ -5802,6 +6042,13 @@ enum BoxParaSelection {
     All,
     Segments(std::ops::Range<usize>),
     Empty,
+}
+
+#[derive(Clone, Copy)]
+enum BoxTextKind {
+    Cell,
+    TextBox,
+    Other,
 }
 
 // Render-only cell caches are not serialized by synthesize_linesegs.
@@ -5874,11 +6121,12 @@ fn layout_box_para_iter<'a>(
     // the position, across all of its lists, of the first paragraph laid out here. `None`
     // records the paragraphs as a cell's.
     drawing: Option<(usize, usize)>,
-    cacheless_cells: bool,
+    text_kind: BoxTextKind,
     measure_equations: bool,
     adjusted_cache: Option<&[Vec<hwp_model::LineSeg>]>,
     notes: &[Note],
 ) -> f32 {
+    let cacheless_cells = matches!(text_kind, BoxTextKind::Cell);
     let mut content_bottom = origin_y;
     // Only flow-placed content raises this floor; saved cache positions stay authoritative.
     let mut flow_floor = origin_y;
@@ -5901,15 +6149,31 @@ fn layout_box_para_iter<'a>(
                 None => rec.begin_cell_paragraph(para_index, para, page),
             }
         }
+        let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
+        let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
+        let inline_table = match text_kind {
+            BoxTextKind::Cell | BoxTextKind::TextBox => inline_table_in_text(
+                doc,
+                store,
+                page,
+                para,
+                saved_lines,
+                width,
+                page.height_pt,
+                notes,
+            ),
+            BoxTextKind::Other => None,
+        };
+        let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let synthesized;
         let was_uncached = para.line_segs.is_empty();
         // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
         // geometry is outside the measured body/cell cases.
         let measure_equations = measure_equations && (cacheless_cells || was_uncached);
-        let line_segs = if let Some(lines) = adjusted_cache.and_then(|lines| lines.get(para_index))
-        {
+        let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
         } else if synthesize_uncached
+            && inline_table.is_none()
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
@@ -5958,7 +6222,7 @@ fn layout_box_para_iter<'a>(
                 }
             } else {
                 let end = para.wchar_len();
-                let items = shape_range_page(
+                let items = shape_range_flow(
                     store,
                     doc,
                     para,
@@ -5966,6 +6230,7 @@ fn layout_box_para_iter<'a>(
                     &marks,
                     page_number,
                     measure_equations,
+                    inline_shape,
                     warnings,
                 );
                 let max_size = items_max_size(&items).unwrap_or(10.0);
@@ -6000,8 +6265,8 @@ fn layout_box_para_iter<'a>(
                     .get(para.para_shape.0 as usize)
                     .map_or(1, |p| p.alignment());
                 let mut lines = Vec::new();
-                let record_lines =
-                    measure_equations && crate::shape::has_unsized_inline_equation(para);
+                let record_lines = inline_table.is_some()
+                    || (measure_equations && crate::shape::has_unsized_inline_equation(para));
                 let last_y = place_cacheless_paragraph(
                     page,
                     items,
@@ -6023,8 +6288,27 @@ fn layout_box_para_iter<'a>(
                 {
                     first.start = marker_start;
                 }
-                let extra = reserve_equation_lines(page, &mut lines, max_size);
+                let extra = reserve_inline_lines(page, &mut lines, max_size);
                 content_bottom = last_y + max_size * 0.4 + extra + geom.spacing_bottom;
+                if let Some(table) = &inline_table {
+                    let mut disabled = SegmentRecorder::disabled();
+                    for line in &lines {
+                        if let Some(x) = line.table_x {
+                            let bottom = draw_inline_table(
+                                doc,
+                                store,
+                                page,
+                                table,
+                                x,
+                                line.baseline - line.ascent(max_size),
+                                warnings,
+                                rec.as_deref_mut().unwrap_or(&mut disabled),
+                                measure_equations,
+                            );
+                            content_bottom = content_bottom.max(bottom);
+                        }
+                    }
+                }
             }
             // Uncached paragraphs use flow layout; raise the floor so later cached paragraphs cannot overlap.
             flow_floor = flow_floor.max(content_bottom);
@@ -6107,7 +6391,7 @@ fn layout_box_para_iter<'a>(
                     );
                     continue;
                 }
-                let mut items = shape_range_page(
+                let mut items = shape_range_flow(
                     store,
                     doc,
                     para,
@@ -6115,6 +6399,7 @@ fn layout_box_para_iter<'a>(
                     &marks,
                     page_number,
                     measure_equations,
+                    inline_shape,
                     warnings,
                 );
                 fit_cached_equations(&mut items, gap_pt, seg.line_height as f32 / 100.0 - gap_pt);
@@ -6183,6 +6468,7 @@ fn layout_box_para_iter<'a>(
                     .max(seg.line_height) as f32
                     / 100.0;
 
+                let mut lines = Vec::new();
                 let last_y = place_wrapped(
                     page,
                     items,
@@ -6194,15 +6480,35 @@ fn layout_box_para_iter<'a>(
                     &tabs,
                     0.0, // The line offset is already included in x.
                     &doc.header.border_fills,
-                    None,
+                    inline_shape.map(|_| &mut lines),
                     warnings,
                     None,
                 );
-                content_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
+                let text_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
+                content_bottom = text_bottom;
+                if let Some(table) = &inline_table {
+                    let mut disabled = SegmentRecorder::disabled();
+                    for line in &lines {
+                        if let Some(x) = line.table_x {
+                            let bottom = draw_inline_table(
+                                doc,
+                                store,
+                                page,
+                                table,
+                                x,
+                                line.baseline - gap_pt,
+                                warnings,
+                                rec.as_deref_mut().unwrap_or(&mut disabled),
+                                measure_equations,
+                            );
+                            content_bottom = content_bottom.max(bottom);
+                        }
+                    }
+                }
                 // If our wrapping extends below the saved line (such as additional wrapping within
                 // a single-segment paragraph), raise the flow floor to prevent later cache overlap.
                 // Multiple segments use wrap_width=INFINITY, so last_y == baseline_y and the floor stays unchanged.
-                if last_y > baseline_y {
+                if last_y > baseline_y || content_bottom > text_bottom {
                     flow_floor = flow_floor.max(content_bottom);
                 }
             }
@@ -6241,6 +6547,7 @@ fn layout_box_para_iter<'a>(
                 },
                 measure_equations,
                 notes,
+                inline_table.as_ref().map(|table| table.index),
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {
@@ -6263,6 +6570,11 @@ fn layout_box_para_iter<'a>(
                 uncached_next_v = last
                     .v_pos
                     .saturating_add(crate::lineseg::paragraph_metrics(doc, para).advance);
+            } else if inline_table.is_some() {
+                // The mixed paragraph used generic wrapping. Its measured bottom
+                // is the start of the next uncached line, including a blank line.
+                let bottom = ((content_bottom - origin_y) * 100.0).round() as i32;
+                uncached_next_v = uncached_next_v.max(v_origin.saturating_add(bottom));
             }
         }
     }
@@ -6613,6 +6925,7 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
         match &items[idx] {
             InlineItem::Run(run) => x += run.width_pt,
             InlineItem::Equation(eq) => x += eq.width,
+            InlineItem::Table { width, .. } => x += width,
             InlineItem::Tab => {
                 let (position, stop) = crate::tab::next_tab_at(tabs, x, TAB_INTERVAL_PT);
                 x = match stop {
@@ -6646,7 +6959,10 @@ fn items_max_size(items: &[InlineItem]) -> Option<f32> {
         .iter()
         .filter_map(|i| match i {
             InlineItem::Run(r) => Some(r.size_pt),
-            InlineItem::Tab | InlineItem::LineBreak(_) | InlineItem::Equation(_) => None,
+            InlineItem::Tab
+            | InlineItem::LineBreak(_)
+            | InlineItem::Equation(_)
+            | InlineItem::Table { .. } => None,
         })
         .reduce(f32::max)
 }
@@ -7318,7 +7634,7 @@ mod cached_equation_flow_tests {
                 None,
                 None,
                 None,
-                true,
+                BoxTextKind::Cell,
                 true,
                 None,
                 &[],
@@ -7661,8 +7977,9 @@ struct WrappedLine {
     start: usize,
     source_start: Option<u32>,
     baseline: f32,
-    equation_ascent: f32,
-    equation_descent: f32,
+    object_ascent: f32,
+    object_descent: f32,
+    table_x: Option<f32>,
 }
 
 impl WrappedLine {
@@ -7671,36 +7988,37 @@ impl WrappedLine {
             start,
             source_start: None,
             baseline,
-            equation_ascent: 0.0,
-            equation_descent: 0.0,
+            object_ascent: 0.0,
+            object_descent: 0.0,
+            table_x: None,
         }
     }
 
     fn ascent(&self, text_size: f32) -> f32 {
-        (text_size * 1.2).max(self.equation_ascent)
+        (text_size * 1.2).max(self.object_ascent)
     }
 
     fn descent(&self, text_size: f32) -> f32 {
-        (text_size * 0.4).max(self.equation_descent)
+        (text_size * 0.4).max(self.object_descent)
     }
 }
 
-/// Keep the normal text band, then add only the space individual equations need. An extra
+/// Keep the normal text band, then add only the space inline objects need. An extra
 /// descent moves following lines, while an extra ascent moves its own line and those after it.
-fn reserve_equation_lines(page: &mut PageList, lines: &mut [WrappedLine], text_size: f32) -> f32 {
+fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_size: f32) -> f32 {
     let mut added = 0.0;
     let mut previous_bottom = 0.0;
-    let mut previous_has_equation = false;
+    let mut previous_has_object = false;
     for index in 0..lines.len() {
         let end = lines
             .get(index + 1)
             .map_or(page.items.len(), |line| line.start);
         let line = &mut lines[index];
         let ascent = line.ascent(text_size);
-        let has_equation = line.equation_ascent > 0.0 || line.equation_descent > 0.0;
+        let has_object = line.object_ascent > 0.0 || line.object_descent > 0.0;
         if index == 0 {
             added = ascent - text_size * 1.2;
-        } else if previous_has_equation || has_equation {
+        } else if previous_has_object || has_object {
             added = added.max(previous_bottom + ascent - line.baseline);
         }
         if added > 0.0 {
@@ -7710,7 +8028,7 @@ fn reserve_equation_lines(page: &mut PageList, lines: &mut [WrappedLine], text_s
             line.baseline += added;
         }
         previous_bottom = line.baseline + line.descent(text_size);
-        previous_has_equation = has_equation;
+        previous_has_object = has_object;
     }
     added
         + lines
@@ -7855,7 +8173,10 @@ fn place_wrapped(
             .iter()
             .filter_map(|i| match i {
                 InlineItem::Run(r) => Some(r.text.as_str()),
-                InlineItem::Tab | InlineItem::LineBreak(_) | InlineItem::Equation(_) => None,
+                InlineItem::Tab
+                | InlineItem::LineBreak(_)
+                | InlineItem::Equation(_)
+                | InlineItem::Table { .. } => None,
             })
             .collect::<String>()
             .chars()
@@ -7960,6 +8281,7 @@ fn place_wrapped(
                             flush_line_runs(page, &mut pending, true, border_fills, warnings);
                             shift_wrapped_line(
                                 page,
+                                lines.as_deref_mut(),
                                 first_item,
                                 (limit - visible_end).max(0.0) * factor,
                             );
@@ -8012,12 +8334,18 @@ fn place_wrapped(
                 }
                 idx += 1;
             }
-            InlineItem::Equation(equation) => {
-                if x > line_left && (space_overflowed || x + equation.width > limit) {
+            atomic @ (InlineItem::Equation(_) | InlineItem::Table { .. }) => {
+                let width = match &atomic {
+                    InlineItem::Equation(equation) => equation.width,
+                    InlineItem::Table { width, .. } => *width,
+                    _ => unreachable!(),
+                };
+                if x > line_left && (space_overflowed || x + width > limit) {
                     flush_line_runs(page, &mut pending, true, border_fills, warnings);
                     if let Some(factor) = align_each_line {
                         shift_wrapped_line(
                             page,
+                            lines.as_deref_mut(),
                             first_item,
                             (limit - visible_end).max(0.0) * factor,
                         );
@@ -8031,8 +8359,8 @@ fn place_wrapped(
                     x = x0;
                 } else if x == line_left
                     && line_left > x0
-                    && x + equation.width > limit
-                    && x0 + equation.width <= limit
+                    && x + width > limit
+                    && x0 + width <= limit
                 {
                     // An empty indented line is not content. Use the continuation width
                     // without painting an empty line before the equation.
@@ -8040,16 +8368,30 @@ fn place_wrapped(
                     x = x0;
                 }
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                if let Some(line) = lines.as_deref_mut().and_then(|lines| lines.last_mut()) {
-                    if let Some((start, _)) = equation.source {
-                        line.source_start.get_or_insert(start);
-                    }
-                    line.equation_ascent = line.equation_ascent.max(equation.ascent);
-                    line.equation_descent = line.equation_descent.max(equation.descent);
-                }
-                let width = equation.width;
+                let line = lines.as_deref_mut().and_then(|lines| lines.last_mut());
                 let owns_line = width > limit - line_left;
-                crate::equation::render_into(page, *equation, x, y, warnings);
+                match atomic {
+                    InlineItem::Equation(equation) => {
+                        if let Some(line) = line {
+                            if let Some((start, _)) = equation.source {
+                                line.source_start.get_or_insert(start);
+                            }
+                            line.object_ascent = line.object_ascent.max(equation.ascent);
+                            line.object_descent = line.object_descent.max(equation.descent);
+                        }
+                        crate::equation::render_into(page, *equation, x, y, warnings);
+                    }
+                    InlineItem::Table { height, start, .. } => {
+                        if let Some(line) = line {
+                            line.source_start.get_or_insert(start);
+                            line.table_x = Some(x);
+                            line.object_ascent = line.object_ascent.max(table_baseline_gap(height));
+                            line.object_descent =
+                                line.object_descent.max(height - table_baseline_gap(height));
+                        }
+                    }
+                    _ => unreachable!(),
+                }
                 x += width;
                 visible_end = x;
                 if owns_line
@@ -8127,7 +8469,12 @@ fn place_wrapped(
             InlineItem::LineBreak(_) => {
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 if let Some(factor) = align_each_line {
-                    shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
+                    shift_wrapped_line(
+                        page,
+                        lines.as_deref_mut(),
+                        first_item,
+                        (limit - x).max(0.0) * factor,
+                    );
                     first_item = page.items.len();
                 }
                 y += line_advance;
@@ -8145,7 +8492,7 @@ fn place_wrapped(
     }
     flush_line_runs(page, &mut pending, false, border_fills, warnings);
     if let Some(factor) = align_each_line {
-        shift_wrapped_line(page, first_item, (limit - x).max(0.0) * factor);
+        shift_wrapped_line(page, lines, first_item, (limit - x).max(0.0) * factor);
     }
     y
 }
@@ -8205,7 +8552,18 @@ fn flush_line_runs(
     }
 }
 
-fn shift_wrapped_line(page: &mut PageList, first_item: usize, offset: f32) {
+fn shift_wrapped_line(
+    page: &mut PageList,
+    lines: Option<&mut Vec<WrappedLine>>,
+    first_item: usize,
+    offset: f32,
+) {
+    if let Some(x) = lines
+        .and_then(|lines| lines.last_mut())
+        .and_then(|line| line.table_x.as_mut())
+    {
+        *x += offset;
+    }
     if offset > 0.0 && first_item < page.items.len() {
         let shifted: Vec<_> = page
             .items
@@ -8229,6 +8587,7 @@ fn tab_segment_width(items: &[InlineItem], from: usize) -> f32 {
         .map(|item| match item {
             InlineItem::Run(run) => run.width_pt,
             InlineItem::Equation(eq) => eq.width,
+            InlineItem::Table { width, .. } => *width,
             InlineItem::Tab | InlineItem::LineBreak(_) => 0.0,
         })
         .sum()
@@ -8495,7 +8854,10 @@ mod justify_tests {
             .iter()
             .map(|i| match i {
                 InlineItem::Run(r) => r.glyphs.iter().map(|g| g.x_advance).sum(),
-                InlineItem::Tab | InlineItem::LineBreak(_) | InlineItem::Equation(_) => 0.0,
+                InlineItem::Tab
+                | InlineItem::LineBreak(_)
+                | InlineItem::Equation(_)
+                | InlineItem::Table { .. } => 0.0,
             })
             .sum()
     }

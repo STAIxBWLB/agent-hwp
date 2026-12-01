@@ -582,3 +582,43 @@ fn oversized_first_note_reservation_preserves_the_whole_table_move() {
         );
     }
 }
+
+#[test]
+fn mixed_inline_table_with_cell_notes_keeps_the_note_area() {
+    let mut doc = hwp_convert::from_markdown("LeadTail\n");
+    let red = add_fill(&mut doc, RED);
+    let mut table = marker_table(BorderFillId(0), 5000);
+    attach_note(&mut table.cells[0].paragraphs[0], table_para(red, 5000));
+    let para = &mut doc.sections[0].paragraphs[0];
+    let anchor = para
+        .chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, ch)| matches!(ch, HwpChar::Text(_)).then_some(i))
+        .nth(4)
+        .expect("trailing text after Lead");
+    para.chars.insert(
+        anchor,
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        },
+    );
+    para.controls.push(Control::Table(table));
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut FontStore::new_isolated(),
+        &mut RenderIssueAccumulator::new(),
+    );
+    assert_eq!(
+        list.pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter(|item| { matches!(item, Item::Rect { fill: RED, .. }) })
+            .count(),
+        1,
+        "the cell note still appears once"
+    );
+}

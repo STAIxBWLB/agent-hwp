@@ -2,7 +2,8 @@
 //! vertically and to the column or paragraph horizontally draws its grid at the anchor plus its
 //! offsets plus one left and one top outer margin, as Hancom does; a paragraph-relative table also
 //! moves right by the anchor paragraph's left margin. Every number is page geometry or a stored
-//! table field, so no assertion depends on a host font.
+//! table field in the floating cases. The inline wrap case checks its remaining width using
+//! the measured leading run.
 
 use hwp_model::{BorderFillId, Cell, Control, GsoPlacement, HwpUnit, Paragraph, Table};
 use hwp_render::display::Item;
@@ -637,4 +638,515 @@ fn inline_table_wider_than_the_column_keeps_its_width() {
         grid_width(wide(false)) < 600.0 - 1.0,
         "a floating grid stays clamped"
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InlineContext {
+    Body,
+    Cell,
+    Box,
+    Header,
+    Ellipse,
+}
+
+struct InlineGeometry {
+    leading: (f32, f32, f32),
+    grid: (f32, f32),
+    trailing: (f32, f32, f32),
+    grid_bottom: f32,
+    grid_page: usize,
+    body_bottom: f32,
+    trailing_top: f32,
+    following_top: f32,
+    outer_row_height: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+enum InlineCase {
+    Normal,
+    TallGrid,
+    TallGridWrap,
+    TallGridBottom,
+    GrowingGridBottom,
+    TrailingBlank,
+}
+
+fn mixed_inline_table(
+    context: InlineContext,
+    native: bool,
+    wraps: bool,
+    short_cache: bool,
+) -> InlineGeometry {
+    mixed_inline_table_case(context, native, wraps, short_cache, InlineCase::Normal)
+}
+
+fn mixed_inline_table_case(
+    context: InlineContext,
+    native: bool,
+    wraps: bool,
+    short_cache: bool,
+    case: InlineCase,
+) -> InlineGeometry {
+    use hwp_model::{CharShapeId, GenericControl, HwpChar, LineSeg, ParagraphList};
+
+    let before = if wraps { "WWWWWW" } else { "LL" };
+    let tail = if matches!(case, InlineCase::TallGridWrap) {
+        "R"
+    } else {
+        "RR"
+    };
+    let mut doc = hwp_convert::from_markdown(&format!("{before}{tail}\n\nAFTER\n"));
+    let page_def = doc.sections[0].section_def().unwrap().page.unwrap();
+    let body_bottom =
+        (page_def.height.0 - page_def.margin_bottom.0 - page_def.margin_footer.0) as f32 / 100.0;
+    let near_bottom = matches!(
+        case,
+        InlineCase::TallGridBottom | InlineCase::GrowingGridBottom
+    );
+    let section_controls = doc.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .filter(|control| matches!(control, Control::SectionDef(_)))
+        .cloned()
+        .collect();
+    let outer_fill = BorderFillId(doc.header.border_fills.len() as u16 + 1);
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x0000_ff00),
+        ..Default::default()
+    });
+    if matches!(context, InlineContext::Cell) && !native {
+        doc.header.char_shapes[0].base_size = 600;
+    }
+    let fill = BorderFillId(doc.header.border_fills.len() as u16 + 1);
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x00ff_0000),
+        ..Default::default()
+    });
+    let mut text = doc.sections[0].paragraphs[0].clone();
+    text.controls.clear();
+    text.chars = before
+        .chars()
+        .chain(tail.chars())
+        .map(HwpChar::Text)
+        .collect();
+    let margins = [1417, 567, 283, 283];
+    let mut table = if native {
+        let mut table = hwp5_table(3, 0, 1417, margins);
+        table.common_data[0] |= 1;
+        let height = if short_cache { 4000i32 } else { 2000 };
+        table.common_data[16..20].copy_from_slice(&height.to_le_bytes());
+        table.cells[0].height = HwpUnit(height);
+        table
+    } else {
+        let mut table = floating_table(3, 0, margins);
+        let placement = table.placement.as_mut().unwrap();
+        placement.treat_as_char = true;
+        placement.horz_offset = 1417;
+        table
+    };
+    table.cells[0].border_fill = fill;
+    if matches!(
+        case,
+        InlineCase::TallGrid | InlineCase::TallGridWrap | InlineCase::TallGridBottom
+    ) {
+        table.cells[0].height = HwpUnit(5500);
+        if let Some(placement) = &mut table.placement {
+            placement.height = 2000;
+        }
+    }
+    if matches!(case, InlineCase::GrowingGridBottom) {
+        table.placement.as_mut().unwrap().height = 2000;
+        table.cells[0].paragraphs = vec![Paragraph::default(); 5];
+    }
+    text.controls.push(Control::Table(table));
+    text.chars.insert(
+        before.len(),
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        },
+    );
+    // A style boundary lets the baseline expose the right run's x even when it ignores the table.
+    let last_shape = doc.header.char_shapes[0].clone();
+    let right_shape = CharShapeId(doc.header.char_shapes.len() as u16);
+    doc.header.char_shapes.push(last_shape);
+    text.char_shape_runs = vec![(0, CharShapeId(0)), (before.len() as u32 + 8, right_shape)];
+    text.line_segs.clear();
+    if native {
+        text.line_segs.push(LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 2566,
+            text_height: 2566,
+            baseline_gap: 2181,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 30000,
+            flags: 0,
+        });
+    }
+    if short_cache {
+        let line = &mut text.line_segs[0];
+        line.line_height = 1000;
+        line.text_height = 1000;
+        line.baseline_gap = 850;
+        let next = LineSeg {
+            text_start: before.len() as u32,
+            v_pos: 1600,
+            ..*line
+        };
+        text.line_segs.push(next);
+    }
+    let mut nested_tail = Vec::new();
+    if matches!(case, InlineCase::TallGrid) && !matches!(context, InlineContext::Body) {
+        nested_tail.push(
+            doc.sections[0]
+                .paragraphs
+                .pop()
+                .expect("following paragraph"),
+        );
+    } else if matches!(case, InlineCase::TrailingBlank) {
+        nested_tail.push(Paragraph::default());
+    }
+    let mut store = FontStore::new();
+    let mut warnings = RenderIssueAccumulator::new();
+    let width_for_wrap = matches!(case, InlineCase::TallGridWrap).then(|| {
+        let shaped_width = |store: &mut FontStore, warnings: &mut RenderIssueAccumulator, range| {
+            hwp_render::shape::shape_range(store, &doc, &text, range, warnings)
+                .into_iter()
+                .filter_map(|item| match item {
+                    hwp_render::shape::InlineItem::Run(run) => Some(run.width_pt),
+                    _ => None,
+                })
+                .sum::<f32>()
+        };
+        let before_width = shaped_width(&mut store, &mut warnings, (0, 2));
+        let after_width = shaped_width(&mut store, &mut warnings, (10, 11));
+        ((before_width + 119.84 + after_width / 2.0) * 100.0).round() as i32
+    });
+    let host = &mut doc.sections[0].paragraphs[0];
+    host.chars.clear();
+    host.controls.clear();
+    host.line_segs.clear();
+    match context {
+        InlineContext::Body => *host = text,
+        InlineContext::Cell => {
+            let mut outer = floating_table(3, 0, [0; 4]);
+            outer.placement.as_mut().unwrap().treat_as_char = true;
+            outer.cells[0].height = HwpUnit(if native { 8000 } else { 0 });
+            outer.cells[0].border_fill = outer_fill;
+            outer.cells[0].width = HwpUnit(30000);
+            outer.cells[0].paragraphs = std::iter::once(text).chain(nested_tail).collect();
+            host.controls.push(Control::Table(outer));
+        }
+        InlineContext::Box | InlineContext::Header | InlineContext::Ellipse => {
+            let box_width = width_for_wrap.unwrap_or(if wraps { 14500i32 } else { 30000 });
+            let raw_children = if matches!(context, InlineContext::Header) {
+                Vec::new()
+            } else {
+                vec![hwp_model::OpaqueRecord {
+                    tag: 0x4c,
+                    data: vec![],
+                    children: vec![hwp_model::OpaqueRecord {
+                        tag: if matches!(context, InlineContext::Ellipse) {
+                            0x50
+                        } else {
+                            0x4f
+                        },
+                        data: vec![],
+                        children: vec![],
+                    }],
+                }]
+            };
+            host.controls.push(Control::Generic(GenericControl {
+                ctrl_id: if matches!(context, InlineContext::Header) {
+                    *b"head"
+                } else {
+                    *b"gso "
+                },
+                data: if matches!(context, InlineContext::Header) {
+                    Vec::new()
+                } else {
+                    [1i32, 0, 0, box_width, 8000]
+                        .into_iter()
+                        .flat_map(i32::to_le_bytes)
+                        .collect()
+                },
+                paragraph_lists: vec![ParagraphList {
+                    header_data: Vec::new(),
+                    paragraphs: std::iter::once(text).chain(nested_tail).collect(),
+                }],
+                extras: Vec::new(),
+                raw_children,
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        }
+    }
+    if near_bottom {
+        let usable =
+            (body_bottom * 100.0).round() as i32 - page_def.margin_top.0 - page_def.margin_header.0;
+        doc.sections[0].paragraphs.insert(
+            0,
+            Paragraph {
+                chars: vec![HwpChar::Text('P')],
+                controls: section_controls,
+                line_segs: vec![LineSeg {
+                    text_start: 0,
+                    v_pos: usable - 4000,
+                    line_height: 1000,
+                    text_height: 1000,
+                    baseline_gap: 850,
+                    line_spacing: 600,
+                    col_start: 0,
+                    seg_width: 30000,
+                    flags: 0,
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warnings);
+    let items: Vec<_> = list.pages.iter().flat_map(|page| &page.items).collect();
+    let run = |label| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs { x, y, run } if run.text == label => Some((*x, *y, run.width_pt)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label} in {context:?}, native={native}"))
+    };
+    let grids: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: 0x00ff_0000,
+            } => Some((*x, *w, y + h)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grids.len(), 1, "draw the inline table once");
+    InlineGeometry {
+        leading: run(before),
+        grid: (grids[0].0, grids[0].1),
+        trailing: run(tail),
+        grid_bottom: grids[0].2,
+        grid_page: list
+            .pages
+            .iter()
+            .position(|page| {
+                page.items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Rect {
+                            fill: 0x00ff_0000,
+                            ..
+                        }
+                    )
+                })
+            })
+            .unwrap(),
+        body_bottom,
+        trailing_top: items
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs { y, run, .. } if run.text == tail => Some(y - run.size_pt * 1.2),
+                _ => None,
+            })
+            .unwrap(),
+        following_top: items
+            .iter()
+            .find_map(|item| match item {
+                Item::Glyphs { y, run, .. } if run.text == "AFTER" => {
+                    // Cacheless cells synthesize a saved-style line for AFTER. The body and
+                    // other boxes use the generic cacheless baseline instead.
+                    let synthesized_cell = matches!(context, InlineContext::Cell)
+                        && !native
+                        && matches!(case, InlineCase::TallGrid);
+                    let ascent = if synthesized_cell { 0.85 } else { 1.2 };
+                    Some(y - run.size_pt * ascent)
+                }
+                _ => None,
+            })
+            .expect("the following line is drawn"),
+        outer_row_height: items.iter().find_map(|item| match item {
+            Item::Rect {
+                h,
+                fill: 0x0000_ff00,
+                ..
+            } => Some(*h),
+            _ => None,
+        }),
+    }
+}
+
+#[test]
+fn mixed_inline_table_advances_the_pen_in_body_cells_and_text_boxes() {
+    for context in [InlineContext::Body, InlineContext::Cell, InlineContext::Box] {
+        for native in [false, true] {
+            let InlineGeometry {
+                leading: (left, y, width),
+                grid: (grid, grid_width),
+                trailing: (right, right_y, _),
+                ..
+            } = mixed_inline_table(context, native, false, false);
+            assert!(
+                (grid - left - width - 14.17).abs() < 0.01,
+                "{context:?}, native={native}: grid {grid} must follow the leading run ending at {}",
+                left + width
+            );
+            assert!((right - grid - grid_width - 5.67).abs() < 0.01);
+            assert!((right_y - y).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn a_mixed_inline_table_that_exceeds_the_line_remainder_wraps_as_a_unit() {
+    let InlineGeometry {
+        leading: (left, left_y, width),
+        grid: (grid, grid_width),
+        trailing: (right, right_y, _),
+        ..
+    } = mixed_inline_table(InlineContext::Box, false, true, false);
+    assert!(
+        width + 14.17 + grid_width + 5.67 > 145.0,
+        "the table must exceed the remainder"
+    );
+    assert!(
+        right_y > left_y,
+        "the table and following run must move to a new line"
+    );
+    assert!((grid - left - 14.17).abs() < 0.01);
+    assert!((right - grid - grid_width - 5.67).abs() < 0.01);
+}
+
+#[test]
+fn a_cacheless_cell_row_measures_the_inline_table_in_line_flow() {
+    let geometry = mixed_inline_table(InlineContext::Cell, false, false, false);
+    let height = geometry.outer_row_height.expect("the outer cell is drawn");
+    assert!(
+        (height - 31.48).abs() < 0.01,
+        "the cacheless row uses the measured generic line geometry: {height}"
+    );
+}
+
+#[test]
+fn a_text_only_saved_line_keeps_following_content_below_the_table() {
+    let geometry = mixed_inline_table(InlineContext::Body, true, false, true);
+    assert!(
+        geometry.following_top >= geometry.grid_bottom,
+        "the following line top {} must clear the grid bottom {}",
+        geometry.following_top,
+        geometry.grid_bottom
+    );
+}
+
+#[test]
+fn the_next_paragraph_clears_the_drawn_grid_of_a_taller_inline_table() {
+    for context in [InlineContext::Body, InlineContext::Cell, InlineContext::Box] {
+        for native in [false, true] {
+            let geometry =
+                mixed_inline_table_case(context, native, false, false, InlineCase::TallGrid);
+            assert!(
+                geometry.following_top >= geometry.grid_bottom,
+                "{context:?}, native={native}: following line top {} must clear the actual grid bottom {}",
+                geometry.following_top,
+                geometry.grid_bottom
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blank_cacheless_cell_line_after_the_inline_table_adds_height() {
+    let plain = mixed_inline_table(InlineContext::Cell, false, false, false);
+    let with_blank = mixed_inline_table_case(
+        InlineContext::Cell,
+        false,
+        false,
+        false,
+        InlineCase::TrailingBlank,
+    );
+    let added = with_blank.outer_row_height.unwrap() - plain.outer_row_height.unwrap();
+    assert!(
+        added >= 5.99,
+        "the trailing blank cell line must add its own height: {added}"
+    );
+}
+
+#[test]
+fn mixed_header_table_keeps_block_placement() {
+    let geometry = mixed_inline_table(InlineContext::Header, false, false, false);
+    let (left, _, leading_width) = geometry.leading;
+    let (grid, _) = geometry.grid;
+    let (right, _, _) = geometry.trailing;
+    assert!(
+        (grid - left - 14.17).abs() < 0.01,
+        "the header grid must keep its block x: {grid} vs {left}"
+    );
+    assert!((right - left - leading_width).abs() < 0.01);
+}
+
+#[test]
+fn mixed_native_ellipse_table_keeps_block_placement() {
+    let geometry = mixed_inline_table(InlineContext::Ellipse, true, false, false);
+    let (left, _, leading_width) = geometry.leading;
+    let (grid, _) = geometry.grid;
+    let (right, _, _) = geometry.trailing;
+    assert!(
+        (grid - left - 14.17).abs() < 0.01,
+        "the native ellipse grid must keep its block x: {grid} vs {left}"
+    );
+    assert!((right - left - leading_width).abs() < 0.01);
+}
+
+#[test]
+fn wrapped_text_clears_the_measured_inline_grid() {
+    let geometry = mixed_inline_table_case(
+        InlineContext::Box,
+        false,
+        false,
+        false,
+        InlineCase::TallGridWrap,
+    );
+    assert!(
+        geometry.trailing.1 > geometry.leading.1,
+        "the trailing run must wrap"
+    );
+    assert!(
+        geometry.trailing_top + 0.01 >= geometry.grid_bottom,
+        "the wrapped line top {} must clear the grid bottom {}",
+        geometry.trailing_top,
+        geometry.grid_bottom
+    );
+}
+
+#[test]
+fn oversized_inline_grids_move_off_the_page_bottom() {
+    for case in [InlineCase::TallGridBottom, InlineCase::GrowingGridBottom] {
+        let geometry = mixed_inline_table_case(InlineContext::Body, false, false, false, case);
+        assert!(
+            geometry.grid_bottom <= geometry.body_bottom + 0.01,
+            "the grid bottom {} must clear the page body edge {}",
+            geometry.grid_bottom,
+            geometry.body_bottom
+        );
+        assert_eq!(
+            geometry.grid_page, 1,
+            "the whole inline grid moves to the next page"
+        );
+    }
 }

@@ -33,6 +33,16 @@ fn is_geom(tag: u16) -> bool {
     )
 }
 
+/// True when the first direct native shape geometry is a rectangle.
+pub(crate) fn native_rectangle_text_box(g: &GenericControl) -> bool {
+    g.raw_children
+        .iter()
+        .filter(|record| record.tag == SHAPE_COMPONENT)
+        .flat_map(|component| &component.children)
+        .find(|record| is_geom(record.tag))
+        .is_some_and(|record| record.tag == SC_RECTANGLE)
+}
+
 /// 도형이 하나라도 있는지 (skip-count 판정용). draw_component와 같은 도달성으로 재귀.
 pub fn has_shape(recs: &[OpaqueRecord]) -> bool {
     recs.iter().any(|r| match r.tag {

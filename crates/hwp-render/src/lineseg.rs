@@ -196,7 +196,7 @@ pub(crate) fn inline_table_line_advance(doc: &Document, para: &Paragraph) -> Opt
 /// `(height, outer top, outer bottom)` of an inline table's object box: the placement for
 /// HWPX/authored tables, the object-common payload (HWP 5.0 §4.3.9 table 69: attr, vertical and
 /// horizontal offset, width, height, z-order, outer margins left/right/top/bottom) for HWP5 ones.
-fn inline_table_object_extent(table: &Table) -> Option<(i32, i32, i32)> {
+pub(crate) fn inline_table_object_extent(table: &Table) -> Option<(i32, i32, i32)> {
     if let Some(placement) = &table.placement {
         if !placement.treat_as_char {
             return None;
@@ -1476,7 +1476,7 @@ fn synthesized_line_starts(
                     wchar_offset = wchar_offset.saturating_add(source_wchar_len(source));
                 }
             }
-            InlineItem::Equation(_) => {
+            InlineItem::Equation(_) | InlineItem::Table { .. } => {
                 // Saved line-cache synthesis uses shape_range, which excludes render-only boxes.
             }
             InlineItem::Tab => {
