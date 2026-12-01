@@ -1143,10 +1143,10 @@ fn layout_document_pages(
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
         // Rule B20 (#633): floating pictures take the measured placement only while the section
-        // is still one column. Layout reads the first column definition only, so from the
-        // first multi-column definition or column break on, the anchor may sit in a column
-        // layout does not model (design row P19, #710); those paragraphs keep main.
-        // Layout's column count comes from the section's first column definition anywhere.
+        // is still one column (design row P19). The gate starts from the column count in force
+        // at the section start and is re-read at every paragraph from the active layout state
+        // (`col_count`, `switched_columns`, #710), so from the first multi-column definition,
+        // column switch or column break on, paragraphs keep main's placement.
         let mut b20_single_column = col_count == 1;
         let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
         let mut col_width = if col_count > 1 {
@@ -1384,9 +1384,13 @@ fn layout_document_pages(
             let mut para_top: Option<f32> = None;
             // Rule B20 (#633): the anchor this paragraph's floating pictures resolve against
             // (design section 3). Set once from the first placed line and dropped, never
-            // re-pointed, when the paragraph crosses a page or column boundary. Sections that
-            // are not one column throughout keep main's placement (row P19, #710).
-            b20_single_column &= para.header.break_type & 0x08 == 0
+            // re-pointed, when the paragraph crosses a page or column boundary. Once the active
+            // layout is not one column, the rest of the section keeps main's placement (row
+            // P19, #710): after the one-to-two switch the body flow is in the right column, and
+            // main already places the picture there.
+            b20_single_column &= col_count == 1
+                && !switched_columns
+                && para.header.break_type & 0x08 == 0
                 && para.controls.iter().all(|c| match c {
                     Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
                     _ => true,

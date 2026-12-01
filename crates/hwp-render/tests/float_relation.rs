@@ -1160,6 +1160,27 @@ fn column_def(count: u16) -> Control {
 }
 
 #[test]
+fn main_p19_after_the_measured_one_to_two_column_switch() {
+    // #710's measured switch: one column at the section start, then an equal-width two-column
+    // definition at an explicit page break. The body flow is in the active columns from there,
+    // so a picture anchored after the switch keeps main's placement (P19). A gate that read
+    // the section's first column definition (one column) would place it at the sheet corner.
+    let mut doc = document(4);
+    doc.sections[0].paragraphs[0].controls.push(column_def(1));
+    doc.sections[0].paragraphs[1].controls.push(column_def(2));
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    doc.sections[0].paragraphs[3]
+        .controls
+        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+    let img = images(&layout(&doc));
+    assert_eq!(img.len(), 1);
+    assert!(
+        off_corner((img[0].2, img[0].3)),
+        "P19 after the switch keeps main: {img:?}"
+    );
+}
+
+#[test]
 fn main_p19_multi_column_definitions() {
     // A two-column definition in the first paragraph: the whole section keeps main.
     let mut doc = document(1);
