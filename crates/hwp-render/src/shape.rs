@@ -226,6 +226,8 @@ fn distribute_source(source: &str, glyph_count: usize) -> Vec<String> {
 /// 인라인 항목: 글리프 런 또는 고정 폭 진행(탭).
 pub enum InlineItem {
     Run(ShapedRun),
+    /// A measured, non-splittable equation measured only for display layout.
+    Equation(Box<crate::equation::EqBox>),
     /// 다음 탭 위치까지 진행 (v1: 고정 간격)
     Tab,
     /// 강제 줄바꿈 (CharCtrl LINE_BREAK=10) — 같은 문단 안에서 줄을 나눈다(코드블록 등).
@@ -310,6 +312,29 @@ fn shape_id_at(para: &Paragraph, pos: u32) -> u16 {
         .unwrap_or(0)
 }
 
+pub(crate) fn unsized_inline_equation(
+    para: &Paragraph,
+    control_index: usize,
+) -> Option<&hwp_model::Equation> {
+    let hwp_model::Control::Generic(control) = para.controls.get(control_index)? else {
+        return None;
+    };
+    control
+        .equation
+        .as_deref()
+        .filter(|eq| control.ctrl_id == *b"eqed" && crate::equation::needs_inline_measurement(eq))
+}
+
+pub(crate) fn has_unsized_inline_equation(para: &Paragraph) -> bool {
+    para.chars.iter().any(|ch| {
+        matches!(
+            ch,
+            HwpChar::ExtCtrl { ctrl_id, ctrl_index: Some(index), .. }
+                if ctrl_id == b"eqed" && unsized_inline_equation(para, *index as usize).is_some()
+        )
+    })
+}
+
 /// 문단 전체(또는 wchar 구간)를 셰이핑한다.
 /// `range`는 WCHAR 오프셋 [start, end) — lineseg 줄 단위 분할에 사용.
 pub fn shape_range(
@@ -331,7 +356,7 @@ pub fn shape_range_notes(
     marks: &HashMap<u32, u32>,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    shape_range_dynamic(store, doc, para, range, marks, None, warnings)
+    shape_range_dynamic(store, doc, para, range, marks, None, false, warnings)
 }
 
 /// `shape_range_notes` with page-aware automatic-number substitution.
@@ -339,6 +364,7 @@ pub fn shape_range_notes(
 /// Page-kind `atno` controls are resolved at layout time because the same
 /// header/footer paragraph is reused on every page. Other automatic-number
 /// kinds remain untouched for their dedicated renderers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_range_page(
     store: &mut FontStore,
     doc: &Document,
@@ -346,11 +372,22 @@ pub(crate) fn shape_range_page(
     range: (u32, u32),
     marks: &HashMap<u32, u32>,
     page_number: Option<u32>,
+    measure_equations: bool,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
-    shape_range_dynamic(store, doc, para, range, marks, page_number, warnings)
+    shape_range_dynamic(
+        store,
+        doc,
+        para,
+        range,
+        marks,
+        page_number,
+        measure_equations,
+        warnings,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_range_dynamic(
     store: &mut FontStore,
     doc: &Document,
@@ -358,6 +395,7 @@ fn shape_range_dynamic(
     range: (u32, u32),
     marks: &HashMap<u32, u32>,
     page_number: Option<u32>,
+    measure_equations: bool,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<InlineItem> {
     // 1. (문자모양, 언어) 경계로 텍스트 조각 수집
@@ -408,6 +446,24 @@ fn shape_range_dynamic(
                 } if marks.contains_key(ci) => {
                     if let Some(run) = note_mark_run(store, doc, para, pos, marks[ci]) {
                         items.push((pieces.len(), InlineItem::Run(run)));
+                    }
+                }
+                HwpChar::ExtCtrl {
+                    ctrl_id,
+                    ctrl_index: Some(ci),
+                    ..
+                } if measure_equations && ctrl_id == b"eqed" => {
+                    if let Some(equation) = unsized_inline_equation(para, *ci as usize) {
+                        let equation =
+                            crate::equation::measure_inline(store, doc, equation, (pos, pos + w));
+                        items.push((pieces.len(), InlineItem::Equation(Box::new(equation))));
+                        // Keep the text after the object out of the preceding glyph run.
+                        pieces.push(Piece {
+                            shape_id: shape_id_at(para, pos + w),
+                            lang: 0,
+                            text: String::new(),
+                            start: pos + w,
+                        });
                     }
                 }
                 // 쪽 자동번호(atno): 같은 머리말/꼬리말 문단도 페이지마다 현재 번호로

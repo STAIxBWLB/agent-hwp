@@ -160,7 +160,7 @@ pub struct FontStore {
 
 /// A table cell's measure-pass input: its address in the document being laid
 /// out, the content width and the page size, as `f32` bits.
-pub(crate) type MeasuredCell = (usize, u32, u32, u32);
+pub(crate) type MeasuredCell = (usize, u32, u32, u32, bool);
 
 impl FontStore {
     pub fn new() -> Self {
@@ -520,7 +520,7 @@ fn font_has_char(font: &LoadedFont, c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hwp_model::{Document, FaceName};
     use std::path::PathBuf;
@@ -670,6 +670,21 @@ mod tests {
             "hwp-render-font-weight-{}-{serial}-{label}.ttf",
             std::process::id()
         ))
+    }
+
+    pub(crate) fn isolated_layout_font(doc: &mut Document) -> FontStore {
+        let family = "HWP Layout Fixture";
+        let mut fonts = FontStore::new_isolated();
+        fonts.db.load_font_data(weight_font(family, 400));
+        for slot in &mut doc.header.fonts {
+            if slot.is_empty() {
+                slot.push(FaceName::default());
+            }
+            for face in slot {
+                face.name = family.into();
+            }
+        }
+        fonts
     }
 
     fn test_document(family: &str) -> Document {

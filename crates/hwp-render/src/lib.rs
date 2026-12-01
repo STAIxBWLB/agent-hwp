@@ -632,6 +632,7 @@ pub(crate) fn outside_page_bounds(
 /// changing a unit, which is why `segment_map` ships it as-is.
 pub(crate) fn item_bounds(item: &display::Item) -> Option<(f32, f32, f32, f32)> {
     match item {
+        display::Item::EquationSource { .. } => None,
         display::Item::Glyphs { x, y, run } => Some((
             *x,
             *y - run.size_pt,

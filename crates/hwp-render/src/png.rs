@@ -134,6 +134,7 @@ fn render_page(
 
     for item in &page.items {
         match item {
+            Item::EquationSource { .. } => {}
             Item::Rect {
                 x,
                 y,

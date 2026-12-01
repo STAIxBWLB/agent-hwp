@@ -32,6 +32,7 @@ fn render_page(page: &PageList) -> String {
 
     for item in &page.items {
         match item {
+            Item::EquationSource { .. } => {}
             Item::Rect {
                 x,
                 y,

@@ -873,15 +873,30 @@ fn union_bounds(items: &[Item]) -> Option<BoxPt> {
     })
 }
 
-/// The UTF-16 span of the source paragraph the row's own glyph runs cover.
+/// The UTF-16 span of a row's own text and measured inline equation controls.
 fn char_range(page: &PageList, own: &[usize]) -> Option<CharRange> {
     let mut range: Option<CharRange> = None;
+    let mut skip_until = 0;
     for &index in own {
-        let Some(Item::Glyphs { run, .. }) = page.items.get(index) else {
+        if index < skip_until {
             continue;
+        }
+        let (start, end) = match page.items.get(index) {
+            Some(Item::EquationSource {
+                start,
+                end,
+                draw_items,
+            }) => {
+                skip_until = index.saturating_add(1).saturating_add(*draw_items);
+                (*start, *end)
+            }
+            Some(Item::Glyphs { run, .. }) => {
+                let start = run.start_wchar;
+                let end = start.saturating_add(run.text.encode_utf16().count() as u32);
+                (start, end)
+            }
+            _ => continue,
         };
-        let start = run.start_wchar;
-        let end = start + run.text.chars().map(|c| c.len_utf16() as u32).sum::<u32>();
         range = Some(match range {
             None => CharRange { start, end },
             Some(current) => CharRange {

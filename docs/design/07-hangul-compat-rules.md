@@ -440,6 +440,38 @@ Issue #621 adds matrix column alignment and the quoted ampersand escape to the r
 HWP5 equations carry a zero WORD after the baseline, followed by length-prefixed UTF-16 version and
 font strings. Native writes preserve any original value of the reserved WORD.
 
+**Unsized inline equations (#680).** ahwp's HWP and HWPX writers retain a zero size and
+baseline 86 when no dimensions are supplied. In the Hancom PDF exports and Save As files under
+`corpus/hancom-repro/issue-621/1bb3b7f/hancom/` and `corpus/hancom-repro/issue-680-hwp/`, Hancom
+recomputes both values. In the measured HWP resave, the equation line takes the tallest equation's
+height and keeps the saved line gap. A later automatic page break moves forward, and the old
+unflagged reset no longer opens a page. The gap at the suppressed break is 900 HU, made up of the
+600 HU line gap and 300 HU paragraph space below with no space above on the next paragraph.
+The unsplit one-line table cell keeps its 1700 HU declared height as a minimum. The visible row
+grows to 3507 HU, the relocated equation line's 3225 HU plus 141 HU on each side.
+
+Render-time fallback uses the existing typesetter and its own font metrics. It keeps saved line
+starts unless the measured advance overflows the line. Using the maximum ascent/descent across
+equations and text, paragraph-only width reflow, nonzero space above at a suppressed break,
+resets inside a paragraph, row spans, and cells containing several saved lines are unmeasured.
+When the original CELL-policy plan at the table's actual position splits any cell, the
+whole table uses the original geometry and equation layout, including the unsplit rows and
+repeated headers. Floating and one-sided equations, multi-column layouts and explicit column
+breaks, over-height rows, nested tables, headers, footers and note bodies retain their old
+layout. Overlap can remain in these contexts. Explicit paragraph page breaks remain boundaries.
+Saved page/column flags are honored in paragraphs that keep their saved lines. A paragraph reflowed
+for equation width uses the renderer's new line breaks and does not use flags inside that paragraph.
+Note placement and floating offsets use the existing page-finishing paths when the body flow
+advances, which has not been measured in Hancom.
+
+An equation wider than its entire available line is an unmeasured exception. ahwp draws its
+natural size on a separate line starting at the line's own left edge. It can extend past the
+right edge. The equation is neither scaled nor split, and adjacent text occupies other lines.
+Cacheless text boxes and supported cells apply the same rule to their inner line width, with
+their existing clipping behavior. Saved text-box line geometry stays outside this change.
+There is no width-specific warning for the over-wide case. An equation that fits a fresh
+continuation line wraps there instead.
+
 **What remains open:** only the one escape spelling the owner tried (ASCII double quotes) is measured; whether Hancom accepts any other spelling for a literal ampersand is untested. The equation editor auto-converted straight quotes to curly quotes while the owner was typing; the owner corrected them back to ASCII before saving, so the measured escape is specifically the ASCII-quoted form `"&"`, never a curly-quoted one.
 
 ---
