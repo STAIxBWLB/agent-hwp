@@ -10,6 +10,39 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.2.0]
+
+**Compatibility**
+
+- Source builds need Rust 1.100 or newer (`rust-version` 1.100, toolchain 1.100.1)
+  ([#686](https://github.com/STAIxBWLB/agent-hwp/issues/686)).
+- Preservation, edit and certification reports can carry eleven new loss codes:
+  `chart_control_unrepresentable`, `legacy_content_omitted`, `text_wrap_unrepresentable` and
+  the eight `picture_*_unrepresentable` codes for a floating picture's flags and outer margins.
+  `schema_version` is unchanged. A consumer that accepts only the 2.1.1 code list must accept
+  them ([#618](https://github.com/STAIxBWLB/agent-hwp/issues/618),
+  [#622](https://github.com/STAIxBWLB/agent-hwp/issues/622),
+  [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
+  [#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
+- Floating pictures keep their position relations, alignment, wrap, flags and outer margins
+  across HWP and HWPX. A `--strict` `convert` or `edit` to `.hwpx` can now refuse a picture
+  2.1.1 accepted without a report, `new --from` refuses JSON IR with a relation or alignment
+  outside the named values, and a saved form-binding plan for a document with such a picture
+  needs fresh discovery ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
+  [#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
+- `validate` fails an `.hwp` paragraph that has text but no paragraph-end character, and the HWP
+  writer appends the missing character, so such input is written with different bytes. Hancom
+  rejects these files as damaged ([#660](https://github.com/STAIxBWLB/agent-hwp/issues/660)).
+- Extracted text (`cat` and the other text outputs) no longer includes memo bodies; use
+  `cat --with-memos` to get them ([#110](https://github.com/STAIxBWLB/agent-hwp/issues/110)).
+- HWPML (`.hml`) and HWP 3.00 inputs that 2.1.1 refused are now read (read-only); `edit` refuses
+  them and points at `convert` ([#622](https://github.com/STAIxBWLB/agent-hwp/issues/622)).
+- Rendered output and synthesized `.hwp` line caches change for the same input: line filling,
+  alignment, inline and floating tables, floating pictures, notes, text boxes, equations and
+  two-column sections now follow Hancom's measured placement, so positions, page breaks and
+  line-cache bytes can differ from 2.1.1. Notes now show their own number in their own shape
+  (rules B11 to B22).
+
 **Added**
 
 - Convert text-body memos between HWP5 and HWPX while preserving the anchor span, author,
