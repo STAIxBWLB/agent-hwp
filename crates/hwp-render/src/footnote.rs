@@ -176,9 +176,9 @@ mod tests {
         }
     }
 
-    /// 각주 2개 + 미주 1개를 본문 순서로 모아 각각 1부터 번호를 매긴다.
+    /// Footnotes and endnotes are numbered separately in body anchor order.
     #[test]
-    fn 각주_미주_번호_매기기() {
+    fn notes_are_numbered_by_kind_in_anchor_order() {
         let para = Paragraph {
             controls: vec![
                 Control::Generic(generic(b"fn  ")),
@@ -187,10 +187,10 @@ mod tests {
             ],
             chars: vec![
                 HwpChar::Text('가'),
-                anchor(0), // 각주 → 1
+                anchor(0), // Footnote 1.
                 HwpChar::Text('나'),
-                anchor(1), // 미주 → 1
-                anchor(2), // 각주 → 2
+                anchor(1), // Endnote 1.
+                anchor(2), // Footnote 2.
             ],
             ..Paragraph::default()
         };
@@ -200,13 +200,13 @@ mod tests {
         assert_eq!((notes[1].kind, notes[1].number), (NoteKind::End, 1));
         assert_eq!((notes[2].kind, notes[2].number), (NoteKind::Foot, 2));
 
-        // 본문 마커: ctrl_index → 표시 번호.
+        // Body markers map control indices to display numbers.
         let marks = para_marks(&notes, &para);
-        assert_eq!(marks.get(&0), Some(&1)); // 각주1
-        assert_eq!(marks.get(&1), Some(&1)); // 미주1
-        assert_eq!(marks.get(&2), Some(&2)); // 각주2
+        assert_eq!(marks.get(&0), Some(&1)); // Footnote 1.
+        assert_eq!(marks.get(&1), Some(&1)); // Endnote 1.
+        assert_eq!(marks.get(&2), Some(&2)); // Footnote 2.
 
-        // 이 문단에 속한 노트 3개 — 앵커의 WCHAR 오프셋과 함께.
+        // All three notes are returned with the WCHAR offset of each anchor.
         let anchored = para_notes(&notes, &para);
         assert_eq!(anchored.len(), 3);
         assert_eq!(
@@ -215,9 +215,9 @@ mod tests {
         );
     }
 
-    /// 각주가 없는 문단은 빈 결과(회귀 안전).
+    /// A paragraph without notes returns no markers.
     #[test]
-    fn 각주_없으면_빈결과() {
+    fn paragraph_without_notes_returns_no_markers() {
         let para = Paragraph {
             chars: vec![HwpChar::Text('가'), HwpChar::Text('나')],
             ..Paragraph::default()

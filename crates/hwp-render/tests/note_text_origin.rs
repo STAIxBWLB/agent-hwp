@@ -232,18 +232,32 @@ fn cell_and_body_notes_share_anchor_order_and_marker_numbers() {
 }
 
 /// Colored cell geometry identifies the note body without relying on glyph metrics.
-fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, bool) {
-    let mut doc = hwp_convert::from_markdown("Anchor\n");
+fn tall_table_note(
+    cached: bool,
+    multirow: bool,
+    row_height: i32,
+    note_height: i32,
+    lead_in: bool,
+) -> (Vec<usize>, Vec<usize>, bool) {
+    let mut doc = hwp_convert::from_markdown(if lead_in {
+        "Before\n\nAnchor\n"
+    } else {
+        "Anchor\n"
+    });
     let red = add_fill(&mut doc, RED);
     let blue = add_fill(&mut doc, BLUE);
     let mut table = marker_table(blue, 20000);
     table.attr = 2; // CELL.
-    table.cells[0].height = HwpUnit(90000);
+    table.cells[0].height = HwpUnit(row_height);
     let mut note_anchor = Paragraph {
         chars: vec![HwpChar::Text('X')],
         ..Default::default()
     };
-    attach_note(&mut note_anchor, table_para(red, 5000));
+    let mut note_body = table_para(red, 5000);
+    if let Control::Table(marker) = &mut note_body.controls[0] {
+        marker.cells[0].height = HwpUnit(note_height);
+    }
+    attach_note(&mut note_anchor, note_body);
     if cached {
         note_anchor.line_segs.push(hwp_model::LineSeg {
             text_start: 0,
@@ -268,7 +282,7 @@ fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, boo
         next.row = 1;
         table.cells.push(next);
     }
-    let para = &mut doc.sections[0].paragraphs[0];
+    let para = doc.sections[0].paragraphs.last_mut().unwrap();
     para.chars.push(HwpChar::ExtCtrl {
         code: 11,
         ctrl_id: *b"tbl ",
@@ -280,9 +294,7 @@ fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, boo
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
-    if multirow {
-        assert_first_fragment_clears_note(&list);
-    }
+    assert_fragment_clears_note(&list, !multirow);
     let pages_with = |color| {
         list.pages
             .iter()
@@ -304,7 +316,7 @@ fn tall_table_note(cached: bool, multirow: bool) -> (Vec<usize>, Vec<usize>, boo
 
 #[test]
 fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
-    let (row, note, clipped) = tall_table_note(true, false);
+    let (row, note, clipped) = tall_table_note(true, false, 130000, 2000, false);
     assert!(
         !clipped && row.len() > 1,
         "a cached row must split: {row:?}"
@@ -313,8 +325,16 @@ fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
 }
 
 #[test]
+fn an_unsplit_cell_row_reserves_its_deferred_note() {
+    let (row, note, clipped) = tall_table_note(true, false, 62000, 2000, true);
+    assert!(!clipped);
+    assert_eq!(row.len(), 1, "the single row stays whole");
+    assert_eq!(note, row);
+}
+
+#[test]
 fn unmeasured_multirow_tables_emit_the_note_once_on_the_first_fragment() {
-    let (row, note, clipped) = tall_table_note(true, true);
+    let (row, note, clipped) = tall_table_note(true, true, 90000, 1000, false);
     assert!(
         !clipped && row.len() > 1,
         "a cached row must split: {row:?}"
@@ -324,7 +344,7 @@ fn unmeasured_multirow_tables_emit_the_note_once_on_the_first_fragment() {
 
 #[test]
 fn a_clipped_cacheless_row_retains_its_footnote_text() {
-    let (row, note, clipped) = tall_table_note(false, false);
+    let (row, note, clipped) = tall_table_note(false, false, 90000, 1000, false);
     assert!(clipped, "fixture must exercise cacheless clipping");
     assert_eq!(note, [*row.last().unwrap()]);
 }
@@ -416,16 +436,18 @@ fn text_box_notes_are_drawn(native_hwp: bool) {
     }
 }
 
-fn assert_first_fragment_clears_note(list: &hwp_render::display::DisplayList) {
-    let page = list
-        .pages
-        .iter()
-        .find(|page| {
-            page.items
-                .iter()
-                .any(|item| matches!(item, Item::Rect { fill: BLUE, .. }))
-        })
-        .expect("the first table fragment is drawn");
+fn assert_fragment_clears_note(list: &hwp_render::display::DisplayList, final_fragment: bool) {
+    let mut fragment_pages = list.pages.iter().filter(|page| {
+        page.items
+            .iter()
+            .any(|item| matches!(item, Item::Rect { fill: BLUE, .. }))
+    });
+    let page = if final_fragment {
+        fragment_pages.next_back()
+    } else {
+        fragment_pages.next()
+    }
+    .expect("the table fragment is drawn");
     let last_row_bottom = page
         .items
         .iter()
@@ -443,10 +465,10 @@ fn assert_first_fragment_clears_note(list: &hwp_render::display::DisplayList) {
             Item::Rect { y, fill: RED, .. } => Some(*y),
             _ => None,
         })
-        .expect("the note is on the first fragment's page");
+        .expect("the note is on the selected fragment's page");
     assert!(
         last_row_bottom <= note_top,
-        "the first table fragment ends at {last_row_bottom:.2} pt and overlaps the note at {note_top:.2} pt"
+        "the table fragment ends at {last_row_bottom:.2} pt and overlaps the note at {note_top:.2} pt"
     );
 }
 
@@ -484,5 +506,5 @@ fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
         &mut RenderIssueAccumulator::new(),
     );
     assert!(list.pages.len() > 1, "the table must split");
-    assert_first_fragment_clears_note(&list);
+    assert_fragment_clears_note(&list, false);
 }
