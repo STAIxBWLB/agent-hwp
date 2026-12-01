@@ -1158,6 +1158,8 @@ fn layout_document_pages(
                 .then(|| {
                     inline_table_in_text(
                         doc,
+                        store,
+                        &page,
                         para,
                         &para.line_segs,
                         body_width,
@@ -3195,8 +3197,11 @@ impl InlineTable<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inline_table_in_text<'a>(
     doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
     para: &'a Paragraph,
     saved_lines: &[hwp_model::LineSeg],
     width: f32,
@@ -3216,7 +3221,16 @@ fn inline_table_in_text<'a>(
         || table.caption.is_some()
         || crate::shape::has_unsized_inline_equation(para)
         || table.rows != 1
-        || table.cells.iter().any(|cell| cell.row_span != 1)
+        || table.cells.is_empty()
+        || table.cells.iter().any(|cell| {
+            cell.row_span != 1
+                || cell.row != 0
+                || cell.col >= table.cols.max(1)
+                || cell
+                    .paragraphs
+                    .iter()
+                    .any(crate::shape::has_unsized_inline_equation)
+        })
     {
         return None;
     }
@@ -3255,20 +3269,41 @@ fn inline_table_in_text<'a>(
     }
     let columns = table_col_widths(table, usize::from(table.cols.max(1)), 0.0);
     let advance = columns.iter().sum::<f32>() + left + f32::from(right) / 100.0;
-    let block_height = height.saturating_add(top).saturating_add(bottom);
-    // A text-only cache can cover the anchor without reserving the object's height.
-    // Keep block placement for that cache so following content still clears the grid.
+    let geom = para_geometry(doc, para);
+    if advance > width - geom.left - geom.right {
+        return None;
+    }
+    let row_height = table
+        .cells
+        .iter()
+        .filter(|cell| cell.row == 0)
+        .map(|cell| cell.height.to_pt() as f32)
+        .fold(0.0, f32::max);
+    let (grid_heights, _, _) = measure_table_rows(
+        doc,
+        store,
+        page,
+        table,
+        &columns,
+        &[true],
+        vec![if row_height > 0.0 { row_height } else { 18.0 }],
+        false,
+        &[],
+        &[],
+    );
+    let grid_height = grid_heights[0].max(height as f32 / 100.0);
+    let height = grid_height + (top + bottom) as f32 / 100.0;
+    // Saved geometry stays authoritative only if the anchor line can contain the
+    // measured grid. Text-only caches and smaller stored lines keep block flow.
     if !saved_lines.is_empty()
         && !saved_lines
             .iter()
             .rfind(|line| line.text_start <= anchor)
-            .is_some_and(|line| line.line_height >= block_height)
+            .is_some_and(|line| line.line_height as f32 / 100.0 + 0.001 >= height)
     {
         return None;
     }
-    let height = block_height as f32 / 100.0;
-    let geom = para_geometry(doc, para);
-    if advance > width - geom.left - geom.right || height > height_limit {
+    if height > height_limit {
         return None;
     }
     Some(InlineTable {
@@ -3725,11 +3760,7 @@ fn layout_para_objects<'s>(
                         // it stopped.
                         Some(&mut *rec),
                         Some((control_index, range.start)),
-                        if columns.len() == 1
-                            && g.gso_shapes
-                                .first()
-                                .is_none_or(|shape| shape.kind == hwp_model::ShapeKind::Rect)
-                        {
+                        if columns.len() == 1 && crate::shape_draw::native_rectangle_text_box(g) {
                             BoxTextKind::TextBox
                         } else {
                             BoxTextKind::Other
@@ -6121,9 +6152,16 @@ fn layout_box_para_iter<'a>(
         let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
         let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
         let inline_table = match text_kind {
-            BoxTextKind::Cell | BoxTextKind::TextBox => {
-                inline_table_in_text(doc, para, saved_lines, width, page.height_pt, notes)
-            }
+            BoxTextKind::Cell | BoxTextKind::TextBox => inline_table_in_text(
+                doc,
+                store,
+                page,
+                para,
+                saved_lines,
+                width,
+                page.height_pt,
+                notes,
+            ),
             BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
