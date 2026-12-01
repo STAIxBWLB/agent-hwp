@@ -1143,11 +1143,13 @@ fn layout_document_pages(
             body_width,
         };
 
-        // Number notes across the section. Footnotes stay on their anchor page;
-        // endnotes accumulate for the section-closing block (GG-14).
+        // Number both kinds in anchor order. Endnotes form the section-closing block.
         let notes = footnote::collect_notes(&section.paragraphs);
         let mut page_notes: Vec<&Note> = Vec::new();
-        let mut pending_endnotes: Vec<&Note> = Vec::new();
+        let pending_endnotes: Vec<&Note> = notes
+            .iter()
+            .filter(|note| note.kind == footnote::NoteKind::End)
+            .collect();
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
@@ -1251,8 +1253,7 @@ fn layout_document_pages(
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
 
-            // Collect superscript footnote/endnote markers and notes belonging to this page.
-            // Split footnotes into the page queue and endnotes into the section queue.
+            // Collect the markers and directly anchored footnotes for this paragraph.
             let marks = footnote::para_marks(&notes, para);
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
             // page: the fallback band can break a page in the middle of this paragraph (#282),
@@ -1260,13 +1261,10 @@ fn layout_document_pages(
             // breaks mid-paragraph, so it queues the whole set at once.
             let has_inline_equation =
                 measure_equations && crate::shape::has_unsized_inline_equation(para);
-            let mut para_foot_notes: Vec<(u32, &Note)> = Vec::new();
-            for (at, note) in footnote::para_notes(&notes, para) {
-                match note.kind {
-                    footnote::NoteKind::Foot => para_foot_notes.push((at, note)),
-                    footnote::NoteKind::End => pending_endnotes.push(note),
-                }
-            }
+            let mut para_foot_notes: Vec<_> = footnote::para_notes(&notes, para)
+                .into_iter()
+                .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
+                .collect();
             if !para.line_segs.is_empty() && !has_inline_equation && !equation_flow.active {
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
             }
@@ -1614,6 +1612,7 @@ fn layout_document_pages(
                         warnings,
                         rec,
                         measure_equations,
+                        &notes,
                     );
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
@@ -1960,6 +1959,7 @@ fn layout_document_pages(
                 warnings,
                 rec,
                 measure_equations,
+                &notes,
             );
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
@@ -2077,7 +2077,6 @@ fn layout_document_pages(
                     page_limit = body_bottom;
                 }
             }
-            pending_endnotes.clear();
         }
         rec.content_end(&page);
         page_numbers.finish(doc, store, &mut page, &furniture, warnings);
@@ -2250,6 +2249,13 @@ impl CellSplitPlan {
     }
 }
 
+struct CellFragmentCapacity {
+    current: f32,
+    fresh_first: f32,
+    following: f32,
+    final_group: Option<f32>,
+}
+
 /// Build Regime-A cell fragments from the line layout saved by Hancom.
 ///
 /// A CELL table is only safely splittable at a cached line boundary. Explicit
@@ -2269,8 +2275,7 @@ impl CellSplitPlan {
 fn cached_cell_split_plan(
     cell: &hwp_model::Cell,
     measured_content_h: f32,
-    first_capacity_pt: f32,
-    following_capacity_pt: f32,
+    capacity: CellFragmentCapacity,
     fragment_margin_v: f32,
 ) -> Option<CellSplitPlan> {
     let para_count = cell.paragraphs.len();
@@ -2281,8 +2286,21 @@ fn cached_cell_split_plan(
     let mut current = 0usize;
     let mut previous_v = None;
     let mut saw_line = false;
-    let mut current_capacity = first_capacity_pt.max(0.0);
-    let following_capacity = following_capacity_pt.max(1.0);
+    let mut current_capacity = capacity.current.max(0.0);
+    let following_capacity = capacity.following.max(1.0);
+    let last_line = capacity.final_group.and_then(|_| {
+        cell.paragraphs
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(para_index, para)| {
+                let wchar_len = para.wchar_len();
+                para.line_segs
+                    .iter()
+                    .rposition(|seg| seg.text_start < wchar_len)
+                    .map(|seg_index| (para_index, seg_index))
+            })
+    });
     // Simulated content-space capacity left on the current page.  Closing a
     // fragment spends its height plus one vertical cell margin.
     let mut capacity_left = current_capacity;
@@ -2322,18 +2340,26 @@ fn cached_cell_split_plan(
                 // No complete cached line fits in the current-page sliver.
                 // Size the first group for the fresh-page capacity; the
                 // emitter will move it before drawing.
-                current_capacity = following_capacity;
-                capacity_left = following_capacity;
+                current_capacity = capacity.fresh_first.max(1.0);
+                capacity_left = current_capacity;
             }
             let explicit_boundary = saw_line && seg.flags & 0x1 != 0;
             let reset_boundary = saw_line
                 && !explicit_boundary
                 && previous_v.is_some_and(|previous| seg.v_pos < previous);
+            let group_capacity = if last_line == Some((para_index, seg_index)) {
+                capacity
+                    .final_group
+                    .unwrap_or(current_capacity)
+                    .min(current_capacity)
+            } else {
+                current_capacity
+            };
             let capacity_boundary = saw_line
                 && !explicit_boundary
                 && !reset_boundary
                 && has_content[current]
-                && (end - first_v[current]) as f32 / 100.0 > current_capacity + 0.5;
+                && (end - first_v[current]) as f32 / 100.0 > group_capacity + 0.5;
             if explicit_boundary || reset_boundary || capacity_boundary {
                 // `closed_height` is content-only and both capacities were
                 // passed in already excluding one vertical margin per
@@ -2478,6 +2504,8 @@ fn head_foot_apply(g: &hwp_model::GenericControl) -> u8 {
     })
 }
 
+const PAGE_NOTE_SEPARATOR_GAP: f32 = 5.0;
+
 /// Selects an exact parity entry, then a BOTH fallback. A parity-specific
 /// header must not leak onto the opposite page when no fallback exists.
 fn select_furniture<'a>(
@@ -2598,7 +2626,41 @@ fn page_notes_reservation_height(
         );
         height += 3.0;
     }
-    height + 5.0
+    height + PAGE_NOTE_SEPARATOR_GAP
+}
+
+/// The current page also carries earlier notes. If the first fragment moves, only its own
+/// notes follow it to the fresh page.
+fn table_first_fragment_bottoms(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    ctx: &TableSplitCtx<'_, '_>,
+    first_page_notes: &[&Note],
+    minimum_fragment_height: f32,
+) -> (f32, f32) {
+    let reserve = |store: &mut FontStore, notes: &[&Note]| {
+        page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.body_width)
+    };
+    let table_reserve = reserve(store, first_page_notes);
+    // Do not make the fragment unplaceable on a fresh page. When the notes and
+    // its minimum geometry cannot coexist, retain the table's prior geometry.
+    let table_reserve = if table_reserve + minimum_fragment_height > ctx.body_bottom - ctx.body_top
+    {
+        0.0
+    } else {
+        table_reserve
+    };
+    let earlier_reserve = reserve(store, ctx.page_notes);
+    let shared_separator = if table_reserve > 0.0 && earlier_reserve > 0.0 {
+        PAGE_NOTE_SEPARATOR_GAP
+    } else {
+        0.0
+    };
+    (
+        (ctx.body_bottom - table_reserve - earlier_reserve + shared_separator).max(ctx.body_top),
+        (ctx.body_bottom - table_reserve).max(ctx.body_top),
+    )
 }
 
 /// Draw the footnote/endnote area at the page bottom (separator, numbers and content).
@@ -2624,7 +2686,10 @@ fn render_page_notes(
         items: Vec::new(),
     };
     let mut y = 0.0f32;
-    for note in notes {
+    // Object footnotes join the page after body notes at the same anchor paragraph.
+    let mut ordered = notes.to_vec();
+    ordered.sort_by_key(|note| note.number);
+    for note in ordered {
         y = render_one_note(
             doc,
             store,
@@ -2639,7 +2704,7 @@ fn render_page_notes(
     }
     // 2) Move up so the block bottom meets body_bottom; retain any overlap with body content.
     let top = (body_bottom - y).max(0.0);
-    let sep_gap = 5.0;
+    let sep_gap = PAGE_NOTE_SEPARATOR_GAP;
     if !warnings.charge_display_items(1) {
         return;
     }
@@ -3104,7 +3169,7 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
 
 /// Lay out paragraph-attached block objects (tables/images), returning the updated content bottom.
 #[allow(clippy::too_many_arguments)]
-fn layout_para_objects(
+fn layout_para_objects<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -3124,10 +3189,11 @@ fn layout_para_objects(
     // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
     // own geometry, and nested lists have no B11 evidence (#410).
     b11: bool,
-    mut split: Option<&mut TableSplitCtx<'_, '_>>,
+    mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
+    notes: &'s [Note<'s>],
 ) -> (f32, bool, bool, f32) {
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
@@ -3138,6 +3204,12 @@ fn layout_para_objects(
     let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
+        if let Some(ctx) = split.as_deref_mut()
+            && matches!(control, Control::Generic(g) if footnote::is_text_box(g))
+        {
+            ctx.page_notes
+                .extend(footnote::object_footnotes(notes, control));
+        }
         match control {
             // A bookmark is an invisible point marker by design (GG-25): it never reaches a
             // display item, so it is recorded directly instead of as a span (D-08a).
@@ -3145,6 +3217,21 @@ fn layout_para_objects(
                 rec.bookmark(control_index, generic, para);
             }
             Control::Table(table) => {
+                let mut first_page_notes = Vec::new();
+                let mut final_page_notes = Vec::new();
+                if split.is_some() {
+                    // The only measured continuation rule is a floating, CELL-splittable
+                    // single row. Unmeasured tables use their first emitted fragment.
+                    let defer = table.rows == 1
+                        && table.page_break_policy() == hwp_model::TablePageBreak::Cell
+                        && table.placement.as_ref().is_some_and(|p| !p.treat_as_char);
+                    let queue = if defer {
+                        &mut final_page_notes
+                    } else {
+                        &mut first_page_notes
+                    };
+                    queue.extend(footnote::object_footnotes(notes, control));
+                }
                 rec.begin_table(control_index, table, page);
                 // Measure a top caption before table planning so every fragment
                 // reserves the correct first-fragment offset. The table emitter
@@ -3211,8 +3298,17 @@ fn layout_para_objects(
                     warnings,
                     rec,
                     measure_table_equations,
+                    notes,
+                    &mut first_page_notes,
+                    &final_page_notes,
                 );
                 equation_row_growth += grew;
+                if let Some(ctx) = split.as_deref_mut() {
+                    // Keep notes from clipped or omitted anchors. If no fragment consumed
+                    // the first-page queue, the current page is the deterministic fallback.
+                    ctx.page_notes.append(&mut first_page_notes);
+                    ctx.page_notes.append(&mut final_page_notes);
+                }
                 rec.end_segment(page);
                 if table_split {
                     // After a split, the cursor uses the new page's coordinates, not the previous
@@ -3435,6 +3531,7 @@ fn layout_para_objects(
                         false,
                         measure_equations,
                         None,
+                        notes,
                     );
                     max_bottom = max_bottom.max(inner);
                 }
@@ -3553,6 +3650,7 @@ fn layout_para_objects(
                             false,
                             false,
                             None,
+                            notes,
                         );
                         flow_end = flow_end.max(inner);
                     } else {
@@ -3591,6 +3689,7 @@ fn layout_para_objects(
                                 false,
                                 false,
                                 None,
+                                notes,
                             );
                             first += list.paragraphs.len();
                             flow_end = flow_end.max(inner);
@@ -3668,6 +3767,7 @@ fn layout_para_objects(
                         false,
                         measure_equations,
                         None,
+                        notes,
                     );
                     flow_end = flow_end.max(inner);
                 }
@@ -4035,7 +4135,7 @@ fn reflow_equation_cell_lines(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_table(
+fn layout_table<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -4047,10 +4147,13 @@ fn layout_table(
     // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
     // fits at the body bottom when it is taller than the row grid.
     inline_line: Option<f32>,
-    mut split: Option<&mut TableSplitCtx<'_, '_>>,
+    mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
     measure_equations: bool,
+    notes: &'s [Note<'s>],
+    first_page_notes: &mut Vec<&'s Note<'s>>,
+    final_page_notes: &[&Note],
 ) -> (f32, bool, f32, bool, f32) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
@@ -4114,6 +4217,7 @@ fn layout_table(
         row_h,
         false,
         &[],
+        notes,
     );
     let original_total: f32 = row_h.iter().sum();
 
@@ -4192,6 +4296,26 @@ fn layout_table(
         }
     }
 
+    let final_note_reserve = split.as_deref().map_or(0.0, |ctx| {
+        let reserve = page_notes_reservation_height(
+            doc,
+            store,
+            page,
+            final_page_notes,
+            ctx.body_left,
+            ctx.body_width,
+        );
+        let final_line = if reserve > 0.0 {
+            cell_edge_line_height(table, 0, true)
+        } else {
+            0.0
+        };
+        if reserve + final_line > ctx.body_bottom - ctx.body_top {
+            0.0
+        } else {
+            reserve
+        }
+    });
     // CELL policy is the one table mode where a single row may legitimately
     // cross a page.  Use the source's cached line boundaries for that case;
     // the row-based planner below remains the conservative fallback for
@@ -4203,7 +4327,7 @@ fn layout_table(
             .is_some_and(|placement| placement.treat_as_char)
         && split
             .as_deref()
-            .is_some_and(|ctx| y + original_total > ctx.body_bottom)
+            .is_some_and(|ctx| y + original_total > ctx.body_bottom - final_note_reserve)
         && let Some(result) = layout_table_cell_fragments(
             doc,
             store,
@@ -4222,6 +4346,9 @@ fn layout_table(
             &mut split,
             warnings,
             rec,
+            notes,
+            first_page_notes,
+            final_note_reserve,
         )
     {
         // The legacy plan splits a cell at this table position. Its emitter owns the
@@ -4280,6 +4407,7 @@ fn layout_table(
             original_grid,
             true,
             &equation_caches,
+            notes,
         );
         row_prefix = prefix_sums(&row_h, 0.0);
     }
@@ -4294,28 +4422,43 @@ fn layout_table(
     if let Some(ctx) = split.as_deref() {
         let body_top = ctx.body_top;
         let body_bottom = ctx.body_bottom;
-        let first_body_bottom = (body_bottom
-            - page_notes_reservation_height(
-                doc,
-                store,
-                page,
-                ctx.page_notes,
-                ctx.body_left,
-                ctx.body_width,
-            ))
-        .max(body_top);
         let page_h = body_bottom - body_top;
         let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
-        // Rule A with rule B11 (#644): an inline anchor's line is the larger of the row grid and
-        // the object block, as in synthesis; fitting only the rows leaves that line ending below
-        // the body.
+        // Rule A with rule B11 (#644): fit the longer of the grid and the inline object line.
         let fit_h = inline_line
             .filter(|_| treat_as_char)
             .map_or(total_h, |line| total_h.max(line));
         let unsplit_h = fit_h + top_caption_extent;
         let policy = table.page_break_policy();
+        let keeps_whole =
+            treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h);
+        let minimum_fragment_height = if keeps_whole {
+            unsplit_h
+        } else {
+            let first_band_end = legal_boundary
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find_map(|(end, &legal)| legal.then_some(end))
+                .unwrap_or(rows);
+            row_prefix[first_band_end] + top_caption_extent
+        };
+        // The row-boundary fallback keeps a deferred single row together.
+        let reserved_notes = if final_note_reserve > 0.0 {
+            final_page_notes
+        } else {
+            first_page_notes.as_slice()
+        };
+        let (first_body_bottom, fresh_first_bottom) = table_first_fragment_bottoms(
+            doc,
+            store,
+            page,
+            ctx,
+            reserved_notes,
+            minimum_fragment_height,
+        );
         if y + fit_h > first_body_bottom {
-            if treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h) {
+            if keeps_whole {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
                 if y > body_top + top_caption_extent && unsplit_h <= page_h {
@@ -4364,7 +4507,11 @@ fn layout_table(
                         && fragment_top > fresh_top + 0.5
                     {
                         fragment_top = fresh_top;
-                        fragment_bottom = body_bottom;
+                        fragment_bottom = if fragment_start == 0 {
+                            fresh_first_bottom
+                        } else {
+                            body_bottom
+                        };
                         break_before = true;
                     }
 
@@ -4430,6 +4577,11 @@ fn layout_table(
             page_advanced = true;
         }
         if emitted_fragments == 0
+            && let Some(ctx) = split.as_deref_mut()
+        {
+            ctx.page_notes.append(first_page_notes);
+        }
+        if emitted_fragments == 0
             && let Some(prelude) = top_caption.take()
         {
             let caption_y = data_top - prelude.gap - prelude.height;
@@ -4456,6 +4608,7 @@ fn layout_table(
                 rec,
                 measure_equations,
                 &equation_caches,
+                notes,
             );
         }
         draw_table_rows(
@@ -4475,6 +4628,7 @@ fn layout_table(
             rec,
             measure_equations,
             &equation_caches,
+            notes,
         );
         end_y = data_top + (row_prefix[re] - row_prefix[rs]);
         final_fragment_top = data_top - if with_header { header_h } else { 0.0 };
@@ -4511,6 +4665,7 @@ fn measure_table_rows(
     mut row_h: Vec<f32>,
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
+    notes: &[Note],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -4581,6 +4736,7 @@ fn measure_table_rows(
                 true,
                 measure_cell_equations,
                 equation_caches.get(cell_index).and_then(Option::as_deref),
+                notes,
             );
             store.measured_cells.insert(measured_key, measured);
             measured
@@ -4669,12 +4825,31 @@ fn row_span_extent(table: &Table, row: usize, rows: usize, row_h: &[f32]) -> f32
         .fold(row_h[row], f32::max)
 }
 
+/// The largest cached edge line in a row, including one set of cell margins.
+fn cell_edge_line_height(table: &Table, row: usize, last: bool) -> f32 {
+    table
+        .cells
+        .iter()
+        .filter(|cell| cell.row as usize == row)
+        .filter_map(|cell| {
+            let mut lines = cell.paragraphs.iter().flat_map(|para| &para.line_segs);
+            let line = if last {
+                lines.next_back()
+            } else {
+                lines.next()
+            }?;
+            let (_, _, top, bottom) = cell_margins(table, cell);
+            Some(line.line_height.max(line.text_height) as f32 / 100.0 + top + bottom)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// CELL-policy table emitter.  It is intentionally separate from the row
 /// planner above: a row fragment has a different border contract and its
 /// content must be selected from the cached line ranges rather than replaying
 /// the whole cell on every page.
 #[allow(clippy::too_many_arguments)]
-fn layout_table_cell_fragments(
+fn layout_table_cell_fragments<'s>(
     doc: &Document,
     store: &mut FontStore,
     page: &mut PageList,
@@ -4689,23 +4864,60 @@ fn layout_table_cell_fragments(
     top_caption_extent: f32,
     header_rows: usize,
     top_caption: &mut Option<CaptionPrelude>,
-    split: &mut Option<&mut TableSplitCtx<'_, '_>>,
+    split: &mut Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
+    notes: &'s [Note<'s>],
+    first_page_notes: &mut Vec<&'s Note<'s>>,
+    final_note_reserve: f32,
 ) -> Option<(f32, bool, f32)> {
-    let (body_top, body_bottom, first_body_bottom) = {
+    let (body_top, body_bottom, first_body_bottom, fresh_first_bottom) = {
         let ctx = split.as_deref()?;
-        let first_body_bottom = (ctx.body_bottom
-            - page_notes_reservation_height(
-                doc,
-                store,
-                page,
-                ctx.page_notes,
-                ctx.body_left,
-                ctx.body_width,
-            ))
-        .max(ctx.body_top);
-        (ctx.body_top, ctx.body_bottom, first_body_bottom)
+        let first_line = if first_page_notes.is_empty() {
+            0.0
+        } else {
+            cell_edge_line_height(table, 0, false)
+        };
+        let minimum_fragment_height = if first_line > 0.0 {
+            row_h[0].min(first_line)
+        } else {
+            row_h[0]
+        } + top_caption_extent;
+        let (first, fresh_first) = table_first_fragment_bottoms(
+            doc,
+            store,
+            page,
+            ctx,
+            first_page_notes,
+            minimum_fragment_height,
+        );
+        (ctx.body_top, ctx.body_bottom, first, fresh_first)
+    };
+    let continuation_bottom = |emitted| {
+        if emitted == 0 {
+            fresh_first_bottom
+        } else {
+            body_bottom
+        }
+    };
+    let final_body_bottom = (body_bottom - final_note_reserve).max(body_top);
+    let final_current_bottom = (first_body_bottom - final_note_reserve
+        + if final_note_reserve > 0.0 && first_body_bottom < body_bottom {
+            PAGE_NOTE_SEPARATOR_GAP
+        } else {
+            0.0
+        })
+    .max(body_top);
+    let final_fit_bottom = |current_bottom: f32, first_page: bool, last: bool| {
+        if last && final_note_reserve > 0.0 {
+            current_bottom.min(if first_page {
+                final_current_bottom
+            } else {
+                final_body_bottom
+            })
+        } else {
+            current_bottom
+        }
     };
     let header_height: f32 = row_h[..header_rows].iter().sum();
 
@@ -4738,7 +4950,11 @@ fn layout_table_cell_fragments(
             return None;
         }
 
-        let row_crosses_page = planned_cursor + row_h[row] > planned_bottom + 0.5;
+        let final_remaining =
+            (final_fit_bottom(planned_bottom, planned_page == 0, true) - planned_cursor).max(0.0);
+        let needs_final_split = final_note_reserve > 0.0 && row_h[row] > final_remaining + 0.5;
+        let row_crosses_page =
+            needs_final_split || planned_cursor + row_h[row] > planned_bottom + 0.5;
         if !row_crosses_page {
             // A row-spanning cell starting here is drawn once with its full
             // span height, so the row may stay on this page only when the
@@ -4762,7 +4978,9 @@ fn layout_table_cell_fragments(
             // the table still sits at the page top, so that case cannot move.
             let can_move =
                 planned_emitted_parts > 0 || planned_cursor > body_top + top_caption_extent + 0.5;
-            if !can_move || span_extent > body_bottom - continuation_top + 0.5 {
+            if !can_move
+                || span_extent > continuation_bottom(planned_emitted_parts) - continuation_top + 0.5
+            {
                 // The span fits nowhere this row can be placed: keep the
                 // fail-closed contract instead of clipping or splitting it.
                 warnings.push(
@@ -4774,7 +4992,7 @@ fn layout_table_cell_fragments(
             planned_page += 1;
             row_start_page[row] = planned_page;
             planned_cursor = continuation_top + row_h[row];
-            planned_bottom = body_bottom;
+            planned_bottom = continuation_bottom(planned_emitted_parts);
             planned_emitted_parts += 1;
             continue;
         }
@@ -4788,7 +5006,15 @@ fn layout_table_cell_fragments(
             } else {
                 0.0
             };
+        let fresh_first_height =
+            (continuation_bottom(planned_emitted_parts) - continuation_top).max(1.0);
         let continuation_height = (body_bottom - continuation_top).max(1.0);
+        let final_height = (final_body_bottom - continuation_top).max(1.0);
+        let final_group_height = if needs_final_split && row_h[row] <= remaining_height + 0.5 {
+            final_height.min(final_remaining)
+        } else {
+            final_height
+        };
         // The blank-remainder contract is the declared row height, decided
         // once per row after all cell plans are known.
         let declared_h: f32 = table
@@ -4821,8 +5047,13 @@ fn layout_table_cell_fragments(
             let Some(mut plan) = cached_cell_split_plan(
                 cell,
                 measured,
-                remaining_height - mt - mb,
-                continuation_height - mt - mb,
+                CellFragmentCapacity {
+                    current: remaining_height - mt - mb,
+                    fresh_first: fresh_first_height - mt - mb,
+                    following: continuation_height - mt - mb,
+                    final_group: (final_note_reserve > 0.0)
+                        .then_some((final_group_height - mt - mb).max(1.0)),
+                },
                 mt + mb,
             ) else {
                 continue;
@@ -4861,6 +5092,7 @@ fn layout_table_cell_fragments(
                 // fragments that draw background and borders but replay no
                 // text or nested objects.
                 let mut remainder = target_h - *cached_height;
+                let last_index = plan.groups.len() - 1;
                 for (index, group) in plan.groups.iter_mut().enumerate() {
                     if remainder <= 0.0 {
                         break;
@@ -4870,6 +5102,15 @@ fn layout_table_cell_fragments(
                     } else {
                         continuation_height
                     };
+                    let capacity = if index == last_index && final_note_reserve > 0.0 {
+                        capacity.min(if index == 0 {
+                            final_group_height
+                        } else {
+                            final_height
+                        })
+                    } else {
+                        capacity
+                    };
                     let grow = remainder.min((capacity - group.height).max(0.0));
                     group.height += grow;
                     remainder -= grow;
@@ -4877,7 +5118,11 @@ fn layout_table_cell_fragments(
                 let para_count = table.cells[*cell_index].paragraphs.len();
                 let last_v_pos = plan.groups.last().map_or(0, |group| group.first_v_pos);
                 while remainder > 0.0 {
-                    let height = remainder.min(continuation_height);
+                    let height = if final_note_reserve > 0.0 && remainder > final_height {
+                        (remainder - final_height).min(continuation_height)
+                    } else {
+                        remainder.min(continuation_height)
+                    };
                     plan.groups.push(CellFragmentGroup {
                         selections: vec![BoxParaSelection::Empty; para_count],
                         first_v_pos: last_v_pos,
@@ -4943,7 +5188,7 @@ fn layout_table_cell_fragments(
             // No cached content needs to use the current-page remainder. Let
             // the existing row-boundary planner move this row as a unit.  A
             // span starting here must fit a fresh page as a whole.
-            if row_span_extent(table, row, rows, row_h) > continuation_height + 0.5 {
+            if row_span_extent(table, row, rows, row_h) > fresh_first_height + 0.5 {
                 warnings.push(
                     RenderIssueCode::TableCellFragmentationIncomplete,
                     format!("row={row}:boundary"),
@@ -4953,7 +5198,7 @@ fn layout_table_cell_fragments(
             planned_page += 1;
             row_start_page[row] = planned_page;
             planned_cursor = continuation_top + row_h[row];
-            planned_bottom = body_bottom;
+            planned_bottom = continuation_bottom(planned_emitted_parts);
             planned_emitted_parts += 1;
             continue;
         }
@@ -4975,7 +5220,10 @@ fn layout_table_cell_fragments(
                 })
                 .fold(0.0f32, f32::max)
                 .max(1.0);
-            if planned_cursor + part_height > planned_bottom + 0.5 {
+            let final_group = row + 1 == rows && group_index + 1 == row_groups;
+            if planned_cursor + part_height
+                > final_fit_bottom(planned_bottom, planned_page == 0, final_group) + 0.5
+            {
                 planned_page += 1;
                 planned_cursor = body_top
                     + if planned_emitted_parts == 0 {
@@ -4985,9 +5233,11 @@ fn layout_table_cell_fragments(
                     } else {
                         0.0
                     };
-                planned_bottom = body_bottom;
+                planned_bottom = continuation_bottom(planned_emitted_parts);
             }
-            if planned_cursor + part_height > planned_bottom + 0.5 {
+            if planned_cursor + part_height
+                > final_fit_bottom(planned_bottom, planned_page == 0, final_group) + 0.5
+            {
                 warnings.push(
                     RenderIssueCode::TableCellFragmentationIncomplete,
                     format!("row={row}:fragment={group_index}:height"),
@@ -5075,7 +5325,10 @@ fn layout_table_cell_fragments(
             } else {
                 part_height
             };
-            if cursor + fit_extent > current_bottom + 0.5 {
+            let final_group = row + 1 == rows && group_index + 1 == group_count;
+            if cursor + fit_extent
+                > final_fit_bottom(current_bottom, !page_advanced, final_group) + 0.5
+            {
                 let ctx = split.as_deref_mut()?;
                 if emitted_parts == 0 && cursor <= body_top + top_caption_extent + 0.5 {
                     warnings.push(
@@ -5093,7 +5346,7 @@ fn layout_table_cell_fragments(
                         } else {
                             0.0
                         };
-                    current_bottom = body_bottom;
+                    current_bottom = continuation_bottom(emitted_parts);
                     replay_header = header_rows > 0 && row >= header_rows && emitted_parts > 0;
                 }
             }
@@ -5116,6 +5369,7 @@ fn layout_table_cell_fragments(
                     rec,
                     false,
                     &[],
+                    notes,
                 );
                 cursor = body_top + row_h[..header_rows].iter().sum::<f32>();
                 if cursor + part_height > body_bottom + 0.5 {
@@ -5124,6 +5378,11 @@ fn layout_table_cell_fragments(
                         format!("cell row={row} header"),
                     );
                 }
+            }
+            if emitted_parts == 0
+                && let Some(ctx) = split.as_deref_mut()
+            {
+                ctx.page_notes.append(first_page_notes);
             }
             if emitted_parts == 0
                 && let Some(prelude) = top_caption.take()
@@ -5160,7 +5419,12 @@ fn layout_table_cell_fragments(
                 // The next fragment breaks the page when it no longer fits, so
                 // this one ends at a page boundary. Mirrors the break test above.
                 let closes_page = group_index + 1 == group_count
-                    || cursor + part_height + next_part_height > current_bottom + 0.5;
+                    || cursor + part_height + next_part_height
+                        > final_fit_bottom(
+                            current_bottom,
+                            !page_advanced,
+                            row + 1 == rows && group_index + 2 == group_count,
+                        ) + 0.5;
                 rec.begin_cell(cell_index, cell, page);
                 draw_table_cell_fragment(
                     doc,
@@ -5183,6 +5447,7 @@ fn layout_table_cell_fragments(
                     &mut cell_ls,
                     warnings,
                     rec,
+                    notes,
                 );
                 rec.end_segment(page);
             }
@@ -5227,6 +5492,7 @@ fn draw_table_cell_fragment(
     cell_ls: &mut crate::list::ListState,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
+    notes: &[Note],
 ) {
     let c = cell.col as usize;
     if c >= col_w.len() {
@@ -5288,6 +5554,7 @@ fn draw_table_cell_fragment(
             true,
             false,
             None,
+            notes,
         );
     }
 
@@ -5358,6 +5625,7 @@ fn draw_table_rows(
     rec: &mut SegmentRecorder,
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
+    notes: &[Note],
 ) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -5431,6 +5699,7 @@ fn draw_table_rows(
                 equation_caches.get(ci).and_then(Option::as_ref),
             ),
             equation_caches.get(ci).and_then(Option::as_deref),
+            notes,
         );
 
         // 3) Borders (left, right, top, bottom).
@@ -5520,6 +5789,7 @@ fn layout_box_paragraphs(
         false,
         false,
         None,
+        &[],
     )
 }
 
@@ -5607,6 +5877,7 @@ fn layout_box_para_iter<'a>(
     cacheless_cells: bool,
     measure_equations: bool,
     adjusted_cache: Option<&[Vec<hwp_model::LineSeg>]>,
+    notes: &[Note],
 ) -> f32 {
     let mut content_bottom = origin_y;
     // Only flow-placed content raises this floor; saved cache positions stay authoritative.
@@ -5657,6 +5928,7 @@ fn layout_box_para_iter<'a>(
             para.line_segs.as_slice()
         };
         let mut para_top: Option<f32> = None;
+        let marks = footnote::para_marks(notes, para);
         let tabs = crate::tab::tab_stops(doc, para);
         // Do not advance a list counter for a completely empty box paragraph.
         let marker = if line_segs.is_empty() && para.chars.is_empty() {
@@ -5691,7 +5963,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (0, end),
-                    &std::collections::HashMap::new(),
+                    &marks,
                     page_number,
                     measure_equations,
                     warnings,
@@ -5840,7 +6112,7 @@ fn layout_box_para_iter<'a>(
                     doc,
                     para,
                     (line_start, line_end),
-                    &std::collections::HashMap::new(),
+                    &marks,
                     page_number,
                     measure_equations,
                     warnings,
@@ -5968,6 +6240,7 @@ fn layout_box_para_iter<'a>(
                     None => &mut disabled,
                 },
                 measure_equations,
+                notes,
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {
@@ -7048,6 +7321,7 @@ mod cached_equation_flow_tests {
                 true,
                 true,
                 None,
+                &[],
             );
             let baselines: Vec<_> = page
                 .items
@@ -10530,7 +10804,7 @@ mod decor_tests {
 
 #[cfg(test)]
 mod cell_split_plan_tests {
-    use super::cached_cell_split_plan;
+    use super::{CellFragmentCapacity, cached_cell_split_plan};
     use hwp_model::{BorderFillId, Cell, HwpChar, HwpUnit, LineSeg, Paragraph};
 
     /// Two cached 10 pt runs (50 lines each) separated by a soft v_pos reset
@@ -10576,8 +10850,18 @@ mod cell_split_plan_tests {
             }],
         };
 
-        let plan =
-            cached_cell_split_plan(&cell, 0.0, 634.82, 654.80, 2.82).expect("two-run cached plan");
+        let plan = cached_cell_split_plan(
+            &cell,
+            0.0,
+            CellFragmentCapacity {
+                current: 634.82,
+                fresh_first: 654.80,
+                following: 654.80,
+                final_group: None,
+            },
+            2.82,
+        )
+        .expect("two-run cached plan");
         let heights: Vec<f32> = plan.groups.iter().map(|group| group.height).collect();
         assert_eq!(heights, vec![500.0, 130.0, 370.0]);
     }

@@ -141,6 +141,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Authored HWP/HWPX size placeholders remain unchanged
   ([#680](https://github.com/STAIxBWLB/agent-hwp/issues/680)).
 
+- Render footnotes and endnotes anchored in table cells, nested tables and text boxes in
+  anchor order. Footnotes for the measured floating CELL-splittable single row appear on its
+  final fragment's page ([#677](https://github.com/STAIxBWLB/agent-hwp/issues/677)).
+
 - `new --toc` saves synthesized line breaks for wrapped plain body paragraphs in HWPX, using
   the same font directories as the TOC layout. Hancom preserved those breaks in the T4
   comparison ([#643](https://github.com/STAIxBWLB/agent-hwp/issues/643)).
