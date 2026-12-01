@@ -1146,7 +1146,8 @@ fn layout_document_pages(
         // is still one column. Layout reads the first column definition only, so from the
         // first multi-column definition or column break on, the anchor may sit in a column
         // layout does not model (design row P19, #710); those paragraphs keep main.
-        let mut b20_single_column = true;
+        // Layout's column count comes from the section's first column definition anywhere.
+        let mut b20_single_column = col_count == 1;
         let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
         let mut col_width = if col_count > 1 {
             (body_width - col_gap * (col_count - 1) as f32) / col_count as f32
@@ -2336,8 +2337,8 @@ fn layout_document_pages(
 /// The B20 paint layers of the page being filled (rule B20, #633; design rows Z1-Z5).
 ///
 /// A B20 object's items wait here instead of in `page.items`, and [`flush_layers`] places them
-/// when the page's body content ends: BEHIND_TEXT items before the page's first body item
-/// that is not a leading paragraph background, IN_FRONT_OF_TEXT items after every body item
+/// when the page's body content ends: BEHIND_TEXT items after every paragraph background fill
+/// on the page and before its first body item, IN_FRONT_OF_TEXT items after every body item
 /// and before notes and furniture. Each kind keeps document order. The display budget is
 /// charged when the items are created, as on main, so an exhausted budget stops at the same
 /// object.
@@ -2345,9 +2346,9 @@ fn layout_document_pages(
 struct PageLayers {
     front: Vec<LayerEntry>,
     behind: Vec<LayerEntry>,
-    /// Paragraph-background items at the very start of the page (`draw_para_bg_slice` inserts
-    /// a page's first background at index 0): a behind object paints above them.
-    lead_bg: usize,
+    /// Indices of the paragraph background fills `draw_para_bg_slice` inserted on this page,
+    /// kept current under later inserts.
+    bg_fills: Vec<usize>,
 }
 
 /// One B20 object's items and the segment span (paragraph) that owns them.
@@ -2365,11 +2366,14 @@ impl PageLayers {
         }
     }
 
-    /// A paragraph background slice of `count` items was inserted at `at` on this page.
+    /// A paragraph background slice inserted `count` items (its fill) at `at` on this page.
     fn bg_inserted(&mut self, at: usize, count: usize) {
-        if at <= self.lead_bg {
-            self.lead_bg += count;
+        for index in &mut self.bg_fills {
+            if *index >= at {
+                *index += count;
+            }
         }
+        self.bg_fills.extend(at..at + count);
     }
 }
 
@@ -2377,13 +2381,32 @@ impl PageLayers {
 /// before `rec.content_end` and the notes; with nothing queued it changes nothing, so a page
 /// without B20 objects is finalized exactly as on main.
 fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentRecorder) {
-    let lead_bg = std::mem::take(&mut layers.lead_bg);
+    let mut bg_fills = std::mem::take(&mut layers.bg_fills);
     if layers.front.is_empty() && layers.behind.is_empty() {
         return;
     }
-    // Design row Z3: after the page's leading backgrounds (page borders and column dividers
-    // are prepended after layout, so they stay below), before its first body item.
-    let mut at = lead_bg.min(page.items.len());
+    // Design row Z3: after the page border and every paragraph background on the page, before
+    // its first body item. Page borders and column dividers are prepended after layout, so they
+    // stay below. A behind layer exists, so the page's background fills move, in their order,
+    // to the front of the page (each still attributed to the segment that held it), and the
+    // behind items follow them. A page without a behind object keeps its order.
+    let mut at = 0usize;
+    if !layers.behind.is_empty() {
+        bg_fills.sort_unstable();
+        bg_fills.dedup();
+        let len = page.items.len();
+        bg_fills.retain(|&i| i < len);
+        for index in bg_fills {
+            // Earlier moves only reordered items before `index`, so it still names its fill.
+            let owner = rec.owner_at(index, page.items.len());
+            let item = page.items.remove(index);
+            rec.items_removed(index, 1);
+            page.items.insert(at, item);
+            rec.items_inserted(at, 1);
+            rec.items_attached(owner, at, 1);
+            at += 1;
+        }
+    }
     for entry in layers.behind.drain(..) {
         let count = entry.items.len();
         page.items.splice(at..at, entry.items);

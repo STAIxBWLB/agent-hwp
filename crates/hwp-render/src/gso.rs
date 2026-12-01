@@ -47,7 +47,8 @@ pub fn parse_gso_box(data: &[u8]) -> Option<GsoBox> {
 /// The frames a floating object's position resolves against, in page pt (rule B20, #633).
 ///
 /// Hancom PDF of `corpus/hancom-repro/issue-633/floats.hwpx` (A4, body 85.04 + 425.20 wide,
-/// 99.20 .. 756.82 tall): PAPER is the sheet, PAGE the body box, COLUMN the anchor's column,
+/// 99.20 .. 756.82 tall, below the header band and above the footer band): PAPER is the sheet,
+/// PAGE the body box, COLUMN the anchor's column,
 /// PARA the anchor paragraph: its left edge is the column left plus the paragraph's left
 /// margin, its top the paragraph top before its spacing-above (229.2 for a line cached at
 /// 232.2 with 3 pt above).
@@ -138,8 +139,8 @@ pub(crate) struct AnchorCtx {
 pub(crate) enum Layer {
     /// IN_FRONT_OF_TEXT: after every body item of its page, before notes and furniture.
     Front,
-    /// BEHIND_TEXT: before the page's first body item that is not a leading paragraph
-    /// background.
+    /// BEHIND_TEXT: after every paragraph background fill on the page, before its first body
+    /// item.
     Behind,
 }
 
@@ -190,9 +191,10 @@ fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
-/// The one B20 eligibility decision (rule B20, #633; design `design-152.md` section 1), used
-/// for every object `layout_para_objects` lays out. `None` keeps main's placement, flow and
-/// paint order.
+/// The one B20 eligibility decision (rule B20, #633; design `design-152.md` section 1). The
+/// picture arm of `layout_para_objects` asks it for every picture; no other arm places an
+/// object by B20, so every other kind keeps main. `None` keeps main's placement, flow and paint
+/// order.
 ///
 /// Takes the B20 placement only:
 /// - a picture ([`picture_layer`]); every other kind keeps main (charts until their alignment

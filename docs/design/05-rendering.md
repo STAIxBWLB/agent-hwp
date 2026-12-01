@@ -214,10 +214,13 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   (`gso::resolve_float_origin`), with a BOTTOM caption joining the vertically aligned box. It takes
   no room in the flow (`object_y` and the paragraph bottom stay where they were), and its items go
   to the page's paint layer (`PageLayers`): IN_FRONT_OF_TEXT after every body item of the page,
-  BEHIND_TEXT after the page's leading paragraph backgrounds and before its first body item.
+  BEHIND_TEXT after every paragraph background fill on the page and before its first body item
+  (a behind layer moves the page's background fills, in their order, to the front first).
   `flush_layers` places them at every page finalization, before `rec.content_end` for the behind
-  layer and after it for the front layer, so notes and furniture still paint last; the segment
-  recorder attributes them to their paragraph's row (`SegmentRecorder::items_attached`). The
+  layer and after it for the front layer, so notes and furniture still paint last. The segment
+  recorder attributes each placed or moved item to the row of the segment that owns it and
+  excludes it from every other row (`SegmentRecorder::items_attached`, `owner_at`,
+  `items_removed`). The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
   still one column, dropped at any page or column boundary inside the paragraph and after a table
   in it splits or moves, and passed as `None` to every nested call, so pictures in cells, text
