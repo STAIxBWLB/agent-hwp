@@ -10,6 +10,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- Draw paragraph backgrounds and borders on each cacheless page or column fragment. The first
+  fragment keeps its top border and the last keeps its bottom border
+  ([#714](https://github.com/STAIxBWLB/agent-hwp/issues/714)).
+
 ## [2.2.0]
 
 **Compatibility**

@@ -1444,8 +1444,6 @@ fn layout_document_pages(
                 // Cacheless body advance follows declared line spacing. Its fallback
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
-                let mut para_split = false;
-                let mut column_split = false;
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
                 if para.chars.is_empty() {
@@ -1609,7 +1607,6 @@ fn layout_document_pages(
                             dy = body_top + line.ascent(max_size) - line.baseline;
                             if switched_columns && band + 1 < col_count {
                                 band += 1;
-                                column_split = true;
                             } else {
                                 band = 0;
                                 // Only a page break partitions the paragraph's footnotes.
@@ -1643,12 +1640,35 @@ fn layout_document_pages(
                             starts_page: first_opens_page.is_some(),
                         });
                     }
-                    para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
+                    let para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
                     let mut src = scratch.items.into_iter();
                     let mut page_budget_spent = false;
                     let mut grid_bottom = 0.0f32;
+                    let mut bg_slice_bottom = body_top;
                     for (i, &(start_item, dy, band, opens_page)) in plan.iter().enumerate() {
+                        let line = &lines[i];
                         let end = plan.get(i + 1).map_or(total_items, |next| next.0);
+                        if (opens_page.is_some() || band != col_band)
+                            && let Some(top) = bg_slice_top.take()
+                        {
+                            // Finish the fragment while its page and column still own the items.
+                            let inserted = draw_para_bg_slice(
+                                doc,
+                                &mut page,
+                                para,
+                                body_left + bg_slice_col_x + geom.left,
+                                (cacheless_width - geom.left - geom.right).max(1.0),
+                                bg_slice_insert,
+                                top,
+                                bg_slice_bottom,
+                                bg_first_slice,
+                                false,
+                                warnings,
+                            );
+                            rec.items_inserted(bg_slice_insert, inserted);
+                            layers.bg_inserted(bg_slice_insert, inserted);
+                            bg_first_slice = false;
+                        }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
                             // for the page their marker moved to.
@@ -1689,6 +1709,11 @@ fn layout_document_pages(
                         }
                         let dx = (band as f32 - entry_band as f32) * body_column_stride;
                         col_band = band;
+                        if bg_slice_top.is_none() {
+                            bg_slice_top = Some(line.baseline + dy - line.ascent(max_size));
+                            bg_slice_insert = page.items.len();
+                            bg_slice_col_x = band as f32 * body_column_stride;
+                        }
                         for item in src.by_ref().take(end.saturating_sub(start_item)) {
                             page.items.push(if dx == 0.0 && dy == 0.0 {
                                 item
@@ -1696,19 +1721,21 @@ fn layout_document_pages(
                                 translate_item(item, dx, dy)
                             });
                         }
-                        if let (Some(table), Some(x)) = (&inline_table, lines[i].table_x) {
+                        if let (Some(table), Some(x)) = (&inline_table, line.table_x) {
                             grid_bottom = draw_inline_table(
                                 doc,
                                 store,
                                 &mut page,
                                 table,
                                 x,
-                                lines[i].baseline + dy - lines[i].ascent(max_size),
+                                line.baseline + dy - line.ascent(max_size),
                                 warnings,
                                 rec,
                                 measure_equations,
                             );
                         }
+                        bg_slice_bottom =
+                            (line.baseline + dy + line.descent(max_size)).max(grid_bottom);
                     }
                     if page_budget_spent {
                         // The returned pages carry content whose provenance was recorded;
@@ -1817,20 +1844,19 @@ fn layout_document_pages(
                         });
                     }
                 }
-                // A fallback paragraph is one slice with both borders. If an
-                // attached table split, approximate only its final-page slice.
-                if let Some(top) = para_top {
-                    let (slice_insert, slice_top, slice_first) =
-                        if objects_split || para_split || column_split {
-                            (0, body_top, false)
-                        } else {
-                            (bg_slice_insert, top, true)
-                        };
+                // Close the last text slice, or retain the final-page approximation when an
+                // attached table split after all text was placed.
+                if let Some(top) = bg_slice_top {
+                    let (slice_insert, slice_top, slice_first, slice_col_x) = if objects_split {
+                        (0, body_top, false, col_band as f32 * body_column_stride)
+                    } else {
+                        (bg_slice_insert, top, bg_first_slice, bg_slice_col_x)
+                    };
                     let inserted = draw_para_bg_slice(
                         doc,
                         &mut page,
                         para,
-                        body_left + col_band as f32 * body_column_stride + geom.left,
+                        body_left + slice_col_x + geom.left,
                         (cacheless_width - geom.left - geom.right).max(1.0),
                         slice_insert,
                         slice_top,
