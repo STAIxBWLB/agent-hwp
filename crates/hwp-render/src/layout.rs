@@ -1024,6 +1024,47 @@ fn layout_document_inner(
     list
 }
 
+/// The measured #710 body switches once from one column to an equal-width, left-to-right
+/// newspaper pair at an explicit page break. Keep the section-wide definition for other cases.
+fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
+    para.controls.iter().find_map(|control| match control {
+        Control::Generic(control) => control.column_def.as_ref(),
+        _ => None,
+    })
+}
+
+fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
+    let mut definitions = section
+        .paragraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, para)| body_column_definition(para).map(|def| (index, para, def)));
+    let (0, _, first) = definitions.next()? else {
+        return None;
+    };
+    let (index, para, second) = definitions.next()?;
+    if first.count != 1
+        || second.count != 2
+        || second.kind != 0
+        || second.direction != 0
+        || !second.same_width
+        || second.gap < 0
+        || second.divider.is_some()
+        || para.header.break_type & 0x04 == 0
+        || definitions.next().is_some()
+        || section.paragraphs[index..].iter().any(|para| {
+            para.header.break_type & 0x08 != 0
+                || para.controls.iter().any(|control| {
+                    !matches!(control, Control::Picture(_))
+                        && !matches!(control, Control::Generic(g) if g.column_def.is_some())
+                })
+        })
+    {
+        return None;
+    }
+    Some((index, second.gap as f32 / 100.0))
+}
+
 fn layout_document_pages(
     doc: &Document,
     store: &mut FontStore,
@@ -1094,27 +1135,23 @@ fn layout_document_pages(
         // Hangul line_seg uses column-relative col_start=0 and seg_width=column width; derive x from the band.
         // Boundary detection prefers flags bit0/bit1. Without either flag,
         // each v_pos reset advances a band and every colCount-th band starts a page.
-        let col_def = section
-            .paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .find_map(|c| match c {
-                Control::Generic(g) => g.column_def.as_ref(),
-                _ => None,
-            });
-        let col_count = col_def.map_or(1, |c| (c.count as usize).max(1));
-        let measure_equations = col_count == 1
+        let col_def = section.paragraphs.iter().find_map(body_column_definition);
+        let mut col_count = col_def.map_or(1, |c| (c.count as usize).max(1));
+        let section_measures_equations = col_count == 1
             && section
                 .paragraphs
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
-        let col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
-        let col_width = if col_count > 1 {
+        let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
+        let mut col_width = if col_count > 1 {
             (body_width - col_gap * (col_count - 1) as f32) / col_count as f32
         } else {
             body_width
         };
         let mut col_band = 0usize;
+        let column_switch =
+            measured_two_column_switch(section).filter(|&(_, gap)| gap < body_width);
+        let mut switched_columns = false;
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
         // blank pages and columns.
@@ -1154,21 +1191,6 @@ fn layout_document_pages(
         let mut list_state = crate::list::ListState::default();
 
         for (para_index, para) in section.paragraphs.iter().enumerate() {
-            let inline_table = (col_count == 1)
-                .then(|| {
-                    inline_table_in_text(
-                        doc,
-                        store,
-                        &page,
-                        para,
-                        &para.line_segs,
-                        body_width,
-                        body_bottom - body_top,
-                        &notes,
-                    )
-                })
-                .flatten();
-            let inline_shape = inline_table.as_ref().map(InlineTable::shape);
             skipped_controls += para
                 .controls
                 .iter()
@@ -1203,7 +1225,16 @@ fn layout_document_pages(
 
             // Body overflow: open a page when previous content passed the body bottom.
             // This is the default pagination for generated documents without linesegs.
-            if content_bottom > body_bottom && paras_on_page > 0 {
+            let explicit_page = para.header.break_type & 0x04 != 0;
+            let body_overflow = content_bottom > body_bottom
+                && paras_on_page > 0
+                && (!switched_columns || (para.line_segs.is_empty() && !explicit_page));
+            if body_overflow && switched_columns && col_band == 0 {
+                col_band = 1;
+                content_bottom = body_top;
+                prev_v_pos = -1;
+                has_flow_in_current_band = false;
+            } else if body_overflow {
                 rec.content_end(&page);
                 render_page_notes(
                     doc,
@@ -1234,7 +1265,7 @@ fn layout_document_pages(
 
             // Explicit page break (PARA_HEADER break_type bit2 / hp:p pageBreak).
             // Break after prior paragraphs even when they contain only text boxes and no display items.
-            if para.header.break_type & 0x04 != 0 && paras_on_page > 0 {
+            if explicit_page && paras_on_page > 0 {
                 rec.content_end(&page);
                 render_page_notes(
                     doc,
@@ -1262,6 +1293,41 @@ fn layout_document_pages(
                 col_band = 0;
                 has_flow_in_current_band = false;
             }
+            if let Some((index, gap)) = column_switch
+                && para_index == index
+            {
+                switched_columns = true;
+                col_count = 2;
+                col_gap = gap;
+                col_width = (body_width - gap) / 2.0;
+            }
+            let inline_table = (col_count == 1)
+                .then(|| {
+                    inline_table_in_text(
+                        doc,
+                        store,
+                        &page,
+                        para,
+                        &para.line_segs,
+                        body_width,
+                        body_bottom - body_top,
+                        &notes,
+                    )
+                })
+                .flatten();
+            let inline_shape = inline_table.as_ref().map(InlineTable::shape);
+            let measure_equations = section_measures_equations && !switched_columns;
+            let body_column_stride = if switched_columns {
+                col_width + col_gap
+            } else {
+                0.0
+            };
+            let cacheless_width = if switched_columns {
+                col_width
+            } else {
+                body_width
+            };
+            let mut anchor_band = col_band;
             page_numbers.apply_controls(para, warnings);
             paras_on_page += 1;
             // Opened after the page-break blocks above: note blocks and page numbers are
@@ -1337,6 +1403,7 @@ fn layout_document_pages(
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
                 let mut para_split = false;
+                let mut column_split = false;
                 let mut equation_extra = 0.0;
                 let mut reflow_shift = None;
                 if para.chars.is_empty() {
@@ -1364,8 +1431,9 @@ fn layout_document_pages(
                     crate::shape::apply_link_style(&mut items, &links);
                     let max_size = items_max_size(&items).unwrap_or(10.0);
                     // Paragraph indent, margins and space-before (fallback only; caches encode these in col_start).
-                    let left = body_left + geom.left;
-                    let avail = (body_width - geom.left - geom.right).max(4.0);
+                    let entry_band = col_band;
+                    let left = body_left + entry_band as f32 * body_column_stride + geom.left;
+                    let avail = (cacheless_width - geom.left - geom.right).max(4.0);
                     let top = if equation_wraps {
                         let saved_top = body_top + para.line_segs[0].v_pos as f32 / 100.0;
                         (saved_top + equation_flow.shift).max(
@@ -1478,36 +1546,42 @@ fn layout_document_pages(
                     // paragraph's own first line too, so a fallback paragraph starting within
                     // a descent of the body bottom moves down rather than drawing into the
                     // margin.
-                    let mut plan: Vec<(usize, f32, Option<u32>)> = Vec::with_capacity(lines.len());
+                    let mut plan = Vec::with_capacity(lines.len());
                     let mut dy = 0.0f32;
-                    let mut lines_on_page = 0usize;
-                    let mut page_has_content = has_flow_in_current_band;
+                    let mut band = entry_band;
+                    let mut lines_in_band = 0usize;
+                    let mut band_has_content = has_flow_in_current_band;
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
-                        if (lines_on_page > 0 || page_has_content)
+                        if (lines_in_band > 0 || band_has_content)
                             && line.baseline + dy + line.descent(max_size) > body_bottom
                         {
                             dy = body_top + line.ascent(max_size) - line.baseline;
-                            // The marker rides with line 0, so nothing of the paragraph
-                            // precedes a break there.
-                            opens_page = Some(if i == 0 {
-                                0
+                            if switched_columns && band + 1 < col_count {
+                                band += 1;
+                                column_split = true;
                             } else {
-                                line.source_start.unwrap_or(u32::MAX)
-                            });
-                            lines_on_page = 0;
-                            page_has_content = false;
+                                band = 0;
+                                // Only a page break partitions the paragraph's footnotes.
+                                opens_page = Some(if i == 0 {
+                                    0
+                                } else {
+                                    line.source_start.unwrap_or(u32::MAX)
+                                });
+                            }
+                            lines_in_band = 0;
+                            band_has_content = false;
                         }
-                        lines_on_page += 1;
-                        plan.push((start_item, dy, opens_page));
+                        lines_in_band += 1;
+                        plan.push((start_item, dy, band, opens_page));
                     }
                     // Pagination may move the first line away from the entry cursor.
                     // Record its resolved top and only the break this line opened;
                     // a preceding table continuation already advanced the page.
                     if let (
                         Some(anchors),
-                        Some(&(_, first_dy, first_opens_page)),
+                        Some(&(_, first_dy, _, first_opens_page)),
                         Some(first_line),
                     ) = (anchors.as_deref_mut(), plan.first(), lines.first())
                     {
@@ -1520,11 +1594,11 @@ fn layout_document_pages(
                             starts_page: first_opens_page.is_some(),
                         });
                     }
-                    para_split = plan.iter().any(|&(_, _, opens)| opens.is_some());
+                    para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
                     let mut src = scratch.items.into_iter();
                     let mut page_budget_spent = false;
                     let mut grid_bottom = 0.0f32;
-                    for (i, &(start_item, dy, opens_page)) in plan.iter().enumerate() {
+                    for (i, &(start_item, dy, band, opens_page)) in plan.iter().enumerate() {
                         let end = plan.get(i + 1).map_or(total_items, |next| next.0);
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -1559,16 +1633,17 @@ fn layout_document_pages(
                             }
                             grid_bottom = 0.0;
                             prev_v_pos = -1;
-                            col_band = 0;
                             // The continuation is real flow on the new page: a later explicit
                             // break must not be suppressed as "nothing on this page yet".
                             paras_on_page = 1;
                         }
+                        let dx = (band as f32 - entry_band as f32) * body_column_stride;
+                        col_band = band;
                         for item in src.by_ref().take(end.saturating_sub(start_item)) {
-                            page.items.push(if dy == 0.0 {
+                            page.items.push(if dx == 0.0 && dy == 0.0 {
                                 item
                             } else {
-                                translate_item(item, 0.0, dy)
+                                translate_item(item, dx, dy)
                             });
                         }
                         if let (Some(table), Some(x)) = (&inline_table, lines[i].table_x) {
@@ -1591,7 +1666,15 @@ fn layout_document_pages(
                         rec.resolve(&pages);
                         return DisplayList { pages };
                     }
-                    let last_dy = plan.last().map_or(0.0, |&(_, dy, _)| dy);
+                    let last_dy = plan.last().map_or(0.0, |&(_, dy, _, _)| dy);
+                    if let (Some(first), Some(&(_, first_dy, band, _))) =
+                        (lines.first(), plan.first())
+                    {
+                        anchor_band = band;
+                        if switched_columns {
+                            para_top = Some(first.baseline + first_dy - first.ascent(max_size));
+                        }
+                    }
                     let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
@@ -1610,6 +1693,7 @@ fn layout_document_pages(
                         // The paragraph's remaining rows and any anchored object belong to the
                         // page it ended on, not to the one it started on.
                         para_top = Some(body_top);
+                        anchor_band = col_band;
                     }
                 }
                 // Whatever the band did not hand to an earlier page belongs to the page the
@@ -1621,7 +1705,7 @@ fn layout_document_pages(
                         store,
                         &mut page,
                         para,
-                        body_left,
+                        body_left + anchor_band as f32 * body_column_stride,
                         para_top.unwrap_or(content_bottom),
                         content_bottom,
                         body_width,
@@ -1682,17 +1766,18 @@ fn layout_document_pages(
                 // A fallback paragraph is one slice with both borders. If an
                 // attached table split, approximate only its final-page slice.
                 if let Some(top) = para_top {
-                    let (slice_insert, slice_top, slice_first) = if objects_split || para_split {
-                        (0, body_top, false)
-                    } else {
-                        (bg_slice_insert, top, true)
-                    };
+                    let (slice_insert, slice_top, slice_first) =
+                        if objects_split || para_split || column_split {
+                            (0, body_top, false)
+                        } else {
+                            (bg_slice_insert, top, true)
+                        };
                     let inserted = draw_para_bg_slice(
                         doc,
                         &mut page,
                         para,
-                        body_left + geom.left,
-                        (body_width - geom.left - geom.right).max(1.0),
+                        body_left + col_band as f32 * body_column_stride + geom.left,
+                        (cacheless_width - geom.left - geom.right).max(1.0),
                         slice_insert,
                         slice_top,
                         content_bottom,
@@ -1909,19 +1994,22 @@ fn layout_document_pages(
                     bg_slice_col_x = col_x;
                 }
                 let mut marker_advance = 0.0;
-                if i == 0 {
+                if i == 0 || (switched_columns && para_top.is_none()) {
+                    anchor_band = col_band;
                     para_top = Some(baseline_y - baseline_gap_pt);
-                    if let Some(m) = &marker {
-                        let size = items_max_size(&items).unwrap_or(line_height_pt.max(8.0));
-                        marker_advance = render_list_marker(
-                            &mut page,
-                            store,
-                            doc,
-                            m,
-                            (box_x, baseline_y, size),
-                            warnings,
-                        );
-                    }
+                }
+                if i == 0
+                    && let Some(m) = &marker
+                {
+                    let size = items_max_size(&items).unwrap_or(line_height_pt.max(8.0));
+                    marker_advance = render_list_marker(
+                        &mut page,
+                        store,
+                        doc,
+                        m,
+                        (box_x, baseline_y, size),
+                        warnings,
+                    );
                 }
                 // col_start contains only the left margin; apply first-line/hanging indent here.
                 let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
@@ -1989,7 +2077,7 @@ fn layout_document_pages(
                 store,
                 &mut page,
                 para,
-                body_left,
+                body_left + anchor_band as f32 * body_column_stride,
                 para_top.unwrap_or(content_bottom),
                 content_bottom,
                 body_width,
@@ -2157,7 +2245,8 @@ fn layout_document_pages(
         // GG-17 prepends dividers to every page of a multi-column section.
         // Body height remains an approximation until Hancom samples establish
         // the exact per-page column extent.
-        if col_count > 1
+        if !switched_columns
+            && col_count > 1
             && let Some(divider) = col_def.and_then(|c| c.divider)
             && divider.is_visible()
         {

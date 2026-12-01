@@ -139,6 +139,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   its current page when the combined note area requires a split
   ([#677](https://github.com/STAIxBWLB/agent-hwp/issues/677)).
 
+- Keep body paragraphs in the right column on the same page after a page-break transition
+  from one column to an equal-width two-column layout, with or without saved lines
+  ([#710](https://github.com/STAIxBWLB/agent-hwp/issues/710)).
+
 - Composing sized and unsized equations to HWP now passes read-back verification. The
   verifier compares the native placement read from the file with the writer's default
   when the authored equation omits placement ([#681](https://github.com/STAIxBWLB/agent-hwp/issues/681)).

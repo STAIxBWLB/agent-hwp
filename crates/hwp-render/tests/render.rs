@@ -4627,3 +4627,124 @@ fn 예산이_끊긴_폴백_문단은_빈_쪽을_만들지_않는다() {
         list.pages.len()
     );
 }
+
+fn assert_two_column_body_transition(cached: bool) {
+    use hwp_model::{
+        BorderFill, ColumnDef, Control, GenericControl, HwpUnit, LineSeg, ParaShapeId, Paragraph,
+    };
+    use hwp_render::display::Item;
+
+    const LEFT: u32 = 0x00a0_4010;
+    const RIGHT: u32 = 0x0010_40a0;
+    const GAP: i32 = 2268;
+    let mut doc = hwp_convert::from_markdown("Preface\n\nLeft\n\nRight\n");
+    let paragraphs = &mut doc.sections[0].paragraphs;
+    let column_def = |count| {
+        Control::Generic(GenericControl {
+            ctrl_id: *b"cold",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: Some(ColumnDef {
+                count,
+                kind: 0,
+                direction: 0,
+                same_width: true,
+                gap: if count == 1 { 0 } else { GAP },
+                widths: Vec::new(),
+                divider: None,
+            }),
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        })
+    };
+    let page = paragraphs[0]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::SectionDef(section) => section.page.as_mut(),
+            _ => None,
+        })
+        .expect("body page geometry");
+    page.height = HwpUnit(
+        page.margin_top.0
+            + page.margin_header.0
+            + 7500
+            + page.margin_bottom.0
+            + page.margin_footer.0,
+    );
+    let body_width = page.width.0 - page.margin_left.0 - page.margin_right.0;
+    let right_x = (page.margin_left.0 + (body_width + GAP) / 2) as f32 / 100.0;
+    paragraphs[0].controls.push(column_def(1));
+    paragraphs[1].header.break_type = 0x04;
+    paragraphs[1].controls.push(column_def(2));
+    for (index, color) in [(1, LEFT), (2, RIGHT)] {
+        let mut shape = doc.header.para_shapes[paragraphs[index].para_shape.0 as usize].clone();
+        shape.spacing_top = 0;
+        shape.spacing_bottom = 0;
+        doc.header.border_fills.push(BorderFill {
+            bg_color: Some(color),
+            fill_type: 1,
+            ..BorderFill::default()
+        });
+        shape.border_fill_id = doc.header.border_fills.len() as u16;
+        paragraphs[index].para_shape = ParaShapeId(doc.header.para_shapes.len() as u16);
+        doc.header.para_shapes.push(shape);
+    }
+    if cached {
+        for (index, v_pos) in [(1, 5000), (2, 300)] {
+            paragraphs[index].line_segs.push(LineSeg {
+                text_start: 0,
+                v_pos,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 600,
+                col_start: 0,
+                seg_width: (body_width - GAP) / 2,
+                flags: 0x0006_0000,
+            });
+        }
+    } else {
+        paragraphs.splice(2..2, (0..3).map(|_| Paragraph::default()));
+    }
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let find = |color| {
+        list.pages
+            .iter()
+            .enumerate()
+            .find_map(|(index, page)| {
+                page.items.iter().find_map(|item| match item {
+                    Item::Rect { x, fill, .. } if *fill == color => Some((index, *x)),
+                    _ => None,
+                })
+            })
+            .expect("body paragraph background is rendered")
+    };
+    let (left_page, _) = find(LEFT);
+    let (right_page, x) = find(RIGHT);
+    assert!(
+        (x - right_x).abs() < 0.02,
+        "right-column background x={x}, expected {right_x}"
+    );
+    assert_eq!(left_page, right_page, "the two columns share a page");
+}
+
+#[test]
+fn body_column_transition_uses_the_right_column() {
+    assert_two_column_body_transition(false);
+}
+
+#[test]
+fn saved_column_reset_uses_the_right_column() {
+    assert_two_column_body_transition(true);
+}
