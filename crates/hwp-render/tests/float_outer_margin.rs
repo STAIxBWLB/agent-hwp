@@ -2,7 +2,8 @@
 //! vertically and to the column or paragraph horizontally draws its grid at the anchor plus its
 //! offsets plus one left and one top outer margin, as Hancom does; a paragraph-relative table also
 //! moves right by the anchor paragraph's left margin. Every number is page geometry or a stored
-//! table field, so no assertion depends on a host font.
+//! table field in the floating cases. The inline wrap case checks its remaining width using
+//! the measured leading run.
 
 use hwp_model::{BorderFillId, Cell, Control, GsoPlacement, HwpUnit, Paragraph, Table};
 use hwp_render::display::Item;
@@ -650,13 +651,29 @@ struct InlineGeometry {
     leading: (f32, f32, f32),
     grid: (f32, f32),
     trailing: (f32, f32, f32),
+    grid_bottom: f32,
+    following_y: f32,
+    outer_row_height: Option<f32>,
 }
 
-fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> InlineGeometry {
+fn mixed_inline_table(
+    context: InlineContext,
+    native: bool,
+    wraps: bool,
+    short_cache: bool,
+) -> InlineGeometry {
     use hwp_model::{CharShapeId, GenericControl, HwpChar, LineSeg, ParagraphList};
 
     let before = if wraps { "WWWWWW" } else { "LL" };
-    let mut doc = hwp_convert::from_markdown(&format!("{before}RR\n"));
+    let mut doc = hwp_convert::from_markdown(&format!("{before}RR\n\nAFTER\n"));
+    let outer_fill = BorderFillId(doc.header.border_fills.len() as u16 + 1);
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(0x0000_ff00),
+        ..Default::default()
+    });
+    if matches!(context, InlineContext::Cell) && !native {
+        doc.header.char_shapes[0].base_size = 600;
+    }
     let fill = BorderFillId(doc.header.border_fills.len() as u16 + 1);
     doc.header.border_fills.push(hwp_model::BorderFill {
         bg_color: Some(0x00ff_0000),
@@ -673,7 +690,9 @@ fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> Inli
     let mut table = if native {
         let mut table = hwp5_table(3, 0, 1417, margins);
         table.common_data[0] |= 1;
-        table.common_data[16..20].copy_from_slice(&2000i32.to_le_bytes());
+        let height = if short_cache { 4000i32 } else { 2000 };
+        table.common_data[16..20].copy_from_slice(&height.to_le_bytes());
+        table.cells[0].height = HwpUnit(height);
         table
     } else {
         let mut table = floating_table(3, 0, margins);
@@ -712,6 +731,18 @@ fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> Inli
             flags: 0,
         });
     }
+    if short_cache {
+        let line = &mut text.line_segs[0];
+        line.line_height = 1000;
+        line.text_height = 1000;
+        line.baseline_gap = 850;
+        let next = LineSeg {
+            text_start: before.len() as u32,
+            v_pos: 1600,
+            ..*line
+        };
+        text.line_segs.push(next);
+    }
     let host = &mut doc.sections[0].paragraphs[0];
     host.chars.clear();
     host.controls.clear();
@@ -721,7 +752,8 @@ fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> Inli
         InlineContext::Cell => {
             let mut outer = floating_table(3, 0, [0; 4]);
             outer.placement.as_mut().unwrap().treat_as_char = true;
-            outer.cells[0].height = HwpUnit(8000);
+            outer.cells[0].height = HwpUnit(if native { 8000 } else { 0 });
+            outer.cells[0].border_fill = outer_fill;
             outer.cells[0].width = HwpUnit(30000);
             outer.cells[0].paragraphs = vec![text];
             host.controls.push(Control::Table(outer));
@@ -768,18 +800,29 @@ fn mixed_inline_table(context: InlineContext, native: bool, wraps: bool) -> Inli
         .filter_map(|item| match item {
             Item::Rect {
                 x,
+                y,
                 w,
+                h,
                 fill: 0x00ff_0000,
-                ..
-            } => Some((*x, *w)),
+            } => Some((*x, *w, y + h)),
             _ => None,
         })
         .collect();
     assert_eq!(grids.len(), 1, "draw the inline table once");
     InlineGeometry {
         leading: run(before),
-        grid: grids[0],
+        grid: (grids[0].0, grids[0].1),
         trailing: run("RR"),
+        grid_bottom: grids[0].2,
+        following_y: run("AFTER").1,
+        outer_row_height: items.iter().find_map(|item| match item {
+            Item::Rect {
+                h,
+                fill: 0x0000_ff00,
+                ..
+            } => Some(*h),
+            _ => None,
+        }),
     }
 }
 
@@ -791,7 +834,8 @@ fn mixed_inline_table_advances_the_pen_in_body_cells_and_text_boxes() {
                 leading: (left, y, width),
                 grid: (grid, grid_width),
                 trailing: (right, right_y, _),
-            } = mixed_inline_table(context, native, false);
+                ..
+            } = mixed_inline_table(context, native, false, false);
             assert!(
                 (grid - left - width - 14.17).abs() < 0.01,
                 "{context:?}, native={native}: grid {grid} must follow the leading run ending at {}",
@@ -809,7 +853,8 @@ fn a_mixed_inline_table_that_exceeds_the_line_remainder_wraps_as_a_unit() {
         leading: (left, left_y, width),
         grid: (grid, grid_width),
         trailing: (right, right_y, _),
-    } = mixed_inline_table(InlineContext::Box, false, true);
+        ..
+    } = mixed_inline_table(InlineContext::Box, false, true, false);
     assert!(
         width + 14.17 + grid_width + 5.67 > 145.0,
         "the table must exceed the remainder"
@@ -820,4 +865,25 @@ fn a_mixed_inline_table_that_exceeds_the_line_remainder_wraps_as_a_unit() {
     );
     assert!((grid - left - 14.17).abs() < 0.01);
     assert!((right - grid - grid_width - 5.67).abs() < 0.01);
+}
+
+#[test]
+fn a_cacheless_cell_row_measures_the_inline_table_in_line_flow() {
+    let geometry = mixed_inline_table(InlineContext::Cell, false, false, false);
+    let height = geometry.outer_row_height.expect("the outer cell is drawn");
+    assert!(
+        (height - 31.48).abs() < 0.01,
+        "the cacheless row uses the measured generic line geometry: {height}"
+    );
+}
+
+#[test]
+fn a_text_only_saved_line_keeps_following_content_below_the_table() {
+    let geometry = mixed_inline_table(InlineContext::Body, true, false, true);
+    assert!(
+        geometry.following_y >= geometry.grid_bottom,
+        "the following baseline {} must clear the grid bottom {}",
+        geometry.following_y,
+        geometry.grid_bottom
+    );
 }

@@ -1155,7 +1155,15 @@ fn layout_document_pages(
 
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             let inline_table = (col_count == 1)
-                .then(|| inline_table_in_text(doc, para, body_width, body_bottom - body_top))
+                .then(|| {
+                    inline_table_in_text(
+                        doc,
+                        para,
+                        &para.line_segs,
+                        body_width,
+                        body_bottom - body_top,
+                    )
+                })
                 .flatten();
             let inline_shape = inline_table.as_ref().map(InlineTable::shape);
             skipped_controls += para
@@ -3186,6 +3194,7 @@ impl InlineTable<'_> {
 fn inline_table_in_text<'a>(
     doc: &Document,
     para: &'a Paragraph,
+    saved_lines: &[hwp_model::LineSeg],
     width: f32,
     height_limit: f32,
 ) -> Option<InlineTable<'a>> {
@@ -3207,10 +3216,12 @@ fn inline_table_in_text<'a>(
     }
     let mut chars = para.chars.iter();
     let mut text_before = false;
+    let mut anchor = 0u32;
     for ch in chars.by_ref() {
         if matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if *i as usize == index) {
             break;
         }
+        anchor = anchor.saturating_add(ch.wchar_width());
         text_before |= matches!(ch, HwpChar::Text(c) if !c.is_whitespace());
     }
     if !text_before || !chars.any(|ch| matches!(ch, HwpChar::Text(c) if !c.is_whitespace())) {
@@ -3228,7 +3239,18 @@ fn inline_table_in_text<'a>(
     }
     let columns = table_col_widths(table, usize::from(table.cols.max(1)), 0.0);
     let advance = columns.iter().sum::<f32>() + left + f32::from(right) / 100.0;
-    let height = height.saturating_add(top).saturating_add(bottom) as f32 / 100.0;
+    let block_height = height.saturating_add(top).saturating_add(bottom);
+    // A text-only cache can cover the anchor without reserving the object's height.
+    // Keep block placement for that cache so following content still clears the grid.
+    if !saved_lines.is_empty()
+        && !saved_lines
+            .iter()
+            .rfind(|line| line.text_start <= anchor)
+            .is_some_and(|line| line.line_height >= block_height)
+    {
+        return None;
+    }
+    let height = block_height as f32 / 100.0;
     let geom = para_geometry(doc, para);
     if advance > width - geom.left - geom.right || height > height_limit {
         return None;
@@ -3243,7 +3265,7 @@ fn inline_table_in_text<'a>(
     })
 }
 
-/// The 2266 HU mixed anchor lines in C–F have a 1926 HU baseline gap.
+/// The 2266 HU mixed anchor lines in C-F have a 1926 HU baseline gap.
 fn table_baseline_gap(height: f32) -> f32 {
     (height * 85.0).round() / 100.0
 }
@@ -6057,15 +6079,16 @@ fn layout_box_para_iter<'a>(
                 None => rec.begin_cell_paragraph(para_index, para, page),
             }
         }
-        let inline_table = inline_table_in_text(doc, para, width, page.height_pt);
+        let projected_lines = adjusted_cache.and_then(|lines| lines.get(para_index));
+        let saved_lines = projected_lines.map_or(para.line_segs.as_slice(), Vec::as_slice);
+        let inline_table = inline_table_in_text(doc, para, saved_lines, width, page.height_pt);
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
         let synthesized;
         let was_uncached = para.line_segs.is_empty();
         // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
         // geometry is outside the measured body/cell cases.
         let measure_equations = measure_equations && (cacheless_cells || was_uncached);
-        let line_segs = if let Some(lines) = adjusted_cache.and_then(|lines| lines.get(para_index))
-        {
+        let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
         } else if synthesize_uncached
             && inline_table.is_none()
