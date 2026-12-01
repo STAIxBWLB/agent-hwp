@@ -24,9 +24,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#622](https://github.com/STAIxBWLB/agent-hwp/issues/622),
   [#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
   [#705](https://github.com/STAIxBWLB/agent-hwp/issues/705)).
-- Floating pictures keep their position relations, alignment and wrap across HWP and HWPX, and
-  paragraph-relative SQUARE pictures also keep their position flags and outer margins; other
-  cases are reported with the new loss codes. A `--strict` `convert` or `edit` to `.hwpx` can now refuse a picture
+- Floating pictures keep their named position relations, alignment and wrap across HWP and
+  HWPX, and paragraph-relative SQUARE pictures also keep their position flags and outer margins.
+  An HWP relation or alignment code with no HWPX name keeps the previous output without a report;
+  an unsupported wrap and flag or margin differences are reported with the new loss codes (see
+  the #633 and #705 entries below). A `--strict` `convert` or `edit` to `.hwpx` can now refuse a picture
   2.1.1 accepted without a report, `new --from` refuses JSON IR with a relation or alignment
   outside the named values, and a saved form-binding plan for a document with such a picture
   needs fresh discovery ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
@@ -41,9 +43,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Rendered output and synthesized `.hwp` line caches change for the same input in the cases
   rules B11 to B22 cover (line filling, alignment, inline and floating tables, floating pictures
   in front of or behind text, notes, text boxes, equations, and the one-to-two-column switch at
-  a page break), so positions, page breaks and line-cache bytes can differ from 2.1.1 there.
-  Cases those rules leave unmeasured keep the 2.1.1 placement; each entry below names its scope.
-  Notes now show their own number in their own shape.
+  a page break), so positions, page breaks and line-cache bytes can differ from 2.1.1. Each entry
+  below names its measured scope and its fallbacks; some fallbacks change output too, for example
+  table footnotes outside the measured CELL case now reserve note space on the first fragment
+  (rule B21), which can move or re-split a table. Notes now show their own number in their own
+  shape.
 
 **Added**
 
