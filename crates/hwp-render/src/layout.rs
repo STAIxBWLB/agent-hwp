@@ -2637,11 +2637,20 @@ fn table_first_fragment_bottoms(
     page: &PageList,
     ctx: &TableSplitCtx<'_, '_>,
     first_page_notes: &[&Note],
+    minimum_fragment_height: f32,
 ) -> (f32, f32) {
     let reserve = |store: &mut FontStore, notes: &[&Note]| {
         page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.body_width)
     };
     let table_reserve = reserve(store, first_page_notes);
+    // Do not make the fragment unplaceable on a fresh page. When the notes and
+    // its minimum geometry cannot coexist, retain the table's prior geometry.
+    let table_reserve = if table_reserve + minimum_fragment_height > ctx.body_bottom - ctx.body_top
+    {
+        0.0
+    } else {
+        table_reserve
+    };
     let earlier_reserve = reserve(store, ctx.page_notes);
     let shared_separator = if table_reserve > 0.0 && earlier_reserve > 0.0 {
         PAGE_NOTE_SEPARATOR_GAP
@@ -4288,14 +4297,24 @@ fn layout_table<'s>(
     }
 
     let final_note_reserve = split.as_deref().map_or(0.0, |ctx| {
-        page_notes_reservation_height(
+        let reserve = page_notes_reservation_height(
             doc,
             store,
             page,
             final_page_notes,
             ctx.body_left,
             ctx.body_width,
-        )
+        );
+        let final_line = if reserve > 0.0 {
+            cell_edge_line_height(table, 0, true)
+        } else {
+            0.0
+        };
+        if reserve + final_line > ctx.body_bottom - ctx.body_top {
+            0.0
+        } else {
+            reserve
+        }
     });
     // CELL policy is the one table mode where a single row may legitimately
     // cross a page.  Use the source's cached line boundaries for that case;
@@ -4403,27 +4422,43 @@ fn layout_table<'s>(
     if let Some(ctx) = split.as_deref() {
         let body_top = ctx.body_top;
         let body_bottom = ctx.body_bottom;
-        // The row-boundary fallback keeps the deferred single row together. Its notes
-        // therefore belong to the same page as the first and only fragment.
-        let reserved_notes = if final_page_notes.is_empty() {
-            first_page_notes.as_slice()
-        } else {
-            final_page_notes
-        };
-        let (first_body_bottom, fresh_first_bottom) =
-            table_first_fragment_bottoms(doc, store, page, ctx, reserved_notes);
-        let page_h = fresh_first_bottom - body_top;
+        let page_h = body_bottom - body_top;
         let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
-        // Rule A with rule B11 (#644): an inline anchor's line is the larger of the row grid and
-        // the object block, as in synthesis; fitting only the rows leaves that line ending below
-        // the body.
+        // Rule A with rule B11 (#644): fit the longer of the grid and the inline object line.
         let fit_h = inline_line
             .filter(|_| treat_as_char)
             .map_or(total_h, |line| total_h.max(line));
         let unsplit_h = fit_h + top_caption_extent;
         let policy = table.page_break_policy();
+        let keeps_whole =
+            treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h);
+        let minimum_fragment_height = if keeps_whole {
+            unsplit_h
+        } else {
+            let first_band_end = legal_boundary
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find_map(|(end, &legal)| legal.then_some(end))
+                .unwrap_or(rows);
+            row_prefix[first_band_end] + top_caption_extent
+        };
+        // The row-boundary fallback keeps a deferred single row together.
+        let reserved_notes = if final_note_reserve > 0.0 {
+            final_page_notes
+        } else {
+            first_page_notes.as_slice()
+        };
+        let (first_body_bottom, fresh_first_bottom) = table_first_fragment_bottoms(
+            doc,
+            store,
+            page,
+            ctx,
+            reserved_notes,
+            minimum_fragment_height,
+        );
         if y + fit_h > first_body_bottom {
-            if treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h) {
+            if keeps_whole {
                 // An inline table is one indivisible character (GE-8).
                 // NONE also keeps a page-sized table together.
                 if y > body_top + top_caption_extent && unsplit_h <= page_h {
@@ -4515,18 +4550,6 @@ fn layout_table<'s>(
                 ));
                 fragments = frags;
             }
-        }
-        if final_note_reserve > 0.0 {
-            // A deferred single row with no usable internal boundaries is indivisible.
-            // Keep the reserved note area clear even when the row must be clipped.
-            let (_, _, data_top, _, moves) = fragments[0];
-            let bottom = if moves {
-                fresh_first_bottom
-            } else {
-                first_body_bottom
-            };
-            row_h[0] = row_h[0].min((bottom - data_top).max(0.0));
-            row_prefix[1] = row_h[0];
         }
     }
 
@@ -4802,6 +4825,25 @@ fn row_span_extent(table: &Table, row: usize, rows: usize, row_h: &[f32]) -> f32
         .fold(row_h[row], f32::max)
 }
 
+/// The largest cached edge line in a row, including one set of cell margins.
+fn cell_edge_line_height(table: &Table, row: usize, last: bool) -> f32 {
+    table
+        .cells
+        .iter()
+        .filter(|cell| cell.row as usize == row)
+        .filter_map(|cell| {
+            let mut lines = cell.paragraphs.iter().flat_map(|para| &para.line_segs);
+            let line = if last {
+                lines.next_back()
+            } else {
+                lines.next()
+            }?;
+            let (_, _, top, bottom) = cell_margins(table, cell);
+            Some(line.line_height.max(line.text_height) as f32 / 100.0 + top + bottom)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// CELL-policy table emitter.  It is intentionally separate from the row
 /// planner above: a row fragment has a different border contract and its
 /// content must be selected from the cached line ranges rather than replaying
@@ -4831,8 +4873,24 @@ fn layout_table_cell_fragments<'s>(
 ) -> Option<(f32, bool, f32)> {
     let (body_top, body_bottom, first_body_bottom, fresh_first_bottom) = {
         let ctx = split.as_deref()?;
-        let (first, fresh_first) =
-            table_first_fragment_bottoms(doc, store, page, ctx, first_page_notes);
+        let first_line = if first_page_notes.is_empty() {
+            0.0
+        } else {
+            cell_edge_line_height(table, 0, false)
+        };
+        let minimum_fragment_height = if first_line > 0.0 {
+            row_h[0].min(first_line)
+        } else {
+            row_h[0]
+        } + top_caption_extent;
+        let (first, fresh_first) = table_first_fragment_bottoms(
+            doc,
+            store,
+            page,
+            ctx,
+            first_page_notes,
+            minimum_fragment_height,
+        );
         (ctx.body_top, ctx.body_bottom, first, fresh_first)
     };
     let continuation_bottom = |emitted| {
@@ -4892,8 +4950,9 @@ fn layout_table_cell_fragments<'s>(
             return None;
         }
 
-        let needs_final_split = final_note_reserve > 0.0
-            && row_h[row] + top_caption_extent > final_body_bottom - body_top + 0.5;
+        let final_remaining =
+            (final_fit_bottom(planned_bottom, planned_page == 0, true) - planned_cursor).max(0.0);
+        let needs_final_split = final_note_reserve > 0.0 && row_h[row] > final_remaining + 0.5;
         let row_crosses_page =
             needs_final_split || planned_cursor + row_h[row] > planned_bottom + 0.5;
         if !row_crosses_page {
@@ -4951,6 +5010,11 @@ fn layout_table_cell_fragments<'s>(
             (continuation_bottom(planned_emitted_parts) - continuation_top).max(1.0);
         let continuation_height = (body_bottom - continuation_top).max(1.0);
         let final_height = (final_body_bottom - continuation_top).max(1.0);
+        let final_group_height = if needs_final_split && row_h[row] <= remaining_height + 0.5 {
+            final_height.min(final_remaining)
+        } else {
+            final_height
+        };
         // The blank-remainder contract is the declared row height, decided
         // once per row after all cell plans are known.
         let declared_h: f32 = table
@@ -4988,7 +5052,7 @@ fn layout_table_cell_fragments<'s>(
                     fresh_first: fresh_first_height - mt - mb,
                     following: continuation_height - mt - mb,
                     final_group: (final_note_reserve > 0.0)
-                        .then_some((final_height - mt - mb).max(1.0)),
+                        .then_some((final_group_height - mt - mb).max(1.0)),
                 },
                 mt + mb,
             ) else {
@@ -5039,7 +5103,11 @@ fn layout_table_cell_fragments<'s>(
                         continuation_height
                     };
                     let capacity = if index == last_index && final_note_reserve > 0.0 {
-                        capacity.min(final_height)
+                        capacity.min(if index == 0 {
+                            final_group_height
+                        } else {
+                            final_height
+                        })
                     } else {
                         capacity
                     };

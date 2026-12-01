@@ -294,7 +294,9 @@ fn tall_table_note(
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
-    assert_fragment_clears_note(&list, !multirow);
+    if multirow || cached {
+        assert_fragment_clears_note(&list, !multirow);
+    }
     let pages_with = |color| {
         list.pages
             .iter()
@@ -325,10 +327,21 @@ fn footnote_of_a_split_single_cell_row_lands_on_the_final_fragment() {
 }
 
 #[test]
-fn an_unsplit_cell_row_reserves_its_deferred_note() {
+fn a_cell_row_that_reaches_the_note_band_splits_on_the_current_page() {
     let (row, note, clipped) = tall_table_note(true, false, 62000, 2000, true);
     assert!(!clipped);
-    assert_eq!(row.len(), 1, "the single row stays whole");
+    assert!(
+        row.len() > 1 && row[0] == 0,
+        "the row must start on the current page and split at its own notes: {row:?}"
+    );
+    assert_eq!(note, [*row.last().unwrap()]);
+}
+
+#[test]
+fn an_unsplit_cell_row_keeps_its_deferred_note_on_the_same_page() {
+    let (row, note, clipped) = tall_table_note(true, false, 60000, 2000, true);
+    assert!(!clipped);
+    assert_eq!(row, [0]);
     assert_eq!(note, row);
 }
 
@@ -472,19 +485,27 @@ fn assert_fragment_clears_note(list: &hwp_render::display::DisplayList, final_fr
     );
 }
 
-#[test]
-fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
-    let mut doc = hwp_convert::from_markdown("Anchor\n");
+fn first_fragment_note_table(
+    rows: u16,
+    row_height: i32,
+    note_height: i32,
+    indivisible: Option<bool>,
+) -> (hwp_render::display::DisplayList, bool) {
+    let mut doc = hwp_convert::from_markdown("Before\n\nAnchor\n");
     let blue = add_fill(&mut doc, BLUE);
     let red = add_fill(&mut doc, RED);
     let mut note = marker_table(red, 5000);
-    note.cells[0].height = HwpUnit(15000);
+    note.cells[0].height = HwpUnit(note_height);
     let mut note_para = Paragraph::default();
     note_para.controls.push(Control::Table(note));
     let mut table = marker_table(blue, 20000);
-    table.rows = 9;
-    table.row_cell_counts = vec![1; 9];
-    table.cells[0].height = HwpUnit(10000);
+    table.rows = rows;
+    table.row_cell_counts = vec![1; usize::from(rows)];
+    table.cells[0].height = HwpUnit(row_height);
+    if let Some(inline) = indivisible {
+        table.attr = 0; // NONE.
+        table.placement.as_mut().unwrap().treat_as_char = inline;
+    }
     table.cells = (0..table.rows)
         .map(|row| Cell {
             row,
@@ -492,7 +513,7 @@ fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
         })
         .collect();
     attach_note(&mut table.cells[0].paragraphs[0], note_para);
-    let para = &mut doc.sections[0].paragraphs[0];
+    let para = doc.sections[0].paragraphs.last_mut().unwrap();
     para.chars.push(HwpChar::ExtCtrl {
         code: 11,
         ctrl_id: *b"tbl ",
@@ -500,11 +521,64 @@ fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
         ctrl_index: Some(para.controls.len() as u32),
     });
     para.controls.push(Control::Table(table));
-    let list = hwp_render::layout::layout_document(
-        &doc,
-        &mut FontStore::new_isolated(),
-        &mut RenderIssueAccumulator::new(),
-    );
+    let mut warnings = RenderIssueAccumulator::new();
+    let list =
+        hwp_render::layout::layout_document(&doc, &mut FontStore::new_isolated(), &mut warnings);
+    let clipped = warnings
+        .finish()
+        .issues
+        .iter()
+        .any(|issue| issue.code == hwp_render::RenderIssueCode::TableRowTooTallClipped);
+    (list, clipped)
+}
+
+#[test]
+fn row_boundary_split_reserves_the_tables_own_first_fragment_note() {
+    let (list, clipped) = first_fragment_note_table(9, 10000, 15000, None);
+    assert!(!clipped);
     assert!(list.pages.len() > 1, "the table must split");
     assert_fragment_clears_note(&list, false);
+}
+
+#[test]
+fn oversized_table_notes_do_not_clip_the_first_band() {
+    let (list, clipped) = first_fragment_note_table(9, 10000, 100000, None);
+    assert!(
+        !clipped,
+        "oversized notes must not clip an ordinary table band"
+    );
+    assert!(
+        list.pages[0]
+            .items
+            .iter()
+            .any(|item| { matches!(item, Item::Rect { fill: BLUE, .. }) }),
+        "the first band must stay on its original page"
+    );
+}
+
+#[test]
+fn oversized_first_note_reservation_preserves_the_whole_table_move() {
+    for inline in [false, true] {
+        let (list, clipped) = first_fragment_note_table(1, 65000, 5000, Some(inline));
+        assert!(
+            !clipped,
+            "the whole table must fit the fresh page, inline={inline}"
+        );
+        let rows: Vec<_> = list
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, list)| {
+                list.items.iter().filter_map(move |item| match item {
+                    Item::Rect { fill: BLUE, h, .. } => Some((page, *h)),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [(1, 650.0)],
+            "move the whole table once, inline={inline}"
+        );
+    }
 }
