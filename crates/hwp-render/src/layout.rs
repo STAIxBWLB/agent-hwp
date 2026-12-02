@@ -1026,9 +1026,6 @@ fn layout_document_inner(
 
 /// The measured #710 body switches once from one column to an equal-width, left-to-right
 /// newspaper pair at an explicit page break. Keep the section-wide definition for other cases.
-/// The switched body may hold pictures and, since #726, text boxes, shapes and equations that
-/// take the B20/B23 placement (`gso::b20_capable_in_body`); every other control, floating
-/// tables included (#730), keeps the fallback.
 fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     para.controls.iter().find_map(|control| match control {
         Control::Generic(control) => control.column_def.as_ref(),
@@ -1036,6 +1033,11 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     })
 }
 
+/// The one measured switch (#710, #713): one column at the section start, then one equal-width,
+/// left-to-right two-column definition at an explicit page break, with no column break after it.
+/// The switched body may hold pictures and, since #726, text boxes, shapes and equations that
+/// take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph that design row F2 does
+/// not drop); every other control, floating tables included (#730), keeps the fallback.
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1056,15 +1058,20 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || para.header.break_type & 0x04 == 0
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
-            para.header.break_type & 0x08 != 0
-                || para.controls.iter().enumerate().any(|(index, control)| {
+            para.header.break_type & 0x08 != 0 || {
+                // #726, round 6 R6-1: a floating text box, shape or equation that takes the
+                // B20/B23 placement leaves the two-column flow as it is. Design row F2 is a
+                // paragraph-wide decision, made once. Floating tables keep the fallback (#730).
+                let mut f2 = None;
+                para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
                         && !matches!(control, Control::Generic(g) if g.column_def.is_some())
-                        // #726, round 6 R6-1: a floating text box, shape or equation that takes
-                        // the B20/B23 placement leaves the two-column flow as it is. Floating
-                        // tables keep the fallback (#730).
-                        && !crate::gso::b20_capable_in_body(para, index)
+                        && !(crate::gso::b20_switch_object(control)
+                            && !*f2.get_or_insert_with(|| {
+                                crate::gso::mixed_after_b20(para, false, |_| false)
+                            }))
                 })
+            }
         })
     {
         return None;
