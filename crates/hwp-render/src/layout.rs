@@ -376,7 +376,7 @@ const CACHE_OVERFLOW_TOLERANCE: f32 = 1.05;
 
 /// Partition text-box paragraphs into column ranges. A decreasing line v_pos indicates
 /// Hangul flowed into a new column. Paragraphs without line layout stay in the current column.
-fn split_columns(paras: &[&Paragraph]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn split_columns(paras: &[&Paragraph]) -> Vec<std::ops::Range<usize>> {
     let mut cols = Vec::new();
     let mut start = 0usize;
     let mut prev: Option<i32> = None;

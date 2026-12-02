@@ -220,12 +220,13 @@ fn candidate(
 fn table_float(
     table: &hwp_model::Table,
 ) -> Option<(hwp_model::GsoPlacement, (i32, i32), [u16; 4])> {
-    if let Some(p) = &table.placement {
-        return Some((p.clone(), (p.vert_offset, p.horz_offset), p.out_margins));
-    }
     let d = &table.common_data;
+    // An HWP5 table keeps its object-common header, and the HWP5 reader's `placement` leaves the
+    // wrap at its default, so the header decides whenever it is present. Only a table without
+    // one (HWPX) uses `placement`.
     if d.len() < 32 {
-        return None;
+        let p = table.placement.as_ref()?;
+        return Some((p.clone(), (p.vert_offset, p.horz_offset), p.out_margins));
     }
     let placement = hwp_model::control::picture_placement_from_common_data(d)?;
     let i32_at = |o: usize| i32::from_le_bytes(d[o..o + 4].try_into().expect("24-byte header"));
@@ -275,8 +276,24 @@ fn object_candidate(control: &hwp_model::Control) -> Option<Candidate> {
         }
         hwp_model::Control::Generic(g) if g.ctrl_id == *b"gso " => {
             let text_box = !g.paragraph_lists.is_empty();
-            if !text_box && !crate::shape_draw::has_shape(&g.raw_children) {
+            // A native group (SC_CONTAINER anywhere in the component tree) keeps main, as
+            // containers do (design-150 section 6).
+            if (!text_box && !crate::shape_draw::has_shape(&g.raw_children))
+                || has_container(&g.raw_children)
+            {
                 return None;
+            }
+            // Linked text boxes keep main (no Hancom-authored link was measured). Deciding it
+            // here keeps F2 and the text-box arm in agreement.
+            if text_box {
+                let flat: Vec<&hwp_model::Paragraph> = g
+                    .paragraph_lists
+                    .iter()
+                    .flat_map(|l| l.paragraphs.iter())
+                    .collect();
+                if crate::layout::split_columns(&flat).len() > 1 {
+                    return None;
+                }
             }
             let b = parse_gso_box(&g.data)?;
             let placement = hwp_model::control::picture_placement_from_attr(b.attr)?;
@@ -340,6 +357,23 @@ fn equation_wrap(
     eq: &hwp_model::Equation,
 ) -> Option<hwp_model::TextWrap> {
     if let Some(raw) = &eq.raw_attrs {
+        // The HWPX reader maps a missing or unknown `hp:pos` name to a code, so B23 places an
+        // HWPX equation only when all four names are present and named for their axis.
+        let pos = eq.raw_props.iter().find(|prop| {
+            prop.trim_start_matches('<')
+                .split([' ', '/', '>'])
+                .next()
+                .is_some_and(|name| name == "pos" || name.ends_with(":pos"))
+        })?;
+        let named =
+            |key: &str, values: &[&str]| xml_attr(pos, key).is_some_and(|v| values.contains(&v));
+        if !(named("vertRelTo", &["PAPER", "PAGE", "PARA"])
+            && named("horzRelTo", &["PAPER", "PAGE", "COLUMN", "PARA"])
+            && named("vertAlign", &["TOP", "CENTER", "BOTTOM"])
+            && named("horzAlign", &["LEFT", "CENTER", "RIGHT"]))
+        {
+            return None;
+        }
         let value = raw
             .split(' ')
             .find_map(|pair| pair.strip_prefix("textWrap=\""))?
@@ -352,6 +386,21 @@ fn equation_wrap(
     }
     let b = parse_gso_box(&g.data)?;
     Some(hwp_model::control::hwp5_wrap_from_attr(b.attr))
+}
+
+/// The value of attribute `key` in one captured start tag.
+fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!(" {key}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let len = tag[start..].find('"')?;
+    Some(&tag[start..start + len])
+}
+
+/// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
+fn has_container(records: &[hwp_model::OpaqueRecord]) -> bool {
+    records
+        .iter()
+        .any(|r| r.tag == 0x56 || has_container(&r.children))
 }
 
 /// A control `layout_para_objects` lays out as an object of its own (for design row F2).

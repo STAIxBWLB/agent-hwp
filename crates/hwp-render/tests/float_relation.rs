@@ -1766,6 +1766,17 @@ fn b23_a_text_box_bottom_caption_joins_the_aligned_extent() {
     }
 }
 
+/// The captured HWPX `hp:pos` element for these codes.
+fn pos_xml(vert: (u8, u8), horz: (u8, u8)) -> String {
+    let vrel = ["PAPER", "PAGE", "PARA"][usize::from(vert.0)];
+    let hrel = ["PAPER", "PAGE", "COLUMN", "PARA"][usize::from(horz.0)];
+    let valign = ["TOP", "CENTER", "BOTTOM"][usize::from(vert.1)];
+    let halign = ["LEFT", "CENTER", "RIGHT"][usize::from(horz.1)];
+    format!(
+        "<hp:pos treatAsChar=\"0\" vertRelTo=\"{vrel}\" horzRelTo=\"{hrel}\" vertAlign=\"{valign}\" horzAlign=\"{halign}\" vertOffset=\"1000\" horzOffset=\"1000\"/>"
+    )
+}
+
 /// A floating equation with its source wrap in the HWP5 attribute word or the HWPX start tag.
 fn equation(vert: (u8, u8), horz: (u8, u8), hwpx: bool) -> Control {
     let mut g = list_control(*b"eqed", Vec::new());
@@ -1785,6 +1796,11 @@ fn equation(vert: (u8, u8), horz: (u8, u8), hwpx: bool) -> Control {
         y: 1000,
         placement: Some(p),
         raw_attrs: hwpx.then(|| "zOrder=\"0\" textWrap=\"IN_FRONT_OF_TEXT\"".to_string()),
+        raw_props: if hwpx {
+            vec![pos_xml(vert, horz)]
+        } else {
+            Vec::new()
+        },
         ..hwp_model::Equation::default()
     }));
     Control::Generic(g)
@@ -1843,7 +1859,17 @@ fn b23_equations_resolve_their_frames() {
 /// A one-cell floating HWP5 table (100 x 30 pt) holding a main-placed marker picture.
 fn float_table(vert: (u8, u8), horz: (u8, u8), wrap: u32) -> Table {
     let mut t = table(3000);
-    t.placement = None;
+    // As the HWP5 reader builds it: a placement with the relations and alignment, the wrap left
+    // at its default, and the object-common header that holds the wrap.
+    t.placement = Some(GsoPlacement {
+        vert_rel_to: vert.0,
+        vert_align: vert.1,
+        horz_rel_to: horz.0,
+        horz_align: horz.1,
+        vert_offset: 1000,
+        horz_offset: 1000,
+        ..Default::default()
+    });
     t.attr = 0;
     t.common_data = common_data(vert, horz, wrap, 10000, 3000);
     t.common_data.truncate(24);
@@ -1989,5 +2015,63 @@ fn main_b23_a_nested_shape_and_an_object_after_a_b23_object() {
         first_path_start(&doc),
         (10.0, 10.0),
         "F2 shape before a table",
+    );
+}
+
+#[test]
+fn main_b23_a_native_group_keeps_main() {
+    // A floating HWP5 group (SC_CONTAINER) is a container: design-150 keeps it at main.
+    let mut g = hwp5_gso((PAPER, END), (PAPER, END), W_FRONT, false);
+    g.raw_children = vec![hwp_model::OpaqueRecord {
+        tag: 0x56,
+        data: Vec::new(),
+        children: vec![native_rect(SIZE, SIZE)],
+    }];
+    close(
+        first_path_start(&with_control(1, Control::Generic(g))),
+        (10.0, 10.0),
+        "main native group",
+    );
+}
+
+#[test]
+fn main_f2_a_linked_text_box_after_a_b20_picture() {
+    // A linked text box (its text restarts its vertical position) keeps main, so F2 treats it as
+    // an object that is not B20-capable: the picture before it keeps main too.
+    let mut linked = hwp5_gso((PAPER, END), (PAPER, END), W_FRONT, true);
+    let first = Paragraph {
+        line_segs: vec![cached_line(2000)],
+        ..Default::default()
+    };
+    let second = Paragraph {
+        line_segs: vec![cached_line(0)],
+        ..Default::default()
+    };
+    linked.paragraph_lists[0].paragraphs = vec![first, second];
+    let mut doc = with_pictures(1, 0, vec![front((PAGE, START), (PAGE, START))]);
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Generic(linked));
+    let f = frames(&doc);
+    let (x, y) = origin(&doc);
+    assert_main(x, y, &f, "F2 picture before a linked text box");
+}
+
+#[test]
+fn main_b23_an_hwpx_equation_with_an_unnamed_position() {
+    // vertAlign="RIGHT" is not a vertical name; the reader maps it to a code, B23 must not use it.
+    let paper = ink_origin(&with_control(
+        1,
+        equation((PAPER, START), (PAPER, START), true),
+    ));
+    let Control::Generic(mut g) = equation((PAGE, END), (PAGE, START), true) else {
+        unreachable!()
+    };
+    let eq = g.equation.as_mut().expect("equation");
+    eq.raw_props = vec![pos_xml((PAGE, END), (PAGE, START)).replace("BOTTOM", "RIGHT")];
+    close(
+        ink_origin(&with_control(1, Control::Generic(g))),
+        paper,
+        "main HWPX equation vertAlign=RIGHT",
     );
 }
