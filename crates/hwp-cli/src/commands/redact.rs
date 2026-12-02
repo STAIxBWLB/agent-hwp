@@ -91,6 +91,31 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             ext(output_format)
         );
     }
+    if let Some(report) = request.report {
+        crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
+            .context("redact --report 경로가 입력 또는 출력과 같습니다")?;
+    }
+    let verdict = super::protection::read(request.input, input_format)?;
+    let protection = super::protection::json(&verdict);
+    if !verdict.writable() {
+        let mut report = report_json(
+            request,
+            input_format,
+            &RedactOutcome::default(),
+            None,
+            &NameLocations::new(),
+            &Verification::default(),
+        );
+        report["protection"] = protection;
+        report["refusal"] = json!({
+            "code": super::protection::REFUSAL_CODE,
+            "message": super::protection::refusal(&verdict),
+        });
+        if let Err(error) = emit(request, &report) {
+            eprintln!("경고: redact 보고서를 쓰지 못했습니다: {error:#}");
+        }
+        return Err(ProtectionRefusal(report).into());
+    }
     let original = load_document(request.input)?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
@@ -107,10 +132,6 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     );
     let planned_part = std::cell::RefCell::new(Vec::new());
 
-    if let Some(report) = request.report {
-        crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
-            .context("redact --report 경로가 입력 또는 출력과 같습니다")?;
-    }
     let verification = std::cell::Cell::new(Verification::default());
     let locations = std::cell::RefCell::new(NameLocations::new());
     // Nothing to mask: the output is still published (a verified copy of the input), so a
@@ -278,7 +299,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             verify_staged,
         ),
     };
-    let report = report_json(
+    let mut report = report_json(
         request,
         input_format,
         &outcome,
@@ -286,6 +307,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         &locations.borrow(),
         &verification.get(),
     );
+    report["protection"] = protection;
     if let Err(error) = result {
         // A refused run still leaves its content-free report when one was asked for.
         if let Err(write_error) = emit(request, &report) {
@@ -331,6 +353,17 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     Ok(report)
 }
+
+#[derive(Debug)]
+pub(super) struct ProtectionRefusal(pub Value);
+
+impl std::fmt::Display for ProtectionRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0["refusal"]["message"].as_str().unwrap_or_default())
+    }
+}
+
+impl std::error::Error for ProtectionRefusal {}
 
 /// CLI entry.
 pub fn run(request: &RedactRequest<'_>) -> anyhow::Result<()> {

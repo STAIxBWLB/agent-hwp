@@ -25,6 +25,7 @@ pub mod object_ids;
 pub mod opaque;
 pub mod paragraph;
 pub mod preservation;
+pub mod protection;
 pub mod slot;
 pub mod text;
 pub mod units;

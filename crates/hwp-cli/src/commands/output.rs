@@ -718,7 +718,16 @@ fn output_helper_error(phase: &'static str, cause: &'static str) -> anyhow::Erro
 impl StagedOutput {
     fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
         let snapshot = inspect_destination(destination)?;
-        reject_unsafe_alias(input, destination, &snapshot)?;
+        let in_place = reject_unsafe_alias(input, destination, &snapshot)?;
+        if in_place
+            && let Some(input) = input
+            && let Ok(format) = crate::format::detect(input)
+        {
+            let verdict = super::protection::read(input, format)?;
+            if !verdict.writable() {
+                anyhow::bail!("{}", super::protection::refusal(&verdict));
+            }
+        }
 
         let parent = destination
             .parent()
@@ -1842,9 +1851,9 @@ fn reject_unsafe_alias(
     input: Option<&Path>,
     destination: &Path,
     destination_snapshot: &DestinationSnapshot,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let Some(input) = input else {
-        return Ok(());
+        return Ok(false);
     };
     if input == destination {
         let metadata = fs::symlink_metadata(input).with_context(|| {
@@ -1859,12 +1868,12 @@ fn reject_unsafe_alias(
         if !matches!(destination_snapshot, DestinationSnapshot::Regular { .. }) {
             anyhow::bail!("제자리 출력 입력 파일이 없습니다: {}", input.display());
         }
-        return Ok(());
+        return Ok(true);
     }
 
     let input_link = match fs::symlink_metadata(input) {
         Ok(metadata) => metadata,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
             return Err(e)
                 .with_context(|| format!("입력 경로를 확인할 수 없습니다: {}", input.display()));
@@ -1872,8 +1881,8 @@ fn reject_unsafe_alias(
     };
     let input_followed = match fs::metadata(input) {
         Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
             return Err(e)
                 .with_context(|| format!("입력 경로를 확인할 수 없습니다: {}", input.display()));
@@ -1884,7 +1893,7 @@ fn reject_unsafe_alias(
         ..
     } = destination_snapshot
     else {
-        return Ok(());
+        return Ok(false);
     };
     let input_identity = FileIdentity::from_metadata(&input_followed, input)?;
     if &input_identity == destination_identity {
@@ -1899,9 +1908,9 @@ fn reject_unsafe_alias(
         // inspect_destination established a link count of one. The same regular-file identity
         // therefore represents another spelling of the same directory entry, such as `./file`
         // or an absolute path, rather than a hard-link alias.
-        return Ok(());
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(unix)]

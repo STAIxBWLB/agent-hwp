@@ -281,8 +281,7 @@ fn call_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> Value {
             .and_then(|_| tool_validate(args, ctx).map_err(Into::into)),
         "hwp_lint" => reject_password_outside_scope(args)
             .and_then(|_| tool_lint(args, ctx).map_err(Into::into)),
-        "hwp_redact" => reject_password_outside_scope(args)
-            .and_then(|_| tool_redact(args, ctx).map_err(Into::into)),
+        "hwp_redact" => reject_password_outside_scope(args).and_then(|_| tool_redact(args, ctx)),
         "hwp_certify" => reject_password_outside_scope(args)
             .and_then(|_| tool_certify(args, ctx).map_err(Into::into)),
         "hwp_put_file" => reject_password_outside_scope(args)
@@ -849,7 +848,7 @@ fn tool_lint(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, String
 
 /// `hwp_redact`: the `ahwp redact` transaction. The response is the content-free
 /// hwp-redact-report-v1 value; no matched value reaches the protocol channel.
-fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, String> {
+fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult {
     let object = args
         .as_object()
         .ok_or_else(|| "arguments는 객체여야 합니다".to_string())?;
@@ -869,7 +868,7 @@ fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, Stri
                 | "metadata_only"
         )
     }) {
-        return Err(format!("알 수 없는 hwp_redact 인자: {unknown}"));
+        return Err(format!("알 수 없는 hwp_redact 인자: {unknown}").into());
     }
     let input = checked_read_path(ctx, arg_str(args, "input")?)?;
     let output = checked_write_path(ctx, arg_str(args, "output")?)?;
@@ -913,7 +912,16 @@ fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, Stri
         verify: arg_bool(args, "verify", false)?,
         print_dry_run_report: false,
     })
-    .map_err(|error| format!("{error:#}"))?;
+    .map_err(|error| {
+        if let Some(refusal) = error.downcast_ref::<crate::commands::redact::ProtectionRefusal>() {
+            McpToolError {
+                message: refusal.to_string(),
+                structured_content: Some(refusal.0.clone()),
+            }
+        } else {
+            format!("{error:#}").into()
+        }
+    })?;
     Ok(vec![text_content(
         &serde_json::to_string_pretty(&value).unwrap_or_default(),
     )])
@@ -2595,7 +2603,7 @@ fn tool_defs() -> Vec<Value> {
     vec![
         json!({
             "name": "hwp_info",
-            "description": "HWP/HWPX 파일의 포맷·버전·속성·스트림 목록을 JSON으로 진단(본문 파싱 불필요).",
+            "description": "HWP/HWPX 파일의 포맷·버전·속성·스트림과 다시 쓰기 가능 여부(protection)를 JSON으로 진단(본문 파싱 불필요).",
             "inputSchema": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "hwp/hwpx 파일 경로"}
             }, "required": ["path"]}
@@ -3160,7 +3168,7 @@ fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "hwp_redact",
-            "description": "개인정보(rrn 주민·외국인등록번호, phone, email, card, account 계좌, passport, driver 운전면허)를 글자 수와 구분자를 그대로 둔 채 마스킹하고 입력과 같은 형식(.hwp/.hwpx)으로 원자적으로 게시한다. 본문·표 셀·캡션·머리말/꼬리말·각주·글상자·하이퍼링크/필드 명령·개체 설명과 PrvText 미리보기까지 처리하고, 출력을 다시 읽어 재검사하고 모든 스트림·항목을 바이트 단위로 훑어 원래 값이 남지 않을 때만 게시한다(검출이 없으면 검증된 사본 게시). 응답은 검출 값이 전혀 없는 hwp-redact-report-v1(범주별 건수, 문단 주소, UTF-16 범위)이다. 그림 픽셀은 검사하지 않는다. 문서 정보(작성자 등)는 metadata나 metadata_only를 줄 때만 처리한다.",
+            "description": "개인정보(rrn 주민·외국인등록번호, phone, email, card, account 계좌, passport, driver 운전면허)를 글자 수와 구분자를 그대로 둔 채 마스킹하고 입력과 같은 형식(.hwp/.hwpx)으로 원자적으로 게시한다. 본문·표 셀·캡션·머리말/꼬리말·각주·글상자·하이퍼링크/필드 명령·개체 설명과 PrvText 미리보기까지 처리하고, 출력을 다시 읽어 재검사하고 모든 스트림·항목을 바이트 단위로 훑어 원래 값이 남지 않을 때만 게시한다(검출이 없으면 검증된 사본 게시). 응답은 검출 값이 전혀 없는 hwp-redact-report-v1(범주별 건수, 문단 주소, UTF-16 범위)이다. 그림 픽셀은 검사하지 않는다. 문서 정보(작성자 등)는 metadata나 metadata_only를 줄 때만 처리한다. 보호된 입력은 dry_run에서도 HWP_DOCUMENT_NOT_WRITABLE로 거부하고 structuredContent에 protection을 반환한다.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -4049,6 +4057,44 @@ mod tests {
             &crate::commands::new::NewOptions::default(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn info_and_refused_redact_share_the_protection_verdict() {
+        let source = temp_file("protection-source.hwpx");
+        let output = temp_file("protection-output.hwpx");
+        let _ = std::fs::remove_file(&output);
+        create_hwpx(&source, "본문");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&source)
+            .unwrap();
+        let mut zip = zip::ZipWriter::new_append(file).unwrap();
+        zip.start_file(
+            "META-INF/documentsignatures.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        std::io::Write::write_all(&mut zip, b"<synthetic/>").unwrap();
+        zip.finish().unwrap();
+
+        let info = call_tool("hwp_info", &mut json!({"path": source}), &ctx());
+        assert_eq!(info["isError"], false, "{info}");
+        let info: Value =
+            serde_json::from_str(info["content"][0]["text"].as_str().unwrap()).unwrap();
+        let response = call_tool(
+            "hwp_redact",
+            &mut json!({"input": source, "output": output, "metadata_only": true, "dry_run": true}),
+            &ctx(),
+        );
+        assert_eq!(response["isError"], true, "{response}");
+        let report = &response["structuredContent"];
+        assert_eq!(report["protection"], info["protection"]);
+        assert_eq!(report["protection"]["writable"], false);
+        assert_eq!(report["refusal"]["code"], "HWP_DOCUMENT_NOT_WRITABLE");
+        assert!(!output.exists());
+        std::fs::remove_file(source).unwrap();
     }
 
     #[test]

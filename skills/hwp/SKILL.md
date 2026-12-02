@@ -149,6 +149,10 @@ syntax (used by `fill`, `slots` and the template tools).
   value remains. A run with no hit still publishes a verified copy. A refusal points to
   `--report` for locations and `--exclude`/`--strict-accounts`. The `hwp-redact-report-v1`
   report and stderr never contain a matched value. Image pixels are not inspected.
+  Read the `protection` verdict from `ahwp info --json` or a redact report. It contains
+  `writable`, `reasons` and `unclassified`. Stop when `writable` is false. Redact
+  refuses any protected or unclassified input with `HWP_DOCUMENT_NOT_WRITABLE`,
+  including with `--dry-run`. Keep the original and obtain an unprotected copy.
   Document properties are left alone unless one of these options is given:
   - `--metadata` also clears the author and last saver, and masks the title, subject, keywords
     and description. `--metadata-only` does just that and leaves the content alone, so personal
