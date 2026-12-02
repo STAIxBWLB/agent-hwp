@@ -2373,3 +2373,58 @@ fn main_q7_cells_of_an_inline_table_in_mixed_text() {
         "main: a cell picture of an inline table in mixed text: {img:?}"
     );
 }
+
+#[test]
+fn segments_c_a_captioned_wmf_keeps_its_stroke_with_one_item_left() {
+    // #716 regression guard: as a raster picture does, a captioned WMF picture keeps its drawing
+    // and drops the caption when one display item is left, for a top-aligned picture and for a
+    // PAGE BOTTOM one, whose caption is measured first. #711 already draws the WMF before the
+    // caption; this pins it with the budget one item short.
+    for (vert, label) in [((PAGE, START), "top"), ((PAGE, END), "bottom")] {
+        let mut bare = with_pictures(1, 0, vec![front(vert, (PAGE, START))]);
+        for stream in &mut bare.bin_streams {
+            if stream.name == "float-image" {
+                stream.data = stroke_wmf();
+            }
+        }
+        let before_picture = {
+            let mut d = bare.clone();
+            d.sections[0].paragraphs[0].controls.pop();
+            layout(&d)
+                .pages
+                .iter()
+                .map(|p| p.items.len())
+                .sum::<usize>()
+        };
+        bare.header.border_fills.push(hwp_model::BorderFill {
+            bg_color: Some(0x00ff_0000),
+            ..Default::default()
+        });
+        let fill = BorderFillId(bare.header.border_fills.len() as u16);
+        let mut cap = caption(CaptionSide::Bottom, 850);
+        let mut t = table(2000);
+        t.border_fill = fill;
+        t.cells[0].border_fill = fill;
+        cap.paragraphs[0].controls.push(Control::Table(t));
+        let Control::Picture(pic) = bare.sections[0].paragraphs[0].controls.last_mut().unwrap()
+        else {
+            unreachable!("with_pictures pushes the picture last")
+        };
+        pic.caption = Some(cap);
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        warns.set_display_item_limit(before_picture + 1);
+        let list = hwp_render::layout::layout_document(&bare, &mut store, &mut warns);
+        let strokes = list
+            .pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count();
+        assert_eq!(strokes, 1, "{label}: the WMF stroke keeps the last item");
+        assert!(
+            warns.display_item_budget_exceeded(),
+            "{label}: the caption runs out"
+        );
+    }
+}

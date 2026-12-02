@@ -273,12 +273,20 @@ pub(crate) struct SegmentRecorder {
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
     /// which `finish` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
-    /// Item ranges placed away from their span's contiguous range, by span uid: (page, start,
-    /// end). Rule B20 (#633) queues a floating picture in a paint layer and places it when the
-    /// page's body content ends, after later paragraphs or before the first one, so its items
-    /// cannot sit inside its paragraph's index span. [`Self::resolve`] adds them to that
-    /// paragraph's row on that page.
-    attached: std::collections::HashMap<usize, Vec<(usize, usize, usize)>>,
+    /// Item ranges placed away from their span's contiguous range: (owner span uid, page,
+    /// start, end), in recording order and so in page order. Rule B20 (#633) queues a floating
+    /// picture in a paint layer and places it when the page's body content ends, after later
+    /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
+    /// span. [`Self::resolve`] adds them to that paragraph's row on that page.
+    attached: Vec<(usize, usize, usize, usize)>,
+    /// Spans and attached ranges a per-page update visited, so a test can pin that the update
+    /// touches only the current page's tail (#716).
+    #[cfg(test)]
+    visited: std::cell::Cell<usize>,
+    /// `spans.len()` and `attached.len()` when the page being filled began: everything before
+    /// them was pushed on an earlier page, so these are where the per-page updates start, kept
+    /// in O(1) by [`Self::page_pushed`] and [`Self::resolve`] (#716).
+    page_starts: (usize, usize),
     map: SegmentMap,
 }
 
@@ -306,7 +314,10 @@ impl SegmentRecorder {
             next_uid: 0,
             content_end: std::collections::HashMap::new(),
             segmented: std::collections::HashSet::new(),
-            attached: std::collections::HashMap::new(),
+            attached: Vec::new(),
+            #[cfg(test)]
+            visited: std::cell::Cell::new(0),
+            page_starts: (0, 0),
             map: SegmentMap::default(),
         }
     }
@@ -339,10 +350,7 @@ impl SegmentRecorder {
     /// when the page's body content ends, so none does).
     pub(crate) fn items_attached(&mut self, owner: Option<usize>, at: usize, count: usize) {
         if let Some(owner) = owner.filter(|_| self.enabled && count > 0) {
-            self.attached
-                .entry(owner)
-                .or_default()
-                .push((self.page, at, at + count));
+            self.attached.push((owner, self.page, at, at + count));
         }
     }
 
@@ -355,10 +363,11 @@ impl SegmentRecorder {
             return vec![None; indices.len()];
         }
         let page = self.page;
-        let mut intervals: Vec<(usize, usize, usize)> = self
-            .spans
+        let tail = self.page_spans_from();
+        self.count_visited(self.spans.len() - tail);
+        let mut intervals: Vec<(usize, usize, usize)> = self.spans[tail..]
             .iter()
-            .filter(|s| s.start_page <= page && s.end_page >= page)
+            .filter(|s| s.start_page <= page)
             .map(|s| {
                 let lo = if s.start_page == page {
                     s.start_item
@@ -411,7 +420,8 @@ impl SegmentRecorder {
     /// `inserted` new items follow them, and every other item keeps its order after both.
     /// Every index the recorder holds for this page maps as those remaining items do, so a
     /// boundary `v` becomes `moved.len() + inserted + v - (moved items before v)`. One pass
-    /// over the spans and attached ranges, whatever the number of moved or inserted items.
+    /// over the spans and attached ranges that reach this page, whatever the number of moved or
+    /// inserted items.
     pub(crate) fn page_head_reordered(&mut self, moved: &[usize], inserted: usize) {
         if !self.enabled || (moved.is_empty() && inserted == 0) {
             return;
@@ -425,7 +435,10 @@ impl SegmentRecorder {
                 map(&mut open.chars_from);
             }
         }
-        for span in &mut self.spans {
+        let tail = self.page_spans_from();
+        let from = self.page_attached_from();
+        self.count_visited(self.spans.len() - tail + self.attached.len() - from);
+        for span in &mut self.spans[tail..] {
             if span.start_page == page {
                 map(&mut span.start_item);
                 map(&mut span.chars_from);
@@ -434,20 +447,43 @@ impl SegmentRecorder {
                 map(&mut span.end_item);
             }
         }
-        for ranges in self.attached.values_mut() {
-            for (p, a, b) in ranges.iter_mut() {
-                if *p == page {
-                    map(a);
-                    map(b);
-                }
-            }
+        for (_, p, a, b) in &mut self.attached[from..] {
+            debug_assert_eq!(*p, page);
+            map(a);
+            map(b);
         }
     }
+
+    /// The first closed span that can touch the page being filled. Spans close in page order
+    /// (`end_page` is the page counter at close, which only grows), so the ones ending before
+    /// this page are a prefix and every per-page update starts after it (#716). The prefix end is
+    /// recorded when the page begins, not searched for.
+    fn page_spans_from(&self) -> usize {
+        let from = self.page_starts.0;
+        debug_assert_eq!(from, self.spans.partition_point(|s| s.end_page < self.page));
+        from
+    }
+
+    /// The first attached range on the page being filled; they are recorded in page order.
+    fn page_attached_from(&self) -> usize {
+        let from = self.page_starts.1;
+        debug_assert_eq!(from, self.attached.partition_point(|r| r.1 < self.page));
+        from
+    }
+
+    #[cfg(test)]
+    fn count_visited(&self, n: usize) {
+        self.visited.set(self.visited.get() + n);
+    }
+
+    #[cfg(not(test))]
+    fn count_visited(&self, _: usize) {}
 
     /// A page was pushed; the page being filled is the next one.
     pub(crate) fn page_pushed(&mut self) {
         if self.enabled {
             self.page += 1;
+            self.page_starts = (self.spans.len(), self.attached.len());
         }
     }
 
@@ -653,6 +689,7 @@ impl SegmentRecorder {
         let path = child(para_path, control_index);
         let uid = self.next_uid;
         self.next_uid += 1;
+        debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
         self.spans.push(Span {
             kind: kind::BOOKMARK,
             id: segment_id::control_id(&path, control),
@@ -699,7 +736,9 @@ impl SegmentRecorder {
                 open.chars_from += count;
             }
         }
-        for span in &mut self.spans {
+        let tail = self.page_spans_from();
+        let from = self.page_attached_from();
+        for span in &mut self.spans[tail..] {
             if span.start_page == page && span.start_item >= at {
                 span.start_item += count;
             }
@@ -710,12 +749,10 @@ impl SegmentRecorder {
                 span.end_item += count;
             }
         }
-        for ranges in self.attached.values_mut() {
-            for (p, a, b) in ranges.iter_mut() {
-                if *p == page && *a >= at {
-                    *a += count;
-                    *b += count;
-                }
+        for (_, p, a, b) in &mut self.attached[from..] {
+            if *p == page && *a >= at {
+                *a += count;
+                *b += count;
             }
         }
     }
@@ -740,6 +777,7 @@ impl SegmentRecorder {
         if open.dropped {
             return;
         }
+        debug_assert!(self.spans.last().is_none_or(|s| s.end_page <= self.page));
         self.spans.push(Span {
             kind: open.kind,
             id: open.id,
@@ -773,7 +811,12 @@ impl SegmentRecorder {
         }
         let spans = std::mem::take(&mut self.spans);
         // Attached ranges of spans that never closed (an abort) are dropped with them.
-        let mut attached_by_uid = std::mem::take(&mut self.attached);
+        let mut attached_by_uid: std::collections::HashMap<usize, Vec<(usize, usize, usize)>> =
+            std::collections::HashMap::new();
+        self.page_starts = (0, 0);
+        for (owner, page, a, b) in std::mem::take(&mut self.attached) {
+            attached_by_uid.entry(owner).or_default().push((page, a, b));
+        }
         // Every attached range is a hole in whatever span's index range it landed in: it
         // belongs to its owner only, which gets it back below.
         let mut holes: std::collections::HashMap<usize, Vec<(usize, usize)>> =
@@ -1818,6 +1861,40 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// #716: with a behind object on every page, each flush (`owners_at` then
+    /// `page_head_reordered`) visits only the spans and attached ranges that reach the page being
+    /// filled, so recorder work stays linear in the section rather than rescanning every closed
+    /// span of the earlier pages.
+    #[test]
+    fn a_behind_flush_visits_only_the_current_page() {
+        const PAGES: usize = 200;
+        let mut rec = SegmentRecorder::new();
+        let mut most = 0;
+        for _ in 0..PAGES {
+            let mut page = page_with(0);
+            for _ in 0..3 {
+                rec.begin(kind::PARA, String::new(), SegmentPath::default(), &page);
+                page.items.extend(page_with(2).items);
+                rec.items_attached(rec.current_owner(), page.items.len(), 1);
+                page.items.extend(page_with(1).items);
+                rec.end_segment(&page);
+            }
+            rec.visited.set(0);
+            let owners = rec.owners_at(&[0, 3], page.items.len());
+            assert!(
+                owners.iter().all(Option::is_some),
+                "setup: the page's spans own its items"
+            );
+            rec.page_head_reordered(&[2], 1);
+            most = most.max(rec.visited.get());
+            rec.page_pushed();
+        }
+        assert!(
+            most <= 2 * 3 + 3,
+            "a flush visited {most} spans and ranges, more than the current page's own"
+        );
     }
 
     /// Page furniture is emitted while a paragraph span is still open at a mid-paragraph page

@@ -12,6 +12,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Keep segment recording linear in the section length when many pages carry a behind-text
+  object: each page flush now updates only the segment spans that reach that page, instead of
+  every span of the section ([#716](https://github.com/STAIxBWLB/agent-hwp/issues/716)).
 - Place floating pictures, text boxes, shapes and floating tables inside a body table cell or a
   text box by the outer body paragraph's anchor, and place floating pictures in the right column
   after a measured one-to-two column switch by that column. A floating table is now placed only
