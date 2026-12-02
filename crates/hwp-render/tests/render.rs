@@ -5018,6 +5018,9 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
 
 const TABLE_FILL: u32 = 0x0010_a040;
 
+/// A background slice: (page, x, y, w, h).
+type Slice = (usize, f32, f32, f32, f32);
+
 /// #723 setup: the cacheless fragment paragraph keeps `lines` of its five 40 pt tab-leader
 /// lines and anchors a table of `rows` rows, 50 pt each, in a 70 pt body. The table starts at
 /// the paragraph's top on the page its text ends on, so a second row always splits onto the
@@ -5027,7 +5030,7 @@ fn table_split_background(
     rows: usize,
 ) -> (
     hwp_render::display::DisplayList,
-    Vec<(usize, f32, f32, f32, f32)>,
+    Vec<Slice>,
     FragmentGeometry,
 ) {
     use hwp_model::{Control, HwpChar, HwpUnit};
