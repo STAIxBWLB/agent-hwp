@@ -1812,6 +1812,8 @@ fn layout_document_pages(
                         top,
                         bottom: bg_slice_bottom,
                         first: bg_first_slice,
+                        moves_with_table: crate::lineseg::inline_table_line_advance(doc, para)
+                            .is_some(),
                     }),
                 };
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
@@ -2586,6 +2588,10 @@ struct PendingBgSlice<'a> {
     bottom: f32,
     /// Whether this is the paragraph's first fragment, which takes the top border.
     first: bool,
+    /// Rule B11 (#644): a table-only inline anchor, whose one line is the table. When the table
+    /// moves whole, the line moves with it, so the page it leaves keeps no fragment and the
+    /// destination keeps the final-page slice.
+    moves_with_table: bool,
 }
 
 impl TableSplitCtx<'_, '_> {
@@ -2604,7 +2610,11 @@ impl TableSplitCtx<'_, '_> {
     ) -> bool {
         // #723: close the paragraph's open background fragment on the page being finished,
         // before its layers flush, with the same registration as the text loop's split (#715).
-        if let Some(slice) = self.bg_slice.take() {
+        if let Some(slice) = self
+            .bg_slice
+            .take()
+            .filter(|slice| !(slice.moves_with_table && drawn_bottom == f32::NEG_INFINITY))
+        {
             let inserted = draw_para_bg_slice(
                 doc,
                 page,
