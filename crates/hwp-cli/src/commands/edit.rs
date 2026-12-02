@@ -5669,6 +5669,12 @@ fn canonical_document(
                         }
                     }
 
+                    // Rule B23 (#633): a shape's `placement` is read from HWPX `hp:pos` for the
+                    // renderer only. No writer reads it, so a synthesized shape (None) reads
+                    // back with the writer's position (Some); it is not edit content.
+                    for shape in &mut generic.gso_shapes {
+                        shape.placement = None;
+                    }
                     if matches!(target, Some(SemanticTarget::Hwp)) {
                         canonicalize_hwp_generic(generic);
                     }
