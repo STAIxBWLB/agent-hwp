@@ -28,10 +28,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   name is unchanged; a consumer that rejects unknown fields must accept it
   ([#732](https://github.com/STAIxBWLB/agent-hwp/issues/732)).
 - Rendered output and layout and segment artifacts change for the same input where rule B23 now
-  places floating text boxes, shapes, equations and HWP5 floating tables (also inside a body
-  table cell or a text box, and after a measured one-to-two column switch): such a table no longer
-  pushes the text after it, so positions and page breaks can differ from 2.2.0. Each entry below
-  names its fallbacks
+  places floating text boxes, shapes, equations and HWP5 floating tables, also inside a body
+  table cell or a text box. Such a table no longer pushes the text after it. After a measured
+  one-to-two column switch, text boxes, shapes and equations take the same placement, while a
+  section with a floating table there keeps the previous layout. Positions and page breaks can
+  differ from 2.2.0; each entry below names its fallbacks
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
   [#726](https://github.com/STAIxBWLB/agent-hwp/issues/726)).
 - JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
