@@ -222,10 +222,17 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
-  still one column, dropped at any page or column boundary inside the paragraph and after a table
-  in it splits or moves, and passed as `None` to every nested call, so pictures in cells, text
-  boxes, captions, headers, footers and notes keep the flow placement. A paragraph that holds
-  another object after such a picture keeps the flow placement for all of its objects.
+  still one column, or in the right column after #713's measured one-to-two switch (its column
+  frame is that column), and dropped at any page or column boundary inside the paragraph and
+  after a table in it splits or moves. The cells and text-box text of a top-level body paragraph
+  receive it with `nested` set (`layout_box_para_iter`'s `anchor`, `layout_table`'s
+  `cell_anchor`); a nested picture is drawn where its cell or text box draws, not in a paint
+  layer. A flowing table gives its cells the anchor only when `flow_table_cell_anchor` shows it
+  will be one fragment where it starts, so the cell measure (`measure_table_rows`, memo keyed by
+  the frames) and draw passes agree. Captions, headers, footers and notes get `None`. A paragraph
+  that holds another object after such a picture keeps the flow placement for all of its objects;
+  `layout_para_objects` decides it once the anchor is known, counting a B23 table that fails its
+  body-bottom fit as not capable.
 - **Text box (gso with paragraph_lists)**: positioned by `gso::parse_gso_box`. With `treat_as_char()`
   it uses the flow position (inline); otherwise `(horz_offset, vert_offset)` is page-absolute
   (floating). The frame is drawn first, behind the text, by `shape_draw::draw_gso_shapes`. Inner
@@ -243,8 +250,10 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   takes the B20 frame, alignment and offsets instead of its raw offsets (`b20_object_origin`; a
   text box's bottom caption joins the aligned extent). These kinds keep main's paint order. A
   B23 table is laid out at its origin without pagination, and the flow cursor and paragraph bottom
-  stay where they were once its notes are queued; a table whose stored grid
-  (`stored_grid_height`) would end below the body bottom keeps the flow placement.
+  stay where they were once its notes are queued; a table whose grid, measured as it will be laid
+  out (`b23_table_origin`, `measured_table_height`), would end below the body bottom keeps the
+  flow placement. Nested (phase B), text boxes, shapes and tables resolve against the outer
+  paragraph's anchor; nested equations keep main.
 
 ### 1.7 Headers, footers and footnotes (`Furniture`, `render_page_notes`)
 

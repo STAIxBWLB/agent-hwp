@@ -64,6 +64,26 @@ pub(crate) struct FloatFrames {
     pub para: (f32, f32, f32),
 }
 
+impl FloatFrames {
+    /// The frames as `f32` bits, for the cell measure memo (`fonts::MeasuredCell`).
+    pub(crate) fn key(&self) -> [u32; 11] {
+        [
+            self.paper.0,
+            self.paper.1,
+            self.body.0,
+            self.body.1,
+            self.body.2,
+            self.body.3,
+            self.column.0,
+            self.column.1,
+            self.para.0,
+            self.para.1,
+            self.para.2,
+        ]
+        .map(f32::to_bits)
+    }
+}
+
 /// The relation, alignment and offset fields of a floating object (HWP 5.0 §4.3.9.1 object
 /// common attributes; OWPML `hp:pos`). Codes as the HWP5 attribute bits: vertical relation
 /// 0 PAPER, 1 PAGE, 2 PARA; horizontal relation 0 PAPER, 1 PAGE, 2 COLUMN, 3 PARA; alignment
@@ -130,14 +150,30 @@ pub(crate) fn resolve_float_origin(
 
 /// The resolved anchor of a top-level body paragraph whose floating objects may take the B20
 /// placement. Built once per paragraph from its first placed line and passed explicitly to
-/// `layout_para_objects`; every nested call (cells, text boxes, captions, header and footer,
-/// notes) receives `None`, so nothing reached from there can resolve against it. Layout drops
-/// it (never re-points it) when the anchor stops being trustworthy: a page or column boundary
-/// inside the paragraph, a cacheless paragraph split, or a table split or move before the
-/// object (design rows P14-P18).
+/// `layout_para_objects`. Layout drops it (never re-points it) when the anchor stops being
+/// trustworthy: a page or column boundary inside the paragraph, a cacheless paragraph split, or
+/// a table split or move before the object (design rows P14-P18).
+///
+/// Phase B (design-150 B1, row Q7): the cells of a table and the text of a text box laid out
+/// for that paragraph receive the same anchor with `nested` set, so their objects resolve PARA
+/// against the outer body paragraph and the body column (round 4 G14, S4-S6; round 3 N1, N2;
+/// round 1 p12-13). Headers, footers, notes and captions receive `None`. A table that splits
+/// or moves passes `None` to its cells (`layout::layout_table`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct AnchorCtx {
     pub frames: FloatFrames,
+    /// The anchor reached an object through a cell or a text box of the anchor paragraph.
+    pub nested: bool,
+}
+
+impl AnchorCtx {
+    /// The same anchor, handed to a cell or a text box's own paragraphs.
+    pub(crate) fn nested(self) -> Self {
+        Self {
+            nested: true,
+            ..self
+        }
+    }
 }
 
 /// Where a B20 object paints relative to the body text (design rows Z1-Z3).
@@ -252,10 +288,12 @@ fn b14_owns(p: &hwp_model::GsoPlacement, offsets: (i32, i32)) -> bool {
 /// - an HWPX shape or text box with one shape and its own `hp:pos` (`ShapeGeom::placement`);
 /// - a floating equation;
 /// - a floating table outside B14/B16 with zero outer margins and no caption (round 4 Q4,
-///   round 5 R5-1).
+///   round 5 R5-1); nested (`nested`, phase B), B14/B16 do not apply, so a PARA L/T table is a
+///   candidate too (round 4 S5/S6).
 ///
-/// Containers, charts (P23), OLE objects and anything else keep main.
-fn object_candidate(control: &hwp_model::Control) -> Option<Candidate> {
+/// A nested equation keeps main (round 4 G13). Containers, charts (P23), OLE objects and
+/// anything else keep main.
+fn object_candidate(control: &hwp_model::Control, nested: bool) -> Option<Candidate> {
     match control {
         hwp_model::Control::Picture(pic) => candidate(
             pic.placement.as_ref()?,
@@ -268,7 +306,12 @@ fn object_candidate(control: &hwp_model::Control) -> Option<Candidate> {
         .filter(|_| !pic.treat_as_char),
         hwp_model::Control::Table(table) => {
             let (placement, offsets, margins) = table_float(table)?;
-            if table.caption.is_some() || margins != [0; 4] || b14_owns(&placement, offsets) {
+            // B14/B16 own a top-level table only; nested they keep (0, 0), and round 4 S5/S6
+            // measured a nested PARA L/T table at the outer anchor plus its offsets (Q7).
+            if table.caption.is_some()
+                || margins != [0; 4]
+                || (!nested && b14_owns(&placement, offsets))
+            {
                 return None;
             }
             // A table's height is its laid-out grid; only its width must be positive here.
@@ -329,7 +372,8 @@ fn object_candidate(control: &hwp_model::Control) -> Option<Candidate> {
             if g.container_box.is_none() && g.chart.is_none() && g.gso_shapes.is_empty() =>
         {
             let eq = g.equation.as_ref()?;
-            if eq.inline {
+            // A nested equation keeps main: round 4 G13 did not isolate its ink (design-150 B1).
+            if eq.inline || nested {
                 return None;
             }
             let placement = hwp_model::GsoPlacement {
@@ -360,8 +404,9 @@ fn equation_wrap(
         // The HWPX reader maps a missing or unknown `hp:pos` name to a code, so B23 places an
         // HWPX equation only when all four names are present and named for their axis.
         let pos = eq.raw_props.iter().find(|prop| {
-            prop.trim_start_matches('<')
-                .split([' ', '/', '>'])
+            prop.trim_start()
+                .trim_start_matches('<')
+                .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
                 .next()
                 .is_some_and(|name| name == "pos" || name.ends_with(":pos"))
         })?;
@@ -388,12 +433,38 @@ fn equation_wrap(
     Some(hwp_model::control::hwp5_wrap_from_attr(b.attr))
 }
 
-/// The value of attribute `key` in one captured start tag.
+/// The value of attribute `key` in one captured start tag, as XML writes it: any whitespace
+/// (line breaks included) around names and `=`, and single or double quotes.
 fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!(" {key}=\"");
-    let start = tag.find(&needle)? + needle.len();
-    let len = tag[start..].find('"')?;
-    Some(&tag[start..start + len])
+    let body = tag.trim_start().strip_prefix('<')?;
+    // Skip the element name.
+    let mut rest = body.trim_start_matches(|c: char| !c.is_whitespace() && c != '/' && c != '>');
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('/') || rest.starts_with('>') {
+            return None;
+        }
+        let name_len = rest.find(|c: char| c == '=' || c.is_whitespace())?;
+        let name = &rest[..name_len];
+        rest = rest[name_len..]
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start();
+        let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
+        rest = &rest[1..];
+        let value_len = rest.find(quote)?;
+        let value = &rest[..value_len];
+        rest = &rest[value_len + 1..];
+        if name == key {
+            return Some(value);
+        }
+    }
+}
+
+/// Whether control `index` of `para` is a floating table [`object_candidate`] admits (rule B23),
+/// the kind whose body-bottom fit the layout checks before the paragraph's objects are placed.
+pub(crate) fn b23_table_candidate(para: &hwp_model::Paragraph, index: usize, nested: bool) -> bool {
+    matches!(para.controls.get(index), Some(c @ hwp_model::Control::Table(_)) if object_candidate(c, nested).is_some())
 }
 
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
@@ -426,8 +497,9 @@ fn is_laid_object(control: &hwp_model::Control) -> bool {
 ///
 /// Takes the B20 placement only:
 /// - an object [`object_candidate`] admits;
-/// - with a valid top-level body anchor (`anchor` is `None` in every nested context and after
-///   the anchor was dropped, P16-P18, P21-P22);
+/// - with a valid body anchor: a top-level body paragraph's, or that paragraph's anchor handed to
+///   its cells and text boxes (`AnchorCtx::nested`, row Q7). `anchor` is `None` in headers,
+///   footers, notes and captions and after the anchor was dropped (P16-P18, P22);
 /// - when no other object follows a B20-capable one in the same paragraph (F2: the flow of an
 ///   object after a B20 object is not measured, so the whole paragraph keeps main). The layout
 ///   checks [`mixed_after_b20`] once per paragraph and passes no anchor for such a paragraph, so
@@ -440,7 +512,7 @@ pub(crate) fn b20_plan(
     anchor: Option<&AnchorCtx>,
 ) -> Option<B20Plan> {
     let anchor = anchor?;
-    let c = object_candidate(para.controls.get(control_index)?)?;
+    let c = object_candidate(para.controls.get(control_index)?, anchor.nested)?;
     Some(B20Plan {
         pos: c.pos,
         frames: anchor.frames,
@@ -448,11 +520,17 @@ pub(crate) fn b20_plan(
     })
 }
 
-/// Design row F2: a laid object that is not B20-capable follows a B20-capable one.
-pub(crate) fn mixed_after_b20(para: &hwp_model::Paragraph) -> bool {
+/// Design row F2: a laid object that is not B20-capable follows a B20-capable one. A
+/// candidate the layout will refuse anyway (`refused(control_index)`, a B23 table that fails the
+/// body-bottom fit, Q9) counts as not capable, so the gate and the arm agree.
+pub(crate) fn mixed_after_b20(
+    para: &hwp_model::Paragraph,
+    nested: bool,
+    refused: impl Fn(usize) -> bool,
+) -> bool {
     let mut seen_b20 = false;
-    for control in &para.controls {
-        if object_candidate(control).is_some() {
+    for (index, control) in para.controls.iter().enumerate() {
+        if object_candidate(control, nested).is_some() && !refused(index) {
             seen_b20 = true;
         } else if seen_b20 && is_laid_object(control) {
             return true;

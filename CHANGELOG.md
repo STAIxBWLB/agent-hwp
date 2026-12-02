@@ -12,12 +12,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Place floating pictures, text boxes, shapes and floating tables inside a body table cell or a
+  text box by the outer body paragraph's anchor, and place floating pictures in the right column
+  after a measured one-to-two column switch by that column. A floating table is now placed only
+  when its measured grid, not its stored one, ends inside the body, and an HWPX equation reads
+  its position in any XML attribute form
+  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 - Draw paragraph backgrounds and borders on each cacheless page or column fragment. The first
   fragment keeps its top border and the last keeps its bottom border
   ([#714](https://github.com/STAIxBWLB/agent-hwp/issues/714)).
 - Place floating text boxes, shapes, equations and HWP5 floating tables by their position
   relation and alignment, as floating pictures already are (rule B23). Such a table no longer
-  pushes the text after it. Linked text boxes, nested objects, multi-column sections and HWPX
+  pushes the text after it. Linked text boxes, nested equations, multi-column sections and HWPX
   floating tables keep the previous placement
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
