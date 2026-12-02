@@ -5409,8 +5409,8 @@ fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
     // Side borders, so the middle fragment draws border paths, and a table narrower than the
     // paragraph, so a border inside the table's range would widen its box.
     let fill = doc.header.border_fills.len() - 2;
-    for side in 0..2 {
-        doc.header.border_fills[fill].sides[side] = BorderLine {
+    for side in &mut doc.header.border_fills[fill].sides[..2] {
+        *side = BorderLine {
             line_type: 1,
             width: 1,
             color: FRAGMENT_TOP,
