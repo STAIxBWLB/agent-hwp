@@ -3738,48 +3738,76 @@ fn measure_caption_height(
     (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
 }
 
-/// The height in pt of `table` laid out on a scratch page without pagination, with
-/// `cell_anchor` for its cells: the same measure and draw passes as the live layout, so the
-/// height is the one the table will take there.
-#[allow(clippy::too_many_arguments)]
-fn measured_table_height<'s>(
+/// A table's starting grid: column widths, stored row heights (unknown ones averaged, uncovered
+/// rows zero), which rows carry a stored height, and whether any row is uncovered. Rule B18
+/// (#670): Hancom draws an inline table at its stored width even past the column (probe
+/// `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a 425.2 pt
+/// column), so only floating tables are clamped to the available width.
+fn table_grid(table: &Table, avail_width: f32) -> (Vec<f32>, Vec<f32>, Vec<bool>, bool) {
+    let cols = table.cols.max(1) as usize;
+    let rows = table.rows.max(1) as usize;
+    let clamp_width = if inline_table_left_margin(table).is_some() {
+        0.0
+    } else {
+        avail_width
+    };
+    let col_w = table_col_widths(table, cols, clamp_width);
+    let mut row_h = vec![0.0f32; rows];
+    let mut row_covered = vec![false; rows];
+    // Rows with a stored height carry Hangul's final calculated height;
+    // trust it. A measurement pass fills rows without a stored height.
+    let mut row_stored = vec![false; rows];
+    for cell in &table.cells {
+        let (c, r) = (cell.col as usize, cell.row as usize);
+        if cell.row_span == 1 && r < rows {
+            row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
+            row_stored[r] = true;
+        }
+        if c < cols && r < rows {
+            let span_end = (r + (cell.row_span as usize).max(1)).min(rows);
+            row_covered[r..span_end].fill(true);
+        }
+    }
+    fill_unknown(&mut row_h, 18.0);
+    let uncovered = row_covered.iter().any(|covered| !covered);
+    if uncovered {
+        for (height, covered) in row_h.iter_mut().zip(&row_covered) {
+            if !covered {
+                *height = 0.0;
+            }
+        }
+    }
+    (col_w, row_h, row_stored, uncovered)
+}
+
+/// The grid height in pt `layout_table` gives `table` before any equation remeasure: its
+/// starting grid (`table_grid`) grown by the cell measure pass (`measure_table_rows`) with
+/// `cell_anchor`. Geometry only, nothing is drawn; the cell heights are memoized under the same
+/// key `layout_table`'s own first measure uses, so the live layout reuses them.
+fn measured_table_height(
     doc: &Document,
     store: &mut FontStore,
     page: &PageList,
     table: &Table,
     avail_width: f32,
     cell_anchor: Option<&crate::gso::AnchorCtx>,
-    measure_equations: bool,
-    notes: &'s [Note<'s>],
+    notes: &[Note],
 ) -> f32 {
-    let mut scratch = PageList {
-        width_pt: page.width_pt,
-        height_pt: page.height_pt,
-        items: Vec::new(),
-    };
-    let mut scratch_warnings = RenderIssueAccumulator::new();
-    let mut disabled = SegmentRecorder::disabled();
-    let mut scratch_notes = Vec::new();
-    let (end, ..) = layout_table(
+    let (col_w, row_h, row_stored, _) = table_grid(table, avail_width);
+    let (row_h, _, _) = measure_table_rows(
         doc,
         store,
-        &mut scratch,
+        page,
         table,
-        0.0,
-        0.0,
-        avail_width,
-        None,
-        None,
-        None,
-        &mut scratch_warnings,
-        &mut disabled,
-        measure_equations,
-        notes,
-        &mut scratch_notes,
+        &col_w,
+        &row_stored,
+        row_h,
+        false,
         &[],
+        notes,
         cell_anchor,
     );
-    end
+    row_h.iter().sum()
 }
 
 /// The resolved origin of a B23 floating table (design-150 A4), or `None` (main) when its
@@ -3802,16 +3830,7 @@ fn b23_table_origin<'s>(
     let cols = table.cols.max(1) as usize;
     let grid_width: f32 = table_col_widths(table, cols, avail_width).iter().sum();
     let nested = anchor.nested();
-    let height = measured_table_height(
-        doc,
-        store,
-        page,
-        table,
-        avail_width,
-        Some(&nested),
-        false,
-        notes,
-    );
+    let height = measured_table_height(doc, store, page, table, avail_width, Some(&nested), notes);
     let (gx, gy) = crate::gso::resolve_float_origin(&plan.pos, (grid_width, height), &plan.frames);
     let body_bottom = plan.frames.body.1 + plan.frames.body.3;
     (gy + height <= body_bottom + 0.01).then_some((gx, gy))
@@ -3833,7 +3852,6 @@ fn flow_table_cell_anchor<'s>(
     (y, avail_width, inline_line): (f32, f32, Option<f32>),
     anchor: &crate::gso::AnchorCtx,
     ctx: &TableSplitCtx<'_, 's>,
-    measure_equations: bool,
     notes: &'s [Note<'s>],
 ) -> Option<crate::gso::AnchorCtx> {
     if footnote::object_footnotes(notes, control).next().is_some()
@@ -3846,16 +3864,7 @@ fn flow_table_cell_anchor<'s>(
         return None;
     }
     let nested = anchor.nested();
-    let height = measured_table_height(
-        doc,
-        store,
-        page,
-        table,
-        avail_width,
-        Some(&nested),
-        measure_equations,
-        notes,
-    );
+    let height = measured_table_height(doc, store, page, table, avail_width, Some(&nested), notes);
     let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
     let fit = inline_line
         .filter(|_| treat_as_char)
@@ -4160,7 +4169,6 @@ fn layout_para_objects<'s>(
                         (table_y, avail_width, inline_line),
                         a,
                         ctx,
-                        measure_table_equations,
                         notes,
                     ),
                 };
@@ -5119,43 +5127,12 @@ fn layout_table<'s>(
         .as_ref()
         .map_or(0.0, |caption| caption.height + caption.gap);
 
-    // Grid geometry: span=1 cells establish column widths and row heights; average unknown values.
-    // Rule B18 (#670): Hancom draws an inline table at its stored width even past the column
-    // (probe `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a
-    // 425.2 pt column), so only floating tables are clamped to the available width.
-    let clamp_width = if inline_table_left_margin(table).is_some() {
-        0.0
-    } else {
-        avail_width
-    };
-    let col_w = table_col_widths(table, cols, clamp_width);
-    let mut row_h = vec![0.0f32; rows];
-    let mut row_covered = vec![false; rows];
-    // Rows with a stored height carry Hangul's final calculated height;
-    // trust it. A measurement pass fills rows without a stored height.
-    let mut row_stored = vec![false; rows];
-    for cell in &table.cells {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.row_span == 1 && r < rows {
-            row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
-            row_stored[r] = true;
-        }
-        if c < cols && r < rows {
-            let span_end = (r + (cell.row_span as usize).max(1)).min(rows);
-            row_covered[r..span_end].fill(true);
-        }
-    }
-    fill_unknown(&mut row_h, 18.0);
-    if row_covered.iter().any(|covered| !covered) {
+    let (col_w, row_h, row_stored, uncovered) = table_grid(table, avail_width);
+    if uncovered {
         warnings.push_once(
             RenderIssueCode::InvalidTableCellOmitted,
             b"uncovered-table-row",
         );
-        for (height, covered) in row_h.iter_mut().zip(&row_covered) {
-            if !covered {
-                *height = 0.0;
-            }
-        }
     }
 
     let equation_cells = measure_equations
