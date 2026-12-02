@@ -15,7 +15,7 @@ the `mktemp` working directory that keeps account-bound files out of the checkou
 - Four pieces: an arm64 image in ECR, an IAM execution role, an AgentCore Runtime with the MCP
   protocol, and inbound auth (IAM SigV4, or a JWT from Amazon Cognito).
 - The image is [Dockerfile.agentcore](Dockerfile.agentcore), built unchanged. The container serves
-  Streamable HTTP at `0.0.0.0:8000/mcp` and lists 22 tools.
+  Streamable HTTP at `0.0.0.0:8000/mcp` and lists 24 tools.
 - AgentCore exposes only `/mcp`, so the `/files` sideband of the Cloudflare tier does not exist.
   Documents travel inline through `hwp_put_file` and `hwp_get_file`: at most 512 KiB decoded per
   call, inside the 1 MiB request limit.
@@ -52,7 +52,7 @@ path modifier and silently breaks the ARN.
 export AWS_PROFILE=<profile> AWS_REGION=us-east-1
 ACCOUNT_ID=<12-digit account id>
 REPO=hwp-agentcore
-TAG=v2.1.1
+TAG=v2.2.0
 IMAGE="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${REPO}:${TAG}"
 ```
 
@@ -79,7 +79,7 @@ docker buildx build --platform linux/arm64 \
 docker run -d --name hwpt --platform linux/arm64 -p 8000:8000 ${REPO}:${TAG}
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 curl -s "${H[@]}" http://localhost:8000/mcp -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | python3 -c "import json,sys;print(len(json.load(sys.stdin)['result']['tools']))"   # 22
+  | python3 -c "import json,sys;print(len(json.load(sys.stdin)['result']['tools']))"   # 24
 printf '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' | curl -s -w ' %{http_code}\n' "${H[@]}" \
   -H 'Transfer-Encoding: chunked' --data-binary @- http://localhost:8000/mcp   # length required 411
 time docker stop hwpt && docker rm hwpt   # about 2 s, not the 10 s kill timeout
@@ -204,7 +204,7 @@ aws bedrock-agentcore invoke-agent-runtime --agent-runtime-arn "$ARN" \
   --content-type application/json --accept "application/json, text/event-stream" \
   --cli-binary-format raw-in-base64-out \
   --payload '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' out.json
-python3 -c "import json;print(len(json.load(open('out.json'))['result']['tools']))"   # 22
+python3 -c "import json;print(len(json.load(open('out.json'))['result']['tools']))"   # 24
 ```
 
 JWT runtime, over HTTPS with the bearer token. This URL is also what an MCP client (MCP

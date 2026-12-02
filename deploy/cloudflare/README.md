@@ -2,7 +2,7 @@
 
 The Cloudflare tier of [docs/design/22-remote-mcp-deployment.md](../../docs/design/22-remote-mcp-deployment.md):
 a public MCP service where anyone signs in with a Google account and drives the
-22 hwp tools from any MCP client.
+24 hwp tools from any MCP client.
 
 A Worker is the public edge — it is this service's OAuth **authorization server**,
 not merely a resource server, so clients register themselves and no administrator
@@ -215,7 +215,7 @@ image. The Worker URL may answer before container routes do.
 npx @modelcontextprotocol/inspector
 #    Transport: Streamable HTTP → https://hwp-mcp.staix.net/mcp
 #    Expect: dynamic registration → Google sign-in → initialize returns
-#    Mcp-Session-Id → tools/list shows exactly 22 tools.
+#    Mcp-Session-Id → tools/list shows exactly 24 tools.
 
 # 2. A real client.
 claude mcp add --transport http hwp https://hwp-mcp.staix.net/mcp
