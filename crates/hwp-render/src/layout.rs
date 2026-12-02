@@ -1834,6 +1834,13 @@ fn layout_document_pages(
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
                     );
+                // `break_page` took the open fragment and drew it on the page it finished. If
+                // that break then failed (an exhausted page budget), no new page opened and the
+                // final-page slice below would draw on the same page a second time.
+                let bg_closed_by_split = bg_slice_top.is_some() && split_ctx.bg_slice.is_none();
+                if bg_closed_by_split && !objects_split {
+                    bg_slice_top = None;
+                }
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
                 equation_flow.active |= row_growth > 0.0;
@@ -2557,8 +2564,10 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// Rule B20 (#633): the paint layers of the page being filled, closed at every page break.
     layers: &'a mut PageLayers,
     /// The anchoring cacheless paragraph's open background fragment (#723). The first page
-    /// break closes it on the page it finishes, as a text page split does (#715); the
-    /// paragraph's final page keeps the caller's approximation. `None` elsewhere.
+    /// break closes it on the page it finishes, down to the table content drawn there, as a
+    /// text page split closes its fragment (#715); the paragraph's final page keeps the
+    /// caller's approximation. It carries its own column x and width, and `break_page` always
+    /// ends a page, never a column. `None` elsewhere.
     bg_slice: Option<PendingBgSlice<'a>>,
 }
 
@@ -2572,7 +2581,8 @@ struct PendingBgSlice<'a> {
     /// Insertion point behind the fragment's text on its page.
     insert: usize,
     top: f32,
-    /// The bottom of the fragment's last placed text line.
+    /// The bottom of the fragment's last placed text line; `break_page` extends it to the
+    /// table content drawn on the page.
     bottom: f32,
     /// Whether this is the paragraph's first fragment, which takes the top border.
     first: bool,
@@ -2580,12 +2590,15 @@ struct PendingBgSlice<'a> {
 
 impl TableSplitCtx<'_, '_> {
     /// Runs the normal page-finalization sequence and opens a fresh page.
-    /// Returns false if the page budget prevents the transition.
+    /// Returns false if the page budget prevents the transition. `drawn_bottom` is the bottom
+    /// of the table content drawn on the page being finished (`NEG_INFINITY` for none), which
+    /// the paragraph's open background fragment extends to.
     fn break_page(
         &mut self,
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
+        drawn_bottom: f32,
         warnings: &mut RenderIssueAccumulator,
         rec: &mut SegmentRecorder,
     ) -> bool {
@@ -2600,7 +2613,10 @@ impl TableSplitCtx<'_, '_> {
                 slice.width,
                 slice.insert,
                 slice.top,
-                slice.bottom,
+                // Like the paragraph's single-page and final-page slices, which reach its
+                // attached objects through the content bottom (no Hancom measurement of a
+                // mid-split page decides otherwise).
+                slice.bottom.max(drawn_bottom),
                 slice.first,
                 false,
                 warnings,
@@ -5586,7 +5602,13 @@ fn layout_table<'s>(
             let Some(ctx) = split.as_deref_mut() else {
                 break;
             };
-            if !ctx.break_page(doc, store, page, warnings, rec) {
+            // The page keeps the fragments drawn so far; none when the table moves whole.
+            let drawn_bottom = if emitted_fragments > 0 {
+                end_y
+            } else {
+                f32::NEG_INFINITY
+            };
+            if !ctx.break_page(doc, store, page, drawn_bottom, warnings, rec) {
                 break;
             }
             page_advanced = true;
@@ -6357,7 +6379,19 @@ fn layout_table_cell_fragments<'s>(
                         RenderIssueCode::TableRowTooTallClipped,
                         format!("cell row={row} fragment={group_index}"),
                     );
-                } else if !ctx.break_page(doc, store, page, warnings, rec) {
+                } else if !ctx.break_page(
+                    doc,
+                    store,
+                    page,
+                    // The parts drawn on this page end at the cursor; none before the first.
+                    if emitted_parts > 0 {
+                        cursor
+                    } else {
+                        f32::NEG_INFINITY
+                    },
+                    warnings,
+                    rec,
+                ) {
                     return Some((cursor, page_advanced, final_fragment_top));
                 } else {
                     page_advanced = true;

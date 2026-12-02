@@ -5016,21 +5016,34 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
     );
 }
 
-/// #723: the text of a cacheless paragraph runs from one page onto a second, and its attached
-/// table then splits from the second page onto a third. The page the table's page break
-/// finishes keeps the open text fragment's background; the final page keeps exactly one slice.
-#[test]
-fn attached_table_page_break_keeps_the_open_background_fragment() {
-    use hwp_model::{Control, HwpUnit};
-    const TABLE_FILL: u32 = 0x0010_a040;
+const TABLE_FILL: u32 = 0x0010_a040;
+
+/// #723 setup: the cacheless fragment paragraph keeps `lines` of its five 40 pt tab-leader
+/// lines and anchors a table of `rows` rows, 50 pt each, in a 70 pt body. The table starts at
+/// the paragraph's top on the page its text ends on, so a second row always splits onto the
+/// next page. Returns the layout and each background slice as (page, x, y, w, h).
+fn table_split_background(
+    lines: usize,
+    rows: usize,
+) -> (
+    hwp_render::display::DisplayList,
+    Vec<(usize, f32, f32, f32, f32)>,
+    FragmentGeometry,
+) {
+    use hwp_model::{Control, HwpChar, HwpUnit};
     use hwp_render::display::Item;
 
-    let (
-        mut doc,
-        FragmentGeometry {
-            left, top, width, ..
-        },
-    ) = cacheless_background_document(false);
+    let (mut doc, geometry) = cacheless_background_document(false);
+    let paragraph = &mut doc.sections[0].paragraphs[1];
+    let keep = paragraph
+        .chars
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, HwpChar::InlineCtrl { .. }))
+        .nth(lines - 1)
+        .map(|(i, _)| i + 1)
+        .expect("setup: enough lines");
+    paragraph.chars.truncate(keep);
     let table_doc = hwp_convert::from_markdown("| a |\n| --- |\n| 1 |\n");
     let mut table = table_doc.sections[0]
         .paragraphs
@@ -5041,18 +5054,16 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
             _ => None,
         })
         .expect("setup: a markdown table");
-    // Two 50 pt rows in a 70 pt body. The table starts at the paragraph's top on the second
-    // page, so its first row shares that page with the text and its second row splits onto a
-    // third page.
     assert_eq!(table.rows, 2, "setup: a header row and a body row");
-    for cell in &mut table.cells {
-        cell.height = HwpUnit(5000);
-        for paragraph in &mut cell.paragraphs {
-            paragraph.chars.clear();
-            paragraph.line_segs.clear();
-        }
+    let template = table.cells[1].clone();
+    for row in 2..rows {
+        let mut cell = template.clone();
+        cell.row = row as u16;
+        table.cells.push(cell);
+        table.row_cell_counts.push(1);
     }
-    // A fill of its own, so the table's cell is not read as a background slice.
+    table.rows = rows as u16;
+    // A fill of its own, so the table's cells are not read as background slices.
     doc.header.border_fills.push(hwp_model::BorderFill {
         bg_color: Some(TABLE_FILL),
         fill_type: 1,
@@ -5061,7 +5072,12 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
     let table_fill = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
     table.border_fill = table_fill;
     for cell in &mut table.cells {
+        cell.height = HwpUnit(5000);
         cell.border_fill = table_fill;
+        for paragraph in &mut cell.paragraphs {
+            paragraph.chars.clear();
+            paragraph.line_segs.clear();
+        }
     }
     doc.sections[0].paragraphs[1]
         .controls
@@ -5071,7 +5087,8 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
         &mut hwp_render::FontStore::new_isolated(),
         &mut hwp_render::RenderIssueAccumulator::new(),
     );
-    let slices: Vec<_> = list
+    // The preface may share the shape. Keep its page outside the slice assertions.
+    let slices = list
         .pages
         .iter()
         .enumerate()
@@ -5089,37 +5106,29 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
             })
         })
         .collect();
-    assert_eq!(
-        list.pages.len(),
-        4,
-        "setup: text on pages 1-2, the table on page 3: {slices:?}"
-    );
-    let on = |page: usize| slices.iter().filter(|s| s.0 == page).collect::<Vec<_>>();
-    assert_eq!(on(1).len(), 1, "the first fragment: {slices:?}");
-    let second = on(2);
-    assert_eq!(
-        second.len(),
-        1,
-        "the page the table's break finishes keeps its fragment: {slices:?}"
-    );
-    let (_, x, y, w, h) = *second[0];
-    assert!(
-        (x - left).abs() < 0.01
-            && (y - top).abs() < 0.01
-            && (w - width).abs() < 0.01
-            && (h - 36.0).abs() < 0.01,
-        "second fragment bounds {:?}, expected {:?}",
-        second[0],
-        (2, left, top, width, 36.0)
-    );
-    assert_eq!(
-        on(3).len(),
-        1,
-        "the final page keeps exactly one slice: {slices:?}"
-    );
-    // The middle fragment draws neither outside edge: the top border stays on the first page,
-    // the bottom border on the final one.
-    for (color, page) in [(FRAGMENT_TOP, 1), (FRAGMENT_BOTTOM, 3)] {
+    (list, slices, geometry)
+}
+
+/// The first table row's bottom on `page`, from its cell fill.
+fn first_table_row_bottom(list: &hwp_render::display::DisplayList, page: usize) -> f32 {
+    list.pages[page]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            hwp_render::display::Item::Rect {
+                y,
+                h,
+                fill: TABLE_FILL,
+                ..
+            } => Some(y + h),
+            _ => None,
+        })
+        .expect("setup: a table row on the page")
+}
+
+/// Each outside edge of the fragment paragraph is drawn once, on the given page.
+fn assert_fragment_edges(list: &hwp_render::display::DisplayList, first: usize, last: usize) {
+    for (color, page) in [(FRAGMENT_TOP, first), (FRAGMENT_BOTTOM, last)] {
         let edges: Vec<usize> = list
             .pages
             .iter()
@@ -5127,7 +5136,7 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
             .skip(1)
             .flat_map(|(i, p)| {
                 p.items.iter().filter_map(move |item| match item {
-                    Item::Path {
+                    hwp_render::display::Item::Path {
                         stroke: Some(stroke),
                         ..
                     } if stroke.color == color => Some(i),
@@ -5141,4 +5150,112 @@ fn attached_table_page_break_keeps_the_open_background_fragment() {
             "edge {color:#x} is drawn once, on page {page}"
         );
     }
+}
+
+/// #723: the text of a cacheless paragraph runs from one page onto a second, and its attached
+/// table then splits from the second page onto a third. The page the table's page break
+/// finishes keeps the open text fragment's background, down to the table row drawn there.
+#[test]
+fn attached_table_split_keeps_the_open_background_fragment() {
+    let (
+        list,
+        slices,
+        FragmentGeometry {
+            left, top, width, ..
+        },
+    ) = table_split_background(5, 2);
+    assert_eq!(
+        list.pages.len(),
+        4,
+        "setup: text on pages 1-2, the table split onto 3: {slices:?}"
+    );
+    let on = |page: usize| slices.iter().filter(|s| s.0 == page).collect::<Vec<_>>();
+    assert_eq!(on(1).len(), 1, "the first fragment: {slices:?}");
+    let second = on(2);
+    assert_eq!(
+        second.len(),
+        1,
+        "the page the table's break finishes keeps its fragment: {slices:?}"
+    );
+    let &(_, x, y, w, h) = second[0];
+    assert!(
+        (x - left).abs() < 0.01 && (y - top).abs() < 0.01 && (w - width).abs() < 0.01,
+        "second fragment {:?}, expected x {left} y {top} w {width}",
+        second[0]
+    );
+    let row_bottom = first_table_row_bottom(&list, 2);
+    assert!(
+        y + h >= row_bottom - 0.01,
+        "the fragment reaches the table row on its page: bottom {} < row bottom {row_bottom}",
+        y + h
+    );
+    assert_eq!(
+        on(3).len(),
+        1,
+        "the final page keeps exactly one slice: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, 3);
+}
+
+/// #723: the same rule when the text fits one page: the table's first row shares that page and
+/// its second row splits onto the next, so the text's page keeps its fragment.
+#[test]
+fn attached_table_split_keeps_a_single_page_text_fragment() {
+    let (list, slices, FragmentGeometry { top, .. }) = table_split_background(1, 2);
+    assert_eq!(
+        list.pages.len(),
+        3,
+        "setup: text on page 1, the table split onto 2: {slices:?}"
+    );
+    let first: Vec<_> = slices.iter().filter(|s| s.0 == 1).collect();
+    assert_eq!(
+        first.len(),
+        1,
+        "the text's page keeps its fragment: {slices:?}"
+    );
+    let &(_, _, y, _, h) = first[0];
+    assert!(
+        (y - (top + 2.0)).abs() < 0.01,
+        "fragment top {y}, expected {}",
+        top + 2.0
+    );
+    let row_bottom = first_table_row_bottom(&list, 1);
+    assert!(
+        y + h >= row_bottom - 0.01,
+        "the fragment reaches the table row on its page: bottom {} < row bottom {row_bottom}",
+        y + h
+    );
+    assert_eq!(
+        slices.iter().filter(|s| s.0 == 2).count(),
+        1,
+        "the final page: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, 2);
+}
+
+/// #723: no fragment is drawn twice. A table split over several pages leaves at most one
+/// background slice on each page, and exactly one on the final page.
+#[test]
+fn attached_table_split_draws_each_background_fragment_once() {
+    let (list, slices, _) = table_split_background(5, 3);
+    let last = list.pages.len() - 1;
+    assert_eq!(
+        last, 4,
+        "setup: text on pages 1-2, the table over 2-4: {slices:?}"
+    );
+    for page in 1..=last {
+        let count = slices.iter().filter(|s| s.0 == page).count();
+        assert!(count <= 1, "page {page} draws {count} slices: {slices:?}");
+    }
+    assert_eq!(
+        slices.iter().filter(|s| s.0 == last).count(),
+        1,
+        "the final page: {slices:?}"
+    );
+    assert_eq!(
+        slices.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![1, 2, last],
+        "the two text fragments and the final page: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, last);
 }
