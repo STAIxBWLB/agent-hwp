@@ -229,7 +229,7 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   `cell_anchor`); a nested picture is drawn where its cell or text box draws, not in a paint
   layer. A flowing table gives its cells the anchor only when `flow_table_cell_anchor` shows it
   will be one fragment where it starts, so the cell measure (`measure_table_rows`, memo keyed by
-  the frames) and draw passes agree. Captions, headers, footers and notes get `None`. A paragraph
+  the frames) and draw passes agree. Captions, headers, footers and notes get `None`, and so do the cells of a treat-as-char table in mixed text (`inline_table_in_text`, not probed). A paragraph
   that holds another object after such a picture keeps the flow placement for all of its objects;
   `layout_para_objects` decides it once the anchor is known, counting a B23 table that fails its
   body-bottom fit as not capable.

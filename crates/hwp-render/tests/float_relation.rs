@@ -1,5 +1,6 @@
-//! Rule B20 (#633): a floating picture that is IN_FRONT_OF_TEXT or BEHIND_TEXT, anchored in a
-//! top-level body paragraph of a one-column section, sits at the frame its relation names (PAPER
+//! Rules B20 and B23 (#633): a floating object that is IN_FRONT_OF_TEXT or BEHIND_TEXT, anchored
+//! in a top-level body paragraph of a one-column section (or its cells and text boxes, and the
+//! right column after #713's measured switch: phase B), sits at the frame its relation names (PAPER
 //! the sheet, PAGE the body box, COLUMN the column, PARA the anchor paragraph) plus its alignment
 //! and offsets, takes no room in the flow, and paints in front of or behind the page's body text,
 //! as the Hancom probes in `corpus/hancom-repro/issue-633` measured. Every other case keeps the
@@ -2345,5 +2346,30 @@ fn b3_an_hwpx_equation_reads_any_xml_attribute_form() {
         ink_origin(&with_control(1, Control::Generic(g))),
         plain,
         "equation hp:pos with single quotes and line breaks",
+    );
+}
+
+#[test]
+fn main_q7_cells_of_an_inline_table_in_mixed_text() {
+    // A treat-as-char table that shares its line with text (rule B18) gives its cells no anchor:
+    // no Q7 probe covered that case, so a cell picture keeps main.
+    let mut doc = document(1);
+    let mut t = table(8000);
+    t.placement = Some(GsoPlacement {
+        treat_as_char: true,
+        ..Default::default()
+    });
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PARA_V, START), (PARA_H, START))));
+    let para = &mut doc.sections[0].paragraphs[0];
+    push_ctrl(para, 11, *b"tbl ", Control::Table(t));
+    para.chars.push(HwpChar::Text('x'));
+    let f = frames(&doc);
+    let img = images(&layout(&doc));
+    assert!(
+        !img.iter()
+            .any(|i| close_to((i.2, i.3), (f.left + 10.0, f.top + 10.0))),
+        "main: a cell picture of an inline table in mixed text: {img:?}"
     );
 }

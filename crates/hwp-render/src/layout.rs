@@ -1142,11 +1142,12 @@ fn layout_document_pages(
                 .paragraphs
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
-        // Rules B20 and B23 (#633): floating objects take the measured placement only while the section
-        // is still one column (design row P19). The gate starts from the column count in force
-        // at the section start and is re-read at every paragraph from the active layout state
-        // (`col_count`, `switched_columns`, #710), so from the first multi-column definition,
-        // column switch or column break on, paragraphs keep main's placement.
+        // Rules B20 and B23 (#633): floating objects take the measured placement only while the
+        // section is still one column (design row P19), or after #713's measured one-to-two
+        // switch (`switched_columns`, phase B row Q8), where only right-column paragraphs get an
+        // anchor (`b20_anchor_at`). The gate starts from the column count in force at the section
+        // start and is re-read at every paragraph from the active layout state (#710), so from
+        // the first other multi-column definition or column break on, paragraphs keep main.
         let mut b20_single_column = col_count == 1;
         let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
         let mut col_width = if col_count > 1 {
@@ -3653,6 +3654,8 @@ fn draw_inline_table(
     measure_equations: bool,
 ) -> f32 {
     rec.begin_table(table.index, table.table, page);
+    // The cells of a treat-as-char table in mixed text get no anchor (phase B): no Q7 probe
+    // covered this case, so nested objects there keep main in both passes.
     let (bottom, _, _, _, _) = layout_table(
         doc,
         store,
@@ -5118,7 +5121,7 @@ fn layout_table<'s>(
     final_page_notes: &[&Note],
     // Phase B (#633, row Q7): the anchor for this table's cells, or `None`. The caller decides
     // it once, before layout, and keeps it `None` for a table that would split or move (the
-    // cell measure and draw passes then both keep main); see `cell_anchor_for`.
+    // cell measure and draw passes then both keep main); see `flow_table_cell_anchor`.
     cell_anchor: Option<&crate::gso::AnchorCtx>,
 ) -> (f32, bool, f32, bool, f32) {
     let cols = table.cols.max(1) as usize;
