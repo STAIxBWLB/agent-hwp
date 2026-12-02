@@ -31,8 +31,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Rendered output and layout and segment artifacts change for the same input where rule B23 now
   places floating text boxes, shapes, equations and HWP5 floating tables in the body, and
   floating pictures, text boxes, shapes and tables inside a body table cell or a text box. Such a
-  table no longer pushes the text after it. After a measured one-to-two column switch, text
-  boxes, shapes and equations anchored in the right column take the same placement, while a
+  table no longer pushes the text after it. After a measured one-to-two column switch, pictures,
+  text boxes, shapes and equations anchored in the right column take the same placement, while a
   section with a floating table anywhere after the switch keeps the previous layout. Positions
   and page breaks can differ from 2.2.0; rule B23 in `docs/design/07-hangul-compat-rules.md`
   lists its fallbacks
