@@ -14,7 +14,7 @@ AgentCore tier(Tier B)다. `hwp serve`를 AgentCore Runtime에서 MCP 서버로 
 - 구성은 네 가지다: ECR의 arm64 이미지, IAM 실행 역할, MCP 프로토콜의 AgentCore Runtime, 인바운드
   인증(IAM SigV4, 또는 Amazon Cognito의 JWT).
 - 이미지는 [Dockerfile.agentcore](Dockerfile.agentcore)를 그대로 빌드한다. 컨테이너는
-  `0.0.0.0:8000/mcp`에서 Streamable HTTP로 응답하고 도구 22개를 낸다.
+  `0.0.0.0:8000/mcp`에서 Streamable HTTP로 응답하고 도구 24개를 낸다.
 - AgentCore는 `/mcp`만 노출하므로 Cloudflare tier의 `/files` 업로드는 없다. 문서는 `hwp_put_file`과
   `hwp_get_file`로 인라인 전송하며, 한 번에 디코딩 기준 512 KiB, 요청 한 건은 1 MiB까지다.
 - request framing은 확정됐다(#318). AgentCore는 플랫폼 V1과 V2 모두 `/mcp` 본문을 길이 지정으로
@@ -76,7 +76,7 @@ docker buildx build --platform linux/arm64 \
 docker run -d --name hwpt --platform linux/arm64 -p 8000:8000 ${REPO}:${TAG}
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 curl -s "${H[@]}" http://localhost:8000/mcp -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | python3 -c "import json,sys;print(len(json.load(sys.stdin)['result']['tools']))"   # 22
+  | python3 -c "import json,sys;print(len(json.load(sys.stdin)['result']['tools']))"   # 24
 printf '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' | curl -s -w ' %{http_code}\n' "${H[@]}" \
   -H 'Transfer-Encoding: chunked' --data-binary @- http://localhost:8000/mcp   # length required 411
 time docker stop hwpt && docker rm hwpt   # 10초 강제 종료가 아니라 약 2초
@@ -199,7 +199,7 @@ aws bedrock-agentcore invoke-agent-runtime --agent-runtime-arn "$ARN" \
   --content-type application/json --accept "application/json, text/event-stream" \
   --cli-binary-format raw-in-base64-out \
   --payload '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' out.json
-python3 -c "import json;print(len(json.load(open('out.json'))['result']['tools']))"   # 22
+python3 -c "import json;print(len(json.load(open('out.json'))['result']['tools']))"   # 24
 ```
 
 JWT 런타임은 HTTPS에 Bearer 토큰으로 부른다. MCP 클라이언트(MCP Inspector, Amazon Quick 커넥터)에
