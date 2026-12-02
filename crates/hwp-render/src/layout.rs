@@ -1814,6 +1814,7 @@ fn layout_document_pages(
                         first: bg_first_slice,
                         moves_with_table: crate::lineseg::inline_table_line_advance(doc, para)
                             .is_some(),
+                        owner: rec.current_owner(),
                     }),
                 };
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
@@ -2592,6 +2593,9 @@ struct PendingBgSlice<'a> {
     /// moves whole, the line moves with it, so the page it leaves keeps no fragment and the
     /// destination keeps the final-page slice.
     moves_with_table: bool,
+    /// The paragraph's segment span. The fragment is drawn while a table's span is open, so its
+    /// appended border paths are attached to the paragraph, not left inside the table's range.
+    owner: Option<usize>,
 }
 
 impl TableSplitCtx<'_, '_> {
@@ -2615,6 +2619,7 @@ impl TableSplitCtx<'_, '_> {
             .take()
             .filter(|slice| !(slice.moves_with_table && drawn_bottom == f32::NEG_INFINITY))
         {
+            let before = page.items.len();
             let inserted = draw_para_bg_slice(
                 doc,
                 page,
@@ -2633,6 +2638,10 @@ impl TableSplitCtx<'_, '_> {
             );
             rec.items_inserted(slice.insert, inserted);
             self.layers.bg_inserted(slice.insert, inserted);
+            // The border paths are appended after the open table's own items. Attached to the
+            // paragraph, they are a hole in the table's range (`SegmentRecorder::resolve`).
+            let appended = page.items.len() - before - inserted;
+            rec.items_attached(slice.owner, before + inserted, appended);
         }
         flush_layers(page, self.layers, rec);
         rec.content_end(page);
@@ -4143,6 +4152,13 @@ fn layout_para_objects<'s>(
     let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
+        // #723: an attached object already placed on this page belongs to the paragraph's open
+        // background fragment, so a later table's page break closes the fragment below it.
+        if bottom > content_bottom
+            && let Some(slice) = split.as_deref_mut().and_then(|ctx| ctx.bg_slice.as_mut())
+        {
+            slice.bottom = slice.bottom.max(bottom);
+        }
         // Design row P18: once a table split or moved to another page, the anchor no longer
         // describes the page later objects land on, so they keep main's placement.
         if page_split || moved_whole {
