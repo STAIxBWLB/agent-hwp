@@ -1006,6 +1006,45 @@ fn an_unclassified_hwpx_signature_entry_blocks_writes() {
     assert_eq!(std::fs::read(&hwpx).unwrap(), original);
 }
 
+#[test]
+fn unreadable_manifest_is_reported_by_info_after_archive_read_error() {
+    let dir = workdir("manifest-crc");
+    let input = dir.join("in.hwpx");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let manifest = b"<manifest fixture='crc-check'/>";
+    for (name, payload) in [
+        ("mimetype", b"application/hwp+zip".as_slice()),
+        ("version.xml", b"<version/>".as_slice()),
+        ("META-INF/manifest.xml", manifest.as_slice()),
+    ] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(payload).unwrap();
+    }
+    let mut bytes = zip.finish().unwrap().into_inner();
+    let at = bytes
+        .windows(manifest.len())
+        .position(|window| window == manifest)
+        .unwrap();
+    // Keep the listed entry and its size intact, but cause its CRC check to fail on read.
+    bytes[at + 1] = b'M';
+    std::fs::write(&input, bytes).unwrap();
+    let mut package = hwpx::HwpxPackage::open(&input).unwrap();
+    assert!(matches!(
+        package.read_entry("META-INF/manifest.xml"),
+        Err(error) if !matches!(error, hwpx::HwpxError::EntryNotFound(_))
+    ));
+    drop(package);
+    assert_protected(
+        &input,
+        &dir.join("out.hwpx"),
+        json!({
+            "writable": false, "reasons": [], "unclassified": ["malformed_manifest"]
+        }),
+    );
+}
+
 fn assert_protected(input: &Path, output: &Path, expected: Value) {
     let original = std::fs::read(input).unwrap();
     let info = ok(

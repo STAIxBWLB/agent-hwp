@@ -514,16 +514,19 @@ impl HwpxPackage {
         }) {
             verdict.unclassified.push("signature_entry");
         }
-        let manifest = match self.read_entry("META-INF/manifest.xml") {
-            Ok(bytes) => match String::from_utf8(bytes) {
-                Ok(xml) => xml,
-                Err(_) => {
-                    verdict.unclassified.push("malformed_manifest");
-                    return Ok(verdict);
-                }
-            },
-            Err(HwpxError::EntryNotFound(_)) => return Ok(verdict),
-            Err(error) => return Err(error),
+        const MANIFEST: &str = "META-INF/manifest.xml";
+        if !self.entries.iter().any(|entry| entry.name == MANIFEST) {
+            return Ok(verdict);
+        }
+        // read_entry can report EntryNotFound for a listed entry ZIP cannot open.
+        // Only the directory check above establishes that the manifest is absent.
+        let Some(manifest) = self
+            .read_entry(MANIFEST)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            verdict.unclassified.push("malformed_manifest");
+            return Ok(verdict);
         };
         let mut reader = quick_xml::reader::NsReader::from_str(&manifest);
         let mut encrypted = false;
@@ -1232,6 +1235,36 @@ mod tests {
     const MIMETYPE_ENTRY: &str = "mimetype";
 
     const ENCRYPTED_MANIFEST: &str = r##"<?xml version="1.0" encoding="UTF-8"?><odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><odf:file-entry full-path="Contents/header.xml" media-type="application/xml" size="1"><odf:encryption-data checksum-type="...sha256-1k" checksum="..."><odf:algorithm algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc"/></odf:encryption-data></odf:file-entry></odf:manifest>"##;
+
+    #[test]
+    fn unreadable_manifest_is_classified_when_listed_but_encrypted() {
+        let path = temp_file("encrypted_manifest_entry");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        zip.start_file(MIMETYPE_ENTRY, options).unwrap();
+        zip.write_all(MIMETYPE.as_bytes()).unwrap();
+        zip.start_file(
+            "META-INF/manifest.xml",
+            options.with_aes_encryption(zip::AesMode::Aes128, "fixture"),
+        )
+        .unwrap();
+        zip.write_all(b"<manifest/>").unwrap();
+        zip.finish().unwrap();
+
+        let mut package = HwpxPackage::open(&path).unwrap();
+        assert!(matches!(
+            package.read_entry("META-INF/manifest.xml"),
+            Err(HwpxError::EntryNotFound(_))
+        ));
+        let verdict = package.protection().unwrap();
+        drop(package);
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            !verdict.writable(),
+            "a listed manifest could not be inspected"
+        );
+        assert_eq!(verdict.unclassified, ["malformed_manifest"]);
+    }
 
     #[test]
     fn rewrite_protection_classifies_manifest_signals() {
