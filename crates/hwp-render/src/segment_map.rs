@@ -283,6 +283,10 @@ pub(crate) struct SegmentRecorder {
     /// touches only the current page's tail (#716).
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
+    /// `spans.len()` and `attached.len()` when the page being filled began: everything before
+    /// them was pushed on an earlier page, so these are where the per-page updates start, kept
+    /// in O(1) by [`Self::page_pushed`] and [`Self::resolve`] (#716).
+    page_starts: (usize, usize),
     map: SegmentMap,
 }
 
@@ -313,6 +317,7 @@ impl SegmentRecorder {
             attached: Vec::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
+            page_starts: (0, 0),
             map: SegmentMap::default(),
         }
     }
@@ -451,14 +456,19 @@ impl SegmentRecorder {
 
     /// The first closed span that can touch the page being filled. Spans close in page order
     /// (`end_page` is the page counter at close, which only grows), so the ones ending before
-    /// this page are a prefix and every per-page update starts after it (#716).
+    /// this page are a prefix and every per-page update starts after it (#716). The prefix end is
+    /// recorded when the page begins, not searched for.
     fn page_spans_from(&self) -> usize {
-        self.spans.partition_point(|s| s.end_page < self.page)
+        let from = self.page_starts.0;
+        debug_assert_eq!(from, self.spans.partition_point(|s| s.end_page < self.page));
+        from
     }
 
     /// The first attached range on the page being filled; they are recorded in page order.
     fn page_attached_from(&self) -> usize {
-        self.attached.partition_point(|r| r.1 < self.page)
+        let from = self.page_starts.1;
+        debug_assert_eq!(from, self.attached.partition_point(|r| r.1 < self.page));
+        from
     }
 
     #[cfg(test)]
@@ -473,6 +483,7 @@ impl SegmentRecorder {
     pub(crate) fn page_pushed(&mut self) {
         if self.enabled {
             self.page += 1;
+            self.page_starts = (self.spans.len(), self.attached.len());
         }
     }
 
@@ -802,6 +813,7 @@ impl SegmentRecorder {
         // Attached ranges of spans that never closed (an abort) are dropped with them.
         let mut attached_by_uid: std::collections::HashMap<usize, Vec<(usize, usize, usize)>> =
             std::collections::HashMap::new();
+        self.page_starts = (0, 0);
         for (owner, page, a, b) in std::mem::take(&mut self.attached) {
             attached_by_uid.entry(owner).or_default().push((page, a, b));
         }
