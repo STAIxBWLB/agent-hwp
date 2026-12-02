@@ -164,6 +164,12 @@ pub(crate) struct AnchorCtx {
     pub frames: FloatFrames,
     /// The anchor reached an object through a cell or a text box of the anchor paragraph.
     pub nested: bool,
+    /// A left-column paragraph after #713's one-to-two switch (#730): only the relations the
+    /// probe measured there (L2, [`left_column_measured`]) take the placement.
+    pub column_relations_only: bool,
+    /// A paragraph of a measured switched body (#713, #730), where a floating table that fails
+    /// the body-bottom fit makes the whole section keep the fallback.
+    pub switched_body: bool,
 }
 
 impl AnchorCtx {
@@ -174,6 +180,40 @@ impl AnchorCtx {
             ..self
         }
     }
+
+    /// What this anchor admits, for the checks that need no frames.
+    pub(crate) fn scope(&self) -> Scope {
+        Scope {
+            nested: self.nested,
+            column_relations_only: self.column_relations_only,
+            switched_body: self.switched_body,
+        }
+    }
+}
+
+/// Which objects an anchor admits ([`AnchorCtx::scope`]); also used before layout, where no
+/// frames exist yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Scope {
+    pub nested: bool,
+    pub column_relations_only: bool,
+    /// A measured switched body, where B14/B16 do not own a top-level table (ruling
+    /// 2026-12-03, second: #730 L1/L2 and round 6 R6-1 measured IN_FRONT/BEHIND tables in that
+    /// configuration taking no flow room in two columns).
+    pub switched_body: bool,
+}
+
+/// The relations the #730 probe measured for an object anchored in a left-column paragraph after
+/// the one-to-two switch (L2): horizontal COLUMN or PARA, vertical PARA. PAPER and PAGE there
+/// are not measured, so such objects keep main.
+fn left_column_measured(pos: &FloatPos) -> bool {
+    matches!(pos.horz_rel_to, 2 | 3) && pos.vert_rel_to == 2
+}
+
+/// [`object_candidate`] under an anchor's scope.
+fn scoped_candidate(control: &hwp_model::Control, scope: Scope) -> Option<Candidate> {
+    object_candidate(control, scope.nested, scope.switched_body)
+        .filter(|c| !scope.column_relations_only || left_column_measured(&c.pos))
 }
 
 /// Where a B20 object paints relative to the body text (design rows Z1-Z3).
@@ -289,11 +329,18 @@ fn b14_owns(p: &hwp_model::GsoPlacement, offsets: (i32, i32)) -> bool {
 /// - a floating equation;
 /// - a floating table outside B14/B16 with zero outer margins and no caption (round 4 Q4,
 ///   round 5 R5-1); nested (`nested`, phase B), B14/B16 do not apply, so a PARA L/T table is a
-///   candidate too (round 4 S5/S6).
+///   candidate too (round 4 S5/S6). In a measured switched body (`switched_body`, #730)
+///   B14/B16 do not apply either: L1/L2 and round 6 R6-1 measured an IN_FRONT/BEHIND table at
+///   PARA/COLUMN L/T 10,10 taking no flow room in both columns, at the column edge plus its
+///   offsets. One-column B14/B16 are unchanged.
 ///
 /// A nested equation keeps main (round 4 G13). Containers, charts (P23), OLE objects and
 /// anything else keep main.
-fn object_candidate(control: &hwp_model::Control, nested: bool) -> Option<Candidate> {
+fn object_candidate(
+    control: &hwp_model::Control,
+    nested: bool,
+    switched_body: bool,
+) -> Option<Candidate> {
     match control {
         hwp_model::Control::Picture(pic) => candidate(
             pic.placement.as_ref()?,
@@ -310,7 +357,7 @@ fn object_candidate(control: &hwp_model::Control, nested: bool) -> Option<Candid
             // measured a nested PARA L/T table at the outer anchor plus its offsets (Q7).
             if table.caption.is_some()
                 || margins != [0; 4]
-                || (!nested && b14_owns(&placement, offsets))
+                || (!nested && !switched_body && b14_owns(&placement, offsets))
             {
                 return None;
             }
@@ -463,20 +510,28 @@ fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
 
 /// Whether control `index` of `para` is a floating table [`object_candidate`] admits (rule B23),
 /// the kind whose body-bottom fit the layout checks before the paragraph's objects are placed.
-pub(crate) fn b23_table_candidate(para: &hwp_model::Paragraph, index: usize, nested: bool) -> bool {
-    matches!(para.controls.get(index), Some(c @ hwp_model::Control::Table(_)) if object_candidate(c, nested).is_some())
+pub(crate) fn b23_table_candidate(para: &hwp_model::Paragraph, index: usize, scope: Scope) -> bool {
+    matches!(para.controls.get(index), Some(c @ hwp_model::Control::Table(_)) if scoped_candidate(c, scope).is_some())
 }
 
-/// Whether `control` in a top-level body paragraph is a text box, shape or equation that takes
-/// the B20/B23 placement whenever it gets an anchor ([`object_candidate`]). #713's measured
-/// one-to-two column switch admits such a control in its switched body when design row F2
-/// ([`mixed_after_b20`], decided once per paragraph by the caller) does not drop its paragraph
-/// (#726): round 6 measured that none of them takes flow room in two columns, and their main
-/// placement takes none either, so a left-column one (no anchor, row Q8) leaves the flow as
-/// measured. Floating tables are excluded: in the left column they keep main, which flows them
-/// (#730).
+/// Whether `control` in a top-level body paragraph is a text box, shape, equation or floating
+/// table that takes the B20/B23 placement whenever it gets an anchor ([`object_candidate`]).
+/// #713's measured one-to-two column switch admits such a control in its switched body when
+/// design row F2 ([`mixed_after_b20`], decided once per paragraph by the caller) does not drop
+/// its paragraph. Round 6 (#726, right column) and the #730 probe (left column) measured that
+/// none of them takes flow room in either column. A text box, shape or equation that keeps main
+/// in a left-column paragraph (a relation L2 did not measure) takes no flow room there either,
+/// but a floating table that keeps main flows, so a table is admitted only with the relations
+/// that take the placement in both columns ([`left_column_measured`]); the layout also checks
+/// that every such table fits the body (Q9). Pictures are checked by the caller.
 pub(crate) fn b20_switch_object(control: &hwp_model::Control) -> bool {
-    matches!(control, hwp_model::Control::Generic(_)) && object_candidate(control, false).is_some()
+    match control {
+        hwp_model::Control::Generic(_) => object_candidate(control, false, true).is_some(),
+        hwp_model::Control::Table(_) => {
+            object_candidate(control, false, true).is_some_and(|c| left_column_measured(&c.pos))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
@@ -524,7 +579,7 @@ pub(crate) fn b20_plan(
     anchor: Option<&AnchorCtx>,
 ) -> Option<B20Plan> {
     let anchor = anchor?;
-    let c = object_candidate(para.controls.get(control_index)?, anchor.nested)?;
+    let c = scoped_candidate(para.controls.get(control_index)?, anchor.scope())?;
     Some(B20Plan {
         pos: c.pos,
         frames: anchor.frames,
@@ -537,12 +592,12 @@ pub(crate) fn b20_plan(
 /// body-bottom fit, Q9) counts as not capable, so the gate and the arm agree.
 pub(crate) fn mixed_after_b20(
     para: &hwp_model::Paragraph,
-    nested: bool,
+    scope: Scope,
     refused: impl Fn(usize) -> bool,
 ) -> bool {
     let mut seen_b20 = false;
     for (index, control) in para.controls.iter().enumerate() {
-        if object_candidate(control, nested).is_some() && !refused(index) {
+        if scoped_candidate(control, scope).is_some() && !refused(index) {
             seen_b20 = true;
         } else if seen_b20 && is_laid_object(control) {
             return true;
