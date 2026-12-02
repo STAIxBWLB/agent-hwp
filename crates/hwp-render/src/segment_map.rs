@@ -354,18 +354,19 @@ impl SegmentRecorder {
         }
     }
 
-    /// The innermost span holding each of several items of the page being filled in one sweep: `indices`
-    /// ascending, one answer each. Every span covering the page is an interval; the innermost
-    /// holder of an index is the covering interval with the highest uid (a child opens after
-    /// its parent), kept on a max-heap that drops an interval once the sweep passes its end.
+    /// The owner of each of several items on the current page, in one sweep of ascending
+    /// `indices`. An explicit attachment takes precedence over span intervals. Otherwise the
+    /// covering interval with the highest uid owns the item, since a child opens after its
+    /// parent.
     pub(crate) fn owners_at(&self, indices: &[usize], page_len: usize) -> Vec<Option<usize>> {
         if !self.enabled {
             return vec![None; indices.len()];
         }
         let page = self.page;
         let tail = self.page_spans_from();
-        self.count_visited(self.spans.len() - tail);
-        let mut intervals: Vec<(usize, usize, usize)> = self.spans[tail..]
+        let from = self.page_attached_from();
+        self.count_visited(self.spans.len() - tail + self.attached.len() - from);
+        let mut intervals: Vec<_> = self.spans[tail..]
             .iter()
             .filter(|s| s.start_page <= page)
             .map(|s| {
@@ -379,7 +380,7 @@ impl SegmentRecorder {
                 } else {
                     page_len
                 };
-                (lo, hi, s.uid)
+                (lo, hi, false, s.uid)
             })
             .chain(
                 self.open
@@ -391,10 +392,15 @@ impl SegmentRecorder {
                         } else {
                             0
                         };
-                        (lo, page_len, o.uid)
+                        (lo, page_len, false, o.uid)
                     }),
             )
-            .filter(|&(lo, hi, _)| lo < hi)
+            .chain(
+                self.attached[from..]
+                    .iter()
+                    .map(|&(uid, _, lo, hi)| (lo, hi, true, uid)),
+            )
+            .filter(|&(lo, hi, _, _)| lo < hi)
             .collect();
         intervals.sort_unstable();
         let mut heap = std::collections::BinaryHeap::new();
@@ -403,14 +409,14 @@ impl SegmentRecorder {
             .iter()
             .map(|&index| {
                 while next < intervals.len() && intervals[next].0 <= index {
-                    let (_, hi, uid) = intervals[next];
-                    heap.push((uid, hi));
+                    let (_, hi, attached, uid) = intervals[next];
+                    heap.push((attached, uid, hi));
                     next += 1;
                 }
-                while heap.peek().is_some_and(|&(_, hi)| hi <= index) {
+                while heap.peek().is_some_and(|&(_, _, hi)| hi <= index) {
                     heap.pop();
                 }
-                heap.peek().map(|&(uid, _)| uid)
+                heap.peek().map(|&(_, uid, _)| uid)
             })
             .collect()
     }
@@ -728,7 +734,8 @@ impl SegmentRecorder {
     /// [`Self::items_inserted`] for an insert that belongs to the open span `owner` rather than
     /// to the innermost one (#723: a paragraph's background fragment drawn while one of its
     /// tables is open). A span opened inside `owner` at exactly `at` starts after the insert,
-    /// so it shifts on equality too; `owner` and the spans around it keep the usual rule.
+    /// so it shifts on equality too. The attachment also excludes the insert from continuation
+    /// spans, whose implicit start on this page is zero (#729).
     pub(crate) fn items_inserted_for(&mut self, owner: Option<usize>, at: usize, count: usize) {
         if !self.enabled || count == 0 {
             return;
@@ -769,6 +776,7 @@ impl SegmentRecorder {
                 *b += count;
             }
         }
+        self.items_attached(owner, at, count);
     }
 
     /// A list marker was just drawn at the head of the innermost open span: its glyphs are
@@ -1877,6 +1885,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_explicit_fill_owner_survives_lookup_over_a_continued_table() {
+        let mut rec = SegmentRecorder::new();
+        let page = page_with(0);
+        rec.begin(kind::PARA, String::new(), SegmentPath::default(), &page);
+        let paragraph = rec.current_owner();
+        rec.begin(kind::TABLE, String::new(), SegmentPath::default(), &page);
+        let table = rec.current_owner();
+        rec.page_pushed();
+        rec.end_segment(&page_with(1));
+
+        // The table's continuation implicitly starts at zero. A behind-layer flush must
+        // keep the inserted fill with the paragraph when it looks up the fill's owner.
+        rec.items_inserted_for(paragraph, 0, 1);
+        assert_eq!(rec.owners_at(&[0, 1], 2), [paragraph, table]);
+    }
+
     /// #716: with a behind object on every page, each flush (`owners_at` then
     /// `page_head_reordered`) visits only the spans and attached ranges that reach the page being
     /// filled, so recorder work stays linear in the section rather than rescanning every closed
@@ -1906,7 +1931,7 @@ mod tests {
             rec.page_pushed();
         }
         assert!(
-            most <= 2 * 3 + 3,
+            most <= 2 * (3 + 3),
             "a flush visited {most} spans and ranges, more than the current page's own"
         );
     }

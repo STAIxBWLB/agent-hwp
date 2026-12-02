@@ -1930,7 +1930,12 @@ fn layout_document_pages(
                         true,
                         warnings,
                     );
-                    rec.items_inserted(slice_insert, inserted);
+                    let owner = if objects_split {
+                        rec.current_owner()
+                    } else {
+                        None
+                    };
+                    rec.items_inserted_for(owner, slice_insert, inserted);
                     layers.bg_inserted(slice_insert, inserted);
                 }
                 if let Some(shift) = reflow_shift {
@@ -2288,7 +2293,12 @@ fn layout_document_pages(
                     true,
                     warnings,
                 );
-                rec.items_inserted(slice_insert, inserted);
+                let owner = if objects_split {
+                    rec.current_owner()
+                } else {
+                    None
+                };
+                rec.items_inserted_for(owner, slice_insert, inserted);
                 layers.bg_inserted(slice_insert, inserted);
             }
             rec.end_segment(&page);
