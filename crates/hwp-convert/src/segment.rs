@@ -1697,6 +1697,7 @@ mod tests {
         let rect = || {
             let mut g = generic(*b"rect");
             g.gso_shapes.push(hwp_model::ShapeGeom {
+                placement: None,
                 kind: hwp_model::ShapeKind::Rect,
                 x: 0,
                 y: 0,

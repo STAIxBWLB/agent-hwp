@@ -95,6 +95,7 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 - **순수 도형(gso, paragraph_lists 없음, `has_shape`)**: `draw_gso_shapes`.
 - **hwpx 구조화 도형(`gso_shapes` 있음)**: anchored면 흐름 위치로 clone 조정 후 `draw_ir_shapes`.
 - **수식(`equation` 있음)**: 회색 점선 상자 + `prettify_equation`(그리스/연산자 토큰→유니코드) 텍스트.
+- **규칙 B23(#633)**: `gso::b20_plan`이 허용한 떠 있는 글상자, 도형, 수식, 표는 원래 오프셋 대신 B20의 틀, 정렬, 오프셋으로 놓인다(`b20_object_origin`, 글상자의 아래 캡션은 정렬 범위에 포함). 이 종류들은 main의 그리기 순서를 유지한다. B23 표는 쪽 나눔 없이 원점에 조판하며, 주석을 큐에 넣은 뒤 흐름 커서와 문단 아래쪽은 그대로 둔다. 저장된 격자(`stored_grid_height`)가 본문 아래쪽보다 아래에서 끝나는 표는 흐름 배치를 유지한다.
 
 ### 1.7 머리/꼬리말·각주 (`Furniture`, `render_page_notes`)
 

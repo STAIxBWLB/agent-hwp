@@ -874,6 +874,15 @@ pub struct ShapeGeom {
     /// Accessible object description (`hp:shapeComment` in HWPX).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The object's `hp:pos` relations, alignment and offsets and its start-tag `textWrap`
+    /// (rule B23, #633).
+    ///
+    /// Filled by: the HWPX shape reader (`collect_shape`). Every other constructor leaves
+    /// `None`. Used by: the render layout's B20 placement of a floating shape or text box
+    /// (`hwp-render` `gso::b20_plan`). No writer reads it yet; it is not serialized when
+    /// `None`, so JSON IR only gains the field for HWPX shapes read with a position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<GsoPlacement>,
     /// The source carried an image fill (`hc:imgBrush`) this model cannot carry. No genuine
     /// HWPX sample establishes that element's attributes or payload encoding, so the reader
     /// drops the fill and marks the site; the HWPX writer reports

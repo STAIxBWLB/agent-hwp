@@ -341,6 +341,7 @@ fn 원문없는_컨테이너는_도형을_합성하지_않고_손실이벤트를
             extras: Vec::new(),
             raw_children: Vec::new(),
             gso_shapes: vec![hwp_model::ShapeGeom {
+                placement: None,
                 kind: hwp_model::ShapeKind::Rect,
                 x: 100,
                 y: 200,

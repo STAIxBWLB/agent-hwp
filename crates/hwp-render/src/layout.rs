@@ -376,7 +376,7 @@ const CACHE_OVERFLOW_TOLERANCE: f32 = 1.05;
 
 /// Partition text-box paragraphs into column ranges. A decreasing line v_pos indicates
 /// Hangul flowed into a new column. Paragraphs without line layout stay in the current column.
-fn split_columns(paras: &[&Paragraph]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn split_columns(paras: &[&Paragraph]) -> Vec<std::ops::Range<usize>> {
     let mut cols = Vec::new();
     let mut start = 0usize;
     let mut prev: Option<i32> = None;
@@ -1142,7 +1142,7 @@ fn layout_document_pages(
                 .paragraphs
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
-        // Rule B20 (#633): floating pictures take the measured placement only while the section
+        // Rules B20 and B23 (#633): floating objects take the measured placement only while the section
         // is still one column (design row P19). The gate starts from the column count in force
         // at the section start and is re-read at every paragraph from the active layout state
         // (`col_count`, `switched_columns`, #710), so from the first multi-column definition,
@@ -1382,7 +1382,7 @@ fn layout_document_pages(
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
-            // Rule B20 (#633): the anchor this paragraph's floating pictures resolve against
+            // Rules B20 and B23 (#633): the anchor this paragraph's floating objects resolve against
             // (design section 3). Set once from the first placed line and dropped, never
             // re-pointed, when the paragraph crosses a page or column boundary. Once the active
             // layout is not one column, the rest of the section keeps main's placement (row
@@ -1396,7 +1396,7 @@ fn layout_document_pages(
                     _ => true,
                 });
             // Design row F2, decided once per paragraph: a paragraph where another object
-            // follows a B20-capable picture gets no anchor, so all its objects keep main.
+            // follows a B20-capable object gets no anchor, so all its objects keep main.
             let single_column = b20_single_column && !crate::gso::mixed_after_b20(para);
             let b20_anchor_at = |line_top: f32| {
                 single_column.then(|| crate::gso::AnchorCtx {
@@ -3730,6 +3730,40 @@ fn measure_caption_height(
     (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
 }
 
+/// The stored height in pt of a table's grid: the sum of each row's tallest single-row cell, or
+/// None when a row has no such cell (its height would come from a spanning cell). Used only to
+/// keep a B23 table that would cross the body bottom at main (design-150 A4, Q9).
+fn stored_grid_height(table: &Table) -> Option<f32> {
+    let mut rows = vec![0i32; usize::from(table.rows)];
+    for cell in &table.cells {
+        if cell.row_span == 1
+            && let Some(row) = rows.get_mut(usize::from(cell.row))
+        {
+            *row = (*row).max(cell.height.0);
+        }
+    }
+    rows.iter()
+        .all(|h| *h > 0)
+        .then(|| rows.iter().map(|h| *h as f32 / 100.0).sum())
+}
+
+/// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
+/// B20 placement (rules B20 and B23, #633; design-150 A3). A bottom caption joins the aligned
+/// extent as it does for pictures (round 5 R5-2, text boxes; `gso::b20_plan` keeps main for
+/// any other kind that would need it). Horizontally only the object width counts.
+fn b20_object_origin(
+    plan: &crate::gso::B20Plan,
+    size: (f32, f32),
+    caption: Option<&CaptionBlock<'_>>,
+) -> (f32, f32) {
+    let extent = caption
+        .filter(|c| {
+            c.caption.side == CaptionSide::Bottom && crate::gso::uses_vertical_extent(&plan.pos)
+        })
+        .map_or(0.0, |c| c.caption.gap as f32 / 100.0 + c.height);
+    crate::gso::resolve_float_origin(&plan.pos, (size.0, size.1 + extent), &plan.frames)
+}
+
 /// Places a floating picture that takes the B20 placement (rule B20, #633): at its relation
 /// frame plus its alignment and its own offsets, queued in its paint layer, and outside the
 /// flow, so neither the picture nor its caption moves the cursor or the paragraph bottom
@@ -3943,20 +3977,43 @@ fn layout_para_objects<'s>(
                 // never overlaps the shifted grid and the grid never crosses the body bottom.
                 // On the Hancom probe this moves the next paragraph toward Hancom's, not away
                 // (case0 MARKER 159.97 -> 168.47 pt, Hancom 193.34; #655).
-                let measure_table_equations = measure_equations && split.is_some();
+                // Rule B23 (#633; design-150 A4): a floating table outside B14/B16 lays out at
+                // its resolved origin and takes no flow (round 4 Q4 BEHIND, round 5 R5-1
+                // IN_FRONT). Only a grid whose stored height ends inside the anchor page's body
+                // is placed, and it is laid out without pagination: Hancom clips a grid that
+                // crosses the body bottom (Q9), which is not modelled, so such a table keeps main.
+                let b20_origin =
+                    crate::gso::b20_plan(para, control_index, anchor).and_then(|plan| {
+                        let grid_height = stored_grid_height(table)?;
+                        let (gx, gy) = crate::gso::resolve_float_origin(
+                            &plan.pos,
+                            (grid_width, grid_height),
+                            &plan.frames,
+                        );
+                        let body_bottom = plan.frames.body.1 + plan.frames.body.3;
+                        (gy + grid_height <= body_bottom + 0.01).then_some((gx, gy))
+                    });
+                let (table_x, table_y) =
+                    b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
+                let measure_table_equations =
+                    measure_equations && split.is_some() && b20_origin.is_none();
                 let (end, table_split, final_fragment_top, whole, grew) = layout_table(
                     doc,
                     store,
                     page,
                     table,
-                    x + margin_dx,
-                    object_y + margin_dy,
+                    table_x,
+                    table_y,
                     avail_width,
                     top_caption,
                     b11.then(|| crate::lineseg::inline_table_line_height(para))
                         .flatten()
                         .map(|h| h as f32 / 100.0),
-                    split.as_deref_mut(),
+                    if b20_origin.is_some() {
+                        None
+                    } else {
+                        split.as_deref_mut()
+                    },
                     warnings,
                     rec,
                     measure_table_equations,
@@ -3972,6 +4029,10 @@ fn layout_para_objects<'s>(
                     ctx.page_notes.append(&mut final_page_notes);
                 }
                 rec.end_segment(page);
+                if b20_origin.is_some() {
+                    // The table's notes are queued above; the flow cursor stays where it was.
+                    continue;
+                }
                 if table_split {
                     // After a split, the cursor uses the new page's coordinates, not the previous
                     // page's bottom; doing so would create a blank page.
@@ -4129,10 +4190,29 @@ fn layout_para_objects<'s>(
                 } else {
                     0.0
                 };
+                // Split linked text boxes at internal v_pos resets. Column zero
+                // uses this box; later columns use continuation boxes when known.
+                let flat: Vec<&Paragraph> = g
+                    .paragraph_lists
+                    .iter()
+                    .flat_map(|l| l.paragraphs.iter())
+                    .collect();
+                let columns = split_columns(&flat);
+                // Rule B23 (#633): a floating box resolves its relation frame and alignment.
+                // Linked boxes keep main (no Hancom-authored link was measured).
+                let b20 = if inline || columns.len() > 1 {
+                    None
+                } else {
+                    crate::gso::b20_plan(para, control_index, anchor).map(|plan| {
+                        b20_object_origin(&plan, (b.width as f32 / 100.0, bh), caption.as_ref())
+                    })
+                };
                 // Inline objects use the flow cursor; floating objects retain
-                // their PAPER/PAGE-relative coordinates.
+                // their PAPER/PAGE-relative coordinates unless rule B23 places them.
                 let (bx, by, inline) = if b.treat_as_char() {
                     (x, object_y + top_offset, true)
+                } else if let Some((left, top)) = b20 {
+                    (left, top, false)
                 } else {
                     (
                         b.horz_offset as f32 / 100.0,
@@ -4142,21 +4222,12 @@ fn layout_para_objects<'s>(
                 };
 
                 // Draw the text-box frame/background before its text.
-                let frame_origin = if inline {
+                let frame_origin = if inline || b20.is_some() {
                     (bx as f64 * 100.0, by as f64 * 100.0)
                 } else {
                     (b.horz_offset as f64, b.vert_offset as f64)
                 };
                 crate::shape_draw::draw_gso_shapes(g, frame_origin, doc, page, warnings);
-
-                // Split linked text boxes at internal v_pos resets. Column zero
-                // uses this box; later columns use continuation boxes when known.
-                let flat: Vec<&Paragraph> = g
-                    .paragraph_lists
-                    .iter()
-                    .flat_map(|l| l.paragraphs.iter())
-                    .collect();
-                let columns = split_columns(&flat);
                 let cont = if columns.len() > 1 && !inline {
                     continuation_columns(para, &b)
                 } else {
@@ -4241,12 +4312,21 @@ fn layout_para_objects<'s>(
                 } else {
                     0.0
                 };
+                // Rule B23 (#633): a floating shape resolves its relation frame and alignment.
+                let b20 = (!inline)
+                    .then(|| crate::gso::b20_plan(para, control_index, anchor))
+                    .flatten()
+                    .map(|plan| {
+                        b20_object_origin(&plan, (b.width as f32 / 100.0, bh), caption.as_ref())
+                    });
                 let (bx, by) = if inline {
                     (x, object_y + top_offset)
+                } else if let Some(origin) = b20 {
+                    origin
                 } else {
                     (b.horz_offset as f32 / 100.0, b.vert_offset as f32 / 100.0)
                 };
-                let origin = if inline {
+                let origin = if inline || b20.is_some() {
                     (bx as f64 * 100.0, by as f64 * 100.0)
                 } else {
                     (b.horz_offset as f64, b.vert_offset as f64)
@@ -4401,6 +4481,14 @@ fn layout_para_objects<'s>(
                 // page-absolute at the top level; reached recursively (nested inside a
                 // parent shape's own paragraph_lists) it is relative to the parent's own
                 // origin and must have that origin added (issue #255 / GG-26).
+                // Rule B23 (#633): a floating shape or text box with its own `hp:pos` resolves
+                // its relation frame and alignment (one shape only, see `gso::b20_plan`).
+                let b20 = (!source.anchored)
+                    .then(|| crate::gso::b20_plan(para, control_index, anchor))
+                    .flatten()
+                    .map(|plan| {
+                        b20_object_origin(&plan, (source.w as f32 / 100.0, bh), caption.as_ref())
+                    });
                 let adjusted: Vec<hwp_model::ShapeGeom> = g
                     .gso_shapes
                     .iter()
@@ -4409,6 +4497,9 @@ fn layout_para_objects<'s>(
                         if s.anchored {
                             s2.x = (x * 100.0) as i32;
                             s2.y = ((object_y + top_offset) * 100.0) as i32;
+                        } else if let Some((left, top)) = b20 {
+                            s2.x = (left * 100.0).round() as i32;
+                            s2.y = (top * 100.0).round() as i32;
                         } else {
                             s2.x += (nested_origin.0 * 100.0) as i32;
                             s2.y += (nested_origin.1 * 100.0) as i32;
@@ -4547,8 +4638,21 @@ fn layout_para_objects<'s>(
             Control::Generic(g) if g.equation.is_some() => {
                 let eq = g.equation.as_ref().expect("is_some");
                 let h = (eq.height as f32 / 100.0).max(12.0);
+                // Rule B23 (#633): a floating equation resolves its relation frame and alignment.
+                let b20 = (!eq.inline)
+                    .then(|| crate::gso::b20_plan(para, control_index, anchor))
+                    .flatten()
+                    .map(|plan| {
+                        b20_object_origin(
+                            &plan,
+                            (eq.width as f32 / 100.0, eq.height as f32 / 100.0),
+                            None,
+                        )
+                    });
                 let (bx, by, inline) = if eq.inline {
                     (x, object_y, true)
+                } else if let Some((left, top)) = b20 {
+                    (left, top, false)
                 } else {
                     (eq.x as f32 / 100.0, eq.y as f32 / 100.0, false)
                 };
@@ -9626,6 +9730,7 @@ mod certification_budget_tests {
 
     fn rect() -> ShapeGeom {
         ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,

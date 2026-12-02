@@ -422,6 +422,7 @@ fn text_box_notes_are_drawn(native_hwp: bool) {
             Vec::new()
         } else {
             vec![hwp_model::ShapeGeom {
+                placement: None,
                 kind: hwp_model::ShapeKind::Rect,
                 x: 0,
                 y: 0,

@@ -341,6 +341,7 @@ fn geometry(tag: u16, d: &[u8], s: &Style) -> Option<ShapeGeom> {
         _ => Vec::new(),
     };
     Some(ShapeGeom {
+        placement: None,
         kind,
         x: minx.round() as i32,
         y: miny.round() as i32,

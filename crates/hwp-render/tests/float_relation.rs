@@ -1550,3 +1550,528 @@ fn main_p19_multi_column_definitions() {
         "P19 before the change",
     );
 }
+
+// ---- Rule B23 (#633 part 2, `design-150.md`): text boxes, shapes, equations and tables take
+// ---- the same frames, alignment and offsets. On main every one of them sat at its raw
+// ---- offsets read as PAPER LEFT/TOP (tables in the flow), so each position test fails there.
+
+/// The object-common attribute word (HWP 5.0 §4.3.9.1 table 70): vertical relation bits 3-4,
+/// vertical alignment 5-7, horizontal relation 8-9, horizontal alignment 10-12, wrap 21-23.
+fn common_attr(vert: (u8, u8), horz: (u8, u8), wrap: u32) -> u32 {
+    (u32::from(vert.0) << 3)
+        | (u32::from(vert.1) << 5)
+        | (u32::from(horz.0) << 8)
+        | (u32::from(horz.1) << 10)
+        | (wrap << 21)
+}
+
+/// HWP5 wrap codes (bits 21-23).
+const W_SQUARE: u32 = 0;
+const W_BEHIND: u32 = 2;
+const W_FRONT: u32 = 3;
+
+/// The 24-byte object-common prefix: attr, vertical/horizontal offset 10 pt, the size, z-order.
+fn common_data(vert: (u8, u8), horz: (u8, u8), wrap: u32, w: i32, h: i32) -> Vec<u8> {
+    let mut d = Vec::new();
+    d.extend_from_slice(&common_attr(vert, horz, wrap).to_le_bytes());
+    d.extend_from_slice(&1000i32.to_le_bytes());
+    d.extend_from_slice(&1000i32.to_le_bytes());
+    d.extend_from_slice(&w.to_le_bytes());
+    d.extend_from_slice(&h.to_le_bytes());
+    d.extend_from_slice(&0i32.to_le_bytes());
+    d.extend_from_slice(&[0u8; 16]);
+    d
+}
+
+/// A native rectangle component (SHAPE_COMPONENT 0x4C with an identity matrix and a stroke,
+/// child SC_RECTANGLE 0x4F at 0,0 .. w,h), so its path starts at the object origin.
+fn native_rect(w: i32, h: i32) -> hwp_model::OpaqueRecord {
+    let mut style = vec![0u8; 140];
+    style[0..4].copy_from_slice(b"cer$");
+    style[4..8].copy_from_slice(b"cer$");
+    style[52..60].copy_from_slice(&1.0f64.to_le_bytes()); // a
+    style[84..92].copy_from_slice(&1.0f64.to_le_bytes()); // e
+    style[104..108].copy_from_slice(&100i32.to_le_bytes()); // border width
+    style[108..112].copy_from_slice(&1u32.to_le_bytes()); // solid line
+    let mut rect = vec![0u8];
+    for (x, y) in [(0, 0), (w, 0), (w, h), (0, h)] {
+        rect.extend_from_slice(&i32::to_le_bytes(x));
+        rect.extend_from_slice(&i32::to_le_bytes(y));
+    }
+    hwp_model::OpaqueRecord {
+        tag: 0x4C,
+        data: style,
+        children: vec![hwp_model::OpaqueRecord {
+            tag: 0x4F,
+            data: rect,
+            children: Vec::new(),
+        }],
+    }
+}
+
+/// An HWP5 drawing object: a text box when `text`, else a text-free shape.
+fn hwp5_gso(vert: (u8, u8), horz: (u8, u8), wrap: u32, text: bool) -> GenericControl {
+    let mut g = list_control(*b"gso ", vec![Paragraph::default()]);
+    if !text {
+        g.paragraph_lists.clear();
+    }
+    g.data = common_data(vert, horz, wrap, SIZE, SIZE);
+    g.raw_children = vec![native_rect(SIZE, SIZE)];
+    g
+}
+
+/// An HWPX shape (text box when `text`) with its own `hp:pos`, offsets 10 pt.
+fn hwpx_shape(vert: (u8, u8), horz: (u8, u8), wrap: TextWrap, text: bool) -> GenericControl {
+    let mut g = list_control(*b"rect", vec![Paragraph::default()]);
+    if !text {
+        g.paragraph_lists.clear();
+    }
+    g.data = Vec::new();
+    g.gso_shapes = vec![hwp_model::ShapeGeom {
+        placement: Some(placement(vert, horz, wrap)),
+        kind: hwp_model::ShapeKind::Rect,
+        x: 1000,
+        y: 1000,
+        w: SIZE,
+        h: SIZE,
+        points: Vec::new(),
+        fill: 0x00CC_CCCC,
+        fill_gradient: None,
+        border_color: 0,
+        border_width: 100,
+        round_ratio: 0,
+        border_style: 0,
+        arrow_start: 0,
+        arrow_end: 0,
+        anchored: false,
+        description: None,
+        image_fill_dropped: false,
+        text_margins: None,
+    }];
+    g
+}
+
+/// The first path's start point on page 0: a rectangle's origin.
+fn first_path_start(doc: &Document) -> (f32, f32) {
+    layout(doc).pages[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Path { commands, .. } => match commands.first() {
+                Some(hwp_render::display::PathCmd::MoveTo(x, y)) => Some((*x, *y)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the object draws a path")
+}
+
+fn with_control(paras: usize, control: Control) -> Document {
+    let mut doc = document(paras);
+    doc.sections[0].paragraphs[0].controls.push(control);
+    doc
+}
+
+/// Every drawing-object kind with a rectangle outline, built for one placement.
+fn shape_kinds(vert: (u8, u8), horz: (u8, u8), front: bool) -> Vec<(&'static str, Control)> {
+    let (code, wrap) = if front {
+        (W_FRONT, TextWrap::InFrontOfText)
+    } else {
+        (W_BEHIND, TextWrap::BehindText)
+    };
+    vec![
+        (
+            "HWP5 text box",
+            Control::Generic(hwp5_gso(vert, horz, code, true)),
+        ),
+        (
+            "HWP5 shape",
+            Control::Generic(hwp5_gso(vert, horz, code, false)),
+        ),
+        (
+            "HWPX text box",
+            Control::Generic(hwpx_shape(vert, horz, wrap, true)),
+        ),
+        (
+            "HWPX shape",
+            Control::Generic(hwpx_shape(vert, horz, wrap, false)),
+        ),
+    ]
+}
+
+#[test]
+fn b23_shapes_and_text_boxes_resolve_paper_and_para_frames() {
+    // Round 4 (Q1, Q2) and round 5 T2a/T2b: a text box and a shape at the same position and
+    // flow as a picture. PAPER R/B against the sheet; PARA R / PARA T against the anchor.
+    for front in [true, false] {
+        for (kind, control) in shape_kinds((PAPER, END), (PAPER, END), front) {
+            let doc = with_control(1, control);
+            let f = frames(&doc);
+            close(
+                first_path_start(&doc),
+                (f.paper_w - 10.0 - S, f.paper_h - 10.0 - S),
+                &format!("B23 {kind} PAPER R/B"),
+            );
+        }
+        for (kind, control) in shape_kinds((PARA_V, START), (PARA_H, END), front) {
+            let doc = with_control(1, control);
+            let f = frames(&doc);
+            close(
+                first_path_start(&doc),
+                (f.left + f.width - 10.0 - S, f.top + 10.0),
+                &format!("B23 {kind} PARA R / PARA T"),
+            );
+        }
+    }
+}
+
+#[test]
+fn b23_para_center_and_bottom_resolve_as_top_for_every_kind() {
+    for align in [CENTER, END] {
+        for (kind, control) in shape_kinds((PARA_V, align), (PAGE, START), true) {
+            let doc = with_control(1, control);
+            let f = frames(&doc);
+            close(
+                first_path_start(&doc),
+                (f.left + 10.0, f.top + 10.0),
+                &format!("B23 {kind} PARA vert {align}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn b23_a_text_box_bottom_caption_joins_the_aligned_extent() {
+    // Round 5 R5-2 (T3a/T3b): PAGE BOTTOM 10 ends the caption, not the box, at the aligned edge.
+    for text_box in [
+        hwp5_gso((PAGE, END), (PAGE, START), W_FRONT, true),
+        hwpx_shape((PAGE, END), (PAGE, START), TextWrap::InFrontOfText, true),
+    ] {
+        let bare = first_path_start(&with_control(1, Control::Generic(text_box.clone())));
+        let mut captioned = text_box;
+        captioned.caption = Some(caption(CaptionSide::Bottom, 850));
+        let doc = with_control(1, Control::Generic(captioned));
+        let f = frames(&doc);
+        let (x, y) = first_path_start(&doc);
+        assert!(
+            (bare.1 - (f.bottom - 10.0 - S)).abs() < 0.02,
+            "R5-2 bare {bare:?}"
+        );
+        assert!((x - (f.left + 10.0)).abs() < 0.02, "R5-2 caption x {x}");
+        assert!(
+            y <= bare.1 - 8.5 + 0.02,
+            "R5-2 box top {y} must rise at least the 8.5 pt gap above {}",
+            bare.1
+        );
+    }
+}
+
+/// The captured HWPX `hp:pos` element for these codes.
+fn pos_xml(vert: (u8, u8), horz: (u8, u8)) -> String {
+    let vrel = ["PAPER", "PAGE", "PARA"][usize::from(vert.0)];
+    let hrel = ["PAPER", "PAGE", "COLUMN", "PARA"][usize::from(horz.0)];
+    let valign = ["TOP", "CENTER", "BOTTOM"][usize::from(vert.1)];
+    let halign = ["LEFT", "CENTER", "RIGHT"][usize::from(horz.1)];
+    format!(
+        "<hp:pos treatAsChar=\"0\" vertRelTo=\"{vrel}\" horzRelTo=\"{hrel}\" vertAlign=\"{valign}\" horzAlign=\"{halign}\" vertOffset=\"1000\" horzOffset=\"1000\"/>"
+    )
+}
+
+/// A floating equation with its source wrap in the HWP5 attribute word or the HWPX start tag.
+fn equation(vert: (u8, u8), horz: (u8, u8), hwpx: bool) -> Control {
+    let mut g = list_control(*b"eqed", Vec::new());
+    g.paragraph_lists.clear();
+    let p = placement(vert, horz, TextWrap::Square);
+    g.data = if hwpx {
+        Vec::new()
+    } else {
+        common_data(vert, horz, W_FRONT, 4000, 2000)
+    };
+    g.equation = Some(Box::new(hwp_model::Equation {
+        script: "a over b".to_string(),
+        width: 4000,
+        height: 2000,
+        inline: false,
+        x: 1000,
+        y: 1000,
+        placement: Some(p),
+        raw_attrs: hwpx.then(|| "zOrder=\"0\" textWrap=\"IN_FRONT_OF_TEXT\"".to_string()),
+        raw_props: if hwpx {
+            vec![pos_xml(vert, horz)]
+        } else {
+            Vec::new()
+        },
+        ..hwp_model::Equation::default()
+    }));
+    Control::Generic(g)
+}
+
+/// The equation's drawn extent: the smallest x and y over its items on page 0.
+fn ink_origin(doc: &Document) -> (f32, f32) {
+    let mut min = (f32::MAX, f32::MAX);
+    for item in &layout(doc).pages[0].items {
+        let point = match item {
+            Item::Path { commands, .. } => commands.iter().find_map(|c| match c {
+                hwp_render::display::PathCmd::MoveTo(x, y) => Some((*x, *y)),
+                _ => None,
+            }),
+            Item::Rect { x, y, .. } => Some((*x, *y)),
+            Item::Glyphs { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        };
+        if let Some((x, y)) = point {
+            min = (min.0.min(x), min.1.min(y));
+        }
+    }
+    assert!(min.0 < f32::MAX, "the equation draws");
+    min
+}
+
+#[test]
+fn b23_equations_resolve_their_frames() {
+    // The same equation at PAPER L/T and at PAGE L/T moves by exactly the body origin; at PARA
+    // R it moves by the anchor's right edge. On main all three drew at the raw offsets.
+    for hwpx in [false, true] {
+        let paper = ink_origin(&with_control(
+            1,
+            equation((PAPER, START), (PAPER, START), hwpx),
+        ));
+        let doc = with_control(1, equation((PAGE, START), (PAGE, START), hwpx));
+        let f = frames(&doc);
+        let page = ink_origin(&doc);
+        close(
+            (page.0 - paper.0, page.1 - paper.1),
+            (f.left, f.top),
+            &format!("B23 equation PAGE vs PAPER (hwpx {hwpx})"),
+        );
+        let para = ink_origin(&with_control(
+            1,
+            equation((PARA_V, END), (PARA_H, END), hwpx),
+        ));
+        close(
+            (para.0 - paper.0, para.1 - paper.1),
+            (f.left + f.width - 20.0 - 40.0, f.top),
+            &format!("B23 equation PARA R, PARA BOTTOM as TOP (hwpx {hwpx})"),
+        );
+    }
+}
+
+/// A one-cell floating HWP5 table (100 x 30 pt) holding a main-placed marker picture.
+fn float_table(vert: (u8, u8), horz: (u8, u8), wrap: u32) -> Table {
+    let mut t = table(3000);
+    // As the HWP5 reader builds it: a placement with the relations and alignment, the wrap left
+    // at its default, and the object-common header that holds the wrap.
+    t.placement = Some(GsoPlacement {
+        vert_rel_to: vert.0,
+        vert_align: vert.1,
+        horz_rel_to: horz.0,
+        horz_align: horz.1,
+        vert_offset: 1000,
+        horz_offset: 1000,
+        ..Default::default()
+    });
+    t.attr = 0;
+    t.common_data = common_data(vert, horz, wrap, 10000, 3000);
+    t.common_data.truncate(24);
+    t.common_data.extend_from_slice(&[0u8; 16]); // zero outer margins and the rest
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(picture(placement(
+            (PARA_V, START),
+            (PARA_H, START),
+            TextWrap::Square,
+        ))));
+    t
+}
+
+fn marker(doc: &Document) -> (f32, f32) {
+    origin(doc)
+}
+
+#[test]
+fn b23_floating_tables_resolve_their_frames_and_take_no_flow() {
+    // Round 4 Q4 (BEHIND) and round 5 R5-1 (IN_FRONT): a floating table outside B14/B16 sits
+    // at its resolved origin and the following lines are not pushed.
+    for wrap in [W_FRONT, W_BEHIND] {
+        let top_left = marker(&with_control(
+            2,
+            Control::Table(float_table((PAGE, START), (PAGE, START), wrap)),
+        ));
+        let doc = with_control(
+            2,
+            Control::Table(float_table((PAGE, END), (PAGE, END), wrap)),
+        );
+        let f = frames(&doc);
+        let bottom_right = marker(&doc);
+        close(
+            (bottom_right.0 - top_left.0, bottom_right.1 - top_left.1),
+            (f.width - 20.0 - 100.0, f.bottom - f.top - 20.0 - 30.0),
+            &format!("B23 table PAGE R/B vs PAGE L/T (wrap {wrap})"),
+        );
+        // The reference is the document without the table: the host paragraph's synthesized
+        // line is the same either way, and on main the table pushed the next paragraph by its
+        // height.
+        let reference = probe_para_top(document(2), 1);
+        let with = probe_para_top(doc, 1);
+        assert!(
+            (with - reference).abs() < 0.02,
+            "B23 table (wrap {wrap}): next paragraph at {with}, without the table {reference}"
+        );
+    }
+}
+
+#[test]
+fn main_b23_square_wrap_keeps_raw_offsets() {
+    // Q3: other wraps place the same in Hancom, but their text flow is not modelled.
+    for (kind, control) in [
+        (
+            "HWP5 shape",
+            Control::Generic(hwp5_gso((PAGE, END), (PAGE, END), W_SQUARE, false)),
+        ),
+        (
+            "HWPX shape",
+            Control::Generic(hwpx_shape(
+                (PAGE, END),
+                (PAGE, END),
+                TextWrap::Square,
+                false,
+            )),
+        ),
+    ] {
+        close(
+            first_path_start(&with_control(1, control)),
+            (10.0, 10.0),
+            &format!("main {kind} SQUARE"),
+        );
+    }
+}
+
+#[test]
+fn main_b23_a_captioned_shape_aligned_to_the_bottom() {
+    // Section 6: only pictures (P7) and text boxes (R5-2) measured a caption in the extent.
+    let mut g = hwp5_gso((PAGE, END), (PAGE, START), W_FRONT, false);
+    g.caption = Some(caption(CaptionSide::Bottom, 850));
+    close(
+        first_path_start(&with_control(1, Control::Generic(g))),
+        (10.0, 10.0),
+        "main captioned shape PAGE BOTTOM",
+    );
+}
+
+#[test]
+fn main_b23_a_table_crossing_the_body_bottom_or_owned_by_b14() {
+    // Q9: a grid past the body bottom keeps main (in the flow, below the anchor line).
+    let mut t = float_table((PAGE, END), (PAGE, START), W_FRONT);
+    t.common_data[4..8].copy_from_slice(&(-2000i32).to_le_bytes());
+    let doc = with_control(1, Control::Table(t));
+    let f = frames(&doc);
+    let (x, y) = marker(&doc);
+    assert!(
+        x < f.left + 10.0 && y < f.top + 30.0,
+        "Q9 main: marker at ({x}, {y})"
+    );
+    // B14: PARA TOP with a COLUMN LEFT relation is rule B14's, untouched by B23: it still
+    // clears the grid in the flow, so the next paragraph moves below the 30 pt table.
+    let doc = with_control(
+        2,
+        Control::Table(float_table((PARA_V, START), (COLUMN, START), W_FRONT)),
+    );
+    let next = probe_para_top(doc, 1);
+    let without = probe_para_top(document(2), 1);
+    assert!(
+        next > without + 30.0,
+        "B14 table must keep its flow: next paragraph {next}, without the table {without}"
+    );
+}
+
+#[test]
+fn main_b23_a_nested_shape_and_an_object_after_a_b23_object() {
+    // A shape in a table cell has no anchor (design section 4, phase B).
+    let mut t = table(8000);
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Generic(hwp5_gso(
+            (PAPER, END),
+            (PAPER, END),
+            W_FRONT,
+            false,
+        )));
+    let doc = with_control(1, Control::Table(t));
+    let f = frames(&doc);
+    let (x, y) = first_path_start(&doc);
+    assert!(
+        (x - (f.paper_w - 10.0 - S)).abs() > 1.0 || (y - (f.paper_h - 10.0 - S)).abs() > 1.0,
+        "nested shape must not resolve against the sheet: ({x}, {y})"
+    );
+    // F2: an inline table after a B23 shape keeps the whole paragraph at main.
+    let mut doc = with_control(
+        1,
+        Control::Generic(hwp5_gso((PAPER, END), (PAPER, END), W_FRONT, false)),
+    );
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(table(3000)));
+    close(
+        first_path_start(&doc),
+        (10.0, 10.0),
+        "F2 shape before a table",
+    );
+}
+
+#[test]
+fn main_b23_a_native_group_keeps_main() {
+    // A floating HWP5 group (SC_CONTAINER) is a container: design-150 keeps it at main.
+    let mut g = hwp5_gso((PAPER, END), (PAPER, END), W_FRONT, false);
+    g.raw_children = vec![hwp_model::OpaqueRecord {
+        tag: 0x56,
+        data: Vec::new(),
+        children: vec![native_rect(SIZE, SIZE)],
+    }];
+    close(
+        first_path_start(&with_control(1, Control::Generic(g))),
+        (10.0, 10.0),
+        "main native group",
+    );
+}
+
+#[test]
+fn main_f2_a_linked_text_box_after_a_b20_picture() {
+    // A linked text box (its text restarts its vertical position) keeps main, so F2 treats it as
+    // an object that is not B20-capable: the picture before it keeps main too.
+    let mut linked = hwp5_gso((PAPER, END), (PAPER, END), W_FRONT, true);
+    let first = Paragraph {
+        line_segs: vec![cached_line(2000)],
+        ..Default::default()
+    };
+    let second = Paragraph {
+        line_segs: vec![cached_line(0)],
+        ..Default::default()
+    };
+    linked.paragraph_lists[0].paragraphs = vec![first, second];
+    let mut doc = with_pictures(1, 0, vec![front((PAGE, START), (PAGE, START))]);
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Generic(linked));
+    let f = frames(&doc);
+    let (x, y) = origin(&doc);
+    assert_main(x, y, &f, "F2 picture before a linked text box");
+}
+
+#[test]
+fn main_b23_an_hwpx_equation_with_an_unnamed_position() {
+    // vertAlign="RIGHT" is not a vertical name; the reader maps it to a code, B23 must not use it.
+    let paper = ink_origin(&with_control(
+        1,
+        equation((PAPER, START), (PAPER, START), true),
+    ));
+    let Control::Generic(mut g) = equation((PAGE, END), (PAGE, START), true) else {
+        unreachable!()
+    };
+    let eq = g.equation.as_mut().expect("equation");
+    eq.raw_props = vec![pos_xml((PAGE, END), (PAGE, START)).replace("BOTTOM", "RIGHT")];
+    close(
+        ink_origin(&with_control(1, Control::Generic(g))),
+        paper,
+        "main HWPX equation vertAlign=RIGHT",
+    );
+}

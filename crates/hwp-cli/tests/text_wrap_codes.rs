@@ -181,6 +181,7 @@ fn document(site: Site, wrap: Option<TextWrap>) -> Document {
             // The HWPX reader names a text box by its element (`hp:rect`).
             let mut g = generic(*b"rect", Vec::new(), vec![picture_paragraph(wrap)]);
             g.gso_shapes.push(ShapeGeom {
+                placement: None,
                 kind: ShapeKind::Rect,
                 x: 0,
                 y: 0,

@@ -340,6 +340,7 @@ fn parse_paragraph(
                                     &name,
                                     kind,
                                     round_ratio,
+                                    text_wrap_code(attr(e, "textWrap").as_deref()),
                                     &mut generic,
                                     warnings,
                                 )?;
@@ -1166,10 +1167,11 @@ fn text_wrap_code(s: Option<&str>) -> Option<hwp_model::TextWrap> {
     })
 }
 
-/// A floating picture's `hp:pos` relations and alignment as HWP5 codes (rule B20, #633), or
+/// A floating object's `hp:pos` relations and alignment as HWP5 codes (rule B20, #633; pictures,
+/// and shapes and text boxes since #150), or
 /// None when any of the four is absent or unknown: the writers then keep main's fixed
 /// PARA/PARA TOP/LEFT instead of a default the file never named.
-fn picture_pos_codes(e: &BytesStart<'_>) -> Option<(u8, u8, u8, u8)> {
+fn object_pos_codes(e: &BytesStart<'_>) -> Option<(u8, u8, u8, u8)> {
     let vert_rel_to = match attr(e, "vertRelTo")?.as_str() {
         "PAPER" => 0,
         "PAGE" => 1,
@@ -1538,7 +1540,7 @@ fn parse_picture(
                         // alignment, which decide what the offsets are measured from. The
                         // offsets themselves live only in `vert_offset`/`horz_offset`.
                         pic.placement = (!pic.treat_as_char)
-                            .then(|| picture_pos_codes(e))
+                            .then(|| object_pos_codes(e))
                             .flatten()
                             .map(|(vert_rel_to, horz_rel_to, vert_align, horz_align)| {
                                 hwp_model::GsoPlacement {
@@ -1775,7 +1777,15 @@ fn collect_container(
                         };
                         let shape_base = generic.gso_shapes.len();
                         let lists_base = generic.paragraph_lists.len();
-                        collect_shape(reader, n, kind, round_ratio, generic, warnings)?;
+                        collect_shape(
+                            reader,
+                            n,
+                            kind,
+                            round_ratio,
+                            text_wrap_code(attr(&e, "textWrap").as_deref()),
+                            generic,
+                            warnings,
+                        )?;
                         // ShapeGeom.points are relative to the bounding box and must not be offset.
                         for s in &mut generic.gso_shapes[shape_base..] {
                             s.x += child_off.0;
@@ -1848,11 +1858,13 @@ fn shape_kind(name: &[u8]) -> Option<ShapeKind> {
 
 /// Parses a shape's hp:pos offsets, hp:sz size, hp:lineShape border, hp:fillBrush/hp:winBrush fill,
 /// hp:pt* points, and subList text into gso_shapes.
+#[allow(clippy::too_many_arguments)]
 fn collect_shape(
     reader: &mut XmlReader<'_>,
     end_name: &[u8],
     kind: ShapeKind,
     round_ratio: u8,
+    text_wrap: Option<hwp_model::TextWrap>,
     generic: &mut GenericControl,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
@@ -1867,6 +1879,10 @@ fn collect_shape(
     let mut arrow_end = 0u8;
     let mut anchored = false;
     let mut description = None;
+    // The object's own `hp:pos` (rule B23, #633). `subList` and `caption` content is parsed
+    // separately, so a nested object's position never lands here.
+    let mut placement: Option<hwp_model::GsoPlacement> = None;
+    let mut out_margins: Option<[u16; 4]> = None;
     let mut image_fill_dropped = false;
     let mut text_margins: Option<[u16; 4]> = None;
     let mut read_attrs = |e: &BytesStart<'_>| match e.local_name().as_ref().as_bytes() {
@@ -1880,6 +1896,27 @@ fn collect_shape(
             if attr(e, "treatAsChar").as_deref() == Some("1") {
                 anchored = true;
             }
+            placement =
+                object_pos_codes(e).map(|(vert_rel_to, horz_rel_to, vert_align, horz_align)| {
+                    hwp_model::GsoPlacement {
+                        treat_as_char: attr(e, "treatAsChar").as_deref() == Some("1"),
+                        affect_line_spacing: attr(e, "affectLSpacing").as_deref() == Some("1"),
+                        flow_with_text: attr(e, "flowWithText").as_deref() == Some("1"),
+                        hold_anchor: attr(e, "holdAnchorAndSO").as_deref() == Some("1"),
+                        vert_rel_to,
+                        horz_rel_to,
+                        vert_align,
+                        horz_align,
+                        vert_offset: attr_offset_i32(e, "vertOffset").unwrap_or(0),
+                        horz_offset: attr_offset_i32(e, "horzOffset").unwrap_or(0),
+                        text_wrap: text_wrap.unwrap_or_default(),
+                        ..Default::default()
+                    }
+                });
+        }
+        b"outMargin" => {
+            let side = |k| attr_i32(e, k).unwrap_or(0).clamp(0, i32::from(u16::MAX)) as u16;
+            out_margins = Some([side("left"), side("right"), side("top"), side("bottom")]);
         }
         b"sz" => {
             w = attr_i32(e, "width").unwrap_or(w);
@@ -2002,6 +2039,13 @@ fn collect_shape(
             arrow_end,
             anchored,
             description,
+            // A missing or unknown `textWrap` leaves no placement, so B20 never guesses a mode.
+            placement: placement.filter(|_| text_wrap.is_some()).map(|mut p| {
+                p.width = w;
+                p.height = h;
+                p.out_margins = out_margins.unwrap_or_default();
+                p
+            }),
             image_fill_dropped,
             text_margins,
         });

@@ -15,6 +15,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Draw paragraph backgrounds and borders on each cacheless page or column fragment. The first
   fragment keeps its top border and the last keeps its bottom border
   ([#714](https://github.com/STAIxBWLB/agent-hwp/issues/714)).
+- Place floating text boxes, shapes, equations and HWP5 floating tables by their position
+  relation and alignment, as floating pictures already are (rule B23). Such a table no longer
+  pushes the text after it. Linked text boxes, nested objects, multi-column sections and HWPX
+  floating tables keep the previous placement
+  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
+
+**Compatibility**
+
+- JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
+  when absent, and no writer reads it yet. An HWPX form-binding plan discovered before this
+  release fails to apply to such a document until discovery is run again (the structural
+  fingerprint covers the IR)
+  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 ## [2.2.0]
 
