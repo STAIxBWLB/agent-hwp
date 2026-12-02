@@ -2281,17 +2281,151 @@ fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
     );
 }
 
-#[test]
-fn main_q8_other_kinds_and_column_changes_keep_main() {
-    // #713's measured switch admits pictures only, so a text box after a two-column definition
-    // leaves the section unmeasured and keeps its raw offsets (round 4 G16-G18 wait on that).
-    let doc = switched(4, || {
-        Control::Generic(hwp5_gso((PAGE, END), (PAGE, END), W_FRONT, false))
-    });
-    let starts = path_starts(&doc);
+/// Every drawn item's origin on every page: images, path starts, rectangles and glyph runs.
+fn item_origins(doc: &Document) -> Vec<(f32, f32)> {
+    layout(doc)
+        .pages
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter_map(|item| match item {
+            Item::Image { x, y, .. } | Item::Rect { x, y, .. } | Item::Glyphs { x, y, .. } => {
+                Some((*x, *y))
+            }
+            Item::Path { commands, .. } => commands.iter().find_map(|c| match c {
+                hwp_render::display::PathCmd::MoveTo(x, y) => Some((*x, *y)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Round 6 R6-1/R6-2 (#726), round 4 G16/G18: a floating text box, shape or equation after
+/// #713's measured one-to-two switch takes no flow room, so the switch stays measured, and
+/// COLUMN L resolves against the active right column (309.0 + 10 on the probe). On the fallback
+/// path these objects drew at their raw offsets instead. Every paragraph after the switch holds
+/// `object` at PAGE T / COLUMN L 10,10.
+fn assert_q8_right_column(kind: &str, object: fn() -> Control) {
+    let doc = switched(120, object);
+    let f = frames(&doc);
+    let want = (right_column_left(&doc) + 10.0, f.top + 10.0);
+    let origins = item_origins(&doc);
     assert!(
-        starts.iter().any(|p| close_to(*p, (10.0, 10.0))),
-        "main: a shape after an unmeasured column change: {starts:?}"
+        origins
+            .iter()
+            .any(|&(x, y)| (want.0 - 0.02..want.0 + 15.0).contains(&x)
+                && (want.1 - 0.02..want.1 + 25.0).contains(&y)),
+        "Q8 {kind}: nothing drawn at the right column + 10 ({want:?})"
+    );
+}
+
+const SV: (u8, u8) = (PAGE, START);
+const SH: (u8, u8) = (COLUMN, START);
+
+#[test]
+fn q8_hwp5_text_box_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 text box", || {
+        Control::Generic(hwp5_gso(SV, SH, W_FRONT, true))
+    });
+}
+
+#[test]
+fn q8_hwp5_shape_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 shape", || {
+        Control::Generic(hwp5_gso(SV, SH, W_BEHIND, false))
+    });
+}
+
+#[test]
+fn q8_hwpx_text_box_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX text box", || {
+        Control::Generic(hwpx_shape(SV, SH, TextWrap::InFrontOfText, true))
+    });
+}
+
+#[test]
+fn q8_hwpx_shape_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX shape", || {
+        Control::Generic(hwpx_shape(SV, SH, TextWrap::BehindText, false))
+    });
+}
+
+#[test]
+fn q8_hwp5_equation_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 equation", || equation(SV, SH, false));
+}
+
+#[test]
+fn q8_hwpx_equation_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX equation", || equation(SV, SH, true));
+}
+
+/// A switched section whose paragraphs hold eligible text boxes at PAGE T / COLUMN L 10,10,
+/// except paragraph 2, which holds `other` alone (so design row F2 is not what decides). On the
+/// measured path the text boxes in the right column draw at right column + 10; on the fallback
+/// nothing is drawn in the right column. Asserts the fallback.
+fn assert_switch_keeps_the_fallback(what: &str, other: Control) {
+    let mut doc = switched(120, || {
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true))
+    });
+    doc.sections[0].paragraphs[2].controls = vec![other];
+    let right = right_column_left(&doc);
+    let origins = item_origins(&doc);
+    assert!(
+        !origins.iter().any(|&(x, _)| x >= right - 0.02),
+        "main: a section with {what} after the switch keeps the one-column fallback"
+    );
+}
+
+#[test]
+fn main_q8_ineligible_controls_keep_the_fallback() {
+    // A SQUARE shape does not take the B20/B23 placement, so it keeps the section on the
+    // fallback.
+    assert_switch_keeps_the_fallback(
+        "a SQUARE shape",
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_SQUARE, false)),
+    );
+}
+
+#[test]
+fn main_q8_a_floating_table_after_the_switch_keeps_the_fallback() {
+    // #726 admits no floating table: in the left column it would keep main, which flows it
+    // (#730).
+    assert_switch_keeps_the_fallback(
+        "a floating table",
+        Control::Table(float_table((PAGE, START), (COLUMN, START), W_FRONT)),
+    );
+}
+
+#[test]
+fn main_q8_a_text_box_with_an_unsized_inline_equation_keeps_the_fallback() {
+    // A switched section lays out without inline equation measurement, so an unsized inline
+    // equation in a text box's cacheless text would get no width and draw over the text. Such
+    // a box keeps the section on the fallback, where it is measured.
+    let mut g = hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true);
+    let para = &mut g.paragraph_lists[0].paragraphs[0];
+    let Control::Generic(mut eq) = equation((PAGE, START), (PAGE, START), false) else {
+        unreachable!("equation builds a generic control")
+    };
+    let e = eq.equation.as_mut().expect("an equation");
+    e.inline = true;
+    e.width = 0;
+    e.height = 0;
+    para.controls.push(Control::Generic(eq));
+    para.chars = vec![
+        hwp_model::HwpChar::Text('x'),
+        hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"eqed",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        },
+        hwp_model::HwpChar::Text('y'),
+    ];
+    para.line_segs.clear();
+    assert_switch_keeps_the_fallback(
+        "a text box holding an unsized inline equation",
+        Control::Generic(g),
     );
 }
 

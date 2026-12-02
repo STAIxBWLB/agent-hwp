@@ -1033,6 +1033,12 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     })
 }
 
+/// The one measured switch (#710, #713): one column at the section start, then one equal-width,
+/// left-to-right two-column definition at an explicit page break, with no column break after it.
+/// The switched body may hold pictures and, since #726, text boxes, shapes and equations that
+/// take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph that design row F2 does
+/// not drop, and whose text holds no unsized inline equation, which a switched section does not
+/// measure); every other control, floating tables included (#730), keeps the fallback.
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1053,16 +1059,43 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || para.header.break_type & 0x04 == 0
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
-            para.header.break_type & 0x08 != 0
-                || para.controls.iter().any(|control| {
+            para.header.break_type & 0x08 != 0 || {
+                // #726, round 6 R6-1: a floating text box, shape or equation that takes the
+                // B20/B23 placement leaves the two-column flow as it is. Design row F2 is a
+                // paragraph-wide decision, made once. Floating tables keep the fallback (#730).
+                let mut f2 = None;
+                para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
                         && !matches!(control, Control::Generic(g) if g.column_def.is_some())
+                        && !(crate::gso::b20_switch_object(control)
+                            // Inline equations are not measured in a switched section, so a box
+                            // whose text holds an unsized one keeps the fallback, where they are.
+                            && !holds_unsized_inline_equation(control)
+                            && !*f2.get_or_insert_with(|| {
+                                crate::gso::mixed_after_b20(para, false, |_| false)
+                            }))
                 })
+            }
         })
     {
         return None;
     }
     Some((index, second.gap as f32 / 100.0))
+}
+
+/// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
+/// unsized inline equation. A switched section lays it out without equation measurement
+/// (`measure_equations`), which gives such an equation no inline width (#726 review).
+fn holds_unsized_inline_equation(control: &Control) -> bool {
+    let paragraphs: Box<dyn Iterator<Item = &Paragraph>> = match control {
+        Control::Generic(g) => Box::new(g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter())),
+        Control::Table(t) => Box::new(t.cells.iter().flat_map(|c| c.paragraphs.iter())),
+        _ => return false,
+    };
+    paragraphs.into_iter().any(|para| {
+        crate::shape::has_unsized_inline_equation(para)
+            || para.controls.iter().any(holds_unsized_inline_equation)
+    })
 }
 
 fn layout_document_pages(
