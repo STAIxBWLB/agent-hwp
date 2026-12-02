@@ -5401,11 +5401,29 @@ fn whole_moved_table_only_anchor_keeps_its_background_on_the_destination() {
 /// row grid, not the paragraph's wider border.
 #[test]
 fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
+    assert_split_table_segment_matches_grid(Some(2), false);
+}
+
+/// #729: a paragraph's final fill is inserted after the table span has closed.
+#[test]
+fn attached_table_split_keeps_the_final_fill_out_of_the_table_segment() {
+    assert_split_table_segment_matches_grid(None, false);
+}
+
+#[test]
+fn cached_anchor_table_split_keeps_the_final_fill_out_of_the_table_segment() {
+    assert_split_table_segment_matches_grid(None, true);
+}
+
+fn assert_split_table_segment_matches_grid(page: Option<usize>, cached: bool) {
     use hwp_model::{BorderLine, Control, HwpUnit};
     use hwp_render::display::Item;
     use hwp_render::segment_map::kind;
 
-    let (mut doc, _) = table_split_document(5, 2, None);
+    let (mut doc, _) = table_split_document(if cached { 1 } else { 5 }, 2, None);
+    if cached {
+        doc.sections[0].paragraphs[1].line_segs = cached_cell_paragraph(1).line_segs;
+    }
     // Side borders, so the middle fragment draws border paths, and a table narrower than the
     // paragraph, so a border inside the table's range would widen its box.
     let fill = doc.header.border_fills.len() - 2;
@@ -5427,7 +5445,15 @@ fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
         &mut hwp_render::FontStore::new_isolated(),
         &mut hwp_render::RenderIssueAccumulator::new(),
     );
-    let grid = list.pages[2]
+    let verify_continuation = page.is_none();
+    let page = page.unwrap_or(list.pages.len() - 1);
+    if verify_continuation {
+        assert!(
+            (0..page).any(|index| map.page(index).any(|row| row.kind == kind::TABLE)),
+            "setup: the table starts on an earlier page"
+        );
+    }
+    let grid = list.pages[page]
         .items
         .iter()
         .filter_map(|item| match item {
@@ -5441,12 +5467,12 @@ fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
             _ => None,
         })
         .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
-        .expect("setup: the table's first row on the split page");
+        .expect("setup: the table row on the selected page");
     assert!(
         grid.2 - grid.0 < 100.0,
         "setup: the table is narrow ({grid:?})"
     );
-    let side_paths = list.pages[2]
+    let side_paths = list.pages[page]
         .items
         .iter()
         .filter(
@@ -5458,7 +5484,7 @@ fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
         "setup: the split page draws the side borders"
     );
     let table_box = map
-        .page(2)
+        .page(page)
         .find(|row| row.kind == kind::TABLE)
         .and_then(|row| row.bbox)
         .expect("the table has a segment on the split page");
@@ -5482,7 +5508,7 @@ fn attached_table_move_keeps_an_earlier_table_inside_the_fragment() {
     assert_earlier_table_inside_the_fragment(0);
 }
 
-/// The same with 20 pt of space-after: the first table ends below the text but inside that
+/// The same with 10 pt of space-after: the first table ends below the text but inside that
 /// space, which the paragraph's content bottom already holds.
 #[test]
 fn attached_table_move_keeps_an_earlier_table_inside_the_fragment_past_space_after() {

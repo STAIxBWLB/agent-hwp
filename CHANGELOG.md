@@ -19,6 +19,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   previous layout
   ([#726](https://github.com/STAIxBWLB/agent-hwp/issues/726); tables:
   [#730](https://github.com/STAIxBWLB/agent-hwp/issues/730)).
+- Keep paragraph background fills out of the table's segment bounds on the final page of a
+  split attached table ([#729](https://github.com/STAIxBWLB/agent-hwp/issues/729)).
 - Draw a cacheless paragraph's background on the page its text ends on when its attached table
   then splits onto the next page. That page used to show no background, and only the table's
   final page had one. The slice reaches down to the table rows drawn on that page, following
