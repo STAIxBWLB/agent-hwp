@@ -20,7 +20,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)). Protected means an HWP5 file that is
   encrypted, certificate-encrypted, certificate-DRM, DRM, signed or a distribution document, or
   has the signature spare bit set, and an HWPX package with a signature-like `META-INF` entry, a
-  manifest encryption or signature signal, or a manifest that cannot be read. A file 2.2.0
+  manifest encryption or signature signal, or a manifest that cannot be read or parsed. A file 2.2.0
   redacted or rewrote in place can now be refused; keep the original and get an unprotected copy.
   Writing a protected input to a different path is unchanged outside `redact`
   ([#732](https://github.com/STAIxBWLB/agent-hwp/issues/732)).
@@ -33,8 +33,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   floating pictures, text boxes, shapes and tables inside a body table cell or a text box. Such a
   table no longer pushes the text after it. After a measured one-to-two column switch, text
   boxes, shapes and equations anchored in the right column take the same placement, while a
-  section with a floating table there keeps the previous layout. Positions and page breaks
-  can differ from 2.2.0; rule B23 in `docs/design/07-hangul-compat-rules.md` lists its fallbacks
+  section with a floating table anywhere after the switch keeps the previous layout. Positions
+  and page breaks can differ from 2.2.0; rule B23 in `docs/design/07-hangul-compat-rules.md`
+  lists its fallbacks
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
   [#726](https://github.com/STAIxBWLB/agent-hwp/issues/726)).
 - JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
