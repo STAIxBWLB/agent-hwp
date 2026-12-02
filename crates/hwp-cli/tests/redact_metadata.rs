@@ -233,6 +233,15 @@ fn redact(input: &Path, output: &Path, extra: &[&str]) -> (Output, Value) {
         }
     }
     let value: Value = serde_json::from_slice(&raw).unwrap();
+    if run.status.success() {
+        assert_eq!(
+            value["protection"],
+            json!({
+                "writable": true, "reasons": [], "unclassified": []
+            })
+        );
+    }
+
     assert_valid(&value);
     (run, value)
 }
@@ -931,10 +940,8 @@ fn view_text(mut plain: Vec<u8>) -> Vec<u8> {
     stream
 }
 
-/// In a distribution document the compressed records, their CRC-32 and their size each start a
-/// 16-byte block, as in genuine files.
 #[test]
-fn checks_the_encrypted_sections_of_a_distribution_document() {
+fn a_readable_distribution_document_cannot_be_rewritten() {
     let dir = workdir("distribution");
     let [_, hwp] = inputs(&dir, "# 제목\n\n본문\n");
     let mut container = hwp5::Hwp5Container::open(&hwp).unwrap();
@@ -948,50 +955,115 @@ fn checks_the_encrypted_sections_of_a_distribution_document() {
     file.flush().unwrap();
     drop(file);
 
-    let section = |records: &[u8]| {
-        let mut crc = flate2::Crc::new();
-        crc.update(records);
-        let mut plain = hwp5::codec::compress(records);
-        for value in [crc.sum(), crc.amount()] {
-            plain.resize(plain.len().next_multiple_of(16), 0);
-            plain.extend(value.to_le_bytes());
-        }
-        plain
-    };
-    let input = dir.join("view.hwp");
-    let write = |plain: Vec<u8>| {
-        std::fs::copy(&hwp, &input).unwrap();
-        hwp5::container::replace_stream(&input, "/ViewText/Section0", &view_text(plain)).unwrap();
-    };
+    let mut crc = flate2::Crc::new();
+    crc.update(&records);
+    let mut plain = hwp5::codec::compress(&records);
+    for value in [crc.sum(), crc.amount()] {
+        plain.resize(plain.len().next_multiple_of(16), 0);
+        plain.extend(value.to_le_bytes());
+    }
+    hwp5::container::replace_stream(&hwp, "/ViewText/Section0", &view_text(plain)).unwrap();
+    ok(
+        ahwp(&["cat".as_ref(), hwp.as_ref()]),
+        "read distribution body",
+    );
+    assert_protected(
+        &hwp,
+        &dir.join("out.hwp"),
+        json!({
+            "writable": false, "reasons": ["distribution"], "unclassified": []
+        }),
+    );
+}
 
-    write(section(&records));
-    let output = dir.join("accepted.hwp");
-    let (run, _) = redact(&input, &output, &["--metadata-only"]);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
+#[test]
+fn an_unclassified_hwpx_signature_entry_blocks_writes() {
+    let dir = workdir("signature");
+    let [hwpx, _] = inputs(&dir, "# 제목\n\n본문\n");
+    rewrite_zip(
+        &hwpx,
+        |_, text| text,
+        &[("META-INF/documentsignatures.xml", "<synthetic/>")],
+    );
+    assert_protected(
+        &hwpx,
+        &dir.join("out.hwpx"),
+        json!({
+            "writable": false, "reasons": [], "unclassified": ["signature_entry"]
+        }),
+    );
+    let original = std::fs::read(&hwpx).unwrap();
+    let run = ahwp(&[
+        "edit".as_ref(),
+        hwpx.as_ref(),
+        "-o".as_ref(),
+        hwpx.as_ref(),
+        "--replace".as_ref(),
+        "본문=>교체".as_ref(),
+    ]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("HWP_DOCUMENT_NOT_WRITABLE"));
+    assert_eq!(std::fs::read(&hwpx).unwrap(), original);
+}
 
-    let memo = record(hwp5::record::tag::MEMO_LIST, &1u32.to_le_bytes());
-    write(section(&[&records[..], &memo].concat()));
-    assert_refused(&input, &dir, "memos");
-
-    let name: Vec<u8> = "Walrusson"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let mut hidden = section(&records);
-    let crc = hidden.len().next_multiple_of(16) - 32;
-    // In the zeros after the CRC-32, then after the size.
-    hidden[crc + 4..crc + 12].copy_from_slice(&name[..8]);
-    for (case, plain) in [
-        ("a name between the CRC-32 and size", hidden),
-        (
-            "a name after the size",
-            [section(&records), name.clone()].concat(),
-        ),
+#[test]
+fn unreadable_manifest_is_reported_by_info_after_archive_read_error() {
+    let dir = workdir("manifest-crc");
+    let input = dir.join("in.hwpx");
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let manifest = b"<manifest fixture='crc-check'/>";
+    for (name, payload) in [
+        ("mimetype", b"application/hwp+zip".as_slice()),
+        ("version.xml", b"<version/>".as_slice()),
+        ("META-INF/manifest.xml", manifest.as_slice()),
     ] {
-        write(plain);
-        eprintln!("case: {case}");
-        assert_unreadable(&input, &dir);
+        zip.start_file(name, options).unwrap();
+        zip.write_all(payload).unwrap();
+    }
+    let mut bytes = zip.finish().unwrap().into_inner();
+    let at = bytes
+        .windows(manifest.len())
+        .position(|window| window == manifest)
+        .unwrap();
+    // Keep the listed entry and its size intact, but cause its CRC check to fail on read.
+    bytes[at + 1] = b'M';
+    std::fs::write(&input, bytes).unwrap();
+    let mut package = hwpx::HwpxPackage::open(&input).unwrap();
+    assert!(matches!(
+        package.read_entry("META-INF/manifest.xml"),
+        Err(error) if !matches!(error, hwpx::HwpxError::EntryNotFound(_))
+    ));
+    drop(package);
+    assert_protected(
+        &input,
+        &dir.join("out.hwpx"),
+        json!({
+            "writable": false, "reasons": [], "unclassified": ["malformed_manifest"]
+        }),
+    );
+}
+
+fn assert_protected(input: &Path, output: &Path, expected: Value) {
+    let original = std::fs::read(input).unwrap();
+    let info = ok(
+        ahwp(&["info".as_ref(), input.as_ref(), "--json".as_ref()]),
+        "info",
+    );
+    let info: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info["protection"], expected);
+    for flags in [
+        &["--metadata-only"][..],
+        &["--metadata-only", "--dry-run"][..],
+    ] {
+        let (run, report) = redact(input, output, flags);
+        assert!(!run.status.success());
+        assert!(String::from_utf8_lossy(&run.stderr).contains("HWP_DOCUMENT_NOT_WRITABLE"));
+        assert_eq!(report["protection"], expected);
+        assert_eq!(report["refusal"]["code"], "HWP_DOCUMENT_NOT_WRITABLE");
+        assert!(!output.exists());
+        assert_eq!(std::fs::read(input).unwrap(), original);
     }
 }
 

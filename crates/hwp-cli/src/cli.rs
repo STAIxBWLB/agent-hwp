@@ -70,7 +70,7 @@ pub enum Cmd {
     Info {
         /// Target HWP/HWPX file
         file: PathBuf,
-        /// Print as JSON
+        /// Print as JSON, including the HWP/HWPX protection rewrite verdict
         #[arg(long)]
         json: bool,
         /// Also parse the body and report table placement counts (tables/inline/floating).
@@ -553,7 +553,8 @@ pub enum Cmd {
     /// Mask personal information (resident registration, phone, email, card, account,
     /// passport and driver's license numbers) in place, keeping every character count and
     /// separator so layout does not move. The output keeps the input format; the report and
-    /// stderr never contain a matched value. A run with nothing to mask publishes a verified copy
+    /// stderr never contain a matched value. A run with nothing to mask publishes a verified copy.
+    /// Every mode, including --dry-run, refuses a protected input with HWP_DOCUMENT_NOT_WRITABLE
     Redact {
         /// Input .hwp/.hwpx file
         input: PathBuf,
@@ -574,7 +575,7 @@ pub enum Cmd {
         /// column header; false masks every account-shaped number
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         strict_accounts: bool,
-        /// Write the content-free hwp-redact-report-v1 JSON to this path
+        /// Write the content-free hwp-redact-report-v1 JSON, including the protection verdict
         #[arg(long)]
         report: Option<PathBuf>,
         /// Detect, write and verify a staged output without publishing it; prints the report

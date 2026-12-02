@@ -115,7 +115,11 @@ pub const KO: &[(&str, &str, &str)] = &[
     // info
     ("info", "", "파일 정보 표시: 포맷/버전/속성/스트림 목록"),
     ("info", "file", "대상 HWP/HWPX 파일"),
-    ("info", "json", "JSON으로 출력"),
+    (
+        "info",
+        "json",
+        "HWP/HWPX 문서 보호에 따른 다시 쓰기 가능 여부를 포함해 JSON으로 출력",
+    ),
     (
         "info",
         "body_stats",
@@ -822,7 +826,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "redact",
         "",
-        "개인정보(주민등록번호·전화·이메일·카드·계좌·여권·운전면허번호)를 글자 수와 구분자를 그대로 둔 채 마스킹 — 레이아웃이 움직이지 않음. 출력은 입력과 같은 형식이며 보고서와 stderr에는 검출 값이 절대 들어가지 않음. 마스킹할 값이 없으면 검증된 사본을 게시",
+        "개인정보(주민등록번호·전화·이메일·카드·계좌·여권·운전면허번호)를 글자 수와 구분자를 그대로 둔 채 마스킹 — 레이아웃이 움직이지 않음. 출력은 입력과 같은 형식이며 보고서와 stderr에는 검출 값이 절대 들어가지 않음. 마스킹할 값이 없으면 검증된 사본을 게시. --dry-run을 포함한 모든 모드에서 보호된 입력은 HWP_DOCUMENT_NOT_WRITABLE로 거부",
     ),
     ("redact", "input", "입력 .hwp/.hwpx 파일"),
     ("redact", "output", "출력 경로 (입력과 같은 형식)"),
@@ -849,7 +853,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "redact",
         "report",
-        "검출 값이 없는 hwp-redact-report-v1 JSON을 이 경로에 기록",
+        "다시 쓰기 가능 여부를 포함한 검출 값 없는 hwp-redact-report-v1 JSON을 기록",
     ),
     (
         "redact",

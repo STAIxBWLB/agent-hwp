@@ -504,6 +504,111 @@ impl HwpxPackage {
         }
     }
 
+    /// Checks archive and manifest protection without reading the document body.
+    pub fn protection(&mut self) -> Result<hwp_model::protection::Protection> {
+        let mut verdict = hwp_model::protection::Protection::default();
+        if self.entries.iter().any(|entry| {
+            let name = entry.name.to_ascii_lowercase();
+            name.strip_prefix("meta-inf/")
+                .is_some_and(|path| signature_marker(path.as_bytes()))
+        }) {
+            verdict.unclassified.push("signature_entry");
+        }
+        const MANIFEST: &str = "META-INF/manifest.xml";
+        if !self.entries.iter().any(|entry| entry.name == MANIFEST) {
+            return Ok(verdict);
+        }
+        // read_entry can report EntryNotFound for a listed entry ZIP cannot open.
+        // Only the directory check above establishes that the manifest is absent.
+        let Some(manifest) = self
+            .read_entry(MANIFEST)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            verdict.unclassified.push("malformed_manifest");
+            return Ok(verdict);
+        };
+        let mut reader = quick_xml::reader::NsReader::from_str(&manifest);
+        let mut encrypted = false;
+        let mut signed = false;
+        let mut unknown = false;
+        let mut valid = true;
+        let mut roots = 0;
+        let mut depth = 0;
+        loop {
+            let (namespace, event) = match reader.read_resolved_event() {
+                Ok(event) => event,
+                Err(_) => {
+                    valid = false;
+                    break;
+                }
+            };
+            match event {
+                Event::Start(ref e) | Event::Empty(ref e) => {
+                    let name = e.local_name();
+                    let name = name.as_ref().as_bytes();
+                    if depth == 0 {
+                        roots += 1;
+                        valid &= name == b"manifest";
+                    }
+                    if matches!(event, Event::Start(_)) {
+                        depth += 1;
+                    }
+                    encrypted |= name == b"encryption-data";
+                    let is_signature = name == b"Signature";
+                    let standard_signature = is_signature
+                        && matches!(namespace, quick_xml::name::ResolveResult::Bound(ns)
+                            if ns.as_ref() == "http://www.w3.org/2000/09/xmldsig#");
+                    signed |= standard_signature;
+                    unknown |= !standard_signature && signature_marker(name);
+                    for attribute in e.attributes() {
+                        match attribute {
+                            Ok(attribute) => {
+                                let key = attribute.key.local_name();
+                                let key = key.as_ref();
+                                unknown |= signature_marker(key.as_bytes());
+                                match attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                {
+                                    Ok(value) if key == "full-path" || key == "href" => {
+                                        let name = value.to_ascii_lowercase();
+                                        unknown |= name
+                                            .strip_prefix("meta-inf/")
+                                            .is_some_and(|path| signature_marker(path.as_bytes()));
+                                    }
+                                    Ok(value) => unknown |= signature_marker(value.as_bytes()),
+                                    Err(_) => valid = false,
+                                }
+                            }
+                            Err(_) => valid = false,
+                        }
+                    }
+                }
+                Event::End(_) if depth > 0 => depth -= 1,
+                Event::End(_) => valid = false,
+                Event::DocType(_) => valid = false,
+                Event::CData(_) | Event::GeneralRef(_) if depth == 0 => valid = false,
+                Event::Text(e) if depth == 0 => {
+                    valid &= e.as_ref().bytes().all(|byte| byte.is_ascii_whitespace());
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if encrypted {
+            verdict.reasons.push("encrypted");
+        }
+        if signed {
+            verdict.reasons.push("signed");
+        }
+        if unknown {
+            verdict.unclassified.push("signature_manifest");
+        }
+        if !valid || roots != 1 || depth != 0 {
+            verdict.unclassified.push("malformed_manifest");
+        }
+        Ok(verdict)
+    }
+
     pub fn check_body_readable(&mut self) -> Result<()> {
         if self.has_encryption_marker()? {
             Err(HwpxError::Encrypted)
@@ -556,6 +661,14 @@ impl HwpxPackage {
         });
         Ok(v)
     }
+}
+
+fn signature_marker(bytes: &[u8]) -> bool {
+    [b"signature".as_slice(), b"seal"].iter().any(|marker| {
+        bytes
+            .windows(marker.len())
+            .any(|word| word.eq_ignore_ascii_case(marker))
+    })
 }
 
 fn validate_protected_ciphertext_read(
@@ -1122,6 +1235,77 @@ mod tests {
     const MIMETYPE_ENTRY: &str = "mimetype";
 
     const ENCRYPTED_MANIFEST: &str = r##"<?xml version="1.0" encoding="UTF-8"?><odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><odf:file-entry full-path="Contents/header.xml" media-type="application/xml" size="1"><odf:encryption-data checksum-type="...sha256-1k" checksum="..."><odf:algorithm algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc"/></odf:encryption-data></odf:file-entry></odf:manifest>"##;
+
+    #[test]
+    fn unreadable_manifest_is_classified_when_listed_but_encrypted() {
+        let path = temp_file("encrypted_manifest_entry");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        zip.start_file(MIMETYPE_ENTRY, options).unwrap();
+        zip.write_all(MIMETYPE.as_bytes()).unwrap();
+        zip.start_file(
+            "META-INF/manifest.xml",
+            options.with_aes_encryption(zip::AesMode::Aes128, "fixture"),
+        )
+        .unwrap();
+        zip.write_all(b"<manifest/>").unwrap();
+        zip.finish().unwrap();
+
+        let mut package = HwpxPackage::open(&path).unwrap();
+        assert!(matches!(
+            package.read_entry("META-INF/manifest.xml"),
+            Err(HwpxError::EntryNotFound(_))
+        ));
+        let verdict = package.protection().unwrap();
+        drop(package);
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            !verdict.writable(),
+            "a listed manifest could not be inspected"
+        );
+        assert_eq!(verdict.unclassified, ["malformed_manifest"]);
+    }
+
+    #[test]
+    fn rewrite_protection_classifies_manifest_signals() {
+        let cases: &[(&[u8], &[&str], &[&str])] = &[
+            (ENCRYPTED_MANIFEST.as_bytes(), &["encrypted"], &[]),
+            (
+                br#"<manifest xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:Signature/></manifest>"#,
+                &["signed"],
+                &[],
+            ),
+            (
+                br#"<manifest><file-entry full-path="META-INF/signatures.xml"/></manifest>"#,
+                &[],
+                &["signature_manifest"],
+            ),
+            (
+                br#"<manifest><!-- signature --><file-entry full-path="BinData/signature.png"/></manifest>"#,
+                &[],
+                &[],
+            ),
+            (b"<manifest><other/>", &[], &["malformed_manifest"]),
+        ];
+        for &(manifest, reasons, unclassified) in cases {
+            let path = temp_file("rewrite_protection");
+            write_zip(
+                &path,
+                &[
+                    (MIMETYPE_ENTRY, MIMETYPE.as_bytes()),
+                    ("META-INF/manifest.xml", manifest),
+                ],
+            );
+            let verdict = HwpxPackage::open(&path).unwrap().protection().unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(verdict.reasons, reasons);
+            assert_eq!(verdict.unclassified, unclassified);
+            assert_eq!(
+                verdict.writable(),
+                reasons.is_empty() && unclassified.is_empty()
+            );
+        }
+    }
 
     #[test]
     fn manifest_with_an_encryption_element_refuses() {

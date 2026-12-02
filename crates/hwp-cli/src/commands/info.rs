@@ -68,6 +68,7 @@ pub fn info_json(path: &Path) -> anyhow::Result<Value> {
                 "compressed": header.is_compressed(),
                 "encrypted": header.is_encrypted(),
                 "distribution": header.is_distribution(),
+                "protection": super::protection::json(&header.protection()),
                 "sections": container.body_sections().len(),
                 "metadata": metadata_json(&read_metadata(path, FileFormat::Hwp5)),
                 "streams": streams.iter().map(|s| json!({
@@ -81,11 +82,13 @@ pub fn info_json(path: &Path) -> anyhow::Result<Value> {
             let version = pkg.version_info()?;
             let entries = pkg.entries()?;
             let sections = pkg.section_entries()?;
+            let protection = super::protection::json(&pkg.protection()?);
             Ok(json!({
                 "file": path.display().to_string(),
                 "format": "hwpx",
                 "version": version.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
                 "sections": sections.len(),
+                "protection": protection,
                 "metadata": metadata_json(&read_metadata(path, FileFormat::Hwpx)),
                 "entries": entries.iter().map(|e| json!({
                     "name": e.name,

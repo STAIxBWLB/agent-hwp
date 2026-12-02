@@ -141,6 +141,10 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
   `--exclude`/`--strict-accounts`로 안내합니다. `hwp-redact-report-v1` 보고서와 stderr에는 검출
   값이 절대 들어가지 않습니다. 그림 픽셀은 검사하지 않습니다. 문서
   정보는 다음 옵션을 줄 때만 처리합니다.
+  `ahwp info --json` 또는 redact 보고서의 `protection`에서 `writable`, `reasons`,
+  `unclassified`를 확인합니다. `writable`이 false면 작업을 중단합니다. 보호되었거나
+  보호 신호를 분류할 수 없는 입력은 `--dry-run`에서도 `HWP_DOCUMENT_NOT_WRITABLE`로
+  거부됩니다. 원본을 보존하고 보호되지 않은 사본을 받으세요.
   - `--metadata`는 작성자와 마지막 저장자도 지우고 제목·주제·키워드·설명을 마스킹합니다.
     `--metadata-only`는 이 작업만 하고 본문은 그대로 두므로 본문과 미리보기의 개인정보는 남습니다.
   - 날짜와 프로그램 이름 등 나머지 저장된 항목은 그대로 둡니다. 이런 항목이나 제목·주제·

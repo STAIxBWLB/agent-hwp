@@ -242,6 +242,29 @@ impl FileHeader {
         Ok(())
     }
 
+    /// Rewrite protection, in GATE-02 order, followed by the distribution restriction.
+    pub fn protection(&self) -> hwp_model::protection::Protection {
+        let reasons = [
+            (self.is_encrypted(), "encrypted"),
+            (self.is_cert_encrypted(), "cert_encrypted"),
+            (self.is_cert_drm(), "cert_drm"),
+            (self.is_drm(), "drm"),
+            (self.has_signature(), "signed"),
+            (self.is_distribution(), "distribution"),
+        ]
+        .into_iter()
+        .filter_map(|(set, code)| set.then_some(code))
+        .collect();
+        let unclassified = (self.attributes & attr::SIGNATURE_SPARE != 0)
+            .then_some("signature_spare")
+            .into_iter()
+            .collect();
+        hwp_model::protection::Protection {
+            reasons,
+            unclassified,
+        }
+    }
+
     /// 사람이 읽을 수 있는 속성 플래그 이름 목록 (`hwp info`용).
     pub fn attribute_names(&self) -> Vec<&'static str> {
         const TABLE: &[(u32, &str)] = &[
@@ -291,6 +314,35 @@ mod tests {
         let mut data = 표본_헤더();
         data[36..40].copy_from_slice(&attributes.to_le_bytes());
         data
+    }
+
+    #[test]
+    fn rewrite_protection_uses_gate_order_and_refuses_distribution() {
+        let cases = [
+            (attr::ENCRYPTED, "encrypted"),
+            (attr::CERT_ENCRYPTED, "cert_encrypted"),
+            (attr::CERT_DRM, "cert_drm"),
+            (attr::DRM, "drm"),
+            (attr::HAS_SIGNATURE, "signed"),
+            (attr::DISTRIBUTION, "distribution"),
+        ];
+        for (bit, reason) in cases {
+            let header = FileHeader::parse(&표본_헤더_속성(bit)).unwrap();
+            let protection = header.protection();
+            assert!(!protection.writable());
+            assert_eq!(protection.reasons, [reason]);
+        }
+        let all = cases.iter().fold(0, |bits, (bit, _)| bits | bit);
+        let header = FileHeader::parse(&표본_헤더_속성(all)).unwrap();
+        assert_eq!(header.protection().reasons, cases.map(|(_, code)| code));
+        let spare = FileHeader::parse(&표본_헤더_속성(attr::SIGNATURE_SPARE)).unwrap();
+        assert_eq!(spare.protection().unclassified, ["signature_spare"]);
+        assert!(
+            FileHeader::parse(&표본_헤더_속성(0))
+                .unwrap()
+                .protection()
+                .writable()
+        );
     }
 
     #[test]

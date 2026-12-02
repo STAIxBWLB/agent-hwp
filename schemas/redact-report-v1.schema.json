@@ -43,6 +43,26 @@
     },
     "total": { "type": "integer", "minimum": 0 },
     "hits": { "type": "array", "items": { "$ref": "#/$defs/hit" } },
+    "protection": {
+      "description": "The input container's rewrite verdict, also returned by info --json.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["writable", "reasons", "unclassified"],
+      "properties": {
+        "writable": { "type": "boolean" },
+        "reasons": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+        "unclassified": { "type": "array", "uniqueItems": true, "items": { "type": "string" } }
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "const": "HWP_DOCUMENT_NOT_WRITABLE" },
+        "message": { "type": "string" }
+      }
+    },
     "raw_record_hits": {
       "description": "Masks applied inside HWP5 raw-backed control records (text boxes, headers, footers, notes, fields nested in them). The same values are mirrored in the control's modeled paragraphs and already appear in hits, counts and total, so this number is not added to them: it records that the bytes the writer emits were masked too.",
       "type": "integer",

@@ -47,7 +47,7 @@ Show file information: format, version, properties and stream list
 | Argument/flag | Value | Default | Description |
 |---|---|---|---|
 | `<FILE>` |  |  | Target HWP/HWPX file |
-| `--json` |  |  | Print as JSON |
+| `--json` |  |  | Print as JSON, including the HWP/HWPX protection rewrite verdict |
 | `--body-stats` |  |  | Also parse the body and report table placement counts (tables/inline/floating). Off by default: plain info works on files whose body no longer parses |
 
 ## `ahwp cat`
@@ -377,7 +377,7 @@ Structural validation (mimetype, required entries, XML parsing); exit code 0 whe
 
 ## `ahwp redact`
 
-Mask personal information (resident registration, phone, email, card, account, passport and driver's license numbers) in place, keeping every character count and separator so layout does not move. The output keeps the input format; the report and stderr never contain a matched value. A run with nothing to mask publishes a verified copy
+Mask personal information (resident registration, phone, email, card, account, passport and driver's license numbers) in place, keeping every character count and separator so layout does not move. The output keeps the input format; the report and stderr never contain a matched value. A run with nothing to mask publishes a verified copy. Every mode, including --dry-run, refuses a protected input with HWP_DOCUMENT_NOT_WRITABLE
 
 **Usage:** `ahwp redact [OPTIONS] --output <OUTPUT> <INPUT>`
 
@@ -389,7 +389,7 @@ Mask personal information (resident registration, phone, email, card, account, p
 | `--exclude` | `<EXCLUDE>` |  | Skip these categories (comma-separated or repeated) (repeatable) |
 | `--mask-char` | `<MASK_CHAR>` | `*` | Mask character: one BMP character that is not a letter, digit, space or separator |
 | `--strict-accounts` | `true` \| `false` | `true` | Account numbers need a bank or account label in the same paragraph, table row or column header; false masks every account-shaped number |
-| `--report` | `<REPORT>` |  | Write the content-free hwp-redact-report-v1 JSON to this path |
+| `--report` | `<REPORT>` |  | Write the content-free hwp-redact-report-v1 JSON, including the protection verdict |
 | `--dry-run` |  |  | Detect, write and verify a staged output without publishing it; prints the report to stdout unless --report is given |
 | `--verify` |  |  | Also re-read the output and compare it with the masked document |
 | `--metadata` |  |  | Also clear the author and last saver, and mask the title, subject, keywords and description. Every other stored property stays, and so does a name in those text properties. Refuses a file with memos, change-tracking authors or document history, or with properties stored in a form this version doesn't recognize |
