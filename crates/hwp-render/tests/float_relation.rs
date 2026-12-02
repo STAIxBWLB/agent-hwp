@@ -2429,6 +2429,123 @@ fn main_q8_a_text_box_with_an_unsized_inline_equation_keeps_the_fallback() {
     );
 }
 
+/// A switched section like `assert_switch_keeps_the_fallback`, with paragraph 2 holding
+/// `controls`. Whether anything is drawn in the right column, which tells the measured path
+/// from the fallback.
+fn switch_draws_in_the_right_column(controls: Vec<Control>) -> bool {
+    let mut doc = switched(120, || {
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true))
+    });
+    doc.sections[0].paragraphs[2].controls = controls;
+    let right = right_column_left(&doc);
+    item_origins(&doc).iter().any(|&(x, _)| x >= right - 0.02)
+}
+
+#[test]
+fn main_q8_f2_alone_keeps_the_fallback() {
+    // #734: design row F2 is the only refusal here. Paragraph 2 holds an eligible text box and,
+    // after it, a SQUARE picture. Pictures pass the per-control check, and the text box passes
+    // `b20_switch_object`, but a laid object after a B20 object keeps the whole paragraph at
+    // main (F2), so the section keeps the fallback.
+    let text_box = || Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true));
+    let square = || {
+        Control::Picture(picture(placement(
+            (PAGE, START),
+            (PAGE, START),
+            TextWrap::Square,
+        )))
+    };
+    assert!(
+        !switch_draws_in_the_right_column(vec![text_box(), square()]),
+        "main: a text box followed by a SQUARE picture in one paragraph (F2) keeps the fallback"
+    );
+    // The same two objects in the other order are not mixed after B20, so the switch stays
+    // measured: F2, not either control alone, is what decides above.
+    assert!(
+        switch_draws_in_the_right_column(vec![square(), text_box()]),
+        "Q8: a SQUARE picture before a text box is not F2 and keeps the measured switch"
+    );
+}
+
+/// A switched section whose odd paragraphs after the switch hold a front picture probe at
+/// PARA T / PARA L 10,10 (a B20 picture: it takes no flow room, and it marks where its
+/// paragraph starts) and whose even ones hold `object`, or nothing when `None`. The probes'
+/// boxes (page, x, y), in order.
+fn probe_boxes(object: Option<fn() -> Control>) -> Vec<(usize, f32, f32)> {
+    let mut doc = switched(120, || {
+        Control::Picture(front((PARA_V, START), (PARA_H, START)))
+    });
+    for (index, para) in doc.sections[0].paragraphs.iter_mut().enumerate().skip(2) {
+        if index % 2 == 0 {
+            para.controls = object.map(|o| vec![o()]).unwrap_or_default();
+        }
+    }
+    images(&layout(&doc))
+        .iter()
+        .map(|i| (i.0, i.2, i.3))
+        .collect()
+}
+
+#[test]
+fn q8_switch_objects_take_no_flow_room() {
+    // #734, round 6 R6-1: a floating shape or text box after the switch takes no room in the
+    // two-column flow, so every paragraph (both columns, every page) starts where it does with
+    // no objects at all. The probes are pictures and the objects draw no image, so every image
+    // is a probe.
+    let want = probe_boxes(None);
+    assert!(
+        want.len() > 50,
+        "the bare section draws its probes: {}",
+        want.len()
+    );
+    for (kind, object) in [
+        (
+            "HWP5 shape",
+            (|| Control::Generic(hwp5_gso(SV, SH, W_BEHIND, false))) as fn() -> Control,
+        ),
+        ("HWPX shape", || {
+            Control::Generic(hwpx_shape(SV, SH, TextWrap::InFrontOfText, false))
+        }),
+        ("HWP5 text box", || {
+            Control::Generic(hwp5_gso(SV, SH, W_FRONT, true))
+        }),
+    ] {
+        let got = probe_boxes(Some(object));
+        let moved: Vec<_> = want
+            .iter()
+            .zip(&got)
+            .filter(|(w, g)| w.0 != g.0 || !close_to((w.1, w.2), (g.1, g.2)))
+            .take(3)
+            .collect();
+        assert!(
+            got.len() == want.len() && moved.is_empty(),
+            "Q8 {kind}: the objects took flow room ({} vs {} probes, first moved {moved:?})",
+            got.len(),
+            want.len()
+        );
+    }
+}
+
+#[test]
+fn q8_switch_object_origin_is_the_right_column_plus_its_offset() {
+    // #734, round 6 R6-2: a shape in the right column draws its rectangle at the right
+    // column's left edge (309.0 on the probe) plus its 10 pt offset, at the page top plus 10,
+    // for COLUMN L and for PARA L (the paragraph starts at the column edge).
+    for (rel, horz) in [("COLUMN", (COLUMN, START)), ("PARA", (PARA_H, START))] {
+        let doc = switched(120, || {
+            Control::Generic(hwp5_gso(SV, horz, W_BEHIND, false))
+        });
+        let f = frames(&doc);
+        let want = (right_column_left(&doc) + 10.0, f.top + 10.0);
+        let starts = path_starts(&doc);
+        assert!(
+            starts.iter().any(|&p| close_to(p, want)),
+            "Q8 {rel}: no rectangle at the right column + 10 ({want:?}): {:?}",
+            &starts[..starts.len().min(6)]
+        );
+    }
+}
+
 #[test]
 fn b3_q9_uses_the_measured_grid() {
     // A 30 pt stored row that grows to hold its 56.7 pt marker: the stored height would fit
