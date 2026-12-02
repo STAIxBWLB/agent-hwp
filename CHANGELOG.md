@@ -34,7 +34,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table no longer pushes the text after it. After a measured one-to-two column switch, text
   boxes, shapes and equations anchored in the right column take the same placement, while a
   section with a floating table there keeps the previous layout. Positions and page breaks
-  can differ from 2.2.0; each entry below names its fallbacks
+  can differ from 2.2.0; rule B23 in `docs/design/07-hangul-compat-rules.md` lists its fallbacks
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
   [#726](https://github.com/STAIxBWLB/agent-hwp/issues/726)).
 - JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
