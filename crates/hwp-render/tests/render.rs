@@ -5517,3 +5517,74 @@ fn attached_table_move_keeps_an_earlier_table_inside_the_fragment() {
         y + h
     );
 }
+
+/// #723: a fragment whose line paints nothing saves an insertion point equal to the first item
+/// of the table opened after it. The fill drawn there at the page break still belongs to the
+/// paragraph: the table's segment box is its row grid and the paragraph's box holds the fill.
+#[test]
+fn attached_table_split_keeps_the_fill_with_a_host_that_painted_nothing() {
+    use hwp_model::{Control, HwpChar, HwpUnit};
+    use hwp_render::display::Item;
+    use hwp_render::segment_map::kind;
+
+    let (mut doc, _) = table_split_document(1, 2, None);
+    // One space: a text line (so not a table-only anchor) that draws no display item.
+    doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text(' ')];
+    // Narrower than the fill, so a fill inside the table's range would widen its box.
+    let Some(Control::Table(table)) = doc.sections[0].paragraphs[1].controls.last_mut() else {
+        unreachable!("table_split_document pushes the table last")
+    };
+    for cell in &mut table.cells {
+        cell.width = HwpUnit(5000);
+    }
+    let (list, map) = hwp_render::layout::layout_document_with_segments(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let fill = background_slices(&list)
+        .into_iter()
+        .find(|s| s.0 == 1)
+        .expect("the host's split page draws its fill");
+    let grid = list.pages[1]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: TABLE_FILL,
+            } => Some((*x, *y, x + w, y + h)),
+            _ => None,
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .expect("setup: the table's first row on the split page");
+    let table_box = map
+        .page(1)
+        .find(|row| row.kind == kind::TABLE)
+        .and_then(|row| row.bbox)
+        .expect("the table has a segment on the split page");
+    assert!(
+        grid.2 - grid.0 < 100.0,
+        "setup: the table is narrow ({grid:?})"
+    );
+    assert!(
+        (table_box.x0 - grid.0).abs() < 0.6
+            && (table_box.x1 - grid.2).abs() < 0.6
+            && (table_box.y0 - grid.1).abs() < 0.6
+            && (table_box.y1 - grid.3).abs() < 0.6,
+        "the table's segment box {table_box:?} is its row grid {grid:?}, not the fill {fill:?}"
+    );
+    let para_box = map
+        .page(1)
+        .filter(|row| row.kind == kind::PARA)
+        .filter_map(|row| row.bbox)
+        .find(|b| b.y0 <= fill.2 + 0.01 && b.y1 + 0.01 >= fill.2 + fill.4)
+        .map(|_| ());
+    assert!(
+        para_box.is_some(),
+        "a paragraph row holds the fill {fill:?}"
+    );
+}

@@ -2636,7 +2636,9 @@ impl TableSplitCtx<'_, '_> {
                 false,
                 warnings,
             );
-            rec.items_inserted(slice.insert, inserted);
+            // The fill belongs to the paragraph even when its insertion point is also the open
+            // table's first item (the fragment's lines painted nothing).
+            rec.items_inserted_for(slice.owner, slice.insert, inserted);
             self.layers.bg_inserted(slice.insert, inserted);
             // The border paths are appended after the open table's own items. Attached to the
             // paragraph, they are a hole in the table's range (`SegmentRecorder::resolve`).

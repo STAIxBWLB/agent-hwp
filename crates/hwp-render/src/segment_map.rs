@@ -722,17 +722,31 @@ impl SegmentRecorder {
     /// - a closed span's `start_item` shifts on equality, because an insert at its first index
     ///   pushes the whole span right.
     pub(crate) fn items_inserted(&mut self, at: usize, count: usize) {
+        self.items_inserted_for(None, at, count);
+    }
+
+    /// [`Self::items_inserted`] for an insert that belongs to the open span `owner` rather than
+    /// to the innermost one (#723: a paragraph's background fragment drawn while one of its
+    /// tables is open). A span opened inside `owner` at exactly `at` starts after the insert,
+    /// so it shifts on equality too; `owner` and the spans around it keep the usual rule.
+    pub(crate) fn items_inserted_for(&mut self, owner: Option<usize>, at: usize, count: usize) {
         if !self.enabled || count == 0 {
             return;
         }
         let page = self.page;
+        let inside = |uid: usize| owner.is_some_and(|owner| uid > owner);
         // `chars_from` is a start-side index and shifts under the same comparison as
         // `start_item`.
         for open in &mut self.open {
-            if open.start_page == page && open.start_item > at {
+            let nested = inside(open.uid);
+            if open.start_page == page
+                && (open.start_item > at || (nested && open.start_item == at))
+            {
                 open.start_item += count;
             }
-            if open.start_page == page && open.chars_from > at {
+            if open.start_page == page
+                && (open.chars_from > at || (nested && open.chars_from == at))
+            {
                 open.chars_from += count;
             }
         }
