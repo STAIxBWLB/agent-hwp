@@ -4628,10 +4628,34 @@ fn 예산이_끊긴_폴백_문단은_빈_쪽을_만들지_않는다() {
     );
 }
 
+fn test_column_def(count: u16, gap: i32) -> hwp_model::Control {
+    use hwp_model::{ColumnDef, Control, GenericControl};
+    Control::Generic(GenericControl {
+        ctrl_id: *b"cold",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: Some(ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap,
+            widths: Vec::new(),
+            divider: None,
+        }),
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    })
+}
+
 fn assert_two_column_body_transition(cached: bool) {
-    use hwp_model::{
-        BorderFill, ColumnDef, Control, GenericControl, HwpUnit, LineSeg, ParaShapeId, Paragraph,
-    };
+    use hwp_model::{BorderFill, Control, HwpUnit, LineSeg, ParaShapeId, Paragraph};
     use hwp_render::display::Item;
 
     const LEFT: u32 = 0x00a0_4010;
@@ -4639,30 +4663,6 @@ fn assert_two_column_body_transition(cached: bool) {
     const GAP: i32 = 2268;
     let mut doc = hwp_convert::from_markdown("Preface\n\nLeft\n\nRight\n");
     let paragraphs = &mut doc.sections[0].paragraphs;
-    let column_def = |count| {
-        Control::Generic(GenericControl {
-            ctrl_id: *b"cold",
-            data: Vec::new(),
-            paragraph_lists: Vec::new(),
-            extras: Vec::new(),
-            raw_children: Vec::new(),
-            gso_shapes: Vec::new(),
-            equation: None,
-            column_def: Some(ColumnDef {
-                count,
-                kind: 0,
-                direction: 0,
-                same_width: true,
-                gap: if count == 1 { 0 } else { GAP },
-                widths: Vec::new(),
-                divider: None,
-            }),
-            caption: None,
-            hwpx_raw_xml: None,
-            chart: None,
-            container_box: None,
-        })
-    };
     let page = paragraphs[0]
         .controls
         .iter_mut()
@@ -4680,9 +4680,9 @@ fn assert_two_column_body_transition(cached: bool) {
     );
     let body_width = page.width.0 - page.margin_left.0 - page.margin_right.0;
     let right_x = (page.margin_left.0 + (body_width + GAP) / 2) as f32 / 100.0;
-    paragraphs[0].controls.push(column_def(1));
+    paragraphs[0].controls.push(test_column_def(1, 0));
     paragraphs[1].header.break_type = 0x04;
-    paragraphs[1].controls.push(column_def(2));
+    paragraphs[1].controls.push(test_column_def(2, GAP));
     for (index, color) in [(1, LEFT), (2, RIGHT)] {
         let mut shape = doc.header.para_shapes[paragraphs[index].para_shape.0 as usize].clone();
         shape.spacing_top = 0;
@@ -4747,4 +4747,267 @@ fn body_column_transition_uses_the_right_column() {
 #[test]
 fn saved_column_reset_uses_the_right_column() {
     assert_two_column_body_transition(true);
+}
+
+const FRAGMENT_FILL: u32 = 0x00a0_4010;
+const FRAGMENT_TOP: u32 = 0x0000_00ff;
+const FRAGMENT_BOTTOM: u32 = 0x00ff_0000;
+
+struct FragmentGeometry {
+    left: f32,
+    top: f32,
+    width: f32,
+    gap: f32,
+}
+
+fn cacheless_background_document(two_columns: bool) -> (hwp_model::Document, FragmentGeometry) {
+    use hwp_model::{
+        BorderFill, BorderLine, Control, HwpChar, HwpUnit, TabDef, TabItem, ctrl_char,
+    };
+    const GAP: i32 = 2268;
+    let mut doc = hwp_convert::from_markdown("Preface\n\nFragment\n");
+    let paragraphs = &mut doc.sections[0].paragraphs;
+    let page_def = paragraphs[0]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::SectionDef(section) => section.page.as_mut(),
+            _ => None,
+        })
+        .expect("body page geometry");
+    let top = page_def.margin_top.0 + page_def.margin_header.0;
+    page_def.height = HwpUnit(top + 7000 + page_def.margin_bottom.0 + page_def.margin_footer.0);
+    let left = page_def.margin_left.0 as f32 / 100.0;
+    let body_width =
+        (page_def.width.0 - page_def.margin_left.0 - page_def.margin_right.0) as f32 / 100.0;
+    let top = top as f32 / 100.0;
+    let gap = GAP as f32 / 100.0;
+    let width = if two_columns {
+        (body_width - gap) / 2.0
+    } else {
+        body_width
+    };
+    if two_columns {
+        paragraphs[0].controls.push(test_column_def(1, 0));
+        paragraphs[1].controls.push(test_column_def(2, GAP));
+    }
+    let paragraph = &mut paragraphs[1];
+    paragraph.header.break_type = 0x04;
+    paragraph.line_segs.clear();
+    // Each line paints a tab leader without any font. Five fixed-height lines
+    // split 3 + 2 in the 70 pt body.
+    paragraph.chars.clear();
+    for i in 0..5 {
+        if i > 0 {
+            paragraph
+                .chars
+                .push(HwpChar::CharCtrl(ctrl_char::LINE_BREAK));
+        }
+        paragraph.chars.push(HwpChar::InlineCtrl {
+            code: ctrl_char::TAB,
+            payload: vec![0; 12],
+        });
+    }
+    doc.header.tab_stops = vec![TabDef {
+        attr: 0,
+        items: vec![TabItem {
+            pos: 3000,
+            kind: 0,
+            fill: 3,
+        }],
+    }];
+    let mut sides = [BorderLine::default(); 4];
+    sides[2] = BorderLine {
+        line_type: 1,
+        width: 1,
+        color: FRAGMENT_TOP,
+    };
+    sides[3] = BorderLine {
+        line_type: 1,
+        width: 1,
+        color: FRAGMENT_BOTTOM,
+    };
+    doc.header.border_fills.push(BorderFill {
+        bg_color: Some(FRAGMENT_FILL),
+        sides,
+        fill_type: 1,
+        ..Default::default()
+    });
+    let shape = &mut doc.header.para_shapes[paragraph.para_shape.0 as usize];
+    shape.border_fill_id = doc.header.border_fills.len() as u16;
+    shape.tab_def_id = 0;
+    shape.spacing_top = 400;
+    shape.spacing_bottom = 0;
+    shape.line_spacing_type = 1;
+    shape.line_spacing = 4000;
+    (
+        doc,
+        FragmentGeometry {
+            left,
+            top,
+            width,
+            gap,
+        },
+    )
+}
+
+fn assert_cacheless_background_slices(two_columns: bool) {
+    use hwp_render::display::Item;
+
+    let (
+        doc,
+        FragmentGeometry {
+            left,
+            top,
+            width,
+            gap,
+        },
+    ) = cacheless_background_document(two_columns);
+    // The preface may share the shape. Keep its page outside the slice assertions.
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let mut slices: Vec<_> = list
+        .pages
+        .iter()
+        .enumerate()
+        .skip(1)
+        .flat_map(|(page, list)| {
+            list.items.iter().filter_map(move |item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: FRAGMENT_FILL,
+                } => Some((page, *x, *y, *w, *h)),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(
+        slices.len(),
+        2,
+        "both cacheless fragments must draw a background slice: {slices:?}"
+    );
+    slices.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let second_page = if two_columns { 1 } else { 2 };
+    let second_x = if two_columns {
+        left + width + gap
+    } else {
+        left
+    };
+    for (got, (page, x, y, h)) in slices.iter().zip([
+        (1, left, top + 2.0, 56.0),
+        (second_page, second_x, top, 36.0),
+    ]) {
+        assert_eq!(got.0, page);
+        assert!(
+            (got.1 - x).abs() < 0.01
+                && (got.2 - y).abs() < 0.01
+                && (got.3 - width).abs() < 0.01
+                && (got.4 - h).abs() < 0.01,
+            "slice bounds {got:?}, expected {:?}",
+            (page, x, y, width, h)
+        );
+    }
+    for (color, page, y) in [
+        (FRAGMENT_TOP, 1, top + 2.0),
+        (FRAGMENT_BOTTOM, second_page, top + 36.0),
+    ] {
+        let edges: Vec<_> = list
+            .pages
+            .iter()
+            .enumerate()
+            .skip(1)
+            .flat_map(|(i, p)| {
+                p.items.iter().filter_map(move |item| match item {
+                    Item::Path {
+                        commands,
+                        stroke: Some(stroke),
+                        ..
+                    } if stroke.color == color => match commands.first() {
+                        Some(hwp_render::display::PathCmd::MoveTo(_, y)) => Some((i, *y)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(edges.len(), 1, "each outside edge is drawn once: {edges:?}");
+        assert!(
+            edges[0].0 == page && (edges[0].1 - y).abs() < 0.25,
+            "edge {edges:?}, expected page {page} y {y}"
+        );
+    }
+}
+
+#[test]
+fn cacheless_background_slices_across_pages() {
+    assert_cacheless_background_slices(false);
+}
+
+#[test]
+fn cacheless_background_slices_across_columns() {
+    assert_cacheless_background_slices(true);
+}
+
+#[test]
+fn behind_picture_paints_above_the_intermediate_cacheless_background() {
+    use hwp_model::{BinRef, BinStream, Control, GsoPlacement, HwpUnit, Picture, TextWrap};
+    use hwp_render::display::Item;
+
+    let (mut doc, geometry) = cacheless_background_document(false);
+    let name = "background-order-picture".to_owned();
+    doc.bin_streams.push(BinStream {
+        name: name.clone(),
+        data: vec![0; 16],
+    });
+    let paragraphs = &mut doc.sections[0].paragraphs;
+    paragraphs[1].header.break_type = 0;
+    paragraphs[0].controls.push(Control::Picture(Picture {
+        common_data: Vec::new(),
+        width: HwpUnit(15000),
+        height: HwpUnit(5000),
+        treat_as_char: false,
+        z_order: 0,
+        vert_offset: 0,
+        horz_offset: 0,
+        description: None,
+        crop: None,
+        flip: 0,
+        rotation: None,
+        brightness: 0,
+        contrast: 0,
+        effect_flags: 0,
+        effects_raw: Vec::new(),
+        placement: Some(GsoPlacement {
+            vert_rel_to: 1,
+            horz_rel_to: 1,
+            text_wrap: TextWrap::BehindText,
+            ..Default::default()
+        }),
+        caption: None,
+        bin_ref: BinRef::ItemRef(name),
+        extras: Vec::new(),
+    }));
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let first_page = &list.pages[0].items;
+    let intermediate_fill = first_page.iter().rposition(|item| {
+        matches!(item, Item::Rect {fill: FRAGMENT_FILL, y, ..} if *y > geometry.top + 2.01)
+    }).expect("split paragraph has a fill on the first page");
+    let picture = first_page
+        .iter()
+        .position(|item| matches!(item, Item::Image { .. }))
+        .expect("behind picture must draw on the first page");
+    assert!(
+        intermediate_fill < picture,
+        "the intermediate background must paint below the behind picture: fill {intermediate_fill}, image {picture}"
+    );
 }
