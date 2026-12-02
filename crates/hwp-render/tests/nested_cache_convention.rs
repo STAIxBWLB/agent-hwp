@@ -117,6 +117,7 @@ fn text_box(paragraphs: Vec<Paragraph>) -> GenericControl {
         extras: Vec::new(),
         raw_children: Vec::new(),
         gso_shapes: vec![ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,

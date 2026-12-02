@@ -73,6 +73,7 @@ fn shape_with_caption(caption: Caption) -> GenericControl {
         extras: Vec::new(),
         raw_children: Vec::new(),
         gso_shapes: vec![ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 100,
             y: 200,

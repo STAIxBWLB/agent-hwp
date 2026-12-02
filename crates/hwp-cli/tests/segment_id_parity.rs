@@ -316,6 +316,7 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
     };
     let mut rect = generic(*b"rect");
     rect.gso_shapes.push(hwp_model::ShapeGeom {
+        placement: None,
         kind: hwp_model::ShapeKind::Rect,
         x: 0,
         y: 0,

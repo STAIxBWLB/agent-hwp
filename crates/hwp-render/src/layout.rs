@@ -9626,6 +9626,7 @@ mod certification_budget_tests {
 
     fn rect() -> ShapeGeom {
         ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,

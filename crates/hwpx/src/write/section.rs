@@ -2081,6 +2081,7 @@ fn write_gso(
         // 글상자: rect 하나 + 첫 도형의 테두리/채움 스타일(없으면 무테두리).
         let style = shapes.first();
         let rect = hwp_model::ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,

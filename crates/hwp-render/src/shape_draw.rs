@@ -969,6 +969,7 @@ mod tests {
         };
         // 사각형: x=2000(20pt) y=1000(10pt) w=30000(300pt) h=15000(150pt), 주황 채움+파랑 테두리.
         let rect = ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 2000,
             y: 1000,
@@ -1014,6 +1015,7 @@ mod tests {
             items: Vec::new(),
         };
         let invisible = ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,
@@ -1047,6 +1049,7 @@ mod tests {
         };
         // fill_gradient가 있으면 단색 fill을 무시하고 Gradient로 채운다.
         let shape = ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,
@@ -1110,6 +1113,7 @@ mod tests {
     fn 둥근모서리_사각형_경로() {
         use hwp_model::{ShapeGeom, ShapeKind};
         let base = ShapeGeom {
+            placement: None,
             kind: ShapeKind::Rect,
             x: 0,
             y: 0,
@@ -1209,6 +1213,7 @@ mod tests {
             items: Vec::new(),
         };
         let line = ShapeGeom {
+            placement: None,
             kind: ShapeKind::Line,
             x: 0,
             y: 0,

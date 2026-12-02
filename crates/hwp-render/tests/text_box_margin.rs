@@ -99,6 +99,7 @@ fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32) {
             extras: Vec::new(),
             raw_children: Vec::new(),
             gso_shapes: vec![ShapeGeom {
+                placement: None,
                 kind: ShapeKind::Rect,
                 x: 0,
                 y: 0,

@@ -759,6 +759,7 @@ fn 글상자_hwpx출신_안전저하_텍스트보존() {
         ..Default::default()
     };
     let shape = hwp_model::ShapeGeom {
+        placement: None,
         kind: hwp_model::ShapeKind::Rect,
         x: 0,
         y: 0,

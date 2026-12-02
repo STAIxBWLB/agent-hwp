@@ -350,6 +350,7 @@ fn hwpx_container_children_render_at_container_origin() {
 
     let mut doc = hwp_convert::from_markdown("container host paragraph\n");
     let shape = |kind, x, y, w, h| ShapeGeom {
+        placement: None,
         kind,
         x,
         y,
@@ -1447,6 +1448,7 @@ fn 글상자_내부_개요_번호_마커_렌더() {
             extras: Vec::new(),
             raw_children: Vec::new(),
             gso_shapes: vec![ShapeGeom {
+                placement: None,
                 kind: ShapeKind::Rect,
                 x: 0,
                 y: 0,
@@ -1495,6 +1497,7 @@ fn nested_non_anchored_shape_is_placed_at_parent_origin_plus_its_own_offset() {
     use hwp_model::{Control, GenericControl, ParagraphList, ShapeGeom, ShapeKind};
 
     let no_fill_no_border = |x: i32, y: i32, w: i32, h: i32| ShapeGeom {
+        placement: None,
         kind: ShapeKind::Rect,
         x,
         y,
@@ -3420,6 +3423,7 @@ fn generic_shape_caption_is_rendered() {
             extras: Vec::new(),
             raw_children: Vec::new(),
             gso_shapes: vec![hwp_model::ShapeGeom {
+                placement: None,
                 kind: hwp_model::ShapeKind::Rect,
                 x: 0,
                 y: 0,

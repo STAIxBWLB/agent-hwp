@@ -2243,6 +2243,7 @@ mod tests {
         control.ctrl_id = *b"gso ";
         if drawn {
             control.gso_shapes.push(hwp_model::ShapeGeom {
+                placement: None,
                 kind: hwp_model::ShapeKind::Rect,
                 x: 1_000,
                 y: 1_000,

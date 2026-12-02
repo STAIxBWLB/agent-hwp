@@ -1047,6 +1047,7 @@ fn attach_text_box(
     let width = mm_to_hwp(visual.width_mm);
     let height = mm_to_hwp(visual.height_mm);
     let shape = hwp_model::ShapeGeom {
+        placement: None,
         kind: hwp_model::ShapeKind::Rect,
         x: 0,
         y: 0,

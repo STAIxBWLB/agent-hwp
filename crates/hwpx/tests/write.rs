@@ -590,6 +590,7 @@ fn caption_round_trip() {
         extras: Vec::new(),
         raw_children: Vec::new(),
         gso_shapes: vec![hwp_model::ShapeGeom {
+            placement: None,
             kind: hwp_model::ShapeKind::Rect,
             x: 100,
             y: 200,
@@ -2106,6 +2107,7 @@ fn 도형_shapegeom_hwpx_왕복() {
 
     let mut doc = hwp_convert::from_markdown("본문\n\n둘째");
     let rect = ShapeGeom {
+        placement: None,
         kind: ShapeKind::Rect,
         x: 1000,
         y: 2000,
@@ -2126,6 +2128,7 @@ fn 도형_shapegeom_hwpx_왕복() {
         text_margins: None,
     };
     let poly = ShapeGeom {
+        placement: None,
         kind: ShapeKind::Polygon,
         x: 0,
         y: 0,
