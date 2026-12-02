@@ -239,6 +239,12 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   position, then `draw_ir_shapes`.
 - **Equations (with `equation`)**: a grey dashed box plus `prettify_equation` text (Greek and operator
   tokens mapped to Unicode).
+- **Rule B23 (#633)**: a floating text box, shape, equation or table that `gso::b20_plan` admits
+  takes the B20 frame, alignment and offsets instead of its raw offsets (`b20_object_origin`; a
+  text box's bottom caption joins the aligned extent). These kinds keep main's paint order. A
+  B23 table is laid out at its origin without pagination, and the flow cursor and paragraph bottom
+  stay where they were once its notes are queued; a table whose stored grid
+  (`stored_grid_height`) would end below the body bottom keeps the flow placement.
 
 ### 1.7 Headers, footers and footnotes (`Furniture`, `render_page_notes`)
 

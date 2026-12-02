@@ -158,27 +158,200 @@ pub(crate) struct B20Plan {
     pub layer: Layer,
 }
 
-/// A picture that could take the B20 placement on its own merits, before the paragraph and the
-/// anchor are considered: floating, a placement with every code named, IN_FRONT_OF_TEXT or
-/// BEHIND_TEXT, a positive size, and no caption other than BOTTOM (design rows P1-P13, P25).
-fn picture_layer(pic: &hwp_model::Picture) -> Option<Layer> {
-    let placement = pic.placement.as_ref()?;
-    if pic.treat_as_char
-        || !hwp_model::control::picture_relations_named(placement)
-        || pic.width.0 <= 0
-        || pic.height.0 <= 0
-        || pic
-            .caption
-            .as_ref()
-            .is_some_and(|cap| cap.side != hwp_model::CaptionSide::Bottom)
-    {
-        return None;
-    }
-    match placement.text_wrap {
+/// A floating object that could take the B20 placement on its own merits, before the paragraph
+/// and the anchor are considered (rules B20 and B23, #633).
+struct Candidate {
+    pos: FloatPos,
+    layer: Layer,
+}
+
+/// The wrap's paint layer: only IN_FRONT_OF_TEXT and BEHIND_TEXT are placed (design rows P10,
+/// P12; Q3 for the other kinds: their text flow around SQUARE and TOP_AND_BOTTOM is not modelled).
+fn wrap_layer(wrap: hwp_model::TextWrap) -> Option<Layer> {
+    match wrap {
         hwp_model::TextWrap::InFrontOfText => Some(Layer::Front),
         hwp_model::TextWrap::BehindText => Some(Layer::Behind),
         _ => None,
     }
+}
+
+/// Builds the candidate from a placement whose codes are all named, the object's own offsets
+/// and its caption. A caption other than BOTTOM keeps main (P13). A bottom caption with a
+/// CENTER or BOTTOM alignment against PAPER or PAGE needs the caption in the extent, measured
+/// for pictures (P7) and text boxes (round 5 R5-2) only, so `caption_extent` is false for
+/// every other kind (design-150 section 6).
+fn candidate(
+    placement: &hwp_model::GsoPlacement,
+    offsets: (i32, i32),
+    size: (i32, i32),
+    caption: Option<&hwp_model::Caption>,
+    caption_extent: bool,
+) -> Option<Candidate> {
+    if placement.treat_as_char
+        || !hwp_model::control::picture_relations_named(placement)
+        || size.0 <= 0
+        || size.1 <= 0
+    {
+        return None;
+    }
+    let pos = FloatPos {
+        vert_rel_to: placement.vert_rel_to,
+        horz_rel_to: placement.horz_rel_to,
+        vert_align: placement.vert_align,
+        horz_align: placement.horz_align,
+        vert_offset: offsets.0,
+        horz_offset: offsets.1,
+    };
+    if let Some(cap) = caption
+        && (cap.side != hwp_model::CaptionSide::Bottom
+            || (!caption_extent && uses_vertical_extent(&pos)))
+    {
+        return None;
+    }
+    Some(Candidate {
+        pos,
+        layer: wrap_layer(placement.text_wrap)?,
+    })
+}
+
+/// The placement, offsets (vertical, horizontal) and outer margins of a floating table: the
+/// HWPX placement, or the HWP5 object-common payload (HWP 5.0 §4.3.9 table 69: attr @0, vertical
+/// offset @4, horizontal offset @8, outer margins @24).
+fn table_float(
+    table: &hwp_model::Table,
+) -> Option<(hwp_model::GsoPlacement, (i32, i32), [u16; 4])> {
+    if let Some(p) = &table.placement {
+        return Some((p.clone(), (p.vert_offset, p.horz_offset), p.out_margins));
+    }
+    let d = &table.common_data;
+    if d.len() < 32 {
+        return None;
+    }
+    let placement = hwp_model::control::picture_placement_from_common_data(d)?;
+    let i32_at = |o: usize| i32::from_le_bytes(d[o..o + 4].try_into().expect("24-byte header"));
+    let margins = std::array::from_fn(|i| u16::from_le_bytes([d[24 + 2 * i], d[25 + 2 * i]]));
+    Some((placement, (i32_at(4), i32_at(8)), margins))
+}
+
+/// Whether rule B14/B16 owns the table's position: a PARA TOP vertical relation, a COLUMN or
+/// PARA LEFT horizontal relation, and non-negative offsets (`layout::floating_table_margin_shift`).
+fn b14_owns(p: &hwp_model::GsoPlacement, offsets: (i32, i32)) -> bool {
+    p.vert_rel_to == 2
+        && p.vert_align == 0
+        && p.horz_align == 0
+        && (p.horz_rel_to == 2 || p.horz_rel_to == 3)
+        && offsets.0 >= 0
+        && offsets.1 >= 0
+}
+
+/// The candidate for one control, of any kind (design-150 section 3, A1):
+/// - a picture (rows P1-P13, P25);
+/// - an HWP5 drawing object (`gso `) laid out as a text box or a text-free shape, from its
+///   object-common attribute word (§4.3.9.1 table 70);
+/// - an HWPX shape or text box with one shape and its own `hp:pos` (`ShapeGeom::placement`);
+/// - a floating equation;
+/// - a floating table outside B14/B16 with zero outer margins and no caption (round 4 Q4,
+///   round 5 R5-1).
+///
+/// Containers, charts (P23), OLE objects and anything else keep main.
+fn object_candidate(control: &hwp_model::Control) -> Option<Candidate> {
+    match control {
+        hwp_model::Control::Picture(pic) => candidate(
+            pic.placement.as_ref()?,
+            // The offsets live on the picture itself (an edited offset is saved from there).
+            (pic.vert_offset, pic.horz_offset),
+            (pic.width.0, pic.height.0),
+            pic.caption.as_ref(),
+            true,
+        )
+        .filter(|_| !pic.treat_as_char),
+        hwp_model::Control::Table(table) => {
+            let (placement, offsets, margins) = table_float(table)?;
+            if table.caption.is_some() || margins != [0; 4] || b14_owns(&placement, offsets) {
+                return None;
+            }
+            // A table's height is its laid-out grid; only its width must be positive here.
+            candidate(&placement, offsets, (1, 1), None, false)
+        }
+        hwp_model::Control::Generic(g) if g.ctrl_id == *b"gso " => {
+            let text_box = !g.paragraph_lists.is_empty();
+            if !text_box && !crate::shape_draw::has_shape(&g.raw_children) {
+                return None;
+            }
+            let b = parse_gso_box(&g.data)?;
+            let placement = hwp_model::control::picture_placement_from_attr(b.attr)?;
+            let placement = hwp_model::GsoPlacement {
+                treat_as_char: b.treat_as_char(),
+                ..placement
+            };
+            candidate(
+                &placement,
+                (b.vert_offset, b.horz_offset),
+                (b.width, b.height),
+                g.caption.as_ref(),
+                text_box,
+            )
+        }
+        hwp_model::Control::Generic(g)
+            if g.container_box.is_none() && g.chart.is_none() && g.gso_shapes.len() == 1 =>
+        {
+            let s = &g.gso_shapes[0];
+            if s.anchored {
+                return None;
+            }
+            candidate(
+                s.placement.as_ref()?,
+                // The shape's stored box origin is its `hp:pos` offset pair.
+                (s.y, s.x),
+                (s.w, s.h),
+                g.caption.as_ref(),
+                !g.paragraph_lists.is_empty(),
+            )
+        }
+        hwp_model::Control::Generic(g)
+            if g.container_box.is_none() && g.chart.is_none() && g.gso_shapes.is_empty() =>
+        {
+            let eq = g.equation.as_ref()?;
+            if eq.inline {
+                return None;
+            }
+            let placement = hwp_model::GsoPlacement {
+                text_wrap: equation_wrap(g, eq)?,
+                ..eq.placement.clone()?
+            };
+            candidate(
+                &placement,
+                (eq.y, eq.x),
+                (eq.width, eq.height),
+                g.caption.as_ref(),
+                false,
+            )
+        }
+        _ => None,
+    }
+}
+
+/// The wrap a floating equation was read with. The equation placement does not carry it (its
+/// writers emit a fixed value), so it comes from the source: the HWPX start tag kept in
+/// `raw_attrs`, or the HWP5 object-common attribute word in the control payload (§4.3.9.1
+/// table 70, bits 21-23). None (main) when neither is present.
+fn equation_wrap(
+    g: &hwp_model::GenericControl,
+    eq: &hwp_model::Equation,
+) -> Option<hwp_model::TextWrap> {
+    if let Some(raw) = &eq.raw_attrs {
+        let value = raw
+            .split(' ')
+            .find_map(|pair| pair.strip_prefix("textWrap=\""))?
+            .trim_end_matches('"');
+        return match value {
+            "IN_FRONT_OF_TEXT" => Some(hwp_model::TextWrap::InFrontOfText),
+            "BEHIND_TEXT" => Some(hwp_model::TextWrap::BehindText),
+            _ => None,
+        };
+    }
+    let b = parse_gso_box(&g.data)?;
+    Some(hwp_model::control::hwp5_wrap_from_attr(b.attr))
 }
 
 /// A control `layout_para_objects` lays out as an object of its own (for design row F2).
@@ -197,53 +370,40 @@ fn is_laid_object(control: &hwp_model::Control) -> bool {
     }
 }
 
-/// The one B20 eligibility decision (rule B20, #633; design `design-152.md` section 1). The
-/// picture arm of `layout_para_objects` asks it for every picture; no other arm places an
-/// object by B20, so every other kind keeps main. `None` keeps main's placement, flow and paint
+/// The one B20 eligibility decision for every kind (rules B20 and B23, #633; design
+/// `design-152.md` section 1 and `design-150.md` section 3). Each object arm of
+/// `layout_para_objects` asks it for its control; `None` keeps main's placement, flow and paint
 /// order.
 ///
 /// Takes the B20 placement only:
-/// - a picture ([`picture_layer`]); every other kind keeps main (charts until their alignment
-///   is read, P23; text boxes, shapes, equations and tables are other rules or #633 part 2);
+/// - an object [`object_candidate`] admits;
 /// - with a valid top-level body anchor (`anchor` is `None` in every nested context and after
 ///   the anchor was dropped, P16-P18, P21-P22);
-/// - when no other object follows a B20-capable picture in the same paragraph (F2: the flow of
-///   an object after a B20 picture is not measured, so the whole paragraph keeps main). The
-///   layout checks [`mixed_after_b20`] once per paragraph and passes no anchor for such a
-///   paragraph, so this function never rescans the controls.
+/// - when no other object follows a B20-capable one in the same paragraph (F2: the flow of an
+///   object after a B20 object is not measured, so the whole paragraph keeps main). The layout
+///   checks [`mixed_after_b20`] once per paragraph and passes no anchor for such a paragraph, so
+///   this function never rescans the controls.
+///
+/// Only pictures paint by `layer`; the other kinds keep main's paint order (design-150 A3).
 pub(crate) fn b20_plan(
     para: &hwp_model::Paragraph,
     control_index: usize,
     anchor: Option<&AnchorCtx>,
 ) -> Option<B20Plan> {
     let anchor = anchor?;
-    let hwp_model::Control::Picture(pic) = para.controls.get(control_index)? else {
-        return None;
-    };
-    let layer = picture_layer(pic)?;
-    let placement = pic.placement.as_ref()?;
+    let c = object_candidate(para.controls.get(control_index)?)?;
     Some(B20Plan {
-        pos: FloatPos {
-            vert_rel_to: placement.vert_rel_to,
-            horz_rel_to: placement.horz_rel_to,
-            vert_align: placement.vert_align,
-            horz_align: placement.horz_align,
-            // The offsets live on the picture itself (an edited offset is saved from there).
-            vert_offset: pic.vert_offset,
-            horz_offset: pic.horz_offset,
-        },
+        pos: c.pos,
         frames: anchor.frames,
-        layer,
+        layer: c.layer,
     })
 }
 
-/// Design row F2: an object that is not a B20-capable picture follows a B20-capable one.
+/// Design row F2: a laid object that is not B20-capable follows a B20-capable one.
 pub(crate) fn mixed_after_b20(para: &hwp_model::Paragraph) -> bool {
     let mut seen_b20 = false;
     for control in &para.controls {
-        let capable =
-            matches!(control, hwp_model::Control::Picture(p) if picture_layer(p).is_some());
-        if capable {
+        if object_candidate(control).is_some() {
             seen_b20 = true;
         } else if seen_b20 && is_laid_object(control) {
             return true;
