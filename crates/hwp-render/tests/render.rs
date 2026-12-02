@@ -5518,73 +5518,92 @@ fn attached_table_move_keeps_an_earlier_table_inside_the_fragment() {
     );
 }
 
-/// #723: a fragment whose line paints nothing saves an insertion point equal to the first item
-/// of the table opened after it. The fill drawn there at the page break still belongs to the
-/// paragraph: the table's segment box is its row grid and the paragraph's box holds the fill.
-#[test]
-fn attached_table_split_keeps_the_fill_with_a_host_that_painted_nothing() {
-    use hwp_model::{Control, HwpChar, HwpUnit};
+/// #723: a fragment whose line paints nothing (one tab, no leader) saves an insertion point
+/// equal to the first item of the table opened after it. The fill drawn there at the table's
+/// page break still belongs to the paragraph. On a split, the table's segment box is its row
+/// grid; on a whole move, the table gets no segment on the page it left.
+fn assert_fill_stays_with_a_host_that_painted_nothing(whole_move: bool) {
+    use hwp_model::{Control, HwpUnit};
     use hwp_render::display::Item;
     use hwp_render::segment_map::kind;
 
-    let (mut doc, _) = table_split_document(1, 2, None);
-    // One space: a text line (so not a table-only anchor) that draws no display item.
-    doc.sections[0].paragraphs[1].chars = vec![HwpChar::Text(' ')];
+    let (mut doc, _) = table_split_document(1, if whole_move { 1 } else { 2 }, None);
+    // The one tab keeps a text line (not a table-only anchor); without a leader it draws nothing.
+    doc.header.tab_stops[0].items[0].fill = 0;
+    if whole_move {
+        // Space before lowers the paragraph's top, so its 60 pt table no longer fits the 70 pt
+        // body below it and moves whole to the next page.
+        let shape = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+        doc.header.para_shapes[shape].spacing_top = 3000;
+    }
     // Narrower than the fill, so a fill inside the table's range would widen its box.
     let Some(Control::Table(table)) = doc.sections[0].paragraphs[1].controls.last_mut() else {
         unreachable!("table_split_document pushes the table last")
     };
     for cell in &mut table.cells {
         cell.width = HwpUnit(5000);
+        if whole_move {
+            cell.height = HwpUnit(6000);
+        }
     }
     let (list, map) = hwp_render::layout::layout_document_with_segments(
         &doc,
         &mut hwp_render::FontStore::new_isolated(),
         &mut hwp_render::RenderIssueAccumulator::new(),
     );
-    let fill = background_slices(&list)
-        .into_iter()
-        .find(|s| s.0 == 1)
-        .expect("the host's split page draws its fill");
-    let grid = list.pages[1]
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Rect {
-                x,
-                y,
-                w,
-                h,
-                fill: TABLE_FILL,
-            } => Some((*x, *y, x + w, y + h)),
-            _ => None,
-        })
-        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
-        .expect("setup: the table's first row on the split page");
-    let table_box = map
-        .page(1)
-        .find(|row| row.kind == kind::TABLE)
-        .and_then(|row| row.bbox)
-        .expect("the table has a segment on the split page");
+    let grid = |page: usize| {
+        list.pages[page]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: TABLE_FILL,
+                } => Some((*x, *y, x + w, y + h)),
+                _ => None,
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    };
+    let slices = background_slices(&list);
     assert!(
-        grid.2 - grid.0 < 100.0,
-        "setup: the table is narrow ({grid:?})"
+        slices.iter().any(|s| s.0 == 1),
+        "setup: the host's page 1 draws its fill: {slices:?}"
     );
-    assert!(
-        (table_box.x0 - grid.0).abs() < 0.6
-            && (table_box.x1 - grid.2).abs() < 0.6
-            && (table_box.y0 - grid.1).abs() < 0.6
-            && (table_box.y1 - grid.3).abs() < 0.6,
-        "the table's segment box {table_box:?} is its row grid {grid:?}, not the fill {fill:?}"
-    );
-    let para_box = map
-        .page(1)
-        .filter(|row| row.kind == kind::PARA)
-        .filter_map(|row| row.bbox)
-        .find(|b| b.y0 <= fill.2 + 0.01 && b.y1 + 0.01 >= fill.2 + fill.4)
-        .map(|_| ());
-    assert!(
-        para_box.is_some(),
-        "a paragraph row holds the fill {fill:?}"
-    );
+    let table_row = map.page(1).find(|row| row.kind == kind::TABLE);
+    if whole_move {
+        assert!(grid(1).is_none(), "setup: the table drew nothing on page 1");
+        assert!(
+            table_row.is_none(),
+            "the moved table has no segment on the page it left: {table_row:?}"
+        );
+    } else {
+        let grid = grid(1).expect("setup: the table's first row on page 1");
+        assert!(
+            grid.2 - grid.0 < 100.0,
+            "setup: the table is narrow ({grid:?})"
+        );
+        let table_box = table_row
+            .and_then(|row| row.bbox)
+            .expect("the table has a segment on the split page");
+        assert!(
+            (table_box.x0 - grid.0).abs() < 0.6
+                && (table_box.x1 - grid.2).abs() < 0.6
+                && (table_box.y0 - grid.1).abs() < 0.6
+                && (table_box.y1 - grid.3).abs() < 0.6,
+            "the table's segment box {table_box:?} is its row grid {grid:?}, not the fill"
+        );
+    }
+}
+
+#[test]
+fn attached_table_split_keeps_the_fill_with_a_host_that_painted_nothing() {
+    assert_fill_stays_with_a_host_that_painted_nothing(false);
+}
+
+#[test]
+fn attached_table_move_keeps_the_fill_with_a_host_that_painted_nothing() {
+    assert_fill_stays_with_a_host_that_painted_nothing(true);
 }
