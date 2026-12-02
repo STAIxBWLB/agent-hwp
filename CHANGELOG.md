@@ -24,7 +24,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Compatibility**
 
 - JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
-  when absent, and no writer reads it yet
+  when absent, and no writer reads it yet. An HWPX form-binding plan discovered before this
+  release fails to apply to such a document until discovery is run again (the structural
+  fingerprint covers the IR)
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 ## [2.2.0]
