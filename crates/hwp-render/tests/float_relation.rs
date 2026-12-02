@@ -1,5 +1,6 @@
-//! Rule B20 (#633): a floating picture that is IN_FRONT_OF_TEXT or BEHIND_TEXT, anchored in a
-//! top-level body paragraph of a one-column section, sits at the frame its relation names (PAPER
+//! Rules B20 and B23 (#633): a floating object that is IN_FRONT_OF_TEXT or BEHIND_TEXT, anchored
+//! in a top-level body paragraph of a one-column section (or its cells and text boxes, and the
+//! right column after #713's measured switch: phase B), sits at the frame its relation names (PAPER
 //! the sheet, PAGE the body box, COLUMN the column, PARA the anchor paragraph) plus its alignment
 //! and offsets, takes no room in the flow, and paints in front of or behind the page's body text,
 //! as the Hancom probes in `corpus/hancom-repro/issue-633` measured. Every other case keeps the
@@ -784,19 +785,23 @@ fn main_p19_a_multi_column_section() {
 }
 
 #[test]
-fn main_p21_a_picture_in_a_table_cell() {
+fn q7_a_picture_in_a_body_table_cell_resolves_against_the_body_paragraph() {
+    // Phase B (design-150 B1, row Q7; round 1 p12-13): a cell picture of a top-level body
+    // paragraph resolves PARA against the outer body paragraph and the body column. This
+    // replaces #152's main row P21.
     let mut doc = document(1);
     let mut t = table(8000);
     t.cells[0].paragraphs[0]
         .controls
-        .push(Control::Picture(front((PAPER, START), (PAPER, START))));
+        .push(Control::Picture(front((PARA_V, START), (PARA_H, START))));
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Table(t));
-    let (x, y) = origin(&doc);
-    assert!(
-        x > 10.5 && y > 10.5,
-        "P21: a cell picture must not resolve against the sheet: ({x}, {y})"
+    let f = frames(&doc);
+    close(
+        origin(&doc),
+        (f.left + 10.0, f.top + 10.0),
+        "Q7 cell picture PARA L/T",
     );
 }
 
@@ -1856,9 +1861,14 @@ fn b23_equations_resolve_their_frames() {
     }
 }
 
-/// A one-cell floating HWP5 table (100 x 30 pt) holding a main-placed marker picture.
+/// A one-cell floating HWP5 table (100 x 80 pt, taller than its 56.7 pt marker picture so the
+/// measured row keeps the stored height) holding a main-placed marker picture.
 fn float_table(vert: (u8, u8), horz: (u8, u8), wrap: u32) -> Table {
-    let mut t = table(3000);
+    float_table_h(vert, horz, wrap, 8000)
+}
+
+fn float_table_h(vert: (u8, u8), horz: (u8, u8), wrap: u32, height: i32) -> Table {
+    let mut t = table(height);
     // As the HWP5 reader builds it: a placement with the relations and alignment, the wrap left
     // at its default, and the object-common header that holds the wrap.
     t.placement = Some(GsoPlacement {
@@ -1871,7 +1881,7 @@ fn float_table(vert: (u8, u8), horz: (u8, u8), wrap: u32) -> Table {
         ..Default::default()
     });
     t.attr = 0;
-    t.common_data = common_data(vert, horz, wrap, 10000, 3000);
+    t.common_data = common_data(vert, horz, wrap, 10000, height);
     t.common_data.truncate(24);
     t.common_data.extend_from_slice(&[0u8; 16]); // zero outer margins and the rest
     t.cells[0].paragraphs[0]
@@ -1905,7 +1915,7 @@ fn b23_floating_tables_resolve_their_frames_and_take_no_flow() {
         let bottom_right = marker(&doc);
         close(
             (bottom_right.0 - top_left.0, bottom_right.1 - top_left.1),
-            (f.width - 20.0 - 100.0, f.bottom - f.top - 20.0 - 30.0),
+            (f.width - 20.0 - 100.0, f.bottom - f.top - 20.0 - 80.0),
             &format!("B23 table PAGE R/B vs PAGE L/T (wrap {wrap})"),
         );
         // The reference is the document without the table: the host paragraph's synthesized
@@ -1971,7 +1981,7 @@ fn main_b23_a_table_crossing_the_body_bottom_or_owned_by_b14() {
         "Q9 main: marker at ({x}, {y})"
     );
     // B14: PARA TOP with a COLUMN LEFT relation is rule B14's, untouched by B23: it still
-    // clears the grid in the flow, so the next paragraph moves below the 30 pt table.
+    // clears the grid in the flow, so the next paragraph moves down with it.
     let doc = with_control(
         2,
         Control::Table(float_table((PARA_V, START), (COLUMN, START), W_FRONT)),
@@ -1979,14 +1989,15 @@ fn main_b23_a_table_crossing_the_body_bottom_or_owned_by_b14() {
     let next = probe_para_top(doc, 1);
     let without = probe_para_top(document(2), 1);
     assert!(
-        next > without + 30.0,
+        next > without + 40.0,
         "B14 table must keep its flow: next paragraph {next}, without the table {without}"
     );
 }
 
 #[test]
 fn main_b23_a_nested_shape_and_an_object_after_a_b23_object() {
-    // A shape in a table cell has no anchor (design section 4, phase B).
+    // Phase B (row Q7, round 3 N1): a shape in a body table cell resolves against the sheet like
+    // a top-level one (this replaces phase A's nested main row).
     let mut t = table(8000);
     t.cells[0].paragraphs[0]
         .controls
@@ -1998,10 +2009,12 @@ fn main_b23_a_nested_shape_and_an_object_after_a_b23_object() {
         )));
     let doc = with_control(1, Control::Table(t));
     let f = frames(&doc);
-    let (x, y) = first_path_start(&doc);
     assert!(
-        (x - (f.paper_w - 10.0 - S)).abs() > 1.0 || (y - (f.paper_h - 10.0 - S)).abs() > 1.0,
-        "nested shape must not resolve against the sheet: ({x}, {y})"
+        path_starts(&doc)
+            .iter()
+            .any(|p| close_to(*p, (f.paper_w - 10.0 - S, f.paper_h - 10.0 - S))),
+        "Q7 nested shape PAPER R/B: {:?}",
+        path_starts(&doc)
     );
     // F2: an inline table after a B23 shape keeps the whole paragraph at main.
     let mut doc = with_control(
@@ -2073,5 +2086,290 @@ fn main_b23_an_hwpx_equation_with_an_unnamed_position() {
         ink_origin(&with_control(1, Control::Generic(g))),
         paper,
         "main HWPX equation vertAlign=RIGHT",
+    );
+}
+
+// ---- Phase B (`design-150.md` section 4): nested objects (B1, row Q7), the one-to-two column
+// ---- switch (B2, row Q8) and the three nits left open on #724 (B3).
+
+fn close_to(got: (f32, f32), want: (f32, f32)) -> bool {
+    (got.0 - want.0).abs() < 0.02 && (got.1 - want.1).abs() < 0.02
+}
+
+/// Every path's start point, on every page.
+fn path_starts(doc: &Document) -> Vec<(f32, f32)> {
+    layout(doc)
+        .pages
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter_map(|item| match item {
+            Item::Path { commands, .. } => match commands.first() {
+                Some(hwp_render::display::PathCmd::MoveTo(x, y)) => Some((*x, *y)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The nested kinds round 3/4 measured (Q7), each at PARA L/T 10,10.
+fn nested_kinds() -> Vec<(&'static str, Control)> {
+    let v = (PARA_V, START);
+    let h = (PARA_H, START);
+    vec![
+        ("picture", Control::Picture(front(v, h))),
+        (
+            "HWP5 text box",
+            Control::Generic(hwp5_gso(v, h, W_FRONT, true)),
+        ),
+        (
+            "HWP5 shape",
+            Control::Generic(hwp5_gso(v, h, W_FRONT, false)),
+        ),
+        (
+            "HWPX text box",
+            Control::Generic(hwpx_shape(v, h, TextWrap::InFrontOfText, true)),
+        ),
+        (
+            "HWPX shape",
+            Control::Generic(hwpx_shape(v, h, TextWrap::InFrontOfText, false)),
+        ),
+    ]
+}
+
+/// The object's resolved origin: the image for a picture, else a path that starts there.
+fn nested_at(doc: &Document, kind: &str, want: (f32, f32)) -> bool {
+    if kind == "picture" {
+        images(&layout(doc))
+            .iter()
+            .any(|i| close_to((i.2, i.3), want))
+    } else {
+        path_starts(doc).iter().any(|p| close_to(*p, want))
+    }
+}
+
+/// A floating text box (PAGE CENTER) whose own paragraph holds `inner`.
+fn text_box_holding(inner: Control) -> Control {
+    let mut outer = hwp5_gso((PAGE, CENTER), (PAGE, CENTER), W_FRONT, true);
+    outer.paragraph_lists[0].paragraphs[0].controls.push(inner);
+    Control::Generic(outer)
+}
+
+/// An inline table whose cell holds `inner`.
+fn cell_holding(inner: Control) -> Control {
+    let mut t = table(8000);
+    t.cells[0].paragraphs[0].controls.push(inner);
+    Control::Table(t)
+}
+
+#[test]
+fn q7_nested_objects_resolve_para_against_the_outer_body_paragraph() {
+    // Round 4 G14 and S4, round 3 N1 and N2, round 1 p12-13: an object in a table cell or a
+    // text box of a top-level body paragraph sits at the body anchor paragraph plus its offsets
+    // (95.04, 239.52 on the probes: body left + 10, anchor top + 10), not the cell or the box.
+    for (holder, wrap) in [
+        ("cell", cell_holding as fn(Control) -> Control),
+        ("text box", text_box_holding),
+    ] {
+        for (kind, inner) in nested_kinds() {
+            let doc = with_control(1, wrap(inner));
+            let f = frames(&doc);
+            assert!(
+                nested_at(&doc, kind, (f.left + 10.0, f.top + 10.0)),
+                "Q7 {kind} in a {holder}: not at the body anchor + 10"
+            );
+        }
+    }
+}
+
+#[test]
+fn q7_a_nested_floating_table_resolves_like_a_top_level_one() {
+    // Round 4 S5/S6: a floating table in a cell or a text box sits at the body anchor paragraph
+    // plus its offsets. Its marker picture sits inside the grid, just right of and below the
+    // grid origin (body left + 10, anchor top + 10); in the flow it would start at the body left.
+    for (holder, wrap) in [
+        ("cell", cell_holding as fn(Control) -> Control),
+        ("text box", text_box_holding),
+    ] {
+        let inner = Control::Table(float_table((PARA_V, START), (PARA_H, START), W_FRONT));
+        let doc = with_control(1, wrap(inner));
+        let f = frames(&doc);
+        let img = images(&layout(&doc));
+        assert!(
+            img.iter().any(|i| {
+                (f.left + 10.0..f.left + 20.0).contains(&i.2)
+                    && (f.top + 10.0..f.top + 25.0).contains(&i.3)
+            }),
+            "Q7 table in a {holder}: marker {img:?} not inside a grid at the body anchor + 10"
+        );
+    }
+}
+
+#[test]
+fn main_q7_nested_equations_headers_and_split_tables() {
+    // A nested equation keeps main (round 4 G13: its ink was not isolated).
+    let inner = equation((PAGE, START), (PAGE, START), false);
+    let doc = with_control(1, cell_holding(inner));
+    let nested = ink_origin(&doc);
+    let paper = ink_origin(&with_control(
+        1,
+        cell_holding(equation((PAPER, START), (PAPER, START), false)),
+    ));
+    close(
+        nested,
+        paper,
+        "main nested equation (raw offsets either way)",
+    );
+    // A table that splits across pages passes no anchor to its cells: the cell picture keeps
+    // main in both the measure and the draw pass.
+    let mut doc = document(1);
+    let mut t = table(70000);
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PARA_V, START), (PARA_H, START))));
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(t));
+    let f = frames(&doc);
+    let (x, y) = origin(&doc);
+    assert!(
+        !close_to((x, y), (f.left + 10.0, f.top + 10.0)),
+        "main: a split table's cell picture must keep main: ({x}, {y})"
+    );
+}
+
+/// Paragraphs `paras` after a measured one-to-two switch at paragraph 1, each holding `object`.
+fn switched(paras: usize, object: impl Fn() -> Control) -> Document {
+    let mut doc = document(paras);
+    doc.sections[0].paragraphs[0].controls.push(column_def(1));
+    doc.sections[0].paragraphs[1].controls.push(column_def(2));
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    for para in &mut doc.sections[0].paragraphs[2..] {
+        para.controls.push(object());
+    }
+    doc
+}
+
+/// The right column's left edge after the switch: body left + column width + gap.
+fn right_column_left(doc: &Document) -> f32 {
+    let f = frames(doc);
+    let gap = 2268.0 / 100.0;
+    f.left + (f.width - gap) / 2.0 + gap
+}
+
+#[test]
+fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
+    // Round 1 p14, round 3 N4 (pictures): after #713's measured one-to-two switch, COLUMN L
+    // resolves against the active right column (309.0 + 10 on the probes). The left column has
+    // no measurement and keeps main.
+    let doc = switched(120, || {
+        Control::Picture(front((PAGE, START), (COLUMN, START)))
+    });
+    let f = frames(&doc);
+    let right = right_column_left(&doc);
+    let img = images(&layout(&doc));
+    assert!(
+        img.iter()
+            .any(|i| close_to((i.2, i.3), (right + 10.0, f.top + 10.0))),
+        "Q8: no picture at the right column + 10: {:?}",
+        &img[..img.len().min(6)]
+    );
+    assert!(
+        !img.iter()
+            .any(|i| close_to((i.2, i.3), (f.left + 10.0, f.top + 10.0))),
+        "Q8: a left-column picture must keep main"
+    );
+}
+
+#[test]
+fn main_q8_other_kinds_and_column_changes_keep_main() {
+    // #713's measured switch admits pictures only, so a text box after a two-column definition
+    // leaves the section unmeasured and keeps its raw offsets (round 4 G16-G18 wait on that).
+    let doc = switched(4, || {
+        Control::Generic(hwp5_gso((PAGE, END), (PAGE, END), W_FRONT, false))
+    });
+    let starts = path_starts(&doc);
+    assert!(
+        starts.iter().any(|p| close_to(*p, (10.0, 10.0))),
+        "main: a shape after an unmeasured column change: {starts:?}"
+    );
+}
+
+#[test]
+fn b3_q9_uses_the_measured_grid() {
+    // A 30 pt stored row that grows to hold its 56.7 pt marker: the stored height would fit
+    // above the body bottom, the measured one does not, so the table keeps main (in the flow).
+    let mut doc = document(1);
+    let f = frames(&doc);
+    let mut t = float_table_h((PAGE, START), (PAGE, START), W_FRONT, 3000);
+    let offset = ((f.bottom - f.top - 40.0) * 100.0) as i32;
+    t.common_data[4..8].copy_from_slice(&offset.to_le_bytes());
+    doc.sections[0].paragraphs[0]
+        .controls
+        .push(Control::Table(t));
+    let (_, y) = marker(&doc);
+    assert!(
+        y < f.top + 80.0,
+        "Q9 measured: the table must flow at the anchor, marker y {y}"
+    );
+}
+
+#[test]
+fn b3_f2_counts_a_table_that_fails_q9_as_not_capable() {
+    // A B20 picture before a table that falls back to the flow (Q9) keeps main with it.
+    let mut doc = document(1);
+    let f = frames(&doc);
+    let mut t = float_table_h((PAGE, START), (PAGE, START), W_FRONT, 3000);
+    let offset = ((f.bottom - f.top - 40.0) * 100.0) as i32;
+    t.common_data[4..8].copy_from_slice(&offset.to_le_bytes());
+    let para = &mut doc.sections[0].paragraphs[0];
+    para.controls
+        .push(Control::Picture(front((PAGE, START), (PAGE, START))));
+    para.controls.push(Control::Table(t));
+    let first = images(&layout(&doc))[0];
+    assert_main(first.2, first.3, &f, "F2 picture before a Q9 table");
+}
+
+#[test]
+fn b3_an_hwpx_equation_reads_any_xml_attribute_form() {
+    // Single quotes and line breaks are the same hp:pos as the double-quoted form.
+    let plain = ink_origin(&with_control(1, equation((PAGE, END), (PAGE, END), true)));
+    let Control::Generic(mut g) = equation((PAGE, END), (PAGE, END), true) else {
+        unreachable!()
+    };
+    let eq = g.equation.as_mut().expect("equation");
+    eq.raw_props = vec![
+        "<hp:pos\n treatAsChar='0'\n\tvertRelTo = 'PAGE' horzRelTo='PAGE'\n vertAlign='BOTTOM' horzAlign='RIGHT' vertOffset='1000' horzOffset='1000'/>"
+            .to_string(),
+    ];
+    close(
+        ink_origin(&with_control(1, Control::Generic(g))),
+        plain,
+        "equation hp:pos with single quotes and line breaks",
+    );
+}
+
+#[test]
+fn main_q7_cells_of_an_inline_table_in_mixed_text() {
+    // A treat-as-char table that shares its line with text (rule B18) gives its cells no anchor:
+    // no Q7 probe covered that case, so a cell picture keeps main.
+    let mut doc = document(1);
+    let mut t = table(8000);
+    t.placement = Some(GsoPlacement {
+        treat_as_char: true,
+        ..Default::default()
+    });
+    t.cells[0].paragraphs[0]
+        .controls
+        .push(Control::Picture(front((PARA_V, START), (PARA_H, START))));
+    let para = &mut doc.sections[0].paragraphs[0];
+    push_ctrl(para, 11, *b"tbl ", Control::Table(t));
+    para.chars.push(HwpChar::Text('x'));
+    let f = frames(&doc);
+    let img = images(&layout(&doc));
+    assert!(
+        !img.iter()
+            .any(|i| close_to((i.2, i.3), (f.left + 10.0, f.top + 10.0))),
+        "main: a cell picture of an inline table in mixed text: {img:?}"
     );
 }

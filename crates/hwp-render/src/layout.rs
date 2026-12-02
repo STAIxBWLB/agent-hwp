@@ -1142,11 +1142,12 @@ fn layout_document_pages(
                 .paragraphs
                 .iter()
                 .all(|para| para.header.break_type & 0x08 == 0);
-        // Rules B20 and B23 (#633): floating objects take the measured placement only while the section
-        // is still one column (design row P19). The gate starts from the column count in force
-        // at the section start and is re-read at every paragraph from the active layout state
-        // (`col_count`, `switched_columns`, #710), so from the first multi-column definition,
-        // column switch or column break on, paragraphs keep main's placement.
+        // Rules B20 and B23 (#633): floating objects take the measured placement only while the
+        // section is still one column (design row P19), or after #713's measured one-to-two
+        // switch (`switched_columns`, phase B row Q8), where only right-column paragraphs get an
+        // anchor (`b20_anchor_at`). The gate starts from the column count in force at the section
+        // start and is re-read at every paragraph from the active layout state (#710), so from
+        // the first other multi-column definition or column break on, paragraphs keep main.
         let mut b20_single_column = col_count == 1;
         let mut col_gap = col_def.map_or(0.0, |c| c.gap as f32 / 100.0);
         let mut col_width = if col_count > 1 {
@@ -1384,32 +1385,38 @@ fn layout_document_pages(
             let mut para_top: Option<f32> = None;
             // Rules B20 and B23 (#633): the anchor this paragraph's floating objects resolve against
             // (design section 3). Set once from the first placed line and dropped, never
-            // re-pointed, when the paragraph crosses a page or column boundary. Once the active
-            // layout is not one column, the rest of the section keeps main's placement (row
-            // P19, #710): after the one-to-two switch the body flow is in the right column, and
-            // main already places the picture there.
-            b20_single_column &= col_count == 1
-                && !switched_columns
-                && para.header.break_type & 0x08 == 0
-                && para.controls.iter().all(|c| match c {
-                    Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
-                    _ => true,
-                });
-            // Design row F2, decided once per paragraph: a paragraph where another object
-            // follows a B20-capable object gets no anchor, so all its objects keep main.
-            let single_column = b20_single_column && !crate::gso::mixed_after_b20(para);
-            let b20_anchor_at = |line_top: f32| {
-                single_column.then(|| crate::gso::AnchorCtx {
-                    frames: crate::gso::FloatFrames {
-                        paper: (w, h),
-                        body: (body_left, body_top, body_width, body_bottom - body_top),
-                        column: (body_left, body_width),
-                        para: (
-                            body_left + geom.left,
-                            line_top - geom.spacing_top,
-                            (body_width - geom.left - geom.right).max(0.0),
-                        ),
-                    },
+            // re-pointed, when the paragraph crosses a page or column boundary. While the section
+            // is one column it resolves against the body column (row P19). After #713's measured
+            // one-to-two switch (`column_switch`, phase B row Q8) it resolves COLUMN and PARA
+            // against the active right column (round 4 G16-G18, round 1 p14, round 3 N4); a
+            // paragraph in the left column after the switch, and every other multi-column layout,
+            // keeps main's placement (#710).
+            b20_single_column &= switched_columns
+                || (col_count == 1
+                    && para.header.break_type & 0x08 == 0
+                    && para.controls.iter().all(|c| match c {
+                        Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
+                        _ => true,
+                    }));
+            // Design row F2 is decided by `layout_para_objects` once the anchor is known (a B23
+            // table's body-bottom fit needs it), so the whole paragraph keeps main together.
+            let single_column = b20_single_column;
+            let b20_anchor_at = |line_top: f32, band: usize| {
+                let column_left = body_left + band as f32 * body_column_stride;
+                (single_column && (!switched_columns || band % 2 == 1)).then(|| {
+                    crate::gso::AnchorCtx {
+                        frames: crate::gso::FloatFrames {
+                            paper: (w, h),
+                            body: (body_left, body_top, body_width, body_bottom - body_top),
+                            column: (column_left, cacheless_width),
+                            para: (
+                                column_left + geom.left,
+                                line_top - geom.spacing_top,
+                                (cacheless_width - geom.left - geom.right).max(0.0),
+                            ),
+                        },
+                        nested: false,
+                    }
                 })
             };
             let mut b20_anchor: Option<crate::gso::AnchorCtx> = None;
@@ -1449,7 +1456,7 @@ fn layout_document_pages(
                 if para.chars.is_empty() {
                     // Design row P14: the line top the flow gives this empty paragraph, before
                     // it advances past it.
-                    b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top);
+                    b20_anchor = b20_anchor_at(content_bottom + geom.spacing_top, col_band);
                     // The anchor recorded above already carries this paragraph's space-before, so
                     // the flow has to consume that position, not skip past it, and the paragraph
                     // then owns the one line synthesis writes for it (its own line advance) (#422).
@@ -1494,7 +1501,7 @@ fn layout_document_pages(
                     para_top = Some(top);
                     // An equation reflow re-wraps a saved cache: not a measured B20 anchor.
                     if !equation_wraps {
-                        b20_anchor = b20_anchor_at(top);
+                        b20_anchor = b20_anchor_at(top, entry_band);
                     }
                     // A fallback paragraph carries no cached line geometry, so no line here can
                     // declare a page boundary the way the cached band's `LineSeg` flags do.
@@ -2087,7 +2094,7 @@ fn layout_document_pages(
                     anchor_band = col_band;
                     para_top = Some(baseline_y - baseline_gap_pt);
                     if i == 0 && !b20_boundary {
-                        b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt);
+                        b20_anchor = b20_anchor_at(baseline_y - baseline_gap_pt, col_band);
                     }
                 }
                 if i == 0
@@ -3602,6 +3609,7 @@ fn inline_table_in_text<'a>(
         false,
         &[],
         &[],
+        None,
     );
     let grid_height = grid_heights[0].max(height as f32 / 100.0);
     let height = grid_height + (top + bottom) as f32 / 100.0;
@@ -3646,6 +3654,8 @@ fn draw_inline_table(
     measure_equations: bool,
 ) -> f32 {
     rec.begin_table(table.index, table.table, page);
+    // The cells of a treat-as-char table in mixed text get no anchor (phase B): no Q7 probe
+    // covered this case, so nested objects there keep main in both passes.
     let (bottom, _, _, _, _) = layout_table(
         doc,
         store,
@@ -3663,6 +3673,7 @@ fn draw_inline_table(
         &[],
         &mut Vec::new(),
         &[],
+        None,
     );
     rec.end_segment(page);
     bottom
@@ -3730,21 +3741,147 @@ fn measure_caption_height(
     (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
 }
 
-/// The stored height in pt of a table's grid: the sum of each row's tallest single-row cell, or
-/// None when a row has no such cell (its height would come from a spanning cell). Used only to
-/// keep a B23 table that would cross the body bottom at main (design-150 A4, Q9).
-fn stored_grid_height(table: &Table) -> Option<f32> {
-    let mut rows = vec![0i32; usize::from(table.rows)];
+/// A table's starting grid: column widths, stored row heights (unknown ones averaged, uncovered
+/// rows zero), which rows carry a stored height, and whether any row is uncovered. Rule B18
+/// (#670): Hancom draws an inline table at its stored width even past the column (probe
+/// `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a 425.2 pt
+/// column), so only floating tables are clamped to the available width.
+fn table_grid(table: &Table, avail_width: f32) -> (Vec<f32>, Vec<f32>, Vec<bool>, bool) {
+    let cols = table.cols.max(1) as usize;
+    let rows = table.rows.max(1) as usize;
+    let clamp_width = if inline_table_left_margin(table).is_some() {
+        0.0
+    } else {
+        avail_width
+    };
+    let col_w = table_col_widths(table, cols, clamp_width);
+    let mut row_h = vec![0.0f32; rows];
+    let mut row_covered = vec![false; rows];
+    // Rows with a stored height carry Hangul's final calculated height;
+    // trust it. A measurement pass fills rows without a stored height.
+    let mut row_stored = vec![false; rows];
     for cell in &table.cells {
-        if cell.row_span == 1
-            && let Some(row) = rows.get_mut(usize::from(cell.row))
-        {
-            *row = (*row).max(cell.height.0);
+        let (c, r) = (cell.col as usize, cell.row as usize);
+        if cell.row_span == 1 && r < rows {
+            row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
+            row_stored[r] = true;
+        }
+        if c < cols && r < rows {
+            let span_end = (r + (cell.row_span as usize).max(1)).min(rows);
+            row_covered[r..span_end].fill(true);
         }
     }
-    rows.iter()
-        .all(|h| *h > 0)
-        .then(|| rows.iter().map(|h| *h as f32 / 100.0).sum())
+    fill_unknown(&mut row_h, 18.0);
+    let uncovered = row_covered.iter().any(|covered| !covered);
+    if uncovered {
+        for (height, covered) in row_h.iter_mut().zip(&row_covered) {
+            if !covered {
+                *height = 0.0;
+            }
+        }
+    }
+    (col_w, row_h, row_stored, uncovered)
+}
+
+/// The grid height in pt `layout_table` gives `table` before any equation remeasure: its
+/// starting grid (`table_grid`) grown by the cell measure pass (`measure_table_rows`) with
+/// `cell_anchor`. Geometry only, nothing is drawn; the cell heights are memoized under the same
+/// key `layout_table`'s own first measure uses, so the live layout reuses them.
+fn measured_table_height(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    table: &Table,
+    avail_width: f32,
+    cell_anchor: Option<&crate::gso::AnchorCtx>,
+    notes: &[Note],
+) -> f32 {
+    let (col_w, row_h, row_stored, _) = table_grid(table, avail_width);
+    let (row_h, _, _) = measure_table_rows(
+        doc,
+        store,
+        page,
+        table,
+        &col_w,
+        &row_stored,
+        row_h,
+        false,
+        &[],
+        notes,
+        cell_anchor,
+    );
+    row_h.iter().sum()
+}
+
+/// The resolved origin of a B23 floating table (design-150 A4), or `None` (main) when its
+/// measured grid would end below the anchor page's body bottom (Q9). The height comes from the
+/// same layout the table gets (`measured_table_height`, cells anchored), so a row that grows in
+/// measurement counts.
+#[allow(clippy::too_many_arguments)]
+fn b23_table_origin<'s>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &Paragraph,
+    index: usize,
+    table: &Table,
+    avail_width: f32,
+    anchor: &crate::gso::AnchorCtx,
+    notes: &'s [Note<'s>],
+) -> Option<(f32, f32)> {
+    let plan = crate::gso::b20_plan(para, index, Some(anchor))?;
+    let cols = table.cols.max(1) as usize;
+    let grid_width: f32 = table_col_widths(table, cols, avail_width).iter().sum();
+    let nested = anchor.nested();
+    let height = measured_table_height(doc, store, page, table, avail_width, Some(&nested), notes);
+    let (gx, gy) = crate::gso::resolve_float_origin(&plan.pos, (grid_width, height), &plan.frames);
+    let body_bottom = plan.frames.body.1 + plan.frames.body.3;
+    (gy + height <= body_bottom + 0.01).then_some((gx, gy))
+}
+
+/// The anchor a flowing top-level table gives its cells (phase B, row Q7), decided once before
+/// layout so its measure and draw passes agree. Only a table that will be one fragment at its
+/// flow position gets it: no notes of its own (they change the first fragment's bottom), no
+/// equation cells (their remeasure depends on pagination), and a measured grid, laid out with the
+/// anchor, that fits above the body bottom less the page's notes. A table that would split or
+/// move to another page passes `None`, so its nested objects keep main in both passes.
+#[allow(clippy::too_many_arguments)]
+fn flow_table_cell_anchor<'s>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    control: &Control,
+    table: &Table,
+    (y, avail_width, inline_line): (f32, f32, Option<f32>),
+    anchor: &crate::gso::AnchorCtx,
+    ctx: &TableSplitCtx<'_, 's>,
+    notes: &'s [Note<'s>],
+) -> Option<crate::gso::AnchorCtx> {
+    if footnote::object_footnotes(notes, control).next().is_some()
+        || table.cells.iter().any(|cell| {
+            cell.paragraphs
+                .iter()
+                .any(crate::shape::has_unsized_inline_equation)
+        })
+    {
+        return None;
+    }
+    let nested = anchor.nested();
+    let height = measured_table_height(doc, store, page, table, avail_width, Some(&nested), notes);
+    let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
+    let fit = inline_line
+        .filter(|_| treat_as_char)
+        .map_or(height, |line| height.max(line));
+    let earlier = page_notes_reservation_height(
+        doc,
+        store,
+        page,
+        ctx.page_notes,
+        ctx.body_left,
+        ctx.body_width,
+    );
+    let bottom = (ctx.body_bottom - combined_page_note_reserve(earlier, 0.0)).max(ctx.body_top);
+    (y + fit <= bottom).then_some(nested)
 }
 
 /// The page origin (left, top) in pt of a floating text box, shape or equation that takes the
@@ -3775,11 +3912,13 @@ fn b20_object_origin(
 fn place_b20_picture(
     doc: &Document,
     store: &mut FontStore,
-    page: &PageList,
+    page: &mut PageList,
     pic: &hwp_model::Picture,
     bytes: &[u8],
     plan: &crate::gso::B20Plan,
-    layers: &mut PageLayers,
+    // The page's paint layers for a top-level body picture. A nested picture (phase B, row Q7)
+    // has none: it is drawn where its cell or text box draws, in document order.
+    layers: Option<&mut PageLayers>,
     warnings: &mut RenderIssueAccumulator,
     rec: &SegmentRecorder,
 ) -> bool {
@@ -3847,7 +3986,10 @@ fn place_b20_picture(
     }
     // A picture that drew nothing (an empty WMF) queues nothing, so it cannot reorder the page.
     if !scratch.items.is_empty() {
-        layers.push(plan.layer, scratch.items, rec.current_owner());
+        match layers {
+            Some(layers) => layers.push(plan.layer, scratch.items, rec.current_owner()),
+            None => page.items.extend(scratch.items),
+        }
     }
     true
 }
@@ -3874,8 +4016,10 @@ fn layout_para_objects<'s>(
     // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
     // own geometry, and nested lists have no B11 evidence (#410).
     b11: bool,
-    // Rule B20 (#633): the paragraph's resolved anchor. Only the two top-level body calls pass
-    // one; every nested call passes `None`, so its objects keep main's placement.
+    // Rules B20 and B23 (#633): the paragraph's resolved anchor. The two top-level body calls pass
+    // it, and the cells and text-box text of such a paragraph receive it with `nested` set
+    // (phase B, row Q7). Headers, footers, notes and captions pass `None`. Design row F2 is
+    // decided here, once, before any object is placed.
     anchor: Option<&crate::gso::AnchorCtx>,
     mut split: Option<&mut TableSplitCtx<'_, 's>>,
     warnings: &mut RenderIssueAccumulator,
@@ -3885,6 +4029,29 @@ fn layout_para_objects<'s>(
     inline_table_index: Option<usize>,
 ) -> (f32, bool, bool, f32) {
     let mut anchor = anchor;
+    // Rule B23 (#633): each floating table's resolved origin, decided once before any object is
+    // placed from its measured grid (Q9: a grid past the body bottom keeps main). Design row F2
+    // then counts a table that fails that fit as not capable, so a B20 object before it keeps
+    // main with it (`gso::mixed_after_b20`).
+    let mut b23_origins: Vec<Option<(f32, f32)>> = Vec::new();
+    if let Some(a) = anchor {
+        b23_origins = para
+            .controls
+            .iter()
+            .enumerate()
+            .map(|(index, control)| match control {
+                Control::Table(table) if crate::gso::b23_table_candidate(para, index, a.nested) => {
+                    b23_table_origin(doc, store, page, para, index, table, avail_width, a, notes)
+                }
+                _ => None,
+            })
+            .collect();
+        if crate::gso::mixed_after_b20(para, a.nested, |index| {
+            crate::gso::b23_table_candidate(para, index, a.nested) && b23_origins[index].is_none()
+        }) {
+            anchor = None;
+        }
+    }
     let mut bottom = content_bottom;
     let mut object_y = anchor_top;
     // After a split, the returned cursor is relative to the final page.
@@ -3979,24 +4146,35 @@ fn layout_para_objects<'s>(
                 // (case0 MARKER 159.97 -> 168.47 pt, Hancom 193.34; #655).
                 // Rule B23 (#633; design-150 A4): a floating table outside B14/B16 lays out at
                 // its resolved origin and takes no flow (round 4 Q4 BEHIND, round 5 R5-1
-                // IN_FRONT). Only a grid whose stored height ends inside the anchor page's body
-                // is placed, and it is laid out without pagination: Hancom clips a grid that
-                // crosses the body bottom (Q9), which is not modelled, so such a table keeps main.
-                let b20_origin =
-                    crate::gso::b20_plan(para, control_index, anchor).and_then(|plan| {
-                        let grid_height = stored_grid_height(table)?;
-                        let (gx, gy) = crate::gso::resolve_float_origin(
-                            &plan.pos,
-                            (grid_width, grid_height),
-                            &plan.frames,
-                        );
-                        let body_bottom = plan.frames.body.1 + plan.frames.body.3;
-                        (gy + grid_height <= body_bottom + 0.01).then_some((gx, gy))
-                    });
+                // IN_FRONT). Only a grid whose measured height ends inside the anchor page's body
+                // is placed (`b23_table_origin`, decided before the paragraph's objects), and it
+                // is laid out without pagination: Hancom clips a grid that crosses the body
+                // bottom (Q9), which is not modelled, so such a table keeps main.
+                let b20_origin = anchor.and(b23_origins.get(control_index).copied().flatten());
                 let (table_x, table_y) =
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
                 let measure_table_equations =
                     measure_equations && split.is_some() && b20_origin.is_none();
+                let inline_line = b11
+                    .then(|| crate::lineseg::inline_table_line_height(para))
+                    .flatten()
+                    .map(|h| h as f32 / 100.0);
+                // Phase B (row Q7): the one decision both cell passes use.
+                let cell_anchor = match (anchor, b20_origin, split.as_deref()) {
+                    (None, _, _) => None,
+                    (Some(a), Some(_), _) | (Some(a), None, None) => Some(a.nested()),
+                    (Some(a), None, Some(ctx)) => flow_table_cell_anchor(
+                        doc,
+                        store,
+                        page,
+                        control,
+                        table,
+                        (table_y, avail_width, inline_line),
+                        a,
+                        ctx,
+                        notes,
+                    ),
+                };
                 let (end, table_split, final_fragment_top, whole, grew) = layout_table(
                     doc,
                     store,
@@ -4006,9 +4184,7 @@ fn layout_para_objects<'s>(
                     table_y,
                     avail_width,
                     top_caption,
-                    b11.then(|| crate::lineseg::inline_table_line_height(para))
-                        .flatten()
-                        .map(|h| h as f32 / 100.0),
+                    inline_line,
                     if b20_origin.is_some() {
                         None
                     } else {
@@ -4020,6 +4196,7 @@ fn layout_para_objects<'s>(
                     notes,
                     &mut first_page_notes,
                     &final_page_notes,
+                    cell_anchor.as_ref(),
                 );
                 equation_row_growth += grew;
                 if let Some(ctx) = split.as_deref_mut() {
@@ -4074,11 +4251,11 @@ fn layout_para_objects<'s>(
                 }
                 match doc.resolve_bin(&pic.bin_ref) {
                     Some(bytes)
-                        if let Some(plan) = crate::gso::b20_plan(para, control_index, anchor)
-                            && let Some(ctx) = split.as_deref_mut() =>
+                        if let Some(plan) = crate::gso::b20_plan(para, control_index, anchor) =>
                     {
+                        let layers = split.as_deref_mut().map(|ctx| &mut *ctx.layers);
                         if !place_b20_picture(
-                            doc, store, page, pic, bytes, &plan, ctx.layers, warnings, rec,
+                            doc, store, page, pic, bytes, &plan, layers, warnings, rec,
                         ) {
                             return (bottom, page_split, moved_whole, equation_row_growth);
                         }
@@ -4279,6 +4456,7 @@ fn layout_para_objects<'s>(
                         measure_equations,
                         None,
                         notes,
+                        anchor.map(|a| a.nested()).as_ref(),
                     );
                     max_bottom = max_bottom.max(inner);
                 }
@@ -4407,6 +4585,7 @@ fn layout_para_objects<'s>(
                             false,
                             None,
                             notes,
+                            None,
                         );
                         flow_end = flow_end.max(inner);
                     } else {
@@ -4446,6 +4625,7 @@ fn layout_para_objects<'s>(
                                 false,
                                 None,
                                 notes,
+                                None,
                             );
                             first += list.paragraphs.len();
                             flow_end = flow_end.max(inner);
@@ -4539,6 +4719,7 @@ fn layout_para_objects<'s>(
                         measure_equations,
                         None,
                         notes,
+                        anchor.map(|a| a.nested()).as_ref(),
                     );
                     flow_end = flow_end.max(inner);
                 }
@@ -4938,6 +5119,10 @@ fn layout_table<'s>(
     notes: &'s [Note<'s>],
     first_page_notes: &mut Vec<&'s Note<'s>>,
     final_page_notes: &[&Note],
+    // Phase B (#633, row Q7): the anchor for this table's cells, or `None`. The caller decides
+    // it once, before layout, and keeps it `None` for a table that would split or move (the
+    // cell measure and draw passes then both keep main); see `flow_table_cell_anchor`.
+    cell_anchor: Option<&crate::gso::AnchorCtx>,
 ) -> (f32, bool, f32, bool, f32) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
@@ -4945,43 +5130,12 @@ fn layout_table<'s>(
         .as_ref()
         .map_or(0.0, |caption| caption.height + caption.gap);
 
-    // Grid geometry: span=1 cells establish column widths and row heights; average unknown values.
-    // Rule B18 (#670): Hancom draws an inline table at its stored width even past the column
-    // (probe `issue-670/inline-table-wide.hwpx` row H: a 505 pt grid drawn 505.3 pt wide in a
-    // 425.2 pt column), so only floating tables are clamped to the available width.
-    let clamp_width = if inline_table_left_margin(table).is_some() {
-        0.0
-    } else {
-        avail_width
-    };
-    let col_w = table_col_widths(table, cols, clamp_width);
-    let mut row_h = vec![0.0f32; rows];
-    let mut row_covered = vec![false; rows];
-    // Rows with a stored height carry Hangul's final calculated height;
-    // trust it. A measurement pass fills rows without a stored height.
-    let mut row_stored = vec![false; rows];
-    for cell in &table.cells {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.row_span == 1 && r < rows {
-            row_h[r] = row_h[r].max(cell.height.to_pt() as f32);
-            row_stored[r] = true;
-        }
-        if c < cols && r < rows {
-            let span_end = (r + (cell.row_span as usize).max(1)).min(rows);
-            row_covered[r..span_end].fill(true);
-        }
-    }
-    fill_unknown(&mut row_h, 18.0);
-    if row_covered.iter().any(|covered| !covered) {
+    let (col_w, row_h, row_stored, uncovered) = table_grid(table, avail_width);
+    if uncovered {
         warnings.push_once(
             RenderIssueCode::InvalidTableCellOmitted,
             b"uncovered-table-row",
         );
-        for (height, covered) in row_h.iter_mut().zip(&row_covered) {
-            if !covered {
-                *height = 0.0;
-            }
-        }
     }
 
     let equation_cells = measure_equations
@@ -5002,6 +5156,7 @@ fn layout_table<'s>(
         false,
         &[],
         notes,
+        cell_anchor,
     );
     let original_total: f32 = row_h.iter().sum();
 
@@ -5203,6 +5358,7 @@ fn layout_table<'s>(
             true,
             &equation_caches,
             notes,
+            cell_anchor,
         );
         row_prefix = prefix_sums(&row_h, 0.0);
     }
@@ -5348,6 +5504,14 @@ fn layout_table<'s>(
         }
     }
 
+    // Phase B (#633): `flow_table_cell_anchor` only anchors the cells of a table that fits as one
+    // fragment where it starts, so the measure pass above and the draw pass below agree.
+    debug_assert!(
+        cell_anchor.is_none()
+            || split.is_none()
+            || (fragments.len() == 1 && fragments[0].0 == 0 && !fragments[0].4),
+        "an anchored table must not split or move"
+    );
     // Emit each fragment before advancing the page. Planning must not replace
     // the current PageList, otherwise all fragments land on the final page.
     // Repeated headers always replay from the state before the original
@@ -5404,6 +5568,7 @@ fn layout_table<'s>(
                 measure_equations,
                 &equation_caches,
                 notes,
+                cell_anchor,
             );
         }
         draw_table_rows(
@@ -5424,6 +5589,7 @@ fn layout_table<'s>(
             measure_equations,
             &equation_caches,
             notes,
+            cell_anchor,
         );
         end_y = data_top + (row_prefix[re] - row_prefix[rs]);
         final_fragment_top = data_top - if with_header { header_h } else { 0.0 };
@@ -5461,6 +5627,9 @@ fn measure_table_rows(
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
     notes: &[Note],
+    // Phase B (#633): the anchor the draw pass gives these cells, so both passes make the same
+    // B20/B23 choice for nested objects (one decision, `layout_table`'s `cell_anchor`).
+    cell_anchor: Option<&crate::gso::AnchorCtx>,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -5498,6 +5667,7 @@ fn measure_table_rows(
             page.width_pt.to_bits(),
             page.height_pt.to_bits(),
             measure_cell_equations,
+            cell_anchor.map(|a| a.frames.key()),
         );
         // Empty cells skip scratch layout and shaping: content height is zero; add mt+mb below.
         let content_h = if cell.paragraphs.is_empty() {
@@ -5532,6 +5702,7 @@ fn measure_table_rows(
                 measure_cell_equations,
                 equation_caches.get(cell_index).and_then(Option::as_deref),
                 notes,
+                cell_anchor,
             );
             store.measured_cells.insert(measured_key, measured);
             measured
@@ -6165,6 +6336,7 @@ fn layout_table_cell_fragments<'s>(
                     false,
                     &[],
                     notes,
+                    None,
                 );
                 cursor = body_top + row_h[..header_rows].iter().sum::<f32>();
                 if cursor + part_height > body_bottom + 0.5 {
@@ -6350,6 +6522,7 @@ fn draw_table_cell_fragment(
             false,
             None,
             notes,
+            None,
         );
     }
 
@@ -6421,6 +6594,7 @@ fn draw_table_rows(
     measure_equations: bool,
     equation_caches: &[Option<ProjectedCellLines>],
     notes: &[Note],
+    cell_anchor: Option<&crate::gso::AnchorCtx>,
 ) {
     let cols = col_w.len();
     let rows = row_h.len();
@@ -6495,6 +6669,7 @@ fn draw_table_rows(
             ),
             equation_caches.get(ci).and_then(Option::as_deref),
             notes,
+            cell_anchor,
         );
 
         // 3) Borders (left, right, top, bottom).
@@ -6585,6 +6760,7 @@ fn layout_box_paragraphs(
         false,
         None,
         &[],
+        None,
     )
 }
 
@@ -6680,6 +6856,10 @@ fn layout_box_para_iter<'a>(
     measure_equations: bool,
     adjusted_cache: Option<&[Vec<hwp_model::LineSeg>]>,
     notes: &[Note],
+    // Phase B (#633, row Q7): the outer body paragraph's anchor, `nested` set, for a cell or a
+    // text box of a top-level body paragraph. `None` everywhere else (headers, footers, notes,
+    // captions, containers, and cells of a table that splits or moves).
+    anchor: Option<&crate::gso::AnchorCtx>,
 ) -> f32 {
     let cacheless_cells = matches!(text_kind, BoxTextKind::Cell);
     let mut content_bottom = origin_y;
@@ -7092,8 +7272,8 @@ fn layout_box_para_iter<'a>(
                 width,
                 (origin_x, origin_y), // Nested shapes are relative to this box's own origin.
                 false,                // No B11 in nested lists (#410).
-                None,                 // No B20 anchor in nested lists (design section 4).
-                None,                 // Nested objects inside a cell/text box do not cross pages.
+                anchor,
+                None, // Nested objects inside a cell/text box do not cross pages.
                 warnings,
                 // A recorded paragraph's own tables, bookmarks and drawing objects nest under
                 // its open span; any other box records nothing, so neither do its objects.
@@ -8194,6 +8374,7 @@ mod cached_equation_flow_tests {
                 true,
                 None,
                 &[],
+                None,
             );
             let baselines: Vec<_> = page
                 .items

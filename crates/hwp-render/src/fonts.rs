@@ -159,8 +159,9 @@ pub struct FontStore {
 }
 
 /// A table cell's measure-pass input: its address in the document being laid
-/// out, the content width and the page size, as `f32` bits.
-pub(crate) type MeasuredCell = (usize, u32, u32, u32, bool);
+/// out, the content width and the page size, as `f32` bits, and the B20 anchor
+/// frames its nested objects resolve against, if any (#633 phase B).
+pub(crate) type MeasuredCell = (usize, u32, u32, u32, bool, Option<[u32; 11]>);
 
 impl FontStore {
     pub fn new() -> Self {
