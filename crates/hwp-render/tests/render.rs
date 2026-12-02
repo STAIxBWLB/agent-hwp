@@ -5479,9 +5479,22 @@ fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
 /// second table's page break closes the fragment below the first table, not at the text bottom.
 #[test]
 fn attached_table_move_keeps_an_earlier_table_inside_the_fragment() {
+    assert_earlier_table_inside_the_fragment(0);
+}
+
+/// The same with 20 pt of space-after: the first table ends below the text but inside that
+/// space, which the paragraph's content bottom already holds.
+#[test]
+fn attached_table_move_keeps_an_earlier_table_inside_the_fragment_past_space_after() {
+    assert_earlier_table_inside_the_fragment(2000);
+}
+
+fn assert_earlier_table_inside_the_fragment(space_after: i32) {
     use hwp_model::{Control, HwpUnit};
 
     let (mut doc, _) = table_split_document(5, 1, None);
+    let shape = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+    doc.header.para_shapes[shape].spacing_bottom = space_after;
     let paragraph = &mut doc.sections[0].paragraphs[1];
     let Some(Control::Table(first)) = paragraph.controls.last_mut() else {
         unreachable!("table_split_document pushes the table last")

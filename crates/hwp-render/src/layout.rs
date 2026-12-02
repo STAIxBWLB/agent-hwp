@@ -4155,11 +4155,13 @@ fn layout_para_objects<'s>(
 
     for (control_index, control) in para.controls.iter().enumerate() {
         // #723: an attached object already placed on this page belongs to the paragraph's open
-        // background fragment, so a later table's page break closes the fragment below it.
-        if bottom > content_bottom
+        // background fragment, so a later table's page break closes the fragment below it. The
+        // object flow cursor is that extent; `bottom` cannot serve, because it starts at
+        // `content_bottom`, which already holds the paragraph's space-after.
+        if object_y > anchor_top
             && let Some(slice) = split.as_deref_mut().and_then(|ctx| ctx.bg_slice.as_mut())
         {
-            slice.bottom = slice.bottom.max(bottom);
+            slice.bottom = slice.bottom.max(object_y);
         }
         // Design row P18: once a table split or moved to another page, the anchor no longer
         // describes the page later objects land on, so they keep main's placement.
