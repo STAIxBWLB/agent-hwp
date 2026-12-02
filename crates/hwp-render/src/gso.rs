@@ -467,6 +467,20 @@ pub(crate) fn b23_table_candidate(para: &hwp_model::Paragraph, index: usize, nes
     matches!(para.controls.get(index), Some(c @ hwp_model::Control::Table(_)) if object_candidate(c, nested).is_some())
 }
 
+/// Whether control `index` of the top-level body paragraph `para` is a text box, shape or
+/// equation that takes the B20/B23 placement whenever it gets an anchor: [`object_candidate`]
+/// admits it and design row F2 does not drop the paragraph. #713's measured one-to-two column
+/// switch admits such a control in its switched body (#726): round 6 measured that none of them
+/// takes flow room in two columns, and their main placement takes none either, so a left-column
+/// one (no anchor, row Q8) leaves the flow as measured. Floating tables are excluded: in the
+/// left column they keep main, which flows them (#730).
+pub(crate) fn b20_capable_in_body(para: &hwp_model::Paragraph, index: usize) -> bool {
+    para.controls.get(index).is_some_and(|control| {
+        matches!(control, hwp_model::Control::Generic(_))
+            && object_candidate(control, false).is_some()
+    }) && !mixed_after_b20(para, false, |_| false)
+}
+
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
 fn has_container(records: &[hwp_model::OpaqueRecord]) -> bool {
     records

@@ -2281,17 +2281,121 @@ fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
     );
 }
 
+/// Every drawn item's origin on every page: images, path starts, rectangles and glyph runs.
+fn item_origins(doc: &Document) -> Vec<(f32, f32)> {
+    layout(doc)
+        .pages
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter_map(|item| match item {
+            Item::Image { x, y, .. } | Item::Rect { x, y, .. } | Item::Glyphs { x, y, .. } => {
+                Some((*x, *y))
+            }
+            Item::Path { commands, .. } => commands.iter().find_map(|c| match c {
+                hwp_render::display::PathCmd::MoveTo(x, y) => Some((*x, *y)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Round 6 R6-1/R6-2 (#726), round 4 G16/G18: a floating text box, shape or equation after
+/// #713's measured one-to-two switch takes no flow room, so the switch stays measured, and
+/// COLUMN L resolves against the active right column (309.0 + 10 on the probe). On the fallback
+/// path these objects drew at their raw offsets instead. Every paragraph after the switch holds
+/// `object` at PAGE T / COLUMN L 10,10.
+fn assert_q8_right_column(kind: &str, object: fn() -> Control) {
+    let doc = switched(120, object);
+    let f = frames(&doc);
+    let want = (right_column_left(&doc) + 10.0, f.top + 10.0);
+    let origins = item_origins(&doc);
+    assert!(
+        origins
+            .iter()
+            .any(|&(x, y)| (want.0 - 0.02..want.0 + 15.0).contains(&x)
+                && (want.1 - 0.02..want.1 + 25.0).contains(&y)),
+        "Q8 {kind}: nothing drawn at the right column + 10 ({want:?})"
+    );
+}
+
+const SV: (u8, u8) = (PAGE, START);
+const SH: (u8, u8) = (COLUMN, START);
+
 #[test]
-fn main_q8_other_kinds_and_column_changes_keep_main() {
-    // #713's measured switch admits pictures only, so a text box after a two-column definition
-    // leaves the section unmeasured and keeps its raw offsets (round 4 G16-G18 wait on that).
-    let doc = switched(4, || {
-        Control::Generic(hwp5_gso((PAGE, END), (PAGE, END), W_FRONT, false))
+fn q8_hwp5_text_box_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 text box", || {
+        Control::Generic(hwp5_gso(SV, SH, W_FRONT, true))
     });
+}
+
+#[test]
+fn q8_hwp5_shape_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 shape", || {
+        Control::Generic(hwp5_gso(SV, SH, W_BEHIND, false))
+    });
+}
+
+#[test]
+fn q8_hwpx_text_box_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX text box", || {
+        Control::Generic(hwpx_shape(SV, SH, TextWrap::InFrontOfText, true))
+    });
+}
+
+#[test]
+fn q8_hwpx_shape_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX shape", || {
+        Control::Generic(hwpx_shape(SV, SH, TextWrap::BehindText, false))
+    });
+}
+
+#[test]
+fn q8_hwp5_equation_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWP5 equation", || equation(SV, SH, false));
+}
+
+#[test]
+fn q8_hwpx_equation_resolves_against_the_right_column_after_the_switch() {
+    assert_q8_right_column("HWPX equation", || equation(SV, SH, true));
+}
+
+#[test]
+fn main_q8_ineligible_controls_keep_the_fallback() {
+    // A control that does not take the B20/B23 placement (here a SQUARE-wrapped shape) still
+    // leaves the section unmeasured after the switch, so its COLUMN L origin stays on the
+    // fallback path: nothing is drawn at the right column + 10.
+    let doc = switched(120, || {
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_SQUARE, false))
+    });
+    let f = frames(&doc);
+    let want = (right_column_left(&doc) + 10.0, f.top + 10.0);
     let starts = path_starts(&doc);
     assert!(
-        starts.iter().any(|p| close_to(*p, (10.0, 10.0))),
-        "main: a shape after an unmeasured column change: {starts:?}"
+        !starts.iter().any(|p| close_to(*p, want)),
+        "main: an ineligible shape must not take the right-column placement"
+    );
+}
+
+#[test]
+fn main_q8_a_floating_table_after_the_switch_keeps_the_fallback() {
+    // #726 admits no floating table: in the left column it would keep main, which flows it
+    // (#730). One table after the switch keeps the whole section on the fallback, so the text
+    // boxes that would otherwise take the right column are not drawn there.
+    let mut doc = switched(120, || {
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true))
+    });
+    // The table alone in its paragraph, so design row F2 is not what refuses it.
+    doc.sections[0].paragraphs[2].controls = vec![Control::Table(float_table(
+        (PAGE, START),
+        (COLUMN, START),
+        W_FRONT,
+    ))];
+    let right = right_column_left(&doc);
+    let origins = item_origins(&doc);
+    assert!(
+        !origins.iter().any(|&(x, _)| x >= right - 0.02),
+        "main: a section with a floating table after the switch keeps the one-column fallback"
     );
 }
 

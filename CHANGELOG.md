@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Place floating text boxes, shapes and equations after a measured one-to-two column switch by
+  their position relation, as pictures already are: in the right column, COLUMN is that column.
+  Hancom showed they take no room in the two-column flow. A section with a floating table after
+  the switch keeps the previous layout
+  ([#726](https://github.com/STAIxBWLB/agent-hwp/issues/726); tables:
+  [#730](https://github.com/STAIxBWLB/agent-hwp/issues/730)).
 - Draw a cacheless paragraph's background on the page its text ends on when its attached table
   then splits onto the next page. That page used to show no background, and only the table's
   final page had one. The slice reaches down to the table rows drawn on that page, following

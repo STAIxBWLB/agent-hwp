@@ -223,7 +223,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
   still one column, or in the right column after #713's measured one-to-two switch (its column
-  frame is that column), and dropped at any page or column boundary inside the paragraph and
+  frame is that column; the switched body may hold pictures and, since #726, text boxes, shapes
+  and equations that take the B20/B23 placement, `gso::b20_capable_in_body`, while a floating
+  table keeps the section on the fallback, #730), and dropped at any page or column boundary inside the paragraph and
   after a table in it splits or moves. The cells and text-box text of a top-level body paragraph
   receive it with `nested` set (`layout_box_para_iter`'s `anchor`, `layout_table`'s
   `cell_anchor`); a nested picture is drawn where its cell or text box draws, not in a paint
