@@ -12,6 +12,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Draw a cacheless paragraph's background on the page its text ends on when its attached table
+  then splits onto the next page. That page used to show no background, and only the table's
+  final page had one ([#723](https://github.com/STAIxBWLB/agent-hwp/issues/723)).
 - Keep segment recording linear in the section length when many pages carry a behind-text
   object: each page flush now updates only the segment spans that reach that page, instead of
   every span of the section ([#716](https://github.com/STAIxBWLB/agent-hwp/issues/716)).

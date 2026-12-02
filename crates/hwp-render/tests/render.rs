@@ -5015,3 +5015,130 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
         "the intermediate background must paint below the behind picture: fill {intermediate_fill}, image {picture}"
     );
 }
+
+/// #723: the text of a cacheless paragraph runs from one page onto a second, and its attached
+/// table then splits from the second page onto a third. The page the table's page break
+/// finishes keeps the open text fragment's background; the final page keeps exactly one slice.
+#[test]
+fn attached_table_page_break_keeps_the_open_background_fragment() {
+    use hwp_model::{Control, HwpUnit};
+    const TABLE_FILL: u32 = 0x0010_a040;
+    use hwp_render::display::Item;
+
+    let (
+        mut doc,
+        FragmentGeometry {
+            left, top, width, ..
+        },
+    ) = cacheless_background_document(false);
+    let table_doc = hwp_convert::from_markdown("| a |\n| --- |\n| 1 |\n");
+    let mut table = table_doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table.clone()),
+            _ => None,
+        })
+        .expect("setup: a markdown table");
+    // Two 50 pt rows in a 70 pt body. The table starts at the paragraph's top on the second
+    // page, so its first row shares that page with the text and its second row splits onto a
+    // third page.
+    assert_eq!(table.rows, 2, "setup: a header row and a body row");
+    for cell in &mut table.cells {
+        cell.height = HwpUnit(5000);
+        for paragraph in &mut cell.paragraphs {
+            paragraph.chars.clear();
+            paragraph.line_segs.clear();
+        }
+    }
+    // A fill of its own, so the table's cell is not read as a background slice.
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(TABLE_FILL),
+        fill_type: 1,
+        ..Default::default()
+    });
+    let table_fill = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
+    table.border_fill = table_fill;
+    for cell in &mut table.cells {
+        cell.border_fill = table_fill;
+    }
+    doc.sections[0].paragraphs[1]
+        .controls
+        .push(Control::Table(table));
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let slices: Vec<_> = list
+        .pages
+        .iter()
+        .enumerate()
+        .skip(1)
+        .flat_map(|(page, list)| {
+            list.items.iter().filter_map(move |item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: FRAGMENT_FILL,
+                } => Some((page, *x, *y, *w, *h)),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(
+        list.pages.len(),
+        4,
+        "setup: text on pages 1-2, the table on page 3: {slices:?}"
+    );
+    let on = |page: usize| slices.iter().filter(|s| s.0 == page).collect::<Vec<_>>();
+    assert_eq!(on(1).len(), 1, "the first fragment: {slices:?}");
+    let second = on(2);
+    assert_eq!(
+        second.len(),
+        1,
+        "the page the table's break finishes keeps its fragment: {slices:?}"
+    );
+    let (_, x, y, w, h) = *second[0];
+    assert!(
+        (x - left).abs() < 0.01
+            && (y - top).abs() < 0.01
+            && (w - width).abs() < 0.01
+            && (h - 36.0).abs() < 0.01,
+        "second fragment bounds {:?}, expected {:?}",
+        second[0],
+        (2, left, top, width, 36.0)
+    );
+    assert_eq!(
+        on(3).len(),
+        1,
+        "the final page keeps exactly one slice: {slices:?}"
+    );
+    // The middle fragment draws neither outside edge: the top border stays on the first page,
+    // the bottom border on the final one.
+    for (color, page) in [(FRAGMENT_TOP, 1), (FRAGMENT_BOTTOM, 3)] {
+        let edges: Vec<usize> = list
+            .pages
+            .iter()
+            .enumerate()
+            .skip(1)
+            .flat_map(|(i, p)| {
+                p.items.iter().filter_map(move |item| match item {
+                    Item::Path {
+                        stroke: Some(stroke),
+                        ..
+                    } if stroke.color == color => Some(i),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            vec![page],
+            "edge {color:#x} is drawn once, on page {page}"
+        );
+    }
+}
