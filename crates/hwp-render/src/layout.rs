@@ -1428,7 +1428,9 @@ fn layout_document_pages(
             // - bg_slice_insert: insertion point in the current page's items, behind text.
             // - bg_slice_col_x: current fragment's horizontal column offset.
             // - bg_first_slice: whether this is the first fragment, which receives the top border.
+            // - bg_slice_bottom: the bottom of the current fragment's last placed text line.
             let mut bg_slice_top: Option<f32> = None;
+            let mut bg_slice_bottom = body_top;
             let mut bg_slice_insert = page.items.len();
             let mut bg_slice_col_x = 0.0f32;
             let mut bg_first_slice = true;
@@ -1651,7 +1653,7 @@ fn layout_document_pages(
                     let mut src = scratch.items.into_iter();
                     let mut page_budget_spent = false;
                     let mut grid_bottom = 0.0f32;
-                    let mut bg_slice_bottom = body_top;
+                    bg_slice_bottom = body_top;
                     for (i, &(start_item, dy, band, opens_page)) in plan.iter().enumerate() {
                         let line = &lines[i];
                         let end = plan.get(i + 1).map_or(total_items, |next| next.0);
@@ -1785,6 +1787,36 @@ fn layout_document_pages(
                 // Whatever the band did not hand to an earlier page belongs to the page the
                 // paragraph ended on.
                 page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
+                // #723: an attached table that splits finishes this page through `break_page`,
+                // which closes the open text fragment there first.
+                let mut split_ctx = TableSplitCtx {
+                    pages: &mut pages,
+                    page_numbers: &mut page_numbers,
+                    furniture: &furniture,
+                    page_notes: &mut page_notes,
+                    body_top,
+                    body_bottom,
+                    body_left,
+                    body_width,
+                    page_dims: (w, h),
+                    prev_v_pos: &mut prev_v_pos,
+                    paras_on_page: &mut paras_on_page,
+                    col_band: &mut col_band,
+                    has_flow: &mut has_flow_in_current_band,
+                    layers: &mut layers,
+                    bg_slice: bg_slice_top.map(|top| PendingBgSlice {
+                        para,
+                        left: body_left + bg_slice_col_x + geom.left,
+                        width: (cacheless_width - geom.left - geom.right).max(1.0),
+                        insert: bg_slice_insert,
+                        top,
+                        bottom: bg_slice_bottom,
+                        first: bg_first_slice,
+                        moves_with_table: crate::lineseg::inline_table_line_advance(doc, para)
+                            .is_some(),
+                        owner: rec.current_owner(),
+                    }),
+                };
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -1798,28 +1830,20 @@ fn layout_document_pages(
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         true,
                         b20_anchor.as_ref(),
-                        Some(&mut TableSplitCtx {
-                            pages: &mut pages,
-                            page_numbers: &mut page_numbers,
-                            furniture: &furniture,
-                            page_notes: &mut page_notes,
-                            body_top,
-                            body_bottom,
-                            body_left,
-                            body_width,
-                            page_dims: (w, h),
-                            prev_v_pos: &mut prev_v_pos,
-                            paras_on_page: &mut paras_on_page,
-                            col_band: &mut col_band,
-                            has_flow: &mut has_flow_in_current_band,
-                            layers: &mut layers,
-                        }),
+                        Some(&mut split_ctx),
                         warnings,
                         rec,
                         measure_equations,
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
                     );
+                // `break_page` took the open fragment and drew it on the page it finished. If
+                // that break then failed (an exhausted page budget), no new page opened and the
+                // final-page slice below would draw on the same page a second time.
+                let bg_closed_by_split = bg_slice_top.is_some() && split_ctx.bg_slice.is_none();
+                if bg_closed_by_split && !objects_split {
+                    bg_slice_top = None;
+                }
                 content_bottom = objects_bottom;
                 equation_flow.shift += row_growth;
                 equation_flow.active |= row_growth > 0.0;
@@ -1852,7 +1876,8 @@ fn layout_document_pages(
                     }
                 }
                 // Close the last text slice, or retain the final-page approximation when an
-                // attached table split after all text was placed.
+                // attached table split after all text was placed. The fragment that was open
+                // when the table split was closed on its own page by `break_page` (#723).
                 if let Some(top) = bg_slice_top {
                     let (slice_insert, slice_top, slice_first, slice_col_x) = if objects_split {
                         (0, body_top, false, col_band as f32 * body_column_stride)
@@ -2198,6 +2223,8 @@ fn layout_document_pages(
                     col_band: &mut col_band,
                     has_flow: &mut has_flow_in_current_band,
                     layers: &mut layers,
+                    // A cached paragraph's fragments are outside #723's scope.
+                    bg_slice: None,
                 }),
                 warnings,
                 rec,
@@ -2539,19 +2566,85 @@ struct TableSplitCtx<'a, 's: 'a> {
     has_flow: &'a mut bool,
     /// Rule B20 (#633): the paint layers of the page being filled, closed at every page break.
     layers: &'a mut PageLayers,
+    /// The anchoring cacheless paragraph's open background fragment (#723). The first page
+    /// break closes it on the page it finishes, down to the table content drawn there, as a
+    /// text page split closes its fragment (#715); the paragraph's final page keeps the
+    /// caller's approximation. It carries its own column x and width, and `break_page` always
+    /// ends a page, never a column. `None` elsewhere.
+    bg_slice: Option<PendingBgSlice<'a>>,
+}
+
+/// An open paragraph background fragment handed to [`TableSplitCtx::break_page`]: the
+/// arguments `draw_para_bg_slice` takes for a fragment that is neither the last one nor
+/// finished by the text loop (#723).
+struct PendingBgSlice<'a> {
+    para: &'a Paragraph,
+    left: f32,
+    width: f32,
+    /// Insertion point behind the fragment's text on its page.
+    insert: usize,
+    top: f32,
+    /// The bottom of the fragment's last placed text line; `break_page` extends it to the
+    /// table content drawn on the page.
+    bottom: f32,
+    /// Whether this is the paragraph's first fragment, which takes the top border.
+    first: bool,
+    /// Rule B11 (#644): a table-only inline anchor, whose one line is the table. When the table
+    /// moves whole, the line moves with it, so the page it leaves keeps no fragment and the
+    /// destination keeps the final-page slice.
+    moves_with_table: bool,
+    /// The paragraph's segment span. The fragment is drawn while a table's span is open, so its
+    /// appended border paths are attached to the paragraph, not left inside the table's range.
+    owner: Option<usize>,
 }
 
 impl TableSplitCtx<'_, '_> {
     /// Runs the normal page-finalization sequence and opens a fresh page.
-    /// Returns false if the page budget prevents the transition.
+    /// Returns false if the page budget prevents the transition. `drawn_bottom` is the bottom
+    /// of the table content drawn on the page being finished (`NEG_INFINITY` for none), which
+    /// the paragraph's open background fragment extends to.
     fn break_page(
         &mut self,
         doc: &Document,
         store: &mut FontStore,
         page: &mut PageList,
+        drawn_bottom: f32,
         warnings: &mut RenderIssueAccumulator,
         rec: &mut SegmentRecorder,
     ) -> bool {
+        // #723: close the paragraph's open background fragment on the page being finished,
+        // before its layers flush, with the same registration as the text loop's split (#715).
+        if let Some(slice) = self
+            .bg_slice
+            .take()
+            .filter(|slice| !(slice.moves_with_table && drawn_bottom == f32::NEG_INFINITY))
+        {
+            let before = page.items.len();
+            let inserted = draw_para_bg_slice(
+                doc,
+                page,
+                slice.para,
+                slice.left,
+                slice.width,
+                slice.insert,
+                slice.top,
+                // Like the paragraph's single-page and final-page slices, which reach its
+                // attached objects through the content bottom (no Hancom measurement of a
+                // mid-split page decides otherwise).
+                slice.bottom.max(drawn_bottom),
+                slice.first,
+                false,
+                warnings,
+            );
+            // The fill belongs to the paragraph even when its insertion point is also the open
+            // table's first item (the fragment's lines painted nothing).
+            rec.items_inserted_for(slice.owner, slice.insert, inserted);
+            self.layers.bg_inserted(slice.insert, inserted);
+            // The border paths are appended after the open table's own items. Attached to the
+            // paragraph, they are a hole in the table's range (`SegmentRecorder::resolve`).
+            let appended = page.items.len() - before - inserted;
+            rec.items_attached(slice.owner, before + inserted, appended);
+        }
         flush_layers(page, self.layers, rec);
         rec.content_end(page);
         render_page_notes(
@@ -4061,6 +4154,15 @@ fn layout_para_objects<'s>(
     let mut equation_row_growth = 0.0f32;
 
     for (control_index, control) in para.controls.iter().enumerate() {
+        // #723: an attached object already placed on this page belongs to the paragraph's open
+        // background fragment, so a later table's page break closes the fragment below it. The
+        // object flow cursor is that extent; `bottom` cannot serve, because it starts at
+        // `content_bottom`, which already holds the paragraph's space-after.
+        if object_y > anchor_top
+            && let Some(slice) = split.as_deref_mut().and_then(|ctx| ctx.bg_slice.as_mut())
+        {
+            slice.bottom = slice.bottom.max(object_y);
+        }
         // Design row P18: once a table split or moved to another page, the anchor no longer
         // describes the page later objects land on, so they keep main's placement.
         if page_split || moved_whole {
@@ -5530,7 +5632,13 @@ fn layout_table<'s>(
             let Some(ctx) = split.as_deref_mut() else {
                 break;
             };
-            if !ctx.break_page(doc, store, page, warnings, rec) {
+            // The page keeps the fragments drawn so far; none when the table moves whole.
+            let drawn_bottom = if emitted_fragments > 0 {
+                end_y
+            } else {
+                f32::NEG_INFINITY
+            };
+            if !ctx.break_page(doc, store, page, drawn_bottom, warnings, rec) {
                 break;
             }
             page_advanced = true;
@@ -6301,7 +6409,19 @@ fn layout_table_cell_fragments<'s>(
                         RenderIssueCode::TableRowTooTallClipped,
                         format!("cell row={row} fragment={group_index}"),
                     );
-                } else if !ctx.break_page(doc, store, page, warnings, rec) {
+                } else if !ctx.break_page(
+                    doc,
+                    store,
+                    page,
+                    // The parts drawn on this page end at the cursor; none before the first.
+                    if emitted_parts > 0 {
+                        cursor
+                    } else {
+                        f32::NEG_INFINITY
+                    },
+                    warnings,
+                    rec,
+                ) {
                     return Some((cursor, page_advanced, final_fragment_top));
                 } else {
                     page_advanced = true;

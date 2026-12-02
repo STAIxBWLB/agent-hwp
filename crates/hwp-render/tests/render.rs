@@ -5015,3 +5015,608 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
         "the intermediate background must paint below the behind picture: fill {intermediate_fill}, image {picture}"
     );
 }
+
+const TABLE_FILL: u32 = 0x0010_a040;
+
+/// A background slice: (page, x, y, w, h).
+type Slice = (usize, f32, f32, f32, f32);
+
+/// #723 setup: the cacheless fragment paragraph keeps `lines` of its five 40 pt tab-leader
+/// lines and anchors a table of `rows` rows, 50 pt each, in a 70 pt body. The table starts at
+/// the paragraph's top on the page its text ends on, so a second row always splits onto the
+/// next page. Returns the layout and each background slice as (page, x, y, w, h).
+fn table_split_background(
+    lines: usize,
+    rows: usize,
+    cached_cell_lines: Option<usize>,
+) -> (
+    hwp_render::display::DisplayList,
+    Vec<Slice>,
+    FragmentGeometry,
+) {
+    let (doc, geometry) = table_split_document(lines, rows, cached_cell_lines);
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let slices = background_slices(&list);
+    (list, slices, geometry)
+}
+
+/// The document `table_split_background` lays out; the table is the fragment paragraph's
+/// last control.
+fn table_split_document(
+    lines: usize,
+    rows: usize,
+    cached_cell_lines: Option<usize>,
+) -> (hwp_model::Document, FragmentGeometry) {
+    use hwp_model::{Control, HwpChar, HwpUnit};
+
+    let (mut doc, geometry) = cacheless_background_document(false);
+    let paragraph = &mut doc.sections[0].paragraphs[1];
+    let keep = paragraph
+        .chars
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, HwpChar::InlineCtrl { .. }))
+        .nth(lines - 1)
+        .map(|(i, _)| i + 1)
+        .expect("setup: enough lines");
+    paragraph.chars.truncate(keep);
+    let table_doc = hwp_convert::from_markdown("| a |\n| --- |\n| 1 |\n");
+    let mut table = table_doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table.clone()),
+            _ => None,
+        })
+        .expect("setup: a markdown table");
+    assert_eq!(table.rows, 2, "setup: a header row and a body row");
+    let template = table.cells[1].clone();
+    if rows == 1 {
+        table.cells.retain(|cell| cell.row == 0);
+        table.row_cell_counts.truncate(1);
+    }
+    for row in 2..rows {
+        let mut cell = template.clone();
+        cell.row = row as u16;
+        table.cells.push(cell);
+        table.row_cell_counts.push(1);
+    }
+    table.rows = rows as u16;
+    // A fill of its own, so the table's cells are not read as background slices.
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(TABLE_FILL),
+        fill_type: 1,
+        ..Default::default()
+    });
+    let table_fill = hwp_model::BorderFillId(doc.header.border_fills.len() as u16);
+    table.border_fill = table_fill;
+    for cell in &mut table.cells {
+        cell.height = HwpUnit(5000);
+        cell.border_fill = table_fill;
+        for paragraph in &mut cell.paragraphs {
+            paragraph.chars.clear();
+            paragraph.line_segs.clear();
+        }
+    }
+    if let Some(cached) = cached_cell_lines {
+        // A CELL-split table (attr bits 0-1 = 2) whose one row runs past the body: its cached
+        // 10 pt lines split the row inside the cell, through the CELL emitter.
+        table.attr = (table.attr & !3) | 2;
+        let cell = &mut table.cells[0];
+        cell.height = HwpUnit(cached as i32 * 1000);
+        cell.paragraphs = vec![cached_cell_paragraph(cached)];
+    }
+    doc.sections[0].paragraphs[1]
+        .controls
+        .push(Control::Table(table));
+    (doc, geometry)
+}
+
+/// Every background slice of the fragment paragraph as (page, x, y, w, h).
+fn background_slices(list: &hwp_render::display::DisplayList) -> Vec<Slice> {
+    use hwp_render::display::Item;
+    // The preface may share the shape. Keep its page outside the slice assertions.
+    list.pages
+        .iter()
+        .enumerate()
+        .skip(1)
+        .flat_map(|(page, list)| {
+            list.items.iter().filter_map(move |item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: FRAGMENT_FILL,
+                } => Some((page, *x, *y, *w, *h)),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// The first table row's bottom on `page`, from its cell fill.
+fn first_table_row_bottom(list: &hwp_render::display::DisplayList, page: usize) -> f32 {
+    list.pages[page]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            hwp_render::display::Item::Rect {
+                y,
+                h,
+                fill: TABLE_FILL,
+                ..
+            } => Some(y + h),
+            _ => None,
+        })
+        .expect("setup: a table row on the page")
+}
+
+/// Each outside edge of the fragment paragraph is drawn once, on the given page.
+fn assert_fragment_edges(list: &hwp_render::display::DisplayList, first: usize, last: usize) {
+    for (color, page) in [(FRAGMENT_TOP, first), (FRAGMENT_BOTTOM, last)] {
+        let edges: Vec<usize> = list
+            .pages
+            .iter()
+            .enumerate()
+            .skip(1)
+            .flat_map(|(i, p)| {
+                p.items.iter().filter_map(move |item| match item {
+                    hwp_render::display::Item::Path {
+                        stroke: Some(stroke),
+                        ..
+                    } if stroke.color == color => Some(i),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            vec![page],
+            "edge {color:#x} is drawn once, on page {page}"
+        );
+    }
+}
+
+/// #723: the text of a cacheless paragraph runs from one page onto a second, and its attached
+/// table then splits from the second page onto a third. The page the table's page break
+/// finishes keeps the open text fragment's background, down to the table row drawn there.
+#[test]
+fn attached_table_split_keeps_the_open_background_fragment() {
+    let (
+        list,
+        slices,
+        FragmentGeometry {
+            left, top, width, ..
+        },
+    ) = table_split_background(5, 2, None);
+    assert_eq!(
+        list.pages.len(),
+        4,
+        "setup: text on pages 1-2, the table split onto 3: {slices:?}"
+    );
+    let on = |page: usize| slices.iter().filter(|s| s.0 == page).collect::<Vec<_>>();
+    assert_eq!(on(1).len(), 1, "the first fragment: {slices:?}");
+    let second = on(2);
+    assert_eq!(
+        second.len(),
+        1,
+        "the page the table's break finishes keeps its fragment: {slices:?}"
+    );
+    let &(_, x, y, w, h) = second[0];
+    assert!(
+        (x - left).abs() < 0.01 && (y - top).abs() < 0.01 && (w - width).abs() < 0.01,
+        "second fragment {:?}, expected x {left} y {top} w {width}",
+        second[0]
+    );
+    let row_bottom = first_table_row_bottom(&list, 2);
+    assert!(
+        y + h >= row_bottom - 0.01,
+        "the fragment reaches the table row on its page: bottom {} < row bottom {row_bottom}",
+        y + h
+    );
+    assert_eq!(
+        on(3).len(),
+        1,
+        "the final page keeps exactly one slice: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, 3);
+}
+
+/// #723: the same rule when the text fits one page: the table's first row shares that page and
+/// its second row splits onto the next, so the text's page keeps its fragment.
+#[test]
+fn attached_table_split_keeps_a_single_page_text_fragment() {
+    let (list, slices, FragmentGeometry { top, .. }) = table_split_background(1, 2, None);
+    assert_eq!(
+        list.pages.len(),
+        3,
+        "setup: text on page 1, the table split onto 2: {slices:?}"
+    );
+    let first: Vec<_> = slices.iter().filter(|s| s.0 == 1).collect();
+    assert_eq!(
+        first.len(),
+        1,
+        "the text's page keeps its fragment: {slices:?}"
+    );
+    let &(_, _, y, _, h) = first[0];
+    assert!(
+        (y - (top + 2.0)).abs() < 0.01,
+        "fragment top {y}, expected {}",
+        top + 2.0
+    );
+    let row_bottom = first_table_row_bottom(&list, 1);
+    assert!(
+        y + h >= row_bottom - 0.01,
+        "the fragment reaches the table row on its page: bottom {} < row bottom {row_bottom}",
+        y + h
+    );
+    assert_eq!(
+        slices.iter().filter(|s| s.0 == 2).count(),
+        1,
+        "the final page: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, 2);
+}
+
+/// #723: no fragment is drawn twice. A table split over several pages leaves at most one
+/// background slice on each page, and exactly one on the final page.
+#[test]
+fn attached_table_split_draws_each_background_fragment_once() {
+    let (list, slices, _) = table_split_background(5, 3, None);
+    let last = list.pages.len() - 1;
+    assert_eq!(
+        last, 4,
+        "setup: text on pages 1-2, the table over 2-4: {slices:?}"
+    );
+    for page in 1..=last {
+        let count = slices.iter().filter(|s| s.0 == page).count();
+        assert!(count <= 1, "page {page} draws {count} slices: {slices:?}");
+    }
+    assert_eq!(
+        slices.iter().filter(|s| s.0 == last).count(),
+        1,
+        "the final page: {slices:?}"
+    );
+    assert_eq!(
+        slices.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![1, 2, last],
+        "the two text fragments and the final page: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, last);
+}
+
+/// #723, the CELL emitter: a CELL-split table whose one row's cached lines run past the body
+/// splits inside the row. The text's page keeps its fragment down to the cell part drawn there.
+#[test]
+fn cell_split_table_keeps_the_open_background_fragment() {
+    let (list, slices, FragmentGeometry { top, .. }) = table_split_background(1, 1, Some(12));
+    assert!(
+        list.pages.len() >= 3,
+        "setup: the row splits onto another page: {slices:?}"
+    );
+    let first: Vec<_> = slices.iter().filter(|s| s.0 == 1).collect();
+    assert_eq!(
+        first.len(),
+        1,
+        "the text's page keeps its fragment: {slices:?}"
+    );
+    let &(_, _, y, _, h) = first[0];
+    assert!(
+        (y - (top + 2.0)).abs() < 0.01,
+        "fragment top {y}, expected {}",
+        top + 2.0
+    );
+    let part_bottom = first_table_row_bottom(&list, 1);
+    assert!(
+        part_bottom > top + 36.0,
+        "setup: the cell part on the text's page runs below the text line ({part_bottom})"
+    );
+    assert!(
+        y + h >= part_bottom - 0.01,
+        "the fragment reaches the cell part on its page: bottom {} < part bottom {part_bottom}",
+        y + h
+    );
+    let last = list.pages.len() - 1;
+    assert_eq!(
+        slices.iter().filter(|s| s.0 == last).count(),
+        1,
+        "the final page: {slices:?}"
+    );
+    assert_fragment_edges(&list, 1, last);
+}
+
+/// #723 keeps rule B11 (#644): a table-only inline anchor whose table moves whole to the next
+/// page takes its one line along, so the page it leaves draws no background slice and the
+/// destination draws exactly one.
+#[test]
+fn whole_moved_table_only_anchor_keeps_its_background_on_the_destination() {
+    use hwp_render::display::Item;
+    const ANCHOR_FILL: u32 = 0x0040_10a0;
+
+    let layout_with = |filler: usize| {
+        let mut doc = 표_분할_문서(0, 1, 40, 0, true, filler);
+        doc.header.border_fills.push(hwp_model::BorderFill {
+            bg_color: Some(ANCHOR_FILL),
+            fill_type: 1,
+            ..Default::default()
+        });
+        let anchor = doc.sections[0].paragraphs.len() - 1;
+        let paragraph = &mut doc.sections[0].paragraphs[anchor];
+        let mut shape = doc.header.para_shapes[paragraph.para_shape.0 as usize].clone();
+        shape.border_fill_id = doc.header.border_fills.len() as u16;
+        doc.header.para_shapes.push(shape);
+        paragraph.para_shape = hwp_model::ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+        paragraph.line_segs.clear();
+        // The table's own extended-control character, as a saved table-only anchor carries:
+        // the paragraph has one (table) line rather than none.
+        let index = paragraph
+            .controls
+            .iter()
+            .position(|c| matches!(c, hwp_model::Control::Table(_)))
+            .expect("setup: the anchor's table");
+        paragraph.chars = vec![hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(index as u32),
+        }];
+        hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new_isolated(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        )
+    };
+    let fills = |list: &hwp_render::display::DisplayList, color: u32| {
+        list.pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, p)| {
+                p.items.iter().filter_map(move |item| match item {
+                    Item::Rect { fill, .. } if *fill == color => Some(page),
+                    _ => None,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    // The fewest filler paragraphs that push the 40 pt table off the first page.
+    let list = (0..400)
+        .map(layout_with)
+        .find(|list| list.pages.len() == 2 && fills(list, 0x00C8_C8C8) == vec![1])
+        .expect("setup: some filler moves the table whole to the second page");
+    assert_eq!(
+        fills(&list, ANCHOR_FILL),
+        vec![1],
+        "the background stays with the moved table: none on the page it left, one on the destination"
+    );
+}
+
+/// #723: the split page's background is drawn while the table's segment is still open. Its
+/// border paths belong to the paragraph, so the table's segment box on that page is its own
+/// row grid, not the paragraph's wider border.
+#[test]
+fn attached_table_split_keeps_the_border_out_of_the_table_segment() {
+    use hwp_model::{BorderLine, Control, HwpUnit};
+    use hwp_render::display::Item;
+    use hwp_render::segment_map::kind;
+
+    let (mut doc, _) = table_split_document(5, 2, None);
+    // Side borders, so the middle fragment draws border paths, and a table narrower than the
+    // paragraph, so a border inside the table's range would widen its box.
+    let fill = doc.header.border_fills.len() - 2;
+    for side in &mut doc.header.border_fills[fill].sides[..2] {
+        *side = BorderLine {
+            line_type: 1,
+            width: 1,
+            color: FRAGMENT_TOP,
+        };
+    }
+    let Some(Control::Table(table)) = doc.sections[0].paragraphs[1].controls.last_mut() else {
+        unreachable!("table_split_document pushes the table last")
+    };
+    for cell in &mut table.cells {
+        cell.width = HwpUnit(5000);
+    }
+    let (list, map) = hwp_render::layout::layout_document_with_segments(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let grid = list.pages[2]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                fill: TABLE_FILL,
+            } => Some((*x, *y, x + w, y + h)),
+            _ => None,
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .expect("setup: the table's first row on the split page");
+    assert!(
+        grid.2 - grid.0 < 100.0,
+        "setup: the table is narrow ({grid:?})"
+    );
+    let side_paths = list.pages[2]
+        .items
+        .iter()
+        .filter(
+            |item| matches!(item, Item::Path { stroke: Some(s), .. } if s.color == FRAGMENT_TOP),
+        )
+        .count();
+    assert!(
+        side_paths > 0,
+        "setup: the split page draws the side borders"
+    );
+    let table_box = map
+        .page(2)
+        .find(|row| row.kind == kind::TABLE)
+        .and_then(|row| row.bbox)
+        .expect("the table has a segment on the split page");
+    for (got, want) in [
+        (table_box.x0, grid.0),
+        (table_box.y0, grid.1),
+        (table_box.x1, grid.2),
+        (table_box.y1, grid.3),
+    ] {
+        assert!(
+            (got - want).abs() < 0.6,
+            "the table's segment box {table_box:?} is its row grid {grid:?}"
+        );
+    }
+}
+
+/// #723: attached tables stack. Text, then a table that fits, then one that moves whole: the
+/// second table's page break closes the fragment below the first table, not at the text bottom.
+#[test]
+fn attached_table_move_keeps_an_earlier_table_inside_the_fragment() {
+    assert_earlier_table_inside_the_fragment(0);
+}
+
+/// The same with 20 pt of space-after: the first table ends below the text but inside that
+/// space, which the paragraph's content bottom already holds.
+#[test]
+fn attached_table_move_keeps_an_earlier_table_inside_the_fragment_past_space_after() {
+    assert_earlier_table_inside_the_fragment(2000);
+}
+
+fn assert_earlier_table_inside_the_fragment(space_after: i32) {
+    use hwp_model::{Control, HwpUnit};
+
+    let (mut doc, _) = table_split_document(5, 1, None);
+    let shape = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+    doc.header.para_shapes[shape].spacing_bottom = space_after;
+    let paragraph = &mut doc.sections[0].paragraphs[1];
+    let Some(Control::Table(first)) = paragraph.controls.last_mut() else {
+        unreachable!("table_split_document pushes the table last")
+    };
+    // 45 pt from the paragraph's top on the text's last page ends below the 36 pt of text;
+    // the second, 50 pt table no longer fits the 70 pt body after it and moves whole.
+    first.cells[0].height = HwpUnit(4500);
+    let mut second = first.clone();
+    second.cells[0].height = HwpUnit(5000);
+    paragraph.controls.push(Control::Table(second));
+    let list = hwp_render::layout::layout_document(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let slices = background_slices(&list);
+    assert_eq!(
+        list.pages.len(),
+        4,
+        "setup: the second table moves to page 3: {slices:?}"
+    );
+    let first_bottom = first_table_row_bottom(&list, 2);
+    let on_two: Vec<_> = slices.iter().filter(|s| s.0 == 2).collect();
+    assert_eq!(
+        on_two.len(),
+        1,
+        "the text's last page keeps its fragment: {slices:?}"
+    );
+    let &(_, _, y, _, h) = on_two[0];
+    assert!(
+        y + h >= first_bottom - 0.01,
+        "the fragment reaches the earlier table: bottom {} < table bottom {first_bottom}",
+        y + h
+    );
+}
+
+/// #723: a fragment whose line paints nothing (one tab, no leader) saves an insertion point
+/// equal to the first item of the table opened after it. The fill drawn there at the table's
+/// page break still belongs to the paragraph. On a split, the table's segment box is its row
+/// grid; on a whole move, the table gets no segment on the page it left.
+fn assert_fill_stays_with_a_host_that_painted_nothing(whole_move: bool) {
+    use hwp_model::{Control, HwpUnit};
+    use hwp_render::display::Item;
+    use hwp_render::segment_map::kind;
+
+    let (mut doc, _) = table_split_document(1, if whole_move { 1 } else { 2 }, None);
+    // The one tab keeps a text line (not a table-only anchor); without a leader it draws nothing.
+    doc.header.tab_stops[0].items[0].fill = 0;
+    if whole_move {
+        // Space before lowers the paragraph's top, so its 60 pt table no longer fits the 70 pt
+        // body below it and moves whole to the next page.
+        let shape = doc.sections[0].paragraphs[1].para_shape.0 as usize;
+        doc.header.para_shapes[shape].spacing_top = 3000;
+    }
+    // Narrower than the fill, so a fill inside the table's range would widen its box.
+    let Some(Control::Table(table)) = doc.sections[0].paragraphs[1].controls.last_mut() else {
+        unreachable!("table_split_document pushes the table last")
+    };
+    for cell in &mut table.cells {
+        cell.width = HwpUnit(5000);
+        if whole_move {
+            cell.height = HwpUnit(6000);
+        }
+    }
+    let (list, map) = hwp_render::layout::layout_document_with_segments(
+        &doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let grid = |page: usize| {
+        list.pages[page]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: TABLE_FILL,
+                } => Some((*x, *y, x + w, y + h)),
+                _ => None,
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    };
+    let slices = background_slices(&list);
+    assert!(
+        slices.iter().any(|s| s.0 == 1),
+        "setup: the host's page 1 draws its fill: {slices:?}"
+    );
+    let table_row = map.page(1).find(|row| row.kind == kind::TABLE);
+    if whole_move {
+        assert!(grid(1).is_none(), "setup: the table drew nothing on page 1");
+        assert!(
+            table_row.is_none(),
+            "the moved table has no segment on the page it left: {table_row:?}"
+        );
+    } else {
+        let grid = grid(1).expect("setup: the table's first row on page 1");
+        assert!(
+            grid.2 - grid.0 < 100.0,
+            "setup: the table is narrow ({grid:?})"
+        );
+        let table_box = table_row
+            .and_then(|row| row.bbox)
+            .expect("the table has a segment on the split page");
+        assert!(
+            (table_box.x0 - grid.0).abs() < 0.6
+                && (table_box.x1 - grid.2).abs() < 0.6
+                && (table_box.y0 - grid.1).abs() < 0.6
+                && (table_box.y1 - grid.3).abs() < 0.6,
+            "the table's segment box {table_box:?} is its row grid {grid:?}, not the fill"
+        );
+    }
+}
+
+#[test]
+fn attached_table_split_keeps_the_fill_with_a_host_that_painted_nothing() {
+    assert_fill_stays_with_a_host_that_painted_nothing(false);
+}
+
+#[test]
+fn attached_table_move_keeps_the_fill_with_a_host_that_painted_nothing() {
+    assert_fill_stays_with_a_host_that_painted_nothing(true);
+}
