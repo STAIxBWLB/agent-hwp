@@ -10,6 +10,40 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.3.0]
+
+**Compatibility**
+
+- `redact` refuses a protected document in every mode, `--dry-run` and `--metadata-only`
+  included, with `HWP_DOCUMENT_NOT_WRITABLE`. A command that rewrites its input in place (output
+  path = input path) refuses one too; its report does not yet carry that code
+  ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)). Protected means an HWP5 file that is
+  encrypted, certificate-encrypted, certificate-DRM, DRM, signed or a distribution document, or
+  has the signature spare bit set, and an HWPX package with a signature-like `META-INF` entry, a
+  manifest encryption or signature signal, or a manifest that cannot be read or parsed. A file 2.2.0
+  redacted or rewrote in place can now be refused; keep the original and get an unprotected copy.
+  Writing a protected input to a different path is unchanged outside `redact`
+  ([#732](https://github.com/STAIxBWLB/agent-hwp/issues/732)).
+- `info --json`, the MCP `hwp_info` and `hwp_redact` results and the `hwp-redact-report-v1`
+  report gain a `protection` object (`writable`, `reasons`, `unclassified`). The report contract
+  name is unchanged; a consumer that rejects unknown fields must accept it
+  ([#732](https://github.com/STAIxBWLB/agent-hwp/issues/732)).
+- Rendered output and layout and segment artifacts change for the same input where rule B23 now
+  places floating text boxes, shapes, equations and HWP5 floating tables in the body, and
+  floating pictures, text boxes, shapes and tables inside a body table cell or a text box. Such a
+  table no longer pushes the text after it. After a measured one-to-two column switch, pictures,
+  text boxes, shapes and equations anchored in the right column take the same placement, while a
+  section with a floating table anywhere after the switch keeps the previous layout. Positions
+  and page breaks can differ from 2.2.0; rule B23 in `docs/design/07-hangul-compat-rules.md`
+  lists its fallbacks
+  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633),
+  [#726](https://github.com/STAIxBWLB/agent-hwp/issues/726)).
+- JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
+  when absent, and no writer reads it yet. An HWPX form-binding plan discovered before this
+  release fails to apply to such a document until discovery is run again (the structural
+  fingerprint covers the IR)
+  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
+
 **Fixed**
 
 - Refuse redaction and in-place rewriting of protected HWP and HWPX documents. The CLI and MCP
@@ -45,14 +79,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   relation and alignment, as floating pictures already are (rule B23). Such a table no longer
   pushes the text after it. Linked text boxes, nested equations, multi-column sections and HWPX
   floating tables keep the previous placement
-  ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
-
-**Compatibility**
-
-- JSON IR gains an optional `placement` field on HWPX shapes read with a position. It is omitted
-  when absent, and no writer reads it yet. An HWPX form-binding plan discovered before this
-  release fails to apply to such a document until discovery is run again (the structural
-  fingerprint covers the IR)
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 ## [2.2.0]
