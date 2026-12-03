@@ -35,7 +35,6 @@ use hwp_convert::redact::{
 };
 use serde_json::{Value, json};
 
-use crate::commands::cat::load_document;
 use crate::format::{FileFormat, detect};
 
 /// Largest preview stream read back for verification.
@@ -80,6 +79,44 @@ pub struct RedactRequest<'a> {
     pub print_dry_run_report: bool,
 }
 
+#[derive(Clone, Copy)]
+enum DocumentPhase {
+    Read,
+    Write,
+    Verify,
+}
+
+impl DocumentPhase {
+    fn refusal(self, error: anyhow::Error) -> anyhow::Error {
+        if matches!(
+            error.downcast_ref::<hwp5::Hwp5Error>(),
+            Some(hwp5::Hwp5Error::Encrypted)
+        ) || matches!(
+            error.downcast_ref::<hwpx::HwpxError>(),
+            Some(hwpx::HwpxError::Encrypted)
+        ) {
+            return anyhow::anyhow!(
+                "암호가 필요하거나 올바르지 않습니다. 한컴에서 보호되지 않은 사본을 저장한 뒤 다시 실행하세요"
+            );
+        }
+        let reason = match self {
+            Self::Read => "입력 문서를 읽을 수 없습니다",
+            Self::Write => "마스킹한 문서를 저장할 수 없습니다",
+            Self::Verify => "출력 문서를 읽거나 검증할 수 없습니다",
+        };
+        // Parser and writer causes can include text, package parts or stream names.
+        anyhow::anyhow!("redact: {reason}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요")
+    }
+}
+
+fn read_document(path: &Path, format: FileFormat) -> anyhow::Result<hwp_model::Document> {
+    // Reader warnings can contain parser diagnostics, so leave them in the result.
+    Ok(match format {
+        FileFormat::Hwp5 => hwp5::read_document(path)?.document,
+        FileFormat::Hwpx => hwpx::read_document(path)?.document,
+    })
+}
+
 /// The `hwp-redact-report-v1` value of a run.
 pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     let input_format = detect(request.input)?;
@@ -95,7 +132,8 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
             .context("redact --report 경로가 입력 또는 출력과 같습니다")?;
     }
-    let verdict = super::protection::read(request.input, input_format)?;
+    let verdict = super::protection::read(request.input, input_format)
+        .map_err(|error| DocumentPhase::Read.refusal(error))?;
     let protection = super::protection::json(&verdict);
     if !verdict.writable() {
         let mut report = report_json(
@@ -116,7 +154,8 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         }
         return Err(ProtectionRefusal(report).into());
     }
-    let original = load_document(request.input)?;
+    let original = read_document(request.input, input_format)
+        .map_err(|error| DocumentPhase::Read.refusal(error))?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
     let outcome = if content {
@@ -147,20 +186,23 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
 
     let opts = &request.options;
     let verify_staged = |staged: &Path, _: &()| -> anyhow::Result<()> {
-        let reread = load_document(staged).context("redact 출력 재읽기 실패")?;
+        let reread = read_document(staged, input_format)
+            .map_err(|error| DocumentPhase::Verify.refusal(error))?;
         let verify_semantics = || -> anyhow::Result<()> {
             if request.verify && !is_clean() {
                 let mut expected = doc.clone();
                 if scrub {
                     redact_metadata(&mut expected.metadata, opts);
                 }
-                crate::commands::edit::verify_output(staged, Some(&expected))?;
+                crate::commands::edit::verify_loaded_output(staged, &reread, &expected)
+                    .map_err(|error| DocumentPhase::Verify.refusal(error))?;
             }
             Ok(())
         };
         if scrub {
             let none = MetadataOutcome::default();
-            let part = read_metadata_part(staged, input_format)?;
+            let part = read_metadata_part(staged, input_format)
+                .map_err(|error| DocumentPhase::Verify.refusal(error))?;
             let verified = part == *planned_part.borrow()
                 && redact_metadata_part(&part, input_format, opts)
                     .is_some_and(|(again, left)| again == part && left == none)
@@ -180,14 +222,16 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             return verify_semantics();
         }
         let body: usize = scan_document(&reread, opts).values().sum();
-        let preview = read_preview(staged, input_format)?;
+        let preview = read_preview(staged, input_format)
+            .map_err(|error| DocumentPhase::Verify.refusal(error))?;
         let preview_hits: usize = hwp_convert::redact::scan_text(&preview, opts)
             .values()
             .sum();
         // Every stream (inflated as well as stored) or package entry, and the file bytes
         // themselves, in UTF-16LE and UTF-8: no masked value may survive anywhere, including
         // streams the model does not read (master pages, document history, raw records).
-        let leaked = originals_in_file(staged, input_format, &outcome)?;
+        let leaked = originals_in_file(staged, input_format, &outcome)
+            .map_err(|error| DocumentPhase::Verify.refusal(error))?;
         verification.set(Verification {
             body: Some(body),
             preview: Some(preview_hits),
@@ -213,8 +257,11 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
                      한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요"
                 )
             })?;
-            if is_only_metadata_part(source, input_format)? {
-                let part = read_metadata_part(source, input_format)?;
+            if is_only_metadata_part(source, input_format)
+                .map_err(|error| DocumentPhase::Read.refusal(error))?
+            {
+                let part = read_metadata_part(source, input_format)
+                    .map_err(|error| DocumentPhase::Read.refusal(error))?;
                 edited = redact_metadata_part(&part, input_format, opts)
                     .map(|(new, outcome)| (part, new, outcome));
             }
@@ -243,7 +290,10 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             write_masked(source, &original, &doc, staged, input_format)?;
         }
         if let Some((part, new, outcome)) = edited {
-            if read_metadata_part(staged, input_format)? != part {
+            if read_metadata_part(staged, input_format)
+                .map_err(|error| DocumentPhase::Write.refusal(error))?
+                != part
+            {
                 anyhow::bail!(
                     "redact: 본문을 마스킹하면서 저장된 문서 정보가 바뀌어 출력을 게시하지 않습니다. \
                      한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 계속 실패하면 본문과 문서 정보를 따로 처리하세요 \
@@ -253,10 +303,12 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             if new != part {
                 match input_format {
                     FileFormat::Hwp5 => {
-                        hwp5::container::replace_stream(staged, HWP5_METADATA, &new)?;
+                        hwp5::container::replace_stream(staged, HWP5_METADATA, &new)
+                            .map_err(|error| DocumentPhase::Write.refusal(error.into()))?;
                     }
                     FileFormat::Hwpx => {
-                        hwpx::patch::replace_entry(staged, HWPX_METADATA, &new)?;
+                        hwpx::patch::replace_entry(staged, HWPX_METADATA, &new)
+                            .map_err(|error| DocumentPhase::Write.refusal(error.into()))?;
                     }
                 }
             }
@@ -267,7 +319,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             // The in-place stream rewrite frees old sectors without clearing them; a compacted
             // copy drops every free sector, so no unmasked section or preview stays in the file.
             hwp5::container::compact_in_place(staged)
-                .context("redact 출력 압축(compaction) 실패")?;
+                .map_err(|error| DocumentPhase::Write.refusal(error.into()))?;
         }
         Ok(())
     };
@@ -312,6 +364,13 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         // A refused run still leaves its content-free report when one was asked for.
         if let Err(write_error) = emit(request, &report) {
             eprintln!("경고: redact 보고서를 쓰지 못했습니다: {write_error:#}");
+        }
+        // In-place staging rechecks protection before it invokes our writer.
+        if error
+            .chain()
+            .any(|cause| cause.is::<hwp5::Hwp5Error>() || cause.is::<hwpx::HwpxError>())
+        {
+            return Err(DocumentPhase::Write.refusal(error));
         }
         return Err(error);
     }
@@ -680,7 +739,8 @@ fn write_masked(
             // render) whenever a section changed, which masking always does.
             let report = crate::commands::convert::write_hwp_preserving_source(
                 source, original, doc, staged, true, false,
-            )?;
+            )
+            .map_err(|error| DocumentPhase::Write.refusal(error))?;
             crate::commands::reject_preservation_loss("redact", &report.preservation)?;
             reject_stale_hwp_preview_image(source, staged)?;
         }
@@ -689,7 +749,8 @@ fn write_masked(
             let body = parent.join(".hwp-redact-body.hwpx");
             let result = (|| -> anyhow::Result<()> {
                 let report =
-                    crate::commands::edit::write_hwpx_surgical(source, original, doc, &body, None)?;
+                    crate::commands::edit::write_hwpx_surgical(source, original, doc, &body, None)
+                        .map_err(|error| DocumentPhase::Write.refusal(error))?;
                 crate::commands::reject_preservation_loss("redact", &report.preservation)?;
                 // Package surgery raw-copies Preview/, so both previews are regenerated here.
                 let image = preview_image(doc);
@@ -698,7 +759,8 @@ fn write_masked(
                     staged,
                     &doc.plain_text(),
                     image.as_deref(),
-                )?;
+                )
+                .map_err(|error| DocumentPhase::Write.refusal(error.into()))?;
                 if original.hwpx_preview_image.is_some() && !done.image {
                     anyhow::bail!(
                         "redact: 미리보기 이미지(Preview/PrvImage.png)를 다시 만들 수 없어 출력을 게시하지 않습니다 (HWP_FONT_DIR 확인)"
@@ -729,7 +791,9 @@ fn reject_stale_hwp_preview_image(source: &Path, staged: &Path) -> anyhow::Resul
             MAX_PREVIEW_BYTES * 4,
         )?))
     };
-    if let (Some(before), Some(after)) = (read(source)?, read(staged)?)
+    let before = read(source).map_err(|error| DocumentPhase::Read.refusal(error))?;
+    let after = read(staged).map_err(|error| DocumentPhase::Verify.refusal(error))?;
+    if let (Some(before), Some(after)) = (before, after)
         && before == after
     {
         anyhow::bail!(
