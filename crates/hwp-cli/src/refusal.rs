@@ -1,4 +1,4 @@
-//! Machine-readable refusal object for `edit-report-v1` 1.1 (plus 1.2's `document_protected`, 1.3's `verify_mismatch` and 1.4's `preservation` list 1.5's `raw_backed_edit`, and 1.6's `HWP_DOCUMENT_NOT_WRITABLE`) and the MCP `hwp_edit` error result
+//! Machine-readable refusal object for `edit-report-v1` 1.1 (plus 1.2's `document_protected`, 1.3's `verify_mismatch` and 1.4's `preservation` list, 1.5's `raw_backed_edit`, and 1.6's `HWP_DOCUMENT_NOT_WRITABLE`) and the MCP `hwp_edit` error result
 //! (#531). A refusal carries a stable snake_case `code`, the structured inputs behind it in
 //! `values` (user-typed strings live here, never spliced into a code or a path string), and the
 //! human sentence in `message`, which is exactly what stderr prints.

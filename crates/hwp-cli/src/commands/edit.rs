@@ -927,7 +927,10 @@ fn classify_run_error(error: &anyhow::Error) -> Refusal {
 
 /// Classify typed rewrite and open-time protection refusals.
 fn protection_class(error: &anyhow::Error) -> Option<Refusal> {
-    if let Some(blocked) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
+    if let Some(blocked) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<super::output::InPlaceProtectionRefusal>())
+    {
         return Some(
             Refusal::new(super::protection::REFUSAL_CODE, blocked.to_string())
                 .with("protection", super::protection::json(&blocked.0)),
@@ -7100,6 +7103,23 @@ pub(crate) fn verify_document_quiet(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrapped_in_place_protection_keeps_the_verdict() {
+        let error = anyhow::Error::new(crate::commands::output::InPlaceProtectionRefusal(
+            hwp_model::protection::Protection {
+                unclassified: vec!["signature_spare"],
+                ..Default::default()
+            },
+        ))
+        .context("staged output");
+        let refusal = super::classify_run_error(&error);
+        assert_eq!(refusal.code, "HWP_DOCUMENT_NOT_WRITABLE");
+        assert_eq!(
+            refusal.values["protection"]["unclassified"],
+            serde_json::json!(["signature_spare"])
+        );
+    }
+
     use super::*;
 
     /// #610: `--verify` refuses an HWP5 output whose table CTRL_DATA is detached, and the

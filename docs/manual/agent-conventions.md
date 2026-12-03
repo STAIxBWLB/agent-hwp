@@ -447,7 +447,7 @@ Branch on `code`, never on `message`. Values the user typed (anchors, style name
 
 `document_protected` (1.2) is an open-time refusal: the input is protected, so the run has no `ops`. `password` covers an absent and a wrong password alike, for HWP5 and HWPX; the engine does not tell them apart. A distribution document is readable, so it is not refused. Consumers that accept only 1.1 must also accept 1.2; every 1.1 field and code is unchanged.
 
-Hancom Office can save certificate-signed HWPX. The package rewrite gate currently uses conservative name and manifest signals tested on synthetic packages. Genuine signed HWPX remains an accepted evidence gap (#737); the signals still block rewrites pending a verified sample.
+Hancom Office can save certificate-signed HWPX. The package rewrite gate currently uses conservative name and manifest signals tested on synthetic packages. Evidence from a genuine signed HWPX is still missing and tracked in #737. The signals block rewrites pending a verified sample.
 
 `verify_mismatch` (1.3) is what `--verify` reports when the re-read output differs from the edited document. Nothing is published. `counts` names only count invariants (`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`) and never document content. Before 1.3 this refusal was `unclassified`.
 

@@ -428,7 +428,7 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 
 `document_protected`(1.2)는 문서를 여는 단계의 거부다. 입력이 보호되어 있으므로 `ops`가 비어 있다. `password`는 암호가 없는 경우와 틀린 경우를 모두 가리키며(HWP5와 HWPX), 엔진은 둘을 구분하지 않는다. 배포용 문서는 읽을 수 있으므로 거부하지 않는다. 1.1만 받는 소비자는 1.2도 받아야 한다. 1.1의 모든 필드와 코드는 그대로다.
 
-한컴오피스는 인증서로 전자서명한 HWPX를 저장할 수 있다. 패키지 덮어쓰기 검사는 합성 패키지로 검증한 이름과 매니페스트 신호를 보수적으로 적용한다. 실제 서명 HWPX 검증은 남은 과제(#737)이며, 검증된 샘플을 확보할 때까지 이 신호가 있으면 덮어쓰기를 거부한다.
+한컴오피스는 인증서로 전자서명한 HWPX를 저장할 수 있다. 패키지 덮어쓰기 검사는 합성 패키지로 검증한 이름과 매니페스트 신호를 보수적으로 적용한다. 실제 서명 HWPX의 근거는 아직 없으며 #737에서 추적한다. 검증된 샘플을 확보할 때까지 이 신호가 있으면 덮어쓰기를 거부한다.
 
 `verify_mismatch`(1.3)는 `--verify`가 다시 읽은 출력이 편집 결과와 다를 때 보고하는 코드다. 아무것도 게시하지 않는다. `counts`는 개수 불변식 이름(`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`)만 담고 문서 내용은 담지 않는다. 1.3 이전에는 이 거부가 `unclassified`였다.
 
