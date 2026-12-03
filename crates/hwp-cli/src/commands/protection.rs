@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::format::FileFormat;
 
-pub(super) const REFUSAL_CODE: &str = "HWP_DOCUMENT_NOT_WRITABLE";
+pub(super) use hwp_cli::refusal::DOCUMENT_NOT_WRITABLE as REFUSAL_CODE;
 
 pub(super) fn read(path: &Path, format: FileFormat) -> anyhow::Result<Protection> {
     Ok(match format {
