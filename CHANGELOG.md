@@ -10,6 +10,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- `redact` and MCP `hwp_redact` keep document-controlled part and stream names out of failures while
+  giving a recovery step ([#700](https://github.com/STAIxBWLB/agent-hwp/issues/700)).
+
 ## [2.3.0]
 
 **Compatibility**
