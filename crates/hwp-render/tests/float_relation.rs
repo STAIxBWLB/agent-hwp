@@ -2325,7 +2325,7 @@ fn assert_q8_right_column(kind: &str, object: fn() -> Control) {
 /// main drew these objects at their raw offsets from the sheet (text boxes, shapes, equations)
 /// or in the flow at the body left (tables).
 fn assert_q8_left_column(kind: &str, object: fn() -> Control) {
-    let doc = switched(120, object);
+    let doc = switched(60, object);
     let f = frames(&doc);
     let right = right_column_left(&doc);
     let origins = item_origins(&doc);
@@ -2552,8 +2552,9 @@ fn main_b16_a_one_column_in_front_table_in_the_same_configuration_still_flows() 
 fn l1_a_floating_table_in_every_paragraph_keeps_both_columns() {
     // #730 probe L1: floating tables take no flow room in either column, so a switched section
     // with one in every paragraph stays measured: tables are placed in both columns, at each
-    // column's left edge + 10.
-    let doc = switched(120, || lifted_table(W_FRONT, true));
+    // column's left edge + 10. The section fills both columns of one page: a paragraph moved to
+    // a new page loses its anchor (P16) and keeps the section on the fallback.
+    let doc = switched(60, || lifted_table(W_FRONT, true));
     let f = frames(&doc);
     let origins = item_origins(&doc);
     for (side, x) in [("left", f.left), ("right", right_column_left(&doc))] {
@@ -2924,6 +2925,132 @@ fn segments_c_a_captioned_wmf_keeps_its_stroke_with_one_item_left() {
         assert!(
             warns.display_item_budget_exceeded(),
             "{label}: the caption runs out"
+        );
+    }
+}
+
+/// #730 review: whether the switched section built by `build(false)` lays its picture probes
+/// out exactly as the same section forced onto the fallback by a SQUARE shape in its last
+/// paragraph (`build(true)`), so a switched-body table that lost its B23 placement never
+/// flows through the measured two-column body. Returns the first probes that differ.
+fn switched_keeps_the_fallback(build: impl Fn(bool) -> Document) -> Vec<(Probe, Probe)> {
+    let force = |forced: bool| {
+        let mut doc = build(forced);
+        if forced {
+            let last = doc.sections[0].paragraphs.len() - 1;
+            doc.sections[0].paragraphs[last].controls = vec![Control::Generic(hwp5_gso(
+                (PAGE, START),
+                (COLUMN, START),
+                W_SQUARE,
+                false,
+            ))];
+        }
+        doc
+    };
+    let probes = |doc: &Document| -> Vec<Probe> {
+        images(&layout(doc))
+            .iter()
+            .map(|i| (i.0, i.2, i.3))
+            .collect()
+    };
+    let want = probes(&force(true));
+    let mut got = probes(&force(false));
+    // The last paragraph's probe exists only in `got`.
+    got.truncate(want.len().min(got.len()));
+    assert!(!got.is_empty(), "no probes drawn");
+    want.iter()
+        .zip(&got)
+        .filter(|(w, g)| w.0 != g.0 || !close_to((w.1, w.2), (g.1, g.2)))
+        .take(3)
+        .map(|(w, g)| (*w, *g))
+        .collect()
+}
+
+fn picture_probe() -> Control {
+    Control::Picture(front(PV, (PARA_H, START)))
+}
+
+#[test]
+fn main_f2_a_left_column_table_before_a_page_relative_object_keeps_the_fallback() {
+    // #730 review (f2-left-column-table-flow): in a left-column paragraph, a fitting PARA/COLUMN
+    // table followed by a PAGE-relative text box passes the switch admission, but the left-column
+    // scope refuses the text box, F2 then drops the paragraph's anchor and the table would flow
+    // through the measured body. The section keeps the fallback instead.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(60, picture_probe);
+        doc.sections[0].paragraphs[5].controls = vec![
+            lifted_table(W_FRONT, false),
+            Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true)),
+        ];
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: F2 must not send an admitted switched-body table into the flow ({moved:?})"
+    );
+}
+
+#[test]
+fn main_p16_a_switched_table_whose_paragraph_moves_to_a_new_page_keeps_the_fallback() {
+    // #730 review (boundary-drops-switched-table-anchor), cacheless path: a paragraph that moves
+    // to a new page loses its anchor (P16), so its table would flow. The tables from
+    // paragraph 55 on reach the next page.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(80, picture_probe);
+        for para in &mut doc.sections[0].paragraphs[55..75] {
+            para.controls = vec![lifted_table(W_FRONT, false)];
+        }
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: a switched-body table without an anchor keeps the fallback ({moved:?})"
+    );
+}
+
+#[test]
+fn main_p17_a_switched_table_after_a_saved_column_reset_keeps_the_fallback() {
+    // #730 review (boundary-drops-switched-table-anchor), saved path: a cached paragraph whose
+    // first line carries a column-boundary flag loses its anchor (P17), so its table would flow.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(30, picture_probe);
+        let para = &mut doc.sections[0].paragraphs[10];
+        let mut first = cached_line(0);
+        first.flags = 0x2;
+        para.line_segs = vec![first];
+        para.controls = vec![lifted_table(W_FRONT, false)];
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: a saved column reset must not send a switched-body table into the flow ({moved:?})"
+    );
+}
+
+#[test]
+fn main_q9_the_scratch_pass_is_bounded_by_the_callers_budget() {
+    // #730 review (scratch-layout-bypasses-budget): the Q9 fit check lays the document out in
+    // a scratch pass first. That pass takes the caller's page and display-item limits, and when
+    // it runs out the exhaustion reaches the caller at once: no final pass allocates after it.
+    let mut doc = switched(60, picture_probe);
+    let mut tall = float_table_h(PV, SH, W_FRONT, 60000);
+    tall.cells[0].paragraphs[0].controls.clear();
+    doc.sections[0].paragraphs[50].controls = vec![Control::Table(tall)];
+    for (pages, items) in [(1, usize::MAX), (usize::MAX, 3)] {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        warns.set_page_limit(pages);
+        warns.set_display_item_limit(items);
+        let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+        assert!(
+            warns.page_budget_exceeded() || warns.display_item_budget_exceeded(),
+            "budget ({pages}, {items}) must be exhausted"
+        );
+        assert!(
+            list.pages.is_empty(),
+            "main: an exhausted scratch pass must stop the layout before the final pass \
+             ({pages}, {items}: {} pages laid out)",
+            list.pages.len()
         );
     }
 }

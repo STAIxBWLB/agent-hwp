@@ -1027,14 +1027,22 @@ fn layout_document_inner(
     if doc.sections.iter().any(switch_admits_a_table) {
         loop {
             let before = store.switch_off.len();
+            // The scratch pass is bounded like the caller. A pass that runs out stopped
+            // before its fit checks finished, so its verdict is not trusted: the exhaustion
+            // goes to the caller, whose bounded entry point then fails.
+            let mut scratch = warnings.scratch();
             layout_document_pages(
                 doc,
                 store,
-                &mut RenderIssueAccumulator::new(),
+                &mut scratch,
                 &mut SegmentRecorder::disabled(),
                 None,
             );
             store.measured_cells.clear();
+            if warnings.absorb_budget(&scratch) {
+                store.switch_off.clear();
+                return DisplayList { pages: Vec::new() };
+            }
             if store.switch_off.len() == before {
                 break;
             }
@@ -1044,6 +1052,16 @@ fn layout_document_inner(
     store.measured_cells.clear();
     store.switch_off.clear();
     list
+}
+
+/// Whether a section's measured switch admits a floating table in its switched body, the one
+/// case whose fit the layout must check in an extra pass (#730).
+fn switch_admits_a_table(section: &Section) -> bool {
+    measured_two_column_switch(section).is_some_and(|(index, _)| {
+        section.paragraphs[index..]
+            .iter()
+            .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+    })
 }
 
 /// The measured #710 body switches once from one column to an equal-width, left-to-right
@@ -1061,16 +1079,6 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
 /// switched section does not measure); every other control keeps the fallback.
-/// Whether a section's measured switch admits a floating table in its switched body, the one
-/// case whose fit the layout must check in an extra pass (#730).
-fn switch_admits_a_table(section: &Section) -> bool {
-    measured_two_column_switch(section).is_some_and(|(index, _)| {
-        section.paragraphs[index..]
-            .iter()
-            .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
-    })
-}
-
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1892,6 +1900,8 @@ fn layout_document_pages(
                         owner: rec.current_owner(),
                     }),
                 };
+                store.switched_top_para =
+                    switched_columns.then_some(std::ptr::from_ref(para) as usize);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -1912,6 +1922,7 @@ fn layout_document_pages(
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
                     );
+                store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
@@ -2276,6 +2287,7 @@ fn layout_document_pages(
             }
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
+            store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
@@ -2312,6 +2324,7 @@ fn layout_document_pages(
                 &notes,
                 inline_table.as_ref().map(|table| table.index),
             );
+            store.switched_top_para = None;
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
             equation_flow.active |= row_growth > 0.0;
@@ -4355,6 +4368,16 @@ fn layout_para_objects<'s>(
                 // is laid out without pagination: Hancom clips a grid that crosses the body
                 // bottom (Q9), which is not modelled, so such a table keeps main.
                 let b20_origin = anchor.and(b23_origins.get(control_index).copied().flatten());
+                // #730: an admitted switched-body table that does not take B23 here (its anchor
+                // was dropped by a boundary or the cacheless split, F2 cleared it, or it fails
+                // the body-bottom fit) would flow through the two-column body, which is not
+                // measured, so the section keeps the fallback.
+                if b20_origin.is_none()
+                    && store.switched_top_para == Some(std::ptr::from_ref(para) as usize)
+                    && crate::gso::b20_switch_object(control)
+                {
+                    store.switch_table_unfit = true;
+                }
                 let (table_x, table_y) =
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
                 let measure_table_equations =

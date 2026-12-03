@@ -410,6 +410,32 @@ impl RenderIssueAccumulator {
             .clone()
     }
 
+    /// A fresh accumulator for a scratch layout pass, bounded by what this one still allows
+    /// (pages and display items), so an extra pass never allocates past the caller's budget
+    /// (#730).
+    pub(crate) fn scratch(&self) -> Self {
+        Self {
+            display_item_limit: self.remaining_display_items(),
+            page_limit: self
+                .page_limit
+                .map(|limit| limit.saturating_sub(self.page_count)),
+            ..Self::new()
+        }
+    }
+
+    /// Carry a scratch pass's budget exhaustion into this accumulator. True when it ran out.
+    pub(crate) fn absorb_budget(&mut self, scratch: &Self) -> bool {
+        if scratch.page_budget_exceeded {
+            self.page_budget_exceeded = true;
+            self.push_once(RenderIssueCode::LayoutBudgetExceeded, b"pages");
+        }
+        if scratch.display_item_budget_exceeded {
+            self.display_item_budget_exceeded = true;
+            self.push_once(RenderIssueCode::LayoutBudgetExceeded, b"display_items");
+        }
+        scratch.page_budget_exceeded || scratch.display_item_budget_exceeded
+    }
+
     pub fn set_display_item_limit(&mut self, limit: usize) {
         self.display_item_limit = Some(limit);
     }
