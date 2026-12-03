@@ -13,9 +13,9 @@
 # is published alongside the tarball as ahwp-<version>-<target>.sha256; the build
 # fails loudly if it does not match, which is the point.
 
-ARG HWP_VERSION=v2.2.0
+ARG HWP_VERSION=v2.3.0
 ARG HWP_TARGET=x86_64-unknown-linux-gnu
-ARG HWP_SHA256=284da8388d81b2ac6de5407811ad473352a39952d8e3d2402927513840a533a0
+ARG HWP_SHA256=9370381bd554a400b65135a92032d0c33c4c51dbdeabdbe4388933a1704c7c52
 
 # Fetch stage. ADD downloads over the builder's own network stack, so no curl and
 # no CA bundle are ever installed; keeping it in a discarded stage also keeps the
