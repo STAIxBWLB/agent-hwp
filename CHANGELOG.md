@@ -12,6 +12,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- WMF decoding validates polygon and point record lengths before allocating their arrays
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 - When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
   picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
 - CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
@@ -24,6 +26,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   incomplete records and tell the caller to restore its original `extras`
   ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
 
+- MCP document reads now limit HWP5 decompression and record streams to 64 MiB per stream and
+  128 MiB per document, and cap record count and nesting for standard and distribution files.
+  Limit refusals identify the MCP budget and suggest the local CLI
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 - `redact` reports reader warning counts, verification results, and filesystem recovery advice
   without exposing document-controlled diagnostics ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
 

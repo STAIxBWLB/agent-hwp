@@ -110,6 +110,11 @@ enum DocumentPhase {
 
 impl DocumentPhase {
     fn refusal(self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(hwp5::Hwp5Error::DocumentReadPolicyLimit { message }) =
+            error.downcast_ref::<hwp5::Hwp5Error>()
+        {
+            return safe_diagnostic(message.clone());
+        }
         if let Some(message) = error.downcast_ref::<RedactDiagnostic>() {
             return safe_diagnostic(message.0.clone());
         }
@@ -1122,6 +1127,16 @@ Other paragraph",
         );
         assert!(error.to_string().contains("공간을 확보한 뒤"));
         assert!(!error.to_string().contains("PrivatePart"));
+    }
+
+    #[test]
+    fn redact_keeps_the_mcp_read_limit_message_through_the_boundary() {
+        let limit = hwp5::Hwp5Error::DocumentReadPolicyLimit {
+            message: "MCP 서비스의 HWP5 읽기 한도".into(),
+        };
+        let read = super::DocumentPhase::Read.refusal(anyhow::Error::new(limit));
+        let message = super::DocumentPhase::Boundary.refusal(read).to_string();
+        assert_eq!(message, "MCP 서비스의 HWP5 읽기 한도");
     }
 
     #[test]
