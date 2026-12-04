@@ -20,6 +20,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `redact` and MCP `hwp_redact` keep document-controlled part and stream names out of failures while
   giving a recovery step ([#700](https://github.com/STAIxBWLB/agent-hwp/issues/700)).
 
+- `new --from` JSON and MCP `hwp_new` refuse HWP5 output when an edited native picture has
+  incomplete records and tell the caller to restore its original `extras`
+  ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
+
 ## [2.3.0]
 
 **Compatibility**

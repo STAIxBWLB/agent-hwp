@@ -2376,6 +2376,46 @@ fn body_picture(doc: &mut Document) -> &mut Picture {
         .unwrap()
 }
 
+const INCOMPLETE_PICTURE: &str = "그림의 원래 레코드가 불완전";
+
+fn check_incomplete_picture_refusal(placement: bool, name: &str) {
+    let mut doc = native_body_document(name);
+    let p = body_picture(&mut doc);
+    assert!(p.placement.is_some());
+    if !placement {
+        p.placement = None;
+    }
+    let original = p.extras.clone();
+    let shape = p.extras.iter_mut().find(|record| record.tag == 76).unwrap();
+    let count = shape.children.len();
+    shape.children.retain(|record| record.tag != 85);
+    assert_eq!(shape.children.len() + 1, count);
+
+    let err = hwp_outcome(&doc, &format!("{name}-damaged"))
+        .expect_err("an incomplete native picture must refuse .hwp output");
+    assert!(
+        err.contains(INCOMPLETE_PICTURE) && err.contains("extras"),
+        "{err}"
+    );
+    assert!(!err.contains(".hwpx"), "{err}");
+
+    body_picture(&mut doc).extras = original;
+    let restored = format!("{name}-restored");
+    hwp_outcome(&doc, &restored).unwrap();
+    let read = hwp5::read_document(&temp(&format!("{restored}.hwp"))).unwrap();
+    assert_eq!(pictures(&read.document).len(), 1);
+}
+
+#[test]
+fn incomplete_native_picture_with_placement_refuses() {
+    check_incomplete_picture_refusal(true, "incomplete-placed");
+}
+
+#[test]
+fn incomplete_native_picture_without_placement_refuses() {
+    check_incomplete_picture_refusal(false, "incomplete-unplaced");
+}
+
 /// Changes one picture in place.
 type Damage = fn(&mut Picture);
 
@@ -2598,7 +2638,10 @@ fn guard_unedited_fixture_json_passes_the_hwp_check() {
             out.as_os_str(),
         ]);
         let refused = !ok
-            && (all.contains(RAW_HWP) || all.contains(NO_HEADER) || all.contains(DEFAULT_HEADER));
+            && (all.contains(RAW_HWP)
+                || all.contains(NO_HEADER)
+                || all.contains(DEFAULT_HEADER)
+                || all.contains(INCOMPLETE_PICTURE));
         assert!(
             !refused,
             "fixture {checked}: unedited JSON is refused by the .hwp check"
