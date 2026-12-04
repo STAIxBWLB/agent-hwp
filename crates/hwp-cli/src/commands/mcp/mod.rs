@@ -256,8 +256,46 @@ fn call_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> Value {
             max_allocation_bytes: 128 * 1024 * 1024,
         },
     };
-    let result =
-        hwp5::read::with_document_read_limits(SERVE_READ_LIMITS, || dispatch_tool(name, args, ctx));
+    call_tool_with_read_limits(name, args, ctx, SERVE_READ_LIMITS)
+}
+
+fn service_read_limit(error: hwp5::Hwp5Error) -> hwp5::Hwp5Error {
+    use hwp5::Hwp5Error;
+
+    let limit = match error {
+        Hwp5Error::ResourceLimitExceeded { resource, limit } => {
+            let kind = if resource == "record parser allocation" {
+                "레코드 메모리"
+            } else {
+                "스트림 크기"
+            };
+            format!("{kind} {limit}바이트")
+        }
+        Hwp5Error::StructureLimitExceeded { resource, limit } => {
+            if resource == "record nesting depth" {
+                format!("레코드 중첩 깊이 {limit}단계")
+            } else {
+                format!("레코드 수 {limit}개")
+            }
+        }
+        other => return other,
+    };
+    Hwp5Error::DocumentReadPolicyLimit {
+        message: format!(
+            "MCP 서비스의 HWP5 읽기 한도({limit})를 초과했습니다. 로컬 ahwp CLI에서 문서를 처리하세요."
+        ),
+    }
+}
+
+fn call_tool_with_read_limits(
+    name: &str,
+    args: &mut Value,
+    ctx: &dyn FileAuthority,
+    limits: hwp5::read::DocumentReadLimits,
+) -> Value {
+    let result = hwp5::read::with_document_read_limits(limits, service_read_limit, || {
+        dispatch_tool(name, args, ctx)
+    });
     match result {
         Ok(content) => json!({"content": content, "isError": false}),
         Err(error) => {
@@ -4059,6 +4097,40 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("hwp-cli-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         directory.join(name)
+    }
+
+    #[test]
+    fn mcp_tool_calls_enforce_the_request_read_limits() {
+        let path = temp_file("mcp-reader-budget.hwp");
+        let doc = hwp_convert::from_markdown("MCP limit test");
+        hwp5::write_document(&doc, &path, &hwp5::WriteOptions::default()).unwrap();
+        let limits = hwp5::read::DocumentReadLimits {
+            expanded_streams: hwp5::read::ExpandedStreamLimits {
+                per_stream: 64 * 1024,
+                document_total: 128 * 1024,
+            },
+            records: hwp5::record::RecordScanLimits {
+                max_records: 1_000,
+                max_depth: 0,
+                max_allocation_bytes: 1024 * 1024,
+            },
+        };
+        let result =
+            call_tool_with_read_limits("hwp_read", &mut json!({"path": path}), &ctx(), limits);
+        assert_eq!(result["isError"], true, "{result}");
+        let error = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            error.contains("MCP 서비스의 HWP5 읽기 한도(레코드 중첩 깊이 0단계)"),
+            "{error}"
+        );
+        assert!(error.contains("로컬 ahwp CLI"), "{error}");
+        assert!(
+            crate::commands::cat::load_document(&path)
+                .unwrap()
+                .plain_text()
+                .contains("MCP limit test")
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     fn create_hwpx(path: &Path, markdown: &str) {

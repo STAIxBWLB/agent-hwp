@@ -25,7 +25,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
 
 - MCP document reads now limit HWP5 decompression and record streams to 64 MiB per stream and
-  128 MiB per document, and cap record count and nesting for standard and distribution files
+  128 MiB per document, and cap record count and nesting for standard and distribution files.
+  Limit refusals identify the MCP budget and suggest the local CLI
   ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 
 ## [2.3.0]

@@ -66,21 +66,36 @@ pub struct DocumentReadLimits {
     pub records: RecordScanLimits,
 }
 
+#[derive(Clone, Copy)]
+struct DocumentReadPolicy {
+    limits: DocumentReadLimits,
+    map_limit_error: fn(Hwp5Error) -> Hwp5Error,
+}
+
 thread_local! {
-    static DEFAULT_DOCUMENT_READ_LIMITS: std::cell::Cell<Option<DocumentReadLimits>> =
+    static DEFAULT_DOCUMENT_READ_POLICY: std::cell::Cell<Option<DocumentReadPolicy>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// Apply defaults to HWP5 reads made by a synchronous request on this thread.
-/// Restores the enclosing default if the request returns or unwinds.
-pub fn with_document_read_limits<T>(limits: DocumentReadLimits, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<DocumentReadLimits>);
+/// Apply defaults to ordinary HWP5 reads made by a synchronous request.
+/// The caller may translate typed policy refusals before command wrappers format them.
+pub fn with_document_read_limits<T>(
+    limits: DocumentReadLimits,
+    map_limit_error: fn(Hwp5Error) -> Hwp5Error,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<DocumentReadPolicy>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            DEFAULT_DOCUMENT_READ_LIMITS.set(self.0);
+            DEFAULT_DOCUMENT_READ_POLICY.set(self.0);
         }
     }
-    let _restore = Restore(DEFAULT_DOCUMENT_READ_LIMITS.replace(Some(limits)));
+    let _restore = Restore(
+        DEFAULT_DOCUMENT_READ_POLICY.replace(Some(DocumentReadPolicy {
+            limits,
+            map_limit_error,
+        })),
+    );
     run()
 }
 
@@ -544,7 +559,7 @@ pub fn read_document(path: &Path) -> Result<ReadResult> {
 /// only for the evidence-backed EncryptVersion 4 profile and is handed to the
 /// same record parser used by ordinary HWP5 documents.
 pub fn read_document_with_options(path: &Path, options: &ReadOptions<'_>) -> Result<ReadResult> {
-    read_document_with_limits(path, options, DEFAULT_DOCUMENT_READ_LIMITS.get())
+    read_document_with_policy(path, options, DEFAULT_DOCUMENT_READ_POLICY.get())
 }
 
 /// Reads with an explicit ordinary-stream policy. Encrypted documents retain
@@ -554,11 +569,35 @@ pub fn read_document_with_limits(
     options: &ReadOptions<'_>,
     limits: Option<DocumentReadLimits>,
 ) -> Result<ReadResult> {
+    read_document_with_policy(
+        path,
+        options,
+        limits.map(|limits| DocumentReadPolicy {
+            limits,
+            map_limit_error: std::convert::identity,
+        }),
+    )
+}
+
+fn read_document_with_policy(
+    path: &Path,
+    options: &ReadOptions<'_>,
+    policy: Option<DocumentReadPolicy>,
+) -> Result<ReadResult> {
     let mut container = Hwp5Container::open(path)?;
     if container.file_header().is_encrypted() {
         return read_password_protected_document(&mut container, options);
     }
-    read_document_from_container(&mut container, limits)
+    read_document_from_container(&mut container, policy.map(|policy| policy.limits)).map_err(
+        |error| match (policy, error) {
+            (
+                Some(policy),
+                error @ (Hwp5Error::ResourceLimitExceeded { .. }
+                | Hwp5Error::StructureLimitExceeded { .. }),
+            ) => (policy.map_limit_error)(error),
+            (_, error) => error,
+        },
+    )
 }
 
 /// Authenticates body access on an already opened container without reopening
@@ -1380,7 +1419,7 @@ mod bounded_tests {
             Err(Hwp5Error::ResourceLimitExceeded { limit: 32, .. })
         ));
         assert!(matches!(
-            with_document_read_limits(limits, || read_document(&path)),
+            with_document_read_limits(limits, std::convert::identity, || read_document(&path)),
             Err(Hwp5Error::ResourceLimitExceeded { limit: 32, .. })
         ));
         assert!(read_document_with_limits(&path, &options, None).is_ok());
