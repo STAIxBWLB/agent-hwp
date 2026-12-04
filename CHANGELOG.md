@@ -24,6 +24,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   incomplete records and tell the caller to restore its original `extras`
   ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
 
+- `redact` reports reader warning counts, verification results, and filesystem recovery advice
+  without exposing document-controlled diagnostics ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
+
 ## [2.3.0]
 
 **Compatibility**

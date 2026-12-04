@@ -443,6 +443,33 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
 }
 
 #[test]
+fn redact_verify_prints_content_free_success() {
+    let dir = workdir("verify-diagnostic");
+    let markdown = dir.join("in.md");
+    std::fs::write(&markdown, "Contact: hong.gildong@example.com").unwrap();
+    let input = dir.join("verified-input.hwpx");
+    ok(
+        hwp()
+            .arg("new")
+            .arg("--from")
+            .arg(&markdown)
+            .arg("-o")
+            .arg(&input)
+            .output()
+            .unwrap(),
+        "new",
+    );
+    let output = dir.join("verified-output.hwpx");
+    let run = ok(
+        redact(&input, &output, &dir.join("report.json"), &["--verify"]),
+        "redact --verify",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("검증: 재읽기 OK"), "{stderr}");
+    assert_content_free(&stderr, "verification message");
+}
+
+#[test]
 fn corrupt_package_error_hides_the_part_name() {
     use std::io::Write as _;
 
