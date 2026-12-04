@@ -16,6 +16,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 - When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
   picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
+- HWP5 output keeps an existing native picture's image when a newly synthesized picture shares
+  it in a mixed-source document ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
 - CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
   when a protected input would be overwritten. The `edit-report-v1` schema moves to 1.6
   ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)).
