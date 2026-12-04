@@ -24,8 +24,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   incomplete records and tell the caller to restore its original `extras`
   ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
 
-- MCP document reads now limit HWP5 decompression to 64 MiB per stream and 128 MiB per document
-  for standard and distribution files ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- MCP document reads now limit HWP5 decompression and record streams to 64 MiB per stream and
+  128 MiB per document, and cap record count and nesting for standard and distribution files
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 
 ## [2.3.0]
 

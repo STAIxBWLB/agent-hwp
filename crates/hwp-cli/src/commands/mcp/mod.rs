@@ -245,14 +245,19 @@ fn scrub_password_values(value: &mut Value) {
 
 /// Runs a tool and builds a `tools/call` result; execution errors use isError=true content.
 fn call_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> Value {
-    const SERVE_EXPANDED_STREAM_LIMITS: hwp5::read::ExpandedStreamLimits =
-        hwp5::read::ExpandedStreamLimits {
+    const SERVE_READ_LIMITS: hwp5::read::DocumentReadLimits = hwp5::read::DocumentReadLimits {
+        expanded_streams: hwp5::read::ExpandedStreamLimits {
             per_stream: 64 * 1024 * 1024,
             document_total: 128 * 1024 * 1024,
-        };
-    let result = hwp5::read::with_expanded_stream_limits(SERVE_EXPANDED_STREAM_LIMITS, || {
-        dispatch_tool(name, args, ctx)
-    });
+        },
+        records: hwp5::record::RecordScanLimits {
+            max_records: 200_000,
+            max_depth: 128,
+            max_allocation_bytes: 128 * 1024 * 1024,
+        },
+    };
+    let result =
+        hwp5::read::with_document_read_limits(SERVE_READ_LIMITS, || dispatch_tool(name, args, ctx));
     match result {
         Ok(content) => json!({"content": content, "isError": false}),
         Err(error) => {

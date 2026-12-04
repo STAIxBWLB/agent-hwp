@@ -59,21 +59,28 @@ pub struct ExpandedStreamLimits {
     pub document_total: u64,
 }
 
+/// Limits for ordinary HWP5 reads, separate from the password profile.
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentReadLimits {
+    pub expanded_streams: ExpandedStreamLimits,
+    pub records: RecordScanLimits,
+}
+
 thread_local! {
-    static DEFAULT_EXPANDED_STREAM_LIMITS: std::cell::Cell<Option<ExpandedStreamLimits>> =
+    static DEFAULT_DOCUMENT_READ_LIMITS: std::cell::Cell<Option<DocumentReadLimits>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Apply defaults to HWP5 reads made by a synchronous request on this thread.
 /// Restores the enclosing default if the request returns or unwinds.
-pub fn with_expanded_stream_limits<T>(limits: ExpandedStreamLimits, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<ExpandedStreamLimits>);
+pub fn with_document_read_limits<T>(limits: DocumentReadLimits, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<DocumentReadLimits>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            DEFAULT_EXPANDED_STREAM_LIMITS.set(self.0);
+            DEFAULT_DOCUMENT_READ_LIMITS.set(self.0);
         }
     }
-    let _restore = Restore(DEFAULT_EXPANDED_STREAM_LIMITS.replace(Some(limits)));
+    let _restore = Restore(DEFAULT_DOCUMENT_READ_LIMITS.replace(Some(limits)));
     run()
 }
 
@@ -537,15 +544,15 @@ pub fn read_document(path: &Path) -> Result<ReadResult> {
 /// only for the evidence-backed EncryptVersion 4 profile and is handed to the
 /// same record parser used by ordinary HWP5 documents.
 pub fn read_document_with_options(path: &Path, options: &ReadOptions<'_>) -> Result<ReadResult> {
-    read_document_with_expanded_stream_limits(path, options, DEFAULT_EXPANDED_STREAM_LIMITS.get())
+    read_document_with_limits(path, options, DEFAULT_DOCUMENT_READ_LIMITS.get())
 }
 
 /// Reads with an explicit ordinary-stream policy. Encrypted documents retain
 /// their profile-specific budgets.
-pub fn read_document_with_expanded_stream_limits(
+pub fn read_document_with_limits(
     path: &Path,
     options: &ReadOptions<'_>,
-    limits: Option<ExpandedStreamLimits>,
+    limits: Option<DocumentReadLimits>,
 ) -> Result<ReadResult> {
     let mut container = Hwp5Container::open(path)?;
     if container.file_header().is_encrypted() {
@@ -571,12 +578,13 @@ pub fn authenticate_container_with_options(
 
 fn read_document_from_container(
     container: &mut Hwp5Container,
-    limits: Option<ExpandedStreamLimits>,
+    limits: Option<DocumentReadLimits>,
 ) -> Result<ReadResult> {
     let mut budget = limits.map(|limits| ExpandedStreamBudget {
-        per_stream: limits.per_stream,
-        remaining: limits.document_total,
+        per_stream: limits.expanded_streams.per_stream,
+        remaining: limits.expanded_streams.document_total,
     });
+    let mut record_budget = limits.map(|limits| RecordScanBudget::new(limits.records));
     container.check_body_readable()?;
 
     let mut warnings = Vec::new();
@@ -589,7 +597,7 @@ fn read_document_from_container(
 
     // DocInfo
     let doc_info_data = read_ordinary_record_stream(container, "/DocInfo", budget.as_mut())?;
-    let scan = scan_stream(&doc_info_data, ScanMode::Tolerant)?;
+    let scan = scan_ordinary_records(&doc_info_data, record_budget.as_mut())?;
     warnings.extend(scan.warnings.iter().map(|w| format!("[DocInfo] {w}")));
     let (header, doc_warnings) = parse_doc_info(&scan.roots);
     warnings.extend(doc_warnings.iter().map(|w| format!("[DocInfo] {w}")));
@@ -608,20 +616,16 @@ fn read_document_from_container(
     for stream_path in section_paths {
         let data = if is_distribution {
             let raw = container.read_stream_raw(&stream_path)?;
-            if compressed {
-                ExpandedStreamBudget::read(budget.as_mut(), |limit| match limit {
-                    Some(limit) => {
-                        crate::distdoc::decrypt_view_text_section_bounded(&raw, true, limit)
-                    }
-                    None => crate::distdoc::decrypt_view_text_section(&raw, true),
-                })?
-            } else {
-                crate::distdoc::decrypt_view_text_section(&raw, false)?
-            }
+            ExpandedStreamBudget::read(budget.as_mut(), |limit| match limit {
+                Some(limit) => {
+                    crate::distdoc::decrypt_view_text_section_bounded(&raw, compressed, limit)
+                }
+                None => crate::distdoc::decrypt_view_text_section(&raw, compressed),
+            })?
         } else {
             read_ordinary_record_stream(container, &stream_path, budget.as_mut())?
         };
-        let scan = scan_stream(&data, ScanMode::Tolerant)?;
+        let scan = scan_ordinary_records(&data, record_budget.as_mut())?;
         warnings.extend(scan.warnings.iter().map(|w| format!("[{stream_path}] {w}")));
         let (section, sec_warnings) = parse_section(&scan.roots);
         warnings.extend(sec_warnings.iter().map(|w| format!("[{stream_path}] {w}")));
@@ -717,13 +721,27 @@ fn read_ordinary_record_stream(
     path: &str,
     budget: Option<&mut ExpandedStreamBudget>,
 ) -> Result<Vec<u8>> {
-    if let Some(budget) = budget
-        && container.file_header().is_compressed()
-    {
+    let Some(budget) = budget else {
+        return container.read_record_stream(path);
+    };
+    if container.file_header().is_compressed() {
         let raw = container.read_stream_raw(path)?;
         expand_ordinary_stream(&raw, path, Some(budget))
     } else {
-        container.read_record_stream(path)
+        ExpandedStreamBudget::read(Some(budget), |limit| match limit {
+            Some(limit) => container.read_stream_raw_bounded(path, limit),
+            None => container.read_stream_raw(path),
+        })
+    }
+}
+
+fn scan_ordinary_records(
+    data: &[u8],
+    budget: Option<&mut RecordScanBudget>,
+) -> Result<crate::record::ScanResult> {
+    match budget {
+        Some(budget) => scan_stream_bounded(data, ScanMode::Tolerant, budget),
+        None => scan_stream(data, ScanMode::Tolerant),
     }
 }
 
@@ -1323,23 +1341,49 @@ mod bounded_tests {
         path
     }
 
+    fn ordinary_limits(per_stream: u64, document_total: u64) -> DocumentReadLimits {
+        DocumentReadLimits {
+            expanded_streams: ExpandedStreamLimits {
+                per_stream,
+                document_total,
+            },
+            records: RecordScanLimits {
+                max_records: 1_000,
+                max_depth: 128,
+                max_allocation_bytes: 1_024 * 1_024,
+            },
+        }
+    }
+
+    #[test]
+    fn ordinary_record_limits_refuse_a_tree_that_an_unbounded_read_accepts() {
+        let path = base_hwp("ordinary-record-depth");
+        let options = ReadOptions::default();
+        let mut limits = ordinary_limits(64 * 1_024, 128 * 1_024);
+        limits.records.max_depth = 0;
+        assert!(matches!(
+            read_document_with_limits(&path, &options, Some(limits)),
+            Err(Hwp5Error::StructureLimitExceeded { resource, limit: 0 })
+                if resource == "record nesting depth"
+        ));
+        assert!(read_document_with_limits(&path, &options, None).is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn ordinary_expanded_stream_limits_are_request_scoped() {
         let path = base_hwp("ordinary-stream-cap");
         let options = ReadOptions::default();
-        let limits = ExpandedStreamLimits {
-            per_stream: 32,
-            document_total: 64,
-        };
+        let limits = ordinary_limits(32, 64);
         assert!(matches!(
-            read_document_with_expanded_stream_limits(&path, &options, Some(limits)),
+            read_document_with_limits(&path, &options, Some(limits)),
             Err(Hwp5Error::ResourceLimitExceeded { limit: 32, .. })
         ));
         assert!(matches!(
-            with_expanded_stream_limits(limits, || read_document(&path)),
+            with_document_read_limits(limits, || read_document(&path)),
             Err(Hwp5Error::ResourceLimitExceeded { limit: 32, .. })
         ));
-        assert!(read_document_with_expanded_stream_limits(&path, &options, None).is_ok());
+        assert!(read_document_with_limits(&path, &options, None).is_ok());
         assert!(read_document(&path).is_ok());
         std::fs::remove_file(path).unwrap();
     }
@@ -1395,16 +1439,16 @@ mod bounded_tests {
             cfb.flush().unwrap();
         }
         let options = ReadOptions::default();
-        let limits = ExpandedStreamLimits {
-            per_stream: doc_info.len().max(section.len()) as u64,
-            document_total: (doc_info.len() + section.len()) as u64,
-        };
+        let limits = ordinary_limits(
+            doc_info.len().max(section.len()) as u64,
+            (doc_info.len() + section.len()) as u64,
+        );
         assert!(matches!(
-            read_document_with_expanded_stream_limits(&path, &options, Some(limits)),
+            read_document_with_limits(&path, &options, Some(limits)),
             Err(Hwp5Error::ResourceLimitExceeded { resource, limit: 0 })
                 if resource.contains("ViewText")
         ));
-        let read = read_document_with_expanded_stream_limits(&path, &options, None).unwrap();
+        let read = read_document_with_limits(&path, &options, None).unwrap();
         assert!(read.unwrapped_distribution);
         assert_eq!(read.document.sections.len(), 2);
         std::fs::remove_file(path).unwrap();
