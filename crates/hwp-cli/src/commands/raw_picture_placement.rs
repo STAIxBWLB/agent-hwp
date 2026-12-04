@@ -1,4 +1,4 @@
-//! The output check for floating picture placements in JSON IR (rule B20, #633).
+//! Output checks for picture records and floating placements in JSON IR.
 //!
 //! `new --from <JSON IR>` runs [`check_document`] once, before anything is written, for the
 //! output format it writes. It first refuses placement values no reader produces
@@ -29,7 +29,9 @@
 //! No refusal suggests another output format: another picture in the document can make that
 //! format refuse too, so each refusal gives only the fix for this picture.
 //!
-//! A missing `placement` is never refused: it means "use the raw word", as in JSON exported by
+//! A native HWP5 picture outside a copied control must still read back as a picture (#703).
+//! Missing placement does not disable this record check. For placement checks, a missing
+//! `placement` means "use the raw word", as in JSON exported by
 //! 2.1.1. Only wrap, relations and alignment are compared; offsets and size live on the
 //! picture.
 
@@ -108,6 +110,7 @@ fn check_paragraphs(paragraphs: &[Paragraph], output: Output) -> Result<(), Stri
             Control::Picture(p) => {
                 if output == Output::Hwp {
                     check_picture(p)?;
+                    check_native_picture_records(p)?;
                 }
                 if let Some(caption) = &p.caption {
                     check_paragraphs(&caption.paragraphs, output)?;
@@ -189,6 +192,26 @@ fn check_picture(picture: &Picture) -> Result<(), String> {
         return Err(DEFAULT_HEADER_REFUSAL.to_string());
     }
     Ok(())
+}
+
+/// The HWP5 reader must recognize the saved native records as a picture.
+fn check_native_picture_records(picture: &Picture) -> Result<(), String> {
+    if picture.extras.is_empty() {
+        return Ok(());
+    }
+
+    // The writer supplies a complete common header when common_data is empty.
+    // Header values do not affect recognition. Direct caption records are also
+    // ignored when the reader decides whether the drawing object is a picture.
+    let common = if picture.common_data.is_empty() {
+        &[0; 24]
+    } else {
+        picture.common_data.as_slice()
+    };
+    match hwp5::body_text::read_raw_control(*b"gso ", common, &picture.extras) {
+        Control::Picture(_) => Ok(()),
+        _ => Err("JSON IR 그림의 원래 레코드가 불완전해 .hwp에 저장할 수 없습니다. 해당 그림의 extras를 원래 값으로 되돌린 뒤 다시 실행하세요".into()),
+    }
 }
 
 /// One picture in document order: inline or not, and its placement.
