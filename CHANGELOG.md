@@ -12,6 +12,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- WMF decoding validates polygon and point record lengths before allocating their arrays
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
 - When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
   picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
 - CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
