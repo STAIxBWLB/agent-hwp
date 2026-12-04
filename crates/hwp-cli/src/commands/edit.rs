@@ -7003,6 +7003,25 @@ fn verify_output_projected(
 ) -> anyhow::Result<()> {
     let doc =
         load_document(output).with_context(|| format!("검증 재읽기 실패: {}", output.display()))?;
+    verify_loaded_output_projected(output, &doc, expected, print_success, reported)
+}
+
+/// Verify an already loaded output without emitting reader diagnostics.
+pub(super) fn verify_loaded_output(
+    output: &Path,
+    doc: &hwp_model::Document,
+    expected: &hwp_model::Document,
+) -> anyhow::Result<()> {
+    verify_loaded_output_projected(output, doc, Some(expected), false, None)
+}
+
+fn verify_loaded_output_projected(
+    output: &Path,
+    doc: &hwp_model::Document,
+    expected: Option<&hwp_model::Document>,
+    print_success: bool,
+    reported: Option<ReportedEvents>,
+) -> anyhow::Result<()> {
     // #610: a CTRL_DATA detached from its CTRL_HEADER rereads fine but Hangul rejects it.
     if matches!(OutputFormat::from_path(output)?, OutputFormat::Hwp) {
         verify_ctrl_data_placement(output)?;
@@ -7019,20 +7038,20 @@ fn verify_output_projected(
                 "document-spec-v1" | "document-spec-v2" | "hwpx"
             )
         {
-            verify_composed_hwp_numbering(expected, &doc)?;
+            verify_composed_hwp_numbering(expected, doc)?;
         }
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (
                 semantic_signature_projected(expected, target, Some(reported)),
-                semantic_signature_projected(&doc, target, Some(reported)),
+                semantic_signature_projected(doc, target, Some(reported)),
             ),
             None => (
                 semantic_signature_for(expected, target),
-                semantic_signature_for(&doc, target),
+                semantic_signature_for(doc, target),
             ),
         };
-        let missing_element = projected.and_then(|_| section_note_elements_missing(expected, &doc));
+        let missing_element = projected.and_then(|_| section_note_elements_missing(expected, doc));
         if actual_signature != expected_signature || missing_element.is_some() {
             let mut summary = semantic_mismatch_summary(&expected_signature, &actual_signature);
             if let Some(element) = missing_element {

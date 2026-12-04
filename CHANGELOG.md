@@ -17,6 +17,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
   when a protected input would be overwritten. The `edit-report-v1` schema moves to 1.6
   ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)).
+- `redact` and MCP `hwp_redact` keep document-controlled part and stream names out of failures while
+  giving a recovery step ([#700](https://github.com/STAIxBWLB/agent-hwp/issues/700)).
 
 ## [2.3.0]
 

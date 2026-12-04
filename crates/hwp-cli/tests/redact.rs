@@ -443,15 +443,71 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
 }
 
 #[test]
-fn mcp_hwp_redact_returns_the_report() {
+fn corrupt_package_error_hides_the_part_name() {
+    use std::io::Write as _;
+
+    let dir = workdir("private-crc");
+    let [input, _] = inputs(&dir);
+    let part = "Custom/Walrusson.xml";
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&input)
+        .unwrap();
+    let mut package = zip::ZipWriter::new_append(file).unwrap();
+    package
+        .start_file(
+            part,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    package.write_all(b"<document/>").unwrap();
+    package.finish().unwrap();
+
+    let mut bytes = std::fs::read(&input).unwrap();
+    let name_offset = bytes
+        .windows(part.len())
+        .rposition(|window| window == part.as_bytes())
+        .unwrap();
+    let central = name_offset - 46;
+    assert_eq!(&bytes[central..central + 4], b"PK\x01\x02");
+    bytes[central + 16] ^= 1;
+    std::fs::write(&input, bytes).unwrap();
+
+    let output = dir.join("out.hwpx");
+    let run = hwp()
+        .arg("redact")
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!stderr.contains("Walrusson"), "{stderr}");
+    assert!(stderr.contains("한컴에서 사본을 다시 저장"), "{stderr}");
+
+    let call = mcp_redact(
+        &dir,
+        serde_json::json!({
+            "input": input, "output": output, "dry_run": true
+        }),
+    );
+    assert_eq!(call["result"]["isError"], true, "{call}");
+    let result = call["result"].to_string();
+    assert!(!result.contains("Walrusson"), "{result}");
+    assert!(result.contains("한컴에서 사본을 다시 저장"), "{result}");
+    assert!(!output.exists());
+}
+
+fn mcp_redact(dir: &std::path::Path, arguments: Value) -> Value {
     use std::io::{BufRead as _, Write as _};
-    let dir = workdir("mcp");
-    let [hwpx, _] = inputs(&dir);
-    let output = dir.join("mcp-out.hwpx");
     let mut child = hwp()
         .arg("mcp")
         .arg("--root")
-        .arg(&*dir)
+        .arg(dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -464,10 +520,7 @@ fn mcp_hwp_redact_returns_the_report() {
             "protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
         serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-            "name":"hwp_redact","arguments":{
-                "input": hwpx.to_string_lossy(),
-                "output": output.to_string_lossy(),
-                "exclude": ["passport"]}}}),
+            "name":"hwp_redact","arguments": arguments}}),
     ] {
         writeln!(stdin, "{message}").unwrap();
     }
@@ -482,6 +535,20 @@ fn mcp_hwp_redact_returns_the_report() {
     }
     drop(stdin);
     let _ = child.wait();
+    call
+}
+
+#[test]
+fn mcp_hwp_redact_returns_the_report() {
+    let dir = workdir("mcp");
+    let [hwpx, _] = inputs(&dir);
+    let output = dir.join("mcp-out.hwpx");
+    let call = mcp_redact(
+        &dir,
+        serde_json::json!({
+            "input": hwpx, "output": output, "exclude": ["passport"]
+        }),
+    );
     assert_eq!(call["result"]["isError"], false, "hwp_redact: {call}");
     let text = call["result"]["content"][0]["text"].as_str().unwrap();
     assert_content_free(text, "mcp response");
