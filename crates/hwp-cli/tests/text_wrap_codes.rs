@@ -2416,6 +2416,59 @@ fn incomplete_native_picture_without_placement_refuses() {
     check_incomplete_picture_refusal(false, "incomplete-unplaced");
 }
 
+#[test]
+fn short_native_picture_header_names_common_data_across_preflight_paths() {
+    let mut native = native_body_document("short-common-data");
+    let mut picture = body_picture(&mut native).clone();
+    picture.placement = None;
+    picture.common_data.truncate(19);
+    let anchor = picture_paragraph(None);
+    let mut failures = Vec::new();
+    for site in ["inline", "cell", "caption", "generic-list"] {
+        let mut inner = anchor.clone();
+        let Control::Picture(target) = &mut inner.controls[0] else {
+            unreachable!("picture fixture");
+        };
+        *target = picture.clone();
+        target.treat_as_char = site == "inline";
+        let mut doc = native.clone();
+        let para = &mut doc.sections[0].paragraphs[0];
+        *para = Paragraph::default();
+        match site {
+            "inline" => *para = inner,
+            "cell" => push_control(para, 11, *b"tbl ", Control::Table(table(vec![inner], None))),
+            "caption" => push_control(
+                para,
+                11,
+                *b"tbl ",
+                Control::Table(table(
+                    vec![Paragraph::default()],
+                    Some(Caption {
+                        side: CaptionSide::Bottom,
+                        direction: CaptionDirection::Horizontal,
+                        gap: 850,
+                        width: None,
+                        last_width: 0,
+                        paragraphs: vec![inner],
+                    }),
+                )),
+            ),
+            _ => push_control(
+                para,
+                11,
+                *b"gso ",
+                Control::Generic(generic(*b"gso ", Vec::new(), vec![inner])),
+            ),
+        }
+        let error = hwp_outcome(&doc, &format!("short-common-{site}"))
+            .expect_err("a truncated native header must refuse before writing");
+        if !error.contains("common_data") || error.contains("extras") {
+            failures.push(format!("{site}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Changes one picture in place.
 type Damage = fn(&mut Picture);
 
