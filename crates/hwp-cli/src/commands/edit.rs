@@ -6861,7 +6861,7 @@ pub(crate) fn verify_output(
 /// Typed phase marker for callers that must classify a mismatch without parsing diagnostics.
 /// Its display preserves the existing bounded, content-free mismatch summary.
 #[derive(Debug)]
-struct SemanticVerificationMismatch {
+pub(super) struct SemanticVerificationMismatch {
     summary: String,
     /// The differing count invariants (#578): `(name, expected, actual)`. Empty when only the
     /// canonical digest differs, which is then the whole report.
@@ -7012,7 +7012,7 @@ pub(super) fn verify_loaded_output(
     doc: &hwp_model::Document,
     expected: &hwp_model::Document,
 ) -> anyhow::Result<()> {
-    verify_loaded_output_projected(output, doc, Some(expected), false, None)
+    verify_loaded_output_projected(output, doc, Some(expected), true, None)
 }
 
 fn verify_loaded_output_projected(

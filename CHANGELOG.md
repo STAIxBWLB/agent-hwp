@@ -32,6 +32,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   128 MiB per document, and cap record count and nesting for standard and distribution files.
   Limit refusals identify the MCP budget and suggest the local CLI
   ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- `redact` reports reader warning counts, verification results, and filesystem recovery advice
+  without exposing document-controlled diagnostics. It identifies output that was published before
+  a report write failed ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
 
 ## [2.3.0]
 

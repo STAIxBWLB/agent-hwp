@@ -16,6 +16,30 @@ static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const ALIAS_PROBE_CONTEXT: &str = "output_alias_probe 실패: 출력 별칭 검사에 필요한 파일 상태를 읽지 못했습니다. 출력을 게시하지 않았습니다. 출력 디렉터리의 읽기·쓰기 권한과 디스크 여유 공간을 확인한 뒤 다시 실행하세요";
 
+/// A filesystem-only diagnostic from the staging transaction. Callback errors and the
+/// in-place document protection probe do not receive this marker.
+#[derive(Debug)]
+pub(super) struct PathOutputFailure(anyhow::Error);
+
+impl PathOutputFailure {
+    pub(super) fn diagnostic(&self) -> String {
+        format!("{:#}", self.0)
+    }
+}
+
+impl std::fmt::Display for PathOutputFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for PathOutputFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // Display already writes the wrapped error's outer message.
+        self.0.chain().nth(1)
+    }
+}
+
 /// Writes a temporary file beside `destination`, retaining its extension, verifies it, then publishes.
 ///
 /// `input` is used only to check safe in-place input/output use and aliases.
@@ -29,13 +53,13 @@ pub(crate) fn write_validated<T>(
 ) -> anyhow::Result<T> {
     let mut staged = StagedOutput::new(destination, input)?;
     let value = writer(staged.path())?;
-    staged.sync_file()?;
+    staged.sync_file().map_err(PathOutputFailure)?;
     verifier(staged.path(), &value)
         .with_context(|| format!("출력 검증 실패 (대상: {})", destination.display()))?;
     // The verifier is read-only by contract. Sync again immediately before publication so an
     // accidental violation still leaves every byte synchronized before rename.
-    staged.sync_file()?;
-    if let Some(warning) = staged.publish()? {
+    staged.sync_file().map_err(PathOutputFailure)?;
+    if let Some(warning) = staged.publish().map_err(PathOutputFailure)? {
         eprintln!("경고: {warning}");
     }
     Ok(value)
@@ -52,10 +76,10 @@ pub(crate) fn validate_without_publish<T>(
 ) -> anyhow::Result<T> {
     let staged = StagedOutput::new(destination, input)?;
     let value = writer(staged.path())?;
-    staged.sync_file()?;
+    staged.sync_file().map_err(PathOutputFailure)?;
     verifier(staged.path(), &value)
         .with_context(|| format!("dry-run 출력 검증 실패 (대상: {})", destination.display()))?;
-    staged.sync_file()?;
+    staged.sync_file().map_err(PathOutputFailure)?;
     Ok(value)
 }
 
@@ -79,20 +103,21 @@ pub(crate) fn write_with_private_input_snapshot<T>(
     verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
 ) -> anyhow::Result<(String, T)> {
     let mut staged = StagedOutput::new(destination, Some(input))?;
-    let (snapshot_path, hash) = copy_input_snapshot(input, max_bytes, &staged.workspace)?;
+    let (snapshot_path, hash) =
+        copy_input_snapshot(input, max_bytes, &staged.workspace).map_err(PathOutputFailure)?;
     let value = writer(&snapshot_path, staged.path(), &hash)?;
     if mode != SnapshotOutputMode::PlanOnly {
-        staged.sync_file()?;
+        staged.sync_file().map_err(PathOutputFailure)?;
         verifier(staged.path(), &value).with_context(|| {
             format!(
                 "snapshot 기반 출력 검증 실패 (대상: {})",
                 destination.display()
             )
         })?;
-        staged.sync_file()?;
+        staged.sync_file().map_err(PathOutputFailure)?;
     }
     if mode == SnapshotOutputMode::Publish
-        && let Some(warning) = staged.publish()?
+        && let Some(warning) = staged.publish().map_err(PathOutputFailure)?
     {
         eprintln!("경고: {warning}");
     }
@@ -728,8 +753,9 @@ impl std::error::Error for InPlaceProtectionRefusal {}
 
 impl StagedOutput {
     fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
-        let snapshot = inspect_destination(destination)?;
-        let in_place = reject_unsafe_alias(input, destination, &snapshot)?;
+        let snapshot = inspect_destination(destination).map_err(PathOutputFailure)?;
+        let in_place =
+            reject_unsafe_alias(input, destination, &snapshot).map_err(PathOutputFailure)?;
         if in_place
             && let Some(input) = input
             && let Ok(format) = crate::format::detect(input)
@@ -740,6 +766,11 @@ impl StagedOutput {
             }
         }
 
+        Self::create_workspace(destination, snapshot)
+            .map_err(|error| PathOutputFailure(error).into())
+    }
+
+    fn create_workspace(destination: &Path, snapshot: DestinationSnapshot) -> anyhow::Result<Self> {
         let parent = destination
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

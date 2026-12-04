@@ -79,8 +79,30 @@ pub struct RedactRequest<'a> {
     pub print_dry_run_report: bool,
 }
 
+#[derive(Debug)]
+struct RedactDiagnostic(String);
+
+impl std::fmt::Display for RedactDiagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RedactDiagnostic {}
+
+fn safe_diagnostic(message: impl Into<String>) -> anyhow::Error {
+    RedactDiagnostic(message.into()).into()
+}
+
+macro_rules! bail_safe {
+    ($($arg:tt)*) => {
+        return Err(safe_diagnostic(format!($($arg)*)))
+    };
+}
+
 #[derive(Clone, Copy)]
 enum DocumentPhase {
+    Boundary,
     Read,
     Write,
     Verify,
@@ -91,7 +113,47 @@ impl DocumentPhase {
         if let Some(hwp5::Hwp5Error::DocumentReadPolicyLimit { message }) =
             error.downcast_ref::<hwp5::Hwp5Error>()
         {
-            return anyhow::Error::msg(message.clone());
+            return safe_diagnostic(message.clone());
+        }
+        if let Some(path_failure) = error.downcast_ref::<super::output::PathOutputFailure>() {
+            return safe_diagnostic(path_failure.diagnostic());
+        }
+        if let Some(refusal) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
+            return safe_diagnostic(refusal.to_string());
+        }
+        if let Some(message) = error.downcast_ref::<RedactDiagnostic>() {
+            return safe_diagnostic(message.0.clone());
+        }
+        let error = match error.downcast::<ProtectionRefusal>() {
+            Ok(refusal) => return refusal.into(),
+            Err(error) => error,
+        };
+        if let Some(mismatch) = error.downcast_ref::<super::edit::SemanticVerificationMismatch>() {
+            return safe_diagnostic(mismatch.to_string());
+        }
+        if let Some(kind) = filesystem_error_kind(&error) {
+            use std::io::ErrorKind;
+            let advice = match kind {
+                ErrorKind::PermissionDenied => Some(
+                    "파일이나 디렉터리에 접근할 권한이 없습니다. 읽기와 쓰기 권한을 확인하세요",
+                ),
+                ErrorKind::StorageFull => {
+                    Some("저장 공간이 부족합니다. 공간을 확보한 뒤 다시 실행하세요")
+                }
+                ErrorKind::ReadOnlyFilesystem => {
+                    Some("파일시스템이 읽기 전용입니다. 쓸 수 있는 출력 경로를 지정하세요")
+                }
+                ErrorKind::AlreadyExists => {
+                    Some("출력 경로에 파일이 이미 있습니다. 다른 출력 경로를 지정하세요")
+                }
+                ErrorKind::NotFound => {
+                    Some("입력 파일이나 출력 디렉터리가 없습니다. 지정한 경로를 확인하세요")
+                }
+                _ => None,
+            };
+            if let Some(advice) = advice {
+                return std::io::Error::new(kind, format!("redact: {advice}")).into();
+            }
         }
         if matches!(
             error.downcast_ref::<hwp5::Hwp5Error>(),
@@ -100,34 +162,80 @@ impl DocumentPhase {
             error.downcast_ref::<hwpx::HwpxError>(),
             Some(hwpx::HwpxError::Encrypted)
         ) {
-            return anyhow::anyhow!(
-                "암호가 필요하거나 올바르지 않습니다. 한컴에서 보호되지 않은 사본을 저장한 뒤 다시 실행하세요"
+            return safe_diagnostic(
+                "암호가 필요하거나 올바르지 않습니다. 한컴에서 보호되지 않은 사본을 저장한 뒤 다시 실행하세요",
             );
         }
         let reason = match self {
+            Self::Boundary => {
+                return safe_diagnostic(
+                    "redact: 출력 또는 임시 작업 중 문제가 발생했습니다. 문서 내용이 포함될 수 있어 오류 세부 정보는 표시하지 않습니다. -o와 --report에 쓰기 가능한 파일 경로를 지정한 뒤 다시 실행하세요.",
+                );
+            }
             Self::Read => "입력 문서를 읽을 수 없습니다",
             Self::Write => "마스킹한 문서를 저장할 수 없습니다",
             Self::Verify => "출력 문서를 읽거나 검증할 수 없습니다",
         };
         // Parser and writer causes can include text, package parts or stream names.
-        anyhow::anyhow!("redact: {reason}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요")
+        safe_diagnostic(format!(
+            "redact: {reason}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
+        ))
     }
 }
 
-fn read_document(path: &Path, format: FileFormat) -> anyhow::Result<hwp_model::Document> {
-    // Reader warnings can contain parser diagnostics, so leave them in the result.
-    Ok(match format {
-        FileFormat::Hwp5 => hwp5::read_document(path)?.document,
-        FileFormat::Hwpx => hwpx::read_document(path)?.document,
-    })
+fn filesystem_error_kind(error: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    for cause in error.chain() {
+        if let Some(error) = cause.downcast_ref::<hwp5::Hwp5Error>() {
+            return match error {
+                hwp5::Hwp5Error::Io(io) => Some(io.kind()),
+                _ => None,
+            };
+        }
+        if let Some(error) = cause.downcast_ref::<hwpx::HwpxError>() {
+            return match error {
+                hwpx::HwpxError::Io(io) => Some(io.kind()),
+                _ => None,
+            };
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return Some(io.kind());
+        }
+    }
+    None
+}
+
+fn read_document(
+    path: &Path,
+    format: FileFormat,
+    label: &'static str,
+) -> anyhow::Result<hwp_model::Document> {
+    let (document, warnings) = match format {
+        FileFormat::Hwp5 => {
+            let read = hwp5::read_document(path)?;
+            (read.document, read.warnings.len())
+        }
+        FileFormat::Hwpx => {
+            let read = hwpx::read_document(path)?;
+            (read.document, read.warnings.len())
+        }
+    };
+    if warnings != 0 {
+        eprintln!("경고: redact {label} 읽기 경고 {warnings}건");
+    }
+    Ok(document)
 }
 
 /// The `hwp-redact-report-v1` value of a run.
 pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
-    let input_format = detect(request.input)?;
+    execute_inner(request).map_err(|error| DocumentPhase::Boundary.refusal(error))
+}
+
+fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
+    let input_format =
+        detect(request.input).map_err(|error| safe_diagnostic(format!("{error:#}")))?;
     let output_format = output_format_of(request.output)?;
     if input_format != output_format {
-        anyhow::bail!(
+        bail_safe!(
             "redact는 입력과 같은 형식으로만 출력합니다 (입력 .{} → 출력 .{})",
             ext(input_format),
             ext(output_format)
@@ -135,7 +243,9 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     if let Some(report) = request.report {
         crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
-            .context("redact --report 경로가 입력 또는 출력과 같습니다")?;
+            .map_err(|error| {
+                safe_diagnostic(format!("redact --report 경로를 확인하세요: {error:#}"))
+            })?;
     }
     let verdict = super::protection::read(request.input, input_format)
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
@@ -159,7 +269,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         }
         return Err(ProtectionRefusal(report).into());
     }
-    let original = read_document(request.input, input_format)
+    let original = read_document(request.input, input_format, "입력")
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
@@ -191,7 +301,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
 
     let opts = &request.options;
     let verify_staged = |staged: &Path, _: &()| -> anyhow::Result<()> {
-        let reread = read_document(staged, input_format)
+        let reread = read_document(staged, input_format, "출력")
             .map_err(|error| DocumentPhase::Verify.refusal(error))?;
         let verify_semantics = || -> anyhow::Result<()> {
             if request.verify && !is_clean() {
@@ -217,7 +327,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
                 ..Verification::default()
             });
             if !verified {
-                anyhow::bail!(
+                bail_safe!(
                     "redact 검증 실패: 출력의 문서 정보에 지우거나 마스킹할 값이 남아 있어 게시하지 않습니다. \
                      한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 계속 실패하면 파일을 보내지 말고 --report 보고서(값 없음)와 함께 이슈로 알려 주세요"
                 );
@@ -244,7 +354,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             ..verification.get()
         });
         if body > 0 || preview_hits > 0 || leaked > 0 {
-            anyhow::bail!(
+            bail_safe!(
                 "redact 검증 실패: 출력에 남은 검출 본문 {body}건, 미리보기 {preview_hits}건, 원래 값 {leaked}건 — 출력을 게시하지 않습니다. \
                  위치는 --report <경로>의 hits로 확인하고, 마스킹할 수 없는 범주는 --exclude <범주>로 빼거나 \
                  계좌 오검출이면 --strict-accounts true로 다시 실행하세요"
@@ -257,7 +367,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         if scrub {
             // The cause is dropped: it can hold a stream or part name, or other document text.
             let mut found = name_locations(source, &original, input_format).map_err(|_| {
-                anyhow::anyhow!(
+                safe_diagnostic(
                     "redact: HWP 레코드나 HWPX XML을 끝까지 읽을 수 없거나 너무 커서 메모·변경 추적 작성자·문서 이력이 있는지 확인하지 못했습니다. 출력을 게시하지 않습니다. \
                      한컴에서 사본을 다시 저장하거나 나눠 저장한 뒤 다시 실행하세요"
                 )
@@ -282,7 +392,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             });
             *locations.borrow_mut() = found;
             if let Some(refusal) = refusal {
-                anyhow::bail!(
+                bail_safe!(
                     "redact: 사람 이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 게시하지 않습니다 ({refusal}). \
                      한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요. \
                      문서 정보 형식을 확인할 수 없으면(unrecognized_metadata) 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
@@ -299,7 +409,7 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
                 .map_err(|error| DocumentPhase::Write.refusal(error))?
                 != part
             {
-                anyhow::bail!(
+                bail_safe!(
                     "redact: 본문을 마스킹하면서 저장된 문서 정보가 바뀌어 출력을 게시하지 않습니다. \
                      한컴에서 사본을 다시 저장한 뒤 다시 실행하세요. 계속 실패하면 본문과 문서 정보를 따로 처리하세요 \
                      (옵션 없이 실행한 뒤 그 출력에 --metadata-only)"
@@ -379,7 +489,16 @@ pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         }
         return Err(error);
     }
-    emit(request, &report)?;
+    emit(request, &report).map_err(|error| {
+        let outcome = if request.dry_run {
+            "dry-run 검증을 마쳤지만 보고서를 쓰지 못했습니다"
+        } else {
+            "출력 파일은 이미 게시했습니다. 보고서를 쓰지 못했습니다"
+        };
+        safe_diagnostic(format!(
+            "redact: {outcome}. --report 경로를 확인하세요: {error:#}"
+        ))
+    })?;
     let total: usize = outcome.counts().values().sum();
     if let Some(metadata) = metadata.borrow().as_ref() {
         eprintln!(
@@ -450,7 +569,7 @@ fn output_format_of(output: &Path) -> anyhow::Result<FileFormat> {
     {
         Some("hwp") => Ok(FileFormat::Hwp5),
         Some("hwpx") => Ok(FileFormat::Hwpx),
-        _ => anyhow::bail!(
+        _ => bail_safe!(
             "redact 출력은 .hwp 또는 .hwpx 여야 합니다: {}",
             output.display()
         ),
@@ -746,7 +865,8 @@ fn write_masked(
                 source, original, doc, staged, true, false,
             )
             .map_err(|error| DocumentPhase::Write.refusal(error))?;
-            crate::commands::reject_preservation_loss("redact", &report.preservation)?;
+            crate::commands::reject_preservation_loss("redact", &report.preservation)
+                .map_err(|error| safe_diagnostic(error.to_string()))?;
             reject_stale_hwp_preview_image(source, staged)?;
         }
         FileFormat::Hwpx => {
@@ -756,7 +876,8 @@ fn write_masked(
                 let report =
                     crate::commands::edit::write_hwpx_surgical(source, original, doc, &body, None)
                         .map_err(|error| DocumentPhase::Write.refusal(error))?;
-                crate::commands::reject_preservation_loss("redact", &report.preservation)?;
+                crate::commands::reject_preservation_loss("redact", &report.preservation)
+                    .map_err(|error| safe_diagnostic(error.to_string()))?;
                 // Package surgery raw-copies Preview/, so both previews are regenerated here.
                 let image = preview_image(doc);
                 let done = hwpx::patch::replace_previews(
@@ -767,7 +888,7 @@ fn write_masked(
                 )
                 .map_err(|error| DocumentPhase::Write.refusal(error.into()))?;
                 if original.hwpx_preview_image.is_some() && !done.image {
-                    anyhow::bail!(
+                    bail_safe!(
                         "redact: 미리보기 이미지(Preview/PrvImage.png)를 다시 만들 수 없어 출력을 게시하지 않습니다 (HWP_FONT_DIR 확인)"
                     );
                 }
@@ -801,7 +922,7 @@ fn reject_stale_hwp_preview_image(source: &Path, staged: &Path) -> anyhow::Resul
     if let (Some(before), Some(after)) = (before, after)
         && before == after
     {
-        anyhow::bail!(
+        bail_safe!(
             "redact: 미리보기 이미지(/PrvImage)를 다시 만들 수 없어 출력을 게시하지 않습니다 (HWP_FONT_DIR 확인)"
         );
     }
@@ -1007,6 +1128,78 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redact_verify_retains_the_bounded_semantic_counts() {
+        let expected = hwp_convert::from_markdown(
+            "Private first paragraph
+
+Other paragraph",
+        );
+        let actual = hwp_convert::from_markdown("One paragraph");
+        let mismatch = super::super::edit::verify_loaded_output(
+            std::path::Path::new("staged.hwpx"),
+            &actual,
+            &expected,
+        )
+        .unwrap_err();
+        let diagnostic = super::DocumentPhase::Verify.refusal(mismatch).to_string();
+        assert!(diagnostic.contains("paragraphs"), "{diagnostic}");
+        assert!(!diagnostic.contains("Private"), "{diagnostic}");
+    }
+
+    #[test]
+    fn redact_decoder_io_cause_keeps_the_document_diagnostic() {
+        let decoder_error = hwp5::Hwp5Error::Decompress {
+            stream: "/PrivatePart".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let diagnostic = super::DocumentPhase::Read
+            .refusal(decoder_error.into())
+            .to_string();
+        assert!(
+            diagnostic.contains("입력 문서를 읽을 수 없습니다"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("PrivatePart"), "{diagnostic}");
+    }
+
+    #[test]
+    fn redact_writer_diagnostic_keeps_the_io_kind_without_the_path() {
+        use std::io::{Error, ErrorKind};
+
+        let cause = Error::new(ErrorKind::StorageFull, "Custom/PrivatePart.xml");
+        let error = super::DocumentPhase::Write.refusal(cause.into());
+        assert_eq!(
+            error.downcast_ref::<Error>().map(Error::kind),
+            Some(ErrorKind::StorageFull)
+        );
+        assert!(error.to_string().contains("공간을 확보한 뒤"));
+        assert!(!error.to_string().contains("PrivatePart"));
+    }
+
+    #[test]
+    fn redact_keeps_the_mcp_read_limit_message_through_the_boundary() {
+        let limit = hwp5::Hwp5Error::DocumentReadPolicyLimit {
+            message: "MCP 서비스의 HWP5 읽기 한도".into(),
+        };
+        let read = super::DocumentPhase::Read.refusal(anyhow::Error::new(limit));
+        let message = super::DocumentPhase::Boundary.refusal(read).to_string();
+        assert_eq!(message, "MCP 서비스의 HWP5 읽기 한도");
+    }
+
+    #[test]
+    fn redact_sanitizer_drops_hwp_stream_and_unknown_error_text() {
+        let stream = hwp5::Hwp5Error::StreamNotFound("/Custom/PrivatePart".into());
+        for (phase, error) in [
+            (super::DocumentPhase::Read, anyhow::Error::new(stream)),
+            (super::DocumentPhase::Verify, anyhow::anyhow!("PrivatePart")),
+        ] {
+            let message = format!("{:#}", phase.refusal(error));
+            assert!(message.contains("한컴에서 사본을 다시 저장"), "{message}");
+            assert!(!message.contains("PrivatePart"), "{message}");
+        }
+    }
+
     use super::*;
 
     fn utf16(text: &str) -> Vec<u8> {
