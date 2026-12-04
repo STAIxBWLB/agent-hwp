@@ -245,7 +245,31 @@ fn scrub_password_values(value: &mut Value) {
 
 /// Runs a tool and builds a `tools/call` result; execution errors use isError=true content.
 fn call_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> Value {
-    let result: McpToolResult = match name {
+    const SERVE_EXPANDED_STREAM_LIMITS: hwp5::read::ExpandedStreamLimits =
+        hwp5::read::ExpandedStreamLimits {
+            per_stream: 64 * 1024 * 1024,
+            document_total: 128 * 1024 * 1024,
+        };
+    let result = hwp5::read::with_expanded_stream_limits(SERVE_EXPANDED_STREAM_LIMITS, || {
+        dispatch_tool(name, args, ctx)
+    });
+    match result {
+        Ok(content) => json!({"content": content, "isError": false}),
+        Err(error) => {
+            let mut response = json!({
+                "content": [text_content(&format!("오류: {}", error.message))],
+                "isError": true,
+            });
+            if let Some(structured_content) = error.structured_content {
+                response["structuredContent"] = structured_content;
+            }
+            response
+        }
+    }
+}
+
+fn dispatch_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> McpToolResult {
+    match name {
         "hwp_read" => tool_read_scoped(args, ctx),
         "hwp_render" => tool_render_scoped(args, ctx),
         "hwp_convert" => tool_convert_scoped(args, ctx),
@@ -289,19 +313,6 @@ fn call_tool(name: &str, args: &mut Value, ctx: &dyn FileAuthority) -> Value {
         "hwp_get_file" => reject_password_outside_scope(args)
             .and_then(|_| tool_get_file(args, ctx).map_err(Into::into)),
         other => Err(McpToolError::from(format!("알 수 없는 도구: {other}"))),
-    };
-    match result {
-        Ok(content) => json!({"content": content, "isError": false}),
-        Err(error) => {
-            let mut response = json!({
-                "content": [text_content(&format!("오류: {}", error.message))],
-                "isError": true,
-            });
-            if let Some(structured_content) = error.structured_content {
-                response["structuredContent"] = structured_content;
-            }
-            response
-        }
     }
 }
 
