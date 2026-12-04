@@ -10,6 +10,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
+  picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
+
 ## [2.3.0]
 
 **Compatibility**
