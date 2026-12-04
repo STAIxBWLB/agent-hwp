@@ -43,6 +43,10 @@ pub enum Hwp5Error {
     #[error("구조 제한 초과 ({resource}): 상한 {limit}")]
     StructureLimitExceeded { resource: String, limit: usize },
 
+    /// Content-free message supplied by the caller that installed a read policy.
+    #[error("{message}")]
+    DocumentReadPolicyLimit { message: String },
+
     #[error("지원하지 않는 HWP 버전입니다: {0} (HWP 5.x만 지원)")]
     UnsupportedVersion(String),
 

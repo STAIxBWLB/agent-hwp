@@ -270,6 +270,21 @@ fn rd_u32(d: &[u8], o: usize) -> PResult<u32> {
     Ok(rd_i32(d, o)? as u32)
 }
 
+/// Validate the complete on-wire array before reserving decoded output.
+fn read_record_array<const WIDTH: usize>(
+    data: &[u8],
+    offset: usize,
+    count: usize,
+) -> PResult<&[[u8; WIDTH]]> {
+    let end = count
+        .checked_mul(WIDTH)
+        .and_then(|bytes| offset.checked_add(bytes))
+        .ok_or(Fail::Invalid)?;
+    data.get(offset..end)
+        .map(|bytes| bytes.as_chunks::<WIDTH>().0)
+        .ok_or(Fail::Invalid)
+}
+
 impl Interpreter<'_> {
     fn run(&mut self, data: &[u8]) -> PResult<()> {
         if ![self.x, self.y, self.w, self.h]
@@ -465,7 +480,7 @@ impl Interpreter<'_> {
                 if count < 0 {
                     return Err(Fail::Invalid);
                 }
-                let pts = self.read_points(p, 2, count as usize)?;
+                let pts = Self::read_points(p, 2, count as usize)?;
                 if func == POLYGON {
                     self.emit_polygon(&[pts.as_slice()], true)?;
                 } else {
@@ -478,19 +493,13 @@ impl Interpreter<'_> {
                     return Err(Fail::Invalid);
                 }
                 let count = count as usize;
-                let mut off = 2;
-                let mut polys = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    let n = rd_i16(p, off)?;
-                    if n < 0 {
-                        return Err(Fail::Invalid);
-                    }
-                    off += 2;
-                    polys.push(n as usize);
-                }
-                let mut groups = Vec::with_capacity(polys.len());
-                for n in polys {
-                    let pts = self.read_points(p, off, n)?;
+                let counts = read_record_array::<2>(p, 2, count)?;
+                let mut off = 2 + counts.len() * 2;
+                let mut groups = Vec::with_capacity(counts.len());
+                for &bytes in counts {
+                    let n =
+                        usize::try_from(i16::from_le_bytes(bytes)).map_err(|_| Fail::Invalid)?;
+                    let pts = Self::read_points(p, off, n)?;
                     off += n * 4;
                     groups.push(pts);
                 }
@@ -600,15 +609,15 @@ impl Interpreter<'_> {
         Ok(s)
     }
 
-    fn read_points(&self, p: &[u8], off: usize, count: usize) -> PResult<Vec<(i32, i32)>> {
-        let mut pts = Vec::with_capacity(count);
-        for i in 0..count {
-            // POINTS는 (X, Y) 정상 순서.
-            let px = i32::from(rd_i16(p, off + i * 4)?);
-            let py = i32::from(rd_i16(p, off + i * 4 + 2)?);
-            pts.push((px, py));
-        }
-        Ok(pts)
+    fn read_points(p: &[u8], off: usize, count: usize) -> PResult<Vec<(i32, i32)>> {
+        Ok(read_record_array::<4>(p, off, count)?
+            .iter()
+            .map(|&[xl, xh, yl, yh]| {
+                let x = i32::from(i16::from_le_bytes([xl, xh]));
+                let y = i32::from(i16::from_le_bytes([yl, yh]));
+                (x, y)
+            })
+            .collect())
     }
 
     fn current_fill(&self) -> Option<Fill> {
@@ -1115,6 +1124,22 @@ fn encode_png(img: &Dib) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::display::FillRule as DispFillRule;
+
+    #[test]
+    fn truncated_point_and_polygon_count_arrays_are_invalid() {
+        assert!(matches!(
+            Interpreter::read_points(&[0; 5], 2, 1),
+            Err(Fail::Invalid)
+        ));
+        assert!(matches!(
+            read_record_array::<2>(&[0; 4], 2, 2),
+            Err(Fail::Invalid)
+        ));
+        let Ok(points) = Interpreter::read_points(&u16_params(&[7, 2, 3]), 2, 1) else {
+            panic!("complete point array should decode");
+        };
+        assert_eq!(points, vec![(2, 3)]);
+    }
 
     /// 인메모리 WMF 빌더 (png.rs의 synthetic-PNG 패턴과 동일한 접근).
     struct Builder {
