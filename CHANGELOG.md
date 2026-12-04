@@ -12,6 +12,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- HWP5 output keeps an existing native picture's image when a newly synthesized picture shares
+  it in a mixed-source document ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
+
 - When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
   picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
 - CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
