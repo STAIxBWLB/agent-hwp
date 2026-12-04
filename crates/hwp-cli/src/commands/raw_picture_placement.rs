@@ -93,7 +93,7 @@ pub enum Output {
     Hwpx,
 }
 
-/// Refuses JSON IR whose floating picture placement the output cannot hold (module docs).
+/// Checks that the output preserves JSON picture placements and recognizes native HWP5 pictures.
 pub fn check_document(doc: &Document, output: Output) -> Result<(), String> {
     hwp_convert::picture_placement_check::check_document(doc)?;
     for section in &doc.sections {
@@ -208,10 +208,19 @@ fn check_native_picture_records(picture: &Picture) -> Result<(), String> {
     } else {
         picture.common_data.as_slice()
     };
-    match hwp5::body_text::read_raw_control(*b"gso ", common, &picture.extras) {
-        Control::Picture(_) => Ok(()),
-        _ => Err("JSON IR 그림의 원래 레코드가 불완전해 .hwp에 저장할 수 없습니다. 해당 그림의 extras를 원래 값으로 되돌린 뒤 다시 실행하세요".into()),
+    let reads_as_picture = |header| {
+        matches!(
+            hwp5::body_text::read_raw_control(*b"gso ", header, &picture.extras),
+            Control::Picture(_)
+        )
+    };
+    if reads_as_picture(common) {
+        return Ok(());
     }
+    if !picture.common_data.is_empty() && reads_as_picture(&[0; 24]) {
+        return Err("JSON IR 그림의 원래 개체 공통 헤더가 불완전해 .hwp에 저장할 수 없습니다. 해당 그림의 common_data를 원래 값으로 되돌린 뒤 다시 실행하세요".into());
+    }
+    Err("JSON IR 그림의 원래 레코드가 불완전해 .hwp에 저장할 수 없습니다. 해당 그림의 extras를 원래 값으로 되돌린 뒤 다시 실행하세요".into())
 }
 
 /// One picture in document order: inline or not, and its placement.
