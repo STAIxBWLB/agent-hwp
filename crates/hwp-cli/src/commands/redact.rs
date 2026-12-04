@@ -88,6 +88,11 @@ enum DocumentPhase {
 
 impl DocumentPhase {
     fn refusal(self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(hwp5::Hwp5Error::DocumentReadPolicyLimit { message }) =
+            error.downcast_ref::<hwp5::Hwp5Error>()
+        {
+            return anyhow::Error::msg(message.clone());
+        }
         if matches!(
             error.downcast_ref::<hwp5::Hwp5Error>(),
             Some(hwp5::Hwp5Error::Encrypted)
