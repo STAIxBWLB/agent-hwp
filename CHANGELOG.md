@@ -10,6 +10,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.4.0]
+
+**Compatibility**
+
+- MCP document reads (`ahwp serve` and the stdio MCP server) refuse an HWP5 document that expands
+  past 64 MiB in one stream or 128 MiB in total, or holds more than 200,000 records or records
+  nested deeper than 128 levels. The refusal names the MCP read limit and points to the local
+  `ahwp` CLI, whose reads stay unbounded
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- CLI `edit` and MCP `hwp_edit` refuse a protected in-place rewrite with the
+  `HWP_DOCUMENT_NOT_WRITABLE` code and the protection verdict, and `edit-report-v1` moves to 1.6
+  ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)).
+
 **Fixed**
 
 - WMF decoding validates polygon and point record lengths before allocating their arrays
