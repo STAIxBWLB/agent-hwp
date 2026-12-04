@@ -4453,6 +4453,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hwp_edit_in_place_protection_refusal_has_the_verdict() {
+        use std::io::{Read, Write};
+
+        let input = temp_file("in-place-protection-mcp.hwp");
+        let doc = hwp_convert::from_markdown("before");
+        hwp5::write_document(&doc, &input, &hwp5::WriteOptions::default()).unwrap();
+        {
+            let mut cfb = cfb::open_rw(&input).unwrap();
+            let mut header = Vec::new();
+            cfb.open_stream("/FileHeader")
+                .unwrap()
+                .read_to_end(&mut header)
+                .unwrap();
+            let attrs = u32::from_le_bytes(header[36..40].try_into().unwrap());
+            header[36..40].copy_from_slice(&(attrs | 1 << 9).to_le_bytes());
+            cfb.create_stream("/FileHeader")
+                .unwrap()
+                .write_all(&header)
+                .unwrap();
+        }
+        let original = std::fs::read(&input).unwrap();
+        let response = call_tool(
+            "hwp_edit",
+            &mut json!({
+                "input": input,
+                "output": input,
+                "replace": [{"from": "before", "to": "after"}],
+            }),
+            &ctx(),
+        );
+        assert_eq!(response["isError"], true, "{response}");
+        let refusal = &response["structuredContent"]["refusal"];
+        assert_eq!(refusal["code"], "HWP_DOCUMENT_NOT_WRITABLE", "{response}");
+        assert_eq!(
+            refusal["values"]["protection"],
+            json!({"writable": false, "reasons": [], "unclassified": ["signature_spare"]})
+        );
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        std::fs::remove_file(input).unwrap();
+    }
+
     /// #571: an open-time protection refusal comes back as `document_protected` with its class
     /// in `structuredContent.refusal`, and the `report` argument's file carries the same object.
     #[test]
