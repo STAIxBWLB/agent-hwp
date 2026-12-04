@@ -102,6 +102,7 @@ macro_rules! bail_safe {
 
 #[derive(Clone, Copy)]
 enum DocumentPhase {
+    Boundary,
     Read,
     Write,
     Verify,
@@ -159,6 +160,11 @@ impl DocumentPhase {
             );
         }
         let reason = match self {
+            Self::Boundary => {
+                return safe_diagnostic(
+                    "redact: 출력 또는 임시 작업 중 문제가 발생했습니다. 문서 내용이 포함될 수 있어 오류 세부 정보는 표시하지 않습니다. -o와 --report에 쓰기 가능한 파일 경로를 지정한 뒤 다시 실행하세요.",
+                );
+            }
             Self::Read => "입력 문서를 읽을 수 없습니다",
             Self::Write => "마스킹한 문서를 저장할 수 없습니다",
             Self::Verify => "출력 문서를 읽거나 검증할 수 없습니다",
@@ -193,7 +199,7 @@ fn read_document(
 
 /// The `hwp-redact-report-v1` value of a run.
 pub fn execute(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
-    execute_inner(request).map_err(|error| DocumentPhase::Read.refusal(error))
+    execute_inner(request).map_err(|error| DocumentPhase::Boundary.refusal(error))
 }
 
 fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {

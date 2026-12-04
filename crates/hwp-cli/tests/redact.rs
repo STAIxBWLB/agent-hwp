@@ -443,6 +443,26 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
 }
 
 #[test]
+fn redact_reports_a_directory_output_as_a_staging_failure() {
+    let dir = workdir("directory-output-diagnostic");
+    let [input, _] = inputs(&dir);
+    let output = dir.join("directory.hwpx");
+    std::fs::create_dir(&output).unwrap();
+
+    let run = redact(&input, &output, &dir.join("report.json"), &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("출력 또는 임시 작업")
+            && stderr.contains("-o")
+            && stderr.contains("--report"),
+        "{stderr}"
+    );
+    assert_content_free(&stderr, "output-path diagnostic");
+    assert!(output.is_dir());
+}
+
+#[test]
 fn redact_verify_prints_content_free_success() {
     let dir = workdir("verify-diagnostic");
     let markdown = dir.join("in.md");
