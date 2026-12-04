@@ -115,6 +115,12 @@ impl DocumentPhase {
         {
             return safe_diagnostic(message.clone());
         }
+        if let Some(path_failure) = error.downcast_ref::<super::output::PathOutputFailure>() {
+            return safe_diagnostic(path_failure.diagnostic());
+        }
+        if let Some(refusal) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
+            return safe_diagnostic(refusal.to_string());
+        }
         if let Some(message) = error.downcast_ref::<RedactDiagnostic>() {
             return safe_diagnostic(message.0.clone());
         }
@@ -125,11 +131,7 @@ impl DocumentPhase {
         if let Some(mismatch) = error.downcast_ref::<super::edit::SemanticVerificationMismatch>() {
             return safe_diagnostic(mismatch.to_string());
         }
-        if let Some(kind) = error.chain().find_map(|cause| {
-            cause
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind)
-        }) {
+        if let Some(kind) = filesystem_error_kind(&error) {
             use std::io::ErrorKind;
             let advice = match kind {
                 ErrorKind::PermissionDenied => Some(
@@ -179,6 +181,27 @@ impl DocumentPhase {
             "redact: {reason}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
         ))
     }
+}
+
+fn filesystem_error_kind(error: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    for cause in error.chain() {
+        if let Some(error) = cause.downcast_ref::<hwp5::Hwp5Error>() {
+            return match error {
+                hwp5::Hwp5Error::Io(io) => Some(io.kind()),
+                _ => None,
+            };
+        }
+        if let Some(error) = cause.downcast_ref::<hwpx::HwpxError>() {
+            return match error {
+                hwpx::HwpxError::Io(io) => Some(io.kind()),
+                _ => None,
+            };
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return Some(io.kind());
+        }
+    }
+    None
 }
 
 fn read_document(
@@ -466,7 +489,16 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         }
         return Err(error);
     }
-    emit(request, &report)?;
+    emit(request, &report).map_err(|error| {
+        let outcome = if request.dry_run {
+            "dry-run 검증을 마쳤지만 보고서를 쓰지 못했습니다"
+        } else {
+            "출력 파일은 이미 게시했습니다. 보고서를 쓰지 못했습니다"
+        };
+        safe_diagnostic(format!(
+            "redact: {outcome}. --report 경로를 확인하세요: {error:#}"
+        ))
+    })?;
     let total: usize = outcome.counts().values().sum();
     if let Some(metadata) = metadata.borrow().as_ref() {
         eprintln!(
@@ -1113,6 +1145,22 @@ Other paragraph",
         let diagnostic = super::DocumentPhase::Verify.refusal(mismatch).to_string();
         assert!(diagnostic.contains("paragraphs"), "{diagnostic}");
         assert!(!diagnostic.contains("Private"), "{diagnostic}");
+    }
+
+    #[test]
+    fn redact_decoder_io_cause_keeps_the_document_diagnostic() {
+        let decoder_error = hwp5::Hwp5Error::Decompress {
+            stream: "/PrivatePart".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let diagnostic = super::DocumentPhase::Read
+            .refusal(decoder_error.into())
+            .to_string();
+        assert!(
+            diagnostic.contains("입력 문서를 읽을 수 없습니다"),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("PrivatePart"), "{diagnostic}");
     }
 
     #[test]

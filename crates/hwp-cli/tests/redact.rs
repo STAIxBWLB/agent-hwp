@@ -443,7 +443,7 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
 }
 
 #[test]
-fn redact_reports_a_directory_output_as_a_staging_failure() {
+fn redact_reports_a_directory_output_with_its_path_diagnostic() {
     let dir = workdir("directory-output-diagnostic");
     let [input, _] = inputs(&dir);
     let output = dir.join("directory.hwpx");
@@ -453,13 +453,52 @@ fn redact_reports_a_directory_output_as_a_staging_failure() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(!run.status.success());
     assert!(
-        stderr.contains("출력 또는 임시 작업")
-            && stderr.contains("-o")
-            && stderr.contains("--report"),
+        stderr.contains("출력 경로가 일반 파일이 아닙니다"),
         "{stderr}"
     );
+    assert!(stderr.contains("directory.hwpx"), "{stderr}");
     assert_content_free(&stderr, "output-path diagnostic");
     assert!(output.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn redact_reports_a_symlink_snapshot_input_with_its_path_diagnostic() {
+    let dir = workdir("symlink-snapshot-input");
+    let [_, input] = inputs(&dir);
+    let alias = dir.join("snapshot-link.hwp");
+    std::os::unix::fs::symlink(&input, &alias).unwrap();
+    let output = dir.join("output.hwp");
+
+    let run = redact(&alias, &output, &dir.join("report.json"), &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("입력 snapshot은 심볼릭 링크가 아닌 일반 파일만 허용합니다"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("snapshot-link.hwp"), "{stderr}");
+    assert_content_free(&stderr, "snapshot diagnostic");
+    assert!(!output.exists());
+}
+
+#[test]
+fn redact_reports_that_output_was_published_before_report_failure() {
+    let dir = workdir("report-failure-after-publish");
+    let [input, _] = inputs(&dir);
+    let output = dir.join("published.hwpx");
+    let report = dir.join("missing-parent").join("report.json");
+
+    let run = redact(&input, &output, &report, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(output.is_file());
+    assert!(stderr.contains("출력 파일은 이미 게시했습니다"), "{stderr}");
+    assert!(
+        stderr.contains("--report") && stderr.contains("report.json"),
+        "{stderr}"
+    );
+    assert_content_free(&stderr, "report write diagnostic");
 }
 
 #[test]
