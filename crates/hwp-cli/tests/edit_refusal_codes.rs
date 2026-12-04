@@ -1,4 +1,4 @@
-//! #531: a refused `hwp edit` run still writes edit-report-v1 (1.5), and the refusal carries a
+//! #531: a refused `hwp edit` run still writes edit-report-v1 (1.6), and the refusal carries a
 //! stable code, structured values and the human message. One test per code family; the
 //! range-tag and preservation families live beside their fixtures in `range_tag_edits.rs` and
 //! `edit_surgical.rs`.
@@ -94,7 +94,7 @@ fn read_report(path: &Path) -> Value {
         validator.is_valid(&report),
         "refused report must validate: {report}"
     );
-    assert_eq!(report["schema_version"], "1.5");
+    assert_eq!(report["schema_version"], "1.6");
     report
 }
 
@@ -491,6 +491,35 @@ fn hwp5_protection_classes_write_document_protected() {
         );
         assert_protected(&typed, protection);
     }
+}
+
+#[test]
+fn in_place_protection_refusal_has_the_verdict() {
+    let dir = temp_path::TempPath::new("hwp737", "in-place");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let input = protected_hwp(&dir, "spare-signature", 1 << 9);
+    let original = std::fs::read(&input).unwrap();
+    let report = dir.join("edit.json");
+    let result = hwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&input)
+        .args(["--set-meta", "title=protection check", "--report"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let refused = read_report(&report);
+    assert_eq!(
+        refused["refusal"]["code"], "HWP_DOCUMENT_NOT_WRITABLE",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["refusal"]["values"]["protection"],
+        json!({"writable": false, "reasons": [], "unclassified": ["signature_spare"]})
+    );
+    assert_eq!(std::fs::read(input).unwrap(), original);
 }
 
 /// An encrypted HWPX package is a password refusal on every HWPX path, including the

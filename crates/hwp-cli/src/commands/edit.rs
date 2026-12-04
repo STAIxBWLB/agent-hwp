@@ -647,7 +647,7 @@ impl EditReportV1<'_> {
             .count();
         let failed_count = report.ops.len() - applied_count;
         EditReportV1 {
-            schema_version: "1.5",
+            schema_version: "1.6",
             contract: "hwp-edit-report-v1",
             output: &report.output,
             dry_run: report.dry_run,
@@ -901,7 +901,7 @@ fn classify_run_error(error: &anyhow::Error) -> Refusal {
         return refusal;
     }
     if let Some(protection) = protection_class(error) {
-        return Refusal::document_protected(protection, format!("{error:#}"));
+        return protection;
     }
     if let Some(raw) = error
         .chain()
@@ -925,35 +925,47 @@ fn classify_run_error(error: &anyhow::Error) -> Refusal {
     Refusal::from_convert_message(format!("{error:#}"))
 }
 
-/// #571: the protection class of an open-time protection refusal, read from the typed error in
-/// the chain (the hwp5 header gate, the HWPX encryption marker, or the shared loader's password
-/// refusal), never from message text. `None` for every other error.
-fn protection_class(error: &anyhow::Error) -> Option<&'static str> {
-    error.chain().find_map(|cause| {
-        if let Some(error) = cause.downcast_ref::<hwp5::Hwp5Error>() {
-            return match error {
-                hwp5::Hwp5Error::Encrypted => Some(refusal::PROTECTION_PASSWORD),
-                hwp5::Hwp5Error::CertEncrypted => Some(refusal::PROTECTION_CERTIFICATE_ENCRYPTION),
-                hwp5::Hwp5Error::CertDrm => Some(refusal::PROTECTION_CERTIFICATE_DRM),
-                hwp5::Hwp5Error::Drm => Some(refusal::PROTECTION_DRM),
-                hwp5::Hwp5Error::Signed => Some(refusal::PROTECTION_SIGNATURE),
-                _ => None,
-            };
-        }
-        if matches!(
-            cause.downcast_ref::<hwpx::HwpxError>(),
-            Some(hwpx::HwpxError::Encrypted)
-        ) || matches!(
-            cause.downcast_ref::<crate::commands::cat::LoadDocumentError>(),
-            Some(crate::commands::cat::LoadDocumentError::Password(_))
-        ) || cause
-            .downcast_ref::<crate::commands::cat::PasswordRefusal>()
-            .is_some()
-        {
-            return Some(refusal::PROTECTION_PASSWORD);
-        }
-        None
-    })
+/// Classify typed rewrite and open-time protection refusals.
+fn protection_class(error: &anyhow::Error) -> Option<Refusal> {
+    if let Some(blocked) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<super::output::InPlaceProtectionRefusal>())
+    {
+        return Some(
+            Refusal::new(super::protection::REFUSAL_CODE, blocked.to_string())
+                .with("protection", super::protection::json(&blocked.0)),
+        );
+    }
+    error
+        .chain()
+        .find_map(|cause| {
+            if let Some(error) = cause.downcast_ref::<hwp5::Hwp5Error>() {
+                return match error {
+                    hwp5::Hwp5Error::Encrypted => Some(refusal::PROTECTION_PASSWORD),
+                    hwp5::Hwp5Error::CertEncrypted => {
+                        Some(refusal::PROTECTION_CERTIFICATE_ENCRYPTION)
+                    }
+                    hwp5::Hwp5Error::CertDrm => Some(refusal::PROTECTION_CERTIFICATE_DRM),
+                    hwp5::Hwp5Error::Drm => Some(refusal::PROTECTION_DRM),
+                    hwp5::Hwp5Error::Signed => Some(refusal::PROTECTION_SIGNATURE),
+                    _ => None,
+                };
+            }
+            if matches!(
+                cause.downcast_ref::<hwpx::HwpxError>(),
+                Some(hwpx::HwpxError::Encrypted)
+            ) || matches!(
+                cause.downcast_ref::<crate::commands::cat::LoadDocumentError>(),
+                Some(crate::commands::cat::LoadDocumentError::Password(_))
+            ) || cause
+                .downcast_ref::<crate::commands::cat::PasswordRefusal>()
+                .is_some()
+            {
+                return Some(refusal::PROTECTION_PASSWORD);
+            }
+            None
+        })
+        .map(|class| Refusal::document_protected(class, format!("{error:#}")))
 }
 
 /// #531: the refusal an `execute` error carries: the classified run-level refusal of an
@@ -7091,6 +7103,23 @@ pub(crate) fn verify_document_quiet(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrapped_in_place_protection_keeps_the_verdict() {
+        let error = anyhow::Error::new(crate::commands::output::InPlaceProtectionRefusal(
+            hwp_model::protection::Protection {
+                unclassified: vec!["signature_spare"],
+                ..Default::default()
+            },
+        ))
+        .context("staged output");
+        let refusal = super::classify_run_error(&error);
+        assert_eq!(refusal.code, "HWP_DOCUMENT_NOT_WRITABLE");
+        assert_eq!(
+            refusal.values["protection"]["unclassified"],
+            serde_json::json!(["signature_spare"])
+        );
+    }
+
     use super::*;
 
     /// #610: `--verify` refuses an HWP5 output whose table CTRL_DATA is detached, and the

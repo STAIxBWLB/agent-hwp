@@ -715,6 +715,17 @@ fn output_helper_error(phase: &'static str, cause: &'static str) -> anyhow::Erro
     )
 }
 
+#[derive(Debug)]
+pub(super) struct InPlaceProtectionRefusal(pub(super) hwp_model::protection::Protection);
+
+impl std::fmt::Display for InPlaceProtectionRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&super::protection::refusal(&self.0))
+    }
+}
+
+impl std::error::Error for InPlaceProtectionRefusal {}
+
 impl StagedOutput {
     fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
         let snapshot = inspect_destination(destination)?;
@@ -725,7 +736,7 @@ impl StagedOutput {
         {
             let verdict = super::protection::read(input, format)?;
             if !verdict.writable() {
-                anyhow::bail!("{}", super::protection::refusal(&verdict));
+                return Err(InPlaceProtectionRefusal(verdict).into());
             }
         }
 
