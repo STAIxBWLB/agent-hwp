@@ -184,7 +184,7 @@ pub fn run(
 
 /// The merge itself, with the password already resolved. Split out of [`run`]
 /// so the MCP `hwp_merge` tool reaches the same path and receives the write
-/// report; the CLI discards it and relies on the stderr summary instead. This
+/// report. The CLI confirms publication after this returns. This
 /// mirrors `convert::execute_with_options`, which `tool_convert_scoped` calls
 /// for the same reason.
 pub(crate) fn execute(
@@ -305,7 +305,6 @@ pub(crate) fn execute(
     let report =
         crate::commands::output::write_validated(output, None, write_staged, verify_staged)?;
 
-    eprintln!("병합 완료: {}개 입력 → {}", inputs.len(), output.display());
     Ok(report)
 }
 

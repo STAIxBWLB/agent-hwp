@@ -292,7 +292,17 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             strict,
             loss_report,
             password,
-        } => commands::merge::run(&inputs, &output, strict, loss_report.as_deref(), password),
+        } => {
+            commands::merge::run(&inputs, &output, strict, loss_report.as_deref(), password)?;
+            let label = i18n::ReportLabel::MergedDocuments.text(policy.language());
+            let count = inputs.len();
+            let detail = match policy.language() {
+                i18n::Lang::En => format!("{count} inputs"),
+                i18n::Lang::Ko => format!("입력 {count}개"),
+            };
+            policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
+            Ok(())
+        }
         Cmd::Split {
             input,
             out_dir,
@@ -305,21 +315,31 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             strict,
             loss_report,
             password,
-        } => commands::split::run(
-            &input,
-            &out_dir,
-            &pages,
-            from.map(|from| commands::split::RangeRequest {
-                from,
-                to,
-                end_exclusive,
-                source_sha256,
-                report: range_report,
-            }),
-            strict,
-            loss_report.as_deref(),
-            password,
-        ),
+        } => {
+            let report = commands::split::run(
+                &input,
+                &out_dir,
+                &pages,
+                from.map(|from| commands::split::RangeRequest {
+                    from,
+                    to,
+                    end_exclusive,
+                    source_sha256,
+                    report: range_report,
+                }),
+                strict,
+                loss_report.as_deref(),
+                password,
+            )?;
+            let label = i18n::ReportLabel::SplitDocument.text(policy.language());
+            let count = report.fragments.len();
+            let detail = match policy.language() {
+                i18n::Lang::En => format!("{count} fragments"),
+                i18n::Lang::Ko => format!("조각 {count}개"),
+            };
+            policy.confirmation(&format!("{label}: {} ({detail})", out_dir.display()))?;
+            Ok(())
+        }
         Cmd::Render {
             input,
             output,
