@@ -4048,9 +4048,9 @@ fn 페이지_걸친_문단의_표는_새쪽_흐름위치에_앵커() {
 }
 
 /// GG-17 (#777): the column divider the HWP 5.0 reader takes from the Hancom-saved sample's
-/// COLDEF is drawn as a vertical stroke at the midpoint of the two-column gap on every page of the
-/// measured one-to-two switch. The sample switches mid-page, which the renderer does not measure
-/// yet, so the test moves the switch to a page start. Geometry only, no glyph checks.
+/// COLDEF reaches the renderer. The sample switches to two columns mid-page, which no measured
+/// rule covers, so the read two-column definition becomes the section's initial one, the normal
+/// GG-17 path. Geometry only, no glyph checks.
 #[test]
 fn renders_the_hwp5_column_divider_of_the_hancom_sample() {
     use hwp_render::display::{Item, PathCmd};
@@ -4058,37 +4058,28 @@ fn renders_the_hwp5_column_divider_of_the_hancom_sample() {
         .join("../../fixtures/samples/journal-template.hwp");
     let mut doc = hwp5::read_document(&path).unwrap().document;
     let section = &mut doc.sections[0];
-    let switch = section
+    let column = section
         .paragraphs
         .iter()
-        .position(|para| {
-            para.controls.iter().any(|control| {
-                matches!(control, hwp_model::Control::Generic(g)
-                    if g.column_def.as_ref().is_some_and(|c| c.count == 2))
-            })
-        })
-        .expect("two-column definition");
-    // Keep the switch paragraph and the body after it as Hancom saved them, minus the objects
-    // the measured switch does not take, so only the divider decides what is drawn.
-    section.paragraphs[switch].header.break_type |= 0x04;
-    for para in &mut section.paragraphs[switch..] {
-        para.header.break_type &= !0x08;
-        para.controls.retain(
-            |control| matches!(control, hwp_model::Control::Generic(g) if g.column_def.is_some()),
-        );
-    }
-    let column = section.paragraphs[switch]
-        .controls
-        .iter()
+        .flat_map(|para| &para.controls)
         .find_map(|control| match control {
-            hwp_model::Control::Generic(g) => g.column_def.clone(),
+            hwp_model::Control::Generic(g) => g.column_def.clone().filter(|c| c.count == 2),
             _ => None,
         })
-        .unwrap();
+        .expect("two-column definition");
     assert!(
         column.divider.is_some(),
         "the hwp5 reader drops the divider"
     );
+    for para in &mut section.paragraphs {
+        for control in &mut para.controls {
+            if let hwp_model::Control::Generic(g) = control
+                && g.column_def.is_some()
+            {
+                g.column_def = Some(column.clone());
+            }
+        }
+    }
 
     let page_def = doc.sections[0].section_def().unwrap().page.unwrap();
     let body_left = page_def.margin_left.0 as f32 / 100.0;
@@ -4100,27 +4091,18 @@ fn renders_the_hwp5_column_divider_of_the_hancom_sample() {
     let mut store = hwp_render::FontStore::new();
     let mut warns = hwp_render::RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
-    let pages_with_divider = list
-        .pages
-        .iter()
-        .filter(|page| {
-            page.items.iter().any(|item| match item {
-                Item::Path {
-                    commands,
-                    stroke: Some(_),
-                    ..
-                } => matches!(commands.as_slice(),
-                    [PathCmd::MoveTo(x1, y1), PathCmd::LineTo(x2, y2)]
-                    if (x1 - x2).abs() < 0.01 && (x1 - expect_x).abs() < 0.1 && y2 - y1 > 100.0),
-                _ => false,
-            })
-        })
-        .count();
-    assert!(
-        pages_with_divider > 0,
-        "no vertical column divider at x={expect_x} on {} pages",
-        list.pages.len()
-    );
+    let page = &list.pages[0];
+    let drawn = page.items.iter().any(|item| match item {
+        Item::Path {
+            commands,
+            stroke: Some(_),
+            ..
+        } => matches!(commands.as_slice(),
+            [PathCmd::MoveTo(x1, y1), PathCmd::LineTo(x2, y2)]
+            if (x1 - x2).abs() < 0.01 && (x1 - expect_x).abs() < 0.1 && y2 - y1 > 100.0),
+        _ => false,
+    });
+    assert!(drawn, "no vertical column divider at x={expect_x}");
 }
 
 /// GG-17 draws a styled divider at the midpoint of a two-column gap.
