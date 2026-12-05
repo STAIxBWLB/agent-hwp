@@ -360,6 +360,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             report.as_deref(),
             layout_json.as_deref(),
             password,
+            policy,
         ),
         Cmd::Diff {
             input,
