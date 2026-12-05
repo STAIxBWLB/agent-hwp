@@ -135,6 +135,8 @@ syntax (used by `fill`, `slots` and the template tools).
 - `ahwp styles {file} [--format text|json]` — list named styles: id, name, kind (`null` when the
   document omits it or gives an unsupported value), resolved char/para attrs and `used_by`, the `para`
   segment ids `ahwp cat --with-segments --segments v2` publishes. `--format json` is `hwp-styles-v1`.
+- `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]` — propose a
+  `paper-map-v1` role-to-style map bound to the template's SHA-256. Review the proposal with the author.
 - `ahwp validate {file} [--json]` — structural validation (mimetype, required entries, XML
   parsing); exit code 0 when valid.
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:
