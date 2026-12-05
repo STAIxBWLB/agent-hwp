@@ -1055,7 +1055,10 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
 fn parse_coldef_divider(data: &[u8]) -> Option<hwp_model::BorderLine> {
     let bytes = data.get(6..12)?;
     let line_type = bytes[0];
-    if line_type == 0 {
+    // The type is a border-line type (한글문서파일형식 5.0 §4.2.5, which also defines wave and 3D
+    // styles), kept whatever renderer support it has; only 0 means no divider. The width index
+    // must fall in the fixed 16-step width table (0-15), else the divider stays unset (#777).
+    if line_type == 0 || bytes[1] > 15 {
         return None;
     }
     Some(hwp_model::BorderLine {
@@ -1152,6 +1155,27 @@ mod tests {
         unequal[1] = 0x00;
         let def = parse_coldef(&unequal).unwrap();
         assert_eq!((def.divider, def.widths.len()), (None, 0));
+    }
+
+    /// #777 follow-up: every border-line type but 0 (none) is kept, including styles above the
+    /// renderer's named set; a width index outside the 16-step table (0-15) leaves it unset.
+    #[test]
+    fn coldef_divider_rejects_unsupported_codes() {
+        let coldef = |line_type: u8, width: u8| {
+            parse_coldef(&[0x08, 0x10, 0xdc, 0x08, 0, 0, line_type, width, 0, 0, 0, 0])
+                .unwrap()
+                .divider
+        };
+        assert_eq!(coldef(0, 1), None, "line type 0 is no divider");
+        assert_eq!(
+            coldef(12, 1).map(|d| d.line_type),
+            Some(12),
+            "type 12 is kept"
+        );
+        assert_eq!(coldef(1, 16), None, "out-of-range width index");
+        assert_eq!(coldef(1, 0xff), None, "out-of-range width index");
+        assert!(coldef(11, 15).is_some());
+        assert!(coldef(1, 0).is_some());
     }
 
     /// Rule B20 (#633): object-common attribute words Hancom saved, each paired one to one
