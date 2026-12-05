@@ -1396,3 +1396,68 @@ fn paper_anonymize_reports_a_destination_identifier_without_echoing_it() {
     );
     assert!(!output.exists());
 }
+
+fn hwpx_with_extra_entry(tag: &str, entry: &str, bytes: &[u8]) -> temp_path::TempPath {
+    let source = temp_path::TempPath::new("ahwp-anon", &format!("{tag}-source.hwpx"));
+    hwpx::write_document(&sample_template(), &source).unwrap();
+    let input = temp_path::TempPath::new("ahwp-anon", &format!("{tag}-input.hwpx"));
+    let mut base = zip::ZipArchive::new(std::fs::File::open(&source).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+    for index in 0..base.len() {
+        writer
+            .raw_copy_file(base.by_index_raw(index).unwrap())
+            .unwrap();
+    }
+    writer
+        .start_file(entry, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut writer, bytes).unwrap();
+    writer.finish().unwrap();
+    input
+}
+
+#[test]
+fn paper_anonymize_does_not_publish_an_unverified_extra_preview() {
+    let input = hwpx_with_extra_entry("extra-preview", "Preview/PrvImage.bmp", b"BM synthetic");
+    let output = temp_path::TempPath::new("ahwp-anon", "extra-preview-review.hwpx");
+    std::fs::write(&output, b"previous review").unwrap();
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&run);
+    assert_eq!(run.status.code(), Some(1), "{report}");
+    assert!(
+        kinds(&report).iter().any(|kind| kind == "preview_image"),
+        "{report}"
+    );
+    assert!(report["output"].is_null());
+    assert_eq!(std::fs::read(&output).unwrap(), b"previous review");
+}
+
+#[test]
+fn paper_anonymize_finds_a_decoded_bookmark_name_attribute() {
+    let input = hwpx_with_extra_entry(
+        "bookmark-name",
+        "Contents/ancillary.xml",
+        br#"<hp:bookmark xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" name="Fictional &#83;aver"/>"#,
+    );
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "Fictional Saver".as_ref(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&run);
+    assert_eq!(run.status.code(), Some(1), "{report}");
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["kind"] == "stored_bytes" && finding["needle"] == 0),
+        "{report}"
+    );
+}

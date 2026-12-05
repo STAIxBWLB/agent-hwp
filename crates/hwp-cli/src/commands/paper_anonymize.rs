@@ -23,8 +23,8 @@
 //!    it was.
 //!
 //! Unmapped self-identifying text is reported, never deleted. The exit code is 1 when findings
-//! remain or a map role could not be resolved, so a submission script can gate on it. Neither
-//! the report nor the human output carries a supplied string: they name it by its index.
+//! remain or a map role could not be resolved, so a submission script can gate on it. Findings
+//! refer to identifiers by index. The JSON input and output fields contain the caller's paths.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -406,13 +406,17 @@ fn scan_file(
     let mut scanned = scan(path, shown, &doc, format, map, names)?;
     // A stored preview image may show a name the byte sweep cannot read. Only an image this
     // command just regenerated from the scrubbed model is trusted.
-    if !preview_regenerated && has_preview_image(path, format)? {
+    if has_unverified_preview(path, format, preview_regenerated)? {
         scanned.0.push(json!({"kind": "preview_image"}));
     }
     Ok(scanned)
 }
 
-fn has_preview_image(path: &Path, format: FileFormat) -> anyhow::Result<bool> {
+fn has_unverified_preview(
+    path: &Path,
+    format: FileFormat,
+    canonical_image_regenerated: bool,
+) -> anyhow::Result<bool> {
     let unreadable = || {
         anyhow::anyhow!(
             "미리보기 이미지가 있는지 확인하지 못했습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
@@ -423,14 +427,17 @@ fn has_preview_image(path: &Path, format: FileFormat) -> anyhow::Result<bool> {
             .map_err(|_| unreadable())?
             .list_streams()
             .iter()
-            .any(|stream| stream.path == "/PrvImage"),
+            .any(|stream| stream.path == "/PrvImage" && !canonical_image_regenerated),
         FileFormat::Hwpx => {
             let mut package = hwpx::HwpxPackage::open(path).map_err(|_| unreadable())?;
             package
                 .entries()
                 .map_err(|_| unreadable())?
                 .iter()
-                .any(|entry| entry.name.starts_with("Preview/PrvImage"))
+                .any(|entry| {
+                    entry.name.starts_with("Preview/PrvImage")
+                        && !(canonical_image_regenerated && entry.name == "Preview/PrvImage.png")
+                })
         }
     })
 }
@@ -601,7 +608,7 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
         }
         FileFormat::Hwpx => {
             // The raw package is compressed, so only the inflated entries are searched. XML is
-            // searched as its text content, so a string that also spells markup is no finding.
+            // searched by decoded text and attribute values, excluding tag and attribute names.
             blobs.clear();
             let mut package = hwpx::HwpxPackage::open(path).map_err(|_| unreadable())?;
             for entry in package.entries().map_err(|_| unreadable())? {
@@ -620,15 +627,20 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
     Ok(blobs)
 }
 
-/// The character data of an XML document with the predefined entities resolved, so the sweep
-/// sees text and not markup (namespace URIs and ID references spell ordinary words). Author
-/// attributes (memos, change tracking) are covered by `name_locations`, not this sweep.
+/// Decoded XML character data and attribute values, with each value kept separate.
 fn xml_text(xml: &[u8]) -> anyhow::Result<Vec<u8>> {
     let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
     let mut out = Vec::new();
-    for node in document.descendants().filter(|node| node.is_text()) {
-        if let Some(text) = node.text() {
+    for node in document.descendants() {
+        if node.is_text()
+            && let Some(text) = node.text()
+        {
             out.extend_from_slice(text.as_bytes());
+            out.push(b'\n');
+        }
+        // Namespace bindings are reported separately by roxmltree and are not attributes.
+        for attribute in node.attributes() {
+            out.extend_from_slice(attribute.value().as_bytes());
             out.push(b'\n');
         }
     }
@@ -700,7 +712,7 @@ fn scrub(
 
     let content = work.join(format!(".anonymize-content-stage.{}", ext(format)));
     let metadata_source = if format == FileFormat::Hwp5 && removed == 0 && deleted == 0 {
-        if has_preview_image(input, format)? {
+        if has_unverified_preview(input, format, false)? {
             let image = redact::preview_image(&doc).context(
                 "미리보기 이미지를 다시 만들 수 없습니다. HWP_FONT_DIR을 확인하거나 한컴에서 미리보기 이미지 저장을 끄고 다시 저장하세요",
             )?;
