@@ -403,7 +403,7 @@ fn mixed_replace_and_table_op_stays_surgical() {
     let src = copy_fixture("surgical_mixed.hwpx");
     let out = tmp("surgical_mixed_out.hwpx");
     let r = hwp()
-        .arg("edit")
+        .args(["--lang", "ko", "edit"])
         .arg(&src)
         .arg("-o")
         .arg(&out)

@@ -162,7 +162,7 @@ fn edit_전체_부유_전환_검증_텍스트_불변() {
         "floating",
     ]);
     // validate 유효.
-    let validated = run(&["validate", out.to_str().unwrap()]);
+    let validated = run(&["--lang", "ko", "validate", out.to_str().unwrap()]);
     assert!(
         String::from_utf8_lossy(&validated.stdout).contains("유효"),
         "validate: {}",
