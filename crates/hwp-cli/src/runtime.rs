@@ -569,7 +569,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             allow_partial,
             forms,
         ),
-        Cmd::Validate { file, json } => commands::validate::run(&file, json),
+        Cmd::Validate { file, json } => commands::validate::run(&file, json, policy),
         Cmd::Redact {
             input,
             output,

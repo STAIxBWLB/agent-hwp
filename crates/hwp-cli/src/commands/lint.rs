@@ -179,7 +179,7 @@ pub fn run(
                 )
             })
             .collect::<Vec<_>>();
-        output.check_report(ReportLabel::DocumentLint, &rows)?;
+        output.check_report(ReportLabel::DocumentLint, &[], &rows)?;
     }
 
     // D-05 exit policy: findings are advisory — the exit code stays 0 unless

@@ -298,9 +298,10 @@ impl OutputPolicy {
     pub fn check_report(
         &self,
         title: ReportLabel,
+        facts: &[(ReportLabel, String)],
         findings: &[(Marker, String)],
     ) -> std::io::Result<()> {
-        self.report_row(Role::Header, title.text(self.lang), format_args!(""))?;
+        self.report_facts(title, facts)?;
         if findings.is_empty() {
             self.confirmation(ReportLabel::Clean.text(self.lang))?;
         } else {

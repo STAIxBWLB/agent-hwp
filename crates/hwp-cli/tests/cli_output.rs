@@ -347,3 +347,30 @@ fn empty_listings_have_one_localized_stdout_form() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn validate_reports_a_localized_status_and_summary() {
+    let input = std::env::temp_dir().join(format!(
+        "ahwp-validation-report-{}.hwpx",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&input);
+    let created = command().args(["new", "-o"]).arg(&input).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+    for (lang, heading, summary) in [
+        ("en", "Document validation", "Summary: 0 errors, 0 warnings"),
+        ("ko", "문서 검증", "요약: 오류 0건, 경고 0건"),
+    ] {
+        let report = stdout(
+            command()
+                .args(["--lang", lang, "validate"])
+                .arg(&input)
+                .output()
+                .unwrap(),
+        );
+        assert!(report.starts_with(heading), "{report}");
+        assert_eq!(report.lines().last(), Some(summary));
+        assert!(report.lines().all(|line| line.width() <= 80));
+    }
+    std::fs::remove_file(input).unwrap();
+}
