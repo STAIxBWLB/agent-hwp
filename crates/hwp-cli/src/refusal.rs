@@ -1,5 +1,5 @@
-//! Machine-readable refusal object for `edit-report-v1` 1.1 (plus 1.2's `document_protected`, 1.3's `verify_mismatch` and 1.4's `preservation` list and 1.5's `raw_backed_edit`) and the MCP `hwp_edit` error result
-//! (#531). A refusal carries a stable snake_case `code`, the structured inputs behind it in
+//! Machine-readable refusal object for `edit-report-v1` 1.1 (plus 1.2's `document_protected`, 1.3's `verify_mismatch` and 1.4's `preservation` list, 1.5's `raw_backed_edit`, and 1.6's `HWP_DOCUMENT_NOT_WRITABLE`) and the MCP `hwp_edit` error result
+//! (#531). A refusal carries a stable `code`, the structured inputs behind it in
 //! `values` (user-typed strings live here, never spliced into a code or a path string), and the
 //! human sentence in `message`, which is exactly what stderr prints.
 //!
@@ -10,7 +10,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-/// Every code `edit-report-v1` 1.5 may carry in `refusal.code`. Keep this list, the schema
+/// Every code `edit-report-v1` 1.6 may carry in `refusal.code`. Keep this list, the schema
 /// enum and the manual tables in step; `refusal_codes_match_schema` pins the first two.
 pub const REFUSAL_CODES: &[&str] = &[
     RANGE_TAG_SHIFT,
@@ -29,6 +29,7 @@ pub const REFUSAL_CODES: &[&str] = &[
     UNAPPLIED_REQUESTS,
     NO_APPLICABLE_EDITS,
     DOCUMENT_PROTECTED,
+    DOCUMENT_NOT_WRITABLE,
     VERIFY_MISMATCH,
     RAW_BACKED_EDIT,
     UNCLASSIFIED,
@@ -49,6 +50,7 @@ pub const INSERT_BLOCKS_INVALID_SPEC: &str = "insert_blocks.invalid_spec";
 pub const PRESERVATION_LOSS: &str = "preservation_loss";
 pub const UNAPPLIED_REQUESTS: &str = "unapplied_requests";
 pub const NO_APPLICABLE_EDITS: &str = "no_applicable_edits";
+pub const DOCUMENT_NOT_WRITABLE: &str = "HWP_DOCUMENT_NOT_WRITABLE";
 pub const DOCUMENT_PROTECTED: &str = "document_protected";
 pub const VERIFY_MISMATCH: &str = "verify_mismatch";
 pub const RAW_BACKED_EDIT: &str = "raw_backed_edit";
@@ -95,6 +97,9 @@ pub fn fixed_message(code: &str) -> &'static str {
         PRESERVATION_LOSS => "보존할 수 없는 데이터를 지우거나 바꾸게 되어 거부했습니다",
         UNAPPLIED_REQUESTS => "적용되지 않은 편집 요청이 있습니다",
         NO_APPLICABLE_EDITS => "문서를 바꾼 편집 요청이 없습니다",
+        DOCUMENT_NOT_WRITABLE => {
+            "문서 보호 신호가 있어 원본 덮어쓰기를 거부했습니다. 보호되지 않은 사본을 받아 다시 실행하세요"
+        }
         DOCUMENT_PROTECTED => "보호된 문서라 열 수 없어 거부했습니다",
         RAW_BACKED_EDIT => {
             "지원하지 않는 문단 목록이나 중첩 컨트롤이 있어 해당 영역의 편집을 HWP5로 기록할 수 없습니다. 출력을 .hwpx로 바꾸거나, 한글에서 해당 영역을 직접 편집하세요"

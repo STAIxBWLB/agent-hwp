@@ -123,6 +123,16 @@ fn decrypt_view_text_section_with_limit(
         )));
     }
 
+    if let Some(limit) = limit
+        && !compressed
+        && tail.len() as u64 > limit
+    {
+        return Err(Hwp5Error::ResourceLimitExceeded {
+            resource: "ViewText decrypted stream".to_string(),
+            limit,
+        });
+    }
+
     let cipher = Aes128::new(&Array::from(key));
     let mut plain = tail.to_vec();
     for block in plain.as_chunks_mut::<16>().0 {
@@ -137,12 +147,6 @@ fn decrypt_view_text_section_with_limit(
             None => crate::codec::decompress(&plain, "ViewText"),
         }
     } else {
-        if limit.is_some_and(|limit| plain.len() as u64 > limit) {
-            return Err(Hwp5Error::ResourceLimitExceeded {
-                resource: "ViewText decrypted stream".to_string(),
-                limit: limit.expect("checked Some"),
-            });
-        }
         Ok(plain)
     }
 }
@@ -206,6 +210,19 @@ pub(crate) fn encrypt_view_text_section_for_test(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uncompressed_view_text_respects_the_materialized_byte_limit() {
+        let raw = super::encrypt_view_text_section_for_test(&[0; 16], false);
+        assert!(matches!(
+            super::decrypt_view_text_section_bounded(&raw, false, 15),
+            Err(crate::Hwp5Error::ResourceLimitExceeded { limit: 15, .. })
+        ));
+        assert_eq!(
+            super::decrypt_view_text_section(&raw, false).unwrap(),
+            vec![0; 16]
+        );
+    }
+
     use aes::cipher::BlockCipherEncrypt;
 
     use super::*;

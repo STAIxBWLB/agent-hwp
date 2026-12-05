@@ -182,7 +182,7 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The checks are independent: run all of them even after a failure so every result
       # is reported in one run (fewer debug round-trips).
       - name: Format check
@@ -325,7 +325,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The script keeps and re-verifies hash-matching files in this directory ("cached"), so a
       # restored cache means no download; every file is checked against the manifest hash.
       - name: Restore parity font cache
@@ -406,7 +406,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # fixtures/hwp5 and fixtures/hwpx are gitignored (data policy), so this run is reduced in
       # scope; print by how much (#275). HWP_REQUIRE_FIXTURES is deliberately not set: without the
       # fixtures it would always fail. The strict run is a local pre-release item in

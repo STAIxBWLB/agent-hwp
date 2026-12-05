@@ -2983,7 +2983,7 @@ fn edit_report_schema_hash_frozen() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert_eq!(
-        actual, "34c1e2de00d93228836273e919f6b4b2bcfb1b9404e4e49e59119846a9ae1c8f",
+        actual, "263b1cb5cd51cf4696a2b468697356b8022fec7541767b9522b15d7100d13fbb",
         "edit-report-v1.schema.json changed — update the pinned contract hash consciously"
     );
 }

@@ -443,15 +443,157 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
 }
 
 #[test]
-fn mcp_hwp_redact_returns_the_report() {
+fn redact_reports_a_directory_output_with_its_path_diagnostic() {
+    let dir = workdir("directory-output-diagnostic");
+    let [input, _] = inputs(&dir);
+    let output = dir.join("directory.hwpx");
+    std::fs::create_dir(&output).unwrap();
+
+    let run = redact(&input, &output, &dir.join("report.json"), &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("출력 경로가 일반 파일이 아닙니다"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("directory.hwpx"), "{stderr}");
+    assert_content_free(&stderr, "output-path diagnostic");
+    assert!(output.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn redact_reports_a_symlink_snapshot_input_with_its_path_diagnostic() {
+    let dir = workdir("symlink-snapshot-input");
+    let [_, input] = inputs(&dir);
+    let alias = dir.join("snapshot-link.hwp");
+    std::os::unix::fs::symlink(&input, &alias).unwrap();
+    let output = dir.join("output.hwp");
+
+    let run = redact(&alias, &output, &dir.join("report.json"), &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(
+        stderr.contains("입력 snapshot은 심볼릭 링크가 아닌 일반 파일만 허용합니다"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("snapshot-link.hwp"), "{stderr}");
+    assert_content_free(&stderr, "snapshot diagnostic");
+    assert!(!output.exists());
+}
+
+#[test]
+fn redact_reports_that_output_was_published_before_report_failure() {
+    let dir = workdir("report-failure-after-publish");
+    let [input, _] = inputs(&dir);
+    let output = dir.join("published.hwpx");
+    let report = dir.join("missing-parent").join("report.json");
+
+    let run = redact(&input, &output, &report, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(output.is_file());
+    assert!(stderr.contains("출력 파일은 이미 게시했습니다"), "{stderr}");
+    assert!(
+        stderr.contains("--report") && stderr.contains("report.json"),
+        "{stderr}"
+    );
+    assert_content_free(&stderr, "report write diagnostic");
+}
+
+#[test]
+fn redact_verify_prints_content_free_success() {
+    let dir = workdir("verify-diagnostic");
+    let markdown = dir.join("in.md");
+    std::fs::write(&markdown, "Contact: hong.gildong@example.com").unwrap();
+    let input = dir.join("verified-input.hwpx");
+    ok(
+        hwp()
+            .arg("new")
+            .arg("--from")
+            .arg(&markdown)
+            .arg("-o")
+            .arg(&input)
+            .output()
+            .unwrap(),
+        "new",
+    );
+    let output = dir.join("verified-output.hwpx");
+    let run = ok(
+        redact(&input, &output, &dir.join("report.json"), &["--verify"]),
+        "redact --verify",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("검증: 재읽기 OK"), "{stderr}");
+    assert_content_free(&stderr, "verification message");
+}
+
+#[test]
+fn corrupt_package_error_hides_the_part_name() {
+    use std::io::Write as _;
+
+    let dir = workdir("private-crc");
+    let [input, _] = inputs(&dir);
+    let part = "Custom/Walrusson.xml";
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&input)
+        .unwrap();
+    let mut package = zip::ZipWriter::new_append(file).unwrap();
+    package
+        .start_file(
+            part,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    package.write_all(b"<document/>").unwrap();
+    package.finish().unwrap();
+
+    let mut bytes = std::fs::read(&input).unwrap();
+    let name_offset = bytes
+        .windows(part.len())
+        .rposition(|window| window == part.as_bytes())
+        .unwrap();
+    let central = name_offset - 46;
+    assert_eq!(&bytes[central..central + 4], b"PK\x01\x02");
+    bytes[central + 16] ^= 1;
+    std::fs::write(&input, bytes).unwrap();
+
+    let output = dir.join("out.hwpx");
+    let run = hwp()
+        .arg("redact")
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!stderr.contains("Walrusson"), "{stderr}");
+    assert!(stderr.contains("한컴에서 사본을 다시 저장"), "{stderr}");
+
+    let call = mcp_redact(
+        &dir,
+        serde_json::json!({
+            "input": input, "output": output, "dry_run": true
+        }),
+    );
+    assert_eq!(call["result"]["isError"], true, "{call}");
+    let result = call["result"].to_string();
+    assert!(!result.contains("Walrusson"), "{result}");
+    assert!(result.contains("한컴에서 사본을 다시 저장"), "{result}");
+    assert!(!output.exists());
+}
+
+fn mcp_redact(dir: &std::path::Path, arguments: Value) -> Value {
     use std::io::{BufRead as _, Write as _};
-    let dir = workdir("mcp");
-    let [hwpx, _] = inputs(&dir);
-    let output = dir.join("mcp-out.hwpx");
     let mut child = hwp()
         .arg("mcp")
         .arg("--root")
-        .arg(&*dir)
+        .arg(dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -464,10 +606,7 @@ fn mcp_hwp_redact_returns_the_report() {
             "protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
         serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-            "name":"hwp_redact","arguments":{
-                "input": hwpx.to_string_lossy(),
-                "output": output.to_string_lossy(),
-                "exclude": ["passport"]}}}),
+            "name":"hwp_redact","arguments": arguments}}),
     ] {
         writeln!(stdin, "{message}").unwrap();
     }
@@ -482,6 +621,20 @@ fn mcp_hwp_redact_returns_the_report() {
     }
     drop(stdin);
     let _ = child.wait();
+    call
+}
+
+#[test]
+fn mcp_hwp_redact_returns_the_report() {
+    let dir = workdir("mcp");
+    let [hwpx, _] = inputs(&dir);
+    let output = dir.join("mcp-out.hwpx");
+    let call = mcp_redact(
+        &dir,
+        serde_json::json!({
+            "input": hwpx, "output": output, "exclude": ["passport"]
+        }),
+    );
     assert_eq!(call["result"]["isError"], false, "hwp_redact: {call}");
     let text = call["result"]["content"][0]["text"].as_str().unwrap();
     assert_content_free(text, "mcp response");

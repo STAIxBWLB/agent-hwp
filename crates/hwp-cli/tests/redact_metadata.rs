@@ -1231,6 +1231,33 @@ fn assert_unreadable(input: &Path, dir: &Path) {
     }
 }
 
+#[test]
+fn redact_counts_reader_warnings_without_printing_their_text() {
+    let dir = workdir("reader-warning-counts");
+    let [hwpx, _] = inputs(&dir, "본문");
+    rewrite_zip(
+        &hwpx,
+        |name, text| {
+            if name == "Contents/header.xml" {
+                text.replace(
+                    "</hh:head>",
+                    r#"<hh:numbering id="52341"/><hh:numbering id="52341"/></hh:head>"#,
+                )
+            } else {
+                text
+            }
+        },
+        &[],
+    );
+    let output = dir.join("out.hwpx");
+    let (run, _) = redact(&hwpx, &output, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert!(stderr.contains("입력 읽기 경고"), "{stderr}");
+    assert!(stderr.contains("출력 읽기 경고"), "{stderr}");
+    assert!(!stderr.contains("52341"), "{stderr}");
+}
+
 /// A part that cannot be fully read is refused.
 #[test]
 fn refuses_a_package_part_that_cannot_be_read() {

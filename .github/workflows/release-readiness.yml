@@ -190,7 +190,7 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
       - if: ${{ !cancelled() && steps.trust.outputs.trusted == 'yes' }}
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # Copied from ci.yml's pdf-parity job, including the mirror pin and the bounded retry: the
       # public manifest pins the Poppler version, so the parity gate is only meaningful when the

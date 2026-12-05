@@ -24,6 +24,66 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#730](https://github.com/STAIxBWLB/agent-hwp/issues/730); crossing tables:
   [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
 
+## [2.4.0]
+
+**Compatibility**
+
+- MCP document reads (`ahwp serve` and the stdio MCP server) refuse an HWP5 document that expands
+  past 64 MiB in one stream or 128 MiB in total, or holds more than 200,000 records or records
+  nested deeper than 128 levels. The refusal names the MCP read limit and points to the local
+  `ahwp` CLI, whose reads stay unbounded
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- CLI `edit` and MCP `hwp_edit` refuse a protected in-place rewrite with the
+  `HWP_DOCUMENT_NOT_WRITABLE` code and the protection verdict, and `edit-report-v1` moves to 1.6
+  ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)).
+
+**Fixed**
+
+- WMF decoding validates polygon and point record lengths before allocating their arrays
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- When `new --from` JSON or MCP `hwp_new` adds an HWP5 picture that shares an image with a native
+  picture, both pictures keep the image ([#702](https://github.com/STAIxBWLB/agent-hwp/issues/702)).
+- HWP5 output keeps an existing native picture's image when a newly synthesized picture shares
+  it in a mixed-source document ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
+- CLI `edit` and MCP `hwp_edit` now report `HWP_DOCUMENT_NOT_WRITABLE` with the protection verdict
+  when a protected input would be overwritten. The `edit-report-v1` schema moves to 1.6
+  ([#737](https://github.com/STAIxBWLB/agent-hwp/issues/737)).
+- `redact` and MCP `hwp_redact` keep document-controlled part and stream names out of failures while
+  giving a recovery step ([#700](https://github.com/STAIxBWLB/agent-hwp/issues/700)).
+- `new --from` JSON and MCP `hwp_new` refuse HWP5 output when an edited native picture has
+  incomplete records and tell the caller to restore its original `extras`
+  ([#703](https://github.com/STAIxBWLB/agent-hwp/issues/703)).
+- An incomplete native HWP5 picture header now gives repair guidance for `common_data`
+  ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
+- MCP document reads now limit HWP5 decompression and record streams to 64 MiB per stream and
+  128 MiB per document, and cap record count and nesting for standard and distribution files.
+  Limit refusals identify the MCP budget and suggest the local CLI
+  ([#682](https://github.com/STAIxBWLB/agent-hwp/issues/682)).
+- `redact` reports reader warning counts, verification results, and filesystem recovery advice
+  without exposing document-controlled diagnostics. It identifies output that was published before
+  a report write failed ([#749](https://github.com/STAIxBWLB/agent-hwp/issues/749)).
+
+<!-- verification:begin -->
+**Verification**
+
+- Release-readiness run: https://github.com/STAIxBWLB/agent-hwp/actions/runs/47304367423
+- The private PDF-parity profile excludes four gates. The public one-page gate declares none
+  (docs/design/21-pdf-parity.md section 4.3), so these exclusions describe the private profile
+  only.
+- `fonts`: the document declares its dominant body face through a `substFont`, and the oracle
+  host did not have that face either, so our substitutions resolve to the same faces the oracle
+  embedded. The gate's `substitution_free` criterion is unreachable for this case by
+  construction (section 4.5).
+- `text`: 1/13 pages byte-equal; the differences are pagination, not characters. Page 4's only
+  diff is one line that crosses a page boundary (section 4.6).
+- `raster`: `bad_pixel_pct` 0.1418-0.2332, MAE 18.5-27.9, ink ratio 0.854-1.435, max abs dx/dy
+  40px (section 4.6).
+- `roi`: 3 of 4 pass; only the page-2 diagram region fails (precision 0.848, recall 0.892)
+  (section 4.6).
+- Provenance: these distances were measured by the private composite run of 2026-08-16, not by
+  the public one-page gate.
+<!-- verification:end -->
+
 ## [2.3.0]
 
 **Compatibility**
@@ -94,6 +154,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   pushes the text after it. Linked text boxes, nested equations, multi-column sections and HWPX
   floating tables keep the previous placement
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
+
+<!-- verification:begin -->
+**Verification**
+
+- Release-readiness run: https://github.com/STAIxBWLB/agent-hwp/actions/runs/47001851819
+- The private PDF-parity profile excludes four gates. The public one-page gate declares none
+  (docs/design/21-pdf-parity.md section 4.3), so these exclusions describe the private profile
+  only.
+- `fonts`: the document declares its dominant body face through a `substFont`, and the oracle
+  host did not have that face either, so our substitutions resolve to the same faces the oracle
+  embedded. The gate's `substitution_free` criterion is unreachable for this case by
+  construction (section 4.5).
+- `text`: 1/13 pages byte-equal; the differences are pagination, not characters. Page 4's only
+  diff is one line that crosses a page boundary (section 4.6).
+- `raster`: `bad_pixel_pct` 0.1418-0.2332, MAE 18.5-27.9, ink ratio 0.854-1.435, max abs dx/dy
+  40px (section 4.6).
+- `roi`: 3 of 4 pass; only the page-2 diagram region fails (precision 0.848, recall 0.892)
+  (section 4.6).
+- Provenance: these distances were measured by the private composite run of 2026-08-16, not by
+  the public one-page gate.
+<!-- verification:end -->
 
 ## [2.2.0]
 

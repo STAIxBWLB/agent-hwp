@@ -2662,17 +2662,25 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
         .iter()
         .map(|b| image_pixel_size(&b.data))
         .collect();
-    let mut next_id: u16 = doc
-        .header
-        .bin_data
-        .iter()
-        .filter_map(|b| b.storage_id)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    // Assigned storage_id per bin_stream, reused when several pictures share one image.
-    let mut assigned: Vec<Option<u16>> = vec![None; bin_names.len()];
-    let mut new_items: Vec<hwp_model::BinDataItem> = Vec::new();
+    let mut next_storage_id = u32::from(
+        bin_data_snapshot
+            .iter()
+            .filter_map(|item| item.storage_id)
+            .max()
+            .unwrap_or(0),
+    ) + 1;
+    // A picture record stores the one-based BIN_DATA item index, which need not
+    // equal the item's storage ID. Native streams already named by that table
+    // must keep their names so the saved picture records still resolve.
+    let mut assigned = vec![None; bin_names.len()];
+    for index in 1..=bin_data_snapshot.len() {
+        let Ok(item_id) = u16::try_from(index) else {
+            break;
+        };
+        if let Some(stream) = bin_index(&hwp_model::BinRef::Id(hwp_model::BinDataId(item_id))) {
+            assigned[stream].get_or_insert(item_id);
+        }
+    }
     // Pairs of bin_stream index and new name.
     let mut renames: Vec<(usize, String)> = Vec::new();
     // Reserve both common and raw picture-record ids before choosing new id pairs.
@@ -2707,16 +2715,13 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
                 &bin_dims,
                 &bin_index,
                 &mut assigned,
-                &mut next_id,
+                &mut next_storage_id,
                 &mut inst,
-                &mut new_items,
+                &mut doc.header.bin_data,
                 &mut renames,
                 warnings,
             );
         }
-    }
-    for item in new_items {
-        doc.header.bin_data.push(item);
     }
     for (idx, new_name) in renames {
         doc.bin_streams[idx].name = new_name;
@@ -2824,9 +2829,9 @@ fn synth_pictures_para(
     bin_dims: &[Option<(u32, u32)>],
     bin_index: &dyn Fn(&hwp_model::BinRef) -> Option<usize>,
     assigned: &mut [Option<u16>],
-    next_id: &mut u16,
+    next_storage_id: &mut u32,
     inst: &mut InstanceIds,
-    new_items: &mut Vec<hwp_model::BinDataItem>,
+    bin_data: &mut Vec<hwp_model::BinDataItem>,
     renames: &mut Vec<(usize, String)>,
     warnings: &mut WriteReport,
 ) {
@@ -2857,27 +2862,32 @@ fn synth_pictures_para(
                 let Some(inst_id) = inst.next() else {
                     continue;
                 };
-                // Reuse storage_id for a shared stream already assigned one.
-                let sid = match assigned[idx] {
-                    Some(s) => s,
+                let item_id = match assigned[idx] {
+                    Some(item_id) => item_id,
                     None => {
-                        let s = *next_id;
-                        *next_id += 1;
-                        assigned[idx] = Some(s);
+                        let (Ok(storage_id), Ok(item_id)) = (
+                            u16::try_from(*next_storage_id),
+                            u16::try_from(bin_data.len() + 1),
+                        ) else {
+                            // The strip pass reports the picture that cannot be materialized.
+                            continue;
+                        };
+                        *next_storage_id += 1;
+                        assigned[idx] = Some(item_id);
                         let ext = bin_names[idx]
                             .rsplit('.')
                             .next()
                             .filter(|e| !e.contains('/'))
                             .unwrap_or("png")
                             .to_ascii_lowercase();
-                        new_items.push(hwp_model::BinDataItem {
+                        bin_data.push(hwp_model::BinDataItem {
                             attr: 1, // Embedded.
-                            storage_id: Some(s),
+                            storage_id: Some(storage_id),
                             extension: Some(ext.clone()),
                             ..Default::default()
                         });
-                        renames.push((idx, format!("BinData/BIN{s:04X}.{ext}")));
-                        s
+                        renames.push((idx, format!("BinData/BIN{storage_id:04X}.{ext}")));
+                        item_id
                     }
                 };
                 // Synthesize the 40-byte gso common attributes from placement. Genuine university
@@ -2936,7 +2946,7 @@ fn synth_pictures_para(
                 // Picture-object instance_id (SCPIC) must differ from the gso CTRL instance_id.
                 // Derive it by toggling a unique bit, retaining uniqueness.
                 let pic_inst = inst_id ^ 0x0010_0000;
-                p.extras = build_picture_extras(p.width.0, p.height.0, natural, sid, pic_inst);
+                p.extras = build_picture_extras(p.width.0, p.height.0, natural, item_id, pic_inst);
                 patch_picture_extras_fx(
                     &mut p.extras,
                     p.crop,
@@ -2944,14 +2954,22 @@ fn synth_pictures_para(
                     p.contrast,
                     p.rotation,
                 );
-                p.bin_ref = hwp_model::BinRef::Id(hwp_model::BinDataId(sid));
+                p.bin_ref = hwp_model::BinRef::Id(hwp_model::BinDataId(item_id));
             }
             Control::Table(t) => {
                 for cell in &mut t.cells {
                     for cp in &mut cell.paragraphs {
                         synth_pictures_para(
-                            cp, bin_names, bin_dims, bin_index, assigned, next_id, inst, new_items,
-                            renames, warnings,
+                            cp,
+                            bin_names,
+                            bin_dims,
+                            bin_index,
+                            assigned,
+                            next_storage_id,
+                            inst,
+                            bin_data,
+                            renames,
+                            warnings,
                         );
                     }
                 }
@@ -2988,8 +3006,16 @@ fn synth_pictures_para(
                 for list in &mut g.paragraph_lists {
                     for lp in &mut list.paragraphs {
                         synth_pictures_para(
-                            lp, bin_names, bin_dims, bin_index, assigned, next_id, inst, new_items,
-                            renames, warnings,
+                            lp,
+                            bin_names,
+                            bin_dims,
+                            bin_index,
+                            assigned,
+                            next_storage_id,
+                            inst,
+                            bin_data,
+                            renames,
+                            warnings,
                         );
                     }
                 }
@@ -2999,8 +3025,16 @@ fn synth_pictures_para(
         if let Some(caption) = semantic_caption_mut(control) {
             for paragraph in &mut caption.paragraphs {
                 synth_pictures_para(
-                    paragraph, bin_names, bin_dims, bin_index, assigned, next_id, inst, new_items,
-                    renames, warnings,
+                    paragraph,
+                    bin_names,
+                    bin_dims,
+                    bin_index,
+                    assigned,
+                    next_storage_id,
+                    inst,
+                    bin_data,
+                    renames,
+                    warnings,
                 );
             }
         }
@@ -7685,14 +7719,12 @@ mod tests {
         doc
     }
 
-    /// The writer mints a fresh `storage_id` for a synthesized picture (`next_id` starts
-    /// one past the highest existing `storage_id`, here 2), so a resolved picture's bytes
-    /// always land at this fixed path regardless of which input stream fed it. `None`
-    /// means no synthesized stream was embedded at all.
-    fn synthesized_bin_stream_bytes(path: &Path) -> Option<Vec<u8>> {
+    /// Read the stored bytes at the expected BinData storage ID.
+    fn saved_bin_stream_bytes(path: &Path, storage_id: u16) -> Option<Vec<u8>> {
         let mut container = crate::Hwp5Container::open(path).unwrap();
-        let raw = container.read_stream_raw("/BinData/BIN0003.png").ok()?;
-        Some(decompress(&raw, "/BinData/BIN0003.png").unwrap())
+        let stream = format!("/BinData/BIN{storage_id:04X}.png");
+        let raw = container.read_stream_raw(&stream).ok()?;
+        Some(decompress(&raw, &stream).unwrap())
     }
 
     fn picture_with_instance_id(id: u32) -> Control {
@@ -8174,7 +8206,7 @@ mod tests {
         let bin_dims = vec![None];
         let bin_index = |_: &hwp_model::BinRef| Some(0usize);
         let mut assigned: Vec<Option<u16>> = vec![None];
-        let mut next_id = 1u16;
+        let mut next_id = 1u32;
         let mut new_items = Vec::new();
         let mut renames = Vec::new();
         let mut report = WriteReport::new();
@@ -8214,6 +8246,137 @@ mod tests {
     }
 
     #[test]
+    fn shared_picture_preserves_existing_image() {
+        assert_shared_picture_survives("hwp5");
+    }
+
+    #[test]
+    fn mixed_source_shared_picture_preserves_existing_image() {
+        assert_shared_picture_survives("hwpx");
+    }
+
+    fn assert_shared_picture_survives(source_format: &str) {
+        let seed = picture_report_path("shared-picture-seed");
+        let output = picture_report_path("shared-picture-output");
+        let mut doc = picture_binref_repro_doc(hwp_model::BinRef::ItemRef("image.png".into()));
+        let image = vec![1, 2, 3];
+        doc.bin_streams.truncate(1);
+        doc.bin_streams[0].name = "image.png".into();
+        doc.header.bin_data.clear();
+        write_document(&doc, &seed, &WriteOptions::default()).unwrap();
+        let original = crate::read_document(&seed).unwrap().document;
+        for reference in [
+            hwp_model::BinRef::Id(hwp_model::BinDataId(1)),
+            hwp_model::BinRef::ItemRef("BIN0001.png".into()),
+        ] {
+            for synth_first in [false, true] {
+                let mut edited = original.clone();
+                source_format.clone_into(&mut edited.meta.source_format);
+                let mut added = edited.sections[0].paragraphs.last().unwrap().clone();
+                let picture = added
+                    .controls
+                    .iter_mut()
+                    .find_map(|control| match control {
+                        Control::Picture(picture) => Some(picture),
+                        _ => None,
+                    })
+                    .unwrap();
+                picture.extras.clear();
+                picture.common_data.clear();
+                picture.bin_ref = reference.clone();
+                let paragraphs = &mut edited.sections[0].paragraphs;
+                let index = paragraphs.len() - usize::from(synth_first);
+                paragraphs.insert(index, added);
+                let report =
+                    write_document_with_report(&edited, &output, &WriteOptions::default()).unwrap();
+                let saved = crate::read_document(&output).unwrap().document;
+                let pictures = saved.sections[0]
+                    .paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .filter_map(|control| match control {
+                        Control::Picture(picture) => Some(saved.resolve_bin(&picture.bin_ref)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(pictures.len(), 2);
+                for asset in pictures {
+                    assert_eq!(
+                        asset,
+                        Some(image.as_slice()),
+                        "each picture's saved BinData item must resolve to the original image"
+                    );
+                }
+                assert!(
+                    report.preservation.is_lossless(),
+                    "{:?}",
+                    report.preservation
+                );
+                std::fs::remove_file(&output).unwrap();
+            }
+        }
+        std::fs::remove_file(seed).unwrap();
+    }
+
+    #[test]
+    fn new_picture_in_gapped_bin_table_uses_item_position() {
+        let mut doc = picture_binref_repro_doc(hwp_model::BinRef::ItemRef("fresh.png".into()));
+        for (index, id) in [3, 1].into_iter().enumerate() {
+            doc.header.bin_data[index].storage_id = Some(id);
+            doc.bin_streams[index].name = format!("BIN{id:04X}.png");
+        }
+        doc.bin_streams.push(hwp_model::BinStream {
+            name: "fresh.png".into(),
+            data: vec![7, 8, 9],
+        });
+        let output = picture_report_path("gapped-item-position");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        let picture = saved.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                Control::Picture(picture) => Some(picture),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            picture.bin_ref,
+            hwp_model::BinRef::Id(hwp_model::BinDataId(3))
+        );
+        assert_eq!(saved.header.bin_data[2].storage_id, Some(4));
+        assert_eq!(
+            saved.resolve_bin(&picture.bin_ref),
+            Some([7, 8, 9].as_slice())
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn exhausted_picture_storage_id_reports_removed_control() {
+        let mut doc = picture_binref_repro_doc(hwp_model::BinRef::ItemRef("fresh.png".into()));
+        doc.header.bin_data[0].storage_id = Some(u16::MAX);
+        doc.bin_streams[0].name = "BINFFFF.png".into();
+        doc.bin_streams[1].name = "fresh.png".into();
+        let output = picture_report_path("exhausted-storage-id");
+        let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        assert!(
+            saved.sections[0]
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .all(|c| !matches!(c, Control::Picture(_)))
+        );
+        assert_eq!(saved.header.bin_data.len(), 2);
+        assert!(report.preservation.events.iter().any(|event| event.code
+            == PreservationCode::PictureControlRemoved
+            && event.count == 1));
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
     fn picture_binref_id_resolves_to_its_own_stream() {
         // S1: BinRef::Id(2) names bin_streams[1] (storage_id 2) through header.bin_data,
         // not bin_streams[0].
@@ -8222,7 +8385,7 @@ mod tests {
 
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
 
-        let bytes = synthesized_bin_stream_bytes(&output)
+        let bytes = saved_bin_stream_bytes(&output, 2)
             .expect("a resolvable BinRef::Id must still synthesize a picture stream");
         assert_eq!(
             bytes,
@@ -8242,7 +8405,7 @@ mod tests {
 
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
 
-        let bytes = synthesized_bin_stream_bytes(&output)
+        let bytes = saved_bin_stream_bytes(&output, 2)
             .expect("a resolvable ItemRef must synthesize a picture stream");
         assert_eq!(
             bytes,
@@ -8275,7 +8438,7 @@ mod tests {
         let output = picture_report_path("picture-manifest-id");
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
         assert_eq!(
-            synthesized_bin_stream_bytes(&output),
+            saved_bin_stream_bytes(&output, 3),
             Some(vec![4, 5, 6]),
             "the manifest names bin_streams[1]. Events: {:?}",
             report.preservation.events
@@ -8304,7 +8467,7 @@ mod tests {
         let output = picture_report_path("picture-manifest-missing");
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
         assert_eq!(
-            synthesized_bin_stream_bytes(&output),
+            saved_bin_stream_bytes(&output, 3),
             None,
             "no stream may be substituted for a listed id whose href is missing"
         );
@@ -8329,7 +8492,7 @@ mod tests {
         );
         let output = picture_report_path("picture-manifest-unlisted");
         write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
-        assert_eq!(synthesized_bin_stream_bytes(&output), Some(vec![4, 5, 6]));
+        assert_eq!(saved_bin_stream_bytes(&output, 3), Some(vec![4, 5, 6]));
         std::fs::remove_file(output).unwrap();
     }
 
@@ -8394,7 +8557,7 @@ mod tests {
         let doc = partial_itemref_doc(site);
         let output = picture_report_path(label);
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
-        let synthesized = synthesized_bin_stream_bytes(&output);
+        let synthesized = saved_bin_stream_bytes(&output, 3);
         std::fs::remove_file(output).unwrap();
         assert!(
             report.preservation.events.iter().any(|event| {
@@ -8430,7 +8593,7 @@ mod tests {
         doc.bin_streams[1].name = "BinData/image1.png".into();
         let output = picture_report_path("itemref-exact-stem");
         let report = write_document_with_report(&doc, &output, &WriteOptions::default()).unwrap();
-        let synthesized = synthesized_bin_stream_bytes(&output);
+        let synthesized = saved_bin_stream_bytes(&output, 3);
         std::fs::remove_file(output).unwrap();
         assert_eq!(
             synthesized,
@@ -8523,7 +8686,7 @@ mod tests {
             report.preservation.events
         );
         assert!(
-            synthesized_bin_stream_bytes(&output).is_none(),
+            saved_bin_stream_bytes(&output, 3).is_none(),
             "no picture stream should be synthesized for an unresolvable reference"
         );
         std::fs::remove_file(output).unwrap();
