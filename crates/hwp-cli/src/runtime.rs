@@ -611,7 +611,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 hwp_cli::cli::LintProfileArg::Gongmun => hwp_convert::lint::LintProfile::Gongmun,
                 hwp_cli::cli::LintProfileArg::Report => hwp_convert::lint::LintProfile::Report,
             };
-            commands::lint::run(&file, profile, json, strict)
+            commands::lint::run(&file, profile, json, strict, policy)
         }
         Cmd::Certify {
             input,

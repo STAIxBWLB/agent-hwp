@@ -86,7 +86,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Marker {
     Ok,
     Fail,
@@ -293,6 +293,56 @@ impl OutputPolicy {
 
     pub fn marker(&self, marker: Marker) -> &'static str {
         marker.text(self.ascii)
+    }
+
+    pub fn check_report(
+        &self,
+        title: ReportLabel,
+        findings: &[(Marker, String)],
+    ) -> std::io::Result<()> {
+        self.report_row(Role::Header, title.text(self.lang), format_args!(""))?;
+        if findings.is_empty() {
+            self.confirmation(ReportLabel::Clean.text(self.lang))?;
+        } else {
+            self.section(ReportLabel::Findings, findings.len())?;
+            for (marker, finding) in findings {
+                let (glyph, ascii, role) = marker.parts();
+                let symbol = if self.ascii { ascii } else { glyph };
+                let label = if *marker == Marker::Fail {
+                    ReportLabel::Error
+                } else {
+                    ReportLabel::Warning
+                };
+                let label = label.text(self.lang);
+                let prefix = format!("  {symbol:2} {label}: ");
+                let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+                let style = role.style();
+                let value = printable(finding);
+                let width = self.columns.map_or(usize::MAX, |columns| {
+                    columns.saturating_sub(prefix.width()).max(1)
+                });
+                let mut lines = chunks(&value, width);
+                writeln!(
+                    stream,
+                    "{style}{prefix}{style:#}{}",
+                    lines.next().unwrap_or_default()
+                )?;
+                for line in lines {
+                    writeln!(stream, "{:indent$}{line}", "", indent = prefix.width())?;
+                }
+            }
+        }
+        let errors = findings
+            .iter()
+            .filter(|(marker, _)| *marker == Marker::Fail)
+            .count();
+        let warnings = findings.len() - errors;
+        let summary = match self.lang {
+            Lang::En => format!("{errors} errors, {warnings} warnings"),
+            Lang::Ko => format!("오류 {errors}건, 경고 {warnings}건"),
+        };
+        let label = ReportLabel::Summary.text(self.lang);
+        self.report_row(Role::Key, &format!("{label}:"), format_args!(" {summary}"))
     }
 
     pub fn confirmation(&self, message: &str) -> std::io::Result<()> {

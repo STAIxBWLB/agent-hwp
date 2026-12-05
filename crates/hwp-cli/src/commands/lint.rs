@@ -9,6 +9,8 @@
 use std::io::Read as _;
 use std::path::Path;
 
+use hwp_cli::i18n::{Lang, ReportLabel};
+use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::lint::{Finding, LintProfile, Severity, lint_markdown};
 use serde_json::{Value, json};
 
@@ -140,7 +142,13 @@ pub fn lint_path_json(path: &Path, profile: LintProfile) -> Value {
     }
 }
 
-pub fn run(file: &Path, profile: LintProfile, json: bool, strict: bool) -> anyhow::Result<()> {
+pub fn run(
+    file: &Path,
+    profile: LintProfile,
+    json: bool,
+    strict: bool,
+    output: &OutputPolicy,
+) -> anyhow::Result<()> {
     let input = read_lint_input(file)?;
     let findings = lint_markdown(&input.markdown, profile);
 
@@ -153,11 +161,25 @@ pub fn run(file: &Path, profile: LintProfile, json: bool, strict: bool) -> anyho
         );
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        // D-07: one `{line}: {rule_id} — {message}` line per finding, ascending
-        // line order — no headers, no context lines.
-        for f in &findings {
-            println!("{}: {} — {}", f.line, f.rule_id, f.message);
-        }
+        // D-07 (#626): structured human report with markers, ordered findings and a summary.
+        let rows = findings
+            .iter()
+            .map(|finding| {
+                let marker = match finding.severity {
+                    Severity::Error => Marker::Fail,
+                    Severity::Warning => Marker::Warn,
+                };
+                let message = match output.language() {
+                    Lang::En => finding.english_message(),
+                    Lang::Ko => &finding.message,
+                };
+                (
+                    marker,
+                    format!("{}: {}: {message}", finding.line, finding.rule_id),
+                )
+            })
+            .collect::<Vec<_>>();
+        output.check_report(ReportLabel::DocumentLint, &rows)?;
     }
 
     // D-05 exit policy: findings are advisory — the exit code stays 0 unless
