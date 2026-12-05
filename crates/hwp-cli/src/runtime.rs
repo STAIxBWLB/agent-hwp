@@ -420,7 +420,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             tag,
             force,
             json,
-        } => commands::update::run(check, tag.as_deref(), force, json),
+        } => commands::update::run(check, tag.as_deref(), force, json, policy),
         Cmd::New {
             output,
             from,
