@@ -99,8 +99,26 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         .transpose()?;
     let format = detect(request.input)?;
 
+    let destination_findings = request
+        .output
+        .map_or_else(Vec::new, |output| file_name_findings(output, &names));
     let mut published = request.output.is_some();
-    let (scrubbed, scan_result) = if let Some(output) = request.output {
+    let (scrubbed, scan_result) = if !destination_findings.is_empty() {
+        published = false;
+        eprintln!(
+            "출력 파일 이름에 식별자가 있어 출력을 쓰지 않았습니다. 다른 -o 이름을 지정하세요"
+        );
+        let (mut findings, unresolved) = scan_file(
+            request.input,
+            request.input,
+            format,
+            map.as_ref(),
+            &names,
+            false,
+        )?;
+        findings.extend(destination_findings);
+        (Value::Null, (findings, unresolved))
+    } else if let Some(output) = request.output {
         crate::commands::output::reject_output_aliases(output, &[request.input])?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
@@ -515,16 +533,20 @@ fn scan(
             findings.push(json!({"kind": "stored_bytes", "needle": needle}));
         }
     }
-    let file_name = shown
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    for (needle, name) in names.iter().enumerate() {
-        if file_name.contains(name.as_str()) {
-            findings.push(json!({"kind": "file_name", "needle": needle}));
-        }
-    }
+    findings.extend(file_name_findings(shown, names));
     Ok((findings, unresolved))
+}
+
+fn file_name_findings(path: &Path, names: &[String]) -> Vec<Value> {
+    let Some(file_name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| file_name.contains(name.as_str()))
+        .map(|(needle, _)| json!({"kind": "file_name", "needle": needle}))
+        .collect()
 }
 
 fn summary_holds(meta: &hwp_model::Metadata, name: &str) -> bool {
