@@ -2812,6 +2812,11 @@ impl CellSplitPlan {
     }
 }
 
+struct CellRenderLines {
+    lines: Vec<Vec<hwp_model::LineSeg>>,
+    space_before: Vec<i32>,
+}
+
 struct CellFragmentCapacity {
     current: f32,
     fresh_first: f32,
@@ -2837,7 +2842,7 @@ struct CellFragmentCapacity {
 /// emitter's greedy fragment packing.
 fn cached_cell_split_plan(
     cell: &hwp_model::Cell,
-    render_lines: Option<&[Vec<hwp_model::LineSeg>]>,
+    render_lines: Option<&CellRenderLines>,
     measured_content_h: f32,
     capacity: CellFragmentCapacity,
     fragment_margin_v: f32,
@@ -2845,7 +2850,7 @@ fn cached_cell_split_plan(
     let lines_for = |index: usize| {
         render_lines.map_or_else(
             || cell.paragraphs[index].line_segs.as_slice(),
-            |lines| lines[index].as_slice(),
+            |projection| projection.lines[index].as_slice(),
         )
     };
     let para_count = cell.paragraphs.len();
@@ -2905,7 +2910,9 @@ fn cached_cell_split_plan(
             let end = seg
                 .v_pos
                 .saturating_add(seg.line_height.max(seg.text_height));
-            if !saw_line && (end - seg.v_pos) as f32 / 100.0 > current_capacity + 0.5 {
+            let run_origin =
+                seg.v_pos - render_lines.map_or(0, |lines| lines.space_before[para_index]);
+            if !saw_line && (end - run_origin) as f32 / 100.0 > current_capacity + 0.5 {
                 // No complete cached line fits in the current-page sliver.
                 // Size the first group for the fresh-page capacity; the
                 // emitter will move it before drawing.
@@ -2964,7 +2971,7 @@ fn cached_cell_split_plan(
                 has_content.push(false);
             }
             if !has_content[current] {
-                first_v[current] = seg.v_pos;
+                first_v[current] = run_origin;
             }
             max_end[current] = max_end[current].max(end);
             has_content[current] = true;
@@ -6141,7 +6148,14 @@ fn layout_table_cell_fragments<'s>(
         && cell.vert_align() == 0
     {
         let (ml, mr, _, _) = cell_margins(table, cell);
-        cacheless_cell_fragment_lines(store, doc, cell, (col_w[0] - ml - mr).max(4.0), warnings)
+        cacheless_cell_fragment_lines(
+            store,
+            doc,
+            &cell.paragraphs,
+            (col_w[0] - ml - mr).max(4.0),
+            notes,
+            warnings,
+        )
     } else {
         None
     };
@@ -6269,7 +6283,7 @@ fn layout_table_cell_fragments<'s>(
             }
             let Some(mut plan) = cached_cell_split_plan(
                 cell,
-                render_lines.as_deref(),
+                render_lines.as_ref(),
                 if render_lines.is_some() {
                     0.0
                 } else {
@@ -6680,7 +6694,9 @@ fn layout_table_cell_fragments<'s>(
                     cell_height,
                     content_h_by_cell.get(cell_index).copied().unwrap_or(0.0),
                     selections,
-                    render_lines.as_deref(),
+                    render_lines
+                        .as_ref()
+                        .map(|projection| projection.lines.as_slice()),
                     v_origin,
                     group_count == 1 || group_index == 0,
                     group_count == 1 || group_index + 1 == group_count,
@@ -7081,11 +7097,12 @@ fn compute_cell_render_linesegs(
 fn cacheless_cell_fragment_lines(
     store: &mut FontStore,
     doc: &Document,
-    cell: &hwp_model::Cell,
+    paragraphs: &[Paragraph],
     width: f32,
+    notes: &[Note<'_>],
     warnings: &mut RenderIssueAccumulator,
-) -> Option<Vec<Vec<hwp_model::LineSeg>>> {
-    if cell.paragraphs.iter().any(|para| {
+) -> Option<CellRenderLines> {
+    if paragraphs.iter().any(|para| {
         para.chars.is_empty()
             || !para.line_segs.is_empty()
             || para.controls.iter().any(|control| {
@@ -7094,18 +7111,43 @@ fn cacheless_cell_fragment_lines(
     }) {
         return None;
     }
-    let width = (width * 100.0).round() as i32;
+    let width_hu = (width * 100.0).round() as i32;
     let mut v = 0i32;
-    cell.paragraphs
-        .iter()
-        .map(|para| {
-            let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
-            v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_top.max(0) / 2));
-            let lines = compute_cell_render_linesegs(store, doc, para, width, &mut v, warnings);
-            v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_bottom.max(0) / 2));
-            (lines.len() == 1).then_some(lines)
-        })
-        .collect()
+    let mut projection = CellRenderLines {
+        lines: Vec::with_capacity(paragraphs.len()),
+        space_before: Vec::with_capacity(paragraphs.len()),
+    };
+    for para in paragraphs {
+        let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+        let before = shape.map_or(0, |shape| shape.spacing_top.max(0) / 2);
+        v = v.saturating_add(before);
+        let lines = compute_cell_render_linesegs(store, doc, para, width_hu, &mut v, warnings);
+        let [line] = lines.as_slice() else {
+            return None;
+        };
+        let marks = footnote::para_marks(notes, para);
+        if !marks.is_empty() {
+            // The plain cache synthesis omits note markers. Check the actual
+            // paint items against the same post-indent width before using it.
+            let mut items = crate::shape::shape_range_notes(
+                store,
+                doc,
+                para,
+                (0, para.wchar_len()),
+                &marks,
+                warnings,
+            );
+            let (indent, _) = line_indents(&para_geometry(doc, para), 0.0);
+            let available = ((line.seg_width as f32 / 100.0).min(width) - indent).max(1.0);
+            if cached_line_width(&mut items, &crate::tab::tab_stops(doc, para), false) > available {
+                return None;
+            }
+        }
+        v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_bottom.max(0) / 2));
+        projection.lines.push(lines);
+        projection.space_before.push(before);
+    }
+    Some(projection)
 }
 
 /// Iterator form of `layout_box_paragraphs`; it also accepts a column fragment.
@@ -12215,6 +12257,66 @@ mod cell_split_plan_tests {
     use super::{CellFragmentCapacity, cached_cell_split_plan};
     use hwp_model::{BorderFillId, Cell, HwpChar, HwpUnit, LineSeg, Paragraph};
 
+    #[test]
+    fn projected_cell_fragments_budget_space_before_the_first_line() {
+        let cell = Cell {
+            list_attr: 0,
+            col: 0,
+            row: 0,
+            col_span: 1,
+            row_span: 1,
+            width: HwpUnit(5000),
+            height: HwpUnit(1000),
+            margins: [0; 4],
+            border_fill: BorderFillId(0),
+            header_tail: Vec::new(),
+            paragraphs: vec![
+                Paragraph {
+                    chars: vec![HwpChar::Text('A')],
+                    ..Paragraph::default()
+                };
+                3
+            ],
+        };
+        let projection = super::CellRenderLines {
+            space_before: vec![300; 3],
+            lines: (0..3)
+                .map(|i| {
+                    vec![LineSeg {
+                        text_start: 0,
+                        v_pos: 300 + i * 1600,
+                        line_height: 1000,
+                        text_height: 1000,
+                        baseline_gap: 850,
+                        line_spacing: 300,
+                        col_start: 0,
+                        seg_width: 5000,
+                        flags: 0,
+                    }]
+                })
+                .collect(),
+        };
+        let plan = cached_cell_split_plan(
+            &cell,
+            Some(&projection),
+            0.0,
+            CellFragmentCapacity {
+                current: 27.0,
+                fresh_first: 27.0,
+                following: 27.0,
+                final_group: None,
+            },
+            0.0,
+        )
+        .expect("valid projection");
+        let runs: Vec<_> = plan
+            .groups
+            .iter()
+            .map(|g| (g.first_v_pos, g.height))
+            .collect();
+        assert_eq!(runs, [(0, 13.0), (1600, 13.0), (3200, 13.0)]);
+    }
+
     /// Two cached 10 pt runs (50 lines each) separated by a soft v_pos reset
     /// (no page flag).  With first capacity 634.82 and a 2.82 fragment
     /// margin, the simulated remainder after run 1 is exactly 132 pt, so 13
@@ -12278,6 +12380,52 @@ mod cell_split_plan_tests {
 
 #[cfg(test)]
 mod cell_render_cache_tests {
+    #[test]
+    fn cacheless_fragment_refuses_a_note_marker_that_overruns_the_cell() {
+        use super::*;
+
+        let mut doc = hwp_convert::from_markdown("Anchor\n\nA[^1]\n\n[^1]: Note.\n");
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let paragraphs = &doc.sections[0].paragraphs;
+        let para = &paragraphs[1];
+        let notes = footnote::collect_notes(paragraphs);
+        let marks = footnote::para_marks(&notes, para);
+        let mut warnings = RenderIssueAccumulator::new();
+        let range = (0, para.wchar_len());
+        let plain_width = items_width(
+            &crate::shape::shape_range(&mut fonts, &doc, para, range, &mut warnings),
+            &[],
+        );
+        let marked_width = items_width(
+            &crate::shape::shape_range_notes(&mut fonts, &doc, para, range, &marks, &mut warnings),
+            &[],
+        );
+        assert!(plain_width >= 4.0 && marked_width > plain_width + 0.02);
+        let label = std::slice::from_ref(para);
+        assert!(
+            cacheless_cell_fragment_lines(
+                &mut fonts,
+                &doc,
+                label,
+                marked_width + 1.0,
+                &notes,
+                &mut warnings,
+            )
+            .is_some()
+        );
+        assert!(
+            cacheless_cell_fragment_lines(
+                &mut fonts,
+                &doc,
+                label,
+                (plain_width + marked_width) / 2.0,
+                &notes,
+                &mut warnings,
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn ephemeral_cell_line_box_respects_both_paragraph_margins() {
         let mut doc = hwp_convert::from_markdown("Margin cell\n");

@@ -294,7 +294,17 @@ Page runs restart at 300 HU in the cell. The two Hancom PDFs agree on the line r
 For the floating over-height CELL table with one top-aligned cell, single-line paragraphs
 and optional note anchors, use those paragraph spacing fields in the render-only line geometry
 fed to the CELL fragment planner. Saved caches and the typed diagnostics outside the measured
-scope retain their existing behavior.
+scope retain their existing behavior. The projected fragment keeps its first paragraph's
+before-space both in page fitting and in the painted origin. A note marker is included in
+the width check before accepting a single-line projection.
+
+In the ahwp probe, retaining the 300 HU start space shifts the first label on each
+cacheless fragment down by 3 pt. The break lines remain 30 and 62 in both ahwp inputs
+(cacheless HWPX and cached native HWP), compared with 29 and 60 in Hancom. The residual
+difference is in page packing. For example, at the top of page 3 ahwp fits lines
+against the remaining body height and draws the fragment border down to about 750 pt
+from the page top, while Hancom closes the fragment at about 733 pt. The probe does
+not establish Hancom's criterion for ending the fragment there.
 
 ### Native-cache cell-margin sentinel rule (#540 G2, #576)
 
