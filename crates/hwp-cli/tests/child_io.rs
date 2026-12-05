@@ -40,12 +40,17 @@ fn requests() -> String {
     input
 }
 
-fn kill(pid: u32) {
+/// Force-kills `pid`, returning how the kill command ended (for the failure message).
+fn kill(pid: u32) -> String {
     let pid = pid.to_string();
-    if cfg!(windows) {
-        let _ = Command::new("taskkill").args(["/F", "/PID", &pid]).status();
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
     } else {
-        let _ = Command::new("kill").args(["-9", &pid]).status();
+        Command::new("kill").args(["-9", &pid]).status()
+    };
+    match status {
+        Ok(status) => status.to_string(),
+        Err(error) => format!("failed: {error}"),
     }
 }
 
@@ -67,10 +72,24 @@ fn feed_and_wait_survives_full_stdin_and_stdout_pipes() {
         let _ = done.send(());
         output
     });
-    if finished.recv_timeout(Duration::from_secs(30)).is_err() {
-        kill(pid);
-        let _ = worker.join();
-        panic!("feeding the MCP server deadlocked: no exit within 30 s");
+    match finished.recv_timeout(Duration::from_secs(30)) {
+        Ok(()) => {}
+        // The worker panicked inside feed_and_wait before signalling. The child has already
+        // been reaped or dropped, so its PID may be reused: surface the panic, never signal it.
+        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(_) => unreachable!("the worker signals before returning"),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let killed = kill(pid);
+            // Bounded cleanup: give the killed child a moment to exit, then fail either way
+            // without joining a worker that may still be blocked.
+            let reaped = finished.recv_timeout(Duration::from_secs(10)).is_ok();
+            panic!(
+                "feeding the MCP server deadlocked: no exit within 30 s \
+                 (kill {killed}, worker finished after kill: {reaped})"
+            );
+        }
     }
     let output = worker.join().expect("feed_and_wait thread");
     assert!(
