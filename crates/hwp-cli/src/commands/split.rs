@@ -323,7 +323,7 @@ pub fn run(
     strict: bool,
     loss_report: Option<&Path>,
     password: PasswordArgs,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<SplitSummary> {
     let resolved_password = resolve_password_args(password, input)?;
     execute(
         input,
@@ -335,8 +335,7 @@ pub fn run(
         &LoadOptions {
             password: resolved_password.as_ref(),
         },
-    )?;
-    Ok(())
+    )
 }
 
 /// A typed range request: `--from`/`--to`/`--end-exclusive`/`--source-sha256`/`--range-report`
@@ -376,7 +375,7 @@ fn parse_anchor(value: &str) -> anyhow::Result<hwp_convert::document_split::Rang
 
 /// The split itself, with the password already resolved. Split out of [`run`]
 /// so the MCP `hwp_split` tool reaches the same path and receives the fragment
-/// list; the CLI discards it and relies on the stderr summary instead. This
+/// list. The CLI uses the list for its confirmation. This
 /// mirrors `convert::execute_with_options`, which `tool_convert_scoped` calls
 /// for the same reason.
 pub(crate) fn execute(
@@ -619,12 +618,6 @@ pub(crate) fn execute(
     // larger run left behind.
     remove_stale_fragments(out_dir, &stem, &extension, &destinations);
 
-    eprintln!(
-        "분할 완료: {} → {}개 조각 ({})",
-        input.display(),
-        destinations.len(),
-        out_dir.display()
-    );
     Ok(SplitSummary {
         fragments: destinations,
         report,

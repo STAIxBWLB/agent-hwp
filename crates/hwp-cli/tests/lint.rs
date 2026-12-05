@@ -19,7 +19,11 @@ use std::process::{Command, Output, Stdio};
 mod child_io;
 
 fn hwp() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    command
+        .args(["--lang", "en", "--ascii", "--color=never"])
+        .env("COLUMNS", "80");
+    command
 }
 
 fn repo(relative: &str) -> PathBuf {
@@ -103,22 +107,19 @@ const ALL_VIOLATIONS: &str = r"I. 사업 개요
 /// no error-severity rule).
 const WARNINGS_ONLY: &str = "날짜: 2020.7.8\n";
 
-/// Parses D-07 human output lines `{line}: {rule_id} — {message}`.
+/// Parses the first line of each D-07 finding, skipping the report framing and continuations.
 fn findings(stdout: &str) -> Vec<(u32, String)> {
     stdout
         .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let (line_no, rest) = line
-                .split_once(": ")
-                .unwrap_or_else(|| panic!("line-number prefix missing: {line}"));
-            let (rule, _message) = rest
-                .split_once(" — ")
-                .unwrap_or_else(|| panic!("em-dash rule separator missing: {line}"));
-            (
-                line_no.parse().expect("numeric line prefix"),
-                rule.to_owned(),
-            )
+        .filter_map(|line| {
+            line.strip_prefix("  x  error: ")
+                .or_else(|| line.strip_prefix("  !  warning: "))
+        })
+        .map(|finding| {
+            let (line, detail) = finding.split_once(": ").expect("line number");
+            let (rule, message) = detail.split_once(": ").expect("rule and message");
+            assert!(!message.is_empty(), "{finding}");
+            (line.parse().expect("numeric line number"), rule.to_owned())
         })
         .collect()
 }
@@ -248,7 +249,7 @@ fn silent_on_embedded_templates() {
     for template in templates {
         let out = lint_ok(&template);
         assert!(
-            out.stdout.is_empty(),
+            findings(&String::from_utf8_lossy(&out.stdout)).is_empty(),
             "{}: zero findings expected, got:\n{}",
             template.display(),
             String::from_utf8_lossy(&out.stdout)
@@ -281,7 +282,7 @@ fn preset_generated_documents_lint_silent() {
         );
         let out = lint_ok(&hwpx);
         assert!(
-            out.stdout.is_empty(),
+            findings(&String::from_utf8_lossy(&out.stdout)).is_empty(),
             "preset-generated {preset} document must lint silent, got:\n{}",
             String::from_utf8_lossy(&out.stdout)
         );
@@ -416,30 +417,38 @@ fn human_output_format() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.is_empty(), "the fixture produces findings");
 
-    // D-07: every line is `{line}: {rule_id} — {message}`, line numbers
-    // ascending, no headers or context lines.
-    let mut previous = 0;
-    for line in stdout.lines() {
-        let (line_no, rest) = line
-            .split_once(": ")
-            .unwrap_or_else(|| panic!("line must start with `N: `: {line}"));
-        let number: u32 = line_no
-            .parse()
-            .unwrap_or_else(|_| panic!("numeric line prefix: {line}"));
-        let (rule, message) = rest
-            .split_once(" — ")
-            .unwrap_or_else(|| panic!("`rule — message` shape: {line}"));
-        assert!(
-            !rule.is_empty() && rule.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
-            "kebab-case rule id: {line}"
-        );
-        assert!(!message.is_empty(), "non-empty message: {line}");
-        assert!(
-            number >= previous,
-            "ascending line order: {number} after {previous}"
-        );
-        previous = number;
-    }
+    let rows = findings(&stdout);
+    assert!(!rows.is_empty(), "{stdout}");
+    assert!(
+        rows.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "{stdout}"
+    );
+    assert!(
+        rows.iter().all(|(_, rule)| {
+            !rule.is_empty()
+                && rule
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        }),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.starts_with("  x  error: ")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("  !  warning: ")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Summary:")),
+        "{stdout}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::terminal_output::{OutputPolicy, Role};
 use hwp_model::Metadata;
 use serde_json::{Value, json};
@@ -101,20 +102,21 @@ pub fn info_json(path: &Path) -> anyhow::Result<Value> {
     }
 }
 
-/// Prints each nonempty metadata field.
-fn print_metadata(meta: &Metadata, output: &OutputPolicy) -> anyhow::Result<()> {
-    let rows = [
-        ("제목", &meta.title),
-        ("지은이", &meta.author),
-        ("주제", &meta.subject),
-        ("키워드", &meta.keywords),
-    ];
-    for (label, val) in rows {
-        if let Some(v) = val.as_deref().filter(|v| !v.is_empty()) {
-            output.report_row(Role::Key, label, format_args!(":   {v}"))?;
-        }
-    }
-    Ok(())
+/// Collects each nonempty metadata field for the aligned report.
+fn metadata_facts(meta: &Metadata) -> impl Iterator<Item = (Label, String)> + '_ {
+    [
+        (Label::Title, &meta.title),
+        (Label::Author, &meta.author),
+        (Label::Subject, &meta.subject),
+        (Label::Keywords, &meta.keywords),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| {
+        value
+            .as_ref()
+            .filter(|value| !value.is_empty())
+            .map(|value| (label, value.clone()))
+    })
 }
 
 pub fn run(
@@ -138,24 +140,20 @@ pub fn run(
     }
     if let Some(legacy) = crate::format::detect_legacy(path)? {
         let doc = crate::commands::cat::load_document(path)?;
-        output.report_row(
-            Role::Key,
-            "포맷:",
-            format_args!("   {} (읽기 전용)", legacy.label()),
-        )?;
+        let read_only = match output.language() {
+            Lang::En => "read-only",
+            Lang::Ko => "읽기 전용",
+        };
+        let mut facts = vec![
+            (Label::File, path.display().to_string()),
+            (Label::Format, format!("{} ({read_only})", legacy.label())),
+        ];
         if !doc.meta.source_version.is_empty() {
-            output.report_row(
-                Role::Key,
-                "버전:",
-                format_args!("   {}", doc.meta.source_version),
-            )?;
+            facts.push((Label::Version, doc.meta.source_version));
         }
-        output.report_row(
-            Role::Key,
-            "구역:",
-            format_args!("   {}개", doc.sections.len()),
-        )?;
-        print_metadata(&doc.metadata, output)?;
+        facts.push((Label::Sections, doc.sections.len().to_string()));
+        facts.extend(metadata_facts(&doc.metadata));
+        output.report_facts(Label::Info, &facts)?;
     } else {
         match detect(path)? {
             FileFormat::Hwp5 => info_hwp5_text(path, output)?,
@@ -164,11 +162,12 @@ pub fn run(
     }
     if body_stats {
         let (total, inline, floating) = body_table_stats(path)?;
-        output.report_row(
-            Role::Key,
-            "표:",
-            format_args!("     {total}개 (인라인 {inline}, 부유 {floating})"),
-        )?;
+        let stats = match output.language() {
+            Lang::En => format!("{total} ({inline} inline, {floating} floating)"),
+            Lang::Ko => format!("{total}개 (인라인 {inline}, 부유 {floating})"),
+        };
+        let label = Label::Tables.text(output.language());
+        output.report_row(Role::Key, &format!("{label}:"), format_args!(" {stats}"))?;
     }
     Ok(())
 }
@@ -184,23 +183,28 @@ fn info_hwp5_text(path: &Path, output: &OutputPolicy) -> anyhow::Result<()> {
     let header = container.file_header();
     let streams = container.list_streams();
 
-    output.report_row(Role::Header, "파일:", format_args!("   {}", path.display()))?;
-    output.report_row(Role::Key, "포맷:", format_args!("   HWP 5.0 (바이너리)"))?;
-    output.report_row(Role::Key, "버전:", format_args!("   {}", header.version))?;
     let attrs = header.attribute_names();
-    let attrs = if attrs.is_empty() {
-        "(없음)".to_owned()
-    } else {
-        attrs.join(", ")
+    let binary = match output.language() {
+        Lang::En => "HWP 5.0 (binary)",
+        Lang::Ko => "HWP 5.0 (바이너리)",
     };
-    output.report_row(Role::Key, "속성:", format_args!("   {attrs}"))?;
-    output.report_row(
-        Role::Key,
-        "섹션:",
-        format_args!("   {}개", container.body_sections().len()),
-    )?;
-    print_metadata(&read_metadata(path, FileFormat::Hwp5), output)?;
-    output.section("스트림", streams.len())?;
+    let mut facts = vec![
+        (Label::File, path.display().to_string()),
+        (Label::Format, binary.to_owned()),
+        (Label::Version, header.version.to_string()),
+        (
+            Label::Properties,
+            if attrs.is_empty() {
+                "-".to_owned()
+            } else {
+                attrs.join(", ")
+            },
+        ),
+        (Label::Sections, container.body_sections().len().to_string()),
+    ];
+    facts.extend(metadata_facts(&read_metadata(path, FileFormat::Hwp5)));
+    output.report_facts(Label::Info, &facts)?;
+    output.section(Label::Streams, streams.len())?;
     for s in &streams {
         output.report_entry(&s.path, s.size)?;
     }
@@ -213,15 +217,18 @@ fn info_hwpx_text(path: &Path, output: &OutputPolicy) -> anyhow::Result<()> {
     let entries = pkg.entries()?;
     let sections = pkg.section_entries()?;
 
-    output.report_row(Role::Header, "파일:", format_args!("   {}", path.display()))?;
-    output.report_row(Role::Key, "포맷:", format_args!("   HWPX (OWPML)"))?;
+    let mut facts = vec![
+        (Label::File, path.display().to_string()),
+        (Label::Format, "HWPX (OWPML)".to_owned()),
+    ];
     if !version.is_empty() {
         let pairs: Vec<String> = version.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        output.report_row(Role::Key, "버전:", format_args!("   {}", pairs.join(" ")))?;
+        facts.push((Label::Version, pairs.join(" ")));
     }
-    output.report_row(Role::Key, "섹션:", format_args!("   {}개", sections.len()))?;
-    print_metadata(&read_metadata(path, FileFormat::Hwpx), output)?;
-    output.section("엔트리", entries.len())?;
+    facts.push((Label::Sections, sections.len().to_string()));
+    facts.extend(metadata_facts(&read_metadata(path, FileFormat::Hwpx)));
+    output.report_facts(Label::Info, &facts)?;
+    output.section(Label::Entries, entries.len())?;
     for e in &entries {
         output.report_entry(&e.name, e.size)?;
     }

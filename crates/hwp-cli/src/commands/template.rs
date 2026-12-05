@@ -19,6 +19,7 @@ struct InputHashes {
     data: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     template_path: &Path,
     data_path: &Path,
@@ -27,6 +28,7 @@ pub fn run(
     data_format: Option<SpecFormatArg>,
     dry_run: bool,
     print_report: bool,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     let template_input = read_bounded(
         template_path,
@@ -60,12 +62,14 @@ pub fn run(
     if print_report || dry_run {
         println!("{}", serialize_report(&report)?);
     } else {
-        eprintln!(
-            "템플릿 생성 완료: {} ({:?}, region {})",
-            output.display(),
-            report.mode,
-            report.expansion.regions.len()
-        );
+        use hwp_cli::i18n::{Lang, ReportLabel as Label};
+        let label = Label::GeneratedTemplate.text(policy.language());
+        let regions = report.expansion.regions.len();
+        let detail = match policy.language() {
+            Lang::En => format!("{regions} regions"),
+            Lang::Ko => format!("영역 {regions}개"),
+        };
+        policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
     }
     Ok(())
 }

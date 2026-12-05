@@ -360,7 +360,15 @@ fn verify_installed(exe: &Path, want: &str) -> Result<String> {
 }
 
 /// `ahwp update` entry point.
-pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()> {
+pub fn run(
+    check: bool,
+    tag: Option<&str>,
+    force: bool,
+    json: bool,
+    output: &hwp_cli::terminal_output::OutputPolicy,
+) -> Result<()> {
+    use hwp_cli::i18n::{Lang, ReportLabel};
+    let lang = output.language();
     let current = env!("CARGO_PKG_VERSION");
     let exe = std::env::current_exe().context("실행 파일 경로를 찾지 못했습니다")?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
@@ -384,11 +392,13 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
                 "install": if kind == InstallKind::Brew { "brew" } else { "binary" },
                 "path": exe.display().to_string(),
             }),
-            &if available {
-                format!("현재 {current} → 최신 {latest} (업데이트 있음)")
-            } else {
-                format!("현재 {current} — 최신입니다")
+            &match (lang, available) {
+                (Lang::En, true) => format!("Update available: {current} to {latest}"),
+                (Lang::En, false) => format!("{current} is up to date"),
+                (Lang::Ko, true) => format!("업데이트 있음: 현재 {current}, 최신 {latest}"),
+                (Lang::Ko, false) => format!("현재 {current}가 최신 버전입니다"),
             },
+            output,
         );
     }
 
@@ -396,7 +406,15 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
         return report(
             json,
             json!({"current": current, "latest": latest, "updated": false, "reason": "already-latest"}),
-            &format!("이미 {current} 입니다 (다시 받으려면 --force)"),
+            &match lang {
+                Lang::En => {
+                    format!("{current} is already installed. Use --force to download it again.")
+                }
+                Lang::Ko => format!(
+                    "이미 {current}가 설치되어 있습니다. 다시 받으려면 --force를 사용하세요."
+                ),
+            },
+            output,
         );
     }
 
@@ -409,7 +427,11 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
                 exe.display()
             );
         }
-        eprintln!("Homebrew 설치본입니다 — brew에 위임합니다: brew upgrade {BIN}");
+        let detail = match lang {
+            Lang::En => format!("Installed by Homebrew. Running brew upgrade {BIN}"),
+            Lang::Ko => format!("Homebrew 설치본입니다. brew upgrade {BIN}을 실행합니다"),
+        };
+        output.diagnostic(ReportLabel::UpdateProgress, &detail);
         let status = Command::new("brew")
             .args(["upgrade", BIN])
             .status()
@@ -420,7 +442,11 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
         return report(
             json,
             json!({"current": current, "latest": latest, "updated": true, "via": "brew"}),
-            &format!("brew로 {latest} 설치 완료"),
+            &match lang {
+                Lang::En => format!("Installed {latest} with Homebrew"),
+                Lang::Ko => format!("Homebrew로 {latest} 설치 완료"),
+            },
+            output,
         );
     }
 
@@ -440,7 +466,11 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).context("임시 작업 디렉터리 생성 실패")?;
 
-    eprintln!("{current} → {latest} 내려받는 중… ({archive_name})");
+    let detail = match lang {
+        Lang::En => format!("Downloading {latest} ({archive_name})"),
+        Lang::Ko => format!("{latest} 내려받기 ({archive_name})"),
+    };
+    output.diagnostic(ReportLabel::UpdateProgress, &detail);
     let archive_path = download_release_with(&target_tag, triple, archive, &base, &work, download)?;
 
     let new_exe = extract(&archive_path, &work)?;
@@ -454,16 +484,28 @@ pub fn run(check: bool, tag: Option<&str>, force: bool, json: bool) -> Result<()
             "current": current, "latest": latest, "updated": true, "via": "binary",
             "path": exe.display().to_string(),
         }),
-        &format!("{ver} 설치 완료 ({})", exe.display()),
+        &match lang {
+            Lang::En => format!("Installed {ver} ({})", exe.display()),
+            Lang::Ko => format!("{ver} 설치 완료 ({})", exe.display()),
+        },
+        output,
     )
 }
 
-fn report(json: bool, value: Value, text: &str) -> Result<()> {
-    let mut out = std::io::stdout().lock();
+fn report(
+    json: bool,
+    value: Value,
+    text: &str,
+    output: &hwp_cli::terminal_output::OutputPolicy,
+) -> Result<()> {
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?;
+        writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            serde_json::to_string_pretty(&value)?
+        )?;
     } else {
-        writeln!(out, "{text}")?;
+        output.confirmation(text)?;
     }
     Ok(())
 }

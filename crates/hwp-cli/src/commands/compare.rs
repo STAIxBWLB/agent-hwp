@@ -17,14 +17,13 @@
 //! default termination behavior, which is the exact code reserved for
 //! "differences found"; the two would be indistinguishable to a CI script if this
 //! command used the ordinary `?`-propagated-`Err` shape every other command uses.
-//! The `Cmd::Compare` dispatch arm in `main.rs` (not this file) is the one place
-//! that intercepts this and calls the exit primitive explicitly for all three
-//! codes. This deliberately diverges from `commands/lint.rs`'s exit-code
-//! convention (advisory, always 0 unless `--strict` finds an error).
+//! The dispatch in runtime.rs maps differences to 1 and operational errors to 2.
 
 use std::path::Path;
 
 use hwp_cli::cli::{CompareFormat, PasswordArgs};
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
+use hwp_cli::terminal_output::{Marker, OutputPolicy, Role};
 use hwp_convert::document_compare::{
     CharOp, CharRun, DocumentDiff, ListKind, LocationStep, ParagraphLocation, ParagraphOp,
 };
@@ -45,6 +44,7 @@ pub fn run(
     b: &Path,
     format: CompareFormat,
     password: PasswordArgs,
+    output: &OutputPolicy,
 ) -> anyhow::Result<CompareOutcome> {
     let resolved_password = resolve_password_args(password, a)?;
     let options = LoadOptions {
@@ -58,7 +58,7 @@ pub fn run(
         .map_err(|error| anyhow::anyhow!("비교 실패: {error}"))?;
 
     match format {
-        CompareFormat::Text => print_text_report(a, b, &diff),
+        CompareFormat::Text => print_text_report(a, b, &diff, output)?,
         CompareFormat::Json => {
             let json = compare_report_json(a, b, &diff);
             println!("{}", serde_json::to_string_pretty(&json)?);
@@ -88,10 +88,8 @@ pub(crate) fn execute(
     Ok(compare_report_json(a, b, &diff))
 }
 
-/// The Korean location label for one paragraph. Body paragraphs render as an
-/// empty string — they are addressed by their bracketed index alone, which is
-/// what `hwp compare` printed before locations existed.
-fn location_str(location: &ParagraphLocation) -> String {
+/// The location label in the selected report language.
+fn location_str(location: &ParagraphLocation, lang: Lang) -> String {
     match location {
         ParagraphLocation::Body { .. } => String::new(),
         ParagraphLocation::Cell {
@@ -100,31 +98,48 @@ fn location_str(location: &ParagraphLocation) -> String {
             col,
             index,
             ..
-        } => format!("표 {table} 셀 ({row},{col}) 문단 {index}"),
-        ParagraphLocation::Caption { table, index, .. } => format!("표 {table} 캡션 문단 {index}"),
+        } => match lang {
+            Lang::En => format!("Table {table} cell ({row},{col}) paragraph {index}"),
+            Lang::Ko => format!("표 {table} 셀 ({row},{col}) 문단 {index}"),
+        },
+        ParagraphLocation::Caption { table, index, .. } => match lang {
+            Lang::En => format!("Table {table} caption paragraph {index}"),
+            Lang::Ko => format!("표 {table} 캡션 문단 {index}"),
+        },
         ParagraphLocation::Nested {
             ctrl_id,
             index,
             path,
             ..
         } => {
-            // The innermost step says which of the control's lists this is;
-            // without it two sibling lists print the same label.
-            let list = match path.last().map(|step| step.list) {
-                Some(ListKind::Cell { row, col }) => format!(" 셀 ({row},{col})"),
-                Some(ListKind::Caption) => " 캡션".to_string(),
-                Some(ListKind::List(n)) => format!(" 목록 {n}"),
-                None => String::new(),
+            let list = match (path.last().map(|step| step.list), lang) {
+                (Some(ListKind::Cell { row, col }), Lang::En) => format!(" cell ({row},{col})"),
+                (Some(ListKind::Cell { row, col }), Lang::Ko) => format!(" 셀 ({row},{col})"),
+                (Some(ListKind::Caption), Lang::En) => " caption".to_owned(),
+                (Some(ListKind::Caption), Lang::Ko) => " 캡션".to_owned(),
+                (Some(ListKind::List(n)), Lang::En) => format!(" list {n}"),
+                (Some(ListKind::List(n)), Lang::Ko) => format!(" 목록 {n}"),
+                (None, _) => String::new(),
             };
-            format!("개체 {}{list} 문단 {index}", ctrl_id_str(ctrl_id))
+            let control = ctrl_id_str(ctrl_id);
+            match lang {
+                Lang::En => format!("Object {control}{list} paragraph {index}"),
+                Lang::Ko => format!("개체 {control}{list} 문단 {index}"),
+            }
         }
     }
 }
 
 /// One report line: the operation sign, the bracketed flattened index, the
 /// location when there is one, then the paragraph's full text.
-fn entry_line(sign: char, index: usize, location: &ParagraphLocation, text: &str) -> String {
-    let location = location_str(location);
+fn entry_line(
+    sign: char,
+    index: usize,
+    location: &ParagraphLocation,
+    text: &str,
+    lang: Lang,
+) -> String {
+    let location = location_str(location, lang);
     if location.is_empty() {
         format!("{sign} [{index}] {text}")
     } else {
@@ -139,63 +154,91 @@ fn entry_line(sign: char, index: usize, location: &ParagraphLocation, text: &str
 /// walk of the source documents: the report's old flat top-level paragraph
 /// list and the engine's deep walk indexed different sequences, so past the
 /// first table the lookup either missed or named the wrong paragraph (#223).
-fn print_text_report(a: &Path, b: &Path, diff: &DocumentDiff) {
-    println!("--- {}", a.display());
-    println!("+++ {}", b.display());
+fn print_text_report(
+    a: &Path,
+    b: &Path,
+    diff: &DocumentDiff,
+    output: &OutputPolicy,
+) -> std::io::Result<()> {
+    output.diff_line(&format!("--- {}", a.display()))?;
+    output.diff_line(&format!("+++ {}", b.display()))?;
+    let lang = output.language();
 
     for entry in &diff.paragraphs {
+        let line = |sign, index, location, text| {
+            output.diff_line(&entry_line(sign, index, location, text, lang))
+        };
         match entry.op {
             ParagraphOp::Equal => {}
-            ParagraphOp::Insert => {
-                let index = entry.b_index.unwrap_or_default();
-                println!("{}", entry_line('+', index, &entry.location, &entry.text));
-            }
-            ParagraphOp::Delete => {
-                let index = entry.a_index.unwrap_or_default();
-                println!("{}", entry_line('-', index, &entry.location, &entry.text));
-            }
+            ParagraphOp::Insert => line(
+                '+',
+                entry.b_index.unwrap_or_default(),
+                &entry.location,
+                &entry.text,
+            )?,
+            ParagraphOp::Delete => line(
+                '-',
+                entry.a_index.unwrap_or_default(),
+                &entry.location,
+                &entry.text,
+            )?,
             ParagraphOp::Replace => {
-                let a_index = entry.a_index.unwrap_or_default();
-                let b_index = entry.b_index.unwrap_or_default();
-                println!("{}", entry_line('-', a_index, &entry.location, &entry.text));
-                let b_location = entry.b_location.as_ref().unwrap_or(&entry.location);
-                let b_text = entry.b_text.as_deref().unwrap_or_default();
-                println!("{}", entry_line('+', b_index, b_location, b_text));
+                line(
+                    '-',
+                    entry.a_index.unwrap_or_default(),
+                    &entry.location,
+                    &entry.text,
+                )?;
+                line(
+                    '+',
+                    entry.b_index.unwrap_or_default(),
+                    entry.b_location.as_ref().unwrap_or(&entry.location),
+                    entry.b_text.as_deref().unwrap_or_default(),
+                )?;
             }
         }
     }
 
-    if diff.identical {
-        println!("문서가 동일합니다.");
-        return;
+    if !diff.identical {
+        let changed_controls = diff
+            .structure
+            .controls
+            .values()
+            .filter(|(a, b)| a != b)
+            .count();
+        let arrow = output.marker(Marker::Next);
+        let pair = |(a, b)| format!("{a}{arrow}{b}");
+        let (a_cells, b_cells) = diff.structure.cell_paragraphs;
+        let cell_delta = b_cells as isize - a_cells as isize;
+        let mut facts = vec![
+            (Label::Sections, pair(diff.structure.sections)),
+            (Label::Paragraphs, pair(diff.structure.paragraphs)),
+            (
+                Label::ChangedTables,
+                diff.structure.tables.len().to_string(),
+            ),
+            (Label::ChangedControls, changed_controls.to_string()),
+            (
+                Label::CellParagraphs,
+                format!("{a_cells}{arrow}{b_cells} ({cell_delta:+})"),
+            ),
+        ];
+        if diff.structure.table_counts.0 != diff.structure.table_counts.1 {
+            facts.push((Label::Tables, pair(diff.structure.table_counts)));
+        }
+        output.group_facts(Label::Structure, &facts)?;
     }
-
-    let changed_controls = diff
-        .structure
-        .controls
-        .values()
-        .filter(|(a, b)| a != b)
-        .count();
-    // The existing fields keep their order; the D-18 additions are appended,
-    // and the table count only when the two sides actually differ. The cell
-    // paragraph figure is each side's own count, so it reads like every other
-    // a→b pair on the line.
-    let (a_cells, b_cells) = diff.structure.cell_paragraphs;
-    let cell_delta = b_cells as isize - a_cells as isize;
-    let mut summary = format!(
-        "구조: 구역 {}→{}, 문단 {}→{}, 표 변경 {}건, 컨트롤 종류 변경 {}건, 표 내부 문단 {a_cells}→{b_cells} ({cell_delta:+})",
-        diff.structure.sections.0,
-        diff.structure.sections.1,
-        diff.structure.paragraphs.0,
-        diff.structure.paragraphs.1,
-        diff.structure.tables.len(),
-        changed_controls,
-    );
-    let (a_tables, b_tables) = diff.structure.table_counts;
-    if a_tables != b_tables {
-        summary.push_str(&format!(", 표 개수 {a_tables}→{b_tables}"));
-    }
-    println!("{summary}");
+    let label = Label::Summary.text(lang);
+    let (role, result) = if diff.identical {
+        (Role::Success, Label::Identical)
+    } else {
+        (Role::Value, Label::Different)
+    };
+    output.report_row(
+        role,
+        &format!("{label}:"),
+        format_args!(" {}", result.text(lang)),
+    )
 }
 
 /// A `ctrl_id` as its four printable characters (e.g. `gso `).
@@ -509,6 +552,7 @@ mod tests {
             &b_path,
             CompareFormat::Json,
             PasswordArgs::default(),
+            &OutputPolicy::new(hwp_cli::terminal_output::Color::Never, true, true),
         )
         .unwrap();
         assert_eq!(outcome, CompareOutcome::Different);

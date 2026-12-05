@@ -1613,7 +1613,11 @@ fn edit_merge_and_column_ops() {
         "edit 병합/열조작: {}",
         String::from_utf8_lossy(&r.stderr)
     );
-    let val = hwp().arg("validate").arg(&out).output().unwrap();
+    let val = hwp()
+        .args(["--lang", "ko", "validate"])
+        .arg(&out)
+        .output()
+        .unwrap();
     assert!(
         String::from_utf8_lossy(&val.stdout).contains("유효"),
         "validate: {}",
@@ -2887,7 +2891,7 @@ fn edit_refuses_to_insert_into_a_source_preserved_object() {
     let out = tmp("s_tier_raw_object_out.hwp");
     let _ = std::fs::remove_file(&out);
     let refused = hwp()
-        .arg("edit")
+        .args(["--lang", "ko", "edit"])
         .arg(&src)
         .arg("-o")
         .arg(&out)

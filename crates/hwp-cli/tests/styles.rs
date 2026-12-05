@@ -452,16 +452,29 @@ fn the_schema_is_closed_and_rejects_an_unknown_field() {
 
 #[test]
 fn the_text_form_lists_every_style() {
-    let out = hwp()
-        .args(["styles"])
-        .arg(sample())
-        .output()
-        .expect("run hwp styles");
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.starts_with("스타일 30개:"), "{text}");
-    assert!(text.contains("\"바탕글\""), "{text}");
-    assert_eq!(text.lines().count(), 31);
+    for (lang, title, count) in [
+        ("en", "Styles", "Results (30)"),
+        ("ko", "스타일", "결과 (30)"),
+    ] {
+        let out = hwp()
+            .env("COLUMNS", "80")
+            .args(["--lang", lang, "--color=never", "styles"])
+            .arg(sample())
+            .output()
+            .expect("run ahwp styles");
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with(title), "{text}");
+        assert!(text.contains(count), "{text}");
+        assert!(text.contains("바탕글"), "{text}");
+        assert!(!text.contains("\"바탕글\""), "{text}");
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with(|ch: char| ch.is_ascii_digit()))
+                .count(),
+            30
+        );
+    }
 }
 
 /// MCP parity (AC6 for the read surface): the tool returns the same document as the CLI.
