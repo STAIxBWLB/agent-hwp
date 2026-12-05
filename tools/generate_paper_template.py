@@ -270,7 +270,15 @@ def finish_document(doc, note_doc):
     # Keep the picture inline, and reserve its full image height in the line
     # it occupies. HWP5 object common properties (table 70), bit 2, controls
     # whether an inline object's height participates in line spacing.
-    picture = next(ctrl["Picture"] for para in body for ctrl in para["controls"] if "Picture" in ctrl)
+    figure, picture = next(
+        (para, ctrl["Picture"]) for para in body for ctrl in para["controls"] if "Picture" in ctrl
+    )
+    # The image already supplies the line height. Give its anchor a separate
+    # paragraph shape so the body leading does not enlarge the figure gap.
+    figure_shape = header["para_shapes"][figure["para_shape"]].copy()
+    figure_shape.update(line_spacing_type=0, line_spacing_old=100, line_spacing=100)
+    figure["para_shape"] = len(header["para_shapes"])
+    header["para_shapes"].append(figure_shape)
     assert picture["treat_as_char"]
     common = bytearray.fromhex(picture["common_data"])
     attr = struct.unpack_from("<I", common)[0]
