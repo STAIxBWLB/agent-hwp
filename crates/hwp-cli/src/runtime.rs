@@ -7,24 +7,35 @@
 // Large json! literals like the hwp_edit tool schema in mcp.rs exceed the default recursion limit (128).
 use crate::commands;
 
-use clap::{CommandFactory, FromArgMatches};
+use std::process::ExitCode;
+
+use clap::{CommandFactory, FromArgMatches, ValueEnum as _};
 
 use hwp_cli::cli::{Cli, Cmd, PaperCmd};
 use hwp_cli::i18n;
+use hwp_cli::terminal_output::{Color, OutputPolicy};
 
 /// Stack for every thread that runs a command or an MCP tool call, including
 /// each `hwp serve` connection thread. Deep document nesting recurses in the
 /// parsers, so a default 2 MiB thread would abort the process there.
 pub(crate) const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) fn run() -> anyhow::Result<()> {
+pub(crate) fn run() -> ExitCode {
     // Clap's derived command construction/parsing exceeds Windows' default 1 MiB main
     // stack in debug builds (observed in CI). Run on a larger worker stack across
     // platforms and build profiles.
-    let worker = std::thread::Builder::new()
+    let worker = match std::thread::Builder::new()
         .name("hwp-main".to_string())
         .stack_size(WORKER_STACK_BYTES)
-        .spawn(real_main)?;
+        .spawn(real_main)
+    {
+        Ok(worker) => worker,
+        Err(error) => {
+            OutputPolicy::new(Color::Never, false, false)
+                .error("could not start the command worker", &error.to_string(), None);
+            return ExitCode::FAILURE;
+        }
+    };
     match worker.join() {
         Ok(result) => result,
         // Resume the worker panic to preserve its message and behavior.
@@ -32,13 +43,76 @@ pub(crate) fn run() -> anyhow::Result<()> {
     }
 }
 
-fn real_main() -> anyhow::Result<()> {
-    // Select the language before clap prints help or errors.
-    let command = i18n::localize(Cli::command().bin_name("ahwp"), i18n::Lang::detect());
-    let cli = match Cli::from_arg_matches(&command.get_matches()) {
+fn real_main() -> ExitCode {
+    let lang = i18n::Lang::detect();
+    let mut command = i18n::localize(Cli::command().bin_name("ahwp"), lang);
+    let matches = match command.try_get_matches_from_mut(std::env::args_os()) {
+        Ok(matches) => matches,
+        Err(error) => {
+            // Help and parse errors do not produce ArgMatches.
+            let args: Vec<_> = std::env::args_os()
+                .skip(1)
+                .take_while(|arg| arg != "--")
+                .collect();
+            let color = args
+                .iter()
+                .enumerate()
+                .filter_map(|(index, arg)| {
+                    let arg = arg.to_str()?;
+                    let value = if arg == "--color" {
+                        args.get(index + 1)?.to_str()?
+                    } else {
+                        arg.strip_prefix("--color=")?
+                    };
+                    Color::from_str(value, false).ok()
+                })
+                .last()
+                .unwrap_or_default();
+            let ascii = args.iter().any(|arg| arg == "--ascii");
+            let machine = args.iter().any(|arg| arg == "--json");
+            OutputPolicy::new(color, ascii, machine).print_clap(&error);
+            return if error.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    let machine = machine_output(&matches);
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    let policy = OutputPolicy::new(cli.color, cli.ascii, machine);
+    let what = match lang {
+        i18n::Lang::En => "command failed",
+        i18n::Lang::Ko => "명령 실행 실패",
+    };
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            policy.error(what, &format!("{error:#}"), None);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn machine_output(matches: &clap::ArgMatches) -> bool {
+    matches
+        .try_get_one::<bool>("json")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false)
+        || matches
+            .try_get_raw("format")
+            .ok()
+            .flatten()
+            .is_some_and(|mut values| values.any(|value| value == "json"))
+        || matches.subcommand().is_some_and(|(_, sub)| machine_output(sub))
+}
+
+fn dispatch(cli: Cli) -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Paper {
             cmd:
@@ -62,6 +136,7 @@ fn real_main() -> anyhow::Result<()> {
         Cmd::Cat {
             file,
             format,
+            json,
             preview,
             with_header_footer,
             with_hidden,
@@ -72,7 +147,7 @@ fn real_main() -> anyhow::Result<()> {
             password,
         } => commands::cat::run(
             &file,
-            format,
+            if json { hwp_cli::cli::TextFormat::Json } else { format },
             preview,
             with_header_footer,
             with_hidden,
@@ -182,6 +257,7 @@ fn real_main() -> anyhow::Result<()> {
             font_dir,
             tolerance,
             format,
+            json,
             ours_png,
         } => commands::diff::run(
             &input,
@@ -191,29 +267,23 @@ fn real_main() -> anyhow::Result<()> {
             out.as_deref(),
             font_dir,
             tolerance,
-            format,
+            if json { hwp_cli::cli::DiffFormat::Json } else { format },
             ours_png.as_deref(),
         ),
-        // D-13: `compare` follows diff(1) exit-code semantics, which the default
-        // `anyhow::Result<()>` → `Termination` mapping cannot express (every other
-        // arm's `Err` becomes exit code 1, the exact code reserved here for
-        // "differences found"). This arm intercepts the outcome and calls the exit
-        // primitive explicitly for all three codes instead of returning through it.
         Cmd::Compare {
             a,
             b,
             format,
+            json,
             password,
-        } => match commands::compare::run(&a, &b, format, password) {
-            Ok(commands::compare::CompareOutcome::Identical) => std::process::exit(0),
-            Ok(commands::compare::CompareOutcome::Different) => std::process::exit(1),
-            Err(error) => {
-                // Same `Error: ...` shape every other command's `Err` gets from
-                // the `anyhow::Result` → `Termination` mapping; only the exit
-                // code (2, not 1) differs here.
-                eprintln!("Error: {error:?}");
-                std::process::exit(2);
-            }
+        } => match commands::compare::run(
+            &a,
+            &b,
+            if json { hwp_cli::cli::CompareFormat::Json } else { format },
+            password,
+        )? {
+            commands::compare::CompareOutcome::Identical => Ok(()),
+            commands::compare::CompareOutcome::Different => std::process::exit(1),
         },
         Cmd::Mcp { font_dir, root } => commands::mcp::run(font_dir, root),
         Cmd::Serve {
@@ -364,7 +434,10 @@ fn real_main() -> anyhow::Result<()> {
         }
         Cmd::Fields { file, json } => commands::fields::run(&file, json),
         Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json),
-        Cmd::Styles { file, format } => commands::styles::run(&file, format),
+        Cmd::Styles { file, format, json } => commands::styles::run(
+            &file,
+            if json { hwp_cli::cli::StylesFormat::Json } else { format },
+        ),
         Cmd::Slots {
             file,
             json,

@@ -17,6 +17,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   The `paper-map-v1` JSON binds the proposal to the exact template bytes
   ([#598](https://github.com/STAIxBWLB/agent-hwp/issues/598)).
 
+**Changed**
+
+- ahwp writes human failure diagnostics with an `ahwp:` prefix on stderr. `compare` now exits
+  1 on an operational failure, matching other commands and its existing differences-found exit.
+  Usage errors still exit 2 ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
+
 **Fixed**
 
 - A floating picture that ahwp writes to `.hwp` without a placement (an `edit --seal` stamp, for

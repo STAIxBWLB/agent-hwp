@@ -38,11 +38,17 @@ fn parse_margin_mm(value: &str) -> Result<f64, String> {
 }
 
 #[derive(Parser)]
-#[command(name = "ahwp", version, about = "HWP/HWPX document toolkit")]
+#[command(name = "ahwp", version, about = "HWP/HWPX document toolkit", styles = crate::terminal_output::clap_styles())]
 pub struct Cli {
     /// Help language (default: from locale, otherwise English). Also settable with HWP_LANG
     #[arg(long, value_enum, global = true)]
     pub lang: Option<LangArg>,
+    /// Color mode for human output
+    #[arg(long, value_enum, global = true, default_value = "auto")]
+    pub color: crate::terminal_output::Color,
+    /// Use ASCII markers in human output
+    #[arg(long, global = true)]
+    pub ascii: bool,
     #[command(subcommand)]
     pub cmd: Cmd,
 }
@@ -86,6 +92,9 @@ pub enum Cmd {
         /// Output format
         #[arg(long, value_enum, default_value = "plain")]
         format: TextFormat,
+        /// Print as JSON
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
         /// Print only the PrvText preview, without parsing the body
         #[arg(long)]
         preview: bool,
@@ -448,6 +457,9 @@ pub enum Cmd {
         /// Report output format (json = machine-readable, for the parity batch runner)
         #[arg(long, value_enum, default_value_t = DiffFormat::Text)]
         format: DiffFormat,
+        /// Print as JSON
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
         /// Compare this raster (e.g. pdftoppm of our PDF) against --ref instead of
         /// rendering the input document; the input path is only recorded in the report
         #[arg(long)]
@@ -456,9 +468,7 @@ pub enum Cmd {
 
     /// Report text and structural differences between two documents, leaving both
     /// untouched (not `diff`, which compares a render against a Hancom reference
-    /// PNG). Exit codes follow diff(1): 0 identical, 1 differences found, 2 the
-    /// run itself failed — this deliberately diverges from `lint`, which always
-    /// exits 0 unless --strict finds an error
+    /// PNG). Exit codes: 0 identical, 1 differences found or comparison failed, 2 usage error
     Compare {
         /// First HWP/HWPX file
         a: PathBuf,
@@ -467,6 +477,9 @@ pub enum Cmd {
         /// Report output format
         #[arg(long, value_enum, default_value_t = CompareFormat::Text)]
         format: CompareFormat,
+        /// Print as JSON
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
         #[command(flatten)]
         password: PasswordArgs,
     },
@@ -500,6 +513,9 @@ pub enum Cmd {
         /// Output format
         #[arg(long, value_enum, default_value = "text")]
         format: StylesFormat,
+        /// Print as JSON
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
     },
 
     /// List `{{name}}` text placeholders (template slots; a name is any text without braces or control characters, padding inside the braces trimmed)

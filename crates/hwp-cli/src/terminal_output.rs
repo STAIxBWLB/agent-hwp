@@ -1,5 +1,8 @@
 //! Presentation policy for the shared CLI output standard v1.
 
+use std::io::{IsTerminal as _, Write as _};
+
+use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
 use clap::ValueEnum;
 
@@ -116,6 +119,61 @@ impl Marker {
     pub const fn text(self, ascii: bool) -> &'static str {
         let (glyph, fallback, _) = self.parts();
         if ascii { fallback } else { glyph }
+    }
+}
+
+
+/// Resolve each stream independently. Machine output overrides all other color settings.
+pub struct OutputPolicy {
+    pub ascii: bool,
+    stdout: ColorChoice,
+    stderr: ColorChoice,
+    stderr_tty: bool,
+}
+
+impl OutputPolicy {
+    pub fn new(color: Color, ascii: bool, machine: bool) -> Self {
+        let env = |key: &str| std::env::var(key).ok();
+        let stderr_tty = std::io::stderr().is_terminal();
+        let choice = |tty| {
+            if color.enabled(tty, machine, env) {
+                ColorChoice::Always
+            } else {
+                ColorChoice::Never
+            }
+        };
+        Self {
+            ascii: ascii_markers(ascii, env),
+            stdout: choice(std::io::stdout().is_terminal()),
+            stderr: choice(stderr_tty),
+            stderr_tty,
+        }
+    }
+
+    pub fn print_clap(&self, error: &clap::Error) {
+        let rendered = error.render();
+        if error.use_stderr() {
+            let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+            let _ = write!(stream, "{}", rendered.ansi());
+        } else {
+            let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+            let _ = write!(stream, "{}", rendered.ansi());
+        }
+    }
+
+    pub fn error(&self, what: &str, why: &str, next: Option<&str>) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Error.style();
+        if self.stderr_tty {
+            let marker = Marker::Fail.text(self.ascii);
+            let _ = write!(stream, "{style}{marker}{style:#} ");
+        }
+        let _ = writeln!(stream, "{style}ahwp: {what}:{style:#} {why}");
+        if let Some(next) = next {
+            let accent = Role::Accent.style();
+            let marker = Marker::Next.text(self.ascii);
+            let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
+        }
     }
 }
 
