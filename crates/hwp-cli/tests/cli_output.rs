@@ -374,3 +374,32 @@ fn validate_reports_a_localized_status_and_summary() {
     }
     std::fs::remove_file(input).unwrap();
 }
+
+#[test]
+fn paper_inspect_lists_roles_and_confidence_in_both_languages() {
+    let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/samples/journal-template.hwp");
+    for (lang, title, heading, confidence, summary) in [
+        (
+            "en",
+            "Paper style map",
+            "CONFIDENCE",
+            "High",
+            "Missing roles: 0",
+        ),
+        ("ko", "논문 스타일 맵", "신뢰도", "높음", "미지정 역할: 0"),
+    ] {
+        let report = stdout(
+            command()
+                .args(["--lang", lang, "--color=never", "paper", "inspect"])
+                .arg(&input)
+                .output()
+                .unwrap(),
+        );
+        assert!(report.starts_with(title), "{report}");
+        assert!(report.contains(heading), "{report}");
+        assert!(report.contains(confidence), "{report}");
+        assert_eq!(report.lines().last(), Some(summary));
+        assert!(report.lines().all(|line| line.width() <= 80));
+    }
+}

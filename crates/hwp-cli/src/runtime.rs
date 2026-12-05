@@ -210,7 +210,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     output,
                     json,
                 },
-        } => commands::paper::run_inspect(&template, output.as_deref(), json),
+        } => commands::paper::run_inspect(&template, output.as_deref(), json, policy),
         Cmd::Info {
             file,
             json,

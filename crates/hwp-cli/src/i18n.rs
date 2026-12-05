@@ -1317,6 +1317,11 @@ mod tests {
 /// Labels shared by the human listings. JSON uses its established schema names.
 #[derive(Clone, Copy)]
 pub enum ReportLabel {
+    PaperStyleMap,
+    Role,
+    Confidence,
+    MissingRoles,
+    SavedPaperStyleMap,
     SkillExport,
     ConvertedDocument,
     RenderedOutput,
@@ -1395,6 +1400,11 @@ pub enum ReportLabel {
 impl ReportLabel {
     pub fn text(self, lang: Lang) -> &'static str {
         let (en, ko) = match self {
+            Self::PaperStyleMap => ("Paper style map", "논문 스타일 맵"),
+            Self::Role => ("ROLE", "역할"),
+            Self::Confidence => ("CONFIDENCE", "신뢰도"),
+            Self::MissingRoles => ("Missing roles", "미지정 역할"),
+            Self::SavedPaperStyleMap => ("Saved paper style map", "논문 스타일 맵 저장 완료"),
             Self::SkillExport => ("Skill export", "스킬 내보내기"),
             Self::ConvertedDocument => ("Converted document", "문서 변환 완료"),
             Self::RenderedOutput => ("Rendered output", "렌더 출력 저장 완료"),
