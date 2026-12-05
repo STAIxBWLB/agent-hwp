@@ -110,6 +110,9 @@ fn translate(command: Command, path: &str) -> Command {
         let Some(text) = lookup(path, &id) else {
             return arg;
         };
+        if !arg.get_action().takes_values() {
+            return arg.help(text);
+        }
         let mut help = text.to_owned();
         let values = arg.get_possible_values();
         if !arg.is_hide_possible_values_set() && !values.is_empty() {
