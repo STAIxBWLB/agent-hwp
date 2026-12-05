@@ -2837,10 +2837,17 @@ struct CellFragmentCapacity {
 /// emitter's greedy fragment packing.
 fn cached_cell_split_plan(
     cell: &hwp_model::Cell,
+    render_lines: Option<&[Vec<hwp_model::LineSeg>]>,
     measured_content_h: f32,
     capacity: CellFragmentCapacity,
     fragment_margin_v: f32,
 ) -> Option<CellSplitPlan> {
+    let lines_for = |index: usize| {
+        render_lines.map_or_else(
+            || cell.paragraphs[index].line_segs.as_slice(),
+            |lines| lines[index].as_slice(),
+        )
+    };
     let para_count = cell.paragraphs.len();
     let mut first_v = vec![0i32];
     let mut max_end = vec![0i32];
@@ -2858,7 +2865,7 @@ fn cached_cell_split_plan(
             .rev()
             .find_map(|(para_index, para)| {
                 let wchar_len = para.wchar_len();
-                para.line_segs
+                lines_for(para_index)
                     .iter()
                     .rposition(|seg| seg.text_start < wchar_len)
                     .map(|seg_index| (para_index, seg_index))
@@ -2869,7 +2876,8 @@ fn cached_cell_split_plan(
     let mut capacity_left = current_capacity;
 
     for (para_index, para) in cell.paragraphs.iter().enumerate() {
-        if para.line_segs.is_empty() {
+        let lines = lines_for(para_index);
+        if lines.is_empty() {
             // Empty paragraphs are harmless; text without cached geometry is
             // not, because it could cross the required split.
             if !para.chars.is_empty() {
@@ -2878,17 +2886,15 @@ fn cached_cell_split_plan(
             continue;
         }
         let wchar_len = para.wchar_len();
-        if para
-            .line_segs
+        if lines
             .iter()
             .any(|seg| seg.text_start > wchar_len || seg.line_height <= 0 || seg.v_pos < 0)
         {
             return None;
         }
 
-        for (seg_index, seg) in para.line_segs.iter().enumerate() {
-            let line_end = para
-                .line_segs
+        for (seg_index, seg) in lines.iter().enumerate() {
+            let line_end = lines
                 .get(seg_index + 1)
                 .map_or(wchar_len, |next| next.text_start);
             if line_end <= seg.text_start {
@@ -2984,7 +2990,8 @@ fn cached_cell_split_plan(
         .collect::<Vec<_>>();
     current = 0;
     for (para_index, para) in cell.paragraphs.iter().enumerate() {
-        if para.line_segs.is_empty() {
+        let lines = lines_for(para_index);
+        if lines.is_empty() {
             // A control-only paragraph has no line boundary of its own. It is
             // attached to the current cached group so nested tables/images
             // are emitted once without inventing a page split. A paragraph
@@ -2996,9 +3003,8 @@ fn cached_cell_split_plan(
             continue;
         }
         let wchar_len = para.wchar_len();
-        for (seg_index, seg) in para.line_segs.iter().enumerate() {
-            let line_end = para
-                .line_segs
+        for (seg_index, seg) in lines.iter().enumerate() {
+            let line_end = lines
                 .get(seg_index + 1)
                 .map_or(wchar_len, |next| next.text_start);
             if line_end <= seg.text_start {
@@ -6121,6 +6127,24 @@ fn layout_table_cell_fragments<'s>(
     let header_height: f32 = row_h[..header_rows].iter().sum();
 
     let rows = row_h.len();
+    // The #689 probe measured one floating, over-height CELL row with one
+    // top-aligned cell. Its source has only text paragraphs and note anchors.
+    let render_lines = if rows == 1
+        && table.cols == 1
+        && row_h[0] > body_bottom - body_top + 0.5
+        && table.caption.is_none()
+        && let [cell] = table.cells.as_slice()
+        && cell.row == 0
+        && cell.col == 0
+        && cell.row_span == 1
+        && cell.col_span == 1
+        && cell.vert_align() == 0
+    {
+        let (ml, mr, _, _) = cell_margins(table, cell);
+        cacheless_cell_fragment_lines(store, doc, cell, (col_w[0] - ml - mr).max(4.0), warnings)
+    } else {
+        None
+    };
     let mut cell_plans: Vec<Option<CellSplitPlan>> = vec![None; table.cells.len()];
     let mut row_group_counts = vec![1usize; rows];
     let mut found_cached_split = false;
@@ -6245,7 +6269,12 @@ fn layout_table_cell_fragments<'s>(
             }
             let Some(mut plan) = cached_cell_split_plan(
                 cell,
-                measured,
+                render_lines.as_deref(),
+                if render_lines.is_some() {
+                    0.0
+                } else {
+                    measured
+                },
                 CellFragmentCapacity {
                     current: remaining_height - mt - mb,
                     fresh_first: fresh_first_height - mt - mb,
@@ -6651,6 +6680,7 @@ fn layout_table_cell_fragments<'s>(
                     cell_height,
                     content_h_by_cell.get(cell_index).copied().unwrap_or(0.0),
                     selections,
+                    render_lines.as_deref(),
                     v_origin,
                     group_count == 1 || group_index == 0,
                     group_count == 1 || group_index + 1 == group_count,
@@ -6696,6 +6726,7 @@ fn draw_table_cell_fragment(
     ch: f32,
     measured_content_h: f32,
     selections: Vec<BoxParaSelection>,
+    render_lines: Option<&[Vec<hwp_model::LineSeg>]>,
     v_origin: i32,
     first_fragment: bool,
     last_fragment: bool,
@@ -6765,7 +6796,7 @@ fn draw_table_cell_fragment(
             None,
             BoxTextKind::Cell,
             false,
-            None,
+            render_lines,
             notes,
             None,
         );
@@ -7043,6 +7074,38 @@ fn compute_cell_render_linesegs(
     let right = shape.map_or(0, |shape| shape.margin_right.max(0) / 2);
     let width = width.saturating_sub(left).saturating_sub(right).max(1);
     crate::lineseg::compute_box_linesegs(store, doc, para, width, v, warnings)
+}
+
+/// Project only the single-line cell paragraphs measured in the Hancom #689
+/// resaves. They advance by before-space, the stored line advance and after-space.
+fn cacheless_cell_fragment_lines(
+    store: &mut FontStore,
+    doc: &Document,
+    cell: &hwp_model::Cell,
+    width: f32,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<Vec<Vec<hwp_model::LineSeg>>> {
+    if cell.paragraphs.iter().any(|para| {
+        para.chars.is_empty()
+            || !para.line_segs.is_empty()
+            || para.controls.iter().any(|control| {
+                !matches!(control, Control::Generic(g) if matches!(&g.ctrl_id, b"fn  " | b"en  "))
+            })
+    }) {
+        return None;
+    }
+    let width = (width * 100.0).round() as i32;
+    let mut v = 0i32;
+    cell.paragraphs
+        .iter()
+        .map(|para| {
+            let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+            v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_top.max(0) / 2));
+            let lines = compute_cell_render_linesegs(store, doc, para, width, &mut v, warnings);
+            v = v.saturating_add(shape.map_or(0, |shape| shape.spacing_bottom.max(0) / 2));
+            (lines.len() == 1).then_some(lines)
+        })
+        .collect()
 }
 
 /// Iterator form of `layout_box_paragraphs`; it also accepts a column fragment.
@@ -12197,6 +12260,7 @@ mod cell_split_plan_tests {
 
         let plan = cached_cell_split_plan(
             &cell,
+            None,
             0.0,
             CellFragmentCapacity {
                 current: 634.82,

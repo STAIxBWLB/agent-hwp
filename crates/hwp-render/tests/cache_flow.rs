@@ -93,6 +93,52 @@ fn rectangles(list: &DisplayList, color: u32) -> Vec<(f32, f32, f32, f32)> {
 }
 
 #[test]
+fn cacheless_single_cell_row_splits_at_rendered_line_boundaries() {
+    const FILL: u32 = 0x0074_1209;
+    let mut doc = hwp_convert::from_markdown("Anchor");
+    let fill = add_fill(&mut doc, FILL);
+    let mut cell_line = paragraph(&doc);
+    cell_line.chars = vec![hwp_model::HwpChar::Text('X')];
+    let shape = &mut doc.header.para_shapes[cell_line.para_shape.0 as usize];
+    shape.spacing_top = 600;
+    shape.spacing_bottom = 300;
+    let mut floating = table(vec![cell_line; 65], fill, 2100);
+    floating.attr = 2; // CELL page breaks.
+    let host = &mut doc.sections[0].paragraphs[0];
+    host.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"tbl ",
+        payload: vec![0; 12],
+        ctrl_index: Some(host.controls.len() as u32),
+    });
+    host.controls.push(Control::Table(floating));
+
+    let mut store = FontStore::new_isolated();
+    let mut issues = RenderIssueAccumulator::new();
+    let display = hwp_render::layout::layout_document(&doc, &mut store, &mut issues);
+    let fragment_pages = display
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(_, page)| {
+            page.items
+                .iter()
+                .any(|item| matches!(item, Item::Rect { fill: FILL, .. }))
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    assert!(
+        fragment_pages.len() > 1,
+        "the over-height cacheless cell must draw a fragment on more than one page: {fragment_pages:?}"
+    );
+    assert!(issues.finish().issues.iter().all(|issue| !matches!(
+        issue.code,
+        hwp_render::RenderIssueCode::TableCellFragmentationIncomplete
+            | hwp_render::RenderIssueCode::TableRowTooTallClipped
+    )));
+}
+
+#[test]
 fn floating_table_in_another_section_does_not_change_inline_caches() {
     let mut source = hwp_convert::from_markdown("Anchor\n\nFollowing paragraph\n");
     let fill = add_fill(&mut source, 0x0012_3456);

@@ -26,6 +26,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Honor a paragraph's explicit page break when the preceding paragraph opened the current page
   through its saved line cache ([#698](https://github.com/STAIxBWLB/agent-hwp/issues/698)).
 
+- Split an over-height floating CELL table with one cacheless, top-aligned cell of single-line
+  paragraphs across pages, retaining its note anchors
+  ([#689](https://github.com/STAIxBWLB/agent-hwp/issues/689)).
+
 ## [2.4.0]
 
 **Compatibility**
