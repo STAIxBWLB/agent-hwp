@@ -37,6 +37,19 @@ fn run(args: &[&str]) -> std::process::Output {
     out
 }
 
+fn assert_table_counts(path: &Path, inline: usize, floating: usize) {
+    let info = run(&["info", path.to_str().unwrap(), "--body-stats", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(
+        report["body"],
+        serde_json::json!({
+            "tables": inline + floating,
+            "tables_inline": inline,
+            "tables_floating": floating,
+        })
+    );
+}
+
 fn section_xml(path: &Path) -> String {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
     let mut buf = String::new();
@@ -173,12 +186,7 @@ fn edit_전체_부유_전환_검증_텍스트_불변() {
     let after = hwp().arg("cat").arg(&out).output().unwrap().stdout;
     assert_eq!(before, after, "텍스트 추출 동일");
     // 표 10개 모두 부유 — info --body-stats 요약으로 확인.
-    let info = run(&["info", out.to_str().unwrap(), "--body-stats"]);
-    let stdout = String::from_utf8_lossy(&info.stdout);
-    assert!(
-        stdout.contains("표:     10개 (인라인 0, 부유 10)"),
-        "info --body-stats: {stdout}"
-    );
+    assert_table_counts(&out, 0, 10);
 }
 
 #[test]
@@ -195,12 +203,7 @@ fn edit_한_표만_전환() {
         "--table",
         "9",
     ]);
-    let info = run(&["info", out.to_str().unwrap(), "--body-stats"]);
-    let stdout = String::from_utf8_lossy(&info.stdout);
-    assert!(
-        stdout.contains("표:     10개 (인라인 6, 부유 4)"),
-        "info --body-stats: {stdout}"
-    );
+    assert_table_counts(&out, 6, 4);
 }
 
 #[test]
@@ -247,12 +250,7 @@ fn edit_ops_json으로_전환() {
         "--ops",
         ops.to_str().unwrap(),
     ]);
-    let info = run(&["info", out.to_str().unwrap(), "--body-stats"]);
-    let stdout = String::from_utf8_lossy(&info.stdout);
-    assert!(
-        stdout.contains("표:     10개 (인라인 6, 부유 4)"),
-        "info --body-stats: {stdout}"
-    );
+    assert_table_counts(&out, 6, 4);
 }
 
 #[test]
