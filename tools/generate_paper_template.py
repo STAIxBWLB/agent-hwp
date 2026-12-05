@@ -125,7 +125,7 @@ def specification():
         paragraph("Body", "풍속은 m/s로 기록한다. 시간 창의 시작과 끝을 고정해 표의 수치와 그림의 점을 직접 대조할 수 있도록 하였다."),
         paragraph("Heading1", "2. 자료와 방법"),
         paragraph("Heading2", "2.1 예시 관측값"),
-        paragraph("Caption Table", "<표 1> 가상 관측 지점 · <Table 1> Fictional observations"),
+        paragraph("Caption Table", "<표 1> 관측값 · <Table 1> Readings"),
         {"type": "table", "width_mm": 78, "columns": [{"width_mm": 26}] * 3, "rows": rows},
         paragraph("Body", "표의 각 칸은 하나의 시간 창을 나타낸다. 지점 A와 B의 오후 관측값은 이 예에서 오전보다 높다."),
         paragraph("Heading2", "2.2 요약량 정의"),
@@ -162,10 +162,16 @@ def specification():
         },
         "styles": styles,
         "sections": [{
-            "header": {"default": [
-                paragraph(None, "모형학술연구지 · Journal of Model Studies"),
-                paragraph(None, "Vol. {{volume}}, No. {{number}}, pp. {{pages}} · ISSN {{issn}} · DOI {{DOI}}"),
-            ]},
+            "header": {"default": [{
+                "type": "paragraph",
+                "runs": [{
+                    "type": "text",
+                    "font_family": "함초롬바탕",
+                    "font_size_pt": 8,
+                    "text": ("모형학술연구지 · Journal of Model Studies | Vol {{volume}} No {{number}} "
+                             "pp {{pages}} | ISSN {{issn}} | DOI {{DOI}}"),
+                }],
+            }]},
             "page_number": {"position": "bottom_center"},
             "blocks": front + body,
         }],
@@ -230,7 +236,10 @@ def finish_document(doc, note_doc):
     header["styles"] = [styles[i] for i in retained]
     for para in all_paras:
         para["style"] = remap[para["style"]]
-        para["line_segs"] = []
+        # Preserve the authored caption's single-line metrics, to be moved
+        # into its own cell-local line box when writing the raw caption list.
+        if not text_of(para).startswith("<표 1>"):
+            para["line_segs"] = []
     for style in header["styles"]:
         style["next_style"] = remap.get(style["next_style"], 0)
         style["english_name"] = english_names.get(style["name"], style["english_name"])
@@ -257,25 +266,6 @@ def finish_document(doc, note_doc):
         "ctrl_id": ctrl_id, "data": data, "paragraph_lists": [], "extras": [],
         "column_def": {"count": 2, "kind": 0, "direction": 0, "same_width": True, "gap": 2268},
     }})
-
-    # Bind the hand-typed caption to the inline table so Hancom moves both
-    # together at a column boundary.
-    table_index, table = next(
-        (index, ctrl["Table"])
-        for index, para in enumerate(body)
-        for ctrl in para["controls"]
-        if "Table" in ctrl
-    )
-    table_caption = body.pop(table_index - 1)
-    assert text_of(table_caption).startswith("<표 1>")
-    table["caption"] = {
-        "side": "Top",
-        "direction": "Horizontal",
-        "gap": 300,
-        "width": None,
-        "last_width": sum(cell["width"] for cell in table["cells"] if cell["row"] == 0),
-        "paragraphs": [table_caption],
-    }
 
     # Keep the picture inline, and reserve its full image height in the line
     # it occupies. HWP5 object common properties (table 70), bit 2, controls
@@ -307,6 +297,80 @@ def finish_document(doc, note_doc):
     dest["controls"].append(control)
 
 
+def opaque(record):
+    return {
+        "tag": int(record["tag"], 16),
+        "data": record["data_hex"],
+        "children": [opaque(child) for child in record["children"]],
+    }
+
+
+def attach_top_caption(doc, records, caption_records):
+    """Move the authored caption into the measured native inline-table list."""
+    paragraphs = doc["sections"][0]["paragraphs"]
+    assert len(paragraphs) == len(records)
+    caption_index = next(i for i, p in enumerate(paragraphs) if text_of(p).startswith("<표 1>"))
+    table_para = paragraphs[caption_index + 1]
+    table_index, = [i for i, control in enumerate(table_para["controls"]) if "Table" in control]
+    raw_table, = [
+        child for child in records[caption_index + 1]["children"]
+        if child["tag"] == "0x047" and bytes.fromhex(child["data_hex"]).startswith(b" lbt")
+    ]
+    caption_para = opaque(records[caption_index])
+    assert caption_para["tag"] == 66
+
+    # In the #598 genuine Top inline caption, the final caption paragraph
+    # has one line and bit 31 set in its WCHAR count. Keep the authored
+    # text, control mask, style and shape references.
+    header = bytearray.fromhex(caption_para["data"])
+    nchars, = struct.unpack_from("<I", header)
+    struct.pack_into("<I", header, 0, nchars | (1 << 31))
+    struct.pack_into("<H", header, 16, 1)
+    caption_para["data"] = header.hex()
+    # Compose the same label in its 78 mm line box to obtain authored
+    # metrics. Native rewrites can leave modified paragraphs cacheless.
+    label_text = next(child["data"] for child in caption_para["children"] if child["tag"] == 67)
+    authored_label, = [
+        record for record in caption_records
+        if any(child["tag"] == "0x043" and child["data_hex"] == label_text
+               for child in record["children"])
+    ]
+    authored_line, = [child for child in authored_label["children"] if child["tag"] == "0x045"]
+    line = opaque(authored_line)
+    metrics = bytearray.fromhex(line["data"])
+    assert len(metrics) == 36 and struct.unpack_from("<I", metrics)[0] == 0
+    caption_para["children"] = [child for child in caption_para["children"] if child["tag"] != 69]
+    caption_para["children"].append(line)
+
+    common = bytearray.fromhex(raw_table["data_hex"])[4:]
+    table_width, = struct.unpack_from("<i", common, 12)
+    # The matching Hancom Top inline common attribute has its caption bit
+    # set and COLUMN horizontal relation. Positions, sizes and IDs belong
+    # to this table and are left in place.
+    struct.pack_into("<I", common, 0, 0x282A2211)
+    # The measured caption line is relative to the table, with a local
+    # y origin of zero and a line width equal to the table width.
+    struct.pack_into("<i", metrics, 4, 0)
+    struct.pack_into("<ii", metrics, 24, 0, table_width)
+    line["data"] = metrics.hex()
+
+    # Top inline LIST_HEADER from the genuine one-paragraph case: flags 2,
+    # explicit 30 mm width and 3 mm gap, object width, eight reserved zeros.
+    caption_list = struct.pack("<iIIiHi", 1, 0, 2, 8504, 850, table_width) + bytes(8)
+    table_para["controls"][table_index] = {"Generic": {
+        "ctrl_id": list(b"tbl "),
+        "data": common.hex(),
+        "paragraph_lists": [],
+        "extras": [],
+        "raw_children": [
+            {"tag": 72, "data": caption_list.hex(), "children": []},
+            caption_para,
+            *(opaque(child) for child in raw_table["children"]),
+        ],
+    }}
+    del paragraphs[caption_index]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ahwp", default="ahwp")
@@ -320,7 +384,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ahwp-journal-template-") as work:
         root = Path(work)
         spec = root / "journal.json"
-        spec.write_text(json.dumps(specification(), ensure_ascii=False), encoding="utf-8")
+        journal_spec = specification()
+        spec.write_text(json.dumps(journal_spec, ensure_ascii=False), encoding="utf-8")
         figure_png(root / "figure.png")
         run("compose", spec, "-o", root / "base.hwpx")
         run("convert", root / "base.hwpx", "--to", "json", "--embed-bin", "-o", root / "base.json")
@@ -337,6 +402,31 @@ def main():
         doc = json.loads((root / "native.json").read_bytes())
         finish_document(doc, json.loads((root / "note.json").read_bytes()))
         authored = root / "authored.json"
+        authored.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        stage = root / "staged.hwp"
+        run("new", "--from", authored, "-o", stage)
+        stage_ir = root / "staged.json"
+        run("convert", stage, "--to", "json", "--embed-bin", "-o", stage_ir)
+        def dump_body(path):
+            dumped = subprocess.check_output([
+                args.ahwp, "dump", str(path), "--stream", "BodyText/Section0", "--raw", "--json",
+            ])
+            return json.loads(dumped)["streams"][0]["records"]
+
+        doc = json.loads(stage_ir.read_bytes())
+        label = next(text_of(para).strip() for para in doc["sections"][0]["paragraphs"]
+                     if text_of(para).startswith("<표 1>"))
+        label_spec = root / "caption.json"
+        label_style = LABELS["Caption Table"]
+        label_spec.write_text(json.dumps({
+            "version": "1.0",
+            "page": {"width_mm": 100, "margin_left_mm": 11, "margin_right_mm": 11},
+            "styles": {label_style: journal_spec["styles"][label_style]},
+            "sections": [{"blocks": [paragraph("Caption Table", label)]}],
+        }, ensure_ascii=False), encoding="utf-8")
+        label_hwp = root / "caption.hwp"
+        run("compose", label_spec, "-o", label_hwp)
+        attach_top_caption(doc, dump_body(stage), dump_body(label_hwp))
         authored.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         run("new", "--from", authored, "-o", args.output)
         run("validate", args.output)
