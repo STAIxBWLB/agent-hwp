@@ -100,6 +100,12 @@ fn default_and_unmeasured_note_settings_keep_the_default_shapes() {
             .any(|w| w.contains("footNotePr") && w.contains("ROMAN_CAPITAL")),
         "an unmeasured type is reported: {warnings:?}"
     );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("HWPX로 저장하거나 지원하는 값으로 설정을 변경하세요")),
+        "the report gives a next step: {warnings:?}"
+    );
 }
 
 const ROMAN: [u8; 10] = [0x03, 0x10, 0, 0, 0, 0, 0x28, 0, 0x29, 0];
