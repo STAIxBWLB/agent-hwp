@@ -2447,6 +2447,9 @@ fn layout_document_pages(
                         rec.resolve(&pages);
                         return DisplayList { pages };
                     }
+                    // #738 D1: a crossing table's continuation, queued for the page after the
+                    // last body page, lands on this endnote page, the immediate next one.
+                    flush_layers(&mut page, &mut layers, rec);
                     content_bottom = body_top;
                     page_limit = body_bottom;
                 }
@@ -2538,11 +2541,31 @@ struct PageLayers {
 struct LayerEntry {
     items: Vec<Item>,
     owner: Option<usize>,
+    /// Inner spans' ranges within `items` (uid, start, end): a #738 crossing table's cells and
+    /// cell paragraphs, attached with the entry when it is placed.
+    nested: Vec<(usize, usize, usize)>,
+}
+
+impl LayerEntry {
+    /// Attributes the entry placed at `at` on the page being filled.
+    fn attach(&self, rec: &mut SegmentRecorder, owner: Option<usize>, at: usize) {
+        rec.items_attached(owner, at, self.items.len());
+        for &(uid, start, end) in &self.nested {
+            let end = end.min(self.items.len());
+            if end > start {
+                rec.items_attached(Some(uid), at + start, end - start);
+            }
+        }
+    }
 }
 
 impl PageLayers {
     fn push(&mut self, layer: crate::gso::Layer, items: Vec<Item>, owner: Option<usize>) {
-        let entry = LayerEntry { items, owner };
+        let entry = LayerEntry {
+            items,
+            owner,
+            nested: Vec::new(),
+        };
         match layer {
             crate::gso::Layer::Front => self.front.push(entry),
             crate::gso::Layer::Behind => self.behind.push(entry),
@@ -2571,7 +2594,10 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
     let carry = std::mem::take(&mut layers.carry);
     flush_page_layers(page, layers, rec);
     for (layer, entry) in carry {
-        layers.push(layer, entry.items, entry.owner);
+        match layer {
+            crate::gso::Layer::Front => layers.front.push(entry),
+            crate::gso::Layer::Behind => layers.behind.push(entry),
+        }
     }
 }
 
@@ -2620,26 +2646,31 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         }
         let mut at = head.len();
         let mut entries = Vec::with_capacity(behind.len());
-        for entry in behind {
+        for mut entry in behind {
             let count = entry.items.len();
-            entries.push((entry.owner, at, count));
-            head.extend(entry.items);
+            head.append(&mut entry.items);
+            entries.push((entry, at, count));
             at += count;
         }
         head.extend(rest);
         page.items = head;
-        for (owner, at, count) in entries {
-            rec.items_attached(owner, at, count);
+        for (entry, at, count) in entries {
+            rec.items_attached(entry.owner, at, count);
+            for &(uid, start, end) in &entry.nested {
+                let end = end.min(count);
+                if end > start {
+                    rec.items_attached(Some(uid), at + start, end - start);
+                }
+            }
         }
     }
     // Body content ends here: front items and everything after them are outside the open
     // spans' ranges, and each front object is attributed to its own paragraph instead.
     rec.content_end(page);
-    for entry in layers.front.drain(..) {
+    for mut entry in layers.front.drain(..) {
         let at = page.items.len();
-        let count = entry.items.len();
-        page.items.extend(entry.items);
-        rec.items_attached(entry.owner, at, count);
+        entry.attach(rec, entry.owner, at);
+        page.items.append(&mut entry.items);
     }
 }
 
@@ -2742,6 +2773,7 @@ impl TableSplitCtx<'_, '_> {
         rec: &mut SegmentRecorder,
     ) -> bool {
         if self.detached {
+            rec.page_pushed();
             let next = PageList {
                 width_pt: page.width_pt,
                 height_pt: page.height_pt,
@@ -4151,7 +4183,12 @@ fn b23_crossing_plan<'s>(
     Some(CrossingPlan {
         kind,
         origin: (gx, gy),
-        rest: (body_left + body_width - plan.frames.column.1, body_top),
+        // X1-X8: the piece keeps its horizontal offset from the column edge (right column 309.0,
+        // piece 319.0) but starts at the body top, without the vertical offset (99.0).
+        rest: (
+            body_left + body_width - plan.frames.column.1 + (gx - plan.frames.column.0),
+            body_top,
+        ),
         body_bottom,
         layer: plan.layer,
     })
@@ -4159,8 +4196,10 @@ fn b23_crossing_plan<'s>(
 
 /// Lays out a #738 crossing table: the piece on the anchor page goes to `page`, and the
 /// continuation waits in `ctx.layers` for the next page. The pieces come from the CELL fragment
-/// planner run on scratch pages (`TableSplitCtx::detached`); a plan it does not cut into
-/// exactly two pieces returns false and places nothing, so the section keeps the fallback.
+/// planner run on scratch pages (`TableSplitCtx::detached`) with a forked recorder, whose cell
+/// and cell-paragraph spans [`SegmentRecorder::absorb`] takes back. A plan the planner does not
+/// cut into exactly two pieces, or whose first piece does not reach the body bottom (D2), returns
+/// false and places nothing, so the section keeps the fallback.
 #[allow(clippy::too_many_arguments)]
 fn place_b23_crossing<'s>(
     doc: &Document,
@@ -4174,13 +4213,12 @@ fn place_b23_crossing<'s>(
     rec: &mut SegmentRecorder,
     notes: &'s [Note<'s>],
 ) -> bool {
-    let blank = || PageList {
+    let mut scratch = PageList {
         width_pt: page.width_pt,
         height_pt: page.height_pt,
         items: Vec::new(),
     };
-    let mut scratch = blank();
-    let mut scratch_rec = SegmentRecorder::disabled();
+    let mut fork = rec.fork();
     let (first, rest) = match plan.kind {
         CrossingKind::Whole => {
             layout_table(
@@ -4195,14 +4233,14 @@ fn place_b23_crossing<'s>(
                 None,
                 None,
                 warnings,
-                &mut scratch_rec,
+                &mut fork,
                 false,
                 notes,
                 &mut Vec::new(),
                 &[],
                 None,
             );
-            (Vec::new(), scratch.items)
+            (None, scratch.items)
         }
         CrossingKind::Split => {
             let mut pieces = Vec::new();
@@ -4240,14 +4278,23 @@ fn place_b23_crossing<'s>(
                 None,
                 Some(&mut scratch_ctx),
                 warnings,
-                &mut scratch_rec,
+                &mut fork,
                 false,
                 notes,
                 &mut Vec::new(),
                 &[],
                 None,
             );
-            if !split || whole || pieces.len() != 1 {
+            // D2: the measured first piece ends at the body bottom (X2 755.5, X8 755.5).
+            let reaches_bottom = pieces.first().is_some_and(|piece| {
+                piece
+                    .items
+                    .iter()
+                    .filter_map(item_bottom)
+                    .fold(f32::NEG_INFINITY, f32::max)
+                    >= plan.body_bottom - 0.5
+            });
+            if !split || whole || pieces.len() != 1 || !reaches_bottom {
                 return false;
             }
             let dx = plan.rest.0 - plan.origin.0;
@@ -4256,18 +4303,41 @@ fn place_b23_crossing<'s>(
                 .into_iter()
                 .map(|item| translate_item(item, dx, 0.0))
                 .collect();
-            (pieces.remove(0).items, rest)
+            (Some(pieces.remove(0).items), rest)
         }
     };
-    page.items.extend(first);
+    let rest: Vec<Item> = rest;
+    let offset = page.items.len();
+    let placed = first.as_ref().map(|items| (offset, items.len()));
+    let rest_page = usize::from(placed.is_some());
+    let nested = rec.absorb(fork, placed, (rest_page, rest.len()));
+    if let Some(items) = first {
+        page.items.extend(items);
+    }
     ctx.layers.carry.push((
         plan.layer,
         LayerEntry {
             items: rest,
             owner: rec.current_owner(),
+            nested,
         },
     ));
     true
+}
+
+/// The lowest y an item draws to, for the fills and strokes a table piece is made of.
+fn item_bottom(item: &Item) -> Option<f32> {
+    match item {
+        Item::Rect { y, h, .. } => Some(y + h),
+        Item::Path { commands, .. } => commands
+            .iter()
+            .filter_map(|c| match c {
+                PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => Some(*y),
+                _ => None,
+            })
+            .reduce(f32::max),
+        _ => None,
+    }
 }
 
 /// The anchor a flowing top-level table gives its cells (phase B, row Q7), decided once before
@@ -4488,9 +4558,11 @@ fn layout_para_objects<'s>(
                 .iter()
                 .enumerate()
                 .map(|(index, control)| match control {
+                    // Notes inside a crossing table are not measured, so it keeps the fallback.
                     Control::Table(table)
                         if crate::gso::b23_table_candidate(para, index, a.scope())
-                            && b23_origins[index].is_none() =>
+                            && b23_origins[index].is_none()
+                            && footnote::object_footnotes(notes, control).next().is_none() =>
                     {
                         b23_crossing_plan(
                             doc,

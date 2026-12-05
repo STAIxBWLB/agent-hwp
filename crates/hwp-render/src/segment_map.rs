@@ -335,6 +335,102 @@ impl SegmentRecorder {
         }
     }
 
+    /// A recorder for a scratch layout whose items the caller moves itself (#738: a
+    /// switched-body crossing table cut into pieces on scratch pages). It shares this
+    /// recorder's open spans and uid counter, so the spans it closes name their real parents;
+    /// [`Self::absorb`] takes them back. Disabled when this recorder is.
+    pub(crate) fn fork(&self) -> Self {
+        let mut fork = Self::disabled();
+        if !self.enabled {
+            return fork;
+        }
+        fork.enabled = true;
+        fork.para_path = self.para_path.clone();
+        fork.open = self
+            .open
+            .iter()
+            .map(|open| OpenSpan {
+                uid: open.uid,
+                kind: open.kind,
+                id: open.id.clone(),
+                path: open.path.clone(),
+                start_page: 0,
+                start_item: 0,
+                chars_from: 0,
+                parent: open.parent,
+                dropped: open.dropped,
+            })
+            .collect();
+        fork.next_uid = self.next_uid;
+        fork
+    }
+
+    /// Takes back the spans a [`Self::fork`] closed. `first` places the fork's page 0 on the
+    /// page being filled: its items were appended at `offset`, `len` of them. The fork's page
+    /// `rest_page`, `rest_len` items, was set aside as one block for a later page; the returned (uid, start, end)
+    /// ranges index that block, for [`Self::items_attached`] once it is placed. A span with no
+    /// item on the page being filled keeps an empty range there, so its row comes from the
+    /// attached block alone.
+    pub(crate) fn absorb(
+        &mut self,
+        fork: Self,
+        first: Option<(usize, usize)>,
+        (rest_page, rest_len): (usize, usize),
+    ) -> Vec<(usize, usize, usize)> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        self.next_uid = self.next_uid.max(fork.next_uid);
+        self.map.truncated |= fork.map.truncated;
+        let mut later = Vec::new();
+        for span in fork.spans {
+            let on = |page: usize, len: usize| {
+                if span.start_page > page || span.end_page < page {
+                    return (0, 0);
+                }
+                let a = if span.start_page == page {
+                    span.start_item
+                } else {
+                    0
+                };
+                let b = if span.end_page == page {
+                    span.end_item
+                } else {
+                    len
+                };
+                (a, b.max(a))
+            };
+            let (offset, len) = first.unwrap_or((0, 0));
+            let (a, b) = if first.is_some() { on(0, len) } else { (0, 0) };
+            let (ra, rb) = on(rest_page, rest_len);
+            if rb > ra {
+                later.push((span.uid, ra, rb));
+            }
+            if self.full() {
+                self.map.truncated = true;
+                continue;
+            }
+            let chars_from = if first.is_some() && span.start_page == 0 {
+                span.chars_from
+            } else {
+                a
+            };
+            self.spans.push(Span {
+                kind: span.kind,
+                id: span.id,
+                start_page: self.page,
+                start_item: offset + a,
+                chars_from: offset + chars_from.clamp(a, b),
+                end_page: self.page,
+                end_item: offset + b,
+                chars: span.chars,
+                uid: span.uid,
+                parent: span.parent,
+            });
+        }
+        later
+    }
+
     /// The innermost open span, which owns items a layout step sets aside now and places
     /// later ([`Self::items_attached`]).
     pub(crate) fn current_owner(&self) -> Option<usize> {
