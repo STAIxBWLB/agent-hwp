@@ -96,6 +96,14 @@ fn collect_in_paragraphs<'a>(
     }
 }
 
+/// Whether any note, footnote or endnote, sits inside the top-level `object`.
+pub fn object_has_notes(notes: &[Note<'_>], object: &Control) -> bool {
+    notes.iter().any(|note| {
+        note.body_object
+            .is_some_and(|owner| std::ptr::eq(owner, object))
+    })
+}
+
 /// Footnotes attached to the top-level object that owns their pagination.
 pub fn object_footnotes<'a, 'n>(
     notes: &'a [Note<'n>],

@@ -211,9 +211,8 @@ struct OpenSpan {
     path: SegmentPath,
     start_page: usize,
     start_item: usize,
-    /// Where source text begins on `start_page`: items before it are a list marker, which is
-    /// drawn but is no character of the paragraph. `start_item` unless told otherwise.
-    chars_from: usize,
+    /// Page and item boundary after each drawn list marker. Markers are geometry only.
+    marker_ends: Vec<(usize, usize)>,
     parent: Option<usize>,
     /// The span cap was already reached when this span opened, so closing it records nothing.
     /// It still occupies the stack, because `end_segment` pops by position.
@@ -226,8 +225,8 @@ struct Span {
     id: String,
     start_page: usize,
     start_item: usize,
-    /// See [`OpenSpan::chars_from`].
-    chars_from: usize,
+    /// See [`OpenSpan::marker_ends`].
+    marker_ends: Vec<(usize, usize)>,
     end_page: usize,
     end_item: usize,
     chars: Option<CharRange>,
@@ -235,6 +234,36 @@ struct Span {
     /// cannot be a span index at recording time; it is resolved through a uid map instead.
     uid: usize,
     parent: Option<usize>,
+}
+
+impl Span {
+    fn source_start(&self, page: usize, start: usize) -> usize {
+        match self
+            .marker_ends
+            .binary_search_by_key(&page, |&(page, _)| page)
+        {
+            Ok(index) => start.max(self.marker_ends[index].1),
+            Err(_) => start,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AttachedItems {
+    owner: usize,
+    page: usize,
+    start: usize,
+    end: usize,
+    /// Source-bearing items only. Ordinary attachments, such as a picture
+    /// and its caption on a body paragraph's paint layer, are geometry only.
+    chars_from: Option<usize>,
+}
+
+/// Scratch spans and ranges owned by the piece waiting for a later page.
+#[derive(Default)]
+pub(crate) struct CarriedSegments {
+    spans: Vec<Span>,
+    attached: Vec<AttachedItems>,
 }
 
 /// Records which source segment produced which display items, as index spans around the
@@ -273,12 +302,11 @@ pub(crate) struct SegmentRecorder {
     /// Ids of paragraphs the envelope always has a segment for (see [`always_has_para_segment`]),
     /// which `finish` keeps one row for even when nothing was measured.
     segmented: std::collections::HashSet<String>,
-    /// Item ranges placed away from their span's contiguous range: (owner span uid, page,
-    /// start, end), in recording order and so in page order. Rule B20 (#633) queues a floating
+    /// Item ranges placed away from their span's contiguous range, in page order. Rule B20 (#633) queues a floating
     /// picture in a paint layer and places it when the page's body content ends, after later
     /// paragraphs or before the first one, so its items cannot sit inside its paragraph's index
     /// span. [`Self::resolve`] adds them to that paragraph's row on that page.
-    attached: Vec<(usize, usize, usize, usize)>,
+    attached: Vec<AttachedItems>,
     /// Spans and attached ranges a per-page update visited, so a test can pin that the update
     /// touches only the current page's tail (#716).
     #[cfg(test)]
@@ -335,6 +363,141 @@ impl SegmentRecorder {
         }
     }
 
+    /// A recorder for a scratch layout whose items the caller moves itself (#738: a
+    /// switched-body crossing table cut into pieces on scratch pages). It shares this
+    /// recorder's open spans and uid counter, so the spans it closes name their real parents;
+    /// [`Self::absorb`] takes them back. Disabled when this recorder is.
+    pub(crate) fn fork(&self) -> Self {
+        let mut fork = Self::disabled();
+        if !self.enabled {
+            return fork;
+        }
+        fork.enabled = true;
+        fork.para_path = self.para_path.clone();
+        fork.open = self
+            .open
+            .iter()
+            .map(|open| OpenSpan {
+                uid: open.uid,
+                kind: open.kind,
+                id: open.id.clone(),
+                path: open.path.clone(),
+                start_page: 0,
+                start_item: 0,
+                marker_ends: Vec::new(),
+                parent: open.parent,
+                dropped: open.dropped,
+            })
+            .collect();
+        fork.next_uid = self.next_uid;
+        fork
+    }
+
+    /// Takes back the first piece of a scratch layout, deferring the other
+    /// piece's spans and attached items until the page that actually receives it.
+    pub(crate) fn absorb(
+        &mut self,
+        fork: Self,
+        first: Option<(usize, usize)>,
+        (rest_page, rest_len): (usize, usize),
+    ) -> CarriedSegments {
+        let mut later = CarriedSegments::default();
+        if !self.enabled {
+            return later;
+        }
+        self.next_uid = self.next_uid.max(fork.next_uid);
+        self.map.truncated |= fork.map.truncated;
+        self.segmented.extend(fork.segmented);
+        for mut span in fork.spans {
+            let Some((offset, len)) = first.filter(|_| span.start_page != rest_page) else {
+                later.spans.push(span);
+                continue;
+            };
+            if self.full() {
+                self.map.truncated = true;
+                continue;
+            }
+            if span.end_page >= rest_page {
+                let end = if span.end_page == rest_page {
+                    span.end_item.min(rest_len)
+                } else {
+                    rest_len
+                };
+                if end > 0 {
+                    later.attached.push(AttachedItems {
+                        owner: span.uid,
+                        page: rest_page,
+                        start: 0,
+                        end,
+                        chars_from: (span.kind == kind::PARA)
+                            .then(|| span.source_start(rest_page, 0).min(end)),
+                    });
+                }
+            }
+            let start = span.start_item.min(len);
+            let end = if span.end_page == 0 {
+                span.end_item.clamp(start, len)
+            } else {
+                len
+            };
+            span.marker_ends.retain_mut(|(page, index)| {
+                if *page != span.start_page {
+                    return false;
+                }
+                *page = self.page;
+                *index = offset + (*index).clamp(start, end);
+                true
+            });
+            span.start_page = self.page;
+            span.end_page = self.page;
+            span.start_item = offset + start;
+            span.end_item = offset + end;
+            self.spans.push(span);
+        }
+        later
+    }
+
+    /// Registers a carried piece after it has reached its actual page. Empty
+    /// spans (including bookmarks) must take that page even without geometry.
+    pub(crate) fn attach_carried(&mut self, carried: CarriedSegments, at: usize, count: usize) {
+        for mut span in carried.spans {
+            if self.full() {
+                self.map.truncated = true;
+                continue;
+            }
+            let start = span.start_item.min(count);
+            let end = span.end_item.clamp(start, count);
+            if end > start {
+                self.attached.push(AttachedItems {
+                    owner: span.uid,
+                    page: self.page,
+                    start: at + start,
+                    end: at + end,
+                    chars_from: (span.kind == kind::PARA)
+                        .then(|| at + span.source_start(span.start_page, start).min(end)),
+                });
+            }
+            span.start_page = self.page;
+            span.end_page = self.page;
+            span.start_item = at + start;
+            span.end_item = at + start;
+            span.marker_ends.clear();
+            self.spans.push(span);
+        }
+        for mut items in carried.attached {
+            let end = items.end.min(count);
+            if end > items.start {
+                items.page = self.page;
+                items.chars_from = items
+                    .chars_from
+                    .map(|index| at + index.clamp(items.start, end));
+                items.start += at;
+                items.end = at + end;
+                self.attached.push(items);
+            }
+        }
+    }
+
     /// The innermost open span, which owns items a layout step sets aside now and places
     /// later ([`Self::items_attached`]).
     pub(crate) fn current_owner(&self) -> Option<usize> {
@@ -350,7 +513,13 @@ impl SegmentRecorder {
     /// when the page's body content ends, so none does).
     pub(crate) fn items_attached(&mut self, owner: Option<usize>, at: usize, count: usize) {
         if let Some(owner) = owner.filter(|_| self.enabled && count > 0) {
-            self.attached.push((owner, self.page, at, at + count));
+            self.attached.push(AttachedItems {
+                owner,
+                page: self.page,
+                start: at,
+                end: at + count,
+                chars_from: None,
+            });
         }
     }
 
@@ -398,7 +567,7 @@ impl SegmentRecorder {
             .chain(
                 self.attached[from..]
                     .iter()
-                    .map(|&(uid, _, lo, hi)| (lo, hi, true, uid)),
+                    .map(|items| (items.start, items.end, true, items.owner)),
             )
             .filter(|&(lo, hi, _, _)| lo < hi)
             .collect();
@@ -438,7 +607,9 @@ impl SegmentRecorder {
         for open in &mut self.open {
             if open.start_page == page {
                 map(&mut open.start_item);
-                map(&mut open.chars_from);
+            }
+            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, _)| *p == page) {
+                map(index);
             }
         }
         let tail = self.page_spans_from();
@@ -447,16 +618,21 @@ impl SegmentRecorder {
         for span in &mut self.spans[tail..] {
             if span.start_page == page {
                 map(&mut span.start_item);
-                map(&mut span.chars_from);
+            }
+            if let Some((_, index)) = span.marker_ends.last_mut().filter(|(p, _)| *p == page) {
+                map(index);
             }
             if span.end_page == page {
                 map(&mut span.end_item);
             }
         }
-        for (_, p, a, b) in &mut self.attached[from..] {
-            debug_assert_eq!(*p, page);
-            map(a);
-            map(b);
+        for items in &mut self.attached[from..] {
+            debug_assert_eq!(items.page, page);
+            map(&mut items.start);
+            map(&mut items.end);
+            if let Some(chars_from) = &mut items.chars_from {
+                map(chars_from);
+            }
         }
     }
 
@@ -473,7 +649,11 @@ impl SegmentRecorder {
     /// The first attached range on the page being filled; they are recorded in page order.
     fn page_attached_from(&self) -> usize {
         let from = self.page_starts.1;
-        debug_assert_eq!(from, self.attached.partition_point(|r| r.1 < self.page));
+        debug_assert_eq!(
+            from,
+            self.attached
+                .partition_point(|items| items.page < self.page)
+        );
         from
     }
 
@@ -516,7 +696,7 @@ impl SegmentRecorder {
             path,
             start_page: self.page,
             start_item: page.items.len(),
-            chars_from: page.items.len(),
+            marker_ends: Vec::new(),
             parent,
             dropped,
         });
@@ -701,7 +881,7 @@ impl SegmentRecorder {
             id: segment_id::control_id(&path, control),
             start_page: self.page,
             start_item: 0,
-            chars_from: 0,
+            marker_ends: Vec::new(),
             end_page: self.page,
             end_item: 0,
             chars: Some(CharRange { start: at, end: at }),
@@ -742,8 +922,7 @@ impl SegmentRecorder {
         }
         let page = self.page;
         let inside = |uid: usize| owner.is_some_and(|owner| uid > owner);
-        // `chars_from` is a start-side index and shifts under the same comparison as
-        // `start_item`.
+        // Marker ends are source-start boundaries and shift like span starts.
         for open in &mut self.open {
             let nested = inside(open.uid);
             if open.start_page == page
@@ -751,10 +930,12 @@ impl SegmentRecorder {
             {
                 open.start_item += count;
             }
-            if open.start_page == page
-                && (open.chars_from > at || (nested && open.chars_from == at))
+            if let Some((_, index)) = open
+                .marker_ends
+                .last_mut()
+                .filter(|(p, index)| *p == page && (*index > at || (nested && *index == at)))
             {
-                open.chars_from += count;
+                *index += count;
             }
         }
         let tail = self.page_spans_from();
@@ -763,17 +944,24 @@ impl SegmentRecorder {
             if span.start_page == page && span.start_item >= at {
                 span.start_item += count;
             }
-            if span.start_page == page && span.chars_from >= at {
-                span.chars_from += count;
+            if let Some((_, index)) = span
+                .marker_ends
+                .last_mut()
+                .filter(|(p, index)| *p == page && *index >= at)
+            {
+                *index += count;
             }
             if span.end_page == page && span.end_item > at {
                 span.end_item += count;
             }
         }
-        for (_, p, a, b) in &mut self.attached[from..] {
-            if *p == page && *a >= at {
-                *a += count;
-                *b += count;
+        for items in &mut self.attached[from..] {
+            if items.page == page && items.start >= at {
+                items.start += count;
+                items.end += count;
+                if let Some(chars_from) = &mut items.chars_from {
+                    *chars_from += count;
+                }
             }
         }
         self.items_attached(owner, at, count);
@@ -784,7 +972,12 @@ impl SegmentRecorder {
     /// source range starts after them. Its box still includes the marker.
     pub(crate) fn marker_drawn(&mut self, page: &PageList) {
         if let Some(open) = self.open.last_mut().filter(|_| self.enabled) {
-            open.chars_from = page.items.len();
+            let end = page.items.len();
+            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, _)| *p == self.page) {
+                *index = end;
+            } else {
+                open.marker_ends.push((self.page, end));
+            }
         }
     }
 
@@ -805,7 +998,7 @@ impl SegmentRecorder {
             id: open.id,
             start_page: open.start_page,
             start_item: open.start_item,
-            chars_from: open.chars_from,
+            marker_ends: open.marker_ends,
             end_page: self.page,
             end_item: page.items.len(),
             chars: None,
@@ -833,20 +1026,23 @@ impl SegmentRecorder {
         }
         let spans = std::mem::take(&mut self.spans);
         // Attached ranges of spans that never closed (an abort) are dropped with them.
-        let mut attached_by_uid: std::collections::HashMap<usize, Vec<(usize, usize, usize)>> =
+        let mut attached_by_uid: std::collections::HashMap<usize, Vec<AttachedItems>> =
             std::collections::HashMap::new();
         self.page_starts = (0, 0);
-        for (owner, page, a, b) in std::mem::take(&mut self.attached) {
-            attached_by_uid.entry(owner).or_default().push((page, a, b));
+        for items in std::mem::take(&mut self.attached) {
+            attached_by_uid.entry(items.owner).or_default().push(items);
         }
         // Every attached range is a hole in whatever span's index range it landed in: it
         // belongs to its owner only, which gets it back below.
         let mut holes: std::collections::HashMap<usize, Vec<(usize, usize)>> =
             std::collections::HashMap::new();
         for ranges in attached_by_uid.values() {
-            for &(page, a, b) in ranges {
-                if a < b {
-                    holes.entry(page).or_default().push((a, b));
+            for items in ranges {
+                if items.start < items.end {
+                    holes
+                        .entry(items.page)
+                        .or_default()
+                        .push((items.start, items.end));
                 }
             }
         }
@@ -881,12 +1077,15 @@ impl SegmentRecorder {
                 children[*parent].push(index);
             }
         }
+        // Attached ranges by owner, kept whole for the character ranges below (#738): a
+        // paragraph's own attached glyphs exclude those its child spans attached.
+        let attached_all = attached_by_uid.clone();
         for (index, span) in spans.iter().enumerate() {
             let mut emitted = false;
             let attached = attached_by_uid.remove(&span.uid).unwrap_or_default();
             let last_page = attached
                 .iter()
-                .map(|&(page, _, _)| page)
+                .map(|items| items.page)
                 .fold(span.end_page, usize::max);
             for page_index in span.start_page..=last_page {
                 let Some(page) = pages.get(page_index) else {
@@ -913,26 +1112,47 @@ impl SegmentRecorder {
                 .min(page.items.len());
                 let hi = if page_index > span.end_page { lo } else { hi };
                 // Rule B20: the span's items placed elsewhere on this page (paint layers).
-                let extra: Vec<(usize, usize)> = attached
+                let extra: Vec<_> = attached
                     .iter()
-                    .filter(|&&(page, _, _)| page == page_index)
-                    .map(|&(_, a, b)| (a.min(page.items.len()), b.min(page.items.len())))
-                    .filter(|&(a, b)| b > a)
+                    .filter(|items| items.page == page_index)
+                    .filter_map(|items| {
+                        let start = items.start.min(page.items.len());
+                        let end = items.end.min(page.items.len());
+                        (end > start).then_some((start, end, items.chars_from))
+                    })
                     .collect();
                 let hi = hi.max(lo);
                 let mut indices: Vec<usize> =
                     (lo..hi).filter(|&i| !in_hole(page_index, i)).collect();
-                indices.extend(extra.iter().flat_map(|&(a, b)| a..b));
+                indices.extend(extra.iter().flat_map(|&(a, b, _)| a..b));
                 if indices.is_empty() {
                     continue;
                 }
-                let source_lo = if page_index == span.start_page {
-                    lo.max(span.chars_from)
-                } else {
-                    lo
-                };
+                let source_lo = span.source_start(page_index, lo);
                 let mut own = own_indices(&spans, &children[index], page_index, source_lo, hi);
                 own.retain(|&i| !in_hole(page_index, i));
+                // Glyphs placed away from the span (a #738 crossing table's carried piece)
+                // still carry this paragraph's characters, less those of its children.
+                if span.kind == kind::PARA && !extra.is_empty() {
+                    let child_ranges: Vec<(usize, usize)> = children[index]
+                        .iter()
+                        .filter_map(|&child| attached_all.get(&spans[child].uid))
+                        .flatten()
+                        .filter(|items| items.page == page_index)
+                        .map(|items| (items.start, items.end))
+                        .collect();
+                    own.extend(
+                        extra
+                            .iter()
+                            .filter_map(|&(a, b, chars_from)| {
+                                chars_from.map(|start| start.clamp(a, b)..b)
+                            })
+                            .flatten()
+                            .filter(|i| !child_ranges.iter().any(|&(a, b)| (a..b).contains(i))),
+                    );
+                    own.sort_unstable();
+                    own.dedup();
+                }
                 self.map.rows.push(SegmentRow {
                     page: page_index,
                     kind: span.kind,
@@ -1996,6 +2216,125 @@ mod tests {
                 fw_space: false,
             },
         }
+    }
+
+    #[test]
+    fn a_picture_caption_attachment_does_not_expand_paragraph_chars() {
+        let para = Paragraph {
+            chars: vec![HwpChar::Text('x')],
+            ..Paragraph::default()
+        };
+        let mut rec = SegmentRecorder::new();
+        let mut page = page_with(0);
+        rec.begin_paragraph(0, 0, &para, &page);
+        let owner = rec.current_owner();
+        page.items.push(glyphs(0, "x"));
+        rec.end_segment(&page);
+        rec.content_end(&page);
+        rec.items_attached(owner, page.items.len(), 1);
+        page.items.push(glyphs(0, "picture caption"));
+
+        rec.resolve(&[page]);
+        let map = rec.finish();
+        assert_eq!(map.rows[0].chars, Some(CharRange { start: 0, end: 1 }));
+        assert_eq!(map.rows[0].item_count, 2);
+    }
+
+    #[test]
+    fn carried_point_and_unmeasured_paragraph_keep_the_destination_page() {
+        let bookmark = bookmark_control();
+        let para = Paragraph {
+            chars: vec![
+                HwpChar::Text(' '),
+                HwpChar::ExtCtrl {
+                    code: hwp_model::ctrl_char::BOOKMARK,
+                    ctrl_id: *b"bokm",
+                    payload: vec![0; 12],
+                    ctrl_index: Some(0),
+                },
+            ],
+            controls: vec![Control::Generic(bookmark.clone())],
+            ..Paragraph::default()
+        };
+        let mut rec = SegmentRecorder::new();
+        let page = page_with(0);
+        let mut fork = rec.fork();
+        fork.begin_paragraph(0, 0, &para, &page);
+        fork.bookmark(0, &bookmark, &para);
+        fork.end_segment(&page);
+        let carried = rec.absorb(fork, None, (0, 0));
+
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, 0);
+        rec.resolve(&[page, page_with(0)]);
+        let map = rec.finish();
+        let points = rows_of(&map, kind::BOOKMARK);
+        let paras = rows_of(&map, kind::PARA);
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].page, 1);
+        assert_eq!(points[0].chars, Some(CharRange { start: 1, end: 1 }));
+        assert_eq!(paras.len(), 1);
+        assert_eq!(paras[0].page, 1);
+        assert_eq!(paras[0].bbox, None);
+    }
+
+    #[test]
+    fn a_carried_paragraph_range_starts_after_its_list_marker() {
+        let mut rec = SegmentRecorder::new();
+        let mut piece = page_with(0);
+        let mut fork = rec.fork();
+        let para = Paragraph::default();
+        fork.begin_paragraph(0, 0, &para, &piece);
+        piece.items.push(glyphs(0, "1."));
+        fork.marker_drawn(&piece);
+        piece.items.push(glyphs(18, "abc"));
+        fork.end_segment(&piece);
+        let carried = rec.absorb(fork, None, (0, piece.items.len()));
+
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, piece.items.len());
+        rec.resolve(&[page_with(0), piece]);
+        let map = rec.finish();
+        assert_eq!(map.rows.len(), 1);
+        assert_eq!(map.rows[0].page, 1);
+        assert_eq!(map.rows[0].item_count, 2);
+        assert_eq!(map.rows[0].chars, Some(CharRange { start: 18, end: 21 }));
+    }
+
+    #[test]
+    fn split_carried_list_markers_do_not_overlap_source_ranges() {
+        let mut rec = SegmentRecorder::new();
+        let mut first = page_with(0);
+        let mut rest = page_with(0);
+        let mut fork = rec.fork();
+        fork.begin_paragraph(0, 0, &Paragraph::default(), &first);
+        first.items.push(glyphs(0, "1."));
+        fork.marker_drawn(&first);
+        first.items.push(glyphs(0, "abc"));
+
+        fork.page_pushed();
+        rest.items.push(glyphs(0, "1"));
+        rest.items.push(glyphs(0, "."));
+        fork.marker_drawn(&rest);
+        rest.items.push(glyphs(3, "def"));
+        fork.end_segment(&rest);
+        let carried = rec.absorb(fork, Some((0, first.items.len())), (1, rest.items.len()));
+
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, rest.items.len());
+        rec.resolve(&[first, rest]);
+        let map = rec.finish();
+        let rows = rows_of(&map, kind::PARA);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.page, row.chars))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, Some(CharRange { start: 0, end: 3 })),
+                (1, Some(CharRange { start: 3, end: 6 })),
+            ]
+        );
+        assert_eq!((rows[0].item_count, rows[1].item_count), (2, 3));
     }
 
     /// A list marker is the paragraph's - inside its box and its item count - but it is

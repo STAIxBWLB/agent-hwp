@@ -19,6 +19,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A floating table anchored in the left column after a one-to-two column switch that crosses the
+  body bottom now continues the way Hancom lays it out: it splits at the body bottom, or moves whole
+  when only a few points remain, and the rest goes to the next page's right column at the body
+  top. Hancom adds a page holding only that piece when no text reaches it. Other crossing cases
+  keep the previous single-column fallback
+  ([#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
 - A floating picture that ahwp writes to `.hwp` without a placement (an `edit --seal` stamp, for
   example) now uses wrap code 3, Hancom's IN_FRONT_OF_TEXT (0x046a4310), instead of code 5, so a
   Hancom save to `.hwpx` keeps the stamp in front of the text instead of pushing the text down.
@@ -29,9 +35,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Hancom showed they take no room in the two-column flow and resolve against their own column.
   In that switched body an IN_FRONT/BEHIND table in the B14/B16 configuration is placed like
   the other floating objects. A PAPER- or PAGE-relative object in a left-column paragraph keeps
-  its previous placement, and a section whose switched-body table would cross the body bottom
-  keeps the previous layout, as does one whose switched-body table would lose its placement at a
-  page or column boundary or next to an unmeasured object. The extra layout pass this check
+  its previous placement. A section with a switched-body table crossing the body bottom outside
+  the measured #738 cases keeps the previous layout. The fallback also applies when a switched-body
+  table would lose its placement at a page or column boundary or next to an unmeasured object. The extra layout pass this check
   needs stays within the caller's page and display-item budget
   ([#730](https://github.com/STAIxBWLB/agent-hwp/issues/730); crossing tables:
   [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
