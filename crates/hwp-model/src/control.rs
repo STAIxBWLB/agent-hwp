@@ -304,19 +304,23 @@ pub const HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR: u32 = 0x04aa_4310;
 pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_0000..0x3010_0000;
 
 /// True when `picture.common_data` is byte for byte the object-common header the HWP5 writer
-/// synthesizes for a floating picture without a placement: the attribute word is
-/// [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] or, for files written before #696,
-/// [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] (compared with the constants, never rebuilt
-/// from a placement), followed by the picture's own offsets, size and z-order, zero margins, an
-/// instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero field and the description
-/// BSTR, with no trailing bytes, and any `placement` writes back to that same word, so an
-/// edited relation, alignment or wrap does not pass (rule B20, #633).
+/// synthesized for a floating picture without a placement **before #696**: the attribute word
+/// is exactly [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] (wrap code 5, compared with the
+/// constant, never rebuilt from a placement), followed by the picture's own offsets, size and
+/// z-order, zero margins, an instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero
+/// field and the description BSTR, with no trailing bytes, and any `placement` writes back to
+/// that same word, so an edited relation, alignment or wrap does not pass (rule B20, #633).
+///
+/// Legacy-only by design: this is the B20 HWPX-exemption check, which lets the HWPX writer
+/// stamp the legacy code 5 as IN_FRONT_OF_TEXT without a loss. The current default word
+/// [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] is a named wrap (code 3) that needs no exemption,
+/// so it does not pass here. Callers that must recognize the writer's default under either
+/// word use [`is_hwp5_writer_floating_picture_header`].
 ///
 /// This checks the header only. The HWP5 writer's full proof
 /// (`hwp5::write::is_materialized_generated_picture`) also rebuilds the picture extras from
 /// the media bytes, which a crate without hwp5 cannot do. The extras do not carry the wrap
-/// mode, so the HWPX writer uses this header check alone to decide whether a picture
-/// is the writer's own default.
+/// mode, so the HWPX writer uses this header check alone.
 pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
     generated_floating_picture_header_with(picture, HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR)
 }

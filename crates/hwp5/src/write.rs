@@ -2902,16 +2902,18 @@ fn synth_pictures_para(
                 // non-overlap defect). Set PARA bits (vertRelTo=2<<3, horzRelTo=3<<8) to match HWPX
                 // D1 PARA placement and offset semantics.
                 //
-                // Set wrapping (bits21-23) to code 5, kept unchanged: GM-7 records Hancom opening
-                // this seal. The sample's 0x040a6000 wrap=0 (SQUARE) pushes body text away and
-                // prevents overlap (D2 hardware defect: seal shifted right). Hancom-saved pairs
-                // later showed its codes are 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT,
-                // 3 IN_FRONT_OF_TEXT (genuine annual attr 0x046a4000 is 3 = IN_FRONT_OF_TEXT,
-                // not TOP_AND_BOTTOM as first read), so code 5 has no measured meaning (#633).
-                // Also clear bit13 (restrict to body
-                // area), since the specification says it overrides overlap-allowed bit14. The
-                // HWPX writer stamps this exact default as IN_FRONT_OF_TEXT without a loss,
-                // which is a writer convention, not a measured meaning of code 5.
+                // Set wrapping (bits21-23) to code 3, IN_FRONT_OF_TEXT (#696). The sample's
+                // 0x040a6000 wrap=0 (SQUARE) pushes body text away and prevents overlap (D2
+                // hardware defect: seal shifted right). Hancom-saved pairs showed the codes are
+                // 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT, 3 IN_FRONT_OF_TEXT (genuine annual
+                // attr 0x046a4000 is 3; spec table 70). Writers before #696 wrote code 5, which
+                // has no measured meaning (#633) and Hancom resaves to HWPX as TOP_AND_BOTTOM,
+                // pushing the text down (#696 probe step 4); code 3 keeps the stamp in front
+                // through open, HWP resave, HWPX resave and edit (steps 1-5).
+                // Also clear bit13 (restrict to body area), since the specification says it
+                // overrides overlap-allowed bit14. The HWPX writer's code-5 exemption (stamp it
+                // as IN_FRONT_OF_TEXT without a loss) now applies only to pre-#696 files whose
+                // header still carries the legacy word.
                 // A TIGHT/THROUGH wrap is reported once, by `emit_picture`, which every
                 // written picture (synthesized or native) passes through.
                 let attr = generated_picture_attr(p);
