@@ -83,7 +83,7 @@ ahwp info report.hwp
 | `--with-memos` |  |  | 본문 뒤에 문서의 메모를 덧붙여 출력: 번호, 메모가 달린 글자, UTC 작성 시각, 내용 (plain/markdown). 작성자는 --memo-authors를 함께 줄 때만 출력 |
 | `--memo-authors` |  |  | --with-memos와 함께, 각 메모의 작성자(계정 이름)도 출력 |
 | `--with-segments` |  |  | 각 출력 문자 범위의 원본 좌표를 한 줄 JSON 봉투로 함께 출력. 버전은 --segments로 고른다 — v1은 markdown 전용, v2는 --format json도 받는다 |
-| `--segments` | `v1` \| `v2` | `v1` | --with-segments 봉투 버전. v1은 바이트가 고정된 v0.8.x 봉투(markdown 전용), v2는 7종 세그먼트·안정 id·세그먼트별 스타일을 담고 markdown과 json에서 쓸 수 있다 [가능한 값: v1, v2] [기본값: v1] |
+| `--segments` | `v1` \| `v2` | `v1` | --with-segments 봉투 버전. v1은 바이트가 고정된 v0.8.x 봉투(markdown 전용), v2는 7종 세그먼트·안정 id·세그먼트별 스타일을 담고 markdown과 json에서 쓸 수 있다 [기본값: v1] |
 | `--password` | `<password>` |  | 명령줄에서 직접 입력할 암호 |
 | `--password-stdin` |  |  | 표준 입력에서 UTF-8 암호 한 줄 읽기 |
 
@@ -693,7 +693,7 @@ ahwp skill export -o ./hwp
 | 인자/플래그 | 값 | 기본값 | 설명 |
 |---|---|---|---|
 | `-o, --output` | `<output>` |  | 스킬 트리 출력 디렉터리 (--install과 동시 사용 불가) |
-| `--install` | `claude-code` \| `codex` \| `amazon-quick` |  | 대신 알려진 에이전트 스킬 디렉터리에 설치 [가능한 값: claude-code, codex, amazon-quick] |
+| `--install` | `claude-code` \| `codex` \| `amazon-quick` |  | 대신 알려진 에이전트 스킬 디렉터리에 설치 |
 | `--quick-profile` | `<id-or-absolute-path>` |  | Amazon Quick 프로필 ID 또는 절대 프로필 디렉터리 (Amazon Quick 설치 전용) |
 
 **예시**
