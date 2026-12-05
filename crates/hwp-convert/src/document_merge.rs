@@ -156,8 +156,10 @@ fn dropped_package_passthrough_fields(input: &Document) -> Vec<&'static str> {
 /// running maximum to avoid colliding with an earlier input's.
 ///
 /// Returns `Err` only when `inputs` is empty, a GSO object-id/z-order counter
-/// overflows, or a DocHeader collection length / shifted id reference
-/// overflows the u16 id space (#173).
+/// overflows, a DocHeader collection length / shifted id reference
+/// overflows the u16 id space (#173), or a later input holds a picture record
+/// too short to carry its BinItem ID, which cannot follow the shifted BIN_DATA
+/// table (#701; the message names the input and asks to re-save it in Hangul).
 pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
     let (first, rest) = inputs
         .split_first()
@@ -184,7 +186,8 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
         let sections_before = target.sections.len();
 
         let dropped_bin_data = if palette_compatible(&target.header, &input.header) {
-            graft_palette_compatible(&mut target, input, &missing_bin_name, &unresolved_primary)?
+            graft_palette_compatible(&mut target, input, &missing_bin_name, &unresolved_primary)
+                .map_err(|e| name_short_picture_input(e, input_index + 1))?
         } else {
             general_path_used = true;
             let (offsets, dropped) =
@@ -193,7 +196,8 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             for section in &input.sections {
                 let mut section = section.clone();
                 for p in &mut section.paragraphs {
-                    unresolvable_border_fill_refs += remap_paragraph_general(p, &offsets)?;
+                    unresolvable_border_fill_refs += remap_paragraph_general(p, &offsets)
+                        .map_err(|e| name_short_picture_input(e, input_index + 1))?;
                 }
                 target.sections.push(section);
             }
@@ -256,6 +260,52 @@ fn header_id_overflow() -> String {
 fn shift_id(id: &mut u16, offset: u16) -> Result<(), String> {
     *id = id.checked_add(offset).ok_or_else(header_id_overflow)?;
     Ok(())
+}
+
+/// Shifts the BinItem ID (bytes 71..73, 한글문서파일형식 5.0 §4.3.9.4) of every
+/// SHAPE_COMPONENT_PICTURE record in a preserved record tree by `offset` (#701). The HWP5 writer
+/// emits these records as read: a picture's own `extras` (which hold every picture of a gso
+/// group, each with its own item) and the `raw_children` of text boxes, shape captions, headers
+/// and footers. Every ID in one input refers to that input's BIN_DATA table, which the merge
+/// appends at `offset`, so each record keeps naming its own image. Every other byte is kept; a
+/// picture record too short to hold the field refuses the merge.
+fn shift_raw_picture_bin_items(
+    records: &mut [hwp_model::OpaqueRecord],
+    offset: u16,
+) -> Result<(), String> {
+    for record in records {
+        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG {
+            let field = record
+                .data
+                .get_mut(71..73)
+                .ok_or_else(short_picture_record)?;
+            let mut id = u16::from_le_bytes([field[0], field[1]]);
+            shift_id(&mut id, offset)?;
+            field.copy_from_slice(&id.to_le_bytes());
+        }
+        shift_raw_picture_bin_items(&mut record.children, offset)?;
+    }
+    Ok(())
+}
+
+/// Marker the retarget helpers return for a picture record too short to retarget;
+/// [`name_short_picture_input`] turns it into the user-facing refusal naming the input.
+const SHORT_PICTURE_RECORD: &str = "short picture record";
+
+fn short_picture_record() -> String {
+    SHORT_PICTURE_RECORD.to_string()
+}
+
+/// Names the merge input (1-based position) and the next step in the short-picture refusal;
+/// other errors pass through unchanged.
+fn name_short_picture_input(error: String, position: usize) -> String {
+    if error == SHORT_PICTURE_RECORD {
+        format!(
+            "{position}번째 입력의 그림 레코드가 짧아 BinData 참조를 옮길 수 없어 병합할 수 없습니다. 한글에서 그 입력을 다시 저장한 뒤 병합하세요"
+        )
+    } else {
+        error
+    }
 }
 
 /// u16 length of a header collection, refusing when it no longer fits the id
@@ -733,6 +783,7 @@ fn remap_paragraph(
                     return Err("두 번째 이후 입력의 원본 차트 파트를 병합할 수 없습니다. 차트 문서를 첫 번째 입력으로 지정하세요".into());
                 }
 
+                shift_raw_picture_bin_items(&mut g.raw_children, bd_off)?;
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
                         remap_paragraph(p, ps_off, cs_off, bd_off, rename)?;
@@ -755,7 +806,10 @@ fn remap_paragraph(
                             *name = new_name.clone();
                         }
                     }
-                    BinRef::Id(id) => shift_id(&mut id.0, bd_off)?,
+                    BinRef::Id(id) => {
+                        shift_id(&mut id.0, bd_off)?;
+                        shift_raw_picture_bin_items(&mut pic.extras, bd_off)?;
+                    }
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
@@ -971,6 +1025,7 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                     return Err("두 번째 이후 입력의 원본 차트 파트를 병합할 수 없습니다. 차트 문서를 첫 번째 입력으로 지정하세요".into());
                 }
 
+                shift_raw_picture_bin_items(&mut g.raw_children, offsets.bin_data)?;
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
                         unresolvable += remap_paragraph_general(p, offsets)?;
@@ -992,7 +1047,10 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                             *name = new_name.clone();
                         }
                     }
-                    BinRef::Id(id) => shift_id(&mut id.0, offsets.bin_data)?,
+                    BinRef::Id(id) => {
+                        shift_id(&mut id.0, offsets.bin_data)?;
+                        shift_raw_picture_bin_items(&mut pic.extras, offsets.bin_data)?;
+                    }
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
@@ -3482,6 +3540,41 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 4, "ids stay unique");
+    }
+
+    /// #701: a picture record too short to hold its BinItem ID cannot follow a shifted
+    /// reference, so both the modeled-picture and the raw-gso retarget refuse the merge.
+    #[test]
+    fn a_short_picture_record_refuses_the_bin_item_retarget() {
+        let short = || {
+            vec![hwp_model::OpaqueRecord {
+                tag: 0x010 + 60,
+                data: Vec::new(),
+                children: vec![hwp_model::OpaqueRecord {
+                    tag: hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG,
+                    data: vec![0; 72],
+                    children: Vec::new(),
+                }],
+            }]
+        };
+        let message =
+            name_short_picture_input(shift_raw_picture_bin_items(&mut short(), 1).unwrap_err(), 3);
+        assert!(
+            message.starts_with("3번째 입력") && message.contains("다시 저장"),
+            "{message}"
+        );
+        assert!(shift_raw_picture_bin_items(&mut short(), 1).is_err());
+        let mut full = short();
+        full[0].children[0].data = vec![0; 91];
+        full[0].children[0].data[71] = 1;
+        shift_raw_picture_bin_items(&mut full, 2).unwrap();
+        assert_eq!(
+            full[0].children[0].data[71..73],
+            [3, 0],
+            "only the item ID moves"
+        );
+        assert!(full[0].children[0].data[..71].iter().all(|&b| b == 0));
+        assert!(full[0].children[0].data[73..].iter().all(|&b| b == 0));
     }
 
     #[test]
