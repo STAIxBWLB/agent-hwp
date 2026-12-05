@@ -3515,6 +3515,9 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
         let mut map = std::collections::BTreeMap::new();
         for attr in e.attributes() {
             let attr = attr.ok()?;
+            if attr.key.as_namespace_binding().is_some() {
+                continue;
+            }
             let key = attr.key.local_name().into_inner().to_string();
             let value = attr
                 .normalized_value(quick_xml::XmlVersion::Implicit1_0)
@@ -3652,7 +3655,7 @@ fn hwpx_note_shape(
 
 fn report_unmapped_note_pr(element: &str, unmapped: &[String], warnings: &mut WriteReport) {
     warnings.warning(format!(
-        "구역 {element}의 일부 설정({})은 HWP 주석 모양으로 옮기지 못해 기본값으로 저장했습니다",
+        "구역 {element}의 일부 설정({})은 HWP 주석 모양으로 옮기지 못해 기본값으로 저장했습니다. HWPX로 저장하거나 지원하는 값으로 설정을 변경하세요",
         unmapped.join(", ")
     ));
     warnings.loss(
