@@ -262,3 +262,54 @@ fn merge_usage_names_each_repeated_input() {
     let help = stdout(command().args(["merge", "--help"]).output().unwrap());
     assert!(help.contains("<input> <input>..."), "{help}");
 }
+
+fn described_values(lang: &str, path: &[&str], names: &[&str]) -> usize {
+    let help = stdout(
+        command()
+            .args(["--lang", lang])
+            .args(path)
+            .arg("--help")
+            .output()
+            .unwrap(),
+    );
+    help.lines()
+        .filter_map(|line| line.trim().strip_prefix("- "))
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(value, description)| names.contains(value) && !description.trim().is_empty())
+        .count()
+}
+
+#[test]
+fn korean_cat_help_keeps_both_envelope_descriptions() {
+    let names = ["v1", "v2"];
+    assert_eq!(described_values("en", &["cat"], &names), names.len());
+    assert_eq!(described_values("ko", &["cat"], &names), names.len());
+}
+
+#[test]
+fn korean_skill_export_help_keeps_all_install_destinations() {
+    let names = ["claude-code", "codex", "amazon-quick"];
+    assert_eq!(
+        described_values("en", &["skill", "export"], &names),
+        names.len()
+    );
+    assert_eq!(
+        described_values("ko", &["skill", "export"], &names),
+        names.len()
+    );
+}
+
+#[test]
+fn generated_help_command_has_localized_usage_and_a_lowercase_placeholder() {
+    let help = stdout(
+        command()
+            .args(["--lang", "ko", "help", "help"])
+            .output()
+            .unwrap(),
+    );
+    assert!(help.contains("사용법:"), "{help}");
+    assert!(!help.contains("Usage:"), "{help}");
+    assert!(help.contains("[command]"), "{help}");
+    assert!(!help.contains("COMMAND"), "{help}");
+    assert!(help.lines().all(|line| line.width() <= 80), "{help}");
+}
