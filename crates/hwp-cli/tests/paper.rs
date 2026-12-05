@@ -361,8 +361,12 @@ fn paper_inspect_breaks_an_exact_name_tie_only_with_a_single_used_style() {
     });
 
     let map = paper_map::inspect(&doc, "0".repeat(64));
-    assert_eq!(map.roles[&PaperRole::Title].style.id, title.0 as usize);
-    assert_eq!(map.roles[&PaperRole::Title].confidence, Confidence::High);
+    assert_eq!(
+        map.roles
+            .get(&PaperRole::Title)
+            .map(|proposal| (proposal.style.id, proposal.confidence)),
+        Some((title.0 as usize, Confidence::High))
+    );
 
     doc.sections[0].paragraphs[1].style = alternative;
     let map = paper_map::inspect(&doc, "0".repeat(64));
