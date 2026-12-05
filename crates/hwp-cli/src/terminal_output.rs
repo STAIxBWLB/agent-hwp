@@ -295,6 +295,25 @@ impl OutputPolicy {
         marker.text(self.ascii)
     }
 
+    pub fn confirmation(&self, message: &str) -> std::io::Result<()> {
+        self.report_row(
+            Role::Success,
+            self.marker(Marker::Ok),
+            format_args!(" {message}"),
+        )
+    }
+
+    pub fn diagnostic(&self, label: ReportLabel, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Hint.style();
+        let _ = writeln!(
+            stream,
+            "{style}ahwp: {}:{style:#} {}",
+            label.text(self.lang),
+            diagnostic_reason(detail)
+        );
+    }
+
     /// Writes the report's document-text lines without truncating them.
     pub fn diff_line(&self, text: &str) -> std::io::Result<()> {
         let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);

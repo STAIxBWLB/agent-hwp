@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::cat::load_document;
 use hwp_cli::cli::DiffFormat;
+use hwp_cli::i18n::ReportLabel as Label;
+use hwp_cli::terminal_output::OutputPolicy;
 
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -22,6 +24,7 @@ pub fn run(
     tolerance: u8,
     format: DiffFormat,
     ours_png: Option<&Path>,
+    output: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let dpi = crate::commands::render::validated_dpi(dpi)?;
     // Reuse a pre-rasterized page when the parity runner supplies --ours-png.
@@ -38,7 +41,7 @@ pub fn run(
             Some(&[page]),
         )?;
         for issue in result.report.info.iter().chain(&result.report.issues) {
-            eprintln!("렌더: {issue}");
+            output.diagnostic(Label::RenderDiagnostics, &issue.to_string());
         }
         let coverage = result.report.font_coverage();
         let page_px = result
@@ -56,26 +59,33 @@ pub fn run(
 
     match format {
         DiffFormat::Text => {
-            println!("페이지 {page} ({}×{}px)", ours.width(), ours.height());
-            println!(
-                "  잉크 적용률(완전성): {:.1}% (우리 잉크 / 한글 잉크 — 100%면 같은 양)",
-                report.ink_ratio * 100.0
-            );
-            println!(
-                "  위치 오프셋: dx={}px, dy={}px (작을수록 정합)",
-                report.dx, report.dy
-            );
-            println!(
-                "  픽셀 차이율: {:.2}% (대부분 글리프 모양·AA 차이 — 폰트/엔진 의존)",
-                report.bad_pixel_pct * 100.0
-            );
-            println!("  평균 절대 오차(MAE): {:.2}/255", report.mae);
-
+            output.report_facts(
+                Label::RenderComparison,
+                &[
+                    (Label::Page, page.to_string()),
+                    (
+                        Label::Dimensions,
+                        format!("{} x {} px", ours.width(), ours.height()),
+                    ),
+                    (Label::InkRatio, format!("{:.1}%", report.ink_ratio * 100.0)),
+                    (
+                        Label::PositionOffset,
+                        format!("dx={}px, dy={}px", report.dx, report.dy),
+                    ),
+                    (
+                        Label::PixelDifference,
+                        format!("{:.2}%", report.bad_pixel_pct * 100.0),
+                    ),
+                    (Label::MeanAbsoluteError, format!("{:.2}/255", report.mae)),
+                ],
+            )?;
             let out_path = out
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| reference.with_extension("diff.png"));
             let ours_input = ours_png.unwrap_or(input);
             write_diff_image(&[ours_input, reference], &out_path, &encode_png(&diff_img)?)?;
+            let label = Label::DifferenceImage.text(output.language());
+            output.confirmation(&format!("{label}: {}", out_path.display()))?;
         }
         DiffFormat::Json => {
             let json = diff_report_json(
@@ -94,6 +104,7 @@ pub fn run(
             if let Some(out_path) = out {
                 let ours_input = ours_png.unwrap_or(input);
                 write_diff_image(&[ours_input, reference], out_path, &encode_png(&diff_img)?)?;
+                output.diagnostic(Label::DifferenceImage, &out_path.display().to_string());
             }
         }
     }
@@ -127,7 +138,6 @@ fn write_diff_image(inputs: &[&Path], out_path: &Path, png: &[u8]) -> anyhow::Re
             Ok(())
         },
     )?;
-    eprintln!("차이 이미지: {}", out_path.display());
     Ok(())
 }
 

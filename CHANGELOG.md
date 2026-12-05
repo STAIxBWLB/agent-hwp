@@ -22,6 +22,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `info` aligns its keys and uses English or Korean report labels. `fields`, `bookmarks`, `styles`,
   and `slots` use localized tables.
   `compare` adds aligned structure facts and ends its human report with a localized summary.
+  Human `diff` prints aligned metrics, with the image confirmation on stdout.
   Empty `slots` results now appear on stdout, with the same empty-result label as other listings
   ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
 

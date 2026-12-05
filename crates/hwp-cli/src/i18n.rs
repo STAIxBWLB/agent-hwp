@@ -716,7 +716,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "diff",
         "",
-        "렌더 결과를 한글 기준 PNG와 비교해 오차 측정 (위치 오프셋·픽셀 차이율)",
+        "같은 DPI에서 렌더한 쪽을 한컴 기준 PNG와 대조한다. 잉크 적용률은 기준 이미지 대비 잉크 양을 나타낸다. 위치 오프셋은 가로·세로 정렬 오차를 픽셀로 표시한다. 픽셀 차이율은 허용 오차를 넘긴 픽셀의 비율이며 평균 절대 오차는 255점 척도다.",
     ),
     ("diff", "input", "입력 HWP/HWPX 파일"),
     (
@@ -1317,6 +1317,15 @@ mod tests {
 /// Labels shared by the human listings. JSON uses its established schema names.
 #[derive(Clone, Copy)]
 pub enum ReportLabel {
+    RenderComparison,
+    Page,
+    Dimensions,
+    InkRatio,
+    PositionOffset,
+    PixelDifference,
+    MeanAbsoluteError,
+    DifferenceImage,
+    RenderDiagnostics,
     Structure,
     Paragraphs,
     ChangedTables,
@@ -1361,6 +1370,15 @@ pub enum ReportLabel {
 impl ReportLabel {
     pub fn text(self, lang: Lang) -> &'static str {
         let (en, ko) = match self {
+            Self::RenderComparison => ("Render comparison", "렌더 대조"),
+            Self::Page => ("Page", "쪽"),
+            Self::Dimensions => ("Dimensions", "크기"),
+            Self::InkRatio => ("Ink ratio", "잉크 적용률"),
+            Self::PositionOffset => ("Position offset", "위치 오프셋"),
+            Self::PixelDifference => ("Pixel difference", "픽셀 차이율"),
+            Self::MeanAbsoluteError => ("Mean absolute error", "평균 절대 오차"),
+            Self::DifferenceImage => ("Difference image", "차이 이미지"),
+            Self::RenderDiagnostics => ("Render diagnostics", "렌더 진단"),
             Self::Structure => ("Structure", "구조"),
             Self::Paragraphs => ("Paragraphs", "문단"),
             Self::ChangedTables => ("Changed tables", "변경된 표"),

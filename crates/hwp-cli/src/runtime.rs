@@ -366,6 +366,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 format
             },
             ours_png.as_deref(),
+            policy,
         ),
         Cmd::Compare {
             a,
