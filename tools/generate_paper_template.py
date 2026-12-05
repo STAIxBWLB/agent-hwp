@@ -2,8 +2,8 @@
 """Author a fictional Korean journal template for the paper-map v1 fixture.
 
 Run with the current ahwp and give the generated HWP to the owner for Hancom
-Save As. The native column divider is added in Hancom. The source content is
-original and uses fictional names and the reserved example.invalid domain.
+Save As. The two-column divider uses the native payload measured in the
+Hancom divider reference. All sample content is original and fictional.
 """
 
 import argparse
@@ -246,8 +246,9 @@ def finish_document(doc, note_doc):
     start = next(para for para in body if text_of(para) == "1. 서론")
     ctrl_id = list(b"cold")
     # Same-width two-column HWP5 attribute and 2268 HU gap as measured in
-    # #710. The unknown native divider bytes are left for Hancom to fill.
-    data = (struct.pack("<Hh", 0x1008, 2268) + bytes(8)).hex()
+    # #710. The #598 Hancom reference changed precisely bytes 6 and 7 to 1
+    # when a solid black 0.12 mm divider was added to this definition.
+    data = (struct.pack("<Hh", 0x1008, 2268) + bytes((0, 0, 1, 1, 0, 0, 0, 0))).hex()
     start["chars"].insert(0, {"ExtCtrl": {
         "code": 2, "ctrl_id": ctrl_id, "payload": (b"dloc" + bytes(8)).hex(),
         "ctrl_index": len(start["controls"]),
@@ -256,6 +257,35 @@ def finish_document(doc, note_doc):
         "ctrl_id": ctrl_id, "data": data, "paragraph_lists": [], "extras": [],
         "column_def": {"count": 2, "kind": 0, "direction": 0, "same_width": True, "gap": 2268},
     }})
+
+    # Bind the hand-typed caption to the inline table so Hancom moves both
+    # together at a column boundary.
+    table_index, table = next(
+        (index, ctrl["Table"])
+        for index, para in enumerate(body)
+        for ctrl in para["controls"]
+        if "Table" in ctrl
+    )
+    table_caption = body.pop(table_index - 1)
+    assert text_of(table_caption).startswith("<표 1>")
+    table["caption"] = {
+        "side": "Top",
+        "direction": "Horizontal",
+        "gap": 300,
+        "width": None,
+        "last_width": sum(cell["width"] for cell in table["cells"] if cell["row"] == 0),
+        "paragraphs": [table_caption],
+    }
+
+    # Keep the picture inline, and reserve its full image height in the line
+    # it occupies. HWP5 object common properties (table 70), bit 2, controls
+    # whether an inline object's height participates in line spacing.
+    picture = next(ctrl["Picture"] for para in body for ctrl in para["controls"] if "Picture" in ctrl)
+    assert picture["treat_as_char"]
+    common = bytearray.fromhex(picture["common_data"])
+    attr = struct.unpack_from("<I", common)[0]
+    struct.pack_into("<I", common, 0, attr | (1 << 2))
+    picture["common_data"] = common.hex()
 
     note_host = note_doc["sections"][0]["paragraphs"][0]
     anchor = next(char for char in note_host["chars"] if char.get("ExtCtrl", {}).get("ctrl_id") == list(b"fn  "))
@@ -270,7 +300,10 @@ def finish_document(doc, note_doc):
         para["line_segs"] = []
     dest = next(para for para in body if text_of(para).startswith("소규모 관측에서"))
     anchor["ExtCtrl"]["ctrl_index"] = len(dest["controls"])
-    dest["chars"].append(anchor)
+    end = len(dest["chars"])
+    if dest["chars"][-1:] == [{"CharCtrl": 13}]:
+        end -= 1
+    dest["chars"].insert(end, anchor)
     dest["controls"].append(control)
 
 
@@ -291,6 +324,8 @@ def main():
         figure_png(root / "figure.png")
         run("compose", spec, "-o", root / "base.hwpx")
         run("convert", root / "base.hwpx", "--to", "json", "--embed-bin", "-o", root / "base.json")
+        run("new", "--from", root / "base.json", "-o", root / "base.hwp")
+        run("convert", root / "base.hwp", "--to", "json", "--embed-bin", "-o", root / "native.json")
 
         markdown = root / "note.md"
         markdown.write_text(
@@ -299,7 +334,7 @@ def main():
         )
         run("new", "--from", markdown, "-o", root / "note.hwp")
         run("convert", root / "note.hwp", "--to", "json", "-o", root / "note.json")
-        doc = json.loads((root / "base.json").read_bytes())
+        doc = json.loads((root / "native.json").read_bytes())
         finish_document(doc, json.loads((root / "note.json").read_bytes()))
         authored = root / "authored.json"
         authored.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
