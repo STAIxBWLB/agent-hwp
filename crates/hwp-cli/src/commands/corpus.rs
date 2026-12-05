@@ -520,7 +520,15 @@ pub fn run(manifest_path: &Path, report_path: &Path) -> Result<()> {
         })
     );
     if failed {
-        anyhow::bail!("structured corpus failed; inspect the atomic bounded report")
+        let directory = report_path.display();
+        match hwp_cli::i18n::Lang::detect() {
+            hwp_cli::i18n::Lang::En => anyhow::bail!(
+                "Structured corpus checks failed. Inspect the report directory at {directory}"
+            ),
+            hwp_cli::i18n::Lang::Ko => anyhow::bail!(
+                "구조화 코퍼스 검사에 실패했습니다. 보고서 디렉터리 {directory}를 확인하세요"
+            ),
+        }
     }
     Ok(())
 }

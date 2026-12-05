@@ -23,6 +23,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and `slots` use localized tables.
   `compare` adds aligned structure facts and ends its human report with a localized summary.
   Human `diff` prints aligned metrics, with the image confirmation on stdout.
+  Failed `certify` and `corpus` runs identify the published report directory.
   `lint` and `validate` mark findings by severity, confirm clean inputs, and print localized summaries.
   Empty `slots` results now appear on stdout, with the same empty-result label as other listings
   ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
