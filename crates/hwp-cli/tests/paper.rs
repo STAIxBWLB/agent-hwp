@@ -1200,3 +1200,47 @@ fn paper_anonymize_human_output_carries_no_identifier() {
     assert!(stdout.contains("식별자 #0"), "{stdout}");
     assert!(!stdout.contains("김철수"), "{stdout}");
 }
+
+/// A role paragraph that also carries the section definition cannot be deleted; it stays and is
+/// reported, so -o refuses to publish (fails closed).
+#[test]
+fn paper_anonymize_keeps_and_reports_a_role_paragraph_holding_the_section_definition() {
+    let (_source, map) = anonymize_inputs("t13");
+    let mut doc = anonymize_manuscript();
+    let author = PaperRole::ALL
+        .iter()
+        .position(|&r| r == PaperRole::Author)
+        .unwrap();
+    let author_style = doc.sections[0].paragraphs[author].style;
+    let first = &mut doc.sections[0].paragraphs[0];
+    assert!(
+        first
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::SectionDef(_))),
+        "setup: paragraph 0 holds the section definition"
+    );
+    first.style = author_style;
+    first.chars.retain(|c| !matches!(c, HwpChar::Text(_)));
+    first.chars.extend("저자 블록".chars().map(HwpChar::Text));
+    let input = temp_path::TempPath::new("ahwp-anon", "t13-manuscript.hwp");
+    hwp5::write::write_document(&doc, &input, &Default::default()).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "t13-review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+    assert!(
+        report["findings"].as_array().unwrap().iter().any(|f| {
+            f["kind"] == "role_paragraph" && f["role"] == "author" && f["address"] == "0.0"
+        }),
+        "{report:#}"
+    );
+    assert!(!output.exists(), "nothing is published");
+}
