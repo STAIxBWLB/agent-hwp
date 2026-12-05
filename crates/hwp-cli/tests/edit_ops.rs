@@ -4052,8 +4052,8 @@ fn stdin_roundtrip_lossless() {
         String::from_utf8_lossy(&help.stderr)
     );
     assert!(
-        help_text.contains("--ops <FILE>"),
-        "hwp edit --help must list --ops <FILE>: {help_text}"
+        help_text.contains("--ops <file>"),
+        "ahwp edit --help must list --ops <file>: {help_text}"
     );
     assert!(
         !help_text.contains("--ops-stdin"),
