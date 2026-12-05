@@ -162,7 +162,11 @@ fn arg_rows(sub: &Command, lang: Lang) -> Vec<String> {
         // Column 4: help text and repeatability marker.
         // Avoid duplicating an explicit repeatability marker already in the help.
         // Append the standard marker only to unmarked Append actions.
-        let mut help = arg.get_help().map(plain).unwrap_or_default();
+        let mut help = arg
+            .get_long_help()
+            .or_else(|| arg.get_help())
+            .map(plain)
+            .unwrap_or_default();
         let marker = match lang {
             Lang::Ko => "반복 가능",
             Lang::En => "repeatable",

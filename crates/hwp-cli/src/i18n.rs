@@ -127,8 +127,15 @@ fn translate(command: Command, path: &str) -> Command {
         let Some(text) = lookup(path, &id) else {
             return arg;
         };
+        let summary = KO_FLAG_SUMMARIES
+            .iter()
+            .find(|(cmd, name, _)| *cmd == path && *name == id)
+            .map(|(_, _, summary)| *summary);
         if !arg.get_action().takes_values() {
-            return arg.help(text);
+            return match summary {
+                Some(summary) => arg.help(summary).long_help(text),
+                None => arg.help(text),
+            };
         }
         let mut help = text.to_owned();
         let values = arg.get_possible_values();
@@ -150,9 +157,11 @@ fn translate(command: Command, path: &str) -> Command {
                 .collect::<Vec<_>>();
             help.push_str(&format!(" [기본값: {}]", visible.join(", ")));
         }
-        arg.help(help)
-            .hide_possible_values(true)
-            .hide_default_value(true)
+        let arg = arg.hide_possible_values(true).hide_default_value(true);
+        match summary {
+            Some(summary) => arg.help(summary).long_help(help),
+            None => arg.help(help),
+        }
     });
     command.mut_subcommands(|sub| {
         let name = sub.get_name().to_string();
@@ -165,6 +174,28 @@ fn lookup(path: &str, arg: &str) -> Option<&'static str> {
         .find(|(cmd, id, _)| *cmd == path && *id == arg)
         .map(|(_, _, text)| *text)
 }
+
+const KO_FLAG_SUMMARIES: &[(&str, &str, &str)] = &[
+    ("split", "from", "제목, 책갈피 또는 주소에서 조각 시작하기"),
+    ("split", "to", "제목, 책갈피 또는 주소에서 조각 끝내기"),
+    ("render", "layout_json", "배치 좌표를 JSON으로 기록하기"),
+    ("new", "doc_foot", "문서 결문 필드 설정하기"),
+    (
+        "fill",
+        "set",
+        "자리표시자 값을 설정하거나 문서 조각 삽입하기",
+    ),
+    ("fill", "forms", "양식 필드도 함께 채우기"),
+    ("edit", "insert_para", "앵커 뒤에 문단 삽입하기"),
+    ("edit", "insert_para_before", "앵커 앞에 문단 삽입하기"),
+    ("edit", "delete_para", "텍스트를 기준으로 문단 지우기"),
+    ("edit", "add_row", "표에 행 추가하기"),
+    ("edit", "add_col", "표에 열 추가하기"),
+    ("edit", "clone_table", "앵커 뒤에 표 복제하기"),
+    ("edit", "set_para", "문단 서식 설정하기"),
+    ("edit", "set_cell_para", "셀 전체의 문단 서식 설정하기"),
+    ("edit", "set_page", "용지 크기, 여백 또는 방향 설정하기"),
+];
 
 const KO_SUMMARIES: &[(&str, &str)] = &[
     ("", "HWP와 HWPX 문서 다루기"),

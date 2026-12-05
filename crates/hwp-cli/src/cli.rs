@@ -246,6 +246,8 @@ pub enum Cmd {
         /// and the estimate may not match what Hancom itself would paginate
         #[arg(long)]
         pages: Vec<String>,
+        /// Start a fragment at a heading, bookmark or address
+        ///
         /// Extract one typed range instead of splitting: where it starts, as
         /// "heading:<text>" (the one body paragraph whose own text equals it, as
         /// `ahwp cat` prints it: tabs, line breaks and non-breaking spaces count),
@@ -257,6 +259,8 @@ pub enum Cmd {
         /// image fill, a raw shape or OLE object) keeps them all and is reported
         #[arg(long, conflicts_with = "pages")]
         from: Option<String>,
+        /// End a fragment at a heading, bookmark or address
+        ///
         /// Where the range ends, same syntax as --from (default: the end of the
         /// start's section)
         #[arg(long, requires = "from")]
@@ -309,6 +313,8 @@ pub enum Cmd {
         /// Write a closed machine-readable render report atomically
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Write layout geometry as JSON
+        ///
         /// Write per-page segment geometry (hwp-render-layout-v1) atomically. Boxes are in
         /// points with the page origin at top-left, so the file is identical for PNG, SVG and
         /// PDF and at any --dpi. Recording is opt-in, and the cost is asymmetric: a render
@@ -599,6 +605,8 @@ pub enum Cmd {
         /// Output file path
         #[arg(short, long)]
         output: PathBuf,
+        /// Set a placeholder value or insert a document part
+        ///
         /// Fill a placeholder, "name=value" (repeatable; replaces `{{name}}`, padded `{{ name }}` too). "name=@part.md" splices a part file (markdown + HTML table blocks, docs/design/18 contract) into the `{{name}}` anchor paragraph instead — part-based composition for large documents. "@@" escapes a literal '@'. The name ends at the first '=': a name holding '=' goes through --data
         #[arg(long)]
         set: Vec<String>,
@@ -611,6 +619,8 @@ pub enum Cmd {
         /// Publish the matched values even if some requests found no placeholder (default: fail if any is unreplaced). If none matched, the input is published unchanged with every count 0
         #[arg(long = "allow-partial")]
         allow_partial: bool,
+        /// Fill Korean form fields as well as placeholders
+        ///
         /// Also fill Korean form fields from the same values (hwpx): the cell next to or below a label cell, inline "label: value", "label(  )" blanks, "□option" checkboxes and "(label:  )" blanks. A non-empty value cell, and the inline text after "label:", is overwritten (a warning names each overwrite); a cell holding a field, picture or table is never written, and values are inserted literally. Keys match with spaces, colons and parentheses ignored; the report adds "unmatched". Output must be .hwpx
         #[arg(long)]
         forms: bool,
@@ -893,18 +903,28 @@ pub struct EditArgs {
     /// Paragraph alignment, "find=alignment" (left/right/center/justify/distribute)
     #[arg(long = "set-align")]
     pub set_align: Vec<String>,
+    /// Insert a paragraph after a text anchor
+    ///
     /// Insert a paragraph, "anchor=>text": after the paragraph containing the anchor; the anchor is also searched inside table cells, nested tables and captions (repeatable)
     #[arg(long = "insert-para")]
     pub insert_para: Vec<String>,
+    /// Insert a paragraph before a text anchor
+    ///
     /// Insert a paragraph before, "anchor=>text": before the paragraph containing the anchor; the anchor is also searched inside table cells, nested tables and captions (repeatable)
     #[arg(long = "insert-para-before")]
     pub insert_para_before: Vec<String>,
+    /// Delete a paragraph by its text
+    ///
     /// Delete a paragraph, "text": delete the paragraph containing the text, inside table cells and captions as well; every list keeps at least one paragraph (repeatable)
     #[arg(long = "delete-para")]
     pub delete_para: Vec<String>,
+    /// Add rows to a table
+    ///
     /// Add table rows, "table[:at[:count[:template_row]]]": at omitted or "end" appends, a number inserts before that row; count defaults to 1; template_row donates row height and cell/paragraph/character styling, never text (repeatable, 0-based; merged tables supported)
     #[arg(long = "add-row")]
     pub add_row: Vec<String>,
+    /// Add columns to a table
+    ///
     /// Add table columns, "table[:at[:count]]": at omitted or "end" appends, a number inserts before that column; count defaults to 1; total width is preserved by shrinking existing columns evenly. Merged tables supported (repeatable, 0-based)
     #[arg(long = "add-col")]
     pub add_col: Vec<String>,
@@ -923,15 +943,23 @@ pub struct EditArgs {
     /// Insert a table, "anchor=>json": insert a uniform table after the anchor paragraph; json is an array of row arrays (repeatable)
     #[arg(long = "add-table")]
     pub add_table: Vec<String>,
+    /// Clone a table after a text anchor
+    ///
     /// Clone a table, "source_table=>anchor[=>blank|keep]": deep-copy table source_table (0-based, recursive) after the anchor paragraph; blank (default) keeps structure/styles with empty cells, keep also clones supported content (nested tables, images) with remapped ids (repeatable)
     #[arg(long = "clone-table")]
     pub clone_table: Vec<String>,
+    /// Set paragraph formatting
+    ///
     /// Paragraph shape properties, "find=>key:value[,key:value]" (keys: line-spacing (% or Npt), indent, left, right, top, bottom (mm), align (left|right|center|justify|distribute); repeatable)
     #[arg(long = "set-para")]
     pub set_para: Vec<String>,
+    /// Set formatting for every paragraph in a cell
+    ///
     /// Paragraph shape for a whole cell, "table:row:col=>key:value[,key:value]": applies to every paragraph of the addressed cell with no text anchor; same keys as --set-para and it runs after --set-cell in one invocation (repeatable, 0-based)
     #[arg(long = "set-cell-para")]
     pub set_cell_para: Vec<String>,
+    /// Set page dimensions, margins or orientation
+    ///
     /// Page setup, "key:value" (keys: width, height, margin-left, margin-right, margin-top, margin-bottom (mm), orientation (portrait|landscape); repeatable)
     #[arg(long = "set-page")]
     pub set_page: Vec<String>,
