@@ -25,6 +25,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
 - Honor a paragraph's explicit page break when the preceding paragraph opened the current page
   through its saved line cache ([#698](https://github.com/STAIxBWLB/agent-hwp/issues/698)).
+- Merging `.hwp` inputs that each hold a picture to `.hwp` keeps every picture on its own image:
+  the saved picture record now names the shifted BinData item instead of the first input's
+  ([#701](https://github.com/STAIxBWLB/agent-hwp/issues/701)).
 
 ## [2.4.0]
 

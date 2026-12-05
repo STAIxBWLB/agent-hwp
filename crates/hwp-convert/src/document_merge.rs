@@ -258,6 +258,22 @@ fn shift_id(id: &mut u16, offset: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the shifted BinItem ID into a picture's preserved raw SHAPE_COMPONENT_PICTURE record
+/// (bytes 71..73, 한글문서파일형식 5.0 §4.3.9.4), so the saved record names the same item as the
+/// shifted `BinRef::Id` (#701). The HWP5 writer keeps that record as read, so without this the
+/// merged picture still names the first input's image. The reader derives `BinRef::Id` from
+/// these bytes, so the modeled reference is the authority; every other byte is kept.
+fn retarget_raw_picture_bin_item(records: &mut [hwp_model::OpaqueRecord], to: u16) {
+    for record in records {
+        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG
+            && let Some(field) = record.data.get_mut(71..73)
+        {
+            field.copy_from_slice(&to.to_le_bytes());
+        }
+        retarget_raw_picture_bin_item(&mut record.children, to);
+    }
+}
+
 /// u16 length of a header collection, refusing when it no longer fits the id
 /// space (a shifted reference could not resolve past it).
 fn u16_len(len: usize) -> Result<u16, String> {
@@ -755,7 +771,10 @@ fn remap_paragraph(
                             *name = new_name.clone();
                         }
                     }
-                    BinRef::Id(id) => shift_id(&mut id.0, bd_off)?,
+                    BinRef::Id(id) => {
+                        shift_id(&mut id.0, bd_off)?;
+                        retarget_raw_picture_bin_item(&mut pic.extras, id.0);
+                    }
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
@@ -992,7 +1011,10 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                             *name = new_name.clone();
                         }
                     }
-                    BinRef::Id(id) => shift_id(&mut id.0, offsets.bin_data)?,
+                    BinRef::Id(id) => {
+                        shift_id(&mut id.0, offsets.bin_data)?;
+                        retarget_raw_picture_bin_item(&mut pic.extras, id.0);
+                    }
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
