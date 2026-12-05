@@ -767,7 +767,7 @@ mod tests {
         // Floating placement, empty extras for writer synthesis, and front z-order. When
         // treat_as_char=false, the HWPX writer emits textWrap=IN_FRONT_OF_TEXT, flowWithText=0,
         // allowOverlap=1, PARA-relative offsets/z-order. The HWP5 writer synthesizes
-        // attr=0x04aa4310 (PARA, in front of text, unrestricted).
+        // attr=0x046a4310 (PARA, in front of text as wrap code 3, unrestricted; #696).
         assert!(!pic.treat_as_char, "도장은 부유(글 앞) 배치여야 한다");
         assert!(
             pic.extras.is_empty(),
