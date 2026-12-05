@@ -33,6 +33,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp paper inspect` refuses an HWPML (`.hml`) or HWP 3.x template before building a map,
+  naming the supported HWP 5.0 / HWPX formats and the `ahwp convert` step, so no map is bound
+  to an input `paper build` cannot fill ([#768](https://github.com/STAIxBWLB/agent-hwp/issues/768)).
 - The HWP 5.0 reader reads the column divider of an equal-width column definition, so
   `paper inspect`, rendering and `.hwp` to `.hwpx` conversion keep it. A page-start one-to-two
   column switch with a divider keeps its measured layout; the divider is not yet drawn there
