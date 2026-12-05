@@ -437,9 +437,7 @@ fn korean_overlay_has_no_stale_entries() {
 fn help_inventory() {
     use unicode_width::UnicodeWidthStr;
 
-    if std::env::var_os("HWP_HELP_INVENTORY").is_none() {
-        return;
-    }
+    let inventory = std::env::var_os("HWP_HELP_INVENTORY").is_some();
     for (language, lang) in [("en", Lang::En), ("ko", Lang::Ko)] {
         let root = i18n::localize(Cli::command(), lang);
         let mut paths = command_paths(&root);
@@ -469,16 +467,22 @@ fn help_inventory() {
                     .max()
                     .unwrap_or(0)
             };
-            println!(
-                "{language} | ahwp {path} | {} | {} | {} | {} | {} | {summary}",
-                summary.width(),
-                command.get_after_help().is_some() || command.get_after_long_help().is_some(),
-                help_width("-h"),
-                help_width("--help"),
-                command
-                    .get_arguments()
-                    .filter(|arg| !arg.is_positional())
-                    .count()
+            let brief = help_width("-h");
+            let full = help_width("--help");
+            if inventory {
+                println!(
+                    "{language} | ahwp {path} | {} | {} | {brief} | {full} | {} | {summary}",
+                    summary.width(),
+                    command.get_after_help().is_some() || command.get_after_long_help().is_some(),
+                    command
+                        .get_arguments()
+                        .filter(|arg| !arg.is_positional())
+                        .count()
+                );
+            }
+            assert!(
+                brief <= 80 && full <= 80,
+                "{language} ahwp {path}: {brief}/{full} cells"
             );
         }
     }
