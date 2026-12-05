@@ -280,6 +280,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             },
             font_dir,
             password,
+            policy,
         ),
         Cmd::Grep {
             pattern,

@@ -11,6 +11,8 @@ use crate::commands::cat::{
 };
 use anyhow::Context as _;
 use hwp_cli::cli::{ConvertFormat, PasswordArgs};
+use hwp_cli::i18n::ReportLabel as Label;
+use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use sha2::{Digest as _, Sha256};
 
 /// Additional options for Markdown output only; ignored for other formats.
@@ -129,6 +131,7 @@ fn run_with_options(
     md_opts: &MdOpts,
     font_dirs: Vec<PathBuf>,
     options: &LoadOptions<'_>,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let report = execute_with_options(
         input,
@@ -142,9 +145,26 @@ fn run_with_options(
         font_dirs,
         options,
     )?;
-    print_warnings(&report.warnings);
+    report_file_conversion(policy, input, output, &report)
+}
+
+fn report_file_conversion(
+    policy: &OutputPolicy,
+    input: &Path,
+    output: &Path,
+    report: &ConvertReport,
+) -> anyhow::Result<()> {
+    for warning in &report.warnings {
+        policy.warning(Label::DocumentWrite, warning);
+    }
     crate::commands::preservation::print_report(&report.preservation);
-    eprintln!("변환 완료: {} → {}", input.display(), output.display());
+    let label = Label::ConvertedDocument.text(policy.language());
+    let arrow = policy.marker(Marker::Next);
+    policy.confirmation(&format!(
+        "{label}: {} {arrow} {}",
+        input.display(),
+        output.display()
+    ))?;
     Ok(())
 }
 
@@ -166,6 +186,7 @@ pub fn run_multi_with_password(
     md_opts: &MdOpts,
     font_dirs: Vec<PathBuf>,
     password_args: PasswordArgs,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     // Resolve a password only after every document input has claimed its I/O
     // channel. In particular, a later `-` must not let --password-stdin read
@@ -195,6 +216,7 @@ pub fn run_multi_with_password(
         &LoadOptions {
             password: password.as_ref(),
         },
+        policy,
     )
 }
 
@@ -211,6 +233,7 @@ fn run_multi_with_options(
     md_opts: &MdOpts,
     font_dirs: Vec<PathBuf>,
     options: &LoadOptions<'_>,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     // Input staging (`-` → stdin).
     let mut staged: Option<PathBuf> = None;
@@ -296,6 +319,7 @@ fn run_multi_with_options(
         md_opts,
         font_dirs,
         options,
+        policy,
     );
     if let Some(path) = staged {
         let _ = std::fs::remove_file(path);
@@ -316,6 +340,7 @@ fn run_multi_inner(
     md_opts: &MdOpts,
     font_dirs: Vec<PathBuf>,
     options: &LoadOptions<'_>,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     match (output, out_dir) {
         (Some(out), None) => {
@@ -347,6 +372,7 @@ fn run_multi_inner(
                 md_opts,
                 font_dirs,
                 options,
+                policy,
             )
         }
         (None, Some(dir)) => {
@@ -446,10 +472,7 @@ fn run_multi_inner(
                             options,
                         )?,
                     };
-                    print_warnings(&report.warnings);
-                    crate::commands::preservation::print_report(&report.preservation);
-                    eprintln!("변환 완료: {} → {}", input.display(), out.display());
-                    Ok(())
+                    report_file_conversion(policy, input, &out, &report)
                 };
             // Consume every retained protected document first. Plain/JSON
             // reloads cannot then overlap an input-order-later HWPX semantic
