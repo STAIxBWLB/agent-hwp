@@ -213,7 +213,15 @@ impl OutputPolicy {
             }
         }
         let visible = widths.iter().filter(|&&width| width > 0).count();
-        let budget = self.columns.unwrap_or(80).saturating_sub(2 * (visible - 1));
+        let desired = rows
+            .iter()
+            .map(|row| row[flexible].width())
+            .max()
+            .unwrap_or(0)
+            .max(headings[flexible].width());
+        let budget = self.columns.map_or(usize::MAX, |columns| {
+            columns.saturating_sub(2 * (visible - 1))
+        });
         while widths.iter().sum::<usize>() > budget {
             let Some(column) = (0..N).filter(|&c| widths[c] > 1).max_by_key(|&c| widths[c]) else {
                 break;
@@ -224,7 +232,7 @@ impl OutputPolicy {
             .filter(|&column| column != flexible)
             .map(|column| widths[column])
             .sum();
-        widths[flexible] = budget.saturating_sub(fixed).max(1);
+        widths[flexible] = budget.saturating_sub(fixed).min(desired).max(1);
         table_line(&mut stream, headings, &widths, Role::Key.style())?;
         for row in rows {
             let value = row[flexible].as_str();

@@ -59,8 +59,8 @@ pub fn run(file: &Path, as_json: bool, output: &OutputPolicy) -> anyhow::Result<
                 field.ctrl_id,
                 kind,
                 field.name.unwrap_or_else(|| "-".to_owned()),
-                field.value,
                 field.command.unwrap_or_default(),
+                field.value,
             ]
         })
         .collect();
@@ -71,10 +71,10 @@ pub fn run(file: &Path, as_json: bool, output: &OutputPolicy) -> anyhow::Result<
             Label::Control,
             Label::Kind,
             Label::Name,
-            Label::Value,
             Label::Instruction,
+            Label::Value,
         ],
-        4,
+        5,
         rows,
     )?;
     Ok(())

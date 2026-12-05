@@ -41,27 +41,27 @@ pub fn run(
             .into_iter()
             .map(|field| {
                 [
-                    field.key,
                     field.source.as_str().to_owned(),
                     field.occurrences.to_string(),
+                    field.key,
                 ]
             })
             .collect();
         output.report_table(
             Label::FormFields,
-            [Label::Name, Label::Source, Label::Occurrences],
-            0,
+            [Label::Source, Label::Occurrences, Label::Name],
+            2,
             rows,
         )?;
     } else {
         let rows = slots
             .into_iter()
-            .map(|slot| [slot.name, slot.occurrences.to_string()])
+            .map(|slot| [slot.occurrences.to_string(), slot.name])
             .collect();
         output.report_table(
             Label::Placeholders,
-            [Label::Name, Label::Occurrences],
-            0,
+            [Label::Occurrences, Label::Name],
+            1,
             rows,
         )?;
     }

@@ -30,11 +30,11 @@ pub fn run(file: &Path, format: StylesFormat, output: &OutputPolicy) -> anyhow::
                     );
                     [
                         style.id.to_string(),
-                        style.name,
                         style.english_name,
                         kind.to_owned(),
                         size,
                         style.used_by.len().to_string(),
+                        style.name,
                     ]
                 })
                 .collect();
@@ -42,13 +42,13 @@ pub fn run(file: &Path, format: StylesFormat, output: &OutputPolicy) -> anyhow::
                 Label::Styles,
                 [
                     Label::Id,
-                    Label::Name,
                     Label::EnglishName,
                     Label::Kind,
                     Label::Size,
                     Label::Uses,
+                    Label::Name,
                 ],
-                1,
+                5,
                 rows,
             )?;
         }
