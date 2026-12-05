@@ -571,6 +571,77 @@ fn first_line_pushed_after_floating_table_uses_resolved_page_anchor() {
 }
 
 #[test]
+fn explicit_break_follows_a_page_started_by_a_cached_line() {
+    const FIRST: u32 = 0x0023_4567;
+    const CACHED: u32 = 0x0034_5678;
+    const EXPLICIT: u32 = 0x0045_6789;
+
+    for later_line in [false, true] {
+        for page_start_flag in [false, true] {
+            let mut doc = hwp_convert::from_markdown("First\n\nCached\n\nExplicit\n");
+            for (index, color) in [FIRST, CACHED, EXPLICIT].into_iter().enumerate() {
+                let fill = add_fill(&mut doc, color);
+                let para = &mut doc.sections[0].paragraphs[index];
+                let mut shape = doc.header.para_shapes[para.para_shape.0 as usize].clone();
+                shape.border_fill_id = fill.0;
+                para.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+                doc.header.para_shapes.push(shape);
+            }
+
+            let cached_line = |text_start, v_pos, flags| hwp_model::LineSeg {
+                text_start,
+                v_pos,
+                line_height: 1000,
+                text_height: 1000,
+                baseline_gap: 850,
+                line_spacing: 200,
+                col_start: 0,
+                seg_width: 40000,
+                flags,
+            };
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[0].header.break_type |= 0x04;
+            paras[0].line_segs = vec![cached_line(0, 12000, 0)];
+            if later_line {
+                paras[1].line_segs = vec![cached_line(0, 14000, 0)];
+            }
+            // With the flag, use an increasing position so the flag alone opens the page.
+            let start = if page_start_flag { 16000 } else { 300 };
+            paras[1].line_segs.push(cached_line(
+                if later_line { 3 } else { 0 },
+                start,
+                u32::from(page_start_flag),
+            ));
+            paras[2].header.break_type |= 0x04;
+            paras[2].line_segs = vec![cached_line(0, start, 0)];
+
+            let display = layout(&doc);
+            let pages_with = |color| {
+                display
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, page)| {
+                        page.items
+                            .iter()
+                            .any(|item| matches!(item, Item::Rect { fill, .. } if *fill == color))
+                    })
+                    .map(|(page, _)| page)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(pages_with(FIRST), [0], "an empty page must not break");
+            let expected_cached_pages: &[usize] = if later_line { &[0, 1] } else { &[1] };
+            assert_eq!(pages_with(CACHED), expected_cached_pages);
+            assert_eq!(
+                pages_with(EXPLICIT),
+                [2],
+                "the explicit paragraph must start after the page opened by the cache (later_line={later_line}, page_start_flag={page_start_flag})"
+            );
+        }
+    }
+}
+
+#[test]
 fn explicit_break_uses_half_unit_space_before_in_both_section_paths() {
     // #540 G1: both paths retain half the serialized space-before.
     for floating in [false, true] {

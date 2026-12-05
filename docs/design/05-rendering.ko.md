@@ -46,6 +46,9 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 
 1. **본문 넘침**: `content_bottom > body_bottom && paras_on_page>0` → 각주 렌더 + 페이지 가구(`PageNumberState::finish`: 머리/꼬리말·쪽번호) + 페이지 push, 상태 리셋.
 2. **명시 쪽 나누기**: `para.header.break_type & 0x04 != 0 && paras_on_page>0`.
+   저장 줄이 새 쪽을 열면 그 문단을 새 쪽의 문단 수에 포함한다. #698의 한컴 재저장본에서
+   첫 줄의 플래그 없는 리셋을 확인했다. 플래그로 시작하는 경우와 문단 중간 줄에서 리셋되는
+   경우는 합성 캐시로 검증한다. 빈 쪽의 명시 쪽 나누기는 쪽을 추가하지 않는다.
 3. **캐시 v_pos 리셋**: 저장된 lineseg를 그릴 때 `seg.v_pos < prev_v_pos && !page.items.is_empty()` → 정품 멀티페이지는 페이지마다 v_pos가 0으로 리셋되므로 감소를 페이지 경계로 본다.
 4. **폴백 줄이 본문 하한을 넘을 때**: 캐시 없는 밴드에서 `baseline + max_size*0.4`가 `body_bottom`을 넘는 줄은 새 페이지를 열고 문단의 나머지를 데려간다. 페이지의 첫 줄은 트리거하지 않는다(빈 페이지가 생기고 이미 그린 목록 마커가 고아가 된다). lineseg가 아예 없는 우리 생성 문서의 문단 중간 나누기로, 이것이 없으면 그런 문단은 페이지 하단 아래로 통째로 그려지고 *다음* 문단에서만 쪽이 넘어갔다([#282](https://github.com/STAIxBWLB/agent-hwp/issues/282)).
 
