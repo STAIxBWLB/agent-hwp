@@ -87,23 +87,55 @@ fn real_main() -> ExitCode {
         Err(error) => error.exit(),
     };
     let policy = OutputPolicy::new(cli.color, cli.ascii, machine);
-    let what = match lang {
-        i18n::Lang::En => "command failed",
-        i18n::Lang::Ko => "명령 실행 실패",
-    };
     match dispatch(cli, &policy) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let next = error
-                .downcast_ref::<std::io::Error>()
-                .filter(|error| error.kind() == std::io::ErrorKind::NotFound)
-                .map(|_| match lang {
-                    i18n::Lang::En => "Check the file path and try again.",
-                    i18n::Lang::Ko => "파일 경로를 확인한 뒤 다시 실행하세요.",
-                });
-            policy.error(what, &format!("{error:#}"), next);
+            report_failure(&policy, lang, &error);
             ExitCode::FAILURE
         }
+    }
+}
+
+fn report_failure(policy: &OutputPolicy, lang: i18n::Lang, error: &anyhow::Error) {
+    use std::io::ErrorKind;
+
+    let io = error.downcast_ref::<std::io::Error>();
+    let (reason, next) = match (lang, io.map(std::io::Error::kind)) {
+        (i18n::Lang::En, Some(ErrorKind::NotFound)) => (
+            Some("File or directory not found"),
+            Some("Check the file path and try again."),
+        ),
+        (i18n::Lang::Ko, Some(ErrorKind::NotFound)) => (
+            Some("파일이나 디렉터리가 없습니다"),
+            Some("파일 경로를 확인한 뒤 다시 실행하세요."),
+        ),
+        (i18n::Lang::En, Some(ErrorKind::PermissionDenied)) => (
+            Some("Permission denied"),
+            Some("Check the file permissions and try again."),
+        ),
+        (i18n::Lang::Ko, Some(ErrorKind::PermissionDenied)) => (
+            Some("접근 권한이 없습니다"),
+            Some("파일 권한을 확인한 뒤 다시 실행하세요."),
+        ),
+        _ => (None, None),
+    };
+    if let (Some(path), Some(io)) = (error.downcast_ref::<crate::format::InputReadPath>(), io) {
+        let path = path.0.display();
+        let what = match lang {
+            i18n::Lang::En => format!("could not read {path}"),
+            i18n::Lang::Ko => format!("파일 읽기 실패 ({path})"),
+        };
+        policy.error(
+            &what,
+            &reason.map_or_else(|| io.to_string(), str::to_owned),
+            next,
+        );
+    } else {
+        let what = match lang {
+            i18n::Lang::En => "command failed",
+            i18n::Lang::Ko => "명령 실행 실패",
+        };
+        policy.error(what, &format!("{error:#}"), next);
     }
 }
 

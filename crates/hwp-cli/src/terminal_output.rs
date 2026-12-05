@@ -5,6 +5,7 @@ use std::io::{IsTerminal as _, Write as _};
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
 use clap::ValueEnum;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum Color {
@@ -119,7 +120,8 @@ impl Marker {
 
 /// Resolve each stream independently. Machine output overrides all other color settings.
 pub struct OutputPolicy {
-    pub ascii: bool,
+    ascii: bool,
+    columns: Option<usize>,
     stdout: ColorChoice,
     stderr: ColorChoice,
     stderr_tty: bool,
@@ -128,6 +130,7 @@ pub struct OutputPolicy {
 impl OutputPolicy {
     pub fn new(color: Color, ascii: bool, machine: bool) -> Self {
         let env = |key: &str| std::env::var(key).ok();
+        let stdout_tty = std::io::stdout().is_terminal();
         let stderr_tty = std::io::stderr().is_terminal();
         let choice = |tty| {
             if color.enabled(tty, machine, env) {
@@ -138,7 +141,11 @@ impl OutputPolicy {
         };
         Self {
             ascii: ascii_markers(ascii, env),
-            stdout: choice(std::io::stdout().is_terminal()),
+            columns: env("COLUMNS")
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&width| width >= 16)
+                .or(stdout_tty.then_some(80)),
+            stdout: choice(stdout_tty),
             stderr: choice(stderr_tty),
             stderr_tty,
         }
@@ -152,7 +159,32 @@ impl OutputPolicy {
     ) -> std::io::Result<()> {
         let style = role.style();
         let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        let value = printable(&value.to_string());
+        let value = self.columns.map_or_else(
+            || value.as_str().into(),
+            |columns| shorten(&value, columns.saturating_sub(label.width())),
+        );
         writeln!(stream, "{style}{label}{style:#}{value}")
+    }
+
+    pub fn section(&self, name: &str, count: usize) -> std::io::Result<()> {
+        let marker = Marker::Section.text(self.ascii);
+        self.report_row(
+            Role::Section,
+            &format!("{marker} {name}:"),
+            format_args!(" {count}개"),
+        )
+    }
+
+    pub fn report_entry(&self, name: &str, bytes: u64) -> std::io::Result<()> {
+        let size = format!("{bytes} B");
+        let cap = self.columns.map_or(32, |columns| {
+            columns.saturating_sub(4 + size.width()).min(32)
+        });
+        let name = printable(name);
+        let name = shorten(&name, cap);
+        let pad = cap.saturating_sub(name.width());
+        self.report_row(Role::Value, "", format_args!("  {name}{:pad$}  {size}", ""))
     }
 
     pub fn print_clap(
@@ -184,6 +216,8 @@ impl OutputPolicy {
             let marker = Marker::Fail.text(self.ascii);
             let _ = write!(stream, "{style}{marker}{style:#} ");
         }
+        let what = printable(what);
+        let why = printable(why);
         let _ = writeln!(stream, "{style}ahwp: {what}:{style:#} {why}");
         if let Some(next) = next {
             let accent = Role::Accent.style();
@@ -191,6 +225,33 @@ impl OutputPolicy {
             let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
         }
     }
+}
+
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect()
+}
+
+fn shorten(text: &str, width: usize) -> std::borrow::Cow<'_, str> {
+    if text.width() <= width {
+        return text.into();
+    }
+    let ellipsis = &"..."[..width.min(3)];
+    let mut remaining = width - ellipsis.len();
+    let end = text
+        .char_indices()
+        .find_map(|(at, ch)| {
+            let width = ch.width().unwrap_or(0);
+            if width > remaining {
+                Some(at)
+            } else {
+                remaining -= width;
+                None
+            }
+        })
+        .unwrap_or(text.len());
+    format!("{}{ellipsis}", &text[..end]).into()
 }
 
 pub const fn clap_styles() -> clap::builder::Styles {

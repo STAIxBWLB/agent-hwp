@@ -2,6 +2,8 @@
 
 use std::process::{Command, Output};
 
+use unicode_width::UnicodeWidthStr as _;
+
 fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
     command.envs([("LANG", "en_US.UTF-8"), ("COLUMNS", "80")]);
@@ -35,7 +37,12 @@ fn info_report_and_json_follow_color_precedence() {
         cmd.current_dir(&dir);
         cmd
     };
-    let created = call().args(["new", "-o", "report.hwp"]).output().unwrap();
+    let title = "긴 제목".repeat(30);
+    let created = call()
+        .args(["new", "-o", "report.hwp", "--set-meta"])
+        .arg(format!("title={title}"))
+        .output()
+        .unwrap();
     assert!(created.status.success(), "{:?}", created.stderr);
 
     let plain = stdout(
@@ -45,7 +52,20 @@ fn info_report_and_json_follow_color_precedence() {
             .unwrap(),
     );
     assert!(plain.starts_with("파일:   report.hwp\n포맷:   HWP 5.0 (바이너리)\n"));
-    assert!(plain.lines().all(|line| line.chars().count() <= 80));
+    assert!(plain.lines().all(|line| line.width() <= 80));
+    assert!(
+        plain
+            .lines()
+            .any(|line| line.starts_with("제목:") && line.ends_with("..."))
+    );
+    let ascii = stdout(
+        call()
+            .env("LANG", "C")
+            .args(["info", "report.hwp"])
+            .output()
+            .unwrap(),
+    );
+    assert!(ascii.lines().any(|line| line.starts_with("> 스트림:")));
 
     let colored = call()
         .args(["info", "report.hwp", "--color=always"])
@@ -85,6 +105,26 @@ fn info_report_and_json_follow_color_precedence() {
         serde_json::from_str::<serde_json::Value>(&json).unwrap()["format"],
         "hwp5"
     );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["metadata"]["title"],
+        title
+    );
+    for (verb, files) in [
+        ("cat", &["report.hwp"][..]),
+        ("styles", &["report.hwp"][..]),
+        ("compare", &["report.hwp", "report.hwp"][..]),
+    ] {
+        let json_alias = stdout(call().arg(verb).args(files).arg("--json").output().unwrap());
+        let format_alias = stdout(
+            call()
+                .arg(verb)
+                .args(files)
+                .args(["--format", "json"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(json_alias, format_alias, "{verb}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -98,7 +138,26 @@ fn usage_and_execution_errors_use_different_exit_codes() {
     assert_eq!(failure.status.code(), Some(1));
     assert!(failure.stdout.is_empty());
     let text = String::from_utf8(failure.stderr).unwrap();
-    assert!(text.starts_with("ahwp: "));
+    assert!(
+        text.starts_with("ahwp: could not read does-not-exist.hwp: File or directory not found")
+    );
+    let korean = command()
+        .args([
+            "--lang",
+            "ko",
+            "info",
+            "does-not-exist.hwp",
+            "--color=never",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(korean.status.code(), Some(1));
+    let korean = String::from_utf8(korean.stderr).unwrap();
+    assert!(
+        korean
+            .starts_with("ahwp: 파일 읽기 실패 (does-not-exist.hwp): 파일이나 디렉터리가 없습니다")
+    );
+    assert!(korean.contains("\n  → 파일 경로를 확인한 뒤 다시 실행하세요."));
     assert!(text.contains("\n  -> Check the file path"));
     assert!(!text.contains('→'));
 

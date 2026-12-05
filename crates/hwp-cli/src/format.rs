@@ -1,16 +1,16 @@
-//! 파일 포맷 감지.
+//! File format detection.
 //!
-//! 확장자가 아니라 매직 바이트로 판별한다 — 확장자가 틀린 파일도 처리.
+//! Recognizes signature bytes even when the extension is incorrect.
 
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileFormat {
-    /// HWP 5.0 (CFB 컨테이너)
+    /// HWP 5.0 (CFB container)
     Hwp5,
     /// HWPX (ZIP + OWPML)
     Hwpx,
@@ -19,11 +19,21 @@ pub enum FileFormat {
 const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const ZIP_MAGIC: [u8; 2] = [0x50, 0x4B]; // "PK"
 
+/// A path involved in an input read failure, for localized CLI diagnostics.
+#[derive(Debug)]
+pub(crate) struct InputReadPath(pub(crate) PathBuf);
+
+impl std::fmt::Display for InputReadPath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "파일을 열 수 없습니다: {}", self.0.display())
+    }
+}
+
 pub fn detect(path: &Path) -> anyhow::Result<FileFormat> {
     let mut head = [0u8; 8];
     let n = File::open(path)
         .and_then(|mut f| f.read(&mut head))
-        .with_context(|| format!("파일을 열 수 없습니다: {}", path.display()))?;
+        .with_context(|| InputReadPath(path.to_owned()))?;
 
     if n >= 8 && head == CFB_MAGIC {
         Ok(FileFormat::Hwp5)
@@ -88,7 +98,7 @@ pub fn detect_legacy(path: &Path) -> anyhow::Result<Option<LegacyFormat>> {
     let mut head = vec![0u8; 4096];
     let n = File::open(path)
         .and_then(|mut f| f.read(&mut head))
-        .with_context(|| format!("파일을 열 수 없습니다: {}", path.display()))?;
+        .with_context(|| InputReadPath(path.to_owned()))?;
     head.truncate(n);
     detect_legacy_bytes(&head).with_context(|| path.display().to_string())
 }
@@ -125,7 +135,7 @@ pub fn detect_legacy_bytes(head: &[u8]) -> anyhow::Result<Option<LegacyFormat>> 
     Ok(None)
 }
 
-/// 바이트 시그니처로 포맷을 판별해 표준 확장자를 돌려준다 (stdin 스테이징용, GM-2).
+/// Returns the standard extension for a byte signature (stdin staging, GM-2).
 /// Read-only legacy inputs stage under their own extension so the loader's content detection
 /// routes them, and unsupported legacy signatures get the same typed refusal as a file path.
 pub fn detect_bytes(bytes: &[u8]) -> anyhow::Result<&'static str> {
