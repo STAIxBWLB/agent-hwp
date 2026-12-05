@@ -51,12 +51,13 @@ fn info_report_and_json_follow_color_precedence() {
             .output()
             .unwrap(),
     );
-    assert!(plain.starts_with("파일:   report.hwp\n포맷:   HWP 5.0 (바이너리)\n"));
+    assert!(plain.starts_with("Document information\nFile:"));
+    assert!(plain.contains("HWP 5.0 (binary)"));
     assert!(plain.lines().all(|line| line.width() <= 80));
     assert!(
         plain
             .lines()
-            .any(|line| line.starts_with("제목:") && line.ends_with("..."))
+            .any(|line| line.starts_with("Title:") && line.ends_with("..."))
     );
     let ascii = stdout(
         call()
@@ -65,7 +66,7 @@ fn info_report_and_json_follow_color_precedence() {
             .output()
             .unwrap(),
     );
-    assert!(ascii.lines().any(|line| line.starts_with("> 스트림:")));
+    assert!(ascii.lines().any(|line| line.starts_with("> Streams (")));
 
     let colored = call()
         .args(["info", "report.hwp", "--color=always"])
@@ -74,8 +75,16 @@ fn info_report_and_json_follow_color_precedence() {
     let colored = stdout(colored);
     let esc = char::from(27);
     assert!(colored.starts_with(&format!(
-        "{esc}[1m{esc}[34m파일:{esc}[0m   report.hwp\n{esc}[34m포맷:{esc}[0m"
+        "{esc}[1m{esc}[34mDocument information{esc}[0m\n{esc}[34mFile:{esc}[0m"
     )));
+    let korean = stdout(
+        call()
+            .args(["--lang", "ko", "info", "report.hwp"])
+            .output()
+            .unwrap(),
+    );
+    assert!(korean.starts_with("문서 정보\n파일:"), "{korean}");
+    assert!(korean.contains("HWP 5.0 (바이너리)"), "{korean}");
 
     assert_eq!(anstream::adapter::strip_str(&colored).to_string(), plain);
 

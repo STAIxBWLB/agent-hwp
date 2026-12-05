@@ -267,12 +267,37 @@ impl OutputPolicy {
         writeln!(stream, "{style}{label}{style:#}{value}")
     }
 
-    pub fn section(&self, name: &str, count: usize) -> std::io::Result<()> {
+    pub fn report_facts(
+        &self,
+        title: ReportLabel,
+        facts: &[(ReportLabel, String)],
+    ) -> std::io::Result<()> {
+        self.report_row(Role::Header, title.text(self.lang), format_args!(""))?;
+        let key_width = facts
+            .iter()
+            .map(|(label, _)| label.text(self.lang).width())
+            .max()
+            .unwrap_or(0);
+        for (label, value) in facts {
+            let label = label.text(self.lang);
+            let padding = key_width - label.width() + 1;
+            self.report_row(
+                Role::Key,
+                &format!("{label}:"),
+                format_args!("{:padding$}{value}", ""),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn section(&self, label: ReportLabel, count: usize) -> std::io::Result<()> {
+        self.report_row(Role::Value, "", format_args!(""))?;
         let marker = Marker::Section.text(self.ascii);
+        let label = label.text(self.lang);
         self.report_row(
             Role::Section,
-            &format!("{marker} {name}:"),
-            format_args!(" {count}개"),
+            &format!("{marker} {label}"),
+            format_args!(" ({count})"),
         )
     }
 
