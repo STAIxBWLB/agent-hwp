@@ -2106,9 +2106,9 @@ fn layout_document_pages(
                             rec.resolve(&pages);
                             return DisplayList { pages };
                         }
-                        // A line moved by equation overflow consumes the fresh page.
-                        // Keep the existing handling of saved page boundaries.
-                        paras_on_page = usize::from(overflow);
+                        // The cached line consumes the fresh page, whether a saved boundary
+                        // or equation overflow moved it there.
+                        paras_on_page = 1;
                         // Re-anchor attached objects to the new page's flow
                         // position instead of the paragraph's stale first-page y.
                         para_top = None;

@@ -23,6 +23,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   needs stays within the caller's page and display-item budget
   ([#730](https://github.com/STAIxBWLB/agent-hwp/issues/730); crossing tables:
   [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
+- Honor a paragraph's explicit page break when the preceding paragraph opened the current page
+  through its saved line cache ([#698](https://github.com/STAIxBWLB/agent-hwp/issues/698)).
 
 ## [2.4.0]
 

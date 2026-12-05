@@ -64,6 +64,9 @@ cursor), `paras_on_page=0`, `page_notes: Vec<&Note>` and `list_state: ListState`
    page furniture (`PageNumberState::finish`: header, footer and page number), pushes the page and
    resets the state.
 2. **Explicit page break**: `para.header.break_type & 0x04 != 0 && paras_on_page>0`.
+   A saved line that opens a page counts its paragraph on the new page. The Hancom resave of the
+   #698 probe shows an unflagged reset on the first line. The tests also cover flagged starts and
+   resets in later lines with synthetic caches. An explicit break on an empty page adds no page.
 3. **A cached v_pos reset**: when drawing stored linesegs,
    `seg.v_pos < prev_v_pos && !page.items.is_empty()`. Genuine multi-page documents reset v_pos to 0
    on each page, so a decrease is treated as a page boundary.
