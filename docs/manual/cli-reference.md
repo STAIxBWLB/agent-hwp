@@ -6,6 +6,14 @@
 
 This document is generated from the clap definitions of the `ahwp` CLI. Do not edit it by hand: when a command or flag changes, regenerate it with `HWP_UPDATE_DOCS=1 cargo test -p agent-hwp --test cli_reference`. A CI test enforces that it stays in sync with the code.
 
+## Global options
+
+| Option | Value | Default | Description |
+|---|---|---|---|
+| `--lang` | `en` \| `ko` |  | Language for help and common CLI diagnostics (default: locale, then English). HWP_LANG also works |
+| `--color` | `auto` \| `always` \| `never` | `auto` | Color mode for human output |
+| `--ascii` |  |  | Use ASCII markers in human output |
+
 ## Command index
 
 - [`ahwp info`](#ahwp-info)
@@ -62,6 +70,7 @@ Extract text
 |---|---|---|---|
 | `<FILE>` |  |  | Target HWP/HWPX file |
 | `--format` | `plain` \| `markdown` \| `json` \| `html` \| `csv` | `plain` | Output format |
+| `--json` |  |  | Print as JSON |
 | `--preview` |  |  | Print only the PrvText preview, without parsing the body |
 | `--with-header-footer` |  |  | Also extract header and footer text (default: excluded) |
 | `--with-hidden` |  |  | Also extract hidden comment text (default: excluded) |
@@ -238,11 +247,12 @@ Compare a render against a Hancom reference PNG (offset and pixel difference)
 | `--font-dir` | `<FONT_DIR>` |  | Additional font directory (repeatable) |
 | `--tolerance` | `<TOLERANCE>` | `16` | Per-channel tolerance; differences at or below this count as equal |
 | `--format` | `text` \| `json` | `text` | Report output format (json = machine-readable, for the parity batch runner) |
+| `--json` |  |  | Print as JSON |
 | `--ours-png` | `<OURS_PNG>` |  | Compare this raster (e.g. pdftoppm of our PDF) against --ref instead of rendering the input document; the input path is only recorded in the report |
 
 ## `ahwp compare`
 
-Report text and structural differences between two documents, leaving both untouched (not `diff`, which compares a render against a Hancom reference PNG). Exit codes follow diff(1): 0 identical, 1 differences found, 2 the run itself failed — this deliberately diverges from `lint`, which always exits 0 unless --strict finds an error
+Report text and structural differences between two documents, leaving both untouched (not `diff`, which compares a render against a Hancom reference PNG). Exit codes follow diff(1): 0 identical, 1 differences found, 2 the run failed
 
 **Usage:** `ahwp compare [OPTIONS] <A> <B>`
 
@@ -251,6 +261,7 @@ Report text and structural differences between two documents, leaving both untou
 | `<A>` |  |  | First HWP/HWPX file |
 | `<B>` |  |  | Second HWP/HWPX file |
 | `--format` | `text` \| `json` | `text` | Report output format |
+| `--json` |  |  | Print as JSON |
 | `--password` | `<PASSWORD>` |  | Password supplied directly on the command line |
 | `--password-stdin` |  |  | Read one UTF-8 password line from standard input |
 
@@ -336,6 +347,7 @@ List named styles (resolved attributes; `used_by` is the paragraph segment ids `
 |---|---|---|---|
 | `<FILE>` |  |  | Target HWP/HWPX file |
 | `--format` | `text` \| `json` | `text` | Output format |
+| `--json` |  |  | Print as JSON |
 
 ## `ahwp slots`
 

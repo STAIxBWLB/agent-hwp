@@ -1,0 +1,206 @@
+//! Integration checks for the shared CLI output contract.
+
+use std::process::{Command, Output};
+
+use unicode_width::UnicodeWidthStr as _;
+
+fn command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    command.envs([("LANG", "en_US.UTF-8"), ("COLUMNS", "80")]);
+    for key in [
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "TERM",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "HWP_LANG",
+    ] {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn stdout(output: Output) -> String {
+    assert!(output.status.success(), "{:?}", output.stderr);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn info_report_and_json_follow_color_precedence() {
+    let dir = std::env::temp_dir().join(format!("ahwp-cli-output-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let call = || {
+        let mut cmd = command();
+        cmd.current_dir(&dir);
+        cmd
+    };
+    let title = "긴 제목".repeat(30);
+    let created = call()
+        .args(["new", "-o", "report.hwp", "--set-meta"])
+        .arg(format!("title={title}"))
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+
+    let plain = stdout(
+        call()
+            .args(["info", "report.hwp", "--color=never"])
+            .output()
+            .unwrap(),
+    );
+    assert!(plain.starts_with("파일:   report.hwp\n포맷:   HWP 5.0 (바이너리)\n"));
+    assert!(plain.lines().all(|line| line.width() <= 80));
+    assert!(
+        plain
+            .lines()
+            .any(|line| line.starts_with("제목:") && line.ends_with("..."))
+    );
+    let ascii = stdout(
+        call()
+            .env("LANG", "C")
+            .args(["info", "report.hwp"])
+            .output()
+            .unwrap(),
+    );
+    assert!(ascii.lines().any(|line| line.starts_with("> 스트림:")));
+
+    let colored = call()
+        .args(["info", "report.hwp", "--color=always"])
+        .output()
+        .unwrap();
+    let colored = stdout(colored);
+    let esc = char::from(27);
+    assert!(colored.starts_with(&format!(
+        "{esc}[1m{esc}[34m파일:{esc}[0m   report.hwp\n{esc}[34m포맷:{esc}[0m"
+    )));
+
+    assert_eq!(anstream::adapter::strip_str(&colored).to_string(), plain);
+
+    let auto = |no_color: &str| {
+        stdout(
+            call()
+                .env("FORCE_COLOR", "1")
+                .env("NO_COLOR", no_color)
+                .args(["info", "report.hwp"])
+                .output()
+                .unwrap(),
+        )
+    };
+    assert_eq!(auto("1"), plain);
+    assert!(auto("").contains(char::from(27)));
+    let machine = |color: &str| {
+        stdout(
+            call()
+                .env("FORCE_COLOR", "1")
+                .args(["info", "report.hwp", "--json", color])
+                .output()
+                .unwrap(),
+        )
+    };
+    let json = machine("--color=always");
+    assert!(!json.contains(char::from(27)));
+    assert_eq!(json, machine("--color=never"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["format"],
+        "hwp5"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["metadata"]["title"],
+        title
+    );
+    for (verb, files) in [
+        ("cat", &["report.hwp"][..]),
+        ("styles", &["report.hwp"][..]),
+        ("compare", &["report.hwp", "report.hwp"][..]),
+    ] {
+        let json_alias = stdout(call().arg(verb).args(files).arg("--json").output().unwrap());
+        let format_alias = stdout(
+            call()
+                .arg(verb)
+                .args(files)
+                .args(["--format", "json"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(json_alias, format_alias, "{verb}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn usage_and_execution_errors_use_different_exit_codes() {
+    let failure = command()
+        .env("LANG", "C")
+        .args(["info", "does-not-exist.hwp", "--color=never"])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(failure.stdout.is_empty());
+    let text = String::from_utf8(failure.stderr).unwrap();
+    assert!(
+        text.starts_with("ahwp: could not read does-not-exist.hwp: File or directory not found")
+    );
+    let korean = command()
+        .args([
+            "--lang",
+            "ko",
+            "info",
+            "does-not-exist.hwp",
+            "--color=never",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(korean.status.code(), Some(1));
+    let korean = String::from_utf8(korean.stderr).unwrap();
+    assert!(
+        korean
+            .starts_with("ahwp: 파일 읽기 실패 (does-not-exist.hwp): 파일이나 디렉터리가 없습니다")
+    );
+    assert!(korean.contains("\n  → 파일 경로를 확인한 뒤 다시 실행하세요."));
+    assert!(text.contains("\n  -> Check the file path"));
+    assert!(!text.contains('→'));
+
+    let usage = command()
+        .args(["--color=rainbow", "info"])
+        .output()
+        .unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(usage.stdout.is_empty());
+    assert!(String::from_utf8(usage.stderr).unwrap().contains("Usage:"));
+}
+
+#[test]
+fn info_piped_without_columns_keeps_the_full_entry_name() {
+    use std::io::Write as _;
+
+    let path = std::env::temp_dir().join(format!("ahwp-long-entry-{}.hwpx", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let created = command().args(["new", "-o"]).arg(&path).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    let name = "BinData/entry-with-a-name-longer-than-the-table-width-cap.bin";
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"fixture").unwrap();
+    zip.finish().unwrap();
+
+    let info = stdout(
+        command()
+            .env_remove("COLUMNS")
+            .arg("info")
+            .arg(&path)
+            .output()
+            .unwrap(),
+    );
+    assert!(info.contains(name), "{info}");
+    std::fs::remove_file(path).unwrap();
+}

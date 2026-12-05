@@ -137,8 +137,7 @@ fn added_cell_paragraph_prints_its_cell_and_its_text() {
     );
 }
 
-/// Catches a regression where the "differences found" path starts returning
-/// an `Err` and collapses exit codes 1 and 2 into one.
+/// An operational failure is distinct from differences found, as in diff(1).
 #[test]
 fn unreadable_input_exits_two() {
     let dir = tmp_dir("unreadable");
@@ -153,14 +152,8 @@ fn unreadable_input_exits_two() {
         !stdout.contains("동일합니다") && !stdout.contains('+') && !stdout.contains('-'),
         "실행 실패 경로는 차이 발견 리포트를 출력하면 안 됨: {stdout}"
     );
-    // The exit-2 diagnostic must read like every other command's failed run —
-    // the `Error: ...` line anyhow's `Termination` impl prints for a returned
-    // `Err`, not a command-specific prefix.
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.starts_with("Error: "),
-        "실행 실패는 다른 명령과 같은 `Error:` 형식이어야 함: {stderr}"
-    );
+    assert!(stderr.starts_with("ahwp: "), "{stderr}");
 }
 
 #[test]

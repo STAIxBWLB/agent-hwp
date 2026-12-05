@@ -17,6 +17,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   The `paper-map-v1` JSON binds the proposal to the exact template bytes
   ([#598](https://github.com/STAIxBWLB/agent-hwp/issues/598)).
 
+**Changed**
+
+- ahwp supports `--color` and `--ascii` for terminal output, and `--json` selects the existing JSON
+  format for `cat`, `compare`, `diff`, and `styles`. Human `info` reports cap long rows when a
+  display width is known. JSON retains full data.
+- ahwp writes human failure diagnostics with an `ahwp:` prefix on stderr. `compare` follows
+  diff(1) by design: 0 for identical inputs, 1 for differences, and 2 for a failed comparison.
+  General failures exit 1 and usage errors exit 2 ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
+
 **Fixed**
 
 - A floating table anchored in the left column after a one-to-two column switch that crosses the

@@ -1,0 +1,344 @@
+//! Presentation policy for the shared CLI output standard v1.
+
+use std::io::{IsTerminal as _, Write as _};
+
+use anstream::{AutoStream, ColorChoice};
+use anstyle::{AnsiColor, Style};
+use clap::ValueEnum;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum Color {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl Color {
+    pub fn enabled(self, tty: bool, machine: bool, env: impl Fn(&str) -> Option<String>) -> bool {
+        if machine {
+            return false;
+        }
+        match self {
+            Self::Always => return true,
+            Self::Never => return false,
+            Self::Auto => {}
+        }
+        if env("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+            return false;
+        }
+        let force = env("FORCE_COLOR");
+        if [force.as_deref(), env("CLICOLOR_FORCE").as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_empty() && value != "0")
+        {
+            return true;
+        }
+        if force.as_deref() == Some("0") || env("CLICOLOR").as_deref() == Some("0") {
+            return false;
+        }
+        tty && env("TERM").as_deref() != Some("dumb")
+    }
+}
+
+pub fn ascii_markers(explicit: bool, env: impl Fn(&str) -> Option<String>) -> bool {
+    explicit
+        || ["LC_ALL", "LC_CTYPE", "LANG"]
+            .into_iter()
+            .filter_map(env)
+            .find(|value| !value.is_empty())
+            .is_some_and(|value| {
+                let locale = value.to_ascii_lowercase();
+                !locale.contains("utf-8") && !locale.contains("utf8")
+            })
+}
+
+#[derive(Clone, Copy)]
+pub enum Role {
+    Header,
+    Section,
+    Key,
+    Value,
+    Success,
+    Warning,
+    Error,
+    Hint,
+    Accent,
+}
+
+impl Role {
+    pub const fn style(self) -> Style {
+        match self {
+            Self::Header => AnsiColor::Blue.on_default().bold(),
+            Self::Section => AnsiColor::Magenta.on_default().bold(),
+            Self::Key => AnsiColor::Blue.on_default(),
+            Self::Value => Style::new(),
+            Self::Success => AnsiColor::Green.on_default().bold(),
+            Self::Warning => AnsiColor::Yellow.on_default().bold(),
+            Self::Error => AnsiColor::Red.on_default().bold(),
+            Self::Hint => AnsiColor::BrightBlack.on_default(),
+            Self::Accent => AnsiColor::Cyan.on_default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Marker {
+    Ok,
+    Fail,
+    Warn,
+    Absent,
+    Unknown,
+    Pending,
+    Active,
+    Next,
+    Section,
+}
+
+impl Marker {
+    pub const fn parts(self) -> (&'static str, &'static str, Role) {
+        match self {
+            Self::Ok => ("✓", "ok", Role::Success),
+            Self::Fail => ("✗", "x", Role::Error),
+            Self::Warn => ("⚠", "!", Role::Warning),
+            Self::Absent => ("-", "-", Role::Hint),
+            Self::Unknown => ("?", "?", Role::Hint),
+            Self::Pending => ("~", "~", Role::Hint),
+            Self::Active => ("*", "*", Role::Success),
+            Self::Next => ("→", "->", Role::Accent),
+            Self::Section => ("▸", ">", Role::Section),
+        }
+    }
+
+    pub const fn text(self, ascii: bool) -> &'static str {
+        let (glyph, fallback, _) = self.parts();
+        if ascii { fallback } else { glyph }
+    }
+}
+
+/// Resolve each stream independently. Machine output overrides all other color settings.
+pub struct OutputPolicy {
+    ascii: bool,
+    columns: Option<usize>,
+    stdout: ColorChoice,
+    stderr: ColorChoice,
+    stderr_tty: bool,
+}
+
+impl OutputPolicy {
+    pub fn new(color: Color, ascii: bool, machine: bool) -> Self {
+        let env = |key: &str| std::env::var(key).ok();
+        let stdout_tty = std::io::stdout().is_terminal();
+        let stderr_tty = std::io::stderr().is_terminal();
+        let choice = |tty| {
+            if color.enabled(tty, machine, env) {
+                ColorChoice::Always
+            } else {
+                ColorChoice::Never
+            }
+        };
+        Self {
+            ascii: ascii_markers(ascii, env),
+            columns: env("COLUMNS")
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&width| width >= 16)
+                .or(stdout_tty.then_some(80)),
+            stdout: choice(stdout_tty),
+            stderr: choice(stderr_tty),
+            stderr_tty,
+        }
+    }
+
+    pub fn report_row(
+        &self,
+        role: Role,
+        label: &str,
+        value: std::fmt::Arguments<'_>,
+    ) -> std::io::Result<()> {
+        let style = role.style();
+        let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        let value = printable(&value.to_string());
+        let value = self.columns.map_or_else(
+            || value.as_str().into(),
+            |columns| shorten(&value, columns.saturating_sub(label.width())),
+        );
+        writeln!(stream, "{style}{label}{style:#}{value}")
+    }
+
+    pub fn section(&self, name: &str, count: usize) -> std::io::Result<()> {
+        let marker = Marker::Section.text(self.ascii);
+        self.report_row(
+            Role::Section,
+            &format!("{marker} {name}:"),
+            format_args!(" {count}개"),
+        )
+    }
+
+    pub fn report_entry(&self, name: &str, bytes: u64) -> std::io::Result<()> {
+        let name = printable(name);
+        let Some(columns) = self.columns else {
+            return self.report_row(Role::Value, "", format_args!("  {name:<40} {bytes:>10} B"));
+        };
+        let size = format!("{bytes} B");
+        let cap = columns.saturating_sub(4 + size.width()).min(32);
+        let name = shorten(&name, cap);
+        let pad = cap.saturating_sub(name.width());
+        self.report_row(Role::Value, "", format_args!("  {name}{:pad$}  {size}", ""))
+    }
+
+    pub fn print_clap(
+        &self,
+        error: &clap::Error,
+        usage: impl FnOnce() -> clap::builder::StyledStr,
+    ) {
+        let rendered = error.render();
+        if error.use_stderr() {
+            let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+            let _ = write!(stream, "{}", rendered.ansi());
+            if !rendered
+                .to_string()
+                .lines()
+                .any(|line| line.starts_with("Usage:"))
+            {
+                let _ = writeln!(stream, "\n{}", usage().ansi());
+            }
+        } else {
+            let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+            let _ = write!(stream, "{}", rendered.ansi());
+        }
+    }
+
+    pub fn error(&self, what: &str, why: &str, next: Option<&str>) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Error.style();
+        if self.stderr_tty {
+            let marker = Marker::Fail.text(self.ascii);
+            let _ = write!(stream, "{style}{marker}{style:#} ");
+        }
+        let what = printable(what);
+        let why = printable(why);
+        let _ = writeln!(stream, "{style}ahwp: {what}:{style:#} {why}");
+        if let Some(next) = next {
+            let accent = Role::Accent.style();
+            let marker = Marker::Next.text(self.ascii);
+            let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
+        }
+    }
+}
+
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect()
+}
+
+fn shorten(text: &str, width: usize) -> std::borrow::Cow<'_, str> {
+    if text.width() <= width {
+        return text.into();
+    }
+    let ellipsis = &"..."[..width.min(3)];
+    let mut remaining = width - ellipsis.len();
+    let end = text
+        .char_indices()
+        .find_map(|(at, ch)| {
+            let width = ch.width().unwrap_or(0);
+            if width > remaining {
+                Some(at)
+            } else {
+                remaining -= width;
+                None
+            }
+        })
+        .unwrap_or(text.len());
+    format!("{}{ellipsis}", &text[..end]).into()
+}
+
+pub const fn clap_styles() -> clap::builder::Styles {
+    clap::builder::Styles::styled()
+        .header(Role::Header.style())
+        .usage(Role::Section.style())
+        .literal(Role::Key.style())
+        .placeholder(Role::Accent.style())
+        .error(Role::Error.style())
+        .valid(Role::Success.style())
+        .invalid(Role::Warning.style())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Color, Marker, Role, ascii_markers};
+    use clap::ValueEnum as _;
+    use serde_json::Value;
+
+    const FIXTURE_ROOT: &str = include_str!("../../../fixtures/cli-output-v1/tokens/v1.json");
+
+    #[test]
+    fn color_precedence_matches_shared_cases() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../fixtures/cli-output-v1/fixtures/v1/color.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let flag = case["flag"].as_str().unwrap_or("auto");
+            let choice = Color::from_str(flag, false);
+            let Some(expected) = case["expected"].as_bool() else {
+                assert!(choice.is_err(), "{}", case["id"]);
+                continue;
+            };
+            let env = &case["env"];
+            let value = |key: &str| env[key].as_str().map(str::to_owned);
+            let tty = env["isTTY"].as_bool().unwrap();
+            let color = choice.unwrap();
+            assert_eq!(color.enabled(tty, false, value), expected, "{}", case["id"]);
+            assert!(!color.enabled(tty, true, value), "{}", case["id"]);
+        }
+    }
+
+    #[test]
+    fn roles_and_markers_match_shared_tokens() {
+        let tokens: Value = serde_json::from_str(FIXTURE_ROOT).unwrap();
+        for (name, role) in [
+            ("header", Role::Header),
+            ("section", Role::Section),
+            ("key", Role::Key),
+            ("value", Role::Value),
+            ("success", Role::Success),
+            ("warning", Role::Warning),
+            ("error", Role::Error),
+            ("hint", Role::Hint),
+            ("accent", Role::Accent),
+        ] {
+            let style = role.style();
+            let expected = tokens["roles"][name].as_str().unwrap();
+            let rendered = style.render().to_string();
+            if expected.is_empty() {
+                assert!(rendered.is_empty(), "{name}");
+            } else {
+                let codes = rendered
+                    .split('m')
+                    .filter_map(|fragment| fragment.strip_prefix(char::from(27)))
+                    .filter_map(|fragment| fragment.strip_prefix('['))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                assert_eq!(codes, expected, "{name}");
+            }
+        }
+        for (name, marker) in [
+            ("ok", Marker::Ok),
+            ("fail", Marker::Fail),
+            ("warn", Marker::Warn),
+            ("absent", Marker::Absent),
+            ("unknown", Marker::Unknown),
+            ("pending", Marker::Pending),
+            ("active", Marker::Active),
+            ("next", Marker::Next),
+        ] {
+            assert_eq!(marker.text(false), tokens["markers"][name]["glyph"]);
+            assert_eq!(marker.text(true), tokens["markers"][name]["ascii"]);
+        }
+        assert!(ascii_markers(false, |key| (key == "LANG").then(|| "C".to_owned())));
+        assert_eq!(Marker::Next.text(true), "->");
+    }
+}

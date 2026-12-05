@@ -8,6 +8,6 @@ mod runtime;
 
 pub(crate) use runtime::WORKER_STACK_BYTES;
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
     runtime::run()
 }

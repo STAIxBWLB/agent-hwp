@@ -13,4 +13,5 @@ pub mod render_layout;
 pub mod segment_envelope;
 pub mod styles_report;
 pub mod template_spec;
+pub mod terminal_output;
 pub mod toc;

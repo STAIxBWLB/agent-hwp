@@ -1,4 +1,4 @@
-//! CLI help localization.
+//! CLI language selection and help localization.
 //!
 //! English is the default; Korean locales display Korean. Explicit `--lang <en|ko>` or
 //! `HWP_LANG` settings take precedence over the locale.
@@ -9,7 +9,7 @@
 
 use clap::Command;
 
-/// Help display language.
+/// CLI display language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     En,
@@ -110,7 +110,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "",
         "lang",
-        "도움말 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능",
+        "도움말과 공통 CLI 오류 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능",
     ),
     ("paper", "", "학술 논문 양식 점검"),
     ("inspect", "", "논문 역할별 스타일 맵 제안"),
@@ -121,6 +121,8 @@ pub const KO: &[(&str, &str, &str)] = &[
         "json",
         "논문 스타일 맵을 JSON으로 표준 출력에 표시",
     ),
+    ("", "color", "사람이 읽는 출력의 색상 모드"),
+    ("", "ascii", "사람이 읽는 출력에 ASCII 기호 사용"),
     // info
     ("info", "", "파일 정보 표시: 포맷/버전/속성/스트림 목록"),
     ("info", "file", "대상 HWP/HWPX 파일"),
@@ -137,6 +139,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     // cat
     ("cat", "", "텍스트 추출"),
     ("cat", "file", "대상 HWP/HWPX 파일"),
+    ("cat", "json", "JSON으로 출력"),
     ("cat", "format", "출력 포맷"),
     ("cat", "password", "명령줄에서 직접 입력할 암호"),
     (
@@ -530,6 +533,7 @@ pub const KO: &[(&str, &str, &str)] = &[
         "tolerance",
         "채널 차이 허용 오차 (이하면 동일 취급)",
     ),
+    ("diff", "json", "JSON으로 출력"),
     (
         "diff",
         "format",
@@ -550,6 +554,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     ),
     ("compare", "a", "첫 번째 HWP/HWPX 파일"),
     ("compare", "b", "두 번째 HWP/HWPX 파일"),
+    ("compare", "json", "JSON으로 출력"),
     ("compare", "format", "리포트 출력 형식"),
     ("compare", "password", "명령줄에서 직접 입력할 암호"),
     (
@@ -772,6 +777,7 @@ pub const KO: &[(&str, &str, &str)] = &[
         "이름 있는 스타일 목록 표시 (해석된 속성, used_by는 cat --with-segments --segments v2가 내는 문단 세그먼트 id)",
     ),
     ("styles", "file", "대상 HWP/HWPX 파일"),
+    ("styles", "json", "JSON으로 출력"),
     ("styles", "format", "출력 포맷"),
     (
         "slots",
