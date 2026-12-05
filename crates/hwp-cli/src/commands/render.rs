@@ -130,7 +130,7 @@ fn run_with_report_with_options(
             anyhow::bail!("렌더 입력이 문서 로드 중 바뀌었습니다");
         }
     }
-    // Without --font-dir, resolve HWP_FONT_DIR first, then fonts/.
+    // Use --font-dir if given, otherwise HWP_FONT_DIR or, if unset, ./fonts.
     let opts = hwp_render::RenderOptions {
         dpi,
         font_dirs: crate::commands::convert::resolve_font_dirs(font_dirs),
