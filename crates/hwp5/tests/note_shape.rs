@@ -14,6 +14,15 @@ fn note_pr(element: &str, format: &str, rest: &str) -> String {
 /// Writes a Markdown document whose section carries `children` as its HWPX secPr children and
 /// returns the reread footnote and endnote shapes with the write warnings.
 fn shapes(name: &str, children: Vec<String>) -> (Vec<u8>, Vec<u8>, Vec<String>) {
+    shapes_in(name, Vec::new(), children)
+}
+
+/// [`shapes`] for a section whose HWPX secPr had `section_xmlns` in scope.
+fn shapes_in(
+    name: &str,
+    section_xmlns: Vec<String>,
+    children: Vec<String>,
+) -> (Vec<u8>, Vec<u8>, Vec<String>) {
     let mut doc = hwp_convert::from_markdown("note shapes");
     let def = doc.sections[0].paragraphs[0]
         .controls
@@ -25,6 +34,7 @@ fn shapes(name: &str, children: Vec<String>) -> (Vec<u8>, Vec<u8>, Vec<String>) 
         .expect("section definition");
     assert!(def.extras.is_empty(), "a synthesized section");
     def.secpr_raw_children = children;
+    def.secpr_xmlns = section_xmlns;
     let out = temp_path::TempPath::new("hwp5-note-shape-tests", name);
     let warnings = hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
     let reread = hwp5::read_document(&out).unwrap().document;
@@ -99,6 +109,12 @@ fn default_and_unmeasured_note_settings_keep_the_default_shapes() {
             .iter()
             .any(|w| w.contains("footNotePr") && w.contains("ROMAN_CAPITAL")),
         "an unmeasured type is reported: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("HWPX로 저장하거나 지원하는 값으로 설정을 변경하세요")),
+        "the report gives a next step: {warnings:?}"
     );
 }
 
@@ -265,6 +281,346 @@ fn local_namespace_declarations_on_note_children_are_not_settings() {
             "",
             r#"<hp:placement xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns="urn:example:extension" place="END_OF_DOCUMENT" beneathText="0"/>"#,
         )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_same_named_note_element_of_another_namespace_is_not_mapped() {
+    // #690 review: only the OWPML paragraph namespace's footNotePr is the note setting. A
+    // vendor element that shares its local name keeps the default and is not a loss.
+    let (foot, _, warnings) = shapes(
+        "foreign-namespace.hwp",
+        vec![format!(
+            "<v:footNotePr xmlns:v=\"urn:example:vendor\">{}</v:footNotePr>",
+            r#"<v:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+        )],
+    );
+    let (default, _, _) = shapes("foreign-namespace-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "a foreign footNotePr keeps the default shape"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "a foreign element is no note setting: {warnings:?}"
+    );
+}
+
+#[test]
+fn an_unbound_note_prefix_is_reported_not_guessed() {
+    // #690 review: a prefix no binding reaches leaves the namespace unknown, so the element is
+    // neither mapped nor silently dropped.
+    let (foot, _, warnings) = shapes(
+        "unbound-prefix.hwp",
+        vec![note_pr(
+            "q:footNotePr",
+            r#"<q:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    let (default, _, _) = shapes("unbound-prefix-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "an unresolved element keeps the default shape"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr(unbound prefix)")),
+        "an unresolved namespace is reported: {warnings:?}"
+    );
+}
+
+#[test]
+fn integer_defaults_compare_numerically() {
+    // #690 review: "01" is the integer 1, so a lexical variant of a default is no loss.
+    let (_, _, warnings) = shapes(
+        "numeric-defaults.hwp",
+        vec![note_pr(
+            "hp:endNotePr",
+            r#"<hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            r#"<hp:numbering type="CONTINUOUS" newNum="01"/><hp:noteSpacing betweenNotes="00" belowLine="+567" aboveLine="850"/>"#,
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "integer variants of the defaults report nothing: {warnings:?}"
+    );
+}
+
+const PARAGRAPH_NS: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+
+#[test]
+fn an_alias_declared_only_on_the_section_root_maps() {
+    // #206 review: the captured fragment inherits the section root's bindings, so an alias
+    // declared there (not on the fragment) is the OWPML element.
+    let (foot, _, warnings) = shapes_in(
+        "inherited-alias.hwp",
+        vec![format!("xmlns:x=\"{PARAGRAPH_NS}\"")],
+        vec![note_pr(
+            "x:footNotePr",
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    assert_eq!(foot[..10], ROMAN, "an inherited alias maps");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "an inherited alias reports nothing: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_prefix_the_section_root_binds_elsewhere_is_not_owpml() {
+    // #206 review: the same prefix bound on the section root to another URI is a foreign
+    // element, neither mapped nor reported as a loss.
+    let (foot, _, warnings) = shapes_in(
+        "inherited-foreign.hwp",
+        vec!["xmlns:x=\"urn:example:vendor\"".to_string()],
+        vec![note_pr(
+            "x:footNotePr",
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    let (default, _, _) = shapes("inherited-foreign-default.hwp", Vec::new());
+    assert_eq!(foot, default, "a foreign binding keeps the default shape");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "a foreign element is no note setting: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_foreign_qualified_attribute_never_stands_in_for_an_owpml_one() {
+    // #206 review: `f:type` of another namespace neither overwrites the real `type` nor
+    // supplies one that is missing.
+    let format = |attrs: &str| {
+        note_pr(
+            "hp:footNotePr",
+            &format!(
+                r#"<hp:autoNumFormat xmlns:f="urn:example:vendor" {attrs} userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#
+            ),
+            "",
+        )
+    };
+    let (both, _, warnings) = shapes(
+        "foreign-attr-both.hwp",
+        vec![format(r#"type="ROMAN_SMALL" f:type="DIGIT""#)],
+    );
+    assert_eq!(both[..10], ROMAN, "f:type does not overwrite type");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+    let (alone, _, _) = shapes(
+        "foreign-attr-alone.hwp",
+        vec![format(r#"f:type="ROMAN_SMALL""#)],
+    );
+    assert_eq!(alone[0], 0, "f:type alone supplies no number shape");
+}
+
+#[test]
+fn a_boolean_default_takes_only_its_lexical_forms() {
+    // #206 review: beneathText is xs:boolean, so "00" is no form of 0 and is reported.
+    let (_, _, warnings) = shapes(
+        "boolean-forms.hwp",
+        vec![note_pr(
+            "hp:footNotePr",
+            "",
+            r#"<hp:placement place="EACH_COLUMN" beneathText="00"/>"#,
+        )],
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr") && w.contains("placement")),
+        "a non-boolean form is reported: {warnings:?}"
+    );
+}
+
+/// The SectionDef the HWPX reader builds for one `section.xml`.
+fn read_section_def(xml: &str) -> hwp_model::SectionDef {
+    let (section, _) = hwpx::read::section::parse_section(xml).expect("section parses");
+    section.paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|c| match c {
+            hwp_model::Control::SectionDef(def) => Some(def.clone()),
+            _ => None,
+        })
+        .expect("a section definition")
+}
+
+fn section_xml(root_x: &str, secpr_x: Option<&str>) -> String {
+    let secpr_decl = secpr_x.map_or(String::new(), |uri| format!(" xmlns:x=\"{uri}\""));
+    format!(
+        concat!(
+            r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" "#,
+            r#"xmlns:hp="{p}" xmlns:x="{root_x}"><hp:p id="0" paraPrIDRef="0" styleIDRef="0">"#,
+            r#"<hp:run charPrIDRef="0"><hp:secPr{secpr_decl}><x:footNotePr>"#,
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            r#"</x:footNotePr></hp:secPr></hp:run></hp:p></hs:sec>"#
+        ),
+        p = PARAGRAPH_NS,
+        root_x = root_x,
+        secpr_decl = secpr_decl,
+    )
+}
+
+/// Writes one section per definition (their captured children and scopes) and returns each
+/// reread footnote shape with the write warnings.
+fn footnote_shapes(name: &str, defs: &[hwp_model::SectionDef]) -> (Vec<Vec<u8>>, Vec<String>) {
+    footnote_shapes_with_legacy_xmlns(name, defs, Vec::new())
+}
+
+fn footnote_shapes_with_legacy_xmlns(
+    name: &str,
+    defs: &[hwp_model::SectionDef],
+    legacy_xmlns: Vec<String>,
+) -> (Vec<Vec<u8>>, Vec<String>) {
+    let mut doc = hwp_convert::from_markdown("note scopes");
+    doc.hwpx_section_xmlns = legacy_xmlns;
+    let template = doc.sections[0].clone();
+    doc.sections.clear();
+    for source in defs {
+        let mut section = template.clone();
+        for control in &mut section.paragraphs[0].controls {
+            if let hwp_model::Control::SectionDef(def) = control {
+                def.secpr_raw_children = source.secpr_raw_children.clone();
+                def.secpr_xmlns = source.secpr_xmlns.clone();
+            }
+        }
+        doc.sections.push(section);
+    }
+    let out = temp_path::TempPath::new("hwp5-note-shape-tests", name);
+    let warnings = hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let shapes = reread
+        .sections
+        .iter()
+        .map(|section| {
+            section.paragraphs[0]
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    hwp_model::Control::SectionDef(def) => def.footnote_shape_raw.clone(),
+                    _ => None,
+                })
+                .expect("footnote shape")
+        })
+        .collect();
+    (shapes, warnings)
+}
+
+#[test]
+fn each_section_resolves_a_prefix_with_its_own_binding() {
+    // #206 review: two sections bind `x` to different URIs. Each note resolves against its
+    // own section, never a document-wide merge.
+    let owpml = read_section_def(&section_xml(PARAGRAPH_NS, None));
+    let foreign = read_section_def(&section_xml("urn:example:vendor", None));
+    let (default, _, _) = shapes("scopes-default.hwp", Vec::new());
+    for (order, defs) in [
+        ("owpml-first", [owpml.clone(), foreign.clone()]),
+        ("foreign-first", [foreign.clone(), owpml.clone()]),
+    ] {
+        let (shapes, warnings) = footnote_shapes(&format!("scopes-{order}.hwp"), &defs);
+        for (shape, def) in shapes.iter().zip(&defs) {
+            let expected: &[u8] = if def == &owpml {
+                &ROMAN
+            } else {
+                &default[..10]
+            };
+            assert_eq!(
+                &shape[..10],
+                expected,
+                "{order}: each section uses its own x"
+            );
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("NotePr")),
+            "{order}: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_secpr_declaration_overrides_the_section_root() {
+    // #206 review: a binding declared on secPr itself is in scope for its captured children
+    // and overrides the section root's binding of the same prefix.
+    let def = read_section_def(&section_xml("urn:example:vendor", Some(PARAGRAPH_NS)));
+    let (shapes, warnings) = footnote_shapes("secpr-local.hwp", &[def]);
+    assert_eq!(shapes[0][..10], ROMAN, "the secPr binding wins");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_note_element_in_no_namespace_keeps_the_default_with_its_own_reason() {
+    // #206 review: an unprefixed element with no default namespace is not OWPML. It keeps
+    // the default and is reported as such, not as an unbound prefix.
+    let (foot, _, warnings) = shapes(
+        "no-namespace.hwp",
+        vec![
+            r#"<footNotePr><autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/></footNotePr>"#
+                .to_string(),
+        ],
+    );
+    let (default, _, _) = shapes("no-namespace-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "a no-namespace element keeps the default shape"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr(no namespace)")),
+        "reported with its own reason: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_note_uses_the_effective_paragraph_and_run_bindings() {
+    for (label, start) in [
+        (
+            "paragraph",
+            r#"<hp:p id="0" paraPrIDRef="0" styleIDRef="0">"#,
+        ),
+        ("run", r#"<hp:run charPrIDRef="0">"#),
+    ] {
+        let binding = format!(r#"{} xmlns:x="{PARAGRAPH_NS}">"#, &start[..start.len() - 1]);
+        let xml = section_xml("urn:example:vendor", None).replace(start, &binding);
+        let def = read_section_def(&xml);
+        let (shapes, warnings) = footnote_shapes(&format!("note-{label}-scope.hwp"), &[def]);
+        assert_eq!(
+            shapes[0][..10],
+            ROMAN,
+            "{label}: the nearest ancestor binding wins"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("NotePr")),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn an_older_ir_uses_its_document_namespace_bindings() {
+    let mut def = read_section_def(&section_xml(PARAGRAPH_NS, None));
+    def.secpr_xmlns.clear();
+    let legacy_xmlns = vec![format!(r#"xmlns:x="{PARAGRAPH_NS}""#)];
+    let (shapes, warnings) =
+        footnote_shapes_with_legacy_xmlns("legacy-note-scope.hwp", &[def], legacy_xmlns);
+    assert_eq!(
+        shapes[0][..10],
+        ROMAN,
+        "legacy IR resolves its saved aliases"
     );
     assert!(
         !warnings.iter().any(|w| w.contains("NotePr")),

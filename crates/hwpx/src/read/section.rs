@@ -17,14 +17,15 @@ use hwp_model::{
     StyleId, Table,
 };
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, Writer};
+use quick_xml::name::PrefixDeclaration;
+use quick_xml::{NsReader, Reader, Writer};
 
 use crate::error::{HwpxError, Result};
 use crate::read::xml::{
     attr, attr_i32, attr_offset_i32, attr_u16, attr_u32, parse_color, resolve_entity,
 };
 
-type XmlReader<'a> = Reader<&'a [u8]>;
+type XmlReader<'a> = NsReader<&'a [u8]>;
 
 fn next_event<'a>(reader: &mut XmlReader<'a>) -> Result<Event<'a>> {
     reader.read_event().map_err(|e| HwpxError::Xml {
@@ -87,6 +88,29 @@ pub fn extract_section_root_xmlns(xml: &str) -> Vec<String> {
     out
 }
 
+/// Captures the effective declarations on an element before its children are consumed.
+fn in_scope_xmlns(reader: &XmlReader<'_>) -> Vec<String> {
+    let mut declarations: Vec<_> = reader
+        .resolver()
+        .bindings()
+        .map(|(prefix, namespace)| {
+            let name = match prefix {
+                PrefixDeclaration::Default => "xmlns".to_owned(),
+                PrefixDeclaration::Named(prefix) => format!("xmlns:{prefix}"),
+            };
+            let uri = namespace.as_ref();
+            let quote = if uri.contains('"') { '\'' } else { '"' };
+            format!("{name}={quote}{uri}{quote}")
+        })
+        .collect();
+    // Record an explicitly empty scope so it cannot be mistaken for an older IR that never
+    // recorded scope at all.
+    if declarations.is_empty() {
+        declarations.push(r#"xmlns="""#.to_owned());
+    }
+    declarations
+}
+
 /// Deepest element nesting a section may have (#317). One nested table adds six
 /// levels (`p > run > tbl > tr > tc > subList`), so this admits about 42 nested
 /// tables; the local corpus peaks at depth 17. The recursive parser needs about
@@ -122,7 +146,7 @@ fn check_element_depth(xml: &str) -> Result<()> {
 
 pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
     check_element_depth(xml)?;
-    let mut reader = Reader::from_str(xml);
+    let mut reader = XmlReader::from_str(xml);
     let mut section = Section::default();
     let mut warnings = Vec::new();
 
@@ -229,12 +253,14 @@ fn parse_paragraph(
                         wchar_pos += 1;
                     }
                     b"secPr" => {
-                        let def = if empty {
+                        let scope = in_scope_xmlns(reader);
+                        let mut def = if empty {
                             SectionDef {
                                 data: Vec::new(),
                                 page: None,
                                 extras: Vec::new(),
                                 secpr_raw_children: Vec::new(),
+                                secpr_xmlns: Vec::new(),
                                 footnote_shape_raw: None,
                                 endnote_shape_raw: None,
                                 page_border_fills_raw: Vec::new(),
@@ -242,6 +268,7 @@ fn parse_paragraph(
                         } else {
                             parse_sec_pr(reader)?
                         };
+                        def.secpr_xmlns = scope;
                         push_ext_ctrl(&mut para, &mut wchar_pos, 2, *b"secd");
                         para.controls.push(Control::SectionDef(def));
                     }
@@ -362,7 +389,7 @@ fn parse_paragraph(
                                 }
                             }
                             if !empty {
-                                let mut raw_reader = Reader::from_str(&raw);
+                                let mut raw_reader = XmlReader::from_str(&raw);
                                 // Consume the capture's first event, the container start tag.
                                 let _ = next_event(&mut raw_reader)?;
                                 if name == b"container" {
@@ -503,6 +530,7 @@ fn parse_sec_pr(reader: &mut XmlReader<'_>) -> Result<SectionDef> {
         page: None,
         extras: Vec::new(),
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),
@@ -1056,7 +1084,7 @@ fn parse_ctrl(
 /// field command data, the `hp:subList` paragraphs into `paragraph_lists`, and the element
 /// itself into `hwpx_raw_xml` for verbatim re-emission.
 fn parse_memo_field(raw: &str, warnings: &mut Vec<String>) -> Result<GenericControl> {
-    let mut reader = Reader::from_str(raw);
+    let mut reader = XmlReader::from_str(raw);
     let mut command = None;
     let mut field_id = None;
     let mut paragraph_lists = Vec::new();
@@ -2056,7 +2084,7 @@ fn collect_shape(
 /// Projects the direct chart in Hancom's OOXML chart case. The complete switch,
 /// including the fallback OLE, remains the wrapper used for rewrites.
 fn parse_chart_switch(raw: &str) -> Result<Option<GenericControl>> {
-    let mut reader = Reader::from_str(raw);
+    let mut reader = XmlReader::from_str(raw);
     let _ = next_event(&mut reader)?;
     let mut in_chart_case = false;
     loop {
@@ -2564,7 +2592,7 @@ mod page_ctrl_tests {
 
     /// Opens a complete hp:gradation document, consumes its start tag, and calls parse_gradation.
     fn run_gradation(xml: &str) -> Option<GradientSpec> {
-        let mut reader = Reader::from_str(xml);
+        let mut reader = XmlReader::from_str(xml);
         let start = match reader.read_event().unwrap() {
             Event::Start(e) => e.into_owned(),
             other => panic!("gradation 시작 태그 기대, 실제 {other:?}"),

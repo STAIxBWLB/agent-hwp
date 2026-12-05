@@ -38,6 +38,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   top. Hancom adds a page holding only that piece when no text reaches it. Other crossing cases
   keep the previous single-column fallback
   ([#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
+- `ahwp paper inspect` on a password-protected template now says the template is protected and
+  asks you to save it without a password in Hangul, instead of asking for an HWP or HWPX file and
+  pointing to a `--password-stdin` flag the command does not have
+  ([#598](https://github.com/STAIxBWLB/agent-hwp/issues/598)).
 - Converting HWPX to HWP keeps the section's footnote and endnote number format (number shape,
   prefix, suffix and superscript), so Hancom draws `(i)`, `(ii)` instead of `1)`, `2)`. Settings
   without Hancom-measured bytes keep the default and are reported

@@ -1098,6 +1098,28 @@ fn record_paragraph_lists(node: &RecordNode, table: &Table) -> Option<Vec<(usize
     Some(lists)
 }
 
+/// IR saved before per-secPr scope was recorded carries its extension bindings at document
+/// level. Supply these only for section definitions without captured scope.
+fn restore_legacy_note_xmlns(doc: &mut Document) {
+    if doc.hwpx_section_xmlns.is_empty() {
+        return;
+    }
+    let mut scope = doc.hwpx_section_xmlns.clone();
+    if !scope.iter().any(|decl| decl.starts_with("xmlns:hp=")) {
+        scope.push(format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\""));
+    }
+    for section in &mut doc.sections {
+        for control in section.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::SectionDef(def) = control
+                && def.secpr_xmlns.is_empty()
+                && !def.secpr_raw_children.is_empty()
+            {
+                def.secpr_xmlns.clone_from(&scope);
+            }
+        }
+    }
+}
+
 fn materialize_document(
     doc: &Document,
     opts: &WriteOptions,
@@ -1134,6 +1156,7 @@ fn materialize_document(
     let add_tracking_tail = parse_version(&doc.meta.source_version).to_u32() >= 0x05_00_03_02;
     let doc = if needs_normalize(doc) || synthesize {
         let mut d = doc.clone();
+        restore_legacy_note_xmlns(&mut d);
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
         if synth_pictures {
@@ -1186,6 +1209,11 @@ fn materialize_document(
                 }
             }
         }
+        normalized = d;
+        &normalized
+    } else if !doc.hwpx_section_xmlns.is_empty() {
+        let mut d = doc.clone();
+        restore_legacy_note_xmlns(&mut d);
         normalized = d;
         &normalized
     } else {
@@ -3489,7 +3517,8 @@ const DEFAULT_ENDNOTE_SHAPE: [u8; 28] = [
 /// The HWPX section's `footNotePr`/`endNotePr` defaults: the HWPX writer's constants minus
 /// `autoNumFormat`, the only child mapped into the note shape (#690). Hancom's own HWPX carries
 /// exactly these (the #677 Save As, memo1, memo2, equation-ampersand-groundtruth). Any other
-/// child that differs, compared by local name and attribute set, is not mapped and is reported.
+/// child that differs, compared in the OWPML paragraph namespace by local name and attribute
+/// values (integers numerically), is not mapped and is reported.
 const HWPX_NOTE_PR_REST: [(&str, &str); 2] = [
     (
         "footNotePr",
@@ -3501,60 +3530,116 @@ const HWPX_NOTE_PR_REST: [(&str, &str); 2] = [
     ),
 ];
 
-/// One parsed note-property element: its local name and its direct children, each a local name
-/// with its attributes (local name to unescaped value, either quote form). Namespace prefixes
-/// are ignored, as the HWPX reader matches by local name. `None` for XML that does not parse.
-type NotePrXml = (
-    String,
-    Vec<(String, std::collections::BTreeMap<String, String>)>,
-);
+/// The OWPML paragraph namespace `footNotePr`/`endNotePr` and their children belong to.
+const HWPML_PARAGRAPH_NS: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
 
-fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
+/// One parsed note-property element: its local name and its direct children in the OWPML
+/// paragraph namespace, each a local name with its attributes (local name to unescaped value,
+/// either quote form). The fragment is resolved with the bindings in scope at its own secPr plus
+/// its own declarations, so another prefix bound to the same URI is the same element and a
+/// same-named element of another namespace is not (#690, #206). `root` is `None` when the
+/// element is not in that namespace. `unresolved` lists the elements outside any namespace
+/// (`no namespace`) or whose prefix no binding reaches (`unbound prefix`), each with that
+/// reason: they keep the default and are reported, never guessed.
+struct NotePrXml {
+    root: Option<String>,
+    unresolved: Vec<(String, &'static str)>,
+    children: Vec<(String, std::collections::BTreeMap<String, String>)>,
+}
+
+fn parse_note_pr(xml: &str, scope_xmlns: &[String]) -> Option<NotePrXml> {
     use quick_xml::events::{BytesStart, Event};
-    let attrs = |e: &BytesStart<'_>| -> Option<std::collections::BTreeMap<String, String>> {
-        let mut map = std::collections::BTreeMap::new();
-        for attr in e.attributes() {
-            let attr = attr.ok()?;
-            if attr.key.as_namespace_binding().is_some() {
-                continue;
-            }
-            let key = attr.key.local_name().into_inner().to_string();
-            let value = attr
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .ok()?
-                .into_owned();
-            map.insert(key, value);
-        }
-        Some(map)
+    use quick_xml::name::ResolveResult;
+    // A namespace URI compares after XML unescaping (`&#104;ttp...` is `http...`).
+    let is_owpml = |ns: &[u8]| {
+        std::str::from_utf8(ns)
+            .ok()
+            .and_then(|raw| quick_xml::escape::unescape(raw).ok())
+            .is_some_and(|uri| uri == HWPML_PARAGRAPH_NS)
     };
-    let local = |e: &BytesStart<'_>| Some(e.local_name().into_inner().to_string());
-    let mut reader = quick_xml::Reader::from_str(xml);
-    let mut root: Option<String> = None;
-    let mut children = Vec::new();
+    let local = |e: &BytesStart<'_>| e.local_name().into_inner().to_string();
+    // The fragment inherits the bindings in scope at its own secPr (`SectionDef::secpr_xmlns`:
+    // the effective ancestor scope, or the fallback recorded on older IR). Without them (an IR from
+    // another origin, or a synthesized section) the fragment sits under the root the HWPX
+    // writer emits, which binds `hp` to the OWPML paragraph namespace.
+    let scope = if scope_xmlns.is_empty() {
+        format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\"")
+    } else {
+        scope_xmlns.join(" ")
+    };
+    let wrapped = format!("<w {scope}>{xml}</w>");
+    let mut reader = quick_xml::reader::NsReader::from_str(&wrapped);
+    let mut parsed = NotePrXml {
+        root: None,
+        unresolved: Vec::new(),
+        children: Vec::new(),
+    };
+    let mut seen_root = false;
+    let mut root_in_ns = false;
+    // Depth below the wrapper: 1 is the note element, 2 its children.
     let mut depth = 0usize;
     loop {
-        match reader.read_event().ok()? {
-            Event::Start(e) => {
-                if depth == 0 {
-                    root = Some(local(&e)?);
-                } else if depth == 1 {
-                    children.push((local(&e)?, attrs(&e)?));
-                }
-                depth += 1;
+        let (namespace, event) = reader.read_resolved_event().ok()?;
+        let (e, empty) = match event {
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                continue;
             }
-            Event::Empty(e) => {
-                if depth == 0 {
-                    root = Some(local(&e)?);
-                } else if depth == 1 {
-                    children.push((local(&e)?, attrs(&e)?));
-                }
-            }
-            Event::End(_) => depth = depth.saturating_sub(1),
             Event::Eof => break,
-            _ => {}
+            _ => continue,
+        };
+        let in_ns = match namespace {
+            ResolveResult::Bound(ns) => is_owpml(ns.as_ref().as_bytes()),
+            unresolved @ (ResolveResult::Unbound | ResolveResult::Unknown(_)) => {
+                if depth == 1 || (depth == 2 && root_in_ns) {
+                    let reason = match unresolved {
+                        ResolveResult::Unbound => "no namespace",
+                        _ => "unbound prefix",
+                    };
+                    parsed.unresolved.push((local(&e), reason));
+                }
+                false
+            }
+        };
+        if depth == 1 && !seen_root {
+            seen_root = true;
+            root_in_ns = in_ns;
+            if in_ns {
+                parsed.root = Some(local(&e));
+            }
+        } else if depth == 2 && root_in_ns && in_ns {
+            // Only unprefixed attributes (which take no default namespace) or attributes in the
+            // OWPML namespace are settings. A foreign `f:type` must not stand in for `type`.
+            let mut map = std::collections::BTreeMap::new();
+            for attr in e.attributes() {
+                let attr = attr.ok()?;
+                if attr.key.as_namespace_binding().is_some() {
+                    continue;
+                }
+                let owned = match reader.resolver_mut().resolve_attribute(attr.key).0 {
+                    ResolveResult::Unbound => true,
+                    ResolveResult::Bound(ns) => is_owpml(ns.as_ref().as_bytes()),
+                    ResolveResult::Unknown(_) => false,
+                };
+                if !owned {
+                    continue;
+                }
+                let key = attr.key.local_name().into_inner().to_string();
+                let value = attr
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .ok()?
+                    .into_owned();
+                map.insert(key, value);
+            }
+            parsed.children.push((local(&e), map));
+        }
+        if !empty {
+            depth += 1;
         }
     }
-    Some((root?, children))
+    Some(parsed)
 }
 
 /// The 28-byte note shape (format 5.0 §4.3.10.1.2) for an HWPX section's `element`
@@ -3570,6 +3655,7 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
 /// that does not parse) keeps the default and is reported. An omitted child loses nothing.
 fn hwpx_note_shape(
     raw_children: &[String],
+    scope_xmlns: &[String],
     element: &str,
     default: &[u8; 28],
     warnings: &mut WriteReport,
@@ -3578,10 +3664,22 @@ fn hwpx_note_shape(
     let mut unmapped = Vec::new();
     let mut found = None;
     for raw in raw_children {
-        match parse_note_pr(raw) {
-            Some((root, children)) if root == element => {
-                found = Some(children);
+        match parse_note_pr(raw, scope_xmlns) {
+            Some(parsed) if parsed.root.as_deref() == Some(element) => {
+                unmapped.extend(
+                    parsed
+                        .unresolved
+                        .iter()
+                        .map(|(name, reason)| format!("{name}({reason})")),
+                );
+                found = Some(parsed.children);
                 break;
+            }
+            // Same local name, but no binding puts it in a namespace: reported, never guessed.
+            Some(parsed) if parsed.root.is_none() => {
+                if let Some((_, reason)) = parsed.unresolved.iter().find(|(n, _)| n == element) {
+                    unmapped.push(format!("{element}({reason})"));
+                }
             }
             Some(_) => {}
             // A raw child naming this element that does not parse is reported, never guessed.
@@ -3626,21 +3724,27 @@ fn hwpx_note_shape(
     let defaults = HWPX_NOTE_PR_REST
         .iter()
         .find(|(name, _)| *name == element)
-        .and_then(|(_, xml)| parse_note_pr(xml))
-        .map(|(_, children)| children)
+        .and_then(|(_, xml)| parse_note_pr(xml, &[]))
+        .map(|parsed| parsed.children)
         .unwrap_or_default();
     for (name, attrs) in children.iter().filter(|(name, _)| name != "autoNumFormat") {
         let matches = defaults.iter().any(|(default_name, default_attrs)| {
             default_name == name
                 && attrs.iter().all(|(key, value)| {
-                    let value = match (name.as_str(), key.as_str(), value.as_str()) {
-                        ("placement", "beneathText", "false") => "0",
-                        ("placement", "beneathText", "true") => "1",
-                        (_, _, value) => value,
-                    };
+                    // beneathText is xs:boolean: only 0/1/true/false, never a numeric variant.
+                    if (name.as_str(), key.as_str()) == ("placement", "beneathText") {
+                        let value = match value.as_str() {
+                            "false" => "0",
+                            "true" => "1",
+                            value => value,
+                        };
+                        return default_attrs
+                            .get(key)
+                            .is_some_and(|default| default == value);
+                    }
                     default_attrs
                         .get(key)
-                        .is_some_and(|default| default == value)
+                        .is_some_and(|default| same_attribute_value(default, value))
                 })
         });
         if !matches && !unmapped.contains(name) {
@@ -3651,6 +3755,16 @@ fn hwpx_note_shape(
         report_unmapped_note_pr(element, &unmapped, warnings);
     }
     shape
+}
+
+/// Whether a supplied attribute value equals its default. Integer values compare numerically
+/// (`"01"` and `"+1"` are `1`), so a lexical variant is no setting change; anything else
+/// compares as text.
+fn same_attribute_value(default: &str, value: &str) -> bool {
+    match (default.trim().parse::<i64>(), value.trim().parse::<i64>()) {
+        (Ok(default), Ok(value)) => default == value,
+        _ => default == value,
+    }
 }
 
 fn report_unmapped_note_pr(element: &str, unmapped: &[String], warnings: &mut WriteReport) {
@@ -5184,7 +5298,13 @@ fn emit_section_def(def: &SectionDef, warnings: &mut WriteReport) -> RecordNode 
             ("footNotePr", &DEFAULT_FOOTNOTE_SHAPE),
             ("endNotePr", &DEFAULT_ENDNOTE_SHAPE),
         ] {
-            let shape = hwpx_note_shape(&def.secpr_raw_children, element, default, warnings);
+            let shape = hwpx_note_shape(
+                &def.secpr_raw_children,
+                &def.secpr_xmlns,
+                element,
+                default,
+                warnings,
+            );
             children.push(RecordNode {
                 tag: tag::FOOTNOTE_SHAPE,
                 data: shape.to_vec(),

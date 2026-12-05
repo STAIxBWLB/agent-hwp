@@ -71,13 +71,22 @@ pub(crate) fn run_inspect(
 fn inspect_snapshot(snapshot: &Path, hash: &str, template: &Path) -> anyhow::Result<PaperMap> {
     // The extension-neutral snapshot allows format detection from the bytes.
     // Any failure must describe the user's template rather than its private copy.
-    let document = cat::load_document(snapshot).map_err(|error| {
-        let template = template.to_string_lossy();
-        let cause = format!("{error:#}").replace(snapshot.to_string_lossy().as_ref(), &template);
-        anyhow::anyhow!(
-            "논문 양식을 읽을 수 없습니다: {template}. {cause}. HWP 5.0(.hwp) 또는 HWPX(.hwpx) 파일을 지정하세요"
-        )
-    })?;
+    let document = cat::load_document_with_options(snapshot, &cat::LoadOptions::default())
+        .map_err(|error| {
+            let template = template.to_string_lossy();
+            if let cat::LoadDocumentError::Password(_) = error {
+                // The file is HWP or HWPX already, and `paper inspect` takes no password, so
+                // the format hint and the shared refusal's `--password-stdin` step both mislead.
+                return anyhow::anyhow!(
+                    "논문 양식이 암호로 보호되어 있어 읽을 수 없습니다: {template}. 한글에서 암호를 해제해 저장한 뒤 다시 실행하세요"
+                );
+            }
+            let cause =
+                format!("{error:#}").replace(snapshot.to_string_lossy().as_ref(), &template);
+            anyhow::anyhow!(
+                "논문 양식을 읽을 수 없습니다: {template}. {cause}. HWP 5.0(.hwp) 또는 HWPX(.hwpx) 파일을 지정하세요"
+            )
+        })?;
     Ok(paper_map::inspect(&document, hash.to_owned()))
 }
 
