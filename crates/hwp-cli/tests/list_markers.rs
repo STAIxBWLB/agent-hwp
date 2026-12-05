@@ -205,7 +205,7 @@ fn new_markdown_default_list_does_not_warn_about_unused_eighth_level() {
 #[test]
 fn mcp_convert_returns_numbering_substitution_in_its_warning_contract() {
     let dir = workspace("mcp-convert");
-    let _input = compose_hwpx(&dir);
+    let input = compose_hwpx(&dir);
     let output = dir.join("converted.hwp");
     let child = hwp()
         .args(["mcp", "--root"])
@@ -215,17 +215,17 @@ fn mcp_convert_returns_numbering_substitution_in_its_warning_contract() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut input = String::new();
+    let mut requests = String::new();
     {
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"list-marker-regression","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hwp_convert","arguments":{"input":input,"output":output}}}),
         ] {
-            input.push_str(&format!("{message}\n"));
+            requests.push_str(&format!("{message}\n"));
         }
     }
-    let run = child_io::feed_and_wait(child, input);
+    let run = child_io::feed_and_wait(child, requests);
     assert!(
         run.status.success(),
         "{}",
