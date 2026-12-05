@@ -129,3 +129,80 @@ pub const fn clap_styles() -> clap::builder::Styles {
         .valid(Role::Success.style())
         .invalid(Role::Warning.style())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Color, Marker, Role, ascii_markers};
+    use clap::ValueEnum as _;
+    use serde_json::Value;
+
+    const FIXTURE_ROOT: &str = include_str!("../../../fixtures/cli-output-v1/tokens/v1.json");
+
+    #[test]
+    fn color_precedence_matches_shared_cases() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../fixtures/cli-output-v1/fixtures/v1/color.json"
+        ))
+        .unwrap();
+        for case in cases {
+            let flag = case["flag"].as_str().unwrap_or("auto");
+            let choice = Color::from_str(flag, false);
+            let Some(expected) = case["expected"].as_bool() else {
+                assert!(choice.is_err(), "{}", case["id"]);
+                continue;
+            };
+            let env = &case["env"];
+            let value = |key: &str| env[key].as_str().map(str::to_owned);
+            let tty = env["isTTY"].as_bool().unwrap();
+            let color = choice.unwrap();
+            assert_eq!(color.enabled(tty, false, value), expected, "{}", case["id"]);
+            assert!(!color.enabled(tty, true, value), "{}", case["id"]);
+        }
+    }
+
+    #[test]
+    fn roles_and_markers_match_shared_tokens() {
+        let tokens: Value = serde_json::from_str(FIXTURE_ROOT).unwrap();
+        for (name, role) in [
+            ("header", Role::Header),
+            ("section", Role::Section),
+            ("key", Role::Key),
+            ("value", Role::Value),
+            ("success", Role::Success),
+            ("warning", Role::Warning),
+            ("error", Role::Error),
+            ("hint", Role::Hint),
+            ("accent", Role::Accent),
+        ] {
+            let style = role.style();
+            let expected = tokens["roles"][name].as_str().unwrap();
+            let rendered = style.render().to_string();
+            if expected.is_empty() {
+                assert!(rendered.is_empty(), "{name}");
+            } else {
+                let codes = rendered
+                    .split('m')
+                    .filter_map(|fragment| fragment.strip_prefix(char::from(27)))
+                    .filter_map(|fragment| fragment.strip_prefix('['))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                assert_eq!(codes, expected, "{name}");
+            }
+        }
+        for (name, marker) in [
+            ("ok", Marker::Ok),
+            ("fail", Marker::Fail),
+            ("warn", Marker::Warn),
+            ("absent", Marker::Absent),
+            ("unknown", Marker::Unknown),
+            ("pending", Marker::Pending),
+            ("active", Marker::Active),
+            ("next", Marker::Next),
+        ] {
+            assert_eq!(marker.text(false), tokens["markers"][name]["glyph"]);
+            assert_eq!(marker.text(true), tokens["markers"][name]["ascii"]);
+        }
+        assert!(ascii_markers(false, |key| (key == "LANG").then(|| "C".to_owned())));
+        assert_eq!(Marker::Next.text(true), "->");
+    }
+}
