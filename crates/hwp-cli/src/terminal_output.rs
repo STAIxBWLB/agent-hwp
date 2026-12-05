@@ -384,8 +384,13 @@ fn table_line<const N: usize>(
     widths: &[usize; N],
     style: Style,
 ) -> std::io::Result<()> {
-    let last = cells.iter().rposition(|cell| !cell.is_empty()).unwrap_or(0);
+    let last = (0..N)
+        .rfind(|&column| widths[column] > 0 && !cells[column].is_empty())
+        .unwrap_or(0);
     for (column, cell) in cells.into_iter().enumerate().take(last + 1) {
+        if widths[column] == 0 {
+            continue;
+        }
         let cell = shorten(cell, widths[column]);
         write!(output, "{style}{cell}{style:#}")?;
         if column != last {
