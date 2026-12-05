@@ -97,7 +97,56 @@ fn default_and_unmeasured_note_settings_keep_the_default_shapes() {
     assert!(
         warnings
             .iter()
-            .any(|w| w.contains("hp:footNotePr") && w.contains("ROMAN_CAPITAL")),
+            .any(|w| w.contains("footNotePr") && w.contains("ROMAN_CAPITAL")),
         "an unmeasured type is reported: {warnings:?}"
+    );
+}
+
+const ROMAN: [u8; 10] = [0x03, 0x10, 0, 0, 0, 0, 0x28, 0, 0x29, 0];
+
+#[test]
+fn single_quoted_note_attributes_map() {
+    // #690 review: single quotes are the same XML.
+    let (foot, _, _) = shapes(
+        "single-quotes.hwp",
+        vec![note_pr(
+            "hp:footNotePr",
+            "<hp:autoNumFormat type='ROMAN_SMALL' userChar='' prefixChar='(' suffixChar=')' supscript='1'/>",
+            REST_FOOT,
+        )],
+    );
+    assert_eq!(foot[..10], ROMAN, "single-quoted ROMAN_SMALL maps to 03 10");
+}
+
+#[test]
+fn an_aliased_note_prefix_maps() {
+    // #690 review: the reader matches by local name, so another prefix bound to the same
+    // namespace is the same element.
+    let (_, end, _) = shapes(
+        "aliased.hwp",
+        vec![format!(
+            "<x:endNotePr xmlns:x=\"http://www.hancom.co.kr/hwpml/2011/paragraph\">{}{}</x:endNotePr>",
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            REST_END.replace("<hp:", "<x:")
+        )],
+    );
+    assert_eq!(end[..10], ROMAN, "an aliased prefix maps");
+}
+
+#[test]
+fn reordered_default_note_attributes_report_no_loss() {
+    // #690 review: the defaults are compared as attribute sets, so another attribute or child
+    // order, or other whitespace, is no difference.
+    let (_, _, warnings) = shapes(
+        "reordered.hwp",
+        vec![format!(
+            "<hp:endNotePr>{}{}</hp:endNotePr>",
+            r#"<hp:autoNumFormat supscript="1" suffixChar=")" prefixChar="(" userChar="" type="ROMAN_SMALL"/>"#,
+            r##"<hp:placement beneathText="0" place="END_OF_DOCUMENT"/><hp:noteLine  color="#000000" width="0.12 mm" type="SOLID" length="14692344" /><hp:noteSpacing aboveLine="850" belowLine="567" betweenNotes="0"/><hp:numbering newNum="1" type="CONTINUOUS"/>"##
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "reordered default attributes and children report nothing: {warnings:?}"
     );
 }
