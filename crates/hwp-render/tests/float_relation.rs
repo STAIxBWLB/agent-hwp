@@ -3054,3 +3054,485 @@ fn main_q9_the_scratch_pass_is_bounded_by_the_callers_budget() {
         );
     }
 }
+
+/// The #738 crossing anchor: paragraph 10 of a switched section. The other paragraphs after
+/// the switch hold picture probes.
+const CROSS_AT: usize = 10;
+/// The crossing table's cell fill, whose extents stand in for the probe's colour boxes.
+const CROSS_FILL: u32 = 0x0000_00ff;
+
+/// A switched section of `paras` paragraphs whose paragraph `CROSS_AT` holds a filled 1x1
+/// CELL-policy floating table at PARA T / COLUMN L 10 pt across, `height` pt tall, its top
+/// `room` pt above the body bottom, with a one-line cell cache as Hancom saves it. The anchor
+/// top comes from the picture probe that paragraph holds in a reference layout (PARA T 10 pt).
+/// `extra` lists more paragraphs that get the same table.
+fn crossing_doc(paras: usize, room: f32, height: f32, wrap: u32, extra: &[usize]) -> Document {
+    let reference = switched(paras, picture_probe);
+    let anchor_top = images(&layout(&reference))[CROSS_AT - 2].3 - 10.0;
+    let f = frames(&reference);
+    let offset = ((f.bottom - room - anchor_top) * 100.0).round() as i32;
+    let mut doc = reference;
+    doc.header.border_fills.push(hwp_model::BorderFill {
+        bg_color: Some(CROSS_FILL),
+        ..Default::default()
+    });
+    let fill = BorderFillId(doc.header.border_fills.len() as u16);
+    for &at in std::iter::once(&CROSS_AT).chain(extra) {
+        let mut t = float_table_h(PV, SH, wrap, (height * 100.0) as i32);
+        t.attr = 2; // CELL
+        t.border_fill = fill;
+        t.cells[0].border_fill = fill;
+        if let Some(p) = t.placement.as_mut() {
+            p.vert_offset = offset;
+        }
+        t.common_data[4..8].copy_from_slice(&offset.to_le_bytes());
+        let mut text = hwp_convert::from_markdown("TBL").sections[0].paragraphs[0].clone();
+        text.controls.clear();
+        text.line_segs = vec![hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 10000,
+            flags: 0x0006_0000,
+        }];
+        t.cells[0].paragraphs = vec![text];
+        doc.sections[0].paragraphs[at].controls = vec![Control::Table(t)];
+    }
+    doc
+}
+
+/// The crossing table's fill boxes: (page, x0, y0, x1, y1).
+fn cross_boxes(doc: &Document) -> Vec<(usize, f32, f32, f32, f32)> {
+    let mut out = Vec::new();
+    for (page, p) in layout(doc).pages.iter().enumerate() {
+        for item in &p.items {
+            if let Item::Rect { x, y, w, h, fill } = item
+                && *fill == CROSS_FILL
+            {
+                out.push((page, *x, *y, x + w, y + h));
+            }
+        }
+    }
+    out
+}
+
+fn box_close(a: (usize, f32, f32, f32, f32), b: (usize, f32, f32, f32, f32)) -> bool {
+    a.0 == b.0
+        && (a.1 - b.1).abs() < 0.5
+        && (a.2 - b.2).abs() < 0.5
+        && (a.3 - b.3).abs() < 0.5
+        && (a.4 - b.4).abs() < 0.5
+}
+
+/// The anchor page of `crossing_doc` (the switch opens page 1).
+const CROSS_PAGE: usize = 1;
+
+#[test]
+fn x1_a_crossing_table_with_little_room_moves_whole_to_the_next_right_column() {
+    // #738 D1/D2 (probe X1, X3, X6): with room at most 10.4 pt the whole table goes to the next
+    // page's right column at the body top, keeping its 10 pt offset from the column edge (X1:
+    // 319.0 99.0 .. 431.0 212.5 against the right column's 309.0), and the section
+    // stays measured.
+    for wrap in [W_FRONT, W_BEHIND] {
+        let doc = crossing_doc(400, 5.0, 100.0, wrap, &[]);
+        let f = frames(&doc);
+        let right = right_column_left(&doc);
+        let want = (
+            CROSS_PAGE + 1,
+            right + 10.0,
+            f.top,
+            right + 110.0,
+            f.top + 100.0,
+        );
+        let got = cross_boxes(&doc);
+        assert!(
+            got.len() == 1 && box_close(got[0], want),
+            "X1 wrap {wrap}: want {want:?}, got {got:?}"
+        );
+        assert!(
+            !switched_keeps_the_fallback(|_| crossing_doc(400, 5.0, 100.0, wrap, &[])).is_empty(),
+            "X1 wrap {wrap}: the section must stay measured"
+        );
+    }
+}
+
+#[test]
+fn x2_a_crossing_table_with_room_splits_at_the_body_bottom() {
+    // #738 D1/D2 (probe X2, X4, X7, X8): with room at least 20.5 pt the first piece ends at the
+    // body bottom and the rest starts at the next page's right column, body top (X2: 95.0 735.5
+    // .. 208.0 755.5, then 319.0 99.0 .. 431.0 192.0).
+    for wrap in [W_FRONT, W_BEHIND] {
+        let doc = crossing_doc(400, 30.0, 100.0, wrap, &[]);
+        let f = frames(&doc);
+        let right = right_column_left(&doc);
+        let first = (
+            CROSS_PAGE,
+            f.left + 10.0,
+            f.bottom - 30.0,
+            f.left + 110.0,
+            f.bottom,
+        );
+        let rest = (
+            CROSS_PAGE + 1,
+            right + 10.0,
+            f.top,
+            right + 110.0,
+            f.top + 70.0,
+        );
+        let got = cross_boxes(&doc);
+        assert!(
+            got.len() == 2 && box_close(got[0], first) && box_close(got[1], rest),
+            "X2 wrap {wrap}: want {first:?} and {rest:?}, got {got:?}"
+        );
+        assert!(
+            !switched_keeps_the_fallback(|_| crossing_doc(400, 30.0, 100.0, wrap, &[])).is_empty(),
+            "X2 wrap {wrap}: the section must stay measured"
+        );
+    }
+}
+
+#[test]
+fn x3_a_continuation_that_no_text_reaches_gets_a_page_of_its_own() {
+    // #738 D1 (probe X3, X4, X6, X7, X8): when no text reaches the next page, Hancom adds a page
+    // that holds only the piece.
+    let short = crossing_doc(40, 5.0, 100.0, W_FRONT, &[]);
+    let pages = |doc: &Document| layout(doc).pages.len();
+    let added = pages(&short);
+    assert_eq!(
+        added,
+        pages(&switched(40, picture_probe)) + 1,
+        "X3: one added page"
+    );
+    let right = right_column_left(&short);
+    let f = frames(&short);
+    let got = cross_boxes(&short);
+    let want = (added - 1, right + 10.0, f.top, right + 110.0, f.top + 100.0);
+    assert!(
+        got.len() == 1 && box_close(got[0], want),
+        "X3: want {want:?}, got {got:?}"
+    );
+    assert!(
+        images(&layout(&short)).iter().all(|i| i.0 < added - 1),
+        "X3: the added page holds only the table"
+    );
+}
+
+#[test]
+fn main_738_unmeasured_crossings_keep_the_fallback() {
+    // #738 D2: a room between 10.4 and 20.5 pt is not measured. D3: a rest taller than one
+    // column is not measured. D4: a second continuation for the same next page is not
+    // measured. Each keeps the section on the fallback.
+    for (what, room, height, extra) in [
+        ("D2 band", 15.0, 100.0, &[][..]),
+        ("D3 tall rest", 30.0, 700.0, &[][..]),
+        ("D4 two continuations", 30.0, 100.0, &[CROSS_AT + 1][..]),
+    ] {
+        let moved =
+            switched_keeps_the_fallback(|_| crossing_doc(400, room, height, W_FRONT, extra));
+        assert!(
+            moved.is_empty(),
+            "{what}: the section must keep the fallback: {moved:?}"
+        );
+    }
+}
+
+#[test]
+fn x2_crossing_pieces_keep_cell_and_paragraph_provenance() {
+    // #738 review: the cell and its paragraph keep segment rows on both pages, the anchor page
+    // piece and the continuation, in both branches.
+    for (room, pages) in [
+        (30.0, &[CROSS_PAGE, CROSS_PAGE + 1][..]),
+        (5.0, &[CROSS_PAGE + 1][..]),
+    ] {
+        let doc = crossing_doc(400, room, 100.0, W_FRONT, &[]);
+        let (_, map) = segment_rows(&doc);
+        for &page in pages {
+            let cell = map.rows.iter().any(|r| {
+                r.page == page && r.kind == hwp_render::segment_map::kind::CELL && r.bbox.is_some()
+            });
+            assert!(cell, "room {room}: no cell row with a box on page {page}");
+        }
+    }
+}
+
+#[test]
+fn x1_the_continuation_lands_on_an_overflowing_endnote_page() {
+    // #738 review: when section endnotes overflow the last body page, the continuation goes
+    // to the immediate next page, the first endnote overflow page, not a page added after
+    // them.
+    let mut doc = crossing_doc(40, 5.0, 100.0, W_FRONT, &[]);
+    add_endnotes(&mut doc, 200, 1);
+    let pages = layout(&doc).pages.len();
+    assert!(
+        pages > CROSS_PAGE + 2,
+        "the endnotes must overflow: {pages} pages"
+    );
+    let got = cross_boxes(&doc);
+    assert!(
+        got.len() == 1 && got[0].0 == CROSS_PAGE + 1,
+        "the continuation must land on the page right after the anchor page: {got:?}"
+    );
+}
+
+/// Adds `count` endnotes of `lines` paragraphs each, anchored in paragraph 0, before the
+/// switch: a note control after it would keep the section on the fallback.
+fn add_endnotes(doc: &mut Document, count: u32, lines: usize) {
+    let anchor = &mut doc.sections[0].paragraphs[0];
+    for number in 0..count {
+        let control_index = anchor.controls.len() as u32;
+        anchor.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+            ctrl_id: *b"en  ",
+            payload: vec![0; 12],
+            ctrl_index: Some(control_index),
+        });
+        let para = Paragraph {
+            chars: format!("ENDNOTE-{number:03}")
+                .chars()
+                .map(hwp_model::HwpChar::Text)
+                .collect(),
+            ..Paragraph::default()
+        };
+        anchor.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"en  ",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![para; lines],
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+    }
+}
+
+#[test]
+fn main_738_a_crossing_table_with_a_footnote_keeps_the_fallback() {
+    // #738 review: notes inside a crossing table are not measured (which piece's page carries
+    // and reserves them), so the section keeps the fallback.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = crossing_doc(400, 30.0, 100.0, W_FRONT, &[]);
+        // The anchor text names the table, so its notes are collected as the table's.
+        doc.sections[0].paragraphs[CROSS_AT]
+            .chars
+            .push(hwp_model::HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"tbl ",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            });
+        let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+            unreachable!()
+        };
+        let para = &mut t.cells[0].paragraphs[0];
+        para.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+            ctrl_id: *b"fn  ",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"fn  ",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    chars: "NOTE".chars().map(hwp_model::HwpChar::Text).collect(),
+                    ..Paragraph::default()
+                }],
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "a crossing table with a footnote must keep the fallback: {moved:?}"
+    );
+}
+
+#[test]
+fn x2_a_multi_line_cell_still_cuts_the_first_piece_at_the_body_bottom() {
+    // #738 review (D2): the CELL planner cuts content at whole cached lines, so the last line
+    // that fits ends above the body bottom (16 pt lines in 30 pt of room). The probe measured
+    // the piece itself cut at the body bottom (X2 735.5 to 755.5), and the first piece's box
+    // must reach it, or the section keeps the fallback (`place_b23_crossing`).
+    let mut doc = crossing_doc(400, 30.0, 100.0, W_FRONT, &[]);
+    let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+        unreachable!()
+    };
+    let para = &mut t.cells[0].paragraphs[0];
+    para.chars = "AAAA BBBB CCCC DDDD"
+        .chars()
+        .map(hwp_model::HwpChar::Text)
+        .collect();
+    let line = para.line_segs[0];
+    para.line_segs = (0..4)
+        .map(|i| LineSeg {
+            text_start: i * 5,
+            v_pos: i as i32 * 1600,
+            ..line
+        })
+        .collect();
+    let f = frames(&doc);
+    let right = right_column_left(&doc);
+    let first = (
+        CROSS_PAGE,
+        f.left + 10.0,
+        f.bottom - 30.0,
+        f.left + 110.0,
+        f.bottom,
+    );
+    let rest = (
+        CROSS_PAGE + 1,
+        right + 10.0,
+        f.top,
+        right + 110.0,
+        f.top + 70.0,
+    );
+    let got = cross_boxes(&doc);
+    assert!(
+        got.len() == 2 && box_close(got[0], first) && box_close(got[1], rest),
+        "D2: want {first:?} and {rest:?}, got {got:?}"
+    );
+}
+
+#[test]
+fn x1_the_continuation_lands_on_the_next_page_when_no_endnote_fits() {
+    // #738 review: the first endnote is taller than what is left of the last body page, so the
+    // endnote loop opens a page before drawing any note; the continuation still lands there.
+    let mut doc = crossing_doc(40, 5.0, 100.0, W_FRONT, &[]);
+    add_endnotes(&mut doc, 1, 40);
+    let pages = layout(&doc).pages.len();
+    assert!(
+        pages > CROSS_PAGE + 1,
+        "an endnote page follows: {pages} pages"
+    );
+    let got = cross_boxes(&doc);
+    assert!(
+        got.len() == 1 && got[0].0 == CROSS_PAGE + 1,
+        "the continuation must land on the page right after the anchor page: {got:?}"
+    );
+}
+
+#[test]
+fn main_738_a_crossing_table_with_an_endnote_keeps_the_fallback() {
+    // #738 review: an endnote inside a crossing table is not measured either.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = crossing_doc(400, 30.0, 100.0, W_FRONT, &[]);
+        doc.sections[0].paragraphs[CROSS_AT]
+            .chars
+            .push(hwp_model::HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"tbl ",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            });
+        let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+            unreachable!()
+        };
+        let para = &mut t.cells[0].paragraphs[0];
+        para.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+            ctrl_id: *b"en  ",
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"en  ",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    chars: "NOTE".chars().map(hwp_model::HwpChar::Text).collect(),
+                    ..Paragraph::default()
+                }],
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "a crossing table with an endnote must keep the fallback: {moved:?}"
+    );
+}
+
+#[test]
+fn x2_an_undecorated_crossing_table_still_takes_the_continuation() {
+    // #738 review (D2): the first piece's cut comes from the fragment planner, not from the
+    // table's fill or border, so a table that draws neither still splits.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = crossing_doc(400, 30.0, 100.0, W_FRONT, &[]);
+        let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+            unreachable!()
+        };
+        t.border_fill = BorderFillId(1);
+        t.cells[0].border_fill = BorderFillId(1);
+        doc
+    });
+    assert!(
+        !moved.is_empty(),
+        "an undecorated crossing table must keep the section measured"
+    );
+}
+
+#[test]
+fn main_738_a_whole_crossing_that_grows_without_its_anchor_keeps_the_fallback() {
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = crossing_doc(400, 5.0, 600.0, W_FRONT, &[]);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+            unreachable!()
+        };
+        let mut text = table.cells[0].paragraphs[0].clone();
+        text.line_segs.clear();
+        table.cells[0].paragraphs = vec![text; 32];
+        let host = &mut table.cells[0].paragraphs[0];
+        host.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        // The nested B23 table takes no flow room in the anchored preflight.
+        // Detached drawing has no anchor, so its 200 pt can extend the row.
+        host.controls.push(Control::Table(float_table_h(
+            PV,
+            (PARA_H, START),
+            W_FRONT,
+            20000,
+        )));
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "a detached table taller than the body must keep the fallback: {moved:?}"
+    );
+}

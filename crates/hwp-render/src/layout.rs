@@ -27,7 +27,7 @@ use crate::error::RenderError;
 use crate::fonts::FontStore;
 use crate::footnote::{self, Note};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
-use crate::segment_map::{SegmentMap, SegmentRecorder};
+use crate::segment_map::{CarriedSegments, SegmentMap, SegmentRecorder};
 use crate::shape::{InlineItem, shape_range_flow, shape_range_page};
 use crate::tab::TabStop;
 
@@ -1899,6 +1899,8 @@ fn layout_document_pages(
                             .is_some(),
                         owner: rec.current_owner(),
                     }),
+                    detached: false,
+                    cut_bottoms: Vec::new(),
                 };
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
@@ -2317,6 +2319,8 @@ fn layout_document_pages(
                     layers: &mut layers,
                     // A cached paragraph's fragments are outside #723's scope.
                     bg_slice: None,
+                    detached: false,
+                    cut_bottoms: Vec::new(),
                 }),
                 warnings,
                 rec,
@@ -2410,6 +2414,9 @@ fn layout_document_pages(
                         rec.resolve(&pages);
                         return DisplayList { pages };
                     }
+                    // #738 D1: the continuation lands on the immediate next page, even when
+                    // the first endnote did not fit on the last body page.
+                    flush_layers(&mut page, &mut layers, rec);
                     content_bottom = body_top;
                     page_limit = body_bottom;
                     continue;
@@ -2445,10 +2452,24 @@ fn layout_document_pages(
                         rec.resolve(&pages);
                         return DisplayList { pages };
                     }
+                    // #738 D1: a crossing table's continuation, queued for the page after the
+                    // last body page, lands on this endnote page, the immediate next one.
+                    flush_layers(&mut page, &mut layers, rec);
                     content_bottom = body_top;
                     page_limit = body_bottom;
                 }
             }
+        }
+        // #738 D1: a crossing table's continuation that no later body page took gets a page of
+        // its own, as Hancom adds one (probe X3, X4, X6, X7, X8).
+        if !layers.front.is_empty() || !layers.behind.is_empty() {
+            rec.content_end(&page);
+            page_numbers.finish(doc, store, &mut page, &furniture, warnings);
+            if !push_page_checked(&mut pages, &mut page, Some((w, h)), warnings, rec) {
+                rec.resolve(&pages);
+                return DisplayList { pages };
+            }
+            flush_layers(&mut page, &mut layers, rec);
         }
         rec.content_end(&page);
         page_numbers.finish(doc, store, &mut page, &furniture, warnings);
@@ -2516,17 +2537,34 @@ struct PageLayers {
     /// Indices of the paragraph background fills `draw_para_bg_slice` inserted on this page,
     /// ascending and kept current under later inserts.
     bg_fills: Vec<usize>,
+    /// Entries for the next page (#738 D1): a switched-body crossing table's continuation. Each
+    /// [`flush_layers`] moves them into the layers of the page that follows.
+    carry: Vec<(crate::gso::Layer, LayerEntry)>,
 }
 
 /// One B20 object's items and the segment span (paragraph) that owns them.
 struct LayerEntry {
     items: Vec<Item>,
     owner: Option<usize>,
+    /// A crossing table's cell and paragraph spans are placed with this entry.
+    carried: CarriedSegments,
+}
+
+impl LayerEntry {
+    /// Attributes the entry placed at `at` on the page being filled.
+    fn attach(&mut self, rec: &mut SegmentRecorder, at: usize, count: usize) {
+        rec.items_attached(self.owner, at, count);
+        rec.attach_carried(std::mem::take(&mut self.carried), at, count);
+    }
 }
 
 impl PageLayers {
     fn push(&mut self, layer: crate::gso::Layer, items: Vec<Item>, owner: Option<usize>) {
-        let entry = LayerEntry { items, owner };
+        let entry = LayerEntry {
+            items,
+            owner,
+            carried: CarriedSegments::default(),
+        };
         match layer {
             crate::gso::Layer::Front => self.front.push(entry),
             crate::gso::Layer::Behind => self.behind.push(entry),
@@ -2552,6 +2590,17 @@ impl PageLayers {
 /// before `rec.content_end` and the notes; with nothing queued it changes nothing, so a page
 /// without B20 objects is finalized exactly as on main.
 fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentRecorder) {
+    let carry = std::mem::take(&mut layers.carry);
+    flush_page_layers(page, layers, rec);
+    for (layer, entry) in carry {
+        match layer {
+            crate::gso::Layer::Front => layers.front.push(entry),
+            crate::gso::Layer::Behind => layers.behind.push(entry),
+        }
+    }
+}
+
+fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentRecorder) {
     let mut bg_fills = std::mem::take(&mut layers.bg_fills);
     if layers.front.is_empty() && layers.behind.is_empty() {
         return;
@@ -2596,26 +2645,26 @@ fn flush_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut SegmentR
         }
         let mut at = head.len();
         let mut entries = Vec::with_capacity(behind.len());
-        for entry in behind {
+        for mut entry in behind {
             let count = entry.items.len();
-            entries.push((entry.owner, at, count));
-            head.extend(entry.items);
+            head.append(&mut entry.items);
+            entries.push((entry, at, count));
             at += count;
         }
         head.extend(rest);
         page.items = head;
-        for (owner, at, count) in entries {
-            rec.items_attached(owner, at, count);
+        for (mut entry, at, count) in entries {
+            entry.attach(rec, at, count);
         }
     }
     // Body content ends here: front items and everything after them are outside the open
     // spans' ranges, and each front object is attributed to its own paragraph instead.
     rec.content_end(page);
-    for entry in layers.front.drain(..) {
+    for mut entry in layers.front.drain(..) {
         let at = page.items.len();
         let count = entry.items.len();
-        page.items.extend(entry.items);
-        rec.items_attached(entry.owner, at, count);
+        entry.attach(rec, at, count);
+        page.items.append(&mut entry.items);
     }
 }
 
@@ -2673,6 +2722,14 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// caller's approximation. It carries its own column x and width, and `break_page` always
     /// ends a page, never a column. `None` elsewhere.
     bg_slice: Option<PendingBgSlice<'a>>,
+    /// A scratch context (#738): `break_page` only moves the finished scratch page to `pages`
+    /// and opens an empty one, with no layers, notes, numbering or flow state, so a switched-body
+    /// crossing table can be cut into pieces that the caller places itself.
+    detached: bool,
+    /// The detached context's record of where the table content drawn on each finished
+    /// scratch page ends (`break_page`'s `drawn_bottom`): the fragment planner's own cut,
+    /// independent of the table's fill or border decoration (#738 D2).
+    cut_bottoms: Vec<f32>,
 }
 
 /// An open paragraph background fragment handed to [`TableSplitCtx::break_page`]: the
@@ -2713,6 +2770,17 @@ impl TableSplitCtx<'_, '_> {
         warnings: &mut RenderIssueAccumulator,
         rec: &mut SegmentRecorder,
     ) -> bool {
+        if self.detached {
+            self.cut_bottoms.push(drawn_bottom);
+            rec.page_pushed();
+            let next = PageList {
+                width_pt: page.width_pt,
+                height_pt: page.height_pt,
+                items: Vec::new(),
+            };
+            self.pages.push(std::mem::replace(page, next));
+            return true;
+        }
         // #723: close the paragraph's open background fragment on the page being finished,
         // before its layers flush, with the same registration as the text loop's split (#715).
         if let Some(slice) = self
@@ -4046,6 +4114,220 @@ fn b23_table_origin<'s>(
     (gy + height <= body_bottom + 0.01).then_some((gx, gy))
 }
 
+/// How a switched-body floating table that crosses the body bottom continues (#738 D1/D2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CrossingKind {
+    /// Room at least 20.5 pt (X2, X4, X7, X8): the first piece ends at the body bottom.
+    Split,
+    /// Room at most 10.4 pt (X1, X3, X6): the whole table goes to the continuation place.
+    Whole,
+}
+
+/// The measured continuation of a left-column switched-body floating table that crosses the
+/// body bottom (#738): the rest goes to the next page's right column at the body top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CrossingPlan {
+    kind: CrossingKind,
+    /// The resolved origin on the anchor page.
+    origin: (f32, f32),
+    /// The continuation origin on the next page: the right column's left edge, the body top.
+    rest: (f32, f32),
+    body_bottom: f32,
+    layer: crate::gso::Layer,
+}
+
+/// The #738 plan for a B23 table that fails the body-bottom fit, or `None` (the section keeps
+/// the fallback). Only the probed configuration is admitted: a top-level left-column anchor in
+/// a measured switched body, a 1x1 CELL-policy table without caption, and a room outside the
+/// unmeasured band between 10.4 and 20.5 pt (D2). A continuation taller than one column is not
+/// measured (D3).
+#[allow(clippy::too_many_arguments)]
+fn b23_crossing_plan<'s>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &Paragraph,
+    index: usize,
+    table: &Table,
+    avail_width: f32,
+    anchor: &crate::gso::AnchorCtx,
+    notes: &'s [Note<'s>],
+) -> Option<CrossingPlan> {
+    if !anchor.switched_body
+        || anchor.nested
+        || !anchor.column_relations_only
+        || table.rows != 1
+        || table.cols != 1
+        || table.cells.len() != 1
+        || table.caption.is_some()
+        || table.page_break_policy() != hwp_model::TablePageBreak::Cell
+    {
+        return None;
+    }
+    let plan = crate::gso::b20_plan(para, index, Some(anchor))?;
+    let grid_width: f32 = table_col_widths(table, 1, avail_width).iter().sum();
+    let nested = anchor.nested();
+    let height = measured_table_height(doc, store, page, table, avail_width, Some(&nested), notes);
+    let (gx, gy) = crate::gso::resolve_float_origin(&plan.pos, (grid_width, height), &plan.frames);
+    let (body_left, body_top, body_width, body_height) = plan.frames.body;
+    let body_bottom = body_top + body_height;
+    let room = body_bottom - gy;
+    let kind = if room >= 20.5 - 0.01 {
+        (height - room <= body_height + 0.01).then_some(CrossingKind::Split)
+    } else if (0.0..=10.4 + 0.01).contains(&room) {
+        (height <= body_height + 0.01).then_some(CrossingKind::Whole)
+    } else {
+        None
+    }?;
+    Some(CrossingPlan {
+        kind,
+        origin: (gx, gy),
+        // X1-X8: the piece keeps its horizontal offset from the column edge (right column 309.0,
+        // piece 319.0) but starts at the body top, without the vertical offset (99.0).
+        rest: (
+            body_left + body_width - plan.frames.column.1 + (gx - plan.frames.column.0),
+            body_top,
+        ),
+        body_bottom,
+        layer: plan.layer,
+    })
+}
+
+/// Lays out a #738 crossing table: the piece on the anchor page goes to `page`, and the
+/// continuation waits in `ctx.layers` for the next page. The pieces come from the CELL fragment
+/// planner run on scratch pages (`TableSplitCtx::detached`) with a forked recorder, whose cell
+/// and cell-paragraph spans [`SegmentRecorder::absorb`] takes back. A plan the planner does not
+/// cut into exactly two pieces, or whose first piece does not reach the body bottom (D2), returns
+/// false and places nothing, so the section keeps the fallback.
+#[allow(clippy::too_many_arguments)]
+fn place_b23_crossing<'s>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &mut PageList,
+    table: &Table,
+    plan: &CrossingPlan,
+    avail_width: f32,
+    ctx: &mut TableSplitCtx<'_, 's>,
+    warnings: &mut RenderIssueAccumulator,
+    rec: &mut SegmentRecorder,
+    notes: &'s [Note<'s>],
+) -> bool {
+    let mut scratch = PageList {
+        width_pt: page.width_pt,
+        height_pt: page.height_pt,
+        items: Vec::new(),
+    };
+    let mut fork = rec.fork();
+    let (first, rest) = match plan.kind {
+        CrossingKind::Whole => {
+            let (bottom, _, _, _, _) = layout_table(
+                doc,
+                store,
+                &mut scratch,
+                table,
+                plan.rest.0,
+                plan.rest.1,
+                avail_width,
+                None,
+                None,
+                None,
+                warnings,
+                &mut fork,
+                false,
+                notes,
+                &mut Vec::new(),
+                &[],
+                None,
+            );
+            // Drawing without the source anchor can grow the cell beyond its
+            // preflight height. Validate the geometry we actually carry.
+            if !bottom.is_finite() || bottom > plan.body_bottom + 0.01 {
+                return false;
+            }
+            (None, scratch.items)
+        }
+        CrossingKind::Split => {
+            let mut pieces = Vec::new();
+            let mut page_notes = Vec::new();
+            let (mut prev_v_pos, mut paras_on_page, mut col_band) = (-1, 0, 0);
+            let mut has_flow = false;
+            let mut layers = PageLayers::default();
+            let mut scratch_ctx = TableSplitCtx {
+                pages: &mut pieces,
+                page_numbers: &mut *ctx.page_numbers,
+                furniture: ctx.furniture,
+                page_notes: &mut page_notes,
+                body_top: plan.rest.1,
+                body_bottom: plan.body_bottom,
+                body_left: ctx.body_left,
+                body_width: ctx.body_width,
+                page_dims: ctx.page_dims,
+                prev_v_pos: &mut prev_v_pos,
+                paras_on_page: &mut paras_on_page,
+                col_band: &mut col_band,
+                has_flow: &mut has_flow,
+                layers: &mut layers,
+                bg_slice: None,
+                detached: true,
+                cut_bottoms: Vec::new(),
+            };
+            let (_, split, _, whole, _) = layout_table(
+                doc,
+                store,
+                &mut scratch,
+                table,
+                plan.origin.0,
+                plan.origin.1,
+                avail_width,
+                None,
+                None,
+                Some(&mut scratch_ctx),
+                warnings,
+                &mut fork,
+                false,
+                notes,
+                &mut Vec::new(),
+                &[],
+                None,
+            );
+            // D2: the measured first piece ends at the body bottom (X2 755.5, X8 755.5).
+            // The planner's cut, not the drawn decoration, so a table without fill or border is
+            // checked the same way.
+            let reaches_bottom = scratch_ctx
+                .cut_bottoms
+                .first()
+                .is_some_and(|&cut| cut >= plan.body_bottom - 0.5);
+            if !split || whole || pieces.len() != 1 || !reaches_bottom {
+                return false;
+            }
+            let dx = plan.rest.0 - plan.origin.0;
+            let rest = scratch
+                .items
+                .into_iter()
+                .map(|item| translate_item(item, dx, 0.0))
+                .collect();
+            (Some(pieces.remove(0).items), rest)
+        }
+    };
+    let rest: Vec<Item> = rest;
+    let offset = page.items.len();
+    let placed = first.as_ref().map(|items| (offset, items.len()));
+    let rest_page = usize::from(placed.is_some());
+    let carried = rec.absorb(fork, placed, (rest_page, rest.len()));
+    if let Some(items) = first {
+        page.items.extend(items);
+    }
+    ctx.layers.carry.push((
+        plan.layer,
+        LayerEntry {
+            items: rest,
+            owner: rec.current_owner(),
+            carried,
+        },
+    ));
+    true
+}
+
 /// The anchor a flowing top-level table gives its cells (phase B, row Q7), decided once before
 /// layout so its measure and draw passes agree. Only a table that will be one fragment at its
 /// flow position gets it: no notes of its own (they change the first fragment's bottom), no
@@ -4241,6 +4523,7 @@ fn layout_para_objects<'s>(
     // then counts a table that fails that fit as not capable, so a B20 object before it keeps
     // main with it (`gso::mixed_after_b20`).
     let mut b23_origins: Vec<Option<(f32, f32)>> = Vec::new();
+    let mut crossings: Vec<Option<CrossingPlan>> = Vec::new();
     if let Some(a) = anchor {
         b23_origins = para
             .controls
@@ -4255,21 +4538,49 @@ fn layout_para_objects<'s>(
                 _ => None,
             })
             .collect();
-        // #730 Q9-2C-2/3: Hancom splits or moves a switched-body table that crosses the body
-        // bottom, which is not modelled; the section keeps the fallback instead (a second
-        // layout pass, `layout_document_inner`).
-        if a.switched_body
-            && !a.nested
-            && (0..para.controls.len()).any(|index| {
-                crate::gso::b23_table_candidate(para, index, a.scope())
-                    && b23_origins[index].is_none()
-            })
-        {
+        // #738 D1/D2: a switched-body table that crosses the body bottom splits or moves to the
+        // next page's right column, in the configuration the probe measured.
+        if split.is_some() {
+            crossings = para
+                .controls
+                .iter()
+                .enumerate()
+                .map(|(index, control)| match control {
+                    // Notes (footnotes or endnotes) inside a crossing table are not measured, so
+                    // it keeps the fallback.
+                    Control::Table(table)
+                        if crate::gso::b23_table_candidate(para, index, a.scope())
+                            && b23_origins[index].is_none()
+                            && !footnote::object_has_notes(notes, control) =>
+                    {
+                        b23_crossing_plan(
+                            doc,
+                            store,
+                            page,
+                            para,
+                            index,
+                            table,
+                            avail_width,
+                            a,
+                            notes,
+                        )
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        let unplaced = |index: usize| {
+            crate::gso::b23_table_candidate(para, index, a.scope())
+                && b23_origins[index].is_none()
+                && crossings.get(index).copied().flatten().is_none()
+        };
+        // #730 Q9-2C-2/3 and #738: any other crossing (the D2 band, D3, other shapes) is not
+        // modelled; the section keeps the fallback instead (a second layout pass,
+        // `layout_document_inner`).
+        if a.switched_body && !a.nested && (0..para.controls.len()).any(unplaced) {
             store.switch_table_unfit = true;
         }
-        if crate::gso::mixed_after_b20(para, a.scope(), |index| {
-            crate::gso::b23_table_candidate(para, index, a.scope()) && b23_origins[index].is_none()
-        }) {
+        if crate::gso::mixed_after_b20(para, a.scope(), unplaced) {
             anchor = None;
         }
     }
@@ -4381,6 +4692,34 @@ fn layout_para_objects<'s>(
                 // is laid out without pagination: Hancom clips a grid that crosses the body
                 // bottom (Q9), which is not modelled, so such a table keeps main.
                 let b20_origin = anchor.and(b23_origins.get(control_index).copied().flatten());
+                // #738 D1/D2: the measured crossing continuation. A second continuation for the
+                // same next page is not measured (D4: the probe's X5 never emitted its second
+                // table), so it keeps the fallback. Crossings on different pages are measured
+                // (X1-X8 share one section).
+                if let Some(cross) = anchor.and(crossings.get(control_index).copied().flatten())
+                    && let Some(ctx) = split.as_deref_mut()
+                {
+                    if !ctx.layers.carry.is_empty()
+                        || !place_b23_crossing(
+                            doc,
+                            store,
+                            page,
+                            table,
+                            &cross,
+                            avail_width,
+                            ctx,
+                            warnings,
+                            rec,
+                            notes,
+                        )
+                    {
+                        store.switch_table_unfit = true;
+                    }
+                    ctx.page_notes.append(&mut first_page_notes);
+                    ctx.page_notes.append(&mut final_page_notes);
+                    rec.end_segment(page);
+                    continue;
+                }
                 // #730: an admitted switched-body table that does not take B23 here (its anchor
                 // was dropped by a boundary or the cacheless split, F2 cleared it, or it fails
                 // the body-bottom fit) would flow through the two-column body, which is not
