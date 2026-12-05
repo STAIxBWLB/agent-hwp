@@ -6,6 +6,8 @@
 //! envelope carries beside its segments: each `para` segment's path is walked down the IR to its
 //! paragraph, and that paragraph's own `style` field says which listing row must hold the id.
 
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/fixture_skip.rs"]
 mod fixture_skip;
 
@@ -465,11 +467,10 @@ fn the_text_form_lists_every_style() {
 /// MCP parity (AC6 for the read surface): the tool returns the same document as the CLI.
 #[test]
 fn the_mcp_tool_returns_the_cli_listing() {
-    use std::io::Write as _;
     use std::process::Stdio;
 
     let file = sample();
-    let mut child = hwp()
+    let child = hwp()
         .arg("mcp")
         .current_dir(repo("."))
         .stdin(Stdio::piped())
@@ -477,7 +478,7 @@ fn the_mcp_tool_returns_the_cli_listing() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn hwp mcp");
-    let mut stdin = child.stdin.take().unwrap();
+    let mut input = String::new();
     for message in [
         serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":"2025-06-18","capabilities":{},
@@ -486,10 +487,9 @@ fn the_mcp_tool_returns_the_cli_listing() {
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
             "name":"hwp_styles","arguments":{"path": file.to_string_lossy()}}}),
     ] {
-        writeln!(stdin, "{message}").unwrap();
+        input.push_str(&format!("{message}\n"));
     }
-    drop(stdin);
-    let output = child.wait_with_output().unwrap();
+    let output = child_io::feed_and_wait(child, input);
     let reply: Value = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())

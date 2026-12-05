@@ -6,6 +6,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -175,7 +177,7 @@ fn channel_parity(extension: &'static str, operation: Value) {
 fn compare_channels(fixture: &Fixture, source: &Path, operations: Vec<Value>) {
     let expected = fixture.ops(source, "ops-result", json!(operations));
     let stdin_output = fixture.output("stdin-result");
-    let mut child = hwp()
+    let child = hwp()
         .arg("edit")
         .arg(source)
         .arg("-o")
@@ -186,13 +188,8 @@ fn compare_channels(fixture: &Fixture, source: &Path, operations: Vec<Value>) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&serde_json::to_vec(&operations).unwrap())
-        .unwrap();
-    success(child.wait_with_output().unwrap());
+    let input = serde_json::to_vec(&operations).unwrap();
+    success(child_io::feed_and_wait(child, input));
     let expected_bytes = std::fs::read(&expected).unwrap();
     assert_eq!(
         expected_bytes,
