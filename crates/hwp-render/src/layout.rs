@@ -4688,9 +4688,9 @@ fn layout_para_objects<'s>(
                 // Rule B23 (#633; design-150 A4): a floating table outside B14/B16 lays out at
                 // its resolved origin and takes no flow (round 4 Q4 BEHIND, round 5 R5-1
                 // IN_FRONT). Only a grid whose measured height ends inside the anchor page's body
-                // is placed (`b23_table_origin`, decided before the paragraph's objects), and it
-                // is laid out without pagination: Hancom clips a grid that crosses the body
-                // bottom (Q9), which is not modelled, so such a table keeps main.
+                // is placed here (`b23_table_origin`, decided before the paragraph's objects),
+                // without pagination. Measured switched-body crossings use #738 below. Other
+                // crossings keep the previous layout.
                 let b20_origin = anchor.and(b23_origins.get(control_index).copied().flatten());
                 // #738 D1/D2: the measured crossing continuation. A second continuation for the
                 // same next page is not measured (D4: the probe's X5 never emitted its second
@@ -5360,6 +5360,8 @@ fn layout_para_objects<'s>(
                     let height = dimension(placement.height, 120.0);
                     let (left, top) = if placement.treat_as_char {
                         (x, object_y)
+                    } else if let Some(plan) = crate::gso::b20_plan(para, control_index, anchor) {
+                        b20_object_origin(&plan, (width, height), None)
                     } else {
                         (
                             placement.horz_offset as f32 / 100.0,

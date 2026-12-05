@@ -1456,27 +1456,65 @@ fn chart_control(p: GsoPlacement) -> Control {
     })
 }
 
+fn chart_origin(doc: &Document) -> (f32, f32) {
+    layout(doc).pages[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Rect { x, y, w, h, .. }
+                if (*w - 60.0).abs() < 0.01 && (*h - 40.0).abs() < 0.01 =>
+            {
+                Some((*x, *y))
+            }
+            _ => None,
+        })
+        .expect("the chart frame must draw")
+}
+
 #[test]
-fn main_p23_a_chart_keeps_its_raw_offsets() {
+fn p23_para_chart_uses_the_anchor_after_body_text() {
+    let mut p = placement((PARA_V, START), (PARA_H, START), TextWrap::InFrontOfText);
+    p.width = 6000;
+    p.height = 4000;
+    let mut doc = document(4);
+    let want = probe_para_top(doc.clone(), 3);
+    doc.sections[0].paragraphs[3]
+        .controls
+        .push(chart_control(p));
+    close(
+        chart_origin(&doc),
+        (frames(&doc).left + 10.0, want + 10.0),
+        "floats p10 chart",
+    );
+}
+
+#[test]
+fn p23_page_chart_uses_the_body_margins() {
     let mut p = placement((PAGE, START), (PAGE, START), TextWrap::InFrontOfText);
+    p.width = 6000;
+    p.height = 4000;
+    let mut doc = document(4);
+    doc.sections[0].paragraphs[3]
+        .controls
+        .push(chart_control(p));
+    let f = frames(&doc);
+    close(
+        chart_origin(&doc),
+        (f.left + 10.0, f.top + 10.0),
+        "floats p11 chart",
+    );
+}
+
+#[test]
+fn p23_a_chart_with_unmeasured_wrap_keeps_its_raw_offsets() {
+    let mut p = placement((PAGE, START), (PAGE, START), TextWrap::TopAndBottom);
     p.width = 6000;
     p.height = 4000;
     let mut doc = document(1);
     doc.sections[0].paragraphs[0]
         .controls
         .push(chart_control(p));
-    let list = layout(&doc);
-    let frame = list.pages[0].items.iter().find_map(|item| match item {
-        Item::Rect { x, y, w, h, .. } if (*w - 60.0).abs() < 0.01 && (*h - 40.0).abs() < 0.01 => {
-            Some((*x, *y))
-        }
-        _ => None,
-    });
-    assert_eq!(
-        frame,
-        Some((10.0, 10.0)),
-        "P23: main's raw offsets, not the PAGE frame"
-    );
+    assert_eq!(chart_origin(&doc), (10.0, 10.0));
 }
 
 fn column_def(count: u16) -> Control {
