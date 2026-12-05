@@ -3486,6 +3486,186 @@ const DEFAULT_ENDNOTE_SHAPE: [u8; 28] = [
     0x52, 0x03, 0x37, 0x02, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
 ];
 
+/// The HWPX section's `footNotePr`/`endNotePr` defaults: the HWPX writer's constants minus
+/// `autoNumFormat`, the only child mapped into the note shape (#690). Hancom's own HWPX carries
+/// exactly these (the #677 Save As, memo1, memo2, equation-ampersand-groundtruth). Any other
+/// child that differs, compared by local name and attribute set, is not mapped and is reported.
+const HWPX_NOTE_PR_REST: [(&str, &str); 2] = [
+    (
+        "footNotePr",
+        r##"<hp:footNotePr><hp:noteLine length="-1" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="283" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="EACH_COLUMN" beneathText="0"/></hp:footNotePr>"##,
+    ),
+    (
+        "endNotePr",
+        r##"<hp:endNotePr><hp:noteLine length="14692344" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="0" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="END_OF_DOCUMENT" beneathText="0"/></hp:endNotePr>"##,
+    ),
+];
+
+/// One parsed note-property element: its local name and its direct children, each a local name
+/// with its attributes (local name to unescaped value, either quote form). Namespace prefixes
+/// are ignored, as the HWPX reader matches by local name. `None` for XML that does not parse.
+type NotePrXml = (
+    String,
+    Vec<(String, std::collections::BTreeMap<String, String>)>,
+);
+
+fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
+    use quick_xml::events::{BytesStart, Event};
+    let attrs = |e: &BytesStart<'_>| -> Option<std::collections::BTreeMap<String, String>> {
+        let mut map = std::collections::BTreeMap::new();
+        for attr in e.attributes() {
+            let attr = attr.ok()?;
+            if attr.key.as_namespace_binding().is_some() {
+                continue;
+            }
+            let key = attr.key.local_name().into_inner().to_string();
+            let value = attr
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()?
+                .into_owned();
+            map.insert(key, value);
+        }
+        Some(map)
+    };
+    let local = |e: &BytesStart<'_>| Some(e.local_name().into_inner().to_string());
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut root: Option<String> = None;
+    let mut children = Vec::new();
+    let mut depth = 0usize;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) => {
+                if depth == 0 {
+                    root = Some(local(&e)?);
+                } else if depth == 1 {
+                    children.push((local(&e)?, attrs(&e)?));
+                }
+                depth += 1;
+            }
+            Event::Empty(e) => {
+                if depth == 0 {
+                    root = Some(local(&e)?);
+                } else if depth == 1 {
+                    children.push((local(&e)?, attrs(&e)?));
+                }
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Some((root?, children))
+}
+
+/// The 28-byte note shape (format 5.0 §4.3.10.1.2) for an HWPX section's `element`
+/// (`footNotePr` or `endNotePr`, by local name), starting from the writer's `default` (#690).
+///
+/// Only fields established by Hancom's native HWP Save As of the #677 probe
+/// (`autoNumFormat type="ROMAN_SMALL" prefixChar="(" suffixChar=")" supscript="1"`, saved as
+/// `03 10 00 00 | 00 00 | 28 00 | 29 00`, footnote and endnote alike) are mapped: the number
+/// shape in bits 0-7 for DIGIT (0) and ROMAN_SMALL (3), superscript in bit 12, the prefix
+/// character at byte 6 and the suffix character at byte 8 (one UTF-16 unit each, 0 for none).
+/// Every other value (another number type, a user character, a multi-unit prefix or suffix,
+/// an invalid `supscript`, any present child differing from its default attribute set, XML
+/// that does not parse) keeps the default and is reported. An omitted child loses nothing.
+fn hwpx_note_shape(
+    raw_children: &[String],
+    element: &str,
+    default: &[u8; 28],
+    warnings: &mut WriteReport,
+) -> [u8; 28] {
+    let mut shape = *default;
+    let mut unmapped = Vec::new();
+    let mut found = None;
+    for raw in raw_children {
+        match parse_note_pr(raw) {
+            Some((root, children)) if root == element => {
+                found = Some(children);
+                break;
+            }
+            Some(_) => {}
+            // A raw child naming this element that does not parse is reported, never guessed.
+            None if raw.contains(element) => unmapped.push("XML".to_string()),
+            None => {}
+        }
+    }
+    let Some(children) = found else {
+        if !unmapped.is_empty() {
+            report_unmapped_note_pr(element, &unmapped, warnings);
+        }
+        return shape;
+    };
+    if let Some((_, format)) = children.iter().find(|(name, _)| name == "autoNumFormat") {
+        match format.get("type").map(String::as_str) {
+            Some("DIGIT") | None => {}
+            Some("ROMAN_SMALL") => shape[0] = 3,
+            Some(other) => unmapped.push(format!("type={other}")),
+        }
+        if format.get("userChar").is_some_and(|c| !c.is_empty()) {
+            unmapped.push("userChar".to_string());
+        }
+        for (name, at) in [("prefixChar", 6), ("suffixChar", 8)] {
+            let value = format.get(name).map_or("", String::as_str);
+            let units: Vec<u16> = value.encode_utf16().collect();
+            match units.as_slice() {
+                [] => shape[at..at + 2].copy_from_slice(&0u16.to_le_bytes()),
+                [unit] => shape[at..at + 2].copy_from_slice(&unit.to_le_bytes()),
+                _ => unmapped.push(name.to_string()),
+            }
+        }
+        match format.get("supscript").map(String::as_str) {
+            // xs:boolean: "1"/"true" and "0"/"false" are both lexical forms.
+            Some("1" | "true") => shape[1] |= 0x10,
+            Some("0" | "false") => shape[1] &= !0x10,
+            None => {}
+            Some(other) => unmapped.push(format!("supscript={other}")),
+        }
+    }
+    // Omitted children and attributes carry no override. Compare only supplied attributes
+    // to their defaults, accepting both lexical forms of placement's boolean.
+    let defaults = HWPX_NOTE_PR_REST
+        .iter()
+        .find(|(name, _)| *name == element)
+        .and_then(|(_, xml)| parse_note_pr(xml))
+        .map(|(_, children)| children)
+        .unwrap_or_default();
+    for (name, attrs) in children.iter().filter(|(name, _)| name != "autoNumFormat") {
+        let matches = defaults.iter().any(|(default_name, default_attrs)| {
+            default_name == name
+                && attrs.iter().all(|(key, value)| {
+                    let value = match (name.as_str(), key.as_str(), value.as_str()) {
+                        ("placement", "beneathText", "false") => "0",
+                        ("placement", "beneathText", "true") => "1",
+                        (_, _, value) => value,
+                    };
+                    default_attrs
+                        .get(key)
+                        .is_some_and(|default| default == value)
+                })
+        });
+        if !matches && !unmapped.contains(name) {
+            unmapped.push(name.clone());
+        }
+    }
+    if !unmapped.is_empty() {
+        report_unmapped_note_pr(element, &unmapped, warnings);
+    }
+    shape
+}
+
+fn report_unmapped_note_pr(element: &str, unmapped: &[String], warnings: &mut WriteReport) {
+    warnings.warning(format!(
+        "구역 {element}의 일부 설정({})은 HWP 주석 모양으로 옮기지 못해 기본값으로 저장했습니다. HWPX로 저장하거나 지원하는 값으로 설정을 변경하세요",
+        unmapped.join(", ")
+    ));
+    warnings.loss(
+        PreservationCode::ControlMetadataUnrepresentable,
+        PreservationResourceKind::Metadata,
+        PreservationDisposition::Unrepresentable,
+        1,
+    );
+}
+
 /// secd children: PAGE_BORDER_FILL (14 bytes) for BOTH/EVEN/ODD. Layout: properties (u32), four
 /// HWPUNIT16 margins (left/right/top/bottom=1417), borderFillID (u16)=1, always present in
 /// synthesized DocInfo. The first u32 properties value is 1 (flags=1): genuine Hangul-saved 가나다.hwp
@@ -4723,7 +4903,7 @@ fn emit_control(
     warnings: &mut WriteReport,
 ) -> RecordNode {
     match control {
-        Control::SectionDef(def) => emit_section_def(def),
+        Control::SectionDef(def) => emit_section_def(def, warnings),
         Control::Table(table) => emit_table(
             table,
             synthesize,
@@ -4966,7 +5146,7 @@ pub fn note_has_redundant_raw_children(note: &hwp_model::GenericControl) -> bool
             .collect::<Vec<_>>()
 }
 
-fn emit_section_def(def: &SectionDef) -> RecordNode {
+fn emit_section_def(def: &SectionDef, warnings: &mut WriteReport) -> RecordNode {
     let mut w = ByteWriter::new();
     w.write_bytes(b"dces");
     if def.data.is_empty() {
@@ -4998,7 +5178,13 @@ fn emit_section_def(def: &SectionDef) -> RecordNode {
         // 5.1.0.1 values. Hangul expects footnote/endnote shapes and three page borders
         // (BOTH/EVEN/ODD) under a section definition; PAGE_DEF alone causes corruption/tampering
         // rejection. PAGE_BORDER_FILL ends with borderFillID=1 (two bytes), always present.
-        for shape in [&DEFAULT_FOOTNOTE_SHAPE, &DEFAULT_ENDNOTE_SHAPE] {
+        // #690: an HWPX section's footNotePr/endNotePr number format survives into the two
+        // note shapes, for the fields Hancom's native HWP Save As established.
+        for (element, default) in [
+            ("footNotePr", &DEFAULT_FOOTNOTE_SHAPE),
+            ("endNotePr", &DEFAULT_ENDNOTE_SHAPE),
+        ] {
+            let shape = hwpx_note_shape(&def.secpr_raw_children, element, default, warnings);
             children.push(RecordNode {
                 tag: tag::FOOTNOTE_SHAPE,
                 data: shape.to_vec(),

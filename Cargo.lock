@@ -876,6 +876,7 @@ dependencies = [
  "hwpx",
  "insta",
  "proptest",
+ "quick-xml",
  "serde",
  "sha1",
  "thiserror",
