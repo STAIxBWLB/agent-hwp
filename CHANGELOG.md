@@ -20,8 +20,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Changed**
 
 - ahwp supports `--color` and `--ascii` for terminal output, and `--json` selects the existing JSON
-  format for `cat`, `compare`, `diff`, and `styles`. Human `info` reports cap long rows and retain
-  full data in JSON.
+  format for `cat`, `compare`, `diff`, and `styles`. Human `info` reports cap long rows when a
+  display width is known. JSON retains full data.
 - ahwp writes human failure diagnostics with an `ahwp:` prefix on stderr. `compare` follows
   diff(1) by design: 0 for identical inputs, 1 for differences, and 2 for a failed comparison.
   General failures exit 1 and usage errors exit 2 ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
