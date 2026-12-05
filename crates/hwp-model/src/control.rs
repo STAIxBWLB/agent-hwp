@@ -237,8 +237,9 @@ pub struct GsoPlacement {
     pub out_margins: [u16; 4],
     /// How body text wraps around the object, by name; each format maps its own encoding.
     ///
-    /// The HWPX picture and chart readers use the named `textWrap` attribute. The HWP5 picture
-    /// reader uses object-common attribute bits 21-23. Picture writers and the semantic signature
+    /// The HWPX picture reader uses the named `textWrap` attribute. The HWPX chart reader
+    /// records the measured floating IN_FRONT_OF_TEXT case for layout. The HWP5 picture reader
+    /// uses object-common attribute bits 21-23. Picture writers and the semantic signature
     /// use this value, as does the render layout's B20 eligibility (`gso::b20_plan`, #633).
     /// The default is omitted in JSON IR.
     #[serde(default, skip_serializing_if = "TextWrap::is_default")]

@@ -2131,8 +2131,13 @@ fn parse_chart_control(
                                 placement.horz_rel_to = hrel;
                                 placement.vert_align = valign;
                                 placement.horz_align = halign;
-                                if let Some(wrap) = text_wrap {
-                                    placement.text_wrap = wrap;
+                                // Only the measured floating wrap participates in chart layout.
+                                // The generated TOP_AND_BOTTOM wrapper uses the default IR value
+                                // when reread, preserving its compose/edit verification signature.
+                                if !placement.treat_as_char
+                                    && text_wrap == Some(hwp_model::TextWrap::InFrontOfText)
+                                {
+                                    placement.text_wrap = hwp_model::TextWrap::InFrontOfText;
                                 }
                             }
                         }
@@ -2611,6 +2616,23 @@ mod page_ctrl_tests {
         assert_eq!((pos.vert_rel_to, pos.horz_rel_to), (2, 3));
         assert_eq!((pos.vert_align, pos.horz_align), (0, 0));
         assert_eq!((pos.vert_offset, pos.horz_offset), (3000, 2000));
+
+        let generated = xml
+            .replace("IN_FRONT_OF_TEXT", "TOP_AND_BOTTOM")
+            .replace("treatAsChar=\"0\"", "treatAsChar=\"1\"");
+        let (section, _) = parse_section(&generated).unwrap();
+        let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
+            panic!("chart must be a generic control");
+        };
+        assert!(
+            control
+                .chart
+                .as_ref()
+                .unwrap()
+                .placement
+                .text_wrap
+                .is_default()
+        );
 
         let right = xml.replace("horzAlign=\"LEFT\"", "horzAlign=\"RIGHT\"");
         let (section, _) = parse_section(&right).unwrap();
