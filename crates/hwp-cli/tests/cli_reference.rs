@@ -420,7 +420,7 @@ fn korean_overlay_has_no_stale_entries() {
 /// Run with HWP_HELP_INVENTORY=1 and --nocapture to record the exact binary's help baseline.
 #[test]
 fn help_inventory() {
-    use unicode_width::UnicodeWidthStr as _;
+    use unicode_width::UnicodeWidthStr;
 
     if std::env::var_os("HWP_HELP_INVENTORY").is_none() {
         return;
