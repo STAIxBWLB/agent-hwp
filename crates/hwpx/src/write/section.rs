@@ -1,7 +1,7 @@
 //! [`Section`] → `Contents/sectionN.xml`.
 //!
-//! 런 상태 기계: 문자 모양 경계에서 `<hp:run>`을 전환하며 텍스트를
-//! 흘려보내고, 확장 컨트롤 위치에서 표/그림/머리말 등을 직렬화한다.
+//! Run state machine: streams text while switching `<hp:run>` at char-shape
+//! boundaries, and serializes tables, pictures, headers etc. at extended-control positions.
 //! Unsupported controls are omitted only with a typed preservation event.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +55,7 @@ pub fn writes_hwpx_raw_xml(g: &hwp_model::GenericControl) -> Option<bool> {
     Some(false)
 }
 
-/// 동봉할 바이너리(이미지) 수집기.
+/// Collector for bundled binaries (images).
 #[derive(Default)]
 pub struct BinCollector {
     /// (item id, href, mime, bytes)
@@ -63,18 +63,18 @@ pub struct BinCollector {
 }
 
 impl BinCollector {
-    /// 외과 수술 재작성용 seed: 원본 패키지에 이미 있는 바이너리를 원본 id/href로
-    /// 미리 등록한다. 시드된 바이트를 참조하는 그림은 원본 `binaryItemIDRef`를
-    /// 그대로 유지하므로, 재직렬화된 섹션과 (raw 복사되거나 재생성되는)
-    /// content.hpf 매니페스트가 같은 id 체계를 공유한다.
+    /// Seed for surgical rewrites: pre-register binaries already in the source package under
+    /// their original id/href. Pictures referencing seeded bytes keep their original
+    /// `binaryItemIDRef`, so the reserialized section and the content.hpf manifest (raw-copied
+    /// or regenerated) share the same id scheme.
     pub(crate) fn seed(&mut self, id: String, href: String, mime: String, bytes: Vec<u8>) {
         self.items.push((id, href, mime, bytes));
     }
 
-    /// BinRef를 해석해 패키지 항목으로 등록하고 item id를 돌려준다.
+    /// Resolve a BinRef, register it as a package item and return the item id.
     fn register(&mut self, doc: &Document, bin_ref: &BinRef) -> Option<String> {
         let bytes = doc.resolve_bin(bin_ref)?.to_vec();
-        // 같은 바이트는 재사용 (seed 포함)
+        // Reuse identical bytes (seeds included)
         if let Some((id, ..)) = self.items.iter().find(|(.., b)| *b == bytes) {
             return Some(id.clone());
         }
@@ -110,8 +110,8 @@ impl BinCollector {
         }
     }
 
-    /// seed·기수집 항목과 id/href가 충돌하지 않는 새 이름으로 항목을 추가하고
-    /// id를 돌려준다. seed가 없으면 기존과 같은 image1, image2, … 순서가 나온다.
+    /// Add an item under a fresh name whose id/href collides with no seeded or collected
+    /// item, and return its id. Without seeds the order is image1, image2, … as before.
     pub(crate) fn allocate(&mut self, ext: &str, mime: &str, bytes: Vec<u8>) -> String {
         let mut n = self.items.len() + 1;
         loop {
@@ -169,9 +169,9 @@ pub fn write_section_with_report(
     out.push_str(
         r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core""##,
     );
-    // 원본 섹션 루트의 추가 xmlns 선언을 그대로 싣는다 — 원문 캡처 개체가 루트에만
-    // 선언된 확장 접두어를 쓰면, 이 선언 없이는 재방출 XML이 namespace-well-formed하지
-    // 않다. 빈 슬롯(hwp5 출신·합성 문서)이면 기존과 바이트 동일한 루트가 나온다.
+    // Carry over the extra xmlns declarations of the source section root. If a raw-captured
+    // object uses an extension prefix declared only on the root, the re-emitted XML is not
+    // namespace-well-formed without it. An empty slot (hwp5-origin or synthetic) yields the old byte-identical root.
     for decl in &doc.hwpx_section_xmlns {
         out.push(' ');
         out.push_str(decl);
@@ -181,7 +181,7 @@ pub fn write_section_with_report(
     // Retained memo fieldBegins keep their saved ids, so fresh ids must avoid them.
     reserve_memo_ids(&section.paragraphs, &mut ids.reserved);
     for (pi, para) in section.paragraphs.iter().enumerate() {
-        // 첫 문단에 구역 정의가 없으면 기본 secPr 주입
+        // Inject a default secPr when the first paragraph has no section definition
         let inject = pi == 0
             && !para
                 .controls
@@ -275,7 +275,7 @@ struct IdSeq {
     next: u32,
     /// Ids already taken by verbatim memo fieldBegins; `next` never returns one.
     reserved: std::collections::BTreeSet<u32>,
-    /// 각주/미주 번호(종류별 1부터 — footNote@number·autoNum@num에 사용).
+    /// Footnote/endnote numbers (per kind, starting at 1, used for footNote@number and autoNum@num).
     footnote: u32,
     endnote: u32,
 }
@@ -367,14 +367,14 @@ fn write_synthesized_memo(
     out.push_str("</hp:subList></hp:fieldBegin></hp:ctrl>");
 }
 
-/// 한 run에 방출할 수 있는 그리기 도형의 최대 수. 한글은 run당 앞쪽 ~21개 도형만
-/// 렌더하고 나머지를 버리므로(실기 확정), 여유를 두고 이 수를 넘으면 run을 분할한다.
+/// Maximum drawing shapes emitted in one run. Hangul renders only the first ~21 shapes per
+/// run and drops the rest (hardware-confirmed), so split the run past this number with margin.
 const SHAPE_RUN_LIMIT: usize = 12;
 
-/// 방출된 XML 조각에서 최상위 그리기 도형 요소 수를 센다. `<hp:line `은 뒤에 공백을 둬
-/// `<hp:lineShape`·`<hp:lineseg`·`<hp:lineBreak`와 구분한다(도형 요소는 항상 속성이 따름).
-/// 수식도 개체라 같이 센다 — 한글의 run당 한도가 수식까지 포함하는지는 미확정이나,
-/// 과다 계상은 run이 더 일찍 갈라질 뿐이고 과소 계상은 개체 유실이라 안전한 쪽을 택한다.
+/// Count top-level drawing shape elements in an emitted XML fragment. `<hp:line ` has a trailing
+/// space to tell it from `<hp:lineShape`, `<hp:lineseg`, `<hp:lineBreak` (shape elements always have attributes).
+/// Equations count too, being objects. Whether Hangul's per-run limit includes them is unconfirmed,
+/// but overcounting only splits runs earlier while undercounting loses objects, so take the safe side.
 fn count_shape_tags(s: &str) -> usize {
     const OPENS: [&str; 9] = [
         "<hp:rect ",
@@ -390,7 +390,7 @@ fn count_shape_tags(s: &str) -> usize {
     OPENS.iter().map(|t| s.matches(t).count()).sum()
 }
 
-/// 문단 하나를 직렬화한다. `inject_secpr`이면 첫 런에 기본 구역 정의를 넣는다.
+/// Serialize one paragraph. With `inject_secpr`, put a default section definition in the first run.
 #[allow(clippy::too_many_arguments)]
 fn write_paragraph(
     out: &mut String,
@@ -436,15 +436,15 @@ fn write_paragraph(
     // Open fields, innermost last. Each FIELD_START pushes one entry and each FIELD_END pops
     // it, so a field nested in another (a hyperlink inside a memo) closes with its own ids.
     let mut open_fields: Vec<OpenField> = Vec::new();
-    // 현재 run에 방출한 그리기 도형 수 — 한글은 run당 앞쪽 ~21개만 그리고 나머지를 버린다
-    // (annual 6쪽 링 미렌더 실기 확정: 도형 35개/run → 22번째 이후 타원 전부 누락). 한계
-    // 전에 run을 강제 분할해 모든 도형이 렌더되게 한다.
+    // Drawing shapes emitted in the current run. Hangul draws only the first ~21 per run and drops
+    // the rest (annual p.6 ring not rendered, hardware-confirmed: 35 shapes/run, ellipses after the 22nd lost).
+    // Force a run split before the limit so every shape renders.
     let mut run_shapes = 0usize;
-    // 문단 내 인라인 탭의 대기 XML 큐 + 탭 순번. 탭은 반드시 <hp:t> **안**의 중첩
-    // <hp:tab .../>(정품 mixed content)로 방출해야 한다 — t 밖 형제 bare 탭은 한글이
-    // 폭 0으로 무시한다(D3 밀착 결함). InlineCtrl(9) 시점에 문단 탭 정의로 XML을 만들어
-    // 큐에 넣고 '\t' 센티넬을 텍스트 버퍼에 넣으면, flush_text가 열린 <hp:t> 안에서
-    // 센티넬을 큐의 XML로 치환한다(위치 보존).
+    // Pending XML queue and ordinal for inline tabs in the paragraph. A tab must be emitted as a nested
+    // <hp:tab .../> **inside** <hp:t> (genuine mixed content). Hangul ignores a bare sibling tab outside t
+    // as zero width (D3 tight-spacing defect). At InlineCtrl(9) build the XML from the paragraph tab
+    // definition, queue it and push a '\t' sentinel into the text buffer. flush_text then replaces the
+    // sentinel with the queued XML inside the open <hp:t> (position preserved).
     let mut pending_tabs: Vec<String> = Vec::new();
     let mut tab_ordinal = 0usize;
 
@@ -464,7 +464,7 @@ fn write_paragraph(
         };
     }
 
-    // 도형 방출 전 호출: 현재 run이 도형 한계에 다다르면 같은 char_shape로 run을 새로 연다.
+    // Call before emitting a shape: if the current run hit the shape limit, open a new run with the same char_shape.
     macro_rules! shape_break {
         () => {
             if run_open && run_shapes >= SHAPE_RUN_LIMIT {
@@ -489,10 +489,10 @@ fn write_paragraph(
                 text_buf.push(*c);
             }
             HwpChar::CharCtrl(code) => match *code {
-                // 강제 줄바꿈: 정품 한글은 <hp:lineBreak/>를 <hp:t> **안**에 둔다
-                // (`<hp:t>앞<hp:lineBreak/>뒤</hp:t>`). t 바깥에 두면 한글이 줄바꿈으로
-                // 인식하지 않는다(실기 확인). '\n' 센티넬을 버퍼에 넣고 flush_text가
-                // <hp:t> 안에서 <hp:lineBreak/>로 변환한다(정상 텍스트엔 '\n' 없음).
+                // Forced line break: genuine Hangul puts <hp:lineBreak/> **inside** <hp:t>
+                // (`<hp:t>앞<hp:lineBreak/>뒤</hp:t>`). Outside t, Hangul does not treat it as a line
+                // break (hardware-confirmed). Push a '\n' sentinel into the buffer and flush_text turns it
+                // into <hp:lineBreak/> inside <hp:t> (normal text has no '\n').
                 10 => {
                     open_run!(cur_shape);
                     text_buf.push('\n');
@@ -513,15 +513,15 @@ fn write_paragraph(
             },
             HwpChar::InlineCtrl { code, .. } => match *code {
                 9 => {
-                    // 탭 XML을 지금 만들어(문단 탭 정의의 N번째 항목) 큐에 넣고 '\t'
-                    // 센티넬만 버퍼에 넣는다. 실제 방출은 flush_text가 <hp:t> 안에서 한다.
+                    // Build the tab XML now (the Nth entry of the paragraph tab definition), queue it and push only
+                    // a '\t' sentinel into the buffer. flush_text does the actual emission inside <hp:t>.
                     open_run!(cur_shape);
                     pending_tabs.push(tab_xml(doc, para, tab_ordinal));
                     tab_ordinal += 1;
                     text_buf.push('\t');
                 }
                 4 => {
-                    // FIELD_END — 앞의 fieldBegin과 beginIDRef로 연결.
+                    // FIELD_END, linked to the preceding fieldBegin via beginIDRef.
                     match open_fields.pop() {
                         Some(OpenField::Dropped) | None => {}
                         Some(OpenField::Memo(id, fieldid)) => {
@@ -640,8 +640,8 @@ fn write_paragraph(
                         open_fields.push(OpenField::Dropped);
                     }
                     Control::Generic(g) if hwp_convert::field::is_field_ctrl_id(&g.ctrl_id) => {
-                        // 필드(누름틀·계산식·하이퍼링크 등) — fieldBegin 방출. 값 텍스트는
-                        // 뒤따르는 Text가 <hp:t>로, FIELD_END(InlineCtrl 4)가 fieldEnd로 닫는다.
+                        // Field (click-here, formula, hyperlink etc.): emit fieldBegin. The value text follows as
+                        // <hp:t> from the next Text, and FIELD_END (InlineCtrl 4) closes it as fieldEnd.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let (name, command) = hwp_convert::field::field_meta(control);
@@ -664,7 +664,7 @@ fn write_paragraph(
                         }
                     }
                     Control::Generic(g) if g.ctrl_id == *b"bokm" => {
-                        // 책갈피(지점 표식) — <hp:bookmark name="…"/>. 필드와 달리 END 없음.
+                        // Bookmark (point marker): <hp:bookmark name="…"/>. Unlike fields, no END.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let name =
@@ -676,8 +676,8 @@ fn write_paragraph(
                         );
                     }
                     Control::Generic(g) if g.ctrl_id == *b"pgnp" && g.data.len() >= 12 => {
-                        // 쪽번호 위치 — reader build_pgnp의 역(12B: props[format|pos<<8] +
-                        // 6B 0 + side_char u16). 정답지: 한글 export <hp:pageNum>.
+                        // Page number position: inverse of reader build_pgnp (12B: props[format|pos<<8] +
+                        // 6B zero + side_char u16). Ground truth: Hangul-exported <hp:pageNum>.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let props =
@@ -695,7 +695,7 @@ fn write_paragraph(
                         );
                     }
                     Control::Generic(g) if g.ctrl_id == *b"pghd" && g.data.len() >= 4 => {
-                        // 쪽 감추기 — reader build_pghd의 역(4B 비트맵).
+                        // Page hiding: inverse of reader build_pghd (4B bitmap).
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let mask = u32::from_le_bytes([g.data[0], g.data[1], g.data[2], g.data[3]]);
@@ -712,7 +712,7 @@ fn write_paragraph(
                         );
                     }
                     Control::Generic(g) if g.ctrl_id == *b"nwno" && g.data.len() >= 6 => {
-                        // 새 번호 지정 — reader build_nwno의 역(종류 u32 + num u16).
+                        // New number assignment: inverse of reader build_nwno (kind u32 + num u16).
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         let num = u16::from_le_bytes([g.data[4], g.data[5]]);
@@ -731,12 +731,12 @@ fn write_paragraph(
                             && g.hwpx_raw_xml.is_none()
                             && g.container_box.is_none() =>
                     {
-                        // hwpx-출신 구조화 도형(rect/ellipse/line/…) — ShapeGeom 재직렬화.
-                        // 원문 캡처가 있는 개체(hp:container — 자식 도형을 gso_shapes로
-                        // 파싱하지만 재직렬화 원본은 원문)는 아래 pass-through arm이 담당.
-                        // 원문이 지워진(edit 헬퍼 무효화) 컨테이너는 자식 좌표가 컨테이너
-                        // 상대라 합성하면 위치가 틀어지므로 fail-closed로 둔다(아래
-                        // OpaqueControlUnrepresentable typed loss로 떨어진다).
+                        // hwpx-origin structured shapes (rect/ellipse/line/…): reserialize ShapeGeom.
+                        // Objects with a raw capture (hp:container parses child shapes into gso_shapes but
+                        // reserializes from the raw source) are handled by the pass-through arm below.
+                        // A container whose raw source was cleared (invalidated by an edit helper) has child
+                        // coordinates relative to the container, so synthesizing would misplace them. Stay fail-closed
+                        // (it falls to the OpaqueControlUnrepresentable typed loss below).
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         shape_break!();
@@ -745,8 +745,8 @@ fn write_paragraph(
                         run_shapes += count_shape_tags(&out[before..]);
                     }
                     Control::Generic(g) if g.ctrl_id == *b"gso " => {
-                        // hwp5-출신 gso: 글상자(rect+drawText — 텍스트/필드/책갈피 보존)와
-                        // 장식 도형(SHAPE_COMPONENT → 도형 요소) 모두 방출.
+                        // hwp5-origin gso: emit both text boxes (rect+drawText, preserving text/fields/bookmarks)
+                        // and decorative shapes (SHAPE_COMPONENT to shape elements).
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         shape_break!();
@@ -755,8 +755,8 @@ fn write_paragraph(
                         run_shapes += count_shape_tags(&out[before..]);
                     }
                     Control::Generic(g) if g.ctrl_id == *b"fn  " || g.ctrl_id == *b"en  " => {
-                        // 각주/미주 — <hp:footNote>/<hp:endNote> + 본문 subList. reader는
-                        // 속성을 무시하고 subList 문단만 수집하므로 표준 속성으로 방출한다.
+                        // Footnote/endnote: <hp:footNote>/<hp:endNote> + body subList. The reader ignores
+                        // attributes and only collects subList paragraphs, so emit standard attributes.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         write_foot_end_note(out, doc, g, ids, bins, preserve_linesegs, report);
@@ -788,9 +788,9 @@ fn write_paragraph(
                         }
                     }
                     Control::Generic(g) if g.equation.is_some() => {
-                        // 수식 — hp:ctrl이 아닌 run 직속 개체(리더 parse_equation의 역).
-                        // hwpx 출신(hp:script)·hwp5 출신(EQEDIT 스크립트, parse_eqed) 모두
-                        // IR Equation을 채우므로 같은 경로로 방출한다.
+                        // Equation: a run-level object, not hp:ctrl (inverse of reader parse_equation).
+                        // Both hwpx origin (hp:script) and hwp5 origin (EQEDIT script, parse_eqed)
+                        // fill IR Equation, so they share this emission path.
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         shape_break!();
@@ -800,10 +800,10 @@ fn write_paragraph(
                         run_shapes += count_shape_tags(&out[before..]);
                     }
                     Control::Generic(g) if g.hwpx_raw_xml.is_some() => {
-                        // hwpx 원본 run-level 개체(hp:container 등) 원문 pass-through —
-                        // reader가 캡처한 XML을 의미 해석 없이 그대로 방출한다.
-                        // 도형 개수 bookkeeping은 picture arm과 같게 센다(원문 안에
-                        // hp:pic 등 개체 요소가 중첩돼 있을 수 있다).
+                        // Raw pass-through of hwpx run-level objects (hp:container etc.):
+                        // emit the XML the reader captured as-is, with no semantic interpretation.
+                        // Count shapes for bookkeeping like the picture arm (the raw source may nest
+                        // object elements such as hp:pic).
                         open_run!(cur_shape);
                         flush_text(out, &mut text_buf, &mut pending_tabs);
                         shape_break!();
@@ -829,7 +829,7 @@ fn write_paragraph(
         flush_text(out, &mut text_buf, &mut pending_tabs);
         out.push_str("</hp:run>");
     }
-    // 줄 배치 정보 보존 (무수정 왕복 전용 — 기본은 제거, 한글이 재계산)
+    // Preserve line layout info (unmodified round trip only. Default strips it and Hangul recomputes)
     if preserve_linesegs && !para.line_segs.is_empty() {
         out.push_str("<hp:linesegarray>");
         for seg in &para.line_segs {
@@ -850,7 +850,7 @@ fn write_paragraph(
         out.push_str("</hp:linesegarray>");
     }
     if !emitted_any_run {
-        // 빈 문단도 런 하나는 가져야 한다 (기준 표본 패턴)
+        // Even an empty paragraph needs one run (reference sample pattern)
         let _ = write!(
             out,
             r##"<hp:run charPrIDRef="{first_shape}"><hp:t/></hp:run>"##
@@ -859,42 +859,42 @@ fn write_paragraph(
     out.push_str("</hp:p>");
 }
 
-/// 인라인 `<hp:tab>`의 `type` 속성 = hwp5 탭 종류 코드 + 1.
+/// `type` attribute of inline `<hp:tab>` = hwp5 tab kind code + 1.
 ///
-/// 정품 실측(정답지 대조 확정): 왼쪽 탭(kind 0)→`type="1"`, 오른쪽 탭(kind 1)→`type="2"`.
-/// OWPML 인라인 탭은 헤더 `tabItem`의 문자열 종류(LEFT/RIGHT/…)와 달리 1-기반 정수
-/// 열거를 쓴다. 가운데(2)→3·소수점(3)→4는 같은 +1 규칙의 외삽이다.
+/// Measured on genuine files (confirmed against ground truth): left tab (kind 0) to `type="1"`, right tab (kind 1) to `type="2"`.
+/// Unlike the string kinds (LEFT/RIGHT/…) of header `tabItem`, OWPML inline tabs use a 1-based
+/// integer enum. Center (2) to 3 and decimal (3) to 4 extrapolate the same +1 rule.
 fn tab_type_attr(kind: u8) -> u8 {
     kind.saturating_add(1)
 }
 
-/// 인라인 `<hp:tab>`의 `leader` 속성 = 채움(리더) 코드 → OWPML 인라인 리더 열거.
+/// `leader` attribute of inline `<hp:tab>`: fill (leader) code to OWPML inline leader enum.
 ///
-/// 정품 실측 확정: 없음(fill 0)→`leader="0"`, DASH(fill 2)→`leader="3"`. 인라인 리더
-/// 열거는 표25 테두리선 종류와 순서가 달라(DASH가 3) 그대로 쓸 수 없다. SOLID(1)→1·
-/// DOT(3)→2는 두 실측점과 모순 없는 자기일관 근사(미확인)이며, 그 밖의 코드는 관찰값
-/// DASH(3)로 강등한다(write/header `tab_leader_name`과 동일 철학 — 한글이 tab leader로
-/// 허용하는지 미확인인 값을 방출하지 않는다).
+/// Measured on genuine files: none (fill 0) to `leader="0"`, DASH (fill 2) to `leader="3"`. The inline leader
+/// enum differs in order from the Table 25 border line kinds (DASH is 3), so it cannot be used directly. SOLID (1) to 1 and
+/// DOT (3) to 2 are a self-consistent approximation (unverified) that agrees with both measurements. Other codes
+/// are demoted to the observed DASH (3), same philosophy as write/header `tab_leader_name`: never emit
+/// a value not verified to be accepted by Hangul as a tab leader.
 fn tab_leader_attr(fill: u8) -> u8 {
     match fill {
-        0 => 0, // 없음(실측)
-        1 => 1, // 실선(근사)
-        3 => 2, // 점(근사)
-        _ => 3, // DASH(실측) + 미확인 코드 강등
+        0 => 0, // none (measured)
+        1 => 1, // solid (approx.)
+        3 => 2, // dot (approx.)
+        _ => 3, // DASH (measured) + unverified codes demoted
     }
 }
 
-/// 인라인 탭의 기본 폭(HWPUNIT). 정품 기본 탭 폭 실측값 4000. 한글은 파일을 열 때
-/// 탭 폭을 텍스트 렌더 결과로 **재계산**하므로(정품 목차 탭 폭이 제목 길이에 반비례:
-/// 짧은 "개요" 33718 → 긴 "현황 및 문제점" 24718) 이 값은 근사 자리표시자다.
+/// Default inline tab width (HWPUNIT), measured genuine default 4000. Hangul **recomputes** tab
+/// widths from rendered text on open (genuine TOC tab width is inversely proportional to title length:
+/// short "개요" 33718 vs long "현황 및 문제점" 24718), so this value is an approximate placeholder.
 const DEFAULT_TAB_WIDTH: i32 = 4000;
 
-/// 문단의 `ordinal`번째(0-기반) 탭에 대응하는 `<hp:tab .../>` XML.
+/// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
-/// 종류/채움은 문단 글자모양이 참조하는 탭 정의(`tab_def_id` → `tab_stops`)의 같은 순번
-/// 항목에서 가져온다(정품: 목차 문단 → tabPr id=3 → RIGHT/DASH → `type="2" leader="3"`).
-/// 정의가 없거나 항목이 모자라면 정품 기본 탭(왼쪽·채움 없음 → `type="1" leader="0"`).
-/// 속성 순서(width→leader→type)도 정품 방출과 맞춘다.
+/// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
+/// char shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
+/// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
+/// Attribute order (width, leader, type) also matches genuine output.
 fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
     let item = doc
         .header
@@ -912,20 +912,20 @@ fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
     )
 }
 
-/// 기본 인라인 탭 XML(대기 큐에 짝이 없는 방어선용 — 과거 오염 IR의 raw 0x09).
+/// Default inline tab XML (fallback when the pending queue has no match, e.g. raw 0x09 from formerly corrupted IR).
 const DEFAULT_TAB_XML: &str = r##"<hp:tab width="4000" leader="0" type="1"/>"##;
 
 fn flush_text(out: &mut String, buf: &mut String, pending_tabs: &mut Vec<String>) {
     if buf.is_empty() {
         return;
     }
-    // 정상 경로의 buf 내용은 텍스트 + '\n'(강제 줄바꿈 센티넬) + '\t'(탭 센티넬)이다.
-    // '\t'는 <hp:t> **안**에서 대기 큐의 <hp:tab .../>로 치환하고(정품 mixed content),
-    // 그 밖의 C0 제어문자는 제거한다 — raw 0x09를 <hp:t> 안에 그대로 내보내면 한글이
-    // 파일을 열지 못하고(D3 먹통), t 밖 형제 탭은 폭 0으로 무시된다(D3 밀착).
+    // On the normal path buf holds text + '\n' (forced line break sentinel) + '\t' (tab sentinel).
+    // '\t' is replaced **inside** <hp:t> with the queued <hp:tab .../> (genuine mixed content),
+    // and other C0 control chars are removed. Raw 0x09 inside <hp:t> makes Hangul fail to open the
+    // file (D3 hang), and a sibling tab outside t is ignored as zero width (D3 tight spacing).
     let mut t_open = false;
     let mut seg = String::new();
-    // 이번 flush에서 소비한 대기 탭 수(끝에서 큐 앞부분을 그만큼 제거).
+    // Pending tabs consumed by this flush (drop that many from the queue front at the end).
     let mut tabs_used = 0usize;
     macro_rules! ensure_t {
         () => {
@@ -937,16 +937,16 @@ fn flush_text(out: &mut String, buf: &mut String, pending_tabs: &mut Vec<String>
     }
     for c in buf.chars() {
         match c {
-            // 강제 줄바꿈 센티넬 — <hp:t> 안의 <hp:lineBreak/>.
+            // Forced line break sentinel: <hp:lineBreak/> inside <hp:t>.
             '\n' => {
                 ensure_t!();
                 out.push_str(&esc(&seg));
                 seg.clear();
                 out.push_str("<hp:lineBreak/>");
             }
-            // 탭 센티넬 — 앞 텍스트를 흘린 뒤 같은 <hp:t> 안에 중첩 <hp:tab .../>를 낸다.
-            // 대기 큐에서 이 탭의 XML을 순서대로 꺼낸다. 큐에 짝이 없으면(방어선: 과거
-            // 오염 IR의 raw 탭) 기본 탭을 같은 형식으로 낸다.
+            // Tab sentinel: flush preceding text, then emit a nested <hp:tab .../> in the same <hp:t>.
+            // Take this tab's XML from the pending queue in order. With no match (fallback for raw tabs
+            // from formerly corrupted IR), emit a default tab in the same form.
             '\t' => {
                 ensure_t!();
                 out.push_str(&esc(&seg));
@@ -959,7 +959,7 @@ fn flush_text(out: &mut String, buf: &mut String, pending_tabs: &mut Vec<String>
                     None => out.push_str(DEFAULT_TAB_XML),
                 }
             }
-            // 그 외 C0 제어문자는 문서를 깨뜨리므로 제거.
+            // Remove other C0 control chars, which break the document.
             c if (c as u32) < 0x20 => {}
             c => seg.push(c),
         }
@@ -984,7 +984,7 @@ fn shape_id_at(para: &Paragraph, pos: u32) -> u16 {
         .unwrap_or(0)
 }
 
-/// 기본 A4 PageDef (구역 정의가 없는 문서 방어).
+/// Default A4 PageDef (guard for documents without a section definition).
 fn default_page() -> PageDef {
     PageDef {
         width: hwp_model::HwpUnit(59528),
@@ -1000,7 +1000,7 @@ fn default_page() -> PageDef {
     }
 }
 
-/// `<hp:secPr>` 여는 태그(상수 속성). 원문 pass-through·상수 템플릿 두 경로가 공유한다.
+/// Opening `<hp:secPr>` tag (constant attributes), shared by the raw pass-through and constant template paths.
 const SEC_PR_OPEN: &str = r##"<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" tabStopVal="4000" tabStopUnit="HWPUNIT" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0">"##;
 
 const DEFAULT_SEC_PR_HEAD_CHILDREN: [&str; 4] = [
@@ -1010,7 +1010,7 @@ const DEFAULT_SEC_PR_HEAD_CHILDREN: [&str; 4] = [
     r##"<hp:lineNumberShape restartType="0" countBy="0" distance="0" startNumber="0"/>"##,
 ];
 
-/// `<hp:pagePr>`+`<hp:margin>`을 페이지 정의로부터 방출한다(상수 템플릿과 바이트 동일 형식).
+/// Emit `<hp:pagePr>`+`<hp:margin>` from the page definition (byte-identical format to the constant template).
 fn write_page_pr(out: &mut String, p: &PageDef) {
     let landscape = if p.attr & 1 != 0 {
         "NARROWLY"
@@ -1032,8 +1032,8 @@ fn write_page_pr(out: &mut String, p: &PageDef) {
     );
 }
 
-/// `<hp:secPr>`의 머리(grid/startNum/visibility/lineNumberShape/pagePr)를 방출한다.
-/// 상수 템플릿 경로와 hwp5 raw 해석 경로가 공유한다(출력 바이트 동일 형식).
+/// Emit the head of `<hp:secPr>` (grid/startNum/visibility/lineNumberShape/pagePr).
+/// Shared by the constant template path and the hwp5 raw interpretation path (same output byte format).
 fn write_sec_pr_head(out: &mut String, p: &PageDef) {
     out.push_str(SEC_PR_OPEN);
     for child in DEFAULT_SEC_PR_HEAD_CHILDREN {
@@ -1042,21 +1042,21 @@ fn write_sec_pr_head(out: &mut String, p: &PageDef) {
     write_page_pr(out, p);
 }
 
-/// 상수 각주 모양(hello_world 표본 실측) — hwp5 raw가 없을 때의 안전값.
+/// Constant footnote shape (measured from the hello_world sample), safe value when hwp5 raw is absent.
 const CONST_FOOT_NOTE_PR: &str = r##"<hp:footNotePr><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/><hp:noteLine length="-1" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="283" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="EACH_COLUMN" beneathText="0"/></hp:footNotePr>"##;
 
-/// 상수 미주 모양(hello_world 표본 실측) — hwp5 raw가 없을 때의 안전값.
+/// Constant endnote shape (measured from the hello_world sample), safe value when hwp5 raw is absent.
 const CONST_END_NOTE_PR: &str = r##"<hp:endNotePr><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/><hp:noteLine length="14692344" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="0" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="END_OF_DOCUMENT" beneathText="0"/></hp:endNotePr>"##;
 
-/// 상수 쪽 테두리/배경 3종(BOTH/EVEN/ODD) — hwp5 raw가 없을 때의 안전값.
+/// Constant page border/background trio (BOTH/EVEN/ODD), safe value when hwp5 raw is absent.
 const CONST_PAGE_BORDER_FILL: [&str; 3] = [
     r##"<hp:pageBorderFill type="BOTH" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>"##,
     r##"<hp:pageBorderFill type="EVEN" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>"##,
     r##"<hp:pageBorderFill type="ODD" borderFillIDRef="1" textBorder="PAPER" headerInside="0" footerInside="0" fillArea="PAPER"><hp:offset left="1417" right="1417" top="1417" bottom="1417"/></hp:pageBorderFill>"##,
 ];
 
-/// writer의 fallback secPr를 reader가 다시 읽을 때 생기는 exact-known raw 자식인지
-/// 판별한다. 사용자 원문/확장 자식은 하나라도 다르면 false라 opaque 검증에서 유지된다.
+/// Whether this is an exact-known raw child produced when the reader re-reads the writer's
+/// fallback secPr. User raw/extension children differ in any way, return false and survive opaque verification.
 pub fn is_generated_default_secpr_children(children: &[String]) -> bool {
     if children.len() != 10 {
         return false;
@@ -1074,19 +1074,19 @@ pub fn is_generated_default_secpr_children(children: &[String]) -> bool {
             .eq(CONST_PAGE_BORDER_FILL)
 }
 
-/// `<hp:secPr>`를 방출한다.
+/// Emit `<hp:secPr>`.
 ///
-/// 출처별 단일 방출(이중 방출 금지):
-/// 1. `secpr_raw_children`가 있으면(hwpx 출신) 원문 자식을 등장 순서대로 pass-through하고
-///    [`SECPR_PAGEPR_SLOT`] 자리에서만 페이지 정의로 pagePr을 재생성한다(GC-5).
-/// 2. hwp5 raw 필드(FOOTNOTE_SHAPE·PAGE_BORDER_FILL)가 있으면(hwp5 출신) 상수 대신
-///    실측 footNotePr/endNotePr/pageBorderFill을 재구성해 방출한다 — 교차 변환 손실 차단.
-/// 3. 둘 다 없으면(합성·구형 IR·secPr 주입) 기존 상수 템플릿을 방출한다 — 출력 바이트 불변.
+/// Single emission per origin (never emit twice):
+/// 1. With `secpr_raw_children` (hwpx origin), pass the raw children through in order and
+///    regenerate pagePr from the page definition only at the [`SECPR_PAGEPR_SLOT`] position (GC-5).
+/// 2. With hwp5 raw fields (FOOTNOTE_SHAPE, PAGE_BORDER_FILL) (hwp5 origin), rebuild the measured
+///    footNotePr/endNotePr/pageBorderFill instead of constants, blocking cross-conversion loss.
+/// 3. With neither (synthetic, legacy IR, secPr injection), emit the old constant template. Output bytes unchanged.
 fn write_default_sec_pr(out: &mut String, def: Option<&SectionDef>) {
     let fallback = default_page();
     let p = def.and_then(|d| d.page.as_ref()).unwrap_or(&fallback);
 
-    // 1) hwpx 출신 원문 pass-through.
+    // 1) hwpx-origin raw pass-through.
     if let Some(d) = def
         && !d.secpr_raw_children.is_empty()
     {
@@ -1102,7 +1102,7 @@ fn write_default_sec_pr(out: &mut String, def: Option<&SectionDef>) {
         return;
     }
 
-    // 2) hwp5 출신 raw 해석.
+    // 2) hwp5-origin raw interpretation.
     if let Some(d) = def
         && (d.footnote_shape_raw.is_some()
             || d.endnote_shape_raw.is_some()
@@ -1116,7 +1116,7 @@ fn write_default_sec_pr(out: &mut String, def: Option<&SectionDef>) {
         return;
     }
 
-    // 3) 상수 템플릿 — 기존 출력과 바이트 동일.
+    // 3) Constant template, byte-identical to the old output.
     write_sec_pr_head(out, p);
     out.push_str(CONST_FOOT_NOTE_PR);
     out.push_str(CONST_END_NOTE_PR);
@@ -1126,10 +1126,10 @@ fn write_default_sec_pr(out: &mut String, def: Option<&SectionDef>) {
     out.push_str("</hp:secPr>");
 }
 
-/// FOOTNOTE_SHAPE(28B) raw를 `<hp:footNotePr>`/`<hp:endNotePr>`로 재구성한다.
-/// 레이아웃(gc23 조사 보고서 확정, 정품 전수 실측): 속성 u32, WCHAR×3(사용자기호/앞/뒤장식),
-/// 시작번호 u16, 구분선 길이 HWPUNIT(i32), 여백 u16×3(위/아래/주석사이), 구분선 종류 u8,
-/// 굵기 u8, 색 COLORREF. raw가 없거나 손상되면 상수 기본값으로 대체(secPr 유효성 보장).
+/// Rebuild `<hp:footNotePr>`/`<hp:endNotePr>` from the FOOTNOTE_SHAPE (28B) raw.
+/// Layout (confirmed by the gc23 survey, measured over all genuine files): attr u32, WCHAR×3 (user symbol/prefix/suffix),
+/// start number u16, separator length HWPUNIT (i32), margins u16×3 (above/below/between notes), separator kind u8,
+/// width u8, color COLORREF. Missing or corrupt raw falls back to constant defaults (keeps secPr valid).
 fn write_note_pr(out: &mut String, tag: &str, raw: Option<&[u8]>, is_end: bool) {
     let Some(r) = raw.filter(|b| b.len() >= 28) else {
         out.push_str(if is_end {
@@ -1159,7 +1159,7 @@ fn write_note_pr(out: &mut String, tag: &str, raw: Option<&[u8]>, is_end: bool) 
         2 => "ON_PAGE",
         _ => "CONTINUOUS",
     };
-    // 미주는 배치가 다단(bits8-9)이 아니라 문서 끝 관례 — 정품 실측 END_OF_DOCUMENT.
+    // Endnote placement is not multi-column (bits8-9) but the end-of-document convention (genuine: END_OF_DOCUMENT).
     let place = if is_end {
         "END_OF_DOCUMENT"
     } else {
@@ -1181,11 +1181,11 @@ fn write_note_pr(out: &mut String, tag: &str, raw: Option<&[u8]>, is_end: bool) 
     );
 }
 
-/// PAGE_BORDER_FILL(14B) raw 목록을 `<hp:pageBorderFill>` 3종(BOTH/EVEN/ODD)으로 방출한다.
-/// 레이아웃(gc23 확정): 속성 u32(bit0 위치기준=종이·bit1 머리말·bit2 꼬리말·bits3-4 채울영역)
-/// 다음에 gap u16×4(left/right/top/bottom), 끝에 테두리ID u16(1-기반). 순서가 곧 BOTH/EVEN/ODD.
-/// 테두리ID는 hwpx borderFillIDRef와 1:1 대응(표 셀 테두리 승계 규약과 동일 — GE-7 전례).
-/// raw가 없거나 3개 미만이면 부족분은 상수로 채워 3종을 항상 방출한다.
+/// Emit the PAGE_BORDER_FILL (14B) raw list as three `<hp:pageBorderFill>` (BOTH/EVEN/ODD).
+/// Layout (gc23-confirmed): attr u32 (bit0 relative to paper, bit1 header, bit2 footer, bits3-4 fill area)
+/// then gap u16×4 (left/right/top/bottom), then border ID u16 (1-based). Order is BOTH/EVEN/ODD.
+/// Border ID maps 1:1 to hwpx borderFillIDRef (same as the table cell border inheritance rule, GE-7 precedent).
+/// Missing raw or fewer than 3 entries are padded with constants so all three are always emitted.
 fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
     const TYPES: [&str; 3] = ["BOTH", "EVEN", "ODD"];
     for (i, ty) in TYPES.iter().enumerate() {
@@ -1267,7 +1267,7 @@ fn note_num_format(fmt: u32) -> &'static str {
     }
 }
 
-/// 구분선 종류 코드 → hwpx noteLine@type. 미상/0은 SOLID로 강등(구분선은 항상 그려짐).
+/// Separator kind code to hwpx noteLine@type. Unknown/0 is demoted to SOLID (the separator is always drawn).
 fn note_line_type(code: u8) -> &'static str {
     match code {
         2 => "DASH",
@@ -1279,7 +1279,7 @@ fn note_line_type(code: u8) -> &'static str {
     }
 }
 
-/// 구분선 굵기 인덱스 → "N mm" (한글 굵기 표 재사용). 정수는 "0.4 mm", 소수는 "0.12 mm".
+/// Separator width index to "N mm" (reuses Hangul's width table). Integers as "1 mm", fractions as "0.12 mm".
 fn note_line_width_mm(code: u8) -> String {
     let line = hwp_model::BorderLine {
         line_type: 1,
@@ -1294,7 +1294,7 @@ fn note_line_width_mm(code: u8) -> String {
     }
 }
 
-/// 구분선 색 COLORREF → "#rrggbb". 없음(0xFFFFFFFF)은 검정으로 대체(구분선은 색이 필요).
+/// Separator color COLORREF to "#rrggbb". None (0xFFFFFFFF) becomes black (the separator needs a color).
 fn note_line_color(c: u32) -> String {
     if c == 0xFFFF_FFFF {
         "#000000".to_string()
@@ -1303,7 +1303,7 @@ fn note_line_color(c: u32) -> String {
     }
 }
 
-/// WCHAR(u16) → 속성값. 0(없음)은 빈 문자열, 그 외는 문자로 변환 후 XML 이스케이프.
+/// WCHAR (u16) to attribute value. 0 (none) is an empty string, otherwise convert to a char and XML-escape.
 fn wchar_attr(wc: u16) -> String {
     if wc == 0 {
         return String::new();
@@ -1315,7 +1315,7 @@ fn wchar_attr(wc: u16) -> String {
 }
 
 fn write_col_ctrl(out: &mut String, col: Option<&hwp_model::ColumnDef>) {
-    // ColumnDef가 있으면 그 값을, 없으면 단일 단 기본값을 방출(왕복 보존).
+    // Emit the ColumnDef values if present, else the single-column default (round-trip preserving).
     let (ty, layout, count, same, gap) = match col {
         Some(c) => (
             match c.kind {
@@ -1354,10 +1354,10 @@ fn write_col_ctrl(out: &mut String, col: Option<&hwp_model::ColumnDef>) {
     }
 }
 
-/// 머리말/꼬리말 적용쪽(applyPageType) 역매핑. `g.data` 선두 UINT32의 bits0-1이
-/// 적용될 페이지 종류다(0=양쪽·1=짝수·2=홀수). hwp5-origin은 CTRL_HEADER 속성(표
-/// 141), hwpx-origin은 read 측 `head_foot_data`가 만든 8B 페이로드(apply@0)로, 두
-/// 경로 모두 선두 u32에 적용쪽이 실린다 — read의 정매핑을 그대로 뒤집는다.
+/// Inverse mapping of header/footer apply page (applyPageType). Bits0-1 of the leading UINT32 of
+/// `g.data` are the page kind (0=both, 1=even, 2=odd). hwp5 origin carries the CTRL_HEADER attribute (Table
+/// 141), hwpx origin the 8B payload (apply@0) built by read-side `head_foot_data`. Both put the apply
+/// page in the leading u32, so this simply inverts the read mapping.
 fn header_footer_apply_page(data: &[u8]) -> &'static str {
     let apply = if data.len() >= 4 {
         u32::from_le_bytes([data[0], data[1], data[2], data[3]]) & 0x3
@@ -1404,9 +1404,9 @@ fn write_header_footer(
     let _ = write!(out, "</hp:{el}></hp:ctrl>");
 }
 
-/// 각주/미주 — `<hp:footNote>`/`<hp:endNote>` + 본문 `<hp:subList>`.
-/// reader(section.rs)는 `footNote`/`endNote` 요소를 `fn `/`en ` GenericControl로
-/// 되읽고 subList 문단을 paragraph_lists로 수집한다 — 속성은 무시하므로 표준값을 쓴다.
+/// Footnote/endnote: `<hp:footNote>`/`<hp:endNote>` + body `<hp:subList>`.
+/// The reader (section.rs) reads `footNote`/`endNote` back as `fn `/`en ` GenericControl and
+/// collects subList paragraphs into paragraph_lists. It ignores attributes, so use standard values.
 #[allow(clippy::too_many_arguments)]
 fn write_foot_end_note(
     out: &mut String,
@@ -1417,8 +1417,8 @@ fn write_foot_end_note(
     preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
-    // 한글 저장본 실측 형태(정답지=커밋 픽스처): number는 종류별 1-기반 수열,
-    // suffixChar="41", instId는 문서 고유값(정품도 임의 u32 — 큰 베이스로 합성).
+    // Shape measured from Hangul-saved files (ground truth = committed fixture): number is a 1-based sequence per kind,
+    // suffixChar="41", instId is document-unique (genuine files use arbitrary u32 too, synthesized from a large base).
     let foot = g.ctrl_id == *b"fn  ";
     let (el, num_type) = if foot {
         ids.footnote += 1;
@@ -1438,8 +1438,8 @@ fn write_foot_end_note(
             r##"<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
         );
         for para in &list.paragraphs {
-            // 노트 본문의 autoNum은 atno arm이 numType="PAGE" 상수로 쓰므로, 여기서
-            // 종류·번호로 교체한다(정품: 노트 첫 run의 번호 필드).
+            // The atno arm writes autoNum in the note body with constant numType="PAGE", so replace it
+            // here with the kind and number (genuine: the number field in the note's first run).
             let mut buf = String::new();
             write_paragraph(
                 &mut buf,
@@ -1603,8 +1603,8 @@ fn generated_equation_attrs(g: &GenericControl, eq: &Equation) -> String {
 }
 
 fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
-    // hwp5 출신이면 gso 공통 헤더에서 배치를 복원하고(그림·표와 동일 경로), 없으면
-    // IR의 inline/오프셋으로 합성한다.
+    // For hwp5 origin restore placement from the gso common header (same path as pictures and tables),
+    // otherwise synthesize from IR inline/offsets.
     let pos_xml = match parse_gso_header(&g.data) {
         Some((attr, voff, hoff, _, _, _)) => gso_pos_xml(attr, voff, hoff),
         None => {
@@ -1638,10 +1638,10 @@ fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
     properties
 }
 
-/// HWPX reader가 합성 수식에 materialize한 정확한 writer 기본 속성/자식인지 확인한다.
+/// Whether these are exactly the writer default attributes/children the HWPX reader materialized for a synthetic equation.
 ///
-/// 사용자 원문의 custom raw attribute/property는 한 글자라도 다르면 false이므로 semantic
-/// 검증에서 계속 보존·비교된다.
+/// Custom raw attributes/properties from the user source differ by even one char, return false, and
+/// stay preserved and compared in semantic verification.
 pub fn is_materialized_generated_equation(g: &GenericControl, eq: &Equation) -> bool {
     eq.raw_attrs.as_deref() == Some(generated_equation_attrs(g, eq).as_str())
         && eq.raw_props == generated_equation_props(g, eq)
@@ -1676,11 +1676,11 @@ fn write_equation(out: &mut String, g: &GenericControl, eq: &Equation, ids: &mut
     );
 }
 
-/// hwp5 gso 공통 개체 헤더(20B+): attr(u32)@0, 세로 오프셋@4, 가로 오프셋@8, 폭@12, 높이@16,
-/// **z-order@20**. hwp5 `parse_picture_gso`/hwp-render `parse_gso_box`와 동일 레이아웃(역의존
-/// 불가라 로컬 복제). z-order는 도형 겹침 순서 — 이를 `zOrder="0"`로 뭉개면 한글이 다중 도형을
-/// undefined 순서로 그려 덮개 도형이 내용을 가린다(annual 표지 빈 화면 원인). 헤더가 짧아
-/// z-order가 없으면 0.
+/// hwp5 gso common object header (20B+): attr (u32)@0, vertical offset@4, horizontal offset@8, width@12, height@16,
+/// **z-order@20**. Same layout as hwp5 `parse_picture_gso`/hwp-render `parse_gso_box` (copied locally since
+/// the reverse dependency is forbidden). z-order is shape stacking order. Flattening it to `zOrder="0"` makes Hangul draw
+/// multiple shapes in undefined order, so cover shapes hide content (cause of the blank annual cover). A short header
+/// without z-order yields 0.
 fn parse_gso_header(data: &[u8]) -> Option<(u32, i32, i32, i32, i32, i32)> {
     if data.len() < 20 {
         return None;
@@ -1711,7 +1711,7 @@ fn parse_gso_description(data: &[u8]) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// COLORREF(0x00BBGGRR) → "#RRGGBB" (reader `parse_color`의 역).
+/// COLORREF (0x00BBGGRR) to "#RRGGBB" (inverse of reader `parse_color`).
 fn color_hex(c: u32) -> String {
     format!(
         "#{:02X}{:02X}{:02X}",
@@ -1721,7 +1721,7 @@ fn color_hex(c: u32) -> String {
     )
 }
 
-// gso 배치/선 스타일 코드 → OWPML 이름 (reader의 vert_rel_to_code/line_style_code 등의 역).
+// gso placement/line style codes to OWPML names (inverse of reader vert_rel_to_code/line_style_code etc.).
 fn vert_rel_to_name(code: u8) -> &'static str {
     match code {
         1 => "PAGE",
@@ -1765,7 +1765,7 @@ fn arrow_name(code: u8) -> &'static str {
     if code == 0 { "NORMAL" } else { "ARROW" }
 }
 
-/// 개체 공통 자식(offset/orgSz/curSz/flip/rotationInfo/단위행렬) — 정품 line/pic 스캐폴드 복제.
+/// Common object children (offset/orgSz/curSz/flip/rotationInfo/identity matrix), copied from the genuine line/pic scaffold.
 fn write_obj_scaffold(out: &mut String, w: i32, h: i32, cur_w: i32, cur_h: i32) {
     let _ = write!(
         out,
@@ -1775,9 +1775,9 @@ fn write_obj_scaffold(out: &mut String, w: i32, h: i32, cur_w: i32, cur_h: i32) 
     );
 }
 
-/// 글상자 텍스트: `<hp:drawText><hp:subList>문단들</hp:subList></hp:drawText>`.
-/// 모든 paragraph_lists를 하나의 subList로 병합(다단 글상자 v1 근사 — 텍스트 무손실).
-/// 필드/책갈피는 write_paragraph 안의 arm이 fieldBegin/bookmark로 함께 방출한다.
+/// Text box text: `<hp:drawText><hp:subList>paragraphs</hp:subList></hp:drawText>`.
+/// Merge all paragraph_lists into one subList (v1 approximation for multi-column text boxes, text lossless).
+/// Fields/bookmarks are emitted as fieldBegin/bookmark by the arms inside write_paragraph.
 #[allow(clippy::too_many_arguments)]
 fn write_draw_text(
     out: &mut String,
@@ -1792,16 +1792,16 @@ fn write_draw_text(
     if g.paragraph_lists.is_empty() {
         return;
     }
-    // lastWidth=박스 폭, vertAlign=CENTER(정품 실측). 안쪽 여백(textMargin)도 정품 필수.
+    // lastWidth=box width, vertAlign=CENTER (measured on genuine files). Inner margin (textMargin) is also required.
     let _ = write!(
         out,
         r##"<hp:drawText lastWidth="{width}" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
     );
     for list in &g.paragraph_lists {
         for para in &list.paragraphs {
-            // 도형 텍스트는 항상 linesegarray를 방출한다(정품 실측 — 한글은 글상자 문단에
-            // 줄배치를 항상 담는다). line_segs가 없으면 no-op이라 안전. 본문(전역
-            // preserve_linesegs)과 무관하게 강제.
+            // Shape text always emits linesegarray (measured on genuine files: Hangul always stores line
+            // layout for text box paragraphs). No-op without line_segs, so safe. Forced regardless of the body
+            // (global preserve_linesegs) setting.
             write_paragraph(out, doc, para, ids, bins, false, true, report);
         }
     }
@@ -1816,7 +1816,7 @@ fn write_draw_text(
 /// The `hp:textMargin` the writer emits for a text-bearing shape whose model carries none.
 pub const DEFAULT_TEXT_MARGINS: [u16; 4] = [283; 4];
 
-/// hwp5 쪽번호 위치 코드 → OWPML pos 속성(reader `build_pgnp` 역매핑).
+/// hwp5 page number position code to OWPML pos attribute (inverse of reader `build_pgnp`).
 fn page_num_pos_name(code: u8) -> &'static str {
     match code {
         1 => "TOP_LEFT",
@@ -1839,7 +1839,7 @@ fn pos_offset(v: i32) -> u32 {
     v as u32
 }
 
-/// gso 공통 헤더의 attr 비트 + 오프셋으로 `<hp:pos …/>` 를 만든다(⑱ 역매핑 — 쌍 대조 검증).
+/// Build `<hp:pos …/>` from gso common header attr bits + offsets (⑱ inverse mapping, verified against pairs).
 fn gso_pos_xml(attr: u32, voff: i32, hoff: i32) -> String {
     let (voff, hoff) = (pos_offset(voff), pos_offset(hoff));
     let treat = attr & 1;
@@ -1847,8 +1847,8 @@ fn gso_pos_xml(attr: u32, voff: i32, hoff: i32) -> String {
     let valign = ((attr >> 5) & 0x7) as u8;
     let hrel = ((attr >> 8) & 0x3) as u8;
     let halign = ((attr >> 10) & 0x7) as u8;
-    // 부유 도형(treatAsChar=0)은 flowWithText=0·allowOverlap=1(정품 실측). 본문흐름(=1/0)
-    // 이면 한글이 다수 도형을 배치 못 해 빈 화면. 인라인(treatAsChar=1)은 1/0 유지.
+    // Floating shapes (treatAsChar=0) use flowWithText=0, allowOverlap=1 (measured on genuine files). With body flow (=1/0)
+    // Hangul fails to place many shapes and shows a blank page. Inline (treatAsChar=1) keeps 1/0.
     let (flow, overlap) = if treat == 1 { (1, 0) } else { (0, 1) };
     format!(
         r##"<hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="{overlap}" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="{}" horzAlign="{}" vertOffset="{voff}" horzOffset="{hoff}"/>"##,
@@ -1859,8 +1859,8 @@ fn gso_pos_xml(attr: u32, voff: i32, hoff: i32) -> String {
     )
 }
 
-/// 도형 하나를 OWPML 요소로 방출한다(스캐폴드+lineShape+채움+점+선택 drawText+sz/pos).
-/// hwpx-출신(Arm A)과 hwp5-출신(write_gso) 모두 이 함수를 거친다.
+/// Emit one shape as an OWPML element (scaffold + lineShape + fill + points + optional drawText + sz/pos).
+/// Both hwpx origin (Arm A) and hwp5 origin (write_gso) go through this function.
 #[allow(clippy::too_many_arguments)]
 fn write_shape_element(
     out: &mut String,
@@ -1884,15 +1884,15 @@ fn write_shape_element(
         ShapeKind::Curve => "curve",
         ShapeKind::Arc => "arc",
     };
-    // textWrap=IN_FRONT_OF_TEXT: 정품(테스트2.hwpx) 부유 도형 실측. TOP_AND_BOTTOM(본문
-    // 흐름 삽입)이면 한글이 다수 도형을 배치 못 해 빈 화면이 된다(실기 확정).
+    // textWrap=IN_FRONT_OF_TEXT: measured on floating shapes in genuine 테스트2.hwpx. With TOP_AND_BOTTOM (body
+    // flow insertion) Hangul fails to place many shapes and the page is blank (hardware-confirmed).
     let _ = write!(
         out,
         r##"<hp:{el} id="{}" zOrder="{zorder}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{}""##,
         ids.next(),
         ids.next(),
     );
-    // 도형별 여는태그 추가 속성(정품 실측): Rect=ratio, Ellipse=호속성 3종, Arc=type.
+    // Per-shape extra open-tag attributes (measured on genuine files): Rect=ratio, Ellipse=three arc attributes, Arc=type.
     match s.kind {
         ShapeKind::Rect => {
             let _ = write!(out, r##" ratio="{}""##, s.round_ratio);
@@ -1906,15 +1906,15 @@ fn write_shape_element(
         _ => {}
     }
     out.push('>');
-    // curSz: 타원/호는 정품이 (0,0)(미리사이즈 없음 표식). 사각형 등은 (w,h) 유지.
+    // curSz: genuine ellipses/arcs use (0,0) (marker for no preset size). Rectangles etc. keep (w,h).
     let (cur_w, cur_h) = match s.kind {
         ShapeKind::Ellipse | ShapeKind::Arc => (0, 0),
         _ => (sz.0, sz.1),
     };
     write_obj_scaffold(out, sz.0, sz.1, cur_w, cur_h);
     if s.border_width <= 0 {
-        // 테두리 없음(NONE)이어도 원본 lineShape 색 속성은 보존한다 — 정품은
-        // NONE 테두리에도 실측 색을 싣는데, #000000으로 뭉개면 왕복이 깨진다.
+        // Even with no border (NONE), keep the source lineShape color attribute. Genuine files carry
+        // the measured color on NONE borders too, and flattening it to #000000 breaks round trips.
         let _ = write!(
             out,
             r##"<hp:lineShape color="{}" width="0" style="NONE" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="NORMAL" alpha="0"/>"##,
@@ -1931,10 +1931,10 @@ fn write_shape_element(
             arrow_name(s.arrow_end),
         );
     }
-    // fillBrush는 **채움이 있을 때만** 방출한다. 무채움(s.fill=0xFFFF_FFFF)을 불투명
-    // 흰색으로 내보내면(㉙ 버그) 투명이어야 할 가이드 도형이 불투명 흰 원반이 되어 한글
-    // 에서 뒤 내용을 덮는다(annual 6쪽 링 다이어그램 미렌더 원인 — fill 플래그 대조 확정).
-    // 도넛 구멍은 solid 흰색(0x00FFFFFF)이라 fillBrush 유지, 가이드원(무채움)만 투명.
+    // Emit fillBrush **only when there is a fill**. Emitting no fill (s.fill=0xFFFF_FFFF) as opaque
+    // white (bug ㉙) turns guide shapes that should be transparent into opaque white disks that cover
+    // content behind them in Hangul (cause of the unrendered annual p.6 ring diagram, confirmed by comparing fill flags).
+    // Donut holes are solid white (0x00FFFFFF) and keep fillBrush, only unfilled guide circles are transparent.
     if s.image_fill_dropped {
         // The source shape's `hc:imgBrush` was read without being modeled, so this shape is
         // re-emitted unfilled. Ledger the drop rather than silently publishing a shape whose
@@ -1947,7 +1947,7 @@ fn write_shape_element(
         );
     }
     if let Some(gr) = &s.fill_gradient {
-        // reader parse_gradation의 역: type/angle 속성 + color 자식들.
+        // Inverse of reader parse_gradation: type/angle attributes + color children.
         let _ = write!(
             out,
             r##"<hc:fillBrush><hc:gradation type="{}" angle="{}" centerX="{}" centerY="{}" step="{}" colorNum="{}" stepCenter="50" alpha="0">"##,
@@ -1969,7 +1969,7 @@ fn write_shape_element(
             color_hex(s.fill),
         );
     }
-    // shadow(type=NONE)도 정품 실측 필수 요소.
+    // shadow (type=NONE) is also a required element (measured on genuine files).
     out.push_str(r##"<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>"##);
     if let Some(g) = text {
         // The read text margins (rule B19, #672): HWPX `ShapeGeom.text_margins`, else the HWP5
@@ -1980,8 +1980,8 @@ fn write_shape_element(
             .unwrap_or(DEFAULT_TEXT_MARGINS);
         write_draw_text(out, doc, g, ids, bins, sz.0, margins, report);
     }
-    // 기하 좌표점은 drawText 뒤(정품 순서). Rect/Ellipse는 bbox 4모서리 pt0~3 —
-    // 이 점이 없으면 한글이 도형 외곽을 몰라 렌더하지 않는다(빈 화면 원인).
+    // Geometry points come after drawText (genuine order). Rect/Ellipse use bbox corners pt0~3.
+    // Without these points Hangul does not know the shape outline and does not render it (cause of blank pages).
     match s.kind {
         ShapeKind::Line => {
             let (p0, p1) = if s.points.len() >= 2 {
@@ -2001,7 +2001,7 @@ fn write_shape_element(
             }
         }
         ShapeKind::Rect => {
-            // 사각형은 bbox 4모서리 pt0~3(정품 실측).
+            // Rectangles use bbox corners pt0~3 (measured on genuine files).
             let (w, h) = (sz.0, sz.1);
             let _ = write!(
                 out,
@@ -2009,7 +2009,7 @@ fn write_shape_element(
             );
         }
         ShapeKind::Ellipse => {
-            // 타원은 중심+축끝점+호각(정품 실측 — pt0~3가 아님). 완전 타원이라 start/end=0.
+            // Ellipses use center + axis endpoints + arc angles (measured, not pt0~3). Full ellipse, so start/end=0.
             let (w, h) = (sz.0, sz.1);
             let (cx, cy) = (w / 2, h / 2);
             let _ = write!(
@@ -2018,7 +2018,7 @@ fn write_shape_element(
             );
         }
         ShapeKind::Arc => {
-            // 호는 중심+축끝점 2개(정품 실측). 파싱된 3점(center,ax1,ax2) 사용, 없으면 bbox 근사.
+            // Arcs use center + two axis endpoints (measured). Use the parsed three points (center, ax1, ax2), else approximate from bbox.
             if s.points.len() >= 3 {
                 let (c, a1, a2) = (s.points[0], s.points[1], s.points[2]);
                 let _ = write!(
@@ -2053,9 +2053,9 @@ fn write_shape_element(
     let _ = write!(out, "</hp:{el}>");
 }
 
-/// hwp5-출신 gso를 방출한다. 텍스트가 있으면 글상자(`<hp:rect>`+drawText, 테두리/채움은
-/// SHAPE_COMPONENT 첫 도형 스타일에서 복원), 없으면 장식 도형들을 도형 요소로 방출.
-/// 기하/배치는 gso 공통 헤더 + shapes_from_raw(실쌍 대조 검증) — 도형 해석 실패 시 드롭 경고.
+/// Emit an hwp5-origin gso. With text, a text box (`<hp:rect>`+drawText, border/fill restored from
+/// the first SHAPE_COMPONENT shape style), otherwise the decorative shapes as shape elements.
+/// Geometry/placement from the gso common header + shapes_from_raw (verified against real pairs). Shape parse failure drops with a warning.
 #[allow(clippy::too_many_arguments)]
 fn write_gso(
     out: &mut String,
@@ -2078,7 +2078,7 @@ fn write_gso(
     let shapes = hwp_convert::gso::shapes_from_raw(&g.raw_children);
     let has_text = !g.paragraph_lists.is_empty();
     if has_text {
-        // 글상자: rect 하나 + 첫 도형의 테두리/채움 스타일(없으면 무테두리).
+        // Text box: one rect + the first shape's border/fill style (no border if absent).
         let style = shapes.first();
         let rect = hwp_model::ShapeGeom {
             placement: None,
@@ -2124,10 +2124,10 @@ fn write_gso(
             1,
         );
     } else {
-        // 장식 도형: 도형별 요소. 배치 = gso 오프셋 + 박스 내 도형 오프셋.
-        // ★그룹 도형(도넛=회색+흰 구멍 등, 한 gso 다중 도형)은 gso z-order를 공유하면
-        // z 충돌 → 한글이 하나만 그리고 나머지를 스킵(도넛 미렌더 원인, 실기 확정).
-        // 전체 z를 Z_SCALE 배로 늘리고 도형 인덱스를 더해 고유화(상대 순서 보존).
+        // Decorative shapes: one element per shape. Placement = gso offset + shape offset within the box.
+        // ★Group shapes (donut = gray + white hole etc., multiple shapes in one gso) sharing the gso z-order
+        // collide in z, so Hangul draws only one and skips the rest (cause of the unrendered donut, hardware-confirmed).
+        // Scale the whole z by Z_SCALE and add the shape index to make it unique (relative order preserved).
         let common_description = parse_gso_description(&g.data);
         for (i, s) in shapes.iter().enumerate() {
             let mut described_shape;
@@ -2157,13 +2157,13 @@ fn write_gso(
     }
 }
 
-/// gso z-order 스케일 배수 — 그룹 내 도형에 고유 z를 주면서(base*Z_SCALE+index) gso 간
-/// 상대 순서를 보존한다. 한 gso 최대 도형 수 여유(<64)로 인접 gso와 충돌 없음.
+/// gso z-order scale factor. Gives shapes within a group unique z (base*Z_SCALE+index) while preserving
+/// relative order between gsos. Headroom for shapes per gso (<64) avoids collisions with neighboring gsos.
 const Z_SCALE: i32 = 64;
 
-/// hwpx-출신 구조화 도형(ShapeGeom) → OWPML 요소(reader `collect_shape`의 역).
-/// 텍스트(paragraph_lists)는 첫 도형에 drawText로 부착한다. 배치(relTo 등)는 ShapeGeom이
-/// 보존하지 않아 PAPER 절대 좌표로 근사(x/y는 reader가 pos 오프셋으로 왕복).
+/// hwpx-origin structured shape (ShapeGeom) to OWPML element (inverse of reader `collect_shape`).
+/// Text (paragraph_lists) is attached to the first shape as drawText. ShapeGeom does not keep placement
+/// (relTo etc.), so approximate with PAPER absolute coordinates (the reader round-trips x/y via pos offsets).
 #[allow(clippy::too_many_arguments)]
 fn write_ir_shapes(
     out: &mut String,
@@ -2175,7 +2175,7 @@ fn write_ir_shapes(
     report: &mut WriteReport,
 ) {
     for (i, s) in g.gso_shapes.iter().enumerate() {
-        // 글자처럼(anchored)이면 정품 인라인 관례(PARA/COLUMN), 아니면 PAPER 절대 좌표.
+        // If anchored like a char, use the genuine inline convention (PARA/COLUMN), else PAPER absolute coordinates.
         let (treat, vrel, hrel) = if s.anchored {
             (1, "PARA", "COLUMN")
         } else {
@@ -2187,7 +2187,7 @@ fn write_ir_shapes(
             pos_offset(s.x),
         );
         let text = if i == 0 { Some(g) } else { None };
-        // hwpx-출신 ShapeGeom엔 z-order가 없어 도형 순서로 증가 부여(전부 0보다 개선).
+        // hwpx-origin ShapeGeom has no z-order, so assign increasing values in shape order (better than all 0).
         write_shape_element(
             out,
             doc,
@@ -2255,14 +2255,14 @@ fn write_table(
     table: &Table,
     ids: &mut IdSeq,
     bins: &mut BinCollector,
-    // 표 셀 줄 배치는 전역 옵션과 무관하게 항상 방출한다(아래 참조). 시그니처는
-    // 다른 write_* 와 대칭 유지를 위해 남긴다.
+    // Table cell line layout is always emitted regardless of the global option (see below). The
+    // parameter stays for signature symmetry with other write_* functions.
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
-    // 그리드 추정 (렌더러와 동일 규칙)
+    // Grid estimation (same rule as the renderer)
     let mut col_w = vec![0i64; cols];
     let mut row_h = vec![0i64; rows];
     for cell in &table.cells {
@@ -2278,11 +2278,11 @@ fn write_table(
     let total_h: i64 = row_h.iter().sum();
 
     let m = table.inner_margins;
-    // 표 개체 속성(attr, 표 75): bits0-1=쪽 경계에서 나눔(NONE=0/TABLE=1/CELL=2),
-    // bit2=제목 줄 자동 반복, bit3=자동 너비 조정 안 함. 원본(hwp5/hwpx 출신)의 값을
-    // 그대로 방출한다 — 하드코딩(CELL/1/0)은 원본이 "나누지 않음(0)"인 표까지 CELL로
-    // 강제해 충실도를 깬다. 합성 표(md/synth 출신 — common_data·placement 모두 비어
-    // attr=0)만 정품 기본값(CELL+제목반복)으로 폴백한다.
+    // Table object attribute (attr, Table 75): bits0-1=split at page boundary (NONE=0/TABLE=1/CELL=2),
+    // bit2=repeat header row, bit3=no auto width adjustment. Emit the source (hwp5/hwpx origin) value
+    // as-is. Hardcoding (CELL/1/0) would force even "no split (0)" tables to CELL and break
+    // fidelity. Only synthetic tables (md/synth origin, common_data and placement both empty,
+    // attr=0) fall back to the genuine default (CELL + header repeat).
     let synthesized = table.common_data.is_empty() && table.placement.is_none();
     let (page_break, repeat_header, no_adjust) = if synthesized {
         ("CELL", 1u32, 0u32)
@@ -2294,11 +2294,11 @@ fn write_table(
         };
         (pb, (table.attr >> 2) & 1, (table.attr >> 3) & 1)
     };
-    // 배치 승계(GsoPlacement): hwp5/hwpx 출신은 원본 개체 공통 속성이 담겨 있다.
-    // treatAsChar=0(부유) 표만 페이지에 걸쳐 분할되고, treatAsChar=1(글자처럼)은
-    // "한 글자"로 배치돼 분할 불가라 하단을 관통한다(정답지 직대조 확정 — GE-8 진범).
-    // sz도 원본 개체 폭/높이를 유지한다(행높이 합산 재계산은 페이지 걸침 표에서 과다).
-    // 합성 표(md/synth — placement=None)만 인라인 기본값·재계산으로 폴백한다.
+    // Placement inheritance (GsoPlacement): hwp5/hwpx origins carry the source object common attributes.
+    // Only treatAsChar=0 (floating) tables split across pages. treatAsChar=1 (like a char) is placed
+    // as "one char", cannot split, and runs past the bottom (confirmed against ground truth, the real GE-8 cause).
+    // sz also keeps the source object width/height (recomputing from row heights overshoots for page-spanning tables).
+    // Only synthetic tables (md/synth, placement=None) fall back to inline defaults and recomputation.
     let pl = table.placement.as_ref();
     let sz_w = pl
         .map(|p| p.width)
@@ -2317,12 +2317,12 @@ fn write_table(
     let horz_align = pl.map_or("LEFT", |p| horz_align_name(p.horz_align));
     let vert_offset = pos_offset(pl.map_or(0, |p| p.vert_offset));
     let horz_offset = pos_offset(pl.map_or(0, |p| p.horz_offset));
-    // zOrder·outMargin도 원본 값 승계(픽스처 실측: zOrder 0~10, outMargin 141 —
-    // 상수로 뭉개면 도형 겹침 순서·바깥 여백이 원본과 어긋난다). 합성 표는 기존 기본값.
+    // zOrder and outMargin also inherit source values (fixtures measured: zOrder 0~10, outMargin 141.
+    // Constants would skew stacking order and outer margin from the source). Synthetic tables keep the old defaults.
     let z_order = pl.map_or(0, |p| p.z_order);
     let om = pl.map_or([283u16; 4], |p| p.out_margins);
-    // 부유 표(treatAsChar=0)는 allowOverlap=1 — gso_pos_xml의 정품 실측 규칙과 같은 값
-    // (:1352). 부유에 0을 주면 한글이 개체를 배치하지 못하는 경우가 있다.
+    // Floating tables (treatAsChar=0) use allowOverlap=1, the same value as gso_pos_xml's genuine measured rule
+    // (:1352). Giving 0 to a floating object sometimes makes Hangul fail to place it.
     let allow_overlap = u32::from(treat_as_char == 0);
     let _ = write!(
         out,
@@ -2350,7 +2350,7 @@ fn write_table(
         margin_attr(m[3]),
     );
 
-    // 행별 그룹화 (셀은 행 우선 순서로 보존되어 있음)
+    // Group by row (cells are kept in row-major order)
     let mut by_row: BTreeMap<u16, Vec<&Cell>> = BTreeMap::new();
     for cell in &table.cells {
         by_row.entry(cell.row).or_default().push(cell);
@@ -2370,13 +2370,13 @@ fn write_table(
                 cell.border_fill.0.max(1),
             );
             for para in &cell.paragraphs {
-                // 표 셀 문단은 항상 linesegarray를 방출한다(정품 실측 — 한글 자신의
-                // hwp→hwpx 변환·정품 hwpx 모두 표 셀에 줄 배치를 100% 담는다). 쪽에
-                // 걸치는 긴 표를 한글이 셀 안에서 나누려면 각 줄의 세로 위치(vertpos)가
-                // 필요하다. 이게 없으면 셀이 통째로 원자 취급돼 페이지 하단을 넘쳐
-                // 잘린다(GE-8 실기 결함). write_paragraph 내부 가드가 line_segs가 있을
-                // 때만 방출하므로, 편집으로 줄 배치를 지운 문단(edit.rs가 clear)·md
-                // 출신(줄 배치 없음)은 자동으로 비게 돼 "변조" 경고 위험이 없다.
+                // Table cell paragraphs always emit linesegarray (measured on genuine files: both Hangul's own
+                // hwp-to-hwpx conversion and genuine hwpx store line layout for 100% of table cells). For Hangul
+                // to split a long page-spanning table inside a cell, it needs each line's vertical position (vertpos).
+                // Without it the cell is treated as atomic and overflows the page bottom and gets
+                // clipped (GE-8 hardware defect). The guard inside write_paragraph emits only when line_segs
+                // exist, so paragraphs whose layout was cleared by edits (edit.rs clears it) or md-origin ones
+                // (no layout) are naturally empty, with no risk of a "tampered" warning.
                 write_paragraph(out, doc, para, ids, bins, false, true, report);
             }
             let cm = cell.margins;
@@ -2419,13 +2419,13 @@ fn write_picture(
     };
     let (w, h) = (pic.width.0.max(1), pic.height.0.max(1));
     let id = ids.next();
-    // 부유(글 앞) 그림 — 도장 등 본문 위에 겹쳐야 하는 개체(treatAsChar=0).
-    // 인라인(treatAsChar=1)은 정품 실측(A1_work_report의 로고 hp:pic) 그대로 두고,
-    // 부유일 때만 겹침이 되도록 속성을 바꾼다: textWrap=IN_FRONT_OF_TEXT +
-    // flowWithText=0 + allowOverlap=1 (테스트2·도형정답지2 정품 부유 도형 실측 조합).
-    // SQUARE+allowOverlap=0(구 동작)은 한글이 본문을 밀어내 겹치지 못한다(D1 결함).
-    // 위치는 문단 기준(vertRelTo/horzRelTo=PARA)이며 pic의 세로/가로 오프셋과
-    // z-순서를 반영한다(insert_seal이 앵커 위로 계산한 값을 그대로 방출).
+    // Floating (in front of text) pictures: objects that must overlap the body, e.g. seals (treatAsChar=0).
+    // Inline (treatAsChar=1) stays as measured on genuine files (logo hp:pic in A1_work_report).
+    // Only floating pictures get overlap attributes: textWrap=IN_FRONT_OF_TEXT +
+    // flowWithText=0 + allowOverlap=1 (measured combination on floating shapes in genuine 테스트2 and 도형정답지2).
+    // SQUARE+allowOverlap=0 (old behavior) makes Hangul push the body away so nothing overlaps (D1 defect).
+    // Position is paragraph-relative (vertRelTo/horzRelTo=PARA) and reflects the pic's vertical/horizontal
+    // offsets and z-order (emits the values insert_seal computed above the anchor as-is).
     let description = pic
         .description
         .as_deref()
@@ -2464,8 +2464,8 @@ fn write_picture(
         report.picture_settings_losses(expected, Some(written));
     }
     if pic.treat_as_char {
-        // 인라인 그림도 원본 z-순서를 보존한다(정품 소스는 인라인 그림에도 0이 아닌
-        // zOrder를 싣는다 — 0으로 뭉개면 왕복 의미 검증이 깨진다).
+        // Inline pictures also keep the source z-order (genuine sources carry nonzero zOrder even on
+        // inline pictures, and flattening to 0 breaks round-trip semantic verification).
         let zorder = pic.z_order;
         let _ = write!(
             out,

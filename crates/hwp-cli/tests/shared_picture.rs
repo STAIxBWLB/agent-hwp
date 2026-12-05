@@ -1,10 +1,11 @@
-use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use hwp_model::{BinDataId, BinRef, Control};
 use serde_json::{Value, json};
 
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -85,7 +86,7 @@ fn new_from_json_keeps_native_and_synthesized_picture_images() {
     assert_picture_images(&cli, image);
 
     let mcp = dir.join("mcp.hwp");
-    let mut child = ahwp()
+    let child = ahwp()
         .args(["mcp", "--root"])
         .arg(&*dir)
         .stdin(Stdio::piped())
@@ -93,7 +94,7 @@ fn new_from_json_keeps_native_and_synthesized_picture_images() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
+    let mut input = String::new();
     for request in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
@@ -101,10 +102,9 @@ fn new_from_json_keeps_native_and_synthesized_picture_images() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
             "name":"hwp_new","arguments":{"output":mcp,"json":json}}}),
     ] {
-        writeln!(stdin, "{request}").unwrap();
+        input.push_str(&format!("{request}\n"));
     }
-    drop(stdin);
-    let reply = child.wait_with_output().unwrap();
+    let reply = child_io::feed_and_wait(child, input);
     assert!(
         reply.status.success(),
         "{}",

@@ -34,6 +34,8 @@ This document is generated from the clap definitions of the `ahwp` CLI. Do not e
 - [`ahwp mcp`](#ahwp-mcp)
 - [`ahwp serve`](#ahwp-serve)
 - [`ahwp update`](#ahwp-update)
+- [`ahwp paper`](#ahwp-paper)
+- [`ahwp paper inspect`](#ahwp-paper-inspect)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
 - [`ahwp dump`](#ahwp-dump)
@@ -467,6 +469,26 @@ Self-update: fetch the latest `ahwp` from GitHub releases and replace the runnin
 | `--tag` | `<TAG>` |  | Pin a specific release (for example "v0.2.0", to roll back) |
 | `--force` |  |  | Re-download and replace even at the same version (to repair a broken install) |
 | `--json` |  |  | Print as JSON |
+
+## `ahwp paper`
+
+Inspect an academic paper template
+
+**Usage:** `ahwp paper <COMMAND>`
+
+_No arguments or flags_
+
+## `ahwp paper inspect`
+
+Propose a paper role-to-style map
+
+**Usage:** `ahwp paper inspect [OPTIONS] <TEMPLATE>`
+
+| Argument/flag | Value | Default | Description |
+|---|---|---|---|
+| `<TEMPLATE>` |  |  | HWP/HWPX journal template |
+| `-o, --output` | `<OUTPUT>` |  | Write a paper-map-v1 JSON file |
+| `--json` |  |  | Print the paper map as JSON on stdout |
 
 ## `ahwp skill`
 

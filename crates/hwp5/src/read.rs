@@ -1,4 +1,4 @@
-//! 최상위: HWP 5.0 파일 → [`Document`].
+//! Top level: an HWP 5.0 file to a [`Document`].
 
 use std::collections::BTreeMap;
 use std::mem::size_of;
@@ -120,7 +120,7 @@ impl ExpandedStreamBudget {
 
 pub struct ReadResult {
     pub document: Document,
-    /// 파싱 중 발생한 비치명 경고 (손상/미지원 구조)
+    /// Non-fatal warnings raised while parsing (damaged or unsupported structures)
     pub warnings: Vec<String>,
     /// Whether this read decrypted a Hancom distribution document (배포용문서)
     /// on the way in. A transient read-time signal for the CLI (D-02/D-03) —
@@ -446,7 +446,7 @@ fn read_result_from_parsed(
         hwpx_preview_image: None,
         hwp5_xml_template,
         hwp5_doc_history,
-        // hwp5 출신 문서는 hwpx 패키지 잉여 엔트리가 없다.
+        // A document from hwp5 has no surplus hwpx package entries.
         hwpx_extra_entries: Vec::new(),
         hwpx_bin_manifest: Vec::new(),
         hwpx_opf_extra_items: Vec::new(),
@@ -550,7 +550,7 @@ fn read_password_document_from_owned_streams(
     ))
 }
 
-/// HWP 5.0 파일을 IR로 읽는다. 야생 파일 대응을 위해 관용 모드로 스캔한다.
+/// Reads an HWP 5.0 file into the IR. Scans in lenient mode to cope with files in the wild.
 pub fn read_document(path: &Path) -> Result<ReadResult> {
     read_document_with_options(path, &ReadOptions::default())
 }
@@ -641,7 +641,7 @@ fn read_document_from_container(
     let (header, doc_warnings) = parse_doc_info(&scan.roots);
     warnings.extend(doc_warnings.iter().map(|w| format!("[DocInfo] {w}")));
 
-    // 본문 섹션들 (배포용 문서는 /ViewText/, 그 외엔 /BodyText/)
+    // Body sections (/ViewText/ for distribution documents, /BodyText/ otherwise)
     let section_paths = if is_distribution {
         let paths = container.view_text_sections();
         if paths.is_empty() {
@@ -671,8 +671,9 @@ fn read_document_from_container(
         sections.push(section);
     }
 
-    // 첨부 바이너리: 압축 플래그가 있으면 해제 시도, 실패 시 원본 사용
-    // (BIN_DATA 레코드의 개별 압축 모드는 보수적으로 시도-폴백으로 흡수)
+    // Attached binaries: decompress when the compression flag is set, using the original on failure
+    // (each BIN_DATA record's own compression mode is absorbed conservatively by
+    // try-then-fall-back)
     let compressed = container.file_header().is_compressed();
     let mut bin_streams = Vec::new();
     for info in container.list_streams() {
@@ -694,16 +695,18 @@ fn read_document_from_container(
         }
     }
 
-    // 문서 메타데이터 (요약 정보 — 최선 노력: 없거나 손상돼도 진단 계속)
+    // Document metadata (summary information, best effort: diagnosis continues when it is missing
+    // or damaged)
     let metadata = container
         .read_stream_raw("/\u{5}HwpSummaryInformation")
         .ok()
         .map(|raw| crate::summary::parse_summary(&raw))
         .unwrap_or_default();
 
-    // XMLTemplate·DocHistory 스토리지: 내용 해석 없이 원문 바이트 그대로 포착
-    // (§3.2.10·§3.2.11·§4.4). IR 경유 되쓰기에서 writer가 재방출한다. 스토리지별
-    // 압축 규칙이 스펙에 미기재라 **해제하지 않고** 바이트 그대로가 무손실이다.
+    // XMLTemplate and DocHistory storages: captured as raw bytes without interpreting the contents
+    // (§3.2.10, §3.2.11, §4.4). The writer re-emits them when writing back through the IR. Each
+    // storage's compression rule is not in the spec, so keeping the bytes **without decompressing**
+    // is lossless.
     let mut hwp5_xml_template = Vec::new();
     let mut hwp5_doc_history = Vec::new();
     for info in container.list_streams() {
@@ -725,13 +728,13 @@ fn read_document_from_container(
         header,
         sections,
         bin_streams,
-        // hwp5 출신 문서는 hwpx 부속 파트가 없다 → None(쓰기 시 기본 상수).
+        // A document from hwp5 has no hwpx side parts, so None (constant defaults when writing).
         hwpx_settings_xml: None,
         hwpx_version_xml: None,
         hwpx_preview_image: None,
         hwp5_xml_template,
         hwp5_doc_history,
-        // hwp5 출신 문서는 hwpx 패키지 잉여 엔트리가 없다.
+        // A document from hwp5 has no surplus hwpx package entries.
         hwpx_extra_entries: Vec::new(),
         hwpx_bin_manifest: Vec::new(),
         hwpx_opf_extra_items: Vec::new(),

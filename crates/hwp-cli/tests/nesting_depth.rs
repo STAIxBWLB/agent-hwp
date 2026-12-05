@@ -90,25 +90,41 @@ fn hwp_cat_refuses_a_deep_file_instead_of_aborting() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Runs `hwp <args>` and fails the test if it has not exited within `limit`,
-/// killing it so an exponential run cannot hang the suite.
+/// Runs `ahwp <args>` and fails the test if it has not exited within `limit`, killing it so an
+/// exponential run cannot hang the suite. The child's stderr is read to the end on a separate
+/// thread while the deadline runs: a pipe read only after exit lets a child that writes more than
+/// the pipe buffer (64 KiB on macOS) block in `write` forever, which reads as a timeout (#202).
 fn run_within(args: &[&std::ffi::OsStr], limit: std::time::Duration) -> std::process::Output {
+    use std::io::Read;
     let mut child = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let mut pipe = child.stderr.take().expect("piped stderr");
+    let drain = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
     let deadline = std::time::Instant::now() + limit;
-    while child.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
             panic!("hwp {args:?} 가 {limit:?} 안에 끝나지 않았습니다");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr: drain.join().unwrap(),
     }
-    child.wait_with_output().unwrap()
 }
 
 /// Nested-table layout must not double per level (#321). Every table cell was

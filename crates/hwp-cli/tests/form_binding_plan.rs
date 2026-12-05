@@ -7,6 +7,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[path = "common/child_io.rs"]
+mod child_io;
+
 struct Workspace(PathBuf);
 impl Workspace {
     fn new(name: &str) -> Self {
@@ -291,7 +294,7 @@ fn binding_cli_file_stdin_and_mcp_outputs_and_receipts_are_identical() {
         let expected_receipt = std::fs::read(workspace.0.join("receipt.json")).unwrap();
         let expected_preview = std::fs::read(workspace.0.join("preview.json")).unwrap();
         let stdin_output = workspace.0.join(format!("stdin.{extension}"));
-        let mut child = hwp()
+        let child = hwp()
             .arg("edit")
             .arg(&source)
             .arg("-o")
@@ -302,13 +305,8 @@ fn binding_cli_file_stdin_and_mcp_outputs_and_receipts_are_identical() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(&vec![operation.clone()]).unwrap())
-            .unwrap();
-        success(&child.wait_with_output().unwrap(), "stdin channel");
+        let input = serde_json::to_vec(&vec![operation.clone()]).unwrap();
+        success(&child_io::feed_and_wait(child, input), "stdin channel");
         assert_eq!(expected_output, std::fs::read(stdin_output).unwrap());
         assert_eq!(
             expected_receipt,

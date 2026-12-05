@@ -13,6 +13,9 @@ use std::process::Command;
 
 use hwp_model::{Control, Table};
 
+#[path = "common/child_io.rs"]
+mod child_io;
+
 fn hwp() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ahwp"))
 }
@@ -3912,7 +3915,6 @@ fn fast_path_replace_report_matches_the_apply_loop_report() {
     assert_eq!(fast_report, slow_report);
 }
 
-use std::io::Write as _;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -3954,7 +3956,7 @@ fn spawn_edit_stdin(base: &Path, out: &Path) -> std::process::Child {
 /// and blocks the parent, the watchdog kills it after the grace period so the regression
 /// becomes a test failure instead of hanging forever (D-16 no-hang guard).
 fn feed_stdin_and_collect(
-    mut child: std::process::Child,
+    child: std::process::Child,
     payload: &[u8],
     grace_secs: u64,
 ) -> std::process::Output {
@@ -3973,16 +3975,8 @@ fn feed_stdin_and_collect(
         }
     });
 
-    let mut stdin = child.stdin.take().expect("stdin must be piped");
-    if let Err(error) = stdin.write_all(payload) {
-        assert_eq!(
-            error.kind(),
-            std::io::ErrorKind::BrokenPipe,
-            "stdin write failed unexpectedly: {error}"
-        );
-    }
-    drop(stdin);
-    let output = child.wait_with_output().expect("collect hwp edit output");
+    // BrokenPipe is tolerated and any other write error panics, inside feed_and_wait.
+    let output = child_io::feed_and_wait(child, payload.to_vec());
     done.store(true, Ordering::Relaxed);
     output
 }

@@ -127,6 +127,8 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
 - `ahwp styles {file} [--format text|json]` — 이름 있는 스타일 목록: id, 이름, 종류(문서에 없거나 지원하지 않는 값이면
   `null`), 해석된 글자/문단 속성, `used_by`(`ahwp cat --with-segments --segments v2`가 내는
   `para` 세그먼트 id). `--format json`은 `hwp-styles-v1`.
+- `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]`으로 양식의 SHA-256에
+  연결된 `paper-map-v1` 역할별 스타일 맵을 제안하고 저자와 검토합니다.
 - `ahwp validate {file} [--json]` — 구조 검증 (mimetype, 필수 엔트리, XML 파싱);
   유효하면 종료 코드 0.
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:

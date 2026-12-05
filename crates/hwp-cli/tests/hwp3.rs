@@ -7,6 +7,8 @@
 
 use std::process::{Command, Output};
 
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 use temp_path::TempPath;
@@ -113,9 +115,8 @@ fn convert_hwp3_to_native_formats_reads_back() {
 
 #[test]
 fn convert_reads_hwp3_from_stdin() {
-    use std::io::Write as _;
     let output = tmp("stdin-out.hwpx");
-    let mut child = hwp()
+    let child = hwp()
         .args(["convert", "-", "-o"])
         .arg(&*output)
         .stdin(std::process::Stdio::piped())
@@ -123,8 +124,7 @@ fn convert_reads_hwp3_from_stdin() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(&simple()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = child_io::feed_and_wait(child, simple());
     assert!(out.status.success(), "{}", stderr(&out));
     let back = run(&["cat".as_ref(), output.as_os_str()]);
     assert!(stdout(&back).contains("한글"), "{}", stdout(&back));

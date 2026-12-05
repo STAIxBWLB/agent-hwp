@@ -12,9 +12,11 @@
 //! network.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+#[path = "common/child_io.rs"]
+mod child_io;
 
 fn hwp() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ahwp"))
@@ -450,20 +452,14 @@ fn stdin_markdown() {
     // D-08: `hwp lint -` lints piped stdin as markdown; the findings match
     // the file run exactly (human output carries no file name).
     let file_run = lint_ok(&md);
-    let mut child = hwp()
+    let child = hwp()
         .args(["lint", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("hwp lint -");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(ALL_VIOLATIONS.as_bytes())
-        .unwrap();
-    let piped = child.wait_with_output().unwrap();
+    let piped = child_io::feed_and_wait(child, ALL_VIOLATIONS);
     assert!(
         piped.status.success(),
         "stdin run exits 0: {}",

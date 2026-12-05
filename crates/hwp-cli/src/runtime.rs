@@ -9,7 +9,7 @@ use crate::commands;
 
 use clap::{CommandFactory, FromArgMatches};
 
-use hwp_cli::cli::{Cli, Cmd};
+use hwp_cli::cli::{Cli, Cmd, PaperCmd};
 use hwp_cli::i18n;
 
 /// Stack for every thread that runs a command or an MCP tool call, including
@@ -40,6 +40,14 @@ fn real_main() -> anyhow::Result<()> {
         Err(error) => error.exit(),
     };
     match cli.cmd {
+        Cmd::Paper {
+            cmd:
+                PaperCmd::Inspect {
+                    template,
+                    output,
+                    json,
+                },
+        } => commands::paper::run_inspect(&template, output.as_deref(), json),
         Cmd::Info {
             file,
             json,

@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod merge;
 pub mod new;
 pub(crate) mod output;
+pub mod paper;
 pub(crate) mod preservation;
 mod protection;
 pub(crate) mod raw_picture_placement;
