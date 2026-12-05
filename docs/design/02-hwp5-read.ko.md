@@ -473,4 +473,4 @@ PID 매핑: 0x02=title, 0x03=subject, 0x04=author, 0x05=keywords. 손상 count�
 9. **관용 모드**: read는 Tolerant(경고 누적 + opaque 보존, 중단 없음), writer 검증만 Strict.
 10. **인코딩**: UTF-16LE 일관. HWP 문자열 = WORD 길이(코드 유닛) + 데이터, 종단 NUL 없음(요약정보 LPWSTR만 NUL 포함 카운트).
 
-관련 파일 경로(절대): `/Users/elevn/projects/hwp-cli/crates/hwp5/src/{read,container,file_header,doc_info,body_text,summary,error}.rs`, `.../hwp5/src/codec/{reader,writer,compress}.rs`, `.../hwp5/src/record/{header,scan,tree,tag}.rs`, `/Users/elevn/projects/hwp-cli/crates/hwp-model/src/paragraph.rs`, `/Users/elevn/projects/hwp-cli/crates/hwp-render/src/shape_draw.rs`.
+관련 파일: `crates/hwp5/src/{read,container,file_header,doc_info,body_text,summary,error}.rs`, `crates/hwp5/src/codec/{reader,writer,compress}.rs`, `crates/hwp5/src/record/{header,scan,tree,tag}.rs`, `crates/hwp-model/src/paragraph.rs`, `crates/hwp-render/src/shape_draw.rs`.
