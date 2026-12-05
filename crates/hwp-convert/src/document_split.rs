@@ -855,6 +855,12 @@ pub const VERBATIM_FIELDS: &[(&str, VerbatimField)] = &[
         ),
     ),
     (
+        "SectionDef.secpr_xmlns",
+        VerbatimField::CannotNameABinary(
+            "namespace declarations (`xmlns:p=\"uri\"`) in scope at the hwpx secPr, kept only to resolve the raw children's prefixes (#206); never emitted and holds no element or BinData id",
+        ),
+    ),
+    (
         "Table.common_data",
         VerbatimField::CannotNameABinary(
             "CTRL_HEADER object common properties, §4.3.9 tables 68 and 69",
