@@ -334,8 +334,8 @@ fn b14_owns(p: &hwp_model::GsoPlacement, offsets: (i32, i32)) -> bool {
 ///   PARA/COLUMN L/T 10,10 taking no flow room in both columns, at the column edge plus its
 ///   offsets. One-column B14/B16 are unchanged.
 ///
-/// A nested equation keeps main (round 4 G13). Containers, charts (P23), OLE objects and
-/// anything else keep main.
+/// Native HWPX charts take the placement only for the top-level PARA or PAGE left/top cases
+/// recorded in floats pages 10-11. Nested equations, containers and OLE objects keep main.
 fn object_candidate(
     control: &hwp_model::Control,
     nested: bool,
@@ -363,6 +363,31 @@ fn object_candidate(
             }
             // A table's height is its laid-out grid; only its width must be positive here.
             candidate(&placement, offsets, (1, 1), None, false)
+        }
+        hwp_model::Control::Generic(g) if g.chart.is_some() => {
+            let chart = g.chart.as_deref()?;
+            let pos = &chart.placement;
+            // P23: the native HWPX probes used non-flowing IN_FRONT charts with no caption.
+            // Hangul's HWP resave represents these as OLE, so it does not establish an HWP
+            // chart placement rule.
+            if nested
+                || switched_body
+                || g.caption.is_some()
+                || pos.flow_with_text
+                || pos.text_wrap != hwp_model::TextWrap::InFrontOfText
+                || (pos.vert_align, pos.horz_align) != (0, 0)
+                || !matches!((pos.vert_rel_to, pos.horz_rel_to), (1, 1) | (2, 3))
+                || chart.data.as_ref()?.validate().is_err()
+            {
+                return None;
+            }
+            candidate(
+                pos,
+                (pos.vert_offset, pos.horz_offset),
+                (pos.width, pos.height),
+                None,
+                false,
+            )
         }
         hwp_model::Control::Generic(g) if g.ctrl_id == *b"gso " => {
             let text_box = !g.paragraph_lists.is_empty();
