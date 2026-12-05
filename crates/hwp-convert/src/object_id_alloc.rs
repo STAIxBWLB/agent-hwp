@@ -110,7 +110,7 @@ pub(crate) mod tests {
             extras: Vec::new(),
         };
         let c = &mut picture.common_data;
-        c.extend_from_slice(&hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR.to_le_bytes());
+        c.extend_from_slice(&hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR.to_le_bytes());
         c.extend_from_slice(&10i32.to_le_bytes());
         c.extend_from_slice(&20i32.to_le_bytes());
         c.extend_from_slice(&100i32.to_le_bytes());
