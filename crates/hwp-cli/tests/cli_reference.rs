@@ -212,7 +212,6 @@ fn generate(lang: Lang) -> String {
                  바뀌면 `HWP_UPDATE_DOCS=1 cargo test -p agent-hwp --test cli_reference`로 재생성하라 — \
                  CI 테스트가 코드와 문서의 동기화를 강제한다.\n\n",
             );
-            out.push_str("## 명령 색인\n\n");
         }
         Lang::En => {
             out.push_str(HEADER_COMMENT_EN);
@@ -226,9 +225,21 @@ fn generate(lang: Lang) -> String {
                  `HWP_UPDATE_DOCS=1 cargo test -p agent-hwp --test cli_reference`. A CI test enforces \
                  that it stays in sync with the code.\n\n",
             );
-            out.push_str("## Command index\n\n");
         }
     }
+    out.push_str(match lang {
+        Lang::Ko => "## 전역 옵션\n\n| 옵션 | 값 | 기본값 | 설명 |\n",
+        Lang::En => "## Global options\n\n| Option | Value | Default | Description |\n",
+    });
+    out.push_str("|---|---|---|---|\n");
+    for row in arg_rows(&root, lang) {
+        out.push_str(&row);
+        out.push('\n');
+    }
+    out.push_str(match lang {
+        Lang::Ko => "\n## 명령 색인\n\n",
+        Lang::En => "\n## Command index\n\n",
+    });
     for (name, _) in &subs {
         out.push_str(&format!("- [`ahwp {name}`](#{})\n", anchor(name)));
     }
