@@ -2230,7 +2230,7 @@ fn patch_picture_extras_fx(
 /// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment (§4.3.9.1
 /// table 70 bits 3-12) and its text wrap in Hancom's codes (bits 21-23, see
 /// [`crate::body_text::text_wrap_code`]). A wrap with no measured HWP5 code (TIGHT,
-/// THROUGH) is written as SQUARE and reported by [`synth_pictures_para`] (rule B20, #633).
+/// THROUGH) is written as SQUARE and reported by [`emit_picture`] (rule B20, #633).
 fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     if picture.treat_as_char {
         return 0x042a_6001;
