@@ -1,4 +1,4 @@
-//! CLI help localization.
+//! CLI language selection and help localization.
 //!
 //! English is the default; Korean locales display Korean. Explicit `--lang <en|ko>` or
 //! `HWP_LANG` settings take precedence over the locale.
@@ -9,7 +9,7 @@
 
 use clap::Command;
 
-/// Help display language.
+/// CLI display language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     En,
@@ -110,7 +110,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "",
         "lang",
-        "도움말 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능",
+        "도움말과 공통 CLI 오류 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능",
     ),
     ("paper", "", "학술 논문 양식 점검"),
     ("inspect", "", "논문 역할별 스타일 맵 제안"),

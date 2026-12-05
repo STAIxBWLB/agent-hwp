@@ -40,7 +40,7 @@ fn parse_margin_mm(value: &str) -> Result<f64, String> {
 #[derive(Parser)]
 #[command(name = "ahwp", version, about = "HWP/HWPX document toolkit", styles = crate::terminal_output::clap_styles())]
 pub struct Cli {
-    /// Help language (default: from locale, otherwise English). Also settable with HWP_LANG
+    /// Language for help and common CLI diagnostics (default: locale, then English). HWP_LANG also works.
     #[arg(long, value_enum, global = true)]
     pub lang: Option<LangArg>,
     /// Color mode for human output
@@ -53,7 +53,7 @@ pub struct Cli {
     pub cmd: Cmd,
 }
 
-/// Help-language values; detection lives in [`crate::i18n::Lang`].
+/// Language values; detection lives in [`crate::i18n::Lang`].
 #[derive(Clone, Copy, ValueEnum)]
 pub enum LangArg {
     En,
