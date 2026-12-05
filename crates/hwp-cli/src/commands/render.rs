@@ -124,7 +124,7 @@ fn run_with_report_with_options(
             anyhow::bail!("렌더 입력이 문서 로드 중 바뀌었습니다");
         }
     }
-    // No fonts are bundled: --font-dir wins, else HWP_FONT_DIR, else ./fonts, then system fonts.
+    // Without --font-dir, load the bundled Hamchorom fonts (HWP_FONT_DIR/fonts) by default.
     let opts = hwp_render::RenderOptions {
         dpi,
         font_dirs: crate::commands::convert::resolve_font_dirs(font_dirs),
