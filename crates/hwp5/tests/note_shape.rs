@@ -17,14 +17,13 @@ fn shapes(name: &str, children: Vec<String>) -> (Vec<u8>, Vec<u8>, Vec<String>) 
     shapes_in(name, Vec::new(), children)
 }
 
-/// [`shapes`] for a document whose HWPX sections declared `section_xmlns` on their root.
+/// [`shapes`] for a section whose HWPX secPr had `section_xmlns` in scope.
 fn shapes_in(
     name: &str,
     section_xmlns: Vec<String>,
     children: Vec<String>,
 ) -> (Vec<u8>, Vec<u8>, Vec<String>) {
     let mut doc = hwp_convert::from_markdown("note shapes");
-    doc.hwpx_section_xmlns = section_xmlns;
     let def = doc.sections[0].paragraphs[0]
         .controls
         .iter_mut()
@@ -35,6 +34,7 @@ fn shapes_in(
         .expect("section definition");
     assert!(def.extras.is_empty(), "a synthesized section");
     def.secpr_raw_children = children;
+    def.secpr_xmlns = section_xmlns;
     let out = temp_path::TempPath::new("hwp5-note-shape-tests", name);
     let warnings = hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
     let reread = hwp5::read_document(&out).unwrap().document;
@@ -330,7 +330,7 @@ fn an_unbound_note_prefix_is_reported_not_guessed() {
     assert!(
         warnings
             .iter()
-            .any(|w| w.contains("footNotePr") && w.contains("namespace")),
+            .any(|w| w.contains("footNotePr(unbound prefix)")),
         "an unresolved namespace is reported: {warnings:?}"
     );
 }
@@ -440,5 +440,138 @@ fn a_boolean_default_takes_only_its_lexical_forms() {
             .iter()
             .any(|w| w.contains("footNotePr") && w.contains("placement")),
         "a non-boolean form is reported: {warnings:?}"
+    );
+}
+
+/// The SectionDef the HWPX reader builds for one `section.xml`.
+fn read_section_def(xml: &str) -> hwp_model::SectionDef {
+    let (section, _) = hwpx::read::section::parse_section(xml).expect("section parses");
+    section.paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|c| match c {
+            hwp_model::Control::SectionDef(def) => Some(def.clone()),
+            _ => None,
+        })
+        .expect("a section definition")
+}
+
+fn section_xml(root_x: &str, secpr_x: Option<&str>) -> String {
+    let secpr_decl = secpr_x.map_or(String::new(), |uri| format!(" xmlns:x=\"{uri}\""));
+    format!(
+        concat!(
+            r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" "#,
+            r#"xmlns:hp="{p}" xmlns:x="{root_x}"><hp:p id="0" paraPrIDRef="0" styleIDRef="0">"#,
+            r#"<hp:run charPrIDRef="0"><hp:secPr{secpr_decl}><x:footNotePr>"#,
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            r#"</x:footNotePr></hp:secPr></hp:run></hp:p></hs:sec>"#
+        ),
+        p = PARAGRAPH_NS,
+        root_x = root_x,
+        secpr_decl = secpr_decl,
+    )
+}
+
+/// Writes one section per definition (their captured children and scopes) and returns each
+/// reread footnote shape with the write warnings.
+fn footnote_shapes(name: &str, defs: &[hwp_model::SectionDef]) -> (Vec<Vec<u8>>, Vec<String>) {
+    let mut doc = hwp_convert::from_markdown("note scopes");
+    let template = doc.sections[0].clone();
+    doc.sections.clear();
+    for source in defs {
+        let mut section = template.clone();
+        for control in &mut section.paragraphs[0].controls {
+            if let hwp_model::Control::SectionDef(def) = control {
+                def.secpr_raw_children = source.secpr_raw_children.clone();
+                def.secpr_xmlns = source.secpr_xmlns.clone();
+            }
+        }
+        doc.sections.push(section);
+    }
+    let out = temp_path::TempPath::new("hwp5-note-shape-tests", name);
+    let warnings = hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let shapes = reread
+        .sections
+        .iter()
+        .map(|section| {
+            section.paragraphs[0]
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    hwp_model::Control::SectionDef(def) => def.footnote_shape_raw.clone(),
+                    _ => None,
+                })
+                .expect("footnote shape")
+        })
+        .collect();
+    (shapes, warnings)
+}
+
+#[test]
+fn each_section_resolves_a_prefix_with_its_own_binding() {
+    // #206 review: two sections bind `x` to different URIs. Each note resolves against its
+    // own section, never a document-wide merge.
+    let owpml = read_section_def(&section_xml(PARAGRAPH_NS, None));
+    let foreign = read_section_def(&section_xml("urn:example:vendor", None));
+    let (default, _, _) = shapes("scopes-default.hwp", Vec::new());
+    for (order, defs) in [
+        ("owpml-first", [owpml.clone(), foreign.clone()]),
+        ("foreign-first", [foreign.clone(), owpml.clone()]),
+    ] {
+        let (shapes, warnings) = footnote_shapes(&format!("scopes-{order}.hwp"), &defs);
+        for (shape, def) in shapes.iter().zip(&defs) {
+            let expected: &[u8] = if def == &owpml {
+                &ROMAN
+            } else {
+                &default[..10]
+            };
+            assert_eq!(
+                &shape[..10],
+                expected,
+                "{order}: each section uses its own x"
+            );
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("NotePr")),
+            "{order}: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_secpr_declaration_overrides_the_section_root() {
+    // #206 review: a binding declared on secPr itself is in scope for its captured children
+    // and overrides the section root's binding of the same prefix.
+    let def = read_section_def(&section_xml("urn:example:vendor", Some(PARAGRAPH_NS)));
+    let (shapes, warnings) = footnote_shapes("secpr-local.hwp", &[def]);
+    assert_eq!(shapes[0][..10], ROMAN, "the secPr binding wins");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_note_element_in_no_namespace_keeps_the_default_with_its_own_reason() {
+    // #206 review: an unprefixed element with no default namespace is not OWPML. It keeps
+    // the default and is reported as such, not as an unbound prefix.
+    let (foot, _, warnings) = shapes(
+        "no-namespace.hwp",
+        vec![
+            r#"<footNotePr><autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/></footNotePr>"#
+                .to_string(),
+        ],
+    );
+    let (default, _, _) = shapes("no-namespace-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "a no-namespace element keeps the default shape"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr(no namespace)")),
+        "reported with its own reason: {warnings:?}"
     );
 }

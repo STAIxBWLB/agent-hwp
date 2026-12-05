@@ -578,6 +578,7 @@ fn parse_section_def(
         extras: Vec::new(),
         // A section from hwp5 has no raw hwpx children (the writer emits its constant template).
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),

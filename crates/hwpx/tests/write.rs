@@ -1629,6 +1629,7 @@ fn gc5_슬롯_없으면_기본상수_불변() {
         page: Some(page),
         extras: Vec::new(),
         secpr_raw_children: Vec::new(), // No slot (HWP5 source).
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),
@@ -1724,6 +1725,7 @@ fn gixc_hwp5_raw_secpr_실측값_방출_정답지대조() {
         page: Some(page),
         extras: Vec::new(),
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: Some(foot),
         endnote_shape_raw: Some(end),
         page_border_fills_raw: vec![pbf_both, pbf_even, pbf_odd],

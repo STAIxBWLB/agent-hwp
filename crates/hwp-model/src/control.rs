@@ -174,6 +174,12 @@ pub struct SectionDef {
     /// 비어 있으면(hwp5 출신·구형 IR) writer가 기존 상수 템플릿을 방출한다.
     #[serde(default)]
     pub secpr_raw_children: Vec<String>,
+    /// The namespace declarations in scope at an hwpx `<hp:secPr>`, as raw `xmlns:p="uri"`
+    /// attributes: the section root's, overridden by the secPr element's own. The children in
+    /// [`SectionDef::secpr_raw_children`] are captured without their ancestors, so this keeps
+    /// what their prefixes mean in this section (#206). Empty for other origins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secpr_xmlns: Vec<String>,
     /// hwp5 출신 구역의 각주 모양(FOOTNOTE_SHAPE, 28B) 원본 바이트 — 교차 변환(→hwpx)
     /// 시 상수 대신 실측 footNotePr을 재구성하는 데 쓰는 **병행 사본**이다.
     /// 무손실 identity 게이트의 정본은 여전히 [`SectionDef::extras`]의 Opaque이며,

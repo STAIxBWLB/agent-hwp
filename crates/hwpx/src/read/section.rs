@@ -87,6 +87,32 @@ pub fn extract_section_root_xmlns(xml: &str) -> Vec<String> {
     out
 }
 
+/// The namespace declarations on one start tag, as raw `xmlns:p="uri"` (or `xmlns="uri"`)
+/// attributes with their values kept escaped as in the source.
+fn xmlns_declarations(e: &BytesStart<'_>) -> Vec<String> {
+    e.attributes()
+        .flatten()
+        .filter_map(|attr| {
+            let key = attr.key.as_ref();
+            (key == "xmlns" || key.starts_with("xmlns:"))
+                .then(|| format!("{key}=\"{}\"", attr.value))
+        })
+        .collect()
+}
+
+/// `outer` overridden by `inner`, prefix by prefix: the bindings in scope at an element that
+/// declares `inner` under an ancestor that declares `outer`.
+fn override_xmlns(outer: &[String], inner: &[String]) -> Vec<String> {
+    let prefix = |decl: &String| decl.split('=').next().unwrap_or_default().to_owned();
+    let mut merged: Vec<String> = outer
+        .iter()
+        .filter(|decl| !inner.iter().any(|own| prefix(own) == prefix(decl)))
+        .cloned()
+        .collect();
+    merged.extend(inner.iter().cloned());
+    merged
+}
+
 /// Deepest element nesting a section may have (#317). One nested table adds six
 /// levels (`p > run > tbl > tr > tc > subList`), so this admits about 42 nested
 /// tables; the local corpus peaks at depth 17. The recursive parser needs about
@@ -125,9 +151,18 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
     let mut reader = Reader::from_str(xml);
     let mut section = Section::default();
     let mut warnings = Vec::new();
+    let mut root_xmlns: Option<Vec<String>> = None;
 
     loop {
         match next_event(&mut reader)? {
+            Event::Start(e) if root_xmlns.is_none() => {
+                root_xmlns = Some(xmlns_declarations(&e));
+                if e.local_name().as_ref().as_bytes() == b"p" {
+                    section
+                        .paragraphs
+                        .push(parse_paragraph(&mut reader, &e, &mut warnings)?);
+                }
+            }
             Event::Start(e) if e.local_name().as_ref().as_bytes() == b"p" => {
                 section
                     .paragraphs
@@ -135,6 +170,16 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
             }
             Event::Eof => break,
             _ => {}
+        }
+    }
+    // A secPr's raw children keep their prefixes but not the section root's declarations, so
+    // record the bindings in scope at each secPr of this section (#206).
+    let root_xmlns = root_xmlns.unwrap_or_default();
+    for paragraph in &mut section.paragraphs {
+        for control in &mut paragraph.controls {
+            if let Control::SectionDef(def) = control {
+                def.secpr_xmlns = override_xmlns(&root_xmlns, &def.secpr_xmlns);
+            }
         }
     }
     Ok((section, warnings))
@@ -229,12 +274,14 @@ fn parse_paragraph(
                         wchar_pos += 1;
                     }
                     b"secPr" => {
-                        let def = if empty {
+                        let own_xmlns = xmlns_declarations(e);
+                        let mut def = if empty {
                             SectionDef {
                                 data: Vec::new(),
                                 page: None,
                                 extras: Vec::new(),
                                 secpr_raw_children: Vec::new(),
+                                secpr_xmlns: Vec::new(),
                                 footnote_shape_raw: None,
                                 endnote_shape_raw: None,
                                 page_border_fills_raw: Vec::new(),
@@ -242,6 +289,7 @@ fn parse_paragraph(
                         } else {
                             parse_sec_pr(reader)?
                         };
+                        def.secpr_xmlns = own_xmlns;
                         push_ext_ctrl(&mut para, &mut wchar_pos, 2, *b"secd");
                         para.controls.push(Control::SectionDef(def));
                     }
@@ -503,6 +551,7 @@ fn parse_sec_pr(reader: &mut XmlReader<'_>) -> Result<SectionDef> {
         page: None,
         extras: Vec::new(),
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),

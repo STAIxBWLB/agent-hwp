@@ -419,6 +419,7 @@ fn paper_inspect_keeps_blank_and_layout_only_paragraphs_in_the_body_range() {
         page: None,
         extras: Vec::new(),
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),

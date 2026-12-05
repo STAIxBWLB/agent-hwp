@@ -125,6 +125,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ReadResult> {
         page: Some(page),
         extras: Vec::new(),
         secpr_raw_children: Vec::new(),
+        secpr_xmlns: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
         page_border_fills_raw: Vec::new(),

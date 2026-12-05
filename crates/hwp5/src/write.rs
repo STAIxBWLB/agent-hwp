@@ -1105,7 +1105,6 @@ fn materialize_document(
     source_preserving: bool,
 ) -> Result<HwpStreamMaterialization> {
     let mut report = WriteReport::new();
-    let _note_xmlns = NoteSectionXmlns::set(&doc.hwpx_section_xmlns);
     let input_bin_names = doc
         .bin_streams
         .iter()
@@ -3508,42 +3507,19 @@ const HWPML_PARAGRAPH_NS: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
 
 /// One parsed note-property element: its local name and its direct children in the OWPML
 /// paragraph namespace, each a local name with its attributes (local name to unescaped value,
-/// either quote form). The fragment is resolved with the writer's standard `hp` binding plus the
-/// fragment's own declarations, so another prefix bound to the same URI is the same element and
-/// a same-named element of another namespace is not (#690 review). `root` is `None` when the
-/// element is not in that namespace. `unresolved` lists the elements whose prefix no binding
-/// reaches, so their namespace cannot be told: those are reported, never guessed.
+/// either quote form). The fragment is resolved with the bindings in scope at its own secPr plus
+/// its own declarations, so another prefix bound to the same URI is the same element and a
+/// same-named element of another namespace is not (#690, #206). `root` is `None` when the
+/// element is not in that namespace. `unresolved` lists the elements outside any namespace
+/// (`no namespace`) or whose prefix no binding reaches (`unbound prefix`), each with that
+/// reason: they keep the default and are reported, never guessed.
 struct NotePrXml {
     root: Option<String>,
-    unresolved: Vec<String>,
+    unresolved: Vec<(String, &'static str)>,
     children: Vec<(String, std::collections::BTreeMap<String, String>)>,
 }
 
-thread_local! {
-    /// The section-root namespace declarations (`Document::hwpx_section_xmlns`) of the document
-    /// being written, for resolving the note-property fragments it captured. Set for the
-    /// duration of one `materialize_document` call by [`NoteSectionXmlns`].
-    static NOTE_SECTION_XMLNS: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Scopes [`NOTE_SECTION_XMLNS`] to one document write and clears it on drop.
-struct NoteSectionXmlns;
-
-impl NoteSectionXmlns {
-    fn set(declarations: &[String]) -> Self {
-        NOTE_SECTION_XMLNS.with(|xmlns| *xmlns.borrow_mut() = declarations.to_vec());
-        Self
-    }
-}
-
-impl Drop for NoteSectionXmlns {
-    fn drop(&mut self) {
-        NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow_mut().clear());
-    }
-}
-
-fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
+fn parse_note_pr(xml: &str, scope_xmlns: &[String]) -> Option<NotePrXml> {
     use quick_xml::events::{BytesStart, Event};
     use quick_xml::name::ResolveResult;
     // A namespace URI compares after XML unescaping (`&#104;ttp...` is `http...`).
@@ -3554,13 +3530,16 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
             .is_some_and(|uri| uri == HWPML_PARAGRAPH_NS)
     };
     let local = |e: &BytesStart<'_>| e.local_name().into_inner().to_string();
-    // The fragment inherits the bindings of the section it was captured from. `hp` is the
-    // OWPML paragraph namespace by construction: the HWPX writer always emits the raw children
-    // under a section root binding `hp` to it (and the reader keeps no other `hp` binding).
-    // Other section-root declarations come from `Document::hwpx_section_xmlns`, so an alias
-    // declared only there resolves, and a prefix bound there to another URI does not.
-    let inherited = NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow().join(" "));
-    let wrapped = format!("<w xmlns:hp=\"{HWPML_PARAGRAPH_NS}\" {inherited}>{xml}</w>");
+    // The fragment inherits the bindings in scope at its own secPr (`SectionDef::secpr_xmlns`:
+    // that section's root overridden by the secPr's declarations). Without them (an IR from
+    // another origin, or a synthesized section) the fragment sits under the root the HWPX
+    // writer emits, which binds `hp` to the OWPML paragraph namespace.
+    let scope = if scope_xmlns.is_empty() {
+        format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\"")
+    } else {
+        scope_xmlns.join(" ")
+    };
+    let wrapped = format!("<w {scope}>{xml}</w>");
     let mut reader = quick_xml::reader::NsReader::from_str(&wrapped);
     let mut parsed = NotePrXml {
         root: None,
@@ -3585,9 +3564,13 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
         };
         let in_ns = match namespace {
             ResolveResult::Bound(ns) => is_owpml(ns.as_ref().as_bytes()),
-            ResolveResult::Unbound | ResolveResult::Unknown(_) => {
+            unresolved @ (ResolveResult::Unbound | ResolveResult::Unknown(_)) => {
                 if depth == 1 || (depth == 2 && root_in_ns) {
-                    parsed.unresolved.push(local(&e));
+                    let reason = match unresolved {
+                        ResolveResult::Unbound => "no namespace",
+                        _ => "unbound prefix",
+                    };
+                    parsed.unresolved.push((local(&e), reason));
                 }
                 false
             }
@@ -3644,6 +3627,7 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
 /// that does not parse) keeps the default and is reported. An omitted child loses nothing.
 fn hwpx_note_shape(
     raw_children: &[String],
+    scope_xmlns: &[String],
     element: &str,
     default: &[u8; 28],
     warnings: &mut WriteReport,
@@ -3652,22 +3636,22 @@ fn hwpx_note_shape(
     let mut unmapped = Vec::new();
     let mut found = None;
     for raw in raw_children {
-        match parse_note_pr(raw) {
+        match parse_note_pr(raw, scope_xmlns) {
             Some(parsed) if parsed.root.as_deref() == Some(element) => {
                 unmapped.extend(
                     parsed
                         .unresolved
                         .iter()
-                        .map(|name| format!("{name}(namespace)")),
+                        .map(|(name, reason)| format!("{name}({reason})")),
                 );
                 found = Some(parsed.children);
                 break;
             }
-            // Same local name, but no binding says which namespace: reported, never guessed.
-            Some(parsed)
-                if parsed.root.is_none() && parsed.unresolved.iter().any(|n| n == element) =>
-            {
-                unmapped.push(format!("{element}(namespace)"));
+            // Same local name, but no binding puts it in a namespace: reported, never guessed.
+            Some(parsed) if parsed.root.is_none() => {
+                if let Some((_, reason)) = parsed.unresolved.iter().find(|(n, _)| n == element) {
+                    unmapped.push(format!("{element}({reason})"));
+                }
             }
             Some(_) => {}
             // A raw child naming this element that does not parse is reported, never guessed.
@@ -3712,7 +3696,7 @@ fn hwpx_note_shape(
     let defaults = HWPX_NOTE_PR_REST
         .iter()
         .find(|(name, _)| *name == element)
-        .and_then(|(_, xml)| parse_note_pr(xml))
+        .and_then(|(_, xml)| parse_note_pr(xml, &[]))
         .map(|parsed| parsed.children)
         .unwrap_or_default();
     for (name, attrs) in children.iter().filter(|(name, _)| name != "autoNumFormat") {
@@ -5286,7 +5270,13 @@ fn emit_section_def(def: &SectionDef, warnings: &mut WriteReport) -> RecordNode 
             ("footNotePr", &DEFAULT_FOOTNOTE_SHAPE),
             ("endNotePr", &DEFAULT_ENDNOTE_SHAPE),
         ] {
-            let shape = hwpx_note_shape(&def.secpr_raw_children, element, default, warnings);
+            let shape = hwpx_note_shape(
+                &def.secpr_raw_children,
+                &def.secpr_xmlns,
+                element,
+                default,
+                warnings,
+            );
             children.push(RecordNode {
                 tag: tag::FOOTNOTE_SHAPE,
                 data: shape.to_vec(),

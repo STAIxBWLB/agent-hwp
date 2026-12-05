@@ -563,6 +563,7 @@ fn typed_page_definition_slot_is_not_unreadable_xml() {
             page: None,
             extras: vec![],
             secpr_raw_children: vec![hwp_model::SECPR_PAGEPR_SLOT.to_string()],
+            secpr_xmlns: Vec::new(),
             footnote_shape_raw: None,
             endnote_shape_raw: None,
             page_border_fills_raw: vec![],
