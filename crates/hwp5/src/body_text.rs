@@ -1055,7 +1055,10 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
 fn parse_coldef_divider(data: &[u8]) -> Option<hwp_model::BorderLine> {
     let bytes = data.get(6..12)?;
     let line_type = bytes[0];
-    if line_type == 0 {
+    // Only the named border-line codes (SOLID 1 to SLIM_THICK_SLIM 11, the table the HWPX
+    // reader and the renderer share) and the 16-step width table (0-15) are taken. Any other
+    // byte leaves the divider unset rather than guessing (#777 follow-up).
+    if !(1..=11).contains(&line_type) || bytes[1] > 15 {
         return None;
     }
     Some(hwp_model::BorderLine {
@@ -1152,6 +1155,23 @@ mod tests {
         unequal[1] = 0x00;
         let def = parse_coldef(&unequal).unwrap();
         assert_eq!((def.divider, def.widths.len()), (None, 0));
+    }
+
+    /// #777 follow-up: divider codes outside the named line types (1-11) or the width table
+    /// (0-15) leave the divider unset; the in-range edges are read.
+    #[test]
+    fn coldef_divider_rejects_unsupported_codes() {
+        let coldef = |line_type: u8, width: u8| {
+            parse_coldef(&[0x08, 0x10, 0xdc, 0x08, 0, 0, line_type, width, 0, 0, 0, 0])
+                .unwrap()
+                .divider
+        };
+        assert_eq!(coldef(12, 1), None, "out-of-range line type");
+        assert_eq!(coldef(0xff, 1), None, "out-of-range line type");
+        assert_eq!(coldef(1, 16), None, "out-of-range width index");
+        assert_eq!(coldef(1, 0xff), None, "out-of-range width index");
+        assert!(coldef(11, 15).is_some());
+        assert!(coldef(1, 0).is_some());
     }
 
     /// Rule B20 (#633): object-common attribute words Hancom saved, each paired one to one

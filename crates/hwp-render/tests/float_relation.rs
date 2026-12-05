@@ -2319,6 +2319,46 @@ fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
     );
 }
 
+/// #777 follow-up: a divider on the switched two-column definition is flow-neutral, so B22 still
+/// applies (the COLUMN anchor resolves against the right column, as without a divider), and the
+/// divider is not painted inside the switched body until Hancom's extent is measured.
+#[test]
+fn b22_switch_with_a_divider_keeps_its_flow_and_paints_no_divider() {
+    let picture = || Control::Picture(front((PAGE, START), (COLUMN, START)));
+    let mut doc = switched(120, picture);
+    for control in &mut doc.sections[0].paragraphs[1].controls {
+        if let Control::Generic(g) = control
+            && let Some(column) = &mut g.column_def
+        {
+            column.divider = Some(hwp_model::BorderLine {
+                line_type: 1,
+                width: 1,
+                color: 0,
+            });
+        }
+    }
+    let f = frames(&doc);
+    let right = right_column_left(&doc);
+    let img = images(&layout(&doc));
+    assert!(
+        img.iter()
+            .any(|i| close_to((i.2, i.3), (right + 10.0, f.top + 10.0))),
+        "B22 with a divider: no picture at the right column + 10: {:?}",
+        &img[..img.len().min(6)]
+    );
+    let gap = 2268.0 / 100.0;
+    let divider_x = f.left + (f.width - gap) / 2.0 + gap / 2.0;
+    let painted = layout(&doc).pages.iter().any(|page| {
+        page.items.iter().any(|item| match item {
+            Item::Path { commands, .. } => matches!(commands.as_slice(),
+                [hwp_render::display::PathCmd::MoveTo(x1, _), hwp_render::display::PathCmd::LineTo(x2, _)]
+                if (x1 - x2).abs() < 0.01 && (x1 - divider_x).abs() < 0.1),
+            _ => false,
+        })
+    });
+    assert!(!painted, "no divider is painted inside the switched body");
+}
+
 /// Every drawn item's origin on every page: images, path starts, rectangles and glyph runs.
 fn item_origins(doc: &Document) -> Vec<(f32, f32)> {
     layout(doc)
