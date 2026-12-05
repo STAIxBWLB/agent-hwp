@@ -3921,7 +3921,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Prefix for the stdin edit completion message, followed by input and output.
-const STDIN_DONE_MARKER: &str = "편집 완료:";
+const STDIN_DONE_MARKER: &str = "Edited document:";
 
 /// Abort message from read_bounded for oversized input (edit_ops.rs: cap =
 /// MAX_OPS_BYTES = 16 MiB, formatted as a decimal byte count).
@@ -3938,7 +3938,7 @@ const MAX_OPS_BYTES: usize = 16 * 1024 * 1024;
 /// Only `-` denotes stdin; there is no --ops-stdin flag.
 fn spawn_edit_stdin(base: &Path, out: &Path) -> std::process::Child {
     hwp()
-        .arg("edit")
+        .args(["--lang", "en", "edit"])
         .arg(base)
         .arg("-o")
         .arg(out)
@@ -4012,8 +4012,8 @@ fn stdin_roundtrip_lossless() {
         "hwp edit --ops - via stdin must succeed: {stderr}"
     );
     assert!(
-        stderr.contains(STDIN_DONE_MARKER),
-        "the stdin run must carry the success marker: {stderr}"
+        String::from_utf8_lossy(&report.stdout).contains(STDIN_DONE_MARKER),
+        "stdout must confirm the published document"
     );
     assert!(
         !stderr.contains(OPS_UNAPPLIED_MARKER),

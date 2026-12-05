@@ -403,3 +403,41 @@ fn paper_inspect_lists_roles_and_confidence_in_both_languages() {
         assert!(report.lines().all(|line| line.width() <= 80));
     }
 }
+
+#[test]
+fn edit_uses_status_marks_without_echoing_edit_values() {
+    let dir = std::env::temp_dir().join(format!("ahwp-edit-status-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("input.hwpx");
+    let output = dir.join("output.hwpx");
+    let created = command().args(["new", "-o"]).arg(&input).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+
+    let edit = command()
+        .args([
+            "--lang",
+            "en",
+            "--ascii",
+            "edit",
+            "--set-meta",
+            "title=unlogged sentinel",
+        ])
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(edit.stderr.clone()).unwrap();
+    assert!(
+        stderr.lines().any(|line| line.trim() == "~  --set-meta"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ok --set-meta: 1 applied, 0 unapplied"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("unlogged sentinel"), "{stderr}");
+    assert!(stdout(edit).starts_with("ok Edited document:"));
+    assert!(output.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}

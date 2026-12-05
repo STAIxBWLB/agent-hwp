@@ -354,6 +354,15 @@ impl OutputPolicy {
         )
     }
 
+    pub fn operation_status(&self, marker: Marker, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let (_, _, role) = marker.parts();
+        let style = role.style();
+        let symbol = self.marker(marker);
+        let detail = diagnostic_reason(detail);
+        let _ = writeln!(stream, "  {style}{symbol:2}{style:#} {detail}");
+    }
+
     pub fn warning(&self, label: ReportLabel, detail: &str) {
         let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
         let style = Role::Warning.style();

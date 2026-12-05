@@ -555,10 +555,10 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                         return Err(error);
                     }
                 };
-                commands::edit::run(&input, &output, &plan)
+                commands::edit::run(&input, &output, &plan, policy)
             } else {
                 let (input, output, plan) = commands::edit::EditPlan::from_args(args);
-                commands::edit::run(&input, &output, &plan)
+                commands::edit::run(&input, &output, &plan, policy)
             }
         }
         Cmd::Fields { file, json } => commands::fields::run(&file, json, policy),

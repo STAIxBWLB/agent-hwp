@@ -27,7 +27,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   File confirmations for `new`, `compose`, `template`, `fill`, `merge`, `split`,
   `redact`, `render`, and file-output `convert` use localized stdout lines. The Amazon Quick
   capability note from `skill export` goes to stderr. `paper inspect` shows localized proposal
-  rows and confirms a saved map on stdout.
+  rows and confirms a saved map on stdout. `edit` reports operation progress on stderr and a
+  published file confirmation on stdout.
   `lint` and `validate` mark findings by severity, confirm clean inputs, and print localized summaries.
   Empty `slots` results now appear on stdout, with the same empty-result label as other listings
   ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).

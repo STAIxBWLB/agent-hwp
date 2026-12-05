@@ -12,7 +12,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use hwp_cli::cli::EditArgs;
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::refusal::{self, Refusal};
+use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::{CharFormat, ImageSize};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -352,6 +354,43 @@ impl TypedEditOperation {
 }
 
 impl EditOperation {
+    fn flag(&self) -> &'static str {
+        match self {
+            Self::Replace(_) => "--replace",
+            Self::SetCell(_) => "--set-cell",
+            Self::SetCellByLabel { .. } => "--set-cell-by-label",
+            Self::CreateField(_) => "--create-field",
+            Self::CreateBookmark(_) => "--create-bookmark",
+            Self::CreateHyperlink(_) => "--create-hyperlink",
+            Self::InsertImage(_) => "--insert-image",
+            Self::Seal(_) => "--seal",
+            Self::SetField(_) => "--set-field",
+            Self::SetMeta(_) => "--set-meta",
+            Self::SetFormat(_) => "--set-format",
+            Self::SetAlign(_) => "--set-align",
+            Self::InsertParaBefore(_) => "--insert-para-before",
+            Self::InsertPara(_) => "--insert-para",
+            Self::DeletePara(_) => "--delete-para",
+            Self::AddRow(_) => "--add-row",
+            Self::AddCol(_) => "--add-col",
+            Self::DeleteRow(_) => "--delete-row",
+            Self::DeleteCol(_) => "--delete-col",
+            Self::MergeCells(_) => "--merge-cells",
+            Self::SplitCell(_) => "--split-cell",
+            Self::AddTable(_) => "--add-table",
+            Self::CloneTable(_) => "--clone-table",
+            Self::SetPara(_) => "--set-para",
+            Self::SetCellPara(_) => "--set-cell-para",
+            Self::SetPage(_) => "--set-page",
+            Self::DeleteImage(_) => "--delete-image",
+            Self::DeleteTable(_) => "--delete-table",
+            Self::DeleteField(_) => "--delete-field",
+            Self::DeleteBookmark(_) => "--delete-bookmark",
+            Self::StyleTables(_) => "--style-tables",
+            Self::SetTablePlacement { .. } => "--set-table-placement",
+        }
+    }
+
     fn is_structural(&self) -> bool {
         match self {
             Self::InsertImage(_)
@@ -1366,30 +1405,50 @@ fn parse_clone_table_spec(spec: &str) -> anyhow::Result<CloneTableSpec> {
     })
 }
 
-pub fn run(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<()> {
-    match execute(input, output, plan) {
+pub fn run(
+    input: &Path,
+    output: &Path,
+    plan: &EditPlan,
+    policy: &OutputPolicy,
+) -> anyhow::Result<()> {
+    match execute_with_policy(input, output, plan, Some(policy)) {
         Ok(report) => {
             emit_edit_report(plan, &report)?;
-            crate::commands::convert::print_warnings(&report.warnings);
+            for warning in &report.warnings {
+                policy.warning(Label::Edit, warning);
+            }
             crate::commands::preservation::print_report(&report.preservation);
+            let lang = policy.language();
+            for op in &report.ops {
+                let marker = match op.status {
+                    OpStatus::Applied => Marker::Ok,
+                    OpStatus::Failed => Marker::Fail,
+                };
+                let detail = match lang {
+                    Lang::En => format!("{} pieces touched", op.pieces_touched),
+                    Lang::Ko => format!("변경 조각 {}개", op.pieces_touched),
+                };
+                policy.operation_status(marker, &format!("[{}] {}: {detail}", op.index, op.op));
+            }
             if plan.dry_run {
-                eprintln!(
-                    "편집 dry-run 완료: {} (출력 파일은 게시하지 않음)",
-                    input.display()
-                );
+                let detail = match lang {
+                    Lang::En => format!("Dry run complete for {}", input.display()),
+                    Lang::Ko => format!("사전 검사 완료: {}", input.display()),
+                };
+                policy.diagnostic(Label::Edit, &detail);
             } else {
-                eprintln!("편집 완료: {} → {}", input.display(), output.display());
+                let detail = match lang {
+                    Lang::En => format!("Edited document: {}", output.display()),
+                    Lang::Ko => format!("편집 완료: {}", output.display()),
+                };
+                policy.confirmation(&detail)?;
             }
             Ok(())
         }
         Err(err) => {
-            // EDT-06/D-14: an aborted run still leaves a diagnosable artifact when `--report`
-            // was given — write it, then propagate the SAME error `err` carries (EditAbort's
-            // Display reproduces the original bail! message verbatim).
-            // #531: every other refused run gets a report too, with its run-level refusal.
-            // Best-effort: a report-write failure warns on stderr and never masks the refusal.
+            // A refused run still emits its machine-readable refusal artifact.
             if let Err(write_error) = emit_refused_report(plan, output, &err) {
-                eprintln!("경고: 거부 보고서를 쓰지 못했습니다: {write_error:#}");
+                policy.warning(Label::EditReport, &format!("{write_error:#}"));
             }
             Err(err)
         }
@@ -1452,6 +1511,23 @@ const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출�
      (--replace/--set-cell/--set-field/--set-meta 등 요청 확인)";
 
 pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<EditReport> {
+    execute_with_policy(input, output, plan, None)
+}
+
+fn execute_with_policy(
+    input: &Path,
+    output: &Path,
+    plan: &EditPlan,
+    policy: Option<&OutputPolicy>,
+) -> anyhow::Result<EditReport> {
+    macro_rules! legacy_notice {
+        ($($arg:tt)*) => {
+            if policy.is_none() {
+                eprintln!($($arg)*);
+            }
+        };
+    }
+
     // Legacy inputs (HWPML, HWP 3.x) are read-only whatever the output format: refuse before any
     // path (form bindings, the HWPX fast path, JSON/Markdown output) can publish an edit.
     if let Some(legacy) = crate::format::detect_legacy(input)? {
@@ -1518,7 +1594,16 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
             crate::commands::output::write_validated(output, Some(input), writer, verifier)?
         };
         for (entry, n) in &report.counts {
-            eprintln!("치환(패키지 보존): {entry} ({n}건)");
+            legacy_notice!("치환(패키지 보존): {entry} ({n}건)");
+        }
+        if let Some(policy) = policy
+            && plan.typed_operations.is_empty()
+        {
+            let detail = match policy.language() {
+                Lang::En => format!("--replace: {} applied", report.applied_requests),
+                Lang::Ko => format!("--replace: {}건 적용", report.applied_requests),
+            };
+            policy.operation_status(Marker::Ok, &detail);
         }
         return Ok(EditReport {
             output: output.display().to_string(),
@@ -1625,6 +1710,11 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
     });
 
     for operation in &plan.operations {
+        let edits_before = edits;
+        let unapplied_before = unapplied.len();
+        if let Some(policy) = policy {
+            policy.operation_status(Marker::Pending, operation.flag());
+        }
         match operation {
             EditOperation::Replace(specs) => {
                 for spec in specs {
@@ -1638,7 +1728,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     }
                     let n = hwp_convert::replace_text(&mut doc, from, to, true)
                         .map_err(anyhow::Error::msg)?;
-                    eprintln!("치환: {from:?} → {to:?} ({n}건)");
+                    legacy_notice!("치환: {from:?} → {to:?} ({n}건)");
                     record_effect(
                         &before,
                         &doc,
@@ -1657,7 +1747,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let (ti, r, c) = parse_cell_loc(loc, "--set-cell")?;
                     hwp_convert::set_cell(&mut doc, ti, r, c, text)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("셀 설정: 표{ti} ({r},{c}) = {text:?}");
+                    legacy_notice!("셀 설정: 표{ti} ({r},{c}) = {text:?}");
                     record_effect(
                         &before,
                         &doc,
@@ -1697,9 +1787,11 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                         &resolved.text,
                     )
                     .map_err(|error| anyhow::anyhow!(error))?;
-                    eprintln!(
+                    legacy_notice!(
                         "양식 셀 설정: 표{} ({},{})",
-                        resolved.candidate.table, resolved.candidate.row, resolved.candidate.col
+                        resolved.candidate.table,
+                        resolved.candidate.row,
+                        resolved.candidate.col
                     );
                     record_effect(&before, &doc, resolved.request, &mut edits, &mut unapplied);
                 }
@@ -1716,10 +1808,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     if hwp_convert::create_field(&mut doc, anchor, name, value)
                         .map_err(anyhow::Error::msg)?
                     {
-                        eprintln!("누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}");
+                        legacy_notice!("누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}");
                         edits += 1;
                     } else {
-                        eprintln!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-field {spec:?}"));
                     }
                 }
@@ -1732,10 +1824,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     if hwp_convert::create_bookmark(&mut doc, anchor, name)
                         .map_err(anyhow::Error::msg)?
                     {
-                        eprintln!("책갈피 생성: {anchor:?} 뒤에 이름={name:?}");
+                        legacy_notice!("책갈피 생성: {anchor:?} 뒤에 이름={name:?}");
                         edits += 1;
                     } else {
-                        eprintln!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-bookmark {spec:?}"));
                     }
                 }
@@ -1754,10 +1846,12 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     if hwp_convert::create_hyperlink(&mut doc, anchor, url, display)
                         .map_err(anyhow::Error::msg)?
                     {
-                        eprintln!("하이퍼링크 생성: {anchor:?} 뒤에 표시={display:?} URL={url:?}");
+                        legacy_notice!(
+                            "하이퍼링크 생성: {anchor:?} 뒤에 표시={display:?} URL={url:?}"
+                        );
                         edits += 1;
                     } else {
-                        eprintln!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-hyperlink {spec:?}"));
                     }
                 }
@@ -1770,7 +1864,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let (path, size) = parse_image_size(rhs)?;
                     hwp_convert::insert_image(&mut doc, anchor, Path::new(path), size)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("이미지 삽입: {anchor:?} 뒤에 {path:?}");
+                    legacy_notice!("이미지 삽입: {anchor:?} 뒤에 {path:?}");
                     edits += 1;
                 }
             }
@@ -1783,7 +1877,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let measure = seal_measurer(&doc);
                     hwp_convert::insert_seal(&mut doc, anchor, Path::new(path), size_mm, measure)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("도장 날인: {anchor:?} 위에 {path:?}");
+                    legacy_notice!("도장 날인: {anchor:?} 위에 {path:?}");
                     edits += 1;
                 }
             }
@@ -1796,10 +1890,12 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let n = hwp_convert::set_field(&mut doc, name, value)
                         .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        eprintln!("경고: 필드 {name:?}를 찾지 못했습니다 (hwp fields로 이름 확인)");
+                        legacy_notice!(
+                            "경고: 필드 {name:?}를 찾지 못했습니다 (hwp fields로 이름 확인)"
+                        );
                         unapplied.push(format!("--set-field {spec:?}"));
                     } else {
-                        eprintln!("필드 설정: {name:?} = {value:?} ({n}건)");
+                        legacy_notice!("필드 설정: {name:?} = {value:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1816,7 +1912,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                 for spec in specs {
                     let before = doc.clone();
                     hwp_convert::apply_meta(&mut doc, spec).map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("메타데이터 설정: {spec:?}");
+                    legacy_notice!("메타데이터 설정: {spec:?}");
                     record_effect(
                         &before,
                         &doc,
@@ -1835,10 +1931,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let fmt = parse_char_format(attrs)?;
                     let n = hwp_convert::set_char_format(&mut doc, pattern, &fmt);
                     if n == 0 {
-                        eprintln!("경고: 서식 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 서식 대상 {pattern:?}를 찾지 못했습니다");
                         unapplied.push(format!("--set-format {spec:?}"));
                     } else {
-                        eprintln!("글자 서식: {pattern:?} ({n}건)");
+                        legacy_notice!("글자 서식: {pattern:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1860,10 +1956,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let align = parse_align(name)?;
                     let n = hwp_convert::set_para_align(&mut doc, pattern, align);
                     if n == 0 {
-                        eprintln!("경고: 정렬 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 정렬 대상 {pattern:?}를 찾지 못했습니다");
                         unapplied.push(format!("--set-align {spec:?}"));
                     } else {
-                        eprintln!("문단 정렬: {pattern:?} = {name:?} ({n}건)");
+                        legacy_notice!("문단 정렬: {pattern:?} = {name:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1885,10 +1981,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                         hwp_convert::insert_paragraph_checked(&mut doc, anchor, text, true)
                             .map_err(|error| anyhow::anyhow!(error))?;
                     if inserted {
-                        eprintln!("문단 삽입(앞): {anchor:?} 앞에 {text:?}");
+                        legacy_notice!("문단 삽입(앞): {anchor:?} 앞에 {text:?}");
                         edits += 1;
                     } else {
-                        eprintln!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
+                        legacy_notice!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
                         unapplied.push(format!("--insert-para-before {spec:?}"));
                     }
                 }
@@ -1902,10 +1998,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                         hwp_convert::insert_paragraph_checked(&mut doc, anchor, text, false)
                             .map_err(|error| anyhow::anyhow!(error))?;
                     if inserted {
-                        eprintln!("문단 삽입(뒤): {anchor:?} 뒤에 {text:?}");
+                        legacy_notice!("문단 삽입(뒤): {anchor:?} 뒤에 {text:?}");
                         edits += 1;
                     } else {
-                        eprintln!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
+                        legacy_notice!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
                         unapplied.push(format!("--insert-para {spec:?}"));
                     }
                 }
@@ -1914,13 +2010,13 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                 for matching in specs {
                     let n = hwp_convert::delete_paragraph(&mut doc, matching);
                     if n == 0 {
-                        eprintln!(
+                        legacy_notice!(
                             "{}",
                             paragraph_miss_message(&doc, matching, "삭제 대상 문단")
                         );
                         unapplied.push(format!("--delete-para {matching:?}"));
                     } else {
-                        eprintln!("문단 삭제: {matching:?} ({n}건)");
+                        legacy_notice!("문단 삭제: {matching:?} ({n}건)");
                     }
                     edits += n;
                 }
@@ -1930,7 +2026,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let s = parse_add_row_spec(spec)?;
                     hwp_convert::add_rows_at(&mut doc, s.table, s.at, s.count, s.template_row)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!(
+                    legacy_notice!(
                         "표 행 추가: 표{} 위치{} 개수{} 템플릿{}",
                         s.table,
                         fmt_at(s.at),
@@ -1945,7 +2041,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let s = parse_add_col_spec(spec)?;
                     hwp_convert::add_table_columns(&mut doc, s.table, s.at, s.count)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!(
+                    legacy_notice!(
                         "표 열 추가: 표{} 위치{} 개수{} (전체 폭 유지)",
                         s.table,
                         fmt_at(s.at),
@@ -1963,7 +2059,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let row: u16 = r.trim().parse().context("행 번호")?;
                     hwp_convert::delete_table_row(&mut doc, ti, row)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("표 행 삭제: 표{ti} 행{row}");
+                    legacy_notice!("표 행 삭제: 표{ti} 행{row}");
                     edits += 1;
                 }
             }
@@ -1976,7 +2072,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let col: u16 = c.trim().parse().context("열 번호")?;
                     hwp_convert::delete_table_column(&mut doc, ti, col)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("표 열 삭제: 표{ti} 열{col} (전체 폭 유지)");
+                    legacy_notice!("표 열 삭제: 표{ti} 열{col} (전체 폭 유지)");
                     edits += 1;
                 }
             }
@@ -1993,7 +2089,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let c2: u16 = parts[4].trim().parse().context("c2")?;
                     hwp_convert::merge_cells(&mut doc, ti, r1, c1, r2, c2)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("셀 병합: 표{ti} ({r1},{c1})-({r2},{c2})");
+                    legacy_notice!("셀 병합: 표{ti} ({r1},{c1})-({r2},{c2})");
                     edits += 1;
                 }
             }
@@ -2007,7 +2103,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let r: u16 = parts[1].trim().parse().context("행 번호")?;
                     let c: u16 = parts[2].trim().parse().context("열 번호")?;
                     hwp_convert::split_cell(&mut doc, ti, r, c).map_err(|e| anyhow::anyhow!(e))?;
-                    eprintln!("셀 분할: 표{ti} ({r},{c})");
+                    legacy_notice!("셀 분할: 표{ti} ({r},{c})");
                     edits += 1;
                 }
             }
@@ -2029,7 +2125,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                             anyhow::anyhow!(message)
                         }
                     })?;
-                    eprintln!(
+                    legacy_notice!(
                         "표 삽입: {anchor:?} 뒤 ({}x{})",
                         rows.len(),
                         rows.first().map_or(0, Vec::len)
@@ -2046,7 +2142,7 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                         hwp_convert::CloneTextMode::Blank => "blank",
                         hwp_convert::CloneTextMode::Keep => "keep",
                     };
-                    eprintln!("표 복제: 표{} → {:?} 뒤 ({mode})", s.source_table, s.anchor);
+                    legacy_notice!("표 복제: 표{} → {:?} 뒤 ({mode})", s.source_table, s.anchor);
                     edits += 1;
                 }
             }
@@ -2059,10 +2155,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let props = parse_para_props(kv, "--set-para")?;
                     let n = hwp_convert::set_para_props(&mut doc, pattern, &props);
                     if n == 0 {
-                        eprintln!("경고: 문단모양 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!("경고: 문단모양 대상 {pattern:?}를 찾지 못했습니다");
                         unapplied.push(format!("--set-para {spec:?}"));
                     } else {
-                        eprintln!("문단 모양: {pattern:?} {kv:?} ({n}건)");
+                        legacy_notice!("문단 모양: {pattern:?} {kv:?} ({n}건)");
                         record_effect(
                             &before,
                             &doc,
@@ -2084,10 +2180,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     let n = hwp_convert::set_cell_para_props(&mut doc, ti, r, c, &props)
                         .map_err(|e| anyhow::anyhow!("--set-cell-para {loc:?}: {e}"))?;
                     if n == 0 {
-                        eprintln!("경고: 셀 문단모양 대상 {loc:?}에 적용할 속성이 없습니다");
+                        legacy_notice!("경고: 셀 문단모양 대상 {loc:?}에 적용할 속성이 없습니다");
                         unapplied.push(format!("--set-cell-para {spec:?}"));
                     } else {
-                        eprintln!("셀 문단 모양: 표{ti} ({r},{c}) {kv:?} ({n}건)");
+                        legacy_notice!("셀 문단 모양: 표{ti} ({r},{c}) {kv:?} ({n}건)");
                         record_effect(
                             &before,
                             &doc,
@@ -2109,10 +2205,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                 }
                 let n = hwp_convert::set_page_def(&mut doc, &props);
                 if n == 0 {
-                    eprintln!("경고: 구역 정의를 찾지 못했습니다");
+                    legacy_notice!("경고: 구역 정의를 찾지 못했습니다");
                     unapplied.push("--set-page".to_string());
                 } else {
-                    eprintln!("페이지 설정: {}건", specs.len());
+                    legacy_notice!("페이지 설정: {}건", specs.len());
                     record_effect(
                         &before,
                         &doc,
@@ -2131,10 +2227,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     )
                     .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        eprintln!("경고: 그림을 찾지 못했습니다 (앵커 {anchor:?})");
+                        legacy_notice!("경고: 그림을 찾지 못했습니다 (앵커 {anchor:?})");
                         unapplied.push(format!("--delete-image {anchor:?}"));
                     } else {
-                        eprintln!("그림 삭제: {anchor:?} ({n}건)");
+                        legacy_notice!("그림 삭제: {anchor:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2153,10 +2249,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                             .map_err(anyhow::Error::msg)?
                     };
                     if n == 0 {
-                        eprintln!("경고: 표를 찾지 못했습니다 ({spec:?})");
+                        legacy_notice!("경고: 표를 찾지 못했습니다 ({spec:?})");
                         unapplied.push(format!("--delete-table {spec:?}"));
                     } else {
-                        eprintln!("표 삭제: {spec:?} ({n}건)");
+                        legacy_notice!("표 삭제: {spec:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2167,10 +2263,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                         hwp_convert::delete_object(&mut doc, hwp_convert::ObjectKind::Field, name)
                             .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        eprintln!("경고: 필드를 찾지 못했습니다 ({name:?})");
+                        legacy_notice!("경고: 필드를 찾지 못했습니다 ({name:?})");
                         unapplied.push(format!("--delete-field {name:?}"));
                     } else {
-                        eprintln!("필드 삭제: {name:?} ({n}건)");
+                        legacy_notice!("필드 삭제: {name:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2184,10 +2280,10 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                     )
                     .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        eprintln!("경고: 책갈피를 찾지 못했습니다 ({name:?})");
+                        legacy_notice!("경고: 책갈피를 찾지 못했습니다 ({name:?})");
                         unapplied.push(format!("--delete-bookmark {name:?}"));
                     } else {
-                        eprintln!("책갈피 삭제: {name:?} ({n}건)");
+                        legacy_notice!("책갈피 삭제: {name:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2200,18 +2296,32 @@ pub fn execute(input: &Path, output: &Path, plan: &EditPlan) -> anyhow::Result<E
                 // D-08's byte-stability promises on a second run.
                 let (eligible, changed) = hwp_convert::style_tables(&mut doc);
                 if eligible == 0 {
-                    eprintln!("경고: 스타일링 대상 표를 찾지 못했습니다(1열 표는 건너뜀)");
+                    legacy_notice!("경고: 스타일링 대상 표를 찾지 못했습니다(1열 표는 건너뜀)");
                     unapplied.push("--style-tables".to_string());
                 } else if changed == 0 {
-                    eprintln!("표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)");
+                    legacy_notice!("표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)");
                 } else {
-                    eprintln!("표 스타일링: {changed}개");
+                    legacy_notice!("표 스타일링: {changed}개");
                     edits += changed;
                 }
             }
             EditOperation::SetTablePlacement { placement, table } => {
                 apply_table_placement_op(&mut doc, *placement, *table, &mut edits, &mut unapplied);
             }
+        }
+        if let Some(policy) = policy {
+            let applied = edits - edits_before;
+            let missed = unapplied.len() - unapplied_before;
+            let marker = if missed == 0 {
+                Marker::Ok
+            } else {
+                Marker::Warn
+            };
+            let detail = match policy.language() {
+                Lang::En => format!("{applied} applied, {missed} unapplied"),
+                Lang::Ko => format!("{applied}건 적용, {missed}건 미적용"),
+            };
+            policy.operation_status(marker, &format!("{}: {detail}", operation.flag()));
         }
     }
     // EDT-06: one outcome per `plan.typed_operations` entry, populated as this loop runs —
