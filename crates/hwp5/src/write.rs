@@ -3563,8 +3563,8 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
 /// shape in bits 0-7 for DIGIT (0) and ROMAN_SMALL (3), superscript in bit 12, the prefix
 /// character at byte 6 and the suffix character at byte 8 (one UTF-16 unit each, 0 for none).
 /// Every other value (another number type, a user character, a multi-unit prefix or suffix,
-/// any other child differing from the default as an attribute set, XML that does not parse)
-/// keeps the default and is reported.
+/// an invalid `supscript`, any present child differing from its default attribute set, XML
+/// that does not parse) keeps the default and is reported. An omitted child loses nothing.
 fn hwpx_note_shape(
     raw_children: &[String],
     element: &str,
@@ -3613,25 +3613,28 @@ fn hwpx_note_shape(
             }
         }
         match format.get("supscript").map(String::as_str) {
-            Some("1") => shape[1] |= 0x10,
-            Some("0") => shape[1] &= !0x10,
-            _ => {}
+            // xs:boolean: "1"/"true" and "0"/"false" are both lexical forms.
+            Some("1" | "true") => shape[1] |= 0x10,
+            Some("0" | "false") => shape[1] &= !0x10,
+            None => {}
+            Some(other) => unmapped.push(format!("supscript={other}")),
         }
     }
-    let mut rest: Vec<_> = children
-        .into_iter()
-        .filter(|(name, _)| name != "autoNumFormat")
-        .collect();
-    rest.sort();
-    let mut expected = HWPX_NOTE_PR_REST
+    // Each present child is compared against its default attribute set. An omitted child
+    // carries no setting and so loses nothing.
+    let defaults = HWPX_NOTE_PR_REST
         .iter()
         .find(|(name, _)| *name == element)
         .and_then(|(_, xml)| parse_note_pr(xml))
         .map(|(_, children)| children)
         .unwrap_or_default();
-    expected.sort();
-    if rest != expected {
-        unmapped.push("noteLine/noteSpacing/numbering/placement".to_string());
+    for (name, attrs) in children.iter().filter(|(name, _)| name != "autoNumFormat") {
+        let matches = defaults
+            .iter()
+            .any(|(d_name, d_attrs)| d_name == name && d_attrs == attrs);
+        if !matches && !unmapped.contains(name) {
+            unmapped.push(name.clone());
+        }
     }
     if !unmapped.is_empty() {
         report_unmapped_note_pr(element, &unmapped, warnings);

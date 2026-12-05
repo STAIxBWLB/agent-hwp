@@ -150,3 +150,59 @@ fn reordered_default_note_attributes_report_no_loss() {
         "reordered default attributes and children report nothing: {warnings:?}"
     );
 }
+
+#[test]
+fn boolean_supscript_words_map_and_other_values_are_reported() {
+    // #690 review: supscript is xs:boolean, so "true"/"false" are lexical forms too. Any other
+    // value keeps the default bit and is reported.
+    let (foot, end, warnings) = shapes(
+        "supscript-words.hwp",
+        vec![
+            note_pr(
+                "hp:footNotePr",
+                r#"<hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="true"/>"#,
+                REST_FOOT,
+            ),
+            note_pr(
+                "hp:endNotePr",
+                r#"<hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="yes"/>"#,
+                REST_END,
+            ),
+        ],
+    );
+    assert_eq!(
+        foot[..10],
+        ROMAN,
+        "supscript=\"true\" sets the superscript bit"
+    );
+    assert_eq!(
+        end[1] & 0x10,
+        0,
+        "an invalid supscript keeps the default bit"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("endNotePr") && w.contains("supscript=yes")),
+        "an invalid supscript is reported: {warnings:?}"
+    );
+}
+
+#[test]
+fn omitted_note_children_report_no_loss() {
+    // #690 review: a footNotePr holding only autoNumFormat (the reduced form some producers
+    // write) omits the other children, and an omitted child loses nothing.
+    let (foot, _, warnings) = shapes(
+        "autonum-only.hwp",
+        vec![note_pr(
+            "hp:footNotePr",
+            r#"<hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    assert_eq!(foot[..10], ROMAN);
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "omitted children report nothing: {warnings:?}"
+    );
+}
