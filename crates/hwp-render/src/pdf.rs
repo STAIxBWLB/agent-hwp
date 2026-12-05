@@ -1,23 +1,23 @@
-//! PDF 백엔드 — DisplayList를 단일 멀티페이지 PDF로 직렬화.
+//! PDF backend: serializes a DisplayList into a single multi-page PDF.
 //!
-//! 텍스트는 폰트를 서브셋([`subsetter`])해 Identity-H 합성(Type0/CID) 폰트로
-//! 임베드하고 텍스트 연산자로 그린다 → 뷰어에서 선택·검색·복사 가능.
-//! ToUnicode CMap으로 검색성을 보장한다. 글리프 위치는 png/svg 백엔드와 같은
-//! 셰이핑 advance를 텍스트 행렬로 명시 배치해 픽셀 일치를 노린다.
-//! 이미지는 JPEG는 원본을 DCTDecode로, 그 외는 [`image`]로 디코드해 RGB(+SMask)로
-//! 임베드한다. 좌표는 DisplayList(좌상단·y아래) → PDF(좌하단·y위)로 뒤집는다.
+//! Text subsets the font ([`subsetter`]), embeds it as an Identity-H composite (Type0/CID)
+//! font and draws with text operators, so viewers can select, search and copy it.
+//! A ToUnicode CMap guarantees searchability. Glyphs are placed explicitly through the text
+//! matrix using the same shaping advances as the png/svg backends, aiming for pixel parity.
+//! JPEG images embed the original via DCTDecode. Others are decoded with [`image`] and embedded
+//! as RGB (+SMask). Coordinates flip from DisplayList (top-left, y down) to PDF (bottom-left, y up).
 //!
 //! Document metadata emits the six Hancom PDF surface features from design 21 §2:
 //! /Lang, /PageLayout, /MarkInfo, XMP /Metadata, /OutputIntents with an embedded sRGB ICC
 //! profile, and /Info. Timestamps come only from the document metadata so repeated renders remain
 //! byte-identical.
 //!
-//! 폰트 아웃라인 종류별 임베드:
-//! - glyf(트루타입): CIDFontType2 + FontFile2(Length1).
-//! - CFF(OTF, `CFF ` 테이블): CIDFontType0 + FontFile3(Subtype=OpenType).
-//!   둘 다 서브셋 + Identity-H + ToUnicode로 동일하게 처리한다(렌더·검색·복사
-//!   poppler로 검증, tests/pdf_cff.rs). 서브셋 실패 시 전체 폰트를 같은 구조로
-//!   임베드한다(CID=GID).
+//! Font embedding by outline type:
+//! - glyf (TrueType): CIDFontType2 + FontFile2 (Length1).
+//! - CFF (OTF, `CFF ` table): CIDFontType0 + FontFile3 (Subtype=OpenType).
+//!   Both go through subset + Identity-H + ToUnicode the same way (render, search and copy
+//!   verified with poppler, tests/pdf_cff.rs). If subsetting fails, the whole font is embedded
+//!   with the same structure (CID=GID).
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -41,9 +41,9 @@ use crate::fonts::LoadedFont;
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 use crate::shape::{ShapedRun, glyph_source_sequences};
 
-/// 합성 기울임 탄젠트 (png.rs/svg.rs와 동일, ≈12°).
+/// Synthetic italic tangent (same as png.rs/svg.rs, about 12°).
 const ITALIC_SKEW: f32 = 0.2126;
-/// 합성 굵게 스트로크 굵기 (글자 크기 대비, png.rs와 동일). 한컴 굵게 대조 보정(4.5%).
+/// Synthetic bold stroke width (relative to font size, same as png.rs). Tuned against Hancom bold (4.5%).
 const BOLD_STROKE: f32 = 0.045;
 
 /// Render a display list without document metadata.
@@ -67,7 +67,7 @@ pub(crate) fn render_pdf_with_metadata(
     // represents different Unicode sequences (for example, cmap aliases).
     let (mut fonts, glyph_font_index) = collect_font_variants(list)?;
 
-    // ── 2. ref 할당 + 폰트 서브셋 ──
+    // ── 2. Allocate refs + subset fonts ──
     let mut counter = 1i32;
     let catalog_id = alloc(&mut counter);
     let page_tree_id = alloc(&mut counter);
@@ -87,19 +87,19 @@ pub(crate) fn render_pdf_with_metadata(
                 f.subset_bytes = bytes;
             }
             Err(e) => {
-                // 서브셋 실패: 전체 폰트 임베드 + 원본 글리프 ID 사용 (조용한 누락 금지).
+                // Subset failed: embed the whole font and use original glyph IDs (no silent drops).
                 f.subset_ok = false;
                 f.subset_bytes = f.data.as_ref().clone();
                 warnings.push(RenderIssueCode::FontSubsetFallback, format!("{e:?}"));
             }
         }
-        // 서브셋 폰트는 관례상 6글자 태그 접두사("ABCDEF+이름")를 BaseFont에 붙인다.
+        // By convention a subset font's BaseFont gets a 6-letter tag prefix ("ABCDEF+Name").
         f.base_font = if f.subset_ok {
             format!("{}+{}", subset_tag(i), f.res_name)
         } else {
             f.res_name.clone()
         };
-        // ToUnicode는 출력 글리프 ID(서브셋이면 재매핑, 아니면 원본) 기준으로 키.
+        // ToUnicode is keyed by output glyph ID (remapped if subset, original otherwise).
         let mut tu = HashMap::with_capacity(f.orig_to_unicode.len());
         for (&orig, source) in &f.orig_to_unicode {
             tu.insert(out_gid(f.subset_ok, &f.remapper, orig), source.clone());
@@ -107,7 +107,7 @@ pub(crate) fn render_pdf_with_metadata(
         f.to_unicode = tu;
     }
 
-    // ── 3. 페이지 콘텐츠 스트림 빌드 ──
+    // ── 3. Build page content streams ──
     let mut plans: Vec<PagePlan> = Vec::new();
     for page in &list.pages {
         let page_id = alloc(&mut counter);
@@ -115,7 +115,7 @@ pub(crate) fn render_pdf_with_metadata(
         let (w, h) = (page.width_pt, page.height_pt);
 
         let mut content = Content::new();
-        // 흰 배경 (png.rs:25 / svg.rs:24와 동일 — 투명 겹침을 흰 바탕에 그림).
+        // White background (same as png.rs:25 / svg.rs:24, transparent overlaps paint on white).
         content.set_fill_rgb(1.0, 1.0, 1.0);
         content.rect(0.0, 0.0, w, h);
         content.fill_nonzero();
@@ -207,7 +207,7 @@ pub(crate) fn render_pdf_with_metadata(
                         });
                     }
                     None => {
-                        // 디코드 실패: 자홍색 placeholder (png.rs:100과 동일 — 조용한 누락 금지).
+                        // Decode failed: magenta placeholder (same as png.rs:100, no silent drops).
                         content.set_fill_rgb(1.0, 0.0, 1.0);
                         content.rect(*x, h - (*y + *ih), *iw, *ih);
                         content.fill_nonzero();
@@ -227,7 +227,7 @@ pub(crate) fn render_pdf_with_metadata(
                         })
                         .collect();
                     if glyph_fonts.len() == run.glyphs.len() {
-                        // 글자 음영(배경 하이라이트) — 글리프 뒤 사각형.
+                        // Character shading (background highlight): rectangle behind the glyphs.
                         if run.shade_color != 0xFFFF_FFFF {
                             let (sr, sg, sb) = colorref_rgb(run.shade_color);
                             content.set_fill_rgb(sr, sg, sb);
@@ -239,7 +239,7 @@ pub(crate) fn render_pdf_with_metadata(
                             );
                             content.fill_nonzero();
                         }
-                        // 그림자 — 본문 전에 오프셋 복사.
+                        // Shadow: offset copy drawn before the body text.
                         if let Some(sc) = run.shadow {
                             let (dx, dy) = run.shadow_offset();
                             write_glyph_run(
@@ -255,7 +255,7 @@ pub(crate) fn render_pdf_with_metadata(
                                 dy,
                             );
                         }
-                        // 양각/음각 — 흰 하이라이트 사본 오프셋(양각=좌상, 음각=우하).
+                        // Emboss/engrave: offset white highlight copy (emboss=top-left, engrave=bottom-right).
                         if run.emboss || run.engrave {
                             let d = run.size_pt * 0.05 * if run.emboss { -1.0 } else { 1.0 };
                             write_glyph_run(
@@ -293,7 +293,7 @@ pub(crate) fn render_pdf_with_metadata(
                 } => {
                     let dashed = stroke.as_ref().is_some_and(|s| s.dash.len() >= 2);
                     let even_odd = *rule == crate::display::FillRule::EvenOdd;
-                    // 그러데이션 채움: 경로로 클립한 뒤 색 띠/원으로 채운다(실제 그러데이션).
+                    // Gradient fill: clip to the path, then fill with color bands/circles (real gradient).
                     if let Some(Fill::Gradient(grad)) = fill {
                         content.save_state();
                         pdf_emit_path(&mut content, commands, h);
@@ -305,7 +305,7 @@ pub(crate) fn render_pdf_with_metadata(
                         content.end_path();
                         pdf_gradient_bands(&mut content, grad, commands, h);
                         content.restore_state();
-                        // 테두리(선)는 별도로 다시 그린다.
+                        // Draw the border (stroke) separately afterwards.
                         if let Some(s) = stroke {
                             apply_stroke(&mut content, s);
                             pdf_emit_path(&mut content, commands, h);
@@ -373,13 +373,13 @@ pub(crate) fn render_pdf_with_metadata(
                             (None, Some(_)) => {
                                 content.stroke();
                             }
-                            // 채움·선 없음: 경로를 칠하지 않고 비운다(n) — 누적 방지.
+                            // No fill or stroke: end the path without painting (n) to avoid accumulation.
                             (None, None) => {
                                 content.end_path();
                             }
                         }
                     }
-                    // 점선 상태가 이후 항목(표 테두리 등)으로 새지 않도록 실선 복원.
+                    // Restore a solid line so the dash state does not leak into later items (table borders etc.).
                     if dashed {
                         content.set_dash_pattern([], 0.0);
                     }
@@ -397,7 +397,7 @@ pub(crate) fn render_pdf_with_metadata(
         });
     }
 
-    // ── 4. PDF 작성 ──
+    // ── 4. Write the PDF ──
     let mut pdf = Pdf::new();
     pdf.set_version(1, 4);
     {
@@ -619,15 +619,15 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-/// 폰트 1개의 PDF 객체(FontFile·Descriptor·CIDFont·Type0·ToUnicode)를 쓴다.
+/// Writes one font's PDF objects (FontFile, Descriptor, CIDFont, Type0, ToUnicode).
 fn write_font(pdf: &mut Pdf, f: &FontInfo) -> Result<(), RenderError> {
     let face = ttf_parser::Face::parse(&f.data, f.index)
         .map_err(|e| RenderError::Pdf(format!("폰트 파싱 실패: {e:?}")))?;
     let upem = face.units_per_em() as f32;
-    let s = 1000.0 / upem; // 폰트 단위 → PDF 1000-em 글리프 공간
+    let s = 1000.0 / upem; // font units → PDF 1000-em glyph space
     let is_cff = face.tables().cff.is_some();
 
-    // FontFile 스트림 (서브셋 바이트, FlateDecode)
+    // FontFile stream (subset bytes, FlateDecode)
     {
         let z = zlib(&f.subset_bytes);
         let mut st = pdf.stream(f.ff_id, &z);
@@ -665,7 +665,7 @@ fn write_font(pdf: &mut Pdf, f: &FontInfo) -> Result<(), RenderError> {
         d.finish();
     }
 
-    // CIDFont (+ W 폭 배열, 출력 글리프 ID 순서)
+    // CIDFont (+ W width array, in output glyph ID order)
     {
         let widths: Vec<f32> = if f.subset_ok {
             f.remapper
@@ -698,7 +698,7 @@ fn write_font(pdf: &mut Pdf, f: &FontInfo) -> Result<(), RenderError> {
         cid.finish();
     }
 
-    // Type0 (composite) 폰트
+    // Type0 (composite) font
     {
         let mut t = pdf.type0_font(f.type0_id);
         t.base_font(Name(f.base_font.as_bytes()));
@@ -708,7 +708,7 @@ fn write_font(pdf: &mut Pdf, f: &FontInfo) -> Result<(), RenderError> {
         t.finish();
     }
 
-    // ToUnicode CMap (검색·복사용)
+    // ToUnicode CMap (for search and copy)
     {
         let mut entries: Vec<(u16, &str)> = f
             .to_unicode
@@ -734,7 +734,7 @@ fn write_font(pdf: &mut Pdf, f: &FontInfo) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// 페이지 1개의 이미지 XObject·콘텐츠 스트림·페이지 dict를 쓴다.
+/// Writes one page's image XObjects, content stream and page dict.
 fn write_page(pdf: &mut Pdf, plan: &PagePlan, page_tree_id: Ref, fonts: &[FontInfo]) {
     for img in &plan.images {
         match &img.payload {
@@ -812,9 +812,9 @@ fn write_page(pdf: &mut Pdf, plan: &PagePlan, page_tree_id: Ref, fonts: &[FontIn
     }
 }
 
-/// 글리프 런을 텍스트 객체로 그린다. 각 글리프를 셰이핑 좌표에 명시 배치해
-/// png/svg 백엔드와 위치를 일치시킨다.
-/// 글리프 런을 PDF 텍스트로 그린다. color로 채우고 (dx, dy)만큼 평행이동(그림자용).
+/// Draws a glyph run as a text object. Each glyph is placed explicitly at its shaped position
+/// to match the png/svg backends.
+/// Draws a glyph run as PDF text, filled with color and translated by (dx, dy) (for shadows).
 #[allow(clippy::too_many_arguments)]
 fn write_glyph_run(
     content: &mut Content,
@@ -829,16 +829,16 @@ fn write_glyph_run(
     dy: f32,
 ) {
     content.begin_text();
-    content.set_horizontal_scaling(run.x_scale * 100.0); // 장평(Tz)
+    content.set_horizontal_scaling(run.x_scale * 100.0); // width scale (Tz)
     let (r, g, b) = colorref_rgb(color);
     content.set_fill_rgb(r, g, b);
     if run.outline {
-        // 외곽선 = 윤곽선만(채움 없음).
+        // Outline = stroke only (no fill).
         content.set_text_rendering_mode(TextRenderingMode::Stroke);
         content.set_stroke_rgb(r, g, b);
         content.set_line_width(run.size_pt * 0.025);
     } else if run.bold {
-        // 합성 굵게 = 채움+스트로크.
+        // Synthetic bold = fill + stroke.
         content.set_text_rendering_mode(TextRenderingMode::FillStroke);
         content.set_stroke_rgb(r, g, b);
         content.set_line_width(run.size_pt * BOLD_STROKE);
@@ -852,8 +852,8 @@ fn write_glyph_run(
         let f = &fonts[font_index];
         content.set_font(Name(f.res_name.as_bytes()), run.size_pt);
         let gid = out_gid(f.subset_ok, &f.remapper, gl.id);
-        // Tm: 크기·장평은 Tf/Tz가 적용, 여기선 기울임 시어(c)·베이스라인 이동만.
-        // y 뒤집기: PDF는 y-위 → page_h - (y - y_offset). 그림자는 dy만큼 더 내린다.
+        // Tm: size and width scale come from Tf/Tz, here only italic shear (c) and baseline move.
+        // Flip y: PDF is y-up, so page_h - (y - y_offset). Shadows move down by dy more.
         content.set_text_matrix([
             1.0,
             0.0,
@@ -864,12 +864,12 @@ fn write_glyph_run(
         ]);
         let code = gid.to_be_bytes();
         content.show(Str(&code));
-        pen_x += gl.x_advance; // png.rs:154 / svg.rs:103과 동일 누적
+        pen_x += gl.x_advance; // same accumulation as png.rs:154 / svg.rs:103
     }
     content.end_text();
 }
 
-/// 출력 글리프 ID: 서브셋 성공 시 재매핑 ID, 실패 시 원본 ID.
+/// Output glyph ID: remapped ID if subsetting succeeded, original ID otherwise.
 fn out_gid(subset_ok: bool, remapper: &GlyphRemapper, orig: u16) -> u16 {
     if subset_ok {
         remapper.get(orig).unwrap_or(0)
@@ -893,7 +893,7 @@ fn alloc(counter: &mut i32) -> Ref {
     r
 }
 
-/// 서브셋 폰트용 6글자 대문자 태그 ("AAAAAA", "BAAAAA" …).
+/// 6-letter uppercase tag for subset fonts ("AAAAAA", "BAAAAA" …).
 fn subset_tag(mut i: usize) -> String {
     let mut s = String::with_capacity(6);
     for _ in 0..6 {
@@ -903,7 +903,7 @@ fn subset_tag(mut i: usize) -> String {
     s
 }
 
-/// 선 스타일(색·굵기·점선)을 콘텐츠 상태에 적용한다.
+/// Applies the line style (color, width, dash) to the content state.
 fn apply_stroke(content: &mut Content, s: &Stroke) {
     let (r, g, b) = colorref_rgb(s.color);
     content.set_stroke_rgb(r, g, b);
@@ -913,7 +913,7 @@ fn apply_stroke(content: &mut Content, s: &Stroke) {
     }
 }
 
-/// 경로 명령을 PDF 콘텐츠로(y 뒤집기 h-y).
+/// Path commands to PDF content (y flipped as h-y).
 fn pdf_emit_path(content: &mut Content, cmds: &[PathCmd], h: f32) {
     for cmd in cmds {
         match *cmd {
@@ -933,7 +933,7 @@ fn pdf_emit_path(content: &mut Content, cmds: &[PathCmd], h: f32) {
     }
 }
 
-/// 클립된 영역에 색 띠(선형)/동심원(방사형)으로 그러데이션을 그린다. (PDF 셰이딩 대체 근사)
+/// Paints a gradient in the clipped area with color bands (linear) or concentric circles (radial). (Approximation in place of PDF shading)
 fn pdf_gradient_bands(content: &mut Content, g: &Gradient, cmds: &[PathCmd], h: f32) {
     const N: usize = 48;
     let (x0, y0, x1, y1) = path_bbox(cmds);
@@ -944,7 +944,7 @@ fn pdf_gradient_bands(content: &mut Content, g: &Gradient, cmds: &[PathCmd], h: 
     if g.radial {
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         let rmax = ((x1 - x0).max(y1 - y0) / 2.0 * 1.05).max(0.1);
-        // 가장자리(t=1) → 중심(t=0): 큰 원부터 그려 작은 원이 위에.
+        // Edge (t=1) to center (t=0): draw large circles first so smaller ones land on top.
         for i in 0..N {
             let t = 1.0 - i as f32 / (N - 1) as f32;
             set(content, t);
@@ -970,7 +970,7 @@ fn pdf_gradient_bands(content: &mut Content, g: &Gradient, cmds: &[PathCmd], h: 
     }
 }
 
-/// 4개 큐빅으로 원(중심 cx,cy 반지름 r) 경로를 만든다 (PDF 좌표 그대로).
+/// Builds a circle path (center cx,cy, radius r) from 4 cubics (in PDF coordinates as-is).
 fn pdf_circle(content: &mut Content, cx: f32, cy: f32, r: f32) {
     let k = 0.552_285 * r;
     content.move_to(cx + r, cy);
@@ -981,7 +981,7 @@ fn pdf_circle(content: &mut Content, cx: f32, cy: f32, r: f32) {
     content.close_path();
 }
 
-/// COLORREF(0x00BBGGRR) → (r, g, b) 0..1. 없음(0xFFFFFFFF)은 검정 (png/svg 규칙).
+/// COLORREF(0x00BBGGRR) → (r, g, b) in 0..1. None (0xFFFFFFFF) is black (png/svg rule).
 fn colorref_rgb(c: u32) -> (f32, f32, f32) {
     if c == 0xFFFF_FFFF {
         return (0.0, 0.0, 0.0);
@@ -999,7 +999,7 @@ fn zlib(data: &[u8]) -> Vec<u8> {
     e.finish().unwrap_or_default()
 }
 
-/// 임베드할 폰트 정보 (고유 폰트 1개).
+/// Font info to embed (one unique font).
 struct FontInfo {
     data: Arc<Vec<u8>>,
     index: u32,
@@ -1010,9 +1010,9 @@ struct FontInfo {
     subset_bytes: Vec<u8>,
     /// Output GID to source Unicode sequence for the ToUnicode CMap.
     to_unicode: HashMap<u16, String>,
-    /// 페이지 리소스 키 ("F0" …).
+    /// Page resource key ("F0" …).
     res_name: String,
-    /// /BaseFont 값 (서브셋이면 "ABCDEF+F0").
+    /// /BaseFont value ("ABCDEF+F0" if subset).
     base_font: String,
     type0_id: Ref,
     cid_id: Ref,
@@ -1112,14 +1112,14 @@ struct ImagePlan {
 }
 
 enum ImagePayload {
-    /// JPEG 원본 — DCTDecode로 그대로 임베드.
+    /// Original JPEG, embedded as-is via DCTDecode.
     Jpeg {
         bytes: Arc<Vec<u8>>,
         w: i32,
         h: i32,
         gray: bool,
     },
-    /// 디코드된 RGB(+선택적 알파 SMask), FlateDecode.
+    /// Decoded RGB (+ optional alpha SMask), FlateDecode.
     Raw {
         rgb_z: Vec<u8>,
         alpha_z: Option<Vec<u8>>,
@@ -1156,7 +1156,7 @@ fn emit_image_xobject(
 /// Nonzero brightness or contrast bypasses the DCTDecode fast path so the
 /// pixel adjustment can be applied.
 fn decode_image(data: &Arc<Vec<u8>>, brightness: i8, contrast: i8) -> Option<ImagePayload> {
-    // JPEG 빠른 경로: 회색/RGB는 원본을 DCTDecode로 그대로. (CMYK·파싱 실패는 디코드 경로로)
+    // JPEG fast path: gray/RGB embed the original via DCTDecode (CMYK and parse failures take the decode path).
     if brightness == 0
         && contrast == 0
         && data.len() >= 2
@@ -1196,22 +1196,22 @@ fn decode_image(data: &Arc<Vec<u8>>, brightness: i8, contrast: i8) -> Option<Ima
     })
 }
 
-/// JPEG SOF 마커에서 (가로, 세로, 성분 수)를 읽는다.
+/// Reads (width, height, component count) from a JPEG SOF marker.
 fn jpeg_info(data: &[u8]) -> Option<(u32, u32, u8)> {
-    let mut i = 2; // SOI(FFD8) 건너뜀
+    let mut i = 2; // skip SOI(FFD8)
     while i + 9 < data.len() {
         if data[i] != 0xFF {
             i += 1;
             continue;
         }
         let marker = data[i + 1];
-        // 길이 없는 standalone 마커.
+        // Standalone marker without a length.
         if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
             i += 2;
             continue;
         }
         let len = ((data[i + 2] as usize) << 8) | data[i + 3] as usize;
-        // SOF: C0–CF (단 C4=DHT, C8=JPG, CC=DAC 제외).
+        // SOF: C0–CF (except C4=DHT, C8=JPG, CC=DAC).
         if (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
             let h = ((data[i + 5] as u32) << 8) | data[i + 6] as u32;
             let w = ((data[i + 7] as u32) << 8) | data[i + 8] as u32;
