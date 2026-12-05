@@ -552,6 +552,7 @@ mod tests {
             &b_path,
             CompareFormat::Json,
             PasswordArgs::default(),
+            &OutputPolicy::new(hwp_cli::terminal_output::Color::Never, true, true),
         )
         .unwrap();
         assert_eq!(outcome, CompareOutcome::Different);
