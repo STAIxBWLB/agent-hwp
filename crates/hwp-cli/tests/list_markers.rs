@@ -1,11 +1,12 @@
 //! Ordered-list preservation at the compose/convert boundaries (#486).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -206,7 +207,7 @@ fn mcp_convert_returns_numbering_substitution_in_its_warning_contract() {
     let dir = workspace("mcp-convert");
     let input = compose_hwpx(&dir);
     let output = dir.join("converted.hwp");
-    let mut child = hwp()
+    let child = hwp()
         .args(["mcp", "--root"])
         .arg(&*dir)
         .stdin(Stdio::piped())
@@ -214,17 +215,17 @@ fn mcp_convert_returns_numbering_substitution_in_its_warning_contract() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut requests = String::new();
     {
-        let mut stdin = child.stdin.take().unwrap();
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"list-marker-regression","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hwp_convert","arguments":{"input":input,"output":output}}}),
         ] {
-            writeln!(stdin, "{message}").unwrap();
+            requests.push_str(&format!("{message}\n"));
         }
     }
-    let run = child.wait_with_output().unwrap();
+    let run = child_io::feed_and_wait(child, requests);
     assert!(
         run.status.success(),
         "{}",

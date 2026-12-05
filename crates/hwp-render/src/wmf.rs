@@ -71,13 +71,14 @@ const PLACEHOLDER_MAGENTA: u32 = 0x00FF_00FF;
 pub enum WmfOutcome {
     Drawn,
     Placeholder,
-    /// Nothing was emitted, so the caller must fall back to the existing raster path (`Item::Image`)
-    /// (currently only the degenerate case where the crop does not overlap the window at all).
+    /// Nothing was emitted, so the caller must fall back to the existing raster path
+    /// (`Item::Image`) (currently only the degenerate case where the crop does not overlap the
+    /// window at all).
     Fallback,
 }
 
-/// Detects WMF bytes. To avoid clashing with PNG/JPEG/BMP/GIF magic, it checks the standard header's
-/// type/headerSize/version/declared size (conservative).
+/// Detects WMF bytes. To avoid clashing with PNG/JPEG/BMP/GIF magic, it checks the standard
+/// header's type/headerSize/version/declared size (conservative).
 pub fn is_wmf(data: &[u8]) -> bool {
     const PLACEABLE_MAGIC: [u8; 4] = 0x9AC6_CDD7u32.to_le_bytes();
     let hdr = if data.starts_with(&PLACEABLE_MAGIC) {
@@ -103,11 +104,11 @@ pub fn is_wmf(data: &[u8]) -> bool {
         && size_words * 2 <= hdr.len()
 }
 
-/// Interprets a WMF stream and emits display items inside the target box (x, y, w, h) in pt.
-/// `crop` is (left, top, right, bottom) in source image HWPUNIT (96dpi: px×75).
-/// It is converted to window logical coordinates (px=HWPUNIT/75) and the visible area intersected with the window fills the target
-/// box (same meaning as the raster crop path). `None` maps the whole
-/// window. If the crop does not overlap the window, [`WmfOutcome::Fallback`].
+/// Interprets a WMF stream and emits display items inside the target box (x, y, w, h) in pt. `crop`
+/// is (left, top, right, bottom) in source image HWPUNIT (96dpi: px×75). It is converted to window
+/// logical coordinates (px=HWPUNIT/75) and the visible area intersected with the window fills the
+/// target box (same meaning as the raster crop path). `None` maps the whole window. If the crop
+/// does not overlap the window, [`WmfOutcome::Fallback`].
 #[allow(clippy::too_many_arguments)]
 pub fn draw_wmf(
     data: &[u8],
@@ -335,7 +336,7 @@ impl Interpreter<'_> {
     fn record(&mut self, func: u16, p: &[u8]) -> PResult<()> {
         match func {
             // ── State/windowing ──
-            SET_MAP_MODE | SET_STRETCH_BLT_MODE => {} // meaningless for interpretation (MM_ANISOTROPIC measured)
+            SET_MAP_MODE | SET_STRETCH_BLT_MODE => {} // no effect here (MM_ANISOTROPIC measured)
             SET_ROP2 => {
                 // R2_COPYPEN(13) and R2_MASKPEN(9) measured. v1 always draws as COPYPEN
                 // (MASKPEN dst&pen compositing unsupported, error limited to color compositing).
@@ -347,7 +348,7 @@ impl Interpreter<'_> {
             SET_POLY_FILL_MODE => {
                 self.dc.fill_rule = match rd_u16(p, 0)? {
                     2 => FillRule::NonZero, // WINDING
-                    _ => FillRule::EvenOdd, // values other than ALTERNATE(1) also defensively even-odd
+                    _ => FillRule::EvenOdd, // non-ALTERNATE(1) values: even-odd too
                 };
             }
             SET_WINDOW_ORG => {
@@ -366,7 +367,8 @@ impl Interpreter<'_> {
             RESTORE_DC => {
                 let n = rd_i16(p, 0).unwrap_or(-1);
                 if n < 0 {
-                    // Negative=relative (measured -1, rarely -2). Empty stack is a GDI error, ignored.
+                    // Negative=relative (measured -1, rarely -2). Empty stack is a GDI error,
+                    // ignored.
                     let pops = (-i32::from(n)).min(self.stack.len() as i32);
                     for _ in 0..pops {
                         if let Some(dc) = self.stack.pop() {
@@ -549,12 +551,13 @@ impl Interpreter<'_> {
         Err(Fail::Budget)
     }
 
-    /// Visible logical area of the current DC (ox, oy, ex, ey): the window (org/ext, recorded
-    /// in (Y, X) order so X-ext is second) intersected with the crop. Negative ext uses its absolute value
-    /// (flipped windows unobserved, defensive handling). The crop is converted HWPUNIT → px (=/75) before
-    /// intersecting, and an empty intersection is Fail::NoView. With a partial crop, ink outside the area can
-    /// be drawn beyond the box since there is no clip primitive (a v1 limit of the same class
-    /// as ignoring clip records, no real impact as all corpus crops are full-extent).
+    /// Visible logical area of the current DC (ox, oy, ex, ey): the window (org/ext, recorded in
+    /// (Y, X) order so X-ext is second) intersected with the crop. Negative ext uses its absolute
+    /// value (flipped windows unobserved, defensive handling). The crop is converted HWPUNIT → px
+    /// (=/75) before intersecting, and an empty intersection is Fail::NoView. With a partial crop,
+    /// ink outside the area can be drawn beyond the box since there is no clip primitive (a v1
+    /// limit of the same class as ignoring clip records, no real impact as all corpus crops are
+    /// full-extent).
     fn view(&self) -> PResult<(f64, f64, f64, f64)> {
         let (ex, ey) = self.dc.win_ext;
         if ex == 0 || ey == 0 {
@@ -724,7 +727,8 @@ impl Interpreter<'_> {
         let str_off = if has_rect { 16 } else { 8 };
         let bytes = p.get(str_off..str_off + count).ok_or(Fail::Invalid)?;
         // The string is padded to even length and may be followed by a dx i16 array. dx (per-glyph
-        // positions) is ignored in v1 and replaced by shaping advances (minor spacing error possible).
+        // positions) is ignored in v1 and replaced by shaping advances (minor spacing error
+        // possible).
         let (text, _, _) = encoding_rs::EUC_KR.decode(bytes);
         if text.is_empty() {
             return Ok(());
@@ -755,7 +759,8 @@ impl Interpreter<'_> {
             }
         }
         let font = self.dc.font.clone().unwrap_or(WmfFont {
-            // No font selected: fallback path with no name, about 10pt, instead of the GDI stock font.
+            // No font selected: fallback path with no name, about 10pt, instead of the GDI stock
+            // font.
             height: 0,
             bold: false,
             italic: false,
@@ -817,7 +822,7 @@ impl Interpreter<'_> {
     /// - SRCCOPY: opaque blit.
     /// - SRCPAINT(1bpp): dst|src, covers with the color only where src is white
     ///   → exactly equivalent to bright pixel=opaque, dark pixel=transparent alpha.
-    /// - SRCAND: dst&src, white pixels keep dst (transparent), others are covered with the src color
+    /// - SRCAND: dst&src, white pixels keep dst (transparent), others take the src color
     ///   (approximation: exact when dst is white, otherwise may differ from a channel AND).
     fn dib_stretch_blit(&mut self, p: &[u8]) -> PResult<()> {
         let rop = rd_u32(p, 0)?;
@@ -844,7 +849,8 @@ impl Interpreter<'_> {
         let mut img = match decode_dib(dib) {
             Ok(img) => img,
             Err(DibFail::Unsupported) => {
-                // Unobserved combos such as compression (RLE) or unsupported bpp: skip only this blit.
+                // Unobserved combos such as compression (RLE) or unsupported bpp: skip only this
+                // blit.
                 self.unsupported(DIB_STRETCH_BLT);
                 return Ok(());
             }
@@ -913,7 +919,8 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// On corruption or limit overflow, the whole image box goes magenta, same rule as the backend placeholder.
+    /// On corruption or limit overflow, the whole image box goes magenta, same rule as the backend
+    /// placeholder.
     fn placeholder(&mut self, code: RenderIssueCode, detail: &[u8]) {
         self.warnings.push(code, detail);
         if !self.warnings.charge_display_items(1) {
@@ -1006,8 +1013,8 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
     }
     let stride = (u64::from(w) * u64::from(bpp)).div_ceil(32) * 4;
     let img_bytes = (stride * u64::from(h)) as usize;
-    // Pixels are always the last img_bytes of the stream. This covers writers that truncate the palette
-    // (measured paletteless 1bpp) and normal writers with the same formula.
+    // Pixels are always the last img_bytes of the stream. This covers writers that truncate the
+    // palette (measured paletteless 1bpp) and normal writers with the same formula.
     let Some(px_off) = dib.len().checked_sub(img_bytes) else {
         return Err(DibFail::Invalid);
     };
@@ -1072,12 +1079,12 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
 
 /// Dither density of a mono pattern brush → solid approximation (density-blend).
 ///
-/// An 8x8 1bpp dither reads as a flat tint at output resolution, so the 1-bit ratio is used as density
-/// to blend fg/bg per channel into a `Fill::Solid`. GDI realizes mono pattern colors not from the DIB
-/// palette but from the DC's text color (1-bit) and bk color (0-bit) at creation time.
+/// An 8x8 1bpp dither reads as a flat tint at output resolution, so the 1-bit ratio is used as
+/// density to blend fg/bg per channel into a `Fill::Solid`. GDI realizes mono pattern colors not
+/// from the DIB palette but from the DC's text color (1-bit) and bk color (0-bit) at creation time.
 /// (If the bk mode is TRANSPARENT at fill time the 0-bits should show through, but v1 ignores that
-/// nuance and uses the blended solid as is.) Returns None if not the expected shape (8x8 1bpp BI_RGB),
-/// and the caller bounded-skips with a typed omission.
+/// nuance and uses the blended solid as is.) Returns None if not the expected shape (8x8 1bpp
+/// BI_RGB), and the caller bounded-skips with a typed omission.
 fn pattern_density_blend(dib: &[u8], dc: &Dc) -> Option<u32> {
     if dib.len() < 72 {
         return None;
@@ -1093,7 +1100,8 @@ fn pattern_density_blend(dib: &[u8], dc: &Dc) -> Option<u32> {
     if w != 8 || h.unsigned_abs() != 8 || planes != 1 || bpp != 1 || compression != 0 {
         return None;
     }
-    // Pixels are the last 32B of the stream (stride 4B × 8 rows), same end-based offset as decode_dib.
+    // Pixels are the last 32B of the stream (stride 4B × 8 rows), same end-based offset as
+    // decode_dib.
     let px = &dib[dib.len() - 32..];
     let bits: u32 = px.iter().map(|b| b.count_ones()).sum();
     let (fg, bg) = (dc.text_color, dc.bk_color);
@@ -1552,7 +1560,8 @@ mod tests {
     fn truncated_stream_is_placeholder() {
         let mut data = Builder::new().finish();
         data.truncate(data.len() - 10); // truncate EOF and part of a record
-        // Also check a variant that only inflates the size, so the last complete record stays within the declared size.
+        // Also check a variant that only inflates the size, so the last complete record stays
+        // within the declared size.
         let (ctx, outcome) = draw(&data);
         assert_eq!(outcome, WmfOutcome::Placeholder);
         assert_eq!(ctx.page.items.len(), 1);

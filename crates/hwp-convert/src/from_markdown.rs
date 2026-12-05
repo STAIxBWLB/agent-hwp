@@ -1878,7 +1878,8 @@ fn remap_para_ids(para: &mut Paragraph, ps_off: u16, cs_off: u16) {
                         remap_para_ids(p, ps_off, cs_off);
                     }
                 }
-                // ID 재매핑으로 개체 안 문단의 모양 참조가 바뀐다 — 원문 XML은 stale.
+                // ID remapping changes the shape references of paragraphs inside the object, so the
+                // raw XML is stale.
                 g.hwpx_raw_xml = None;
             }
             _ => {}

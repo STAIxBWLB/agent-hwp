@@ -4,6 +4,9 @@ use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "common/child_io.rs"]
+mod child_io;
+
 use aes::cipher::{
     Block, BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit, block_padding::NoPadding,
 };
@@ -119,18 +122,17 @@ fn refusal(stderr: &[u8]) -> String {
 }
 
 fn stdin_bytes(mut command: Command, bytes: &[u8]) -> Output {
-    let mut child = command
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
-    child.wait_with_output().unwrap()
+    child_io::feed_and_wait(child, bytes.to_vec())
 }
 
 fn mcp_calls(root: &Path, requests: &[Value]) -> Vec<Value> {
-    let mut child = hwp()
+    let child = hwp()
         .arg("mcp")
         .arg("--root")
         .arg(root)
@@ -144,13 +146,7 @@ fn mcp_calls(root: &Path, requests: &[Value]) -> Vec<Value> {
         input.push_str(&request.to_string());
         input.push('\n');
     }
-    child
-        .stdin
-        .take()
-        .expect("MCP stdin")
-        .write_all(input.as_bytes())
-        .expect("write MCP requests");
-    let output = child.wait_with_output().expect("wait for MCP server");
+    let output = child_io::feed_and_wait(child, input);
     assert!(
         output.status.success(),
         "MCP server must finish cleanly: {}",
