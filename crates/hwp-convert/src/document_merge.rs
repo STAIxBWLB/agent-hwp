@@ -262,16 +262,51 @@ fn shift_id(id: &mut u16, offset: u16) -> Result<(), String> {
 /// (bytes 71..73, 한글문서파일형식 5.0 §4.3.9.4), so the saved record names the same item as the
 /// shifted `BinRef::Id` (#701). The HWP5 writer keeps that record as read, so without this the
 /// merged picture still names the first input's image. The reader derives `BinRef::Id` from
-/// these bytes, so the modeled reference is the authority; every other byte is kept.
-fn retarget_raw_picture_bin_item(records: &mut [hwp_model::OpaqueRecord], to: u16) {
+/// these bytes, so the modeled reference is the authority; every other byte is kept. A picture
+/// record too short to hold the field cannot be retargeted, so the merge refuses.
+fn retarget_raw_picture_bin_item(
+    records: &mut [hwp_model::OpaqueRecord],
+    to: u16,
+) -> Result<(), String> {
     for record in records {
-        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG
-            && let Some(field) = record.data.get_mut(71..73)
-        {
+        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG {
+            let field = record
+                .data
+                .get_mut(71..73)
+                .ok_or_else(short_picture_record)?;
             field.copy_from_slice(&to.to_le_bytes());
         }
-        retarget_raw_picture_bin_item(&mut record.children, to);
+        retarget_raw_picture_bin_item(&mut record.children, to)?;
     }
+    Ok(())
+}
+
+/// Shifts the BinItem ID of every SHAPE_COMPONENT_PICTURE record in a raw-backed control's
+/// record tree by `offset` (#701). HWP5 text boxes, shape captions, headers and footers are
+/// written from `GenericControl::raw_children` verbatim, so a picture in their paragraph lists
+/// is saved from these records, not from the modeled `Picture`. Every ID in one input refers to
+/// that input's BIN_DATA table, which the merge appends at `offset`.
+fn shift_raw_picture_bin_items(
+    records: &mut [hwp_model::OpaqueRecord],
+    offset: u16,
+) -> Result<(), String> {
+    for record in records {
+        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG {
+            let field = record
+                .data
+                .get_mut(71..73)
+                .ok_or_else(short_picture_record)?;
+            let mut id = u16::from_le_bytes([field[0], field[1]]);
+            shift_id(&mut id, offset)?;
+            field.copy_from_slice(&id.to_le_bytes());
+        }
+        shift_raw_picture_bin_items(&mut record.children, offset)?;
+    }
+    Ok(())
+}
+
+fn short_picture_record() -> String {
+    "그림 레코드가 짧아 BinData 참조를 옮길 수 없어 병합할 수 없습니다".to_string()
 }
 
 /// u16 length of a header collection, refusing when it no longer fits the id
@@ -749,6 +784,7 @@ fn remap_paragraph(
                     return Err("두 번째 이후 입력의 원본 차트 파트를 병합할 수 없습니다. 차트 문서를 첫 번째 입력으로 지정하세요".into());
                 }
 
+                shift_raw_picture_bin_items(&mut g.raw_children, bd_off)?;
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
                         remap_paragraph(p, ps_off, cs_off, bd_off, rename)?;
@@ -773,7 +809,7 @@ fn remap_paragraph(
                     }
                     BinRef::Id(id) => {
                         shift_id(&mut id.0, bd_off)?;
-                        retarget_raw_picture_bin_item(&mut pic.extras, id.0);
+                        retarget_raw_picture_bin_item(&mut pic.extras, id.0)?;
                     }
                 }
                 if let Some(cap) = &mut pic.caption {
@@ -990,6 +1026,7 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                     return Err("두 번째 이후 입력의 원본 차트 파트를 병합할 수 없습니다. 차트 문서를 첫 번째 입력으로 지정하세요".into());
                 }
 
+                shift_raw_picture_bin_items(&mut g.raw_children, offsets.bin_data)?;
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
                         unresolvable += remap_paragraph_general(p, offsets)?;
@@ -1013,7 +1050,7 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                     }
                     BinRef::Id(id) => {
                         shift_id(&mut id.0, offsets.bin_data)?;
-                        retarget_raw_picture_bin_item(&mut pic.extras, id.0);
+                        retarget_raw_picture_bin_item(&mut pic.extras, id.0)?;
                     }
                 }
                 if let Some(cap) = &mut pic.caption {
@@ -3504,6 +3541,36 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 4, "ids stay unique");
+    }
+
+    /// #701: a picture record too short to hold its BinItem ID cannot follow a shifted
+    /// reference, so both the modeled-picture and the raw-gso retarget refuse the merge.
+    #[test]
+    fn a_short_picture_record_refuses_the_bin_item_retarget() {
+        let short = || {
+            vec![hwp_model::OpaqueRecord {
+                tag: 0x010 + 60,
+                data: Vec::new(),
+                children: vec![hwp_model::OpaqueRecord {
+                    tag: hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG,
+                    data: vec![0; 72],
+                    children: Vec::new(),
+                }],
+            }]
+        };
+        assert!(retarget_raw_picture_bin_item(&mut short(), 2).is_err());
+        assert!(shift_raw_picture_bin_items(&mut short(), 1).is_err());
+        let mut full = short();
+        full[0].children[0].data = vec![0; 91];
+        full[0].children[0].data[71] = 1;
+        shift_raw_picture_bin_items(&mut full, 2).unwrap();
+        assert_eq!(
+            full[0].children[0].data[71..73],
+            [3, 0],
+            "only the item ID moves"
+        );
+        assert!(full[0].children[0].data[..71].iter().all(|&b| b == 0));
+        assert!(full[0].children[0].data[73..].iter().all(|&b| b == 0));
     }
 
     #[test]
