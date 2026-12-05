@@ -1027,13 +1027,6 @@ fn markdown_media_paths(
     }
 }
 
-/// Print warnings to stderr.
-pub(crate) fn print_warnings(warnings: &[String]) {
-    for w in warnings {
-        eprintln!("경고: {w}");
-    }
-}
-
 /// Whether the volume `path` lives on treats names that differ only in case as one name.
 ///
 /// On unix the volume is asked, because the platform does not decide it: macOS volumes are
