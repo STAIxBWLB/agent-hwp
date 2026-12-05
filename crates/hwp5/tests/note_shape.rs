@@ -206,3 +206,52 @@ fn omitted_note_children_report_no_loss() {
         "omitted children report nothing: {warnings:?}"
     );
 }
+
+#[test]
+fn omitted_auto_number_characters_are_empty() {
+    let format = r#"<hp:autoNumFormat type="ROMAN_SMALL"/>"#;
+    let (foot, end, warnings) = shapes(
+        "omitted-number-characters.hwp",
+        vec![
+            note_pr("hp:footNotePr", format, ""),
+            note_pr("hp:endNotePr", format, ""),
+        ],
+    );
+    for shape in [foot, end] {
+        assert_eq!(shape[0], 3);
+        assert_eq!(&shape[6..10], &[0; 4], "omitted characters are empty");
+    }
+    assert!(!warnings.iter().any(|w| w.contains("NotePr")));
+}
+
+#[test]
+fn default_placement_boolean_word_reports_no_loss() {
+    let (_, _, warnings) = shapes(
+        "default-placement-word.hwp",
+        vec![note_pr(
+            "hp:endNotePr",
+            "",
+            r#"<hp:placement place="END_OF_DOCUMENT" beneathText="false"/>"#,
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn omitted_placement_boolean_reports_no_loss() {
+    let (_, _, warnings) = shapes(
+        "default-placement-omitted.hwp",
+        vec![note_pr(
+            "hp:endNotePr",
+            "",
+            r#"<hp:placement place="END_OF_DOCUMENT"/>"#,
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}

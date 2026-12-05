@@ -3602,9 +3602,7 @@ fn hwpx_note_shape(
             unmapped.push("userChar".to_string());
         }
         for (name, at) in [("prefixChar", 6), ("suffixChar", 8)] {
-            let Some(value) = format.get(name) else {
-                continue;
-            };
+            let value = format.get(name).map_or("", String::as_str);
             let units: Vec<u16> = value.encode_utf16().collect();
             match units.as_slice() {
                 [] => shape[at..at + 2].copy_from_slice(&0u16.to_le_bytes()),
@@ -3620,8 +3618,8 @@ fn hwpx_note_shape(
             Some(other) => unmapped.push(format!("supscript={other}")),
         }
     }
-    // Each present child is compared against its default attribute set. An omitted child
-    // carries no setting and so loses nothing.
+    // Omitted children and attributes carry no override. Compare only supplied attributes
+    // to their defaults, accepting both lexical forms of placement's boolean.
     let defaults = HWPX_NOTE_PR_REST
         .iter()
         .find(|(name, _)| *name == element)
@@ -3629,9 +3627,19 @@ fn hwpx_note_shape(
         .map(|(_, children)| children)
         .unwrap_or_default();
     for (name, attrs) in children.iter().filter(|(name, _)| name != "autoNumFormat") {
-        let matches = defaults
-            .iter()
-            .any(|(d_name, d_attrs)| d_name == name && d_attrs == attrs);
+        let matches = defaults.iter().any(|(default_name, default_attrs)| {
+            default_name == name
+                && attrs.iter().all(|(key, value)| {
+                    let value = match (name.as_str(), key.as_str(), value.as_str()) {
+                        ("placement", "beneathText", "false") => "0",
+                        ("placement", "beneathText", "true") => "1",
+                        (_, _, value) => value,
+                    };
+                    default_attrs
+                        .get(key)
+                        .is_some_and(|default| default == value)
+                })
+        });
         if !matches && !unmapped.contains(name) {
             unmapped.push(name.clone());
         }
