@@ -615,7 +615,11 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
                 let bytes = package
                     .read_entry_bounded(&entry.name, redact::MAX_SWEEP_BYTES)
                     .map_err(|_| unreadable())?;
-                let xml = entry.name.ends_with(".xml") || entry.name.ends_with(".hpf");
+                let xml = entry.name.rsplit_once('.').is_some_and(|(_, extension)| {
+                    ["xml", "hpf", "rdf"]
+                        .iter()
+                        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+                });
                 blobs.push(if xml {
                     xml_text(&bytes).map_err(|_| unreadable())?
                 } else {
