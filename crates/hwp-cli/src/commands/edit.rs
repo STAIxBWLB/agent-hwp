@@ -1719,6 +1719,9 @@ fn execute_with_policy(
     for operation in &plan.operations {
         let edits_before = edits;
         let unapplied_before = unapplied.len();
+        // Label requests preflight could not resolve were pushed to `unapplied` before this loop;
+        // they count toward the operation that carried them (#785).
+        let mut preflight_missed = 0usize;
         if let Some(policy) = policy {
             policy.operation_status(Marker::Pending, operation.flag());
         }
@@ -1770,6 +1773,7 @@ fn execute_with_policy(
                         .next()
                         .expect("label edits are resolved during preflight");
                     let Some(resolved) = resolved else {
+                        preflight_missed += 1;
                         continue;
                     };
                     // #358: only --replace, --set-cell and earlier label edits run before this,
@@ -2363,7 +2367,7 @@ fn execute_with_policy(
         }
         if let Some(policy) = policy {
             let applied = edits - edits_before;
-            let missed = unapplied.len() - unapplied_before;
+            let missed = unapplied.len() - unapplied_before + preflight_missed;
             let marker = if missed == 0 {
                 Marker::Ok
             } else {

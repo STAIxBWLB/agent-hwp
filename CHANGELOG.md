@@ -99,6 +99,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Split an over-height floating CELL table with one cacheless, top-aligned cell of single-line
   paragraphs without list markers across pages, retaining its note anchors
   ([#689](https://github.com/STAIxBWLB/agent-hwp/issues/689)).
+- `ahwp edit --allow-partial` counts `--set-cell-by-label` requests that preflight could not
+  resolve in that operation's status line (`1 applied, 1 unapplied`, warning marker), matching
+  the skipped-edit warning instead of reporting `0 unapplied`
+  ([#785](https://github.com/STAIxBWLB/agent-hwp/pull/785)).
 
 ## [2.4.0]
 
