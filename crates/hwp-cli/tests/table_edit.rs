@@ -717,7 +717,7 @@ fn replace_fast_path_preserves_package() {
     let src = fixture();
     let out = tmp("replace_fast.hwpx");
     let r = hwp()
-        .arg("edit")
+        .args(["--lang", "ko", "edit"])
         .arg(&src)
         .arg("-o")
         .arg(&out)

@@ -499,41 +499,6 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
             "redact: {outcome}. --report 경로를 확인하세요: {error:#}"
         ))
     })?;
-    let total: usize = outcome.counts().values().sum();
-    if let Some(metadata) = metadata.borrow().as_ref() {
-        eprintln!(
-            "redact 문서 정보: {}개 항목 삭제, {}건 마스킹",
-            metadata.cleared.len(),
-            metadata
-                .masked
-                .values()
-                .flat_map(BTreeMap::values)
-                .sum::<usize>()
-        );
-    }
-    if !content {
-        let done = if request.dry_run {
-            "redact dry-run: 본문은 검사하지 않음 (출력 파일은 게시하지 않음)".to_string()
-        } else {
-            format!(
-                "redact 완료: 본문은 검사하거나 바꾸지 않음 → {}",
-                request.output.display()
-            )
-        };
-        eprintln!("{done}");
-    } else if is_clean() && !request.dry_run {
-        eprintln!(
-            "redact 완료: 검출된 개인정보가 없어 검증된 사본을 게시했습니다 → {}",
-            request.output.display()
-        );
-    } else if request.dry_run {
-        eprintln!("redact dry-run: {total}건 검출 (출력 파일은 게시하지 않음)");
-    } else {
-        eprintln!(
-            "redact 완료: {total}건 마스킹 → {}",
-            request.output.display()
-        );
-    }
     Ok(report)
 }
 
@@ -549,8 +514,56 @@ impl std::fmt::Display for ProtectionRefusal {
 impl std::error::Error for ProtectionRefusal {}
 
 /// CLI entry.
-pub fn run(request: &RedactRequest<'_>) -> anyhow::Result<()> {
-    execute(request).map(|_| ())
+pub fn run(
+    request: &RedactRequest<'_>,
+    output: &hwp_cli::terminal_output::OutputPolicy,
+) -> anyhow::Result<()> {
+    use hwp_cli::i18n::{Lang, ReportLabel as Label};
+
+    let report = execute(request)?;
+    let total = report["total"].as_u64().unwrap_or(0);
+    let raw = report["raw_record_hits"].as_u64().unwrap_or(0);
+    let cleared = report["metadata"]["cleared"].as_array().map_or(0, Vec::len);
+    let masked: u64 = report["metadata"]["masked"]
+        .as_object()
+        .into_iter()
+        .flat_map(|props| props.values())
+        .filter_map(Value::as_object)
+        .flat_map(|counts| counts.values())
+        .filter_map(Value::as_u64)
+        .sum();
+    let lang = output.language();
+    if request.metadata != MetadataMode::Off {
+        let detail = match lang {
+            Lang::En => format!("{cleared} cleared properties, {masked} masked values"),
+            Lang::Ko => format!("{}개 속성 삭제, {}건 마스킹", cleared, masked),
+        };
+        output.diagnostic(Label::RedactionMetadata, &detail);
+    }
+
+    let detail = match (
+        lang,
+        request.metadata == MetadataMode::Only,
+        request.dry_run,
+        total + raw + masked + cleared as u64,
+    ) {
+        (Lang::En, true, true, _) => "Metadata-only dry run completed".to_owned(),
+        (Lang::Ko, true, true, _) => "문서 정보 전용 사전 검사 완료".to_owned(),
+        (Lang::En, true, false, _) => "Completed metadata-only redaction".to_owned(),
+        (Lang::Ko, true, false, _) => "문서 정보 가리기 완료".to_owned(),
+        (Lang::En, false, true, _) => format!("Dry run found {total} matches"),
+        (Lang::Ko, false, true, _) => format!("사전 검사에서 {total}건 검출"),
+        (Lang::En, false, false, 0) => "Published a verified copy".to_owned(),
+        (Lang::Ko, false, false, 0) => "검증된 사본 게시 완료".to_owned(),
+        (Lang::En, false, false, _) => format!("Masked {total} matches"),
+        (Lang::Ko, false, false, _) => format!("{total}건 마스킹 완료"),
+    };
+    if request.dry_run {
+        output.diagnostic(Label::Redaction, &detail);
+    } else {
+        output.confirmation(&format!("{detail}: {}", request.output.display()))?;
+    }
+    Ok(())
 }
 
 fn ext(format: FileFormat) -> &'static str {

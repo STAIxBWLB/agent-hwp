@@ -3,6 +3,9 @@
 //! PNG/JPEG/WebP/SVG are written one file per page (out-1.png ...), PDF as a single multi-page
 //! file.
 
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
+use hwp_cli::terminal_output::OutputPolicy;
+
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -85,6 +88,7 @@ pub fn run_with_password(
     report_path: Option<&Path>,
     layout_path: Option<&Path>,
     password_args: PasswordArgs,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let password = resolve_password_args(password_args, input)?;
     run_with_report_with_options(
@@ -99,6 +103,7 @@ pub fn run_with_password(
         &LoadOptions {
             password: password.as_ref(),
         },
+        policy,
     )
 }
 
@@ -113,6 +118,7 @@ fn run_with_report_with_options(
     report_path: Option<&Path>,
     layout_path: Option<&Path>,
     options: &LoadOptions<'_>,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let dpi = validated_dpi(dpi)?;
     let format = format.unwrap_or_else(|| infer_format(output));
@@ -124,7 +130,7 @@ fn run_with_report_with_options(
             anyhow::bail!("렌더 입력이 문서 로드 중 바뀌었습니다");
         }
     }
-    // Without --font-dir, load the bundled Hamchorom fonts (HWP_FONT_DIR/fonts) by default.
+    // Use --font-dir if given, otherwise HWP_FONT_DIR or, if unset, ./fonts.
     let opts = hwp_render::RenderOptions {
         dpi,
         font_dirs: crate::commands::convert::resolve_font_dirs(font_dirs),
@@ -135,7 +141,7 @@ fn run_with_report_with_options(
             let total = hwp_render::count_pages(&doc, &opts);
             let selected = parse_pages(pages_spec, total)?;
             let result = hwp_render::render_document_pages(&doc, &opts, Some(&selected))?;
-            report(&result.report);
+            report(&result.report, policy);
             let multi = selected.len() > 1;
             let mut outputs = Vec::with_capacity(selected.len());
             let mut dimensions = Vec::with_capacity(selected.len());
@@ -172,10 +178,15 @@ fn run_with_report_with_options(
             }
             publish_render_set(&outputs, input)?;
             for (path, width, height) in dimensions {
-                eprintln!("저장: {} ({}×{}px)", path.display(), width, height);
+                let label = Label::RenderedOutput.text(policy.language());
+                policy.confirmation(&format!(
+                    "{label}: {} ({width} x {height} px)",
+                    path.display()
+                ))?;
             }
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
+                policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
                 write_report(
@@ -191,11 +202,12 @@ fn run_with_report_with_options(
                     result.diagnostics.font_resolution_complete,
                     result.report,
                 )?;
+                policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
         }
         RenderFormat::Svg => {
             let result = hwp_render::render_document_svg(&doc, &opts);
-            report(&result.report);
+            report(&result.report, policy);
             let total_pages = result.pages.len();
             let selected = parse_pages(pages_spec, total_pages)?;
             let multi = selected.len() > 1;
@@ -230,10 +242,12 @@ fn run_with_report_with_options(
             publish_render_set(&outputs, input)?;
             for &page_no in &selected {
                 let path = page_path(output, page_no, multi);
-                eprintln!("저장: {}", path.display());
+                let label = Label::RenderedOutput.text(policy.language());
+                policy.confirmation(&format!("{label}: {}", path.display()))?;
             }
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
+                policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
                 write_report(
@@ -249,6 +263,7 @@ fn run_with_report_with_options(
                     result.font_resolution_complete,
                     result.report,
                 )?;
+                policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
         }
         RenderFormat::Pdf => {
@@ -256,7 +271,7 @@ fn run_with_report_with_options(
             let total = hwp_render::count_pages(&doc, &opts);
             let selected = parse_pages(pages_spec, total)?;
             let result = hwp_render::render_document_pdf(&doc, &opts, Some(&selected))?;
-            report(&result.report);
+            report(&result.report, policy);
             if let Some(report_path) = report_path {
                 ensure_report_destination(
                     report_path,
@@ -274,14 +289,17 @@ fn run_with_report_with_options(
                 )?;
             }
             write_render_bytes(output, input, &result.data)?;
-            eprintln!(
-                "저장: {} ({}쪽, {} bytes)",
-                output.display(),
-                selected.len(),
-                result.data.len()
-            );
+            let label = Label::RenderedOutput.text(policy.language());
+            let pages = selected.len();
+            let bytes = result.data.len();
+            let detail = match policy.language() {
+                Lang::En => format!("{pages} pages, {bytes} bytes"),
+                Lang::Ko => format!("{pages}쪽, {bytes}바이트"),
+            };
+            policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
+                policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
                 write_report(
@@ -295,6 +313,7 @@ fn run_with_report_with_options(
                     result.font_resolution_complete,
                     result.report,
                 )?;
+                policy.diagnostic(Label::RenderReport, &report_path.display().to_string());
             }
         }
     }
@@ -470,7 +489,6 @@ fn write_report(
             Ok(())
         },
     )?;
-    eprintln!("렌더 보고서 저장: {}", report_path.display());
     Ok(())
 }
 
@@ -527,7 +545,6 @@ fn write_layout(
             Ok(())
         },
     )?;
-    eprintln!("레이아웃 JSON 저장: {}", layout_path.display());
     Ok(())
 }
 
@@ -682,24 +699,38 @@ fn encode_raster(pixmap: &tiny_skia::Pixmap, format: RenderFormat) -> anyhow::Re
     }
 }
 
-fn report(report: &hwp_render::RenderIssueReport) {
-    for issue in report.info.iter().chain(&report.issues) {
-        eprintln!("렌더: {issue}");
+fn report(report: &hwp_render::RenderIssueReport, policy: &OutputPolicy) {
+    for issue in &report.info {
+        policy.diagnostic(Label::RenderDiagnostics, &issue.to_string());
+    }
+    for issue in &report.issues {
+        policy.warning(Label::RenderDiagnostics, &issue.to_string());
     }
     let coverage = report.font_coverage();
     if coverage.matched > 0 || !coverage.substitution_free() {
-        eprintln!(
-            "렌더: 글꼴 커버리지 matched={} substituted={} missing={} subset_fallback={}",
+        let detail = format!(
+            "matched={} substituted={} missing={} subset_fallback={}",
             coverage.matched, coverage.substituted, coverage.missing, coverage.subset_fallback
         );
+        policy.diagnostic(Label::FontCoverage, &detail);
     }
     if !coverage.substitution_free() {
-        eprintln!(
-            "렌더: 글꼴 대체/실패 발생 — 이 출력으로 잰 parity 수치는 발행할 수 없습니다(F1 게이트)"
-        );
+        let message = match policy.language() {
+            Lang::En => {
+                "Font substitution or resolution failure. Use matching fonts before publishing parity results (F1 gate)."
+            }
+            Lang::Ko => {
+                "글꼴 대체 또는 해결 실패가 발생했습니다. 일치하는 글꼴로 다시 렌더한 뒤 패리티 결과를 게시하세요(F1 게이트)."
+            }
+        };
+        policy.warning(Label::FontCoverage, message);
     }
     if !report.complete {
-        eprintln!("렌더: issue accumulator incomplete");
+        let message = match policy.language() {
+            Lang::En => "The render issue log is incomplete",
+            Lang::Ko => "렌더 진단 기록이 불완전합니다",
+        };
+        policy.warning(Label::RenderDiagnostics, message);
     }
 }
 

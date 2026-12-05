@@ -7,6 +7,8 @@ use anstyle::{AnsiColor, Style};
 use clap::ValueEnum;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+use crate::i18n::{Lang, ReportLabel};
+
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum Color {
     #[default]
@@ -84,7 +86,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Marker {
     Ok,
     Fail,
@@ -121,6 +123,7 @@ impl Marker {
 /// Resolve each stream independently. Machine output overrides all other color settings.
 pub struct OutputPolicy {
     ascii: bool,
+    lang: Lang,
     columns: Option<usize>,
     stdout: ColorChoice,
     stderr: ColorChoice,
@@ -141,6 +144,7 @@ impl OutputPolicy {
         };
         Self {
             ascii: ascii_markers(ascii, env),
+            lang: Lang::En,
             columns: env("COLUMNS")
                 .and_then(|value| value.parse::<usize>().ok())
                 .filter(|&width| width >= 16)
@@ -149,6 +153,102 @@ impl OutputPolicy {
             stderr: choice(stderr_tty),
             stderr_tty,
         }
+    }
+
+    pub fn with_language(mut self, lang: Lang) -> Self {
+        self.lang = lang;
+        self
+    }
+
+    pub fn language(&self) -> Lang {
+        self.lang
+    }
+
+    pub fn report_table<const N: usize>(
+        &self,
+        title: ReportLabel,
+        labels: [ReportLabel; N],
+        flexible: usize,
+        rows: Vec<[String; N]>,
+    ) -> std::io::Result<()> {
+        let header = Role::Header.style();
+        let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        let title = title.text(self.lang);
+        writeln!(stream, "{header}{title}{header:#}")?;
+        if rows.is_empty() {
+            let marker = Marker::Absent.text(self.ascii);
+            return writeln!(
+                stream,
+                "  {marker:2} {}",
+                ReportLabel::Empty.text(self.lang)
+            );
+        }
+        let section = Role::Section.style();
+        let marker = Marker::Section.text(self.ascii);
+        let label = ReportLabel::Results.text(self.lang);
+        writeln!(
+            stream,
+            "\n{section}{marker} {label} ({}){section:#}",
+            rows.len()
+        )?;
+
+        let headings = labels.map(|label| label.text(self.lang));
+        let mut widths = headings.map(|heading| heading.width());
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|row| row.map(|cell| printable(&cell)))
+            .collect();
+        for row in &rows {
+            for (column, text) in row.iter().enumerate() {
+                widths[column] = widths[column].max(text.width().min(32));
+            }
+        }
+        for (column, width) in widths.iter_mut().enumerate() {
+            if column != flexible
+                && rows
+                    .iter()
+                    .all(|row| row[column].is_empty() || row[column] == "-")
+            {
+                *width = 0;
+            }
+        }
+        let visible = widths.iter().filter(|&&width| width > 0).count();
+        let desired = rows
+            .iter()
+            .map(|row| row[flexible].width())
+            .max()
+            .unwrap_or(0)
+            .max(headings[flexible].width());
+        let budget = self.columns.map_or(usize::MAX, |columns| {
+            columns.saturating_sub(2 * (visible - 1))
+        });
+        while widths.iter().sum::<usize>() > budget {
+            let Some(column) = (0..N).filter(|&c| widths[c] > 1).max_by_key(|&c| widths[c]) else {
+                break;
+            };
+            widths[column] -= 1;
+        }
+        let fixed = (0..N)
+            .filter(|&column| column != flexible)
+            .map(|column| widths[column])
+            .sum();
+        widths[flexible] = budget.saturating_sub(fixed).min(desired).max(1);
+        table_line(&mut stream, headings, &widths, Role::Key.style())?;
+        for row in rows {
+            let value = row[flexible].as_str();
+            let mut parts = chunks(value, widths[flexible]);
+            let mut cells = row
+                .each_ref()
+                .map(|text| if text.is_empty() { "-" } else { text.as_str() });
+            cells[flexible] = parts.next().unwrap_or("-");
+            table_line(&mut stream, cells, &widths, Role::Value.style())?;
+            for part in parts {
+                let mut cells = [""; N];
+                cells[flexible] = part;
+                table_line(&mut stream, cells, &widths, Role::Value.style())?;
+            }
+        }
+        Ok(())
     }
 
     pub fn report_row(
@@ -167,12 +267,179 @@ impl OutputPolicy {
         writeln!(stream, "{style}{label}{style:#}{value}")
     }
 
-    pub fn section(&self, name: &str, count: usize) -> std::io::Result<()> {
-        let marker = Marker::Section.text(self.ascii);
+    pub fn report_facts(
+        &self,
+        title: ReportLabel,
+        facts: &[(ReportLabel, String)],
+    ) -> std::io::Result<()> {
+        self.report_row(Role::Header, title.text(self.lang), format_args!(""))?;
+        self.fact_lines(facts)
+    }
+
+    pub fn group_facts(
+        &self,
+        title: ReportLabel,
+        facts: &[(ReportLabel, String)],
+    ) -> std::io::Result<()> {
+        self.report_row(Role::Value, "", format_args!(""))?;
+        let marker = self.marker(Marker::Section);
         self.report_row(
             Role::Section,
-            &format!("{marker} {name}:"),
-            format_args!(" {count}개"),
+            &format!("{marker} {}", title.text(self.lang)),
+            format_args!(""),
+        )?;
+        self.fact_lines(facts)
+    }
+
+    pub fn marker(&self, marker: Marker) -> &'static str {
+        marker.text(self.ascii)
+    }
+
+    pub fn check_report(
+        &self,
+        title: ReportLabel,
+        facts: &[(ReportLabel, String)],
+        findings: &[(Marker, String)],
+    ) -> std::io::Result<()> {
+        self.report_facts(title, facts)?;
+        if findings.is_empty() {
+            self.confirmation(ReportLabel::Clean.text(self.lang))?;
+        } else {
+            self.section(ReportLabel::Findings, findings.len())?;
+            for (marker, finding) in findings {
+                let (glyph, ascii, role) = marker.parts();
+                let symbol = if self.ascii { ascii } else { glyph };
+                let label = if *marker == Marker::Fail {
+                    ReportLabel::Error
+                } else {
+                    ReportLabel::Warning
+                };
+                let label = label.text(self.lang);
+                let prefix = format!("  {symbol:2} {label}: ");
+                let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+                let style = role.style();
+                let value = printable(finding);
+                let width = self.columns.map_or(usize::MAX, |columns| {
+                    columns.saturating_sub(prefix.width()).max(1)
+                });
+                let mut lines = chunks(&value, width);
+                writeln!(
+                    stream,
+                    "{style}{prefix}{style:#}{}",
+                    lines.next().unwrap_or_default()
+                )?;
+                for line in lines {
+                    writeln!(stream, "{:indent$}{line}", "", indent = prefix.width())?;
+                }
+            }
+        }
+        let errors = findings
+            .iter()
+            .filter(|(marker, _)| *marker == Marker::Fail)
+            .count();
+        let warnings = findings.len() - errors;
+        let summary = match self.lang {
+            Lang::En => format!("{errors} errors, {warnings} warnings"),
+            Lang::Ko => format!("오류 {errors}건, 경고 {warnings}건"),
+        };
+        let label = ReportLabel::Summary.text(self.lang);
+        self.report_row(Role::Key, &format!("{label}:"), format_args!(" {summary}"))
+    }
+
+    pub fn confirmation(&self, message: &str) -> std::io::Result<()> {
+        self.report_row(
+            Role::Success,
+            self.marker(Marker::Ok),
+            format_args!(" {message}"),
+        )
+    }
+
+    pub fn operation_status(&self, marker: Marker, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let (_, _, role) = marker.parts();
+        let style = role.style();
+        let symbol = self.marker(marker);
+        let detail = diagnostic_reason(detail);
+        let _ = writeln!(stream, "  {style}{symbol:2}{style:#} {detail}");
+    }
+
+    pub fn warning(&self, label: ReportLabel, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Warning.style();
+        if self.stderr_tty {
+            let marker = self.marker(Marker::Warn);
+            let _ = write!(stream, "{style}{marker}{style:#} ");
+        }
+        let level = ReportLabel::Warning.text(self.lang);
+        let label = label.text(self.lang);
+        let detail = diagnostic_reason(detail);
+        let _ = writeln!(stream, "{style}ahwp: {level}: {label}:{style:#} {detail}");
+    }
+
+    pub fn diagnostic(&self, label: ReportLabel, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Hint.style();
+        let _ = writeln!(
+            stream,
+            "{style}ahwp: {}:{style:#} {}",
+            label.text(self.lang),
+            diagnostic_reason(detail)
+        );
+    }
+
+    /// Writes the report's document-text lines without truncating them.
+    pub fn diff_line(&self, text: &str) -> std::io::Result<()> {
+        let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        let mut prefix = "";
+        for line in text.split('\n') {
+            let line = printable(line);
+            if let Some(width) = self.columns {
+                let mut remaining = line.as_str();
+                if remaining.is_empty() {
+                    writeln!(stream)?;
+                }
+                while !remaining.is_empty() {
+                    let part = chunks(remaining, width - prefix.len())
+                        .next()
+                        .expect("nonempty line");
+                    writeln!(stream, "{prefix}{part}")?;
+                    remaining = &remaining[part.len()..];
+                    prefix = "  ";
+                }
+            } else {
+                writeln!(stream, "{prefix}{line}")?;
+            }
+            prefix = "  ";
+        }
+        Ok(())
+    }
+
+    fn fact_lines(&self, facts: &[(ReportLabel, String)]) -> std::io::Result<()> {
+        let key_width = facts
+            .iter()
+            .map(|(label, _)| label.text(self.lang).width())
+            .max()
+            .unwrap_or(0);
+        for (label, value) in facts {
+            let label = label.text(self.lang);
+            let padding = key_width - label.width() + 1;
+            self.report_row(
+                Role::Key,
+                &format!("{label}:"),
+                format_args!("{:padding$}{value}", ""),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn section(&self, label: ReportLabel, count: usize) -> std::io::Result<()> {
+        self.report_row(Role::Value, "", format_args!(""))?;
+        let marker = Marker::Section.text(self.ascii);
+        let label = label.text(self.lang);
+        self.report_row(
+            Role::Section,
+            &format!("{marker} {label}"),
+            format_args!(" ({count})"),
         )
     }
 
@@ -244,9 +511,20 @@ impl OutputPolicy {
             message.push_str(&format!("\n\n{}", target.render_usage().ansi()));
         }
         if lang == crate::i18n::Lang::Ko {
-            message = message
-                .replacen("error:", "오류:", 1)
-                .replacen("Usage:", "사용법:", 1);
+            message = message.replacen("error:", "오류:", 1);
+            let mut offset = 0;
+            for line in message.split_inclusive('\n') {
+                if anstream::adapter::strip_str(line)
+                    .to_string()
+                    .starts_with("Usage:")
+                    && let Some(start) = line.find("Usage:")
+                {
+                    let start = offset + start;
+                    message.replace_range(start..start + "Usage:".len(), "사용법:");
+                    break;
+                }
+                offset += line.len();
+            }
         }
         let _ = writeln!(stream, "{message}");
         let name = target.get_bin_name().unwrap_or("ahwp");
@@ -284,6 +562,50 @@ impl OutputPolicy {
             let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
         }
     }
+}
+
+fn table_line<const N: usize>(
+    output: &mut impl std::io::Write,
+    cells: [&str; N],
+    widths: &[usize; N],
+    style: Style,
+) -> std::io::Result<()> {
+    let last = (0..N)
+        .rfind(|&column| widths[column] > 0 && !cells[column].is_empty())
+        .unwrap_or(0);
+    for (column, cell) in cells.into_iter().enumerate().take(last + 1) {
+        if widths[column] == 0 {
+            continue;
+        }
+        let cell = shorten(cell, widths[column]);
+        write!(output, "{style}{cell}{style:#}")?;
+        if column != last {
+            let padding = widths[column].saturating_sub(cell.width()) + 2;
+            write!(output, "{:padding$}", "")?;
+        }
+    }
+    writeln!(output)
+}
+
+fn chunks(mut text: &str, width: usize) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut used = 0;
+        let mut cut = text.len();
+        for (offset, ch) in text.char_indices() {
+            let next = used + ch.width().unwrap_or(0);
+            if offset > 0 && next > width {
+                cut = offset;
+                break;
+            }
+            used = next;
+        }
+        let (part, rest) = text.split_at(cut);
+        text = rest;
+        Some(part)
+    })
 }
 
 fn diagnostic_reason(text: &str) -> String {

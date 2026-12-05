@@ -96,13 +96,19 @@ fn differing_documents_exit_one() {
     write_json_doc(&a, "첫 문단\n");
     write_json_doc(&b, "고유텍스트마커삽입됨\n");
 
-    let output = hwp().arg("compare").arg(&a).arg(&b).output().unwrap();
+    let output = hwp()
+        .args(["--lang", "en", "compare"])
+        .arg(&a)
+        .arg(&b)
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("고유텍스트마커삽입됨"),
         "stdout에 변경된 문단 텍스트가 있어야 함: {stdout}"
     );
+    assert_eq!(stdout.lines().last(), Some("Summary: Differences found"));
 }
 
 /// #223: a paragraph added inside a table cell used to print as a blank line,
@@ -118,7 +124,12 @@ fn added_cell_paragraph_prints_its_cell_and_its_text() {
     write_json_doc(&a, table);
     write_json_doc_with_cell_paragraph(&b, table, 1, 1, "○ 둘째 항목 BBB");
 
-    let output = hwp().arg("compare").arg(&a).arg(&b).output().unwrap();
+    let output = hwp()
+        .args(["--lang", "ko", "--ascii", "compare"])
+        .arg(&a)
+        .arg(&b)
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -132,7 +143,9 @@ fn added_cell_paragraph_prints_its_cell_and_its_text() {
     // The structure summary states each side's own count of paragraphs living
     // in a table cell, not a tally of the diff's own insert/delete operations.
     assert!(
-        stdout.contains("표 내부 문단 4→5 (+1)"),
+        stdout.lines().any(|line| line
+            .strip_prefix("표 내부 문단:")
+            .is_some_and(|value| value.trim() == "4->5 (+1)")),
         "stdout에 표 내부 문단 집계가 있어야 함: {stdout}"
     );
 }

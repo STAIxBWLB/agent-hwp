@@ -475,7 +475,10 @@ pub enum Cmd {
 
     /// Compare a render with a reference PNG
     ///
-    /// Compare a render against a Hancom reference PNG (offset and pixel difference)
+    /// Compare a page against a Hancom reference PNG at the same DPI.
+    /// Ink ratio measures the amount of rendered ink relative to the reference.
+    /// Position offset shows the horizontal and vertical alignment error in pixels.
+    /// Pixel difference counts pixels beyond tolerance. Mean absolute error is on a 255-point scale.
     #[command(after_help = "Examples:\n  ahwp diff report.hwp --ref reference.png")]
     Diff {
         /// Input HWP/HWPX file

@@ -223,6 +223,18 @@ class V2ContractTests(unittest.TestCase):
         self.assertEqual(fallback["unsupported"], 1)
         self.assertFalse(fallback["coverage"]["substitution_free"])
 
+        for label, incomplete in [
+            ("Font coverage", "The render issue log is incomplete"),
+            ("글꼴 커버리지", "렌더 진단 기록이 불완전합니다"),
+        ]:
+            esc = chr(27)
+            styled = parity.parse_render_stderr(
+                f"{esc}[90mahwp: {label}:{esc}[0m matched=2 substituted=1 missing=0 subset_fallback=0\n"
+                f"ahwp: warning: Render diagnostics: {incomplete}\n"
+            )
+            self.assertFalse(styled["coverage"]["substitution_free"])
+            self.assertFalse(styled["complete"])
+
         truncated = parity.normalize_render_report(
             {
                 "complete": True,

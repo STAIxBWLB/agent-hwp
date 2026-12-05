@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
+use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use serde_json::{Value, json};
 
 use crate::format::{FileFormat, detect};
@@ -59,28 +61,69 @@ pub fn validate_json(path: &Path) -> Value {
     })
 }
 
-pub fn run(path: &Path, json: bool) -> anyhow::Result<()> {
+pub fn run(path: &Path, json: bool, output: &OutputPolicy) -> anyhow::Result<()> {
     let result = validate_json(path);
     let valid = result["valid"].as_bool().unwrap_or(false);
 
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
     } else {
-        println!("파일: {}", path.display());
-        println!("포맷: {}", result["format"].as_str().unwrap_or("unknown"));
-        println!("결과: {}", if valid { "유효" } else { "오류" });
-        for e in result["errors"].as_array().into_iter().flatten() {
-            println!("  오류: {}", e.as_str().unwrap_or_default());
-        }
-        for w in result["warnings"].as_array().into_iter().flatten() {
-            println!("  경고: {}", w.as_str().unwrap_or_default());
-        }
+        let lang = output.language();
+        let status = if valid { Label::Valid } else { Label::Invalid };
+        let facts = [
+            (Label::File, path.display().to_string()),
+            (
+                Label::Format,
+                result["format"].as_str().unwrap_or("unknown").to_owned(),
+            ),
+            (Label::Status, status.text(lang).to_owned()),
+        ];
+        let findings: Vec<_> = [("errors", Marker::Fail), ("warnings", Marker::Warn)]
+            .into_iter()
+            .flat_map(|(key, marker)| {
+                result[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(move |message| (marker, human_validation_message(message, lang)))
+            })
+            .collect();
+        output.check_report(Label::Validation, &facts, &findings)?;
     }
 
     if valid {
         Ok(())
     } else {
         std::process::exit(1);
+    }
+}
+
+/// Localizes the report's diagnostic prefixes. The reader's original reason follows the prefix.
+fn human_validation_message(message: &str, lang: Lang) -> String {
+    if lang == Lang::Ko {
+        return message.to_owned();
+    }
+    for (korean, english) in [
+        ("파싱 실패: ", "Parsing failed: "),
+        ("포맷 감지 실패: ", "Format detection failed: "),
+        ("패키지/mimetype 오류: ", "Package or mimetype error: "),
+        ("엔트리 목록 실패: ", "Could not list package entries: "),
+        ("필수 엔트리 누락: ", "Missing required entry: "),
+        ("XML 파싱 실패: ", "XML parsing failed: "),
+    ] {
+        if let Some(reason) = message.strip_prefix(korean) {
+            return format!("{english}{reason}");
+        }
+    }
+    match message {
+        "본문 섹션(Contents/section*.xml) 없음" => {
+            "No body sections (Contents/section*.xml)".to_owned()
+        }
+        "mimetype이 첫 엔트리가 아님 (패키징 규칙 위반)" => {
+            "mimetype is not the first package entry".to_owned()
+        }
+        _ => message.to_owned(),
     }
 }
 

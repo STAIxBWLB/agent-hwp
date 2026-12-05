@@ -1,10 +1,13 @@
-//! `hwp fields` — 필드/누름틀 목록(이름·종류·값·명령).
+//! Lists native fields, their kinds, values and instructions.
 
 use std::path::Path;
 
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
+use hwp_cli::terminal_output::OutputPolicy;
+
 use crate::commands::cat::load_document;
 
-pub fn run(file: &Path, as_json: bool) -> anyhow::Result<()> {
+pub fn run(file: &Path, as_json: bool, output: &OutputPolicy) -> anyhow::Result<()> {
     let doc = load_document(file)?;
     let fields = hwp_convert::list_fields(&doc);
 
@@ -25,22 +28,54 @@ pub fn run(file: &Path, as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if fields.is_empty() {
-        println!("필드 없음");
-        return Ok(());
-    }
-    println!("필드 {}개:", fields.len());
-    for (i, f) in fields.iter().enumerate() {
-        let name = f.name.as_deref().unwrap_or("(이름 없음)");
-        println!(
-            "  [{i}] {} {} · 이름={name:?} · 값={:?}",
-            f.ctrl_id, f.kind, f.value
-        );
-        if f.name.is_none()
-            && let Some(cmd) = &f.command
-        {
-            println!("        명령: {cmd}");
-        }
-    }
+    let rows = fields
+        .into_iter()
+        .enumerate()
+        .map(|(id, field)| {
+            let kind = if output.language() == Lang::Ko {
+                field.kind
+            } else {
+                match field.ctrl_id.as_str() {
+                    "%clk" => "Placeholder",
+                    "%fmu" => "Formula",
+                    "%hlk" => "Hyperlink",
+                    "%mmg" => "Mail merge",
+                    "%dte" => "Date",
+                    "%ddt" => "Document date",
+                    "%xrf" => "Cross-reference",
+                    "%bmk" => "Bookmark",
+                    "%pat" => "File path",
+                    "%smr" => "Document summary",
+                    "%usr" => "User information",
+                    "%cpr" => "Privacy",
+                    "%toc" => "Table of contents",
+                    "%unk" => "Unknown",
+                    _ => "Field",
+                }
+                .to_owned()
+            };
+            [
+                id.to_string(),
+                field.ctrl_id,
+                kind,
+                field.name.unwrap_or_else(|| "-".to_owned()),
+                field.command.unwrap_or_default(),
+                field.value,
+            ]
+        })
+        .collect();
+    output.report_table(
+        Label::Fields,
+        [
+            Label::Id,
+            Label::Control,
+            Label::Kind,
+            Label::Name,
+            Label::Instruction,
+            Label::Value,
+        ],
+        5,
+        rows,
+    )?;
     Ok(())
 }

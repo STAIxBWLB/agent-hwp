@@ -49,6 +49,7 @@ pub fn run(
     dry_run: bool,
     print_report: bool,
     allow_visual_fallback: bool,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     let input = read_bounded(spec_path)?;
     let format = format
@@ -72,14 +73,15 @@ pub fn run(
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let (sections, paragraphs, tables, images) = report.counts();
-        eprintln!(
-            "합성 완료: {} (구역 {}, 문단 {}, 표 {}, 이미지 {})",
-            output.display(),
-            sections,
-            paragraphs,
-            tables,
-            images
-        );
+        use hwp_cli::i18n::{Lang, ReportLabel as Label};
+        let counts = match policy.language() {
+            Lang::En => format!(
+                "sections {sections}, paragraphs {paragraphs}, tables {tables}, images {images}"
+            ),
+            Lang::Ko => format!("구역 {sections}, 문단 {paragraphs}, 표 {tables}, 이미지 {images}"),
+        };
+        let label = Label::ComposedDocument.text(policy.language());
+        policy.confirmation(&format!("{label}: {} ({counts})", output.display()))?;
     }
     Ok(())
 }

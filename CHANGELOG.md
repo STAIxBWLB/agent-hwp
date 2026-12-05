@@ -30,6 +30,20 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Changed**
 
+- `info` aligns its keys and uses English or Korean report labels. `fields`, `bookmarks`, `styles`,
+  and `slots` use localized tables.
+  `compare` adds aligned structure facts and ends its human report with a localized summary.
+  Human `diff` prints aligned metrics, with the image confirmation on stdout.
+  Failed `certify` and `corpus` runs identify the published report directory.
+  File confirmations for `new`, `compose`, `template`, `fill`, `merge`, `split`,
+  `redact`, `render`, and file-output `convert` use localized stdout lines. The Amazon Quick
+  capability note from `skill export` goes to stderr. `paper inspect` shows localized proposal
+  rows and confirms a saved map on stdout. `edit` reports operation progress on stderr and a
+  published file confirmation on stdout.
+  `lint` and `validate` mark findings by severity, confirm clean inputs, and print localized summaries.
+  Empty `slots` results now appear on stdout, with the same empty-result label as other listings
+  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+
 - ahwp help uses shorter command summaries and includes runnable examples. Korean help translates
   the section headings and built-in labels. Usage errors point to the selected command's help, and
   diagnostic continuation lines remain readable on stderr
