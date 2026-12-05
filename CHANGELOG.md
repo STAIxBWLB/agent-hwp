@@ -19,6 +19,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Changed**
 
+- ahwp help uses shorter command summaries and includes runnable examples. Korean help translates
+  the section headings and built-in labels. Usage errors point to the selected command's help, and
+  diagnostic continuation lines remain readable on stderr
+  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+
 - ahwp supports `--color` and `--ascii` for terminal output, and `--json` selects the existing JSON
   format for `cat`, `compare`, `diff`, and `styles`. Human `info` reports cap long rows when a
   display width is known. JSON retains full data.

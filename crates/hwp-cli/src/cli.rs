@@ -41,7 +41,7 @@ fn parse_margin_mm(value: &str) -> Result<f64, String> {
 #[command(name = "ahwp", version, about = "Work with HWP and HWPX documents", max_term_width = 80, styles = crate::terminal_output::clap_styles())]
 pub struct Cli {
     /// Language for help and common CLI diagnostics (default: locale, then English). HWP_LANG also works.
-    #[arg(long, value_enum, global = true)]
+    #[arg(long, value_enum, global = true, display_order = 0)]
     pub lang: Option<LangArg>,
     /// Color mode for human output
     #[arg(long, value_enum, global = true, default_value = "auto")]

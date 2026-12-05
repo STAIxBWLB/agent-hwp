@@ -94,12 +94,45 @@ fn translate(command: Command, path: &str) -> Command {
         Some(after) => command.after_help(after),
         None => command,
     };
-    let command = command.mut_args(|arg| {
-        let id = arg.get_id().as_str().to_string();
-        match lookup(path, &id) {
-            Some(text) => arg.help(text),
-            None => arg,
+    let mut template = String::from("{before-help}{about-with-newline}\n사용법: {usage}\n");
+    if command.get_subcommands().any(|sub| !sub.is_hide_set()) {
+        template.push_str("\n명령:\n{subcommands}\n");
+    }
+    if command
+        .get_arguments()
+        .any(|arg| arg.is_positional() && !arg.is_hide_set())
+    {
+        template.push_str("\n인자:\n{positionals}\n");
+    }
+    template.push_str("\n옵션:\n{options}{after-help}");
+    let command = command.help_template(template).mut_args(|arg| {
+        let id = arg.get_id().as_str().to_owned();
+        let Some(text) = lookup(path, &id) else {
+            return arg;
+        };
+        let mut help = text.to_owned();
+        let values = arg.get_possible_values();
+        if !arg.is_hide_possible_values_set() && !values.is_empty() {
+            let visible = values
+                .iter()
+                .filter(|value| !value.is_hide_set())
+                .map(|value| value.get_name())
+                .collect::<Vec<_>>();
+            if !visible.is_empty() {
+                help.push_str(&format!(" [가능한 값: {}]", visible.join(", ")));
+            }
         }
+        let defaults = arg.get_default_values();
+        if !arg.is_hide_default_value_set() && !defaults.is_empty() {
+            let visible = defaults
+                .iter()
+                .map(|value| value.to_string_lossy())
+                .collect::<Vec<_>>();
+            help.push_str(&format!(" [기본값: {}]", visible.join(", ")));
+        }
+        arg.help(help)
+            .hide_possible_values(true)
+            .hide_default_value(true)
     });
     command.mut_subcommands(|sub| {
         let name = sub.get_name().to_string();

@@ -73,8 +73,11 @@ fn real_main() -> ExitCode {
                 .unwrap_or_default();
             let ascii = args.iter().any(|arg| arg == "--ascii");
             let machine = args.iter().any(|arg| arg == "--json");
-            OutputPolicy::new(color, ascii, machine)
-                .print_clap(&error, || help_target(&command, &args).render_usage());
+            OutputPolicy::new(color, ascii, machine).print_clap(
+                &error,
+                &mut help_target(&command, &args),
+                lang,
+            );
             return if error.use_stderr() {
                 ExitCode::from(2)
             } else {

@@ -221,4 +221,38 @@ fn usage_fallback_names_the_nested_command() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("Usage: ahwp paper inspect"), "{stderr}");
+    assert!(stderr.ends_with("Run 'ahwp help paper inspect' for details.\n"));
+    assert!(!stderr.contains("For more information"));
+}
+
+#[test]
+fn korean_help_translates_builtin_sections_and_labels() {
+    let root = stdout(command().args(["--lang", "ko", "--help"]).output().unwrap());
+    assert!(root.lines().any(|line| line == "명령:"));
+    let help = stdout(
+        command()
+            .args(["--lang", "ko", "cat", "--help"])
+            .output()
+            .unwrap(),
+    );
+    for label in [
+        "사용법:",
+        "인자:",
+        "옵션:",
+        "가능한 값:",
+        "기본값:",
+        "예시:",
+    ] {
+        assert!(help.contains(label), "missing {label}: {help}");
+    }
+    for label in [
+        "Usage:",
+        "Arguments:",
+        "Options:",
+        "[possible values:",
+        "[default:",
+        "Print help",
+    ] {
+        assert!(!help.contains(label), "unexpected {label}: {help}");
+    }
 }
