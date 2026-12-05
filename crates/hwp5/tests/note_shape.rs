@@ -277,3 +277,67 @@ fn local_namespace_declarations_on_note_children_are_not_settings() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_same_named_note_element_of_another_namespace_is_not_mapped() {
+    // #690 review: only the OWPML paragraph namespace's footNotePr is the note setting. A
+    // vendor element that shares its local name keeps the default and is not a loss.
+    let (foot, _, warnings) = shapes(
+        "foreign-namespace.hwp",
+        vec![format!(
+            "<v:footNotePr xmlns:v=\"urn:example:vendor\">{}</v:footNotePr>",
+            r#"<v:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+        )],
+    );
+    let (default, _, _) = shapes("foreign-namespace-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "a foreign footNotePr keeps the default shape"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "a foreign element is no note setting: {warnings:?}"
+    );
+}
+
+#[test]
+fn an_unbound_note_prefix_is_reported_not_guessed() {
+    // #690 review: a prefix no binding reaches leaves the namespace unknown, so the element is
+    // neither mapped nor silently dropped.
+    let (foot, _, warnings) = shapes(
+        "unbound-prefix.hwp",
+        vec![note_pr(
+            "q:footNotePr",
+            r#"<q:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    let (default, _, _) = shapes("unbound-prefix-default.hwp", Vec::new());
+    assert_eq!(
+        foot, default,
+        "an unresolved element keeps the default shape"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr") && w.contains("namespace")),
+        "an unresolved namespace is reported: {warnings:?}"
+    );
+}
+
+#[test]
+fn integer_defaults_compare_numerically() {
+    // #690 review: "01" is the integer 1, so a lexical variant of a default is no loss.
+    let (_, _, warnings) = shapes(
+        "numeric-defaults.hwp",
+        vec![note_pr(
+            "hp:endNotePr",
+            r#"<hp:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            r#"<hp:numbering type="CONTINUOUS" newNum="01"/><hp:noteSpacing betweenNotes="00" belowLine="+567" aboveLine="850"/>"#,
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "integer variants of the defaults report nothing: {warnings:?}"
+    );
+}
