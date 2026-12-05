@@ -130,7 +130,24 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
                 let work = staged.parent().context(
                     "출력 작업 폴더를 확인할 수 없습니다. 쓰기 가능한 다른 폴더를 -o로 지정해 다시 실행하세요",
                 )?;
-                scrub(request.input, staged, work, format, map.as_ref(), &names)
+                // On Windows, canonicalization supplies the verbatim path for native ACL APIs
+                // used by the nested metadata writer.
+                let work = work.canonicalize().context(
+                    "출력 작업 폴더를 열 수 없습니다. 쓰기 가능한 다른 폴더를 -o로 지정해 다시 실행하세요",
+                )?;
+                let candidate = work.join(format!("review.{}", ext(format)));
+                let report = scrub(
+                    request.input,
+                    &candidate,
+                    &work,
+                    format,
+                    map.as_ref(),
+                    &names,
+                )?;
+                std::fs::rename(candidate, staged).context(
+                    "익명화 사본을 검증 경로로 옮길 수 없습니다. 쓰기 가능한 다른 폴더를 -o로 지정해 다시 실행하세요",
+                )?;
+                Ok(report)
             },
             |staged, _| {
                 let validation = crate::commands::validate::validate_json(staged);
