@@ -81,7 +81,17 @@ pub fn localize(command: Command, lang: Lang) -> Command {
 /// of depth (e.g. `("export", …)`).
 fn translate(command: Command, path: &str) -> Command {
     let command = match lookup(path, "") {
-        Some(text) => command.about(text),
+        Some(text) => match KO_SUMMARIES.iter().find(|(name, _)| *name == path) {
+            Some((_, summary)) => command.about(*summary).long_about(text),
+            None => command.about(text),
+        },
+        None => command,
+    };
+    let after = command
+        .get_after_help()
+        .map(|text| text.to_string().replacen("Examples:", "예시:", 1));
+    let command = match after {
+        Some(after) => command.after_help(after),
         None => command,
     };
     let command = command.mut_args(|arg| {
@@ -102,6 +112,41 @@ fn lookup(path: &str, arg: &str) -> Option<&'static str> {
         .find(|(cmd, id, _)| *cmd == path && *id == arg)
         .map(|(_, _, text)| *text)
 }
+
+const KO_SUMMARIES: &[(&str, &str)] = &[
+    ("", "HWP와 HWPX 문서 다루기"),
+    ("info", "문서 정보 보기"),
+    ("cat", "문서 텍스트 추출하기"),
+    ("grep", "문서 텍스트 검색하기"),
+    ("convert", "문서 형식 변환하기"),
+    ("merge", "입력 순서대로 문서 병합하기"),
+    ("split", "문서를 구역이나 쪽 범위로 나누기"),
+    ("render", "문서 쪽 렌더링하기"),
+    ("new", "새 문서 만들기"),
+    ("compose", "명세로 문서 조립하기"),
+    ("template", "양식과 데이터로 문서 만들기"),
+    ("diff", "렌더 결과와 기준 PNG 비교하기"),
+    ("compare", "두 문서 비교하기"),
+    ("edit", "문서 편집하기"),
+    ("fields", "문서 필드 나열하기"),
+    ("bookmarks", "책갈피 나열하기"),
+    ("styles", "문서 스타일 나열하기"),
+    ("slots", "양식 자리표시자 나열하기"),
+    ("fill", "양식 자리표시자 채우기"),
+    ("validate", "문서 구조 검사하기"),
+    ("redact", "개인정보 가리기"),
+    ("lint", "문서 표기와 구조 검사하기"),
+    ("certify", "정책에 따라 문서 인증하기"),
+    ("corpus", "구조화 문서 코퍼스 검증하기"),
+    ("mcp", "표준 입출력 MCP 서버 시작하기"),
+    ("serve", "HTTP MCP 서버 시작하기"),
+    ("update", "ahwp 업데이트 확인하거나 설치하기"),
+    ("paper", "학술지 양식 점검하기"),
+    ("inspect", "논문 역할별 스타일 맵 제안하기"),
+    ("skill", "내장 에이전트 스킬 관리하기"),
+    ("export", "내장 스킬 내보내거나 설치하기"),
+    ("dump", "레코드와 패키지 구조 보기"),
+];
 
 /// Korean help overlay: `(subcommand, argument id, text)`.
 /// An empty subcommand means the root; an empty argument id means the command description.

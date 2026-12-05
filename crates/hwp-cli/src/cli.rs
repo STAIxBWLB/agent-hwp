@@ -38,7 +38,7 @@ fn parse_margin_mm(value: &str) -> Result<f64, String> {
 }
 
 #[derive(Parser)]
-#[command(name = "ahwp", version, about = "HWP/HWPX document toolkit", styles = crate::terminal_output::clap_styles())]
+#[command(name = "ahwp", version, about = "Work with HWP and HWPX documents", max_term_width = 80, styles = crate::terminal_output::clap_styles())]
 pub struct Cli {
     /// Language for help and common CLI diagnostics (default: locale, then English). HWP_LANG also works.
     #[arg(long, value_enum, global = true)]
@@ -72,7 +72,10 @@ pub enum LintProfileArg {
 // The command enum is parsed once at startup, so allow the size difference instead of boxing.
 #[allow(clippy::large_enum_variant)]
 pub enum Cmd {
+    /// Show document information
+    ///
     /// Show file information: format, version, properties and stream list
+    #[command(after_help = "Examples:\n  ahwp info report.hwp")]
     Info {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -85,7 +88,10 @@ pub enum Cmd {
         body_stats: bool,
     },
 
+    /// Extract document text
+    ///
     /// Extract text
+    #[command(after_help = "Examples:\n  ahwp cat report.hwp")]
     Cat {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -131,7 +137,10 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Search document text
+    ///
     /// Search paragraph text (grep semantics; non-zero exit when no match)
+    #[command(after_help = "Examples:\n  ahwp grep budget report.hwp")]
     Grep {
         /// Pattern to find (substring match)
         pattern: String,
@@ -142,7 +151,10 @@ pub enum Cmd {
         ignore_case: bool,
     },
 
+    /// Convert a document to another format
+    ///
     /// Convert between formats
+    #[command(after_help = "Examples:\n  ahwp convert report.hwp -o report.hwpx")]
     Convert {
         /// Input HWP/HWPX files ("-" reads stdin; multiple inputs require --out-dir)
         #[arg(required = true)]
@@ -190,9 +202,12 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Merge documents in input order
+    ///
     /// Combine several HWP5/HWPX inputs into one output, one Section per input in
     /// argument order (page/footnote/outline numbering keep each input's own
     /// start/continue settings and may need manual adjustment after merging)
+    #[command(after_help = "Examples:\n  ahwp merge cover.hwp report.hwp -o combined.hwp")]
     Merge {
         /// Input HWP/HWPX files, two or more, in the order they are concatenated
         /// (standard input "-" is not accepted; pass file paths directly)
@@ -212,9 +227,12 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Split a document by section or page range
+    ///
     /// Divide one document into several outputs, one per section by default
     /// (page ranges are opt-in via --pages and are an estimate that may not
     /// match Hancom's own pagination)
+    #[command(after_help = "Examples:\n  ahwp split report.hwp --out-dir sections")]
     Split {
         /// Input HWP/HWPX file
         input: PathBuf,
@@ -269,7 +287,10 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Render document pages
+    ///
     /// Render pages
+    #[command(after_help = "Examples:\n  ahwp render report.hwp -o report.pdf")]
     Render {
         /// Input HWP/HWPX file
         input: PathBuf,
@@ -302,7 +323,10 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Create a document
+    ///
     /// Create a new document
+    #[command(after_help = "Examples:\n  ahwp new -o blank.hwpx")]
     New {
         /// Output HWP/HWPX path (not required with --list-templates)
         #[arg(short, long, required_unless_present = "list_templates")]
@@ -387,7 +411,10 @@ pub enum Cmd {
         font_dir: Vec<PathBuf>,
     },
 
+    /// Compose a document from a specification
+    ///
     /// Compose a structured document deterministically from DocumentSpec v1/v2 (JSON/YAML)
+    #[command(after_help = "Examples:\n  ahwp compose report.json -o report.hwpx")]
     Compose {
         /// DocumentSpec v1/v2 input file (.json, .yaml, .yml)
         spec: PathBuf,
@@ -408,7 +435,12 @@ pub enum Cmd {
         allow_visual_fallback: bool,
     },
 
+    /// Generate a document from a template and data
+    ///
     /// Generate typed native HWP/HWPX from TemplateSpec/Data v1
+    #[command(
+        after_help = "Examples:\n  ahwp template journal.json --data article.json -o article.hwpx"
+    )]
     Template {
         /// TemplateSpec v1 input file (.json, .yaml, .yml)
         template: PathBuf,
@@ -432,7 +464,10 @@ pub enum Cmd {
         report: bool,
     },
 
+    /// Compare a render with a reference PNG
+    ///
     /// Compare a render against a Hancom reference PNG (offset and pixel difference)
+    #[command(after_help = "Examples:\n  ahwp diff report.hwp --ref reference.png")]
     Diff {
         /// Input HWP/HWPX file
         input: PathBuf,
@@ -466,9 +501,12 @@ pub enum Cmd {
         ours_png: Option<PathBuf>,
     },
 
+    /// Compare two documents
+    ///
     /// Report text and structural differences between two documents, leaving both
     /// untouched (not `diff`, which compares a render against a Hancom reference
     /// PNG). Exit codes follow diff(1): 0 identical, 1 differences found, 2 the run failed
+    #[command(after_help = "Examples:\n  ahwp compare before.hwp after.hwp")]
     Compare {
         /// First HWP/HWPX file
         a: PathBuf,
@@ -484,10 +522,16 @@ pub enum Cmd {
         password: PasswordArgs,
     },
 
+    /// Edit a document
+    ///
     /// Edit an existing document (text replacement, table cells); images and formatting preserved
+    #[command(after_help = "Examples:\n  ahwp edit report.hwp --ops edits.json -o revised.hwp")]
     Edit(EditArgs),
 
+    /// List document fields
+    ///
     /// List fields (name, kind, value)
+    #[command(after_help = "Examples:\n  ahwp fields report.hwp")]
     Fields {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -496,7 +540,10 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// List document bookmarks
+    ///
     /// List bookmarks (name)
+    #[command(after_help = "Examples:\n  ahwp bookmarks report.hwp")]
     Bookmarks {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -505,8 +552,11 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// List document styles
+    ///
     /// List named styles (resolved attributes; `used_by` is the paragraph segment ids
     /// `cat --with-segments --segments v2` publishes)
+    #[command(after_help = "Examples:\n  ahwp styles report.hwp")]
     Styles {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -518,7 +568,10 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// List template placeholders
+    ///
     /// List `{{name}}` text placeholders (template slots; a name is any text without braces or control characters, padding inside the braces trimmed)
+    #[command(after_help = "Examples:\n  ahwp slots template.hwpx")]
     Slots {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -533,7 +586,10 @@ pub enum Cmd {
         occurrences: bool,
     },
 
+    /// Fill template placeholders
+    ///
     /// Fidelity-preserving template fill (replace `{{name}}`, padded `{{ name }}` too, in hwpx; package preserved; values are literal)
+    #[command(after_help = "Examples:\n  ahwp fill template.hwpx --set name=Kim -o filled.hwpx")]
     Fill {
         /// Input HWPX template
         input: PathBuf,
@@ -557,7 +613,10 @@ pub enum Cmd {
         forms: bool,
     },
 
+    /// Validate document structure
+    ///
     /// Structural validation (mimetype, required entries, XML parsing); exit code 0 when valid
+    #[command(after_help = "Examples:\n  ahwp validate report.hwpx")]
     Validate {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -566,11 +625,14 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// Redact personal information
+    ///
     /// Mask personal information (resident registration, phone, email, card, account,
     /// passport and driver's license numbers) in place, keeping every character count and
     /// separator so layout does not move. The output keeps the input format; the report and
     /// stderr never contain a matched value. A run with nothing to mask publishes a verified copy.
     /// Every mode, including --dry-run, refuses a protected input with HWP_DOCUMENT_NOT_WRITABLE
+    #[command(after_help = "Examples:\n  ahwp redact report.hwpx -o redacted.hwpx")]
     Redact {
         /// Input .hwp/.hwpx file
         input: PathBuf,
@@ -613,10 +675,13 @@ pub enum Cmd {
         metadata_only: bool,
     },
 
+    /// Check document notation and structure
+    ///
     /// Lint official-document notation and structure rules; advisory by default
-    /// (always exit 0) — --strict exits 1 only when an error-severity finding exists.
+    /// (always exit 0) - --strict exits 1 only when an error-severity finding exists.
     /// This diverges from `compare`, which follows the diff(1) convention (1 means
     /// differences were found)
+    #[command(after_help = "Examples:\n  ahwp lint report.hwp --strict")]
     Lint {
         /// Target .md/.hwp/.hwpx file ("-" reads stdin as markdown)
         file: PathBuf,
@@ -631,7 +696,12 @@ pub enum Cmd {
         strict: bool,
     },
 
+    /// Certify a document against a policy
+    ///
     /// Certify package, semantics, native render and independent import under a versioned policy
+    #[command(
+        after_help = "Examples:\n  ahwp certify report.hwp --policy policy.json --report evidence"
+    )]
     Certify {
         /// HWP/HWPX input to certify
         input: PathBuf,
@@ -643,7 +713,10 @@ pub enum Cmd {
         report: PathBuf,
     },
 
+    /// Verify the structured document corpus
+    ///
     /// Generate the frozen structured corpus twice, reopen it and certify natively
+    #[command(after_help = "Examples:\n  ahwp corpus --manifest cases.json --report evidence")]
     Corpus {
         /// hwp-structured-corpus-v1 manifest JSON
         #[arg(long)]
@@ -653,7 +726,10 @@ pub enum Cmd {
         report: PathBuf,
     },
 
+    /// Start the MCP stdio server
+    ///
     /// MCP (Model Context Protocol) stdio server: a tool interface for AI agents
+    #[command(after_help = "Examples:\n  ahwp mcp --root .")]
     Mcp {
         /// Default font directory for the render and diff tools (repeatable)
         #[arg(long)]
@@ -662,7 +738,10 @@ pub enum Cmd {
         #[arg(long)]
         root: Vec<PathBuf>,
     },
+    /// Start the MCP HTTP server
+    ///
     /// MCP HTTP server for container deployment: the same tools over POST /mcp
+    #[command(after_help = "Examples:\n  ahwp serve --root . --addr 127.0.0.1:8080")]
     Serve {
         /// Listen address. Port 0 picks a free port and prints the bound address to stderr
         #[arg(long, default_value = "0.0.0.0:8080")]
@@ -678,7 +757,10 @@ pub enum Cmd {
         files: bool,
     },
 
+    /// Check or install an ahwp update
+    ///
     /// Self-update: fetch the latest `ahwp` from GitHub releases and replace the running binary
+    #[command(after_help = "Examples:\n  ahwp update --check")]
     Update {
         /// Report the current and latest versions without replacing
         #[arg(long)]
@@ -694,19 +776,28 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// Inspect journal templates
+    ///
     /// Inspect an academic paper template
+    #[command(after_help = "Examples:\n  ahwp paper inspect journal.hwp")]
     Paper {
         #[command(subcommand)]
         cmd: PaperCmd,
     },
 
+    /// Manage the bundled agent skill
+    ///
     /// Manage the bundled agent skill (SKILL.md for AI coding assistants)
+    #[command(after_help = "Examples:\n  ahwp skill export -o ./hwp")]
     Skill {
         #[command(subcommand)]
         cmd: SkillCmd,
     },
 
+    /// Inspect record and package structure
+    ///
     /// [developer] Dump record and package structure
+    #[command(after_help = "Examples:\n  ahwp dump report.hwp --stream DocInfo")]
     Dump {
         /// Target HWP/HWPX file
         file: PathBuf,
@@ -888,6 +979,9 @@ pub struct EditArgs {
 #[derive(Subcommand)]
 pub enum PaperCmd {
     /// Propose a paper role-to-style map
+    ///
+    /// Propose a paper role-to-style map
+    #[command(after_help = "Examples:\n  ahwp paper inspect journal.hwp -o map.json")]
     Inspect {
         /// HWP/HWPX journal template
         template: PathBuf,
@@ -903,7 +997,10 @@ pub enum PaperCmd {
 /// `ahwp skill` subcommand.
 #[derive(Subcommand)]
 pub enum SkillCmd {
+    /// Export or install the bundled skill
+    ///
     /// Write the embedded skill tree (SKILL.md, SKILL.ko.md, the official-documents guide, references/ and templates/) into a directory (default ./hwp)
+    #[command(after_help = "Examples:\n  ahwp skill export --install codex")]
     Export {
         /// Output directory for the skill tree (mutually exclusive with --install)
         #[arg(short, long, conflicts_with = "install")]

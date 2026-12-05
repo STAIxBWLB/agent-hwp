@@ -468,3 +468,53 @@ fn help_inventory() {
         }
     }
 }
+
+#[test]
+fn command_summaries_and_examples_are_valid_in_both_languages() {
+    use clap::Parser as _;
+    use unicode_width::UnicodeWidthStr as _;
+
+    for lang in [Lang::En, Lang::Ko] {
+        let root = i18n::localize(Cli::command(), lang);
+        for (path, sub) in command_paths(&root) {
+            let summary = sub.get_about().map(plain).unwrap_or_default();
+            assert!(
+                !summary.is_empty() && summary.width() <= 60 && !summary.ends_with('.'),
+                "{lang:?} {path}: {summary}"
+            );
+            if lang == Lang::En {
+                assert!(summary.is_ascii(), "{path}: {summary}");
+            }
+
+            let after = sub.get_after_help().expect("example section").to_string();
+            let heading = match lang {
+                Lang::En => "Examples:",
+                Lang::Ko => "예시:",
+            };
+            let examples = after
+                .strip_prefix(heading)
+                .expect("localized example heading");
+            let mut count = 0;
+            for example in examples
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+            {
+                count += 1;
+                let command = format!("ahwp {path}");
+                assert!(
+                    example == command
+                        || example
+                            .strip_prefix(&command)
+                            .is_some_and(|s| s.starts_with(' ')),
+                    "{path}: {example}"
+                );
+                assert!(
+                    Cli::try_parse_from(example.split_ascii_whitespace()).is_ok(),
+                    "{path}: {example}"
+                );
+            }
+            assert!((1..=2).contains(&count), "{path}: {count} examples");
+        }
+    }
+}
