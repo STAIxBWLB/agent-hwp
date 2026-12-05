@@ -1,0 +1,438 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/paper-map-v1.schema.json",
+  "title": "ahwp paper map v1",
+  "description": "Inspectable role proposals bound to an exact template SHA-256. Style IDs, section, paragraph and control indices are zero-based. Geometry uses HWPUNIT (1/7200 inch). missing lists all roles without a proposal. sample_body is an end-exclusive range in one section or null if a contiguous range cannot be established. Summary metadata is reported without changes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "template_sha256",
+    "roles",
+    "missing",
+    "unmapped",
+    "sections",
+    "sample_body",
+    "header_footer_slots",
+    "summary"
+  ],
+  "properties": {
+    "contract": {
+      "const": "paper-map-v1"
+    },
+    "template_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/role"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/proposal"
+      }
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/role"
+      },
+      "uniqueItems": true
+    },
+    "unmapped": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/style"
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/section"
+      }
+    },
+    "sample_body": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bodyRange"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "header_footer_slots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/slot"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "string",
+      "enum": [
+        "title",
+        "title_en",
+        "author",
+        "author_en",
+        "affiliation",
+        "affiliation_en",
+        "abstract_heading",
+        "abstract",
+        "abstract_en",
+        "keywords",
+        "keywords_en",
+        "heading1",
+        "heading2",
+        "heading3",
+        "heading4",
+        "body",
+        "body_first",
+        "caption_figure",
+        "caption_table",
+        "caption_equation",
+        "table_text",
+        "equation",
+        "footnote",
+        "acknowledgement",
+        "reference_heading",
+        "reference",
+        "appendix_heading",
+        "bio_heading",
+        "bio"
+      ]
+    },
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "english_name",
+        "kind",
+        "body_paragraphs"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "english_name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "paragraph",
+            "character",
+            "unknown"
+          ]
+        },
+        "body_paragraphs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "style",
+        "confidence",
+        "evidence"
+      ],
+      "properties": {
+        "style": {
+          "$ref": "#/$defs/style"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "high",
+            "low"
+          ]
+        },
+        "evidence": {
+          "type": "string",
+          "enum": [
+            "name",
+            "english_name",
+            "numbered_name",
+            "numbered_english_name"
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height",
+        "margin_left",
+        "margin_right",
+        "margin_top",
+        "margin_bottom",
+        "margin_header",
+        "margin_footer",
+        "gutter",
+        "attr"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "margin_left": {
+          "type": "integer"
+        },
+        "margin_right": {
+          "type": "integer"
+        },
+        "margin_top": {
+          "type": "integer"
+        },
+        "margin_bottom": {
+          "type": "integer"
+        },
+        "margin_header": {
+          "type": "integer"
+        },
+        "margin_footer": {
+          "type": "integer"
+        },
+        "gutter": {
+          "type": "integer"
+        },
+        "attr": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "divider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "line_type",
+        "width",
+        "color"
+      ],
+      "properties": {
+        "line_type": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "color": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "columnDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "kind",
+        "direction",
+        "same_width",
+        "gap"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "direction": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "same_width": {
+          "type": "boolean"
+        },
+        "gap": {
+          "type": "integer"
+        },
+        "widths": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "divider": {
+          "$ref": "#/$defs/divider"
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "paragraph",
+        "control",
+        "definition"
+      ],
+      "properties": {
+        "paragraph": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "control": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "definition": {
+          "$ref": "#/$defs/columnDefinition"
+        }
+      }
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "page",
+        "columns"
+      ],
+      "properties": {
+        "section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "page": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/page"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        }
+      }
+    },
+    "bodyRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "start",
+        "end_exclusive"
+      ],
+      "properties": {
+        "section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_exclusive": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "slot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "paragraph",
+        "control",
+        "kind",
+        "name",
+        "occurrences"
+      ],
+      "properties": {
+        "section": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "paragraph": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "control": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "header",
+            "footer"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "keywords": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "last_saved_by": {
+          "type": "string"
+        },
+        "create_time": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modify_time": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

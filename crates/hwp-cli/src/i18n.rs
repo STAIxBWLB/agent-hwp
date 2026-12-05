@@ -112,6 +112,15 @@ pub const KO: &[(&str, &str, &str)] = &[
         "lang",
         "도움말 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능",
     ),
+    ("paper", "", "학술 논문 양식 점검"),
+    ("inspect", "", "논문 역할별 스타일 맵 제안"),
+    ("inspect", "template", "학술지 HWP/HWPX 양식"),
+    ("inspect", "output", "paper-map-v1 JSON 파일 저장"),
+    (
+        "inspect",
+        "json",
+        "논문 스타일 맵을 JSON으로 표준 출력에 표시",
+    ),
     // info
     ("info", "", "파일 정보 표시: 포맷/버전/속성/스트림 목록"),
     ("info", "file", "대상 HWP/HWPX 파일"),

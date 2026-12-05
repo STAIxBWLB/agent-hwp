@@ -476,11 +476,16 @@ pub struct PlaceholderInfo {
 /// inside one paragraph is scanned, so a slot never spans a control character or a line break.
 /// Fill slots with [`replace_slots`].
 pub fn scan_placeholders(doc: &Document) -> Vec<PlaceholderInfo> {
-    let mut out: Vec<PlaceholderInfo> = Vec::new();
-    for section in &doc.sections {
-        for para in &section.paragraphs {
-            for_each_text_segment(para, &mut |seg| scan_segment(seg, &mut out));
-        }
+    scan_placeholders_in(doc.sections.iter().flat_map(|section| &section.paragraphs))
+}
+
+/// Collect text slots in an explicitly selected set of paragraphs and their nested lists.
+pub fn scan_placeholders_in<'a>(
+    paragraphs: impl IntoIterator<Item = &'a Paragraph>,
+) -> Vec<PlaceholderInfo> {
+    let mut out = Vec::new();
+    for para in paragraphs {
+        for_each_text_segment(para, &mut |seg| scan_segment(seg, &mut out));
     }
     out
 }
