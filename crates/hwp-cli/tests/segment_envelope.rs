@@ -1043,7 +1043,12 @@ fn the_preview_rejection_names_only_the_preview_conflict() {
             ],
         )
         .expect_err("--preview must be rejected");
-        let message = err.trim().trim_start_matches("Error: ").trim();
+        let message = err
+            .trim()
+            .strip_prefix("ahwp: ")
+            .and_then(|text| text.split_once(": "))
+            .map(|(_, reason)| reason)
+            .expect("standard CLI error prefix and reason");
         assert_eq!(
             message, "--with-segments는 --preview와 함께 쓸 수 없습니다",
             "the preview rejection must name only the preview conflict, and must not claim \
