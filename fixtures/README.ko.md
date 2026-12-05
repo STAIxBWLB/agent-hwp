@@ -28,6 +28,14 @@
   - 갱신 절차: 소유자가 한글에서 수편집·저장 → 실명 키워드 잔존 검사(0건) →
     `hwp validate` 통과 확인 → 파일 교체 커밋.
 
+- `journal-template.hwp`: `ahwp paper inspect`의 `paper-map-v1` 검증용 픽스처.
+  - 출처: [`tools/generate_paper_template.py`](../tools/generate_paper_template.py)로
+    직접 작성한 합성 학술지 양식. 이름과 발행 정보는 모두 가상이며, 한컴에서 가상 저장자로
+    다른 이름으로 저장한 바이트를 커밋한다. 공개 학회 양식의 바이트는 사용하지 않았다.
+  - 갱신 절차: 양식을 재생성한 뒤 한컴에서 열어 가상 저장자로 다른 이름으로 저장한다.
+    문서 요약의 저장자를 확인하고 스트림에 계정 문자열이 남아 있는지 검사한다.
+    `ahwp validate`와 paper-map 테스트가 통과하면 확인한 한컴 사본을 바이트 그대로 교체한다.
+
 ## hwp5/
 
 [hahnlee/hwp-rs](https://github.com/hahnlee/hwp-rs) (Apache-2.0)의 통합 테스트

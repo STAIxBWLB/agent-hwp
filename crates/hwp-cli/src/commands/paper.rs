@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use anyhow::Context as _;
 use hwp_cli::paper_map::{self, PaperMap};
 
 use crate::commands::{cat, output};
@@ -13,7 +14,12 @@ pub(crate) fn run_inspect(
     destination: Option<&Path>,
     json: bool,
 ) -> anyhow::Result<()> {
-    let template = fs::canonicalize(template)?;
+    let template = fs::canonicalize(template).with_context(|| {
+        format!(
+            "파일을 열 수 없습니다: {}. 양식 경로와 읽기 권한을 확인한 뒤 다시 실행하세요",
+            template.display()
+        )
+    })?;
     let map = if let Some(destination) = destination {
         let (_, map) = output::write_snapshot_output_set(
             &template,

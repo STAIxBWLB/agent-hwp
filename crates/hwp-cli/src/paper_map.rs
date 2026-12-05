@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::template_spec::sha256_hex;
-use hwp_model::{ColumnDef, Control, Document, Metadata, PageDef, Style};
+use hwp_model::{ColumnDef, Control, Document, Metadata, PageDef, Paragraph, Style};
 use serde::{Deserialize, Serialize};
 
 macro_rules! paper_roles {
@@ -100,6 +100,7 @@ pub struct PaperStyle {
     pub name: String,
     pub english_name: String,
     pub kind: StyleKind,
+    /// Sample occurrences in top-level and nested paragraphs.
     pub body_paragraphs: usize,
 }
 
@@ -188,12 +189,39 @@ impl PaperMap {
     }
 }
 
-pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
-    let mut usage = vec![0usize; doc.header.styles.len()];
-    for para in doc.sections.iter().flat_map(|section| &section.paragraphs) {
+fn count_sample_styles(paragraphs: &[Paragraph], usage: &mut [usize]) {
+    for para in paragraphs {
         if let Some(count) = usage.get_mut(para.style.0 as usize) {
             *count += 1;
         }
+        for control in &para.controls {
+            let caption = match control {
+                Control::Table(table) => {
+                    for cell in &table.cells {
+                        count_sample_styles(&cell.paragraphs, usage);
+                    }
+                    table.caption.as_ref()
+                }
+                Control::Picture(picture) => picture.caption.as_ref(),
+                Control::Generic(generic) => {
+                    for list in &generic.paragraph_lists {
+                        count_sample_styles(&list.paragraphs, usage);
+                    }
+                    generic.caption.as_ref()
+                }
+                _ => None,
+            };
+            if let Some(caption) = caption {
+                count_sample_styles(&caption.paragraphs, usage);
+            }
+        }
+    }
+}
+
+pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
+    let mut usage = vec![0usize; doc.header.styles.len()];
+    for section in &doc.sections {
+        count_sample_styles(&section.paragraphs, &mut usage);
     }
     let mut candidates: BTreeMap<PaperRole, Vec<RoleProposal>> = BTreeMap::new();
     let styles: Vec<_> = doc
@@ -219,7 +247,11 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
             {
                 candidates.entry(role).or_default().push(RoleProposal {
                     style: info.clone(),
-                    confidence,
+                    confidence: if info.body_paragraphs == 0 {
+                        Confidence::Low
+                    } else {
+                        confidence
+                    },
                     evidence,
                 });
             }

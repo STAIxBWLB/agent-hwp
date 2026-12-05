@@ -137,6 +137,7 @@
           ]
         },
         "body_paragraphs": {
+          "description": "Sample paragraph occurrences, including nested lists.",
           "type": "integer",
           "minimum": 0
         }

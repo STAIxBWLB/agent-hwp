@@ -204,11 +204,28 @@ fn paper_inspect_maps_the_hancom_saved_journal_sample() {
         "missing: {:?}",
         map.missing
     );
-    assert!(
-        map.roles
-            .values()
-            .all(|proposal| proposal.confidence == Confidence::High)
+    let unused: Vec<_> = map
+        .roles
+        .iter()
+        .filter(|(_, proposal)| proposal.style.body_paragraphs == 0)
+        .map(|(&role, _)| role)
+        .collect();
+    assert_eq!(
+        unused,
+        [
+            PaperRole::Heading4,
+            PaperRole::CaptionEquation,
+            PaperRole::AppendixHeading
+        ]
     );
+    for (role, proposal) in &map.roles {
+        let expected = if unused.contains(role) {
+            Confidence::Low
+        } else {
+            Confidence::High
+        };
+        assert_eq!(proposal.confidence, expected, "{role:?}");
+    }
     let body = map.sample_body.as_ref().expect("contiguous sample body");
     let section = &map.sections[body.section];
     assert!(section.page.is_some());
@@ -256,6 +273,11 @@ fn paper_inspect_leaves_conflicts_unmapped_and_marks_numbered_labels_low() {
         ("제목", ""),
         ("초록", "English abstract"),
         ("04. References", ""),
+        ("1.", ""),
+        ("1.1", ""),
+        ("1.1.1", ""),
+        ("1)", ""),
+        ("ITS-참고문헌내용", ""),
     ] {
         doc.header.styles.push(hwp_model::Style {
             name: name.into(),
@@ -267,9 +289,60 @@ fn paper_inspect_leaves_conflicts_unmapped_and_marks_numbered_labels_low() {
     assert!(!map.roles.contains_key(&PaperRole::Title));
     assert!(!map.roles.contains_key(&PaperRole::Abstract));
     assert!(!map.roles.contains_key(&PaperRole::AbstractEn));
+    for role in [
+        PaperRole::Heading1,
+        PaperRole::Heading2,
+        PaperRole::Heading3,
+        PaperRole::Heading4,
+    ] {
+        assert!(!map.roles.contains_key(&role), "{role:?}");
+    }
     assert_eq!(map.roles[&PaperRole::Reference].confidence, Confidence::Low);
     assert_eq!(
         map.roles[&PaperRole::Reference].evidence,
         paper_map::NameEvidence::NumberedName
     );
+}
+
+#[test]
+fn paper_inspect_prefers_used_journal_body_style_to_unused_builtin() {
+    let mut doc = sample_template();
+    let venue = doc
+        .header
+        .styles
+        .iter()
+        .position(|style| style.name == "body")
+        .unwrap();
+    doc.header.styles[venue].name = "본문/".into();
+    let builtin = doc.header.styles.len();
+    doc.header.styles.push(hwp_model::Style {
+        name: "본문".into(),
+        ..Default::default()
+    });
+
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    let body = &map.roles[&PaperRole::Body];
+    assert_eq!(body.style.id, venue);
+    assert_eq!(body.confidence, Confidence::High);
+    assert!(map.unmapped.iter().any(|style| style.id == builtin));
+
+    doc.header.styles[venue].name = "Unrecognized venue style".into();
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    let body = &map.roles[&PaperRole::Body];
+    assert_eq!(body.style.id, builtin);
+    assert_eq!(body.style.body_paragraphs, 0);
+    assert_eq!(body.confidence, Confidence::Low);
+}
+
+#[test]
+fn paper_inspect_missing_template_names_the_path_and_next_step() {
+    let input = temp_path::TempPath::new("ahwp-paper", "missing.hwp");
+    let output = run_inspect(&input, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(&format!("파일을 열 수 없습니다: {}", input.display())),
+        "{stderr}"
+    );
+    assert!(stderr.contains("양식 경로와 읽기 권한을 확인"), "{stderr}");
 }
