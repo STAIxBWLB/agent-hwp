@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A floating table anchored in the left column after a one-to-two column switch that crosses the
+  body bottom now continues the way Hancom lays it out: it splits at the body bottom, or moves whole
+  when only a few points remain, and the rest goes to the next page's right column at the body
+  top. Hancom adds a page holding only that piece when no text reaches it. Other crossing cases
+  keep the previous single-column fallback
+  ([#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
 - A floating picture that ahwp writes to `.hwp` without a placement (an `edit --seal` stamp, for
   example) now uses wrap code 3, Hancom's IN_FRONT_OF_TEXT (0x046a4310), instead of code 5, so a
   Hancom save to `.hwpx` keeps the stamp in front of the text instead of pushing the text down.

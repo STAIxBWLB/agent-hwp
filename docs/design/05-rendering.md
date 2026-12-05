@@ -237,8 +237,9 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   `gso::b20_switch_object`; in a left-column paragraph only horizontal COLUMN or PARA with
   vertical PARA resolve, `AnchorCtx::column_relations_only`, the relations probe L2 measured;
   in the switched body B14/B16 do not own a table, `Scope::switched_body`; a switched-body table
-  that fails the body-bottom fit sends the section back to the fallback through a second pass in
-  `layout_document_inner`, Q9-2C), and dropped at any page or column boundary inside the paragraph and
+  that fails the body-bottom fit continues at the next page's right column when #738 measured
+  the case, `b23_crossing_plan`, its piece carried in `PageLayers::carry`, and otherwise sends
+  the section back to the fallback through a second pass in `layout_document_inner`, Q9-2C), and dropped at any page or column boundary inside the paragraph and
   after a table in it splits or moves. The cells and text-box text of a top-level body paragraph
   receive it with `nested` set (`layout_box_para_iter`'s `anchor`, `layout_table`'s
   `cell_anchor`); a nested picture is drawn where its cell or text box draws, not in a paint
