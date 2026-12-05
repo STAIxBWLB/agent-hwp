@@ -14,7 +14,17 @@ fn note_pr(element: &str, format: &str, rest: &str) -> String {
 /// Writes a Markdown document whose section carries `children` as its HWPX secPr children and
 /// returns the reread footnote and endnote shapes with the write warnings.
 fn shapes(name: &str, children: Vec<String>) -> (Vec<u8>, Vec<u8>, Vec<String>) {
+    shapes_in(name, Vec::new(), children)
+}
+
+/// [`shapes`] for a document whose HWPX sections declared `section_xmlns` on their root.
+fn shapes_in(
+    name: &str,
+    section_xmlns: Vec<String>,
+    children: Vec<String>,
+) -> (Vec<u8>, Vec<u8>, Vec<String>) {
     let mut doc = hwp_convert::from_markdown("note shapes");
+    doc.hwpx_section_xmlns = section_xmlns;
     let def = doc.sections[0].paragraphs[0]
         .controls
         .iter_mut()
@@ -339,5 +349,96 @@ fn integer_defaults_compare_numerically() {
     assert!(
         !warnings.iter().any(|w| w.contains("NotePr")),
         "integer variants of the defaults report nothing: {warnings:?}"
+    );
+}
+
+const PARAGRAPH_NS: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+
+#[test]
+fn an_alias_declared_only_on_the_section_root_maps() {
+    // #206 review: the captured fragment inherits the section root's bindings, so an alias
+    // declared there (not on the fragment) is the OWPML element.
+    let (foot, _, warnings) = shapes_in(
+        "inherited-alias.hwp",
+        vec![format!("xmlns:x=\"{PARAGRAPH_NS}\"")],
+        vec![note_pr(
+            "x:footNotePr",
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    assert_eq!(foot[..10], ROMAN, "an inherited alias maps");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "an inherited alias reports nothing: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_prefix_the_section_root_binds_elsewhere_is_not_owpml() {
+    // #206 review: the same prefix bound on the section root to another URI is a foreign
+    // element, neither mapped nor reported as a loss.
+    let (foot, _, warnings) = shapes_in(
+        "inherited-foreign.hwp",
+        vec!["xmlns:x=\"urn:example:vendor\"".to_string()],
+        vec![note_pr(
+            "x:footNotePr",
+            r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+            "",
+        )],
+    );
+    let (default, _, _) = shapes("inherited-foreign-default.hwp", Vec::new());
+    assert_eq!(foot, default, "a foreign binding keeps the default shape");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "a foreign element is no note setting: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_foreign_qualified_attribute_never_stands_in_for_an_owpml_one() {
+    // #206 review: `f:type` of another namespace neither overwrites the real `type` nor
+    // supplies one that is missing.
+    let format = |attrs: &str| {
+        note_pr(
+            "hp:footNotePr",
+            &format!(
+                r#"<hp:autoNumFormat xmlns:f="urn:example:vendor" {attrs} userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#
+            ),
+            "",
+        )
+    };
+    let (both, _, warnings) = shapes(
+        "foreign-attr-both.hwp",
+        vec![format(r#"type="ROMAN_SMALL" f:type="DIGIT""#)],
+    );
+    assert_eq!(both[..10], ROMAN, "f:type does not overwrite type");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+    let (alone, _, _) = shapes(
+        "foreign-attr-alone.hwp",
+        vec![format(r#"f:type="ROMAN_SMALL""#)],
+    );
+    assert_eq!(alone[0], 0, "f:type alone supplies no number shape");
+}
+
+#[test]
+fn a_boolean_default_takes_only_its_lexical_forms() {
+    // #206 review: beneathText is xs:boolean, so "00" is no form of 0 and is reported.
+    let (_, _, warnings) = shapes(
+        "boolean-forms.hwp",
+        vec![note_pr(
+            "hp:footNotePr",
+            "",
+            r#"<hp:placement place="EACH_COLUMN" beneathText="00"/>"#,
+        )],
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("footNotePr") && w.contains("placement")),
+        "a non-boolean form is reported: {warnings:?}"
     );
 }

@@ -1105,6 +1105,7 @@ fn materialize_document(
     source_preserving: bool,
 ) -> Result<HwpStreamMaterialization> {
     let mut report = WriteReport::new();
+    let _note_xmlns = NoteSectionXmlns::set(&doc.hwpx_section_xmlns);
     let input_bin_names = doc
         .bin_streams
         .iter()
@@ -3518,28 +3519,48 @@ struct NotePrXml {
     children: Vec<(String, std::collections::BTreeMap<String, String>)>,
 }
 
+thread_local! {
+    /// The section-root namespace declarations (`Document::hwpx_section_xmlns`) of the document
+    /// being written, for resolving the note-property fragments it captured. Set for the
+    /// duration of one `materialize_document` call by [`NoteSectionXmlns`].
+    static NOTE_SECTION_XMLNS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Scopes [`NOTE_SECTION_XMLNS`] to one document write and clears it on drop.
+struct NoteSectionXmlns;
+
+impl NoteSectionXmlns {
+    fn set(declarations: &[String]) -> Self {
+        NOTE_SECTION_XMLNS.with(|xmlns| *xmlns.borrow_mut() = declarations.to_vec());
+        Self
+    }
+}
+
+impl Drop for NoteSectionXmlns {
+    fn drop(&mut self) {
+        NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow_mut().clear());
+    }
+}
+
 fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
     use quick_xml::events::{BytesStart, Event};
     use quick_xml::name::ResolveResult;
-    let attrs = |e: &BytesStart<'_>| -> Option<std::collections::BTreeMap<String, String>> {
-        let mut map = std::collections::BTreeMap::new();
-        for attr in e.attributes() {
-            let attr = attr.ok()?;
-            if attr.key.as_namespace_binding().is_some() {
-                continue;
-            }
-            let key = attr.key.local_name().into_inner().to_string();
-            let value = attr
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .ok()?
-                .into_owned();
-            map.insert(key, value);
-        }
-        Some(map)
+    // A namespace URI compares after XML unescaping (`&#104;ttp...` is `http...`).
+    let is_owpml = |ns: &[u8]| {
+        std::str::from_utf8(ns)
+            .ok()
+            .and_then(|raw| quick_xml::escape::unescape(raw).ok())
+            .is_some_and(|uri| uri == HWPML_PARAGRAPH_NS)
     };
     let local = |e: &BytesStart<'_>| e.local_name().into_inner().to_string();
-    // `hp` is bound on the section root the writer emits, so bind it for the bare fragment.
-    let wrapped = format!("<w xmlns:hp=\"{HWPML_PARAGRAPH_NS}\">{xml}</w>");
+    // The fragment inherits the bindings of the section it was captured from. `hp` is the
+    // OWPML paragraph namespace by construction: the HWPX writer always emits the raw children
+    // under a section root binding `hp` to it (and the reader keeps no other `hp` binding).
+    // Other section-root declarations come from `Document::hwpx_section_xmlns`, so an alias
+    // declared only there resolves, and a prefix bound there to another URI does not.
+    let inherited = NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow().join(" "));
+    let wrapped = format!("<w xmlns:hp=\"{HWPML_PARAGRAPH_NS}\" {inherited}>{xml}</w>");
     let mut reader = quick_xml::reader::NsReader::from_str(&wrapped);
     let mut parsed = NotePrXml {
         root: None,
@@ -3563,7 +3584,7 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
             _ => continue,
         };
         let in_ns = match namespace {
-            ResolveResult::Bound(ns) => ns.as_ref() == HWPML_PARAGRAPH_NS,
+            ResolveResult::Bound(ns) => is_owpml(ns.as_ref().as_bytes()),
             ResolveResult::Unbound | ResolveResult::Unknown(_) => {
                 if depth == 1 || (depth == 2 && root_in_ns) {
                     parsed.unresolved.push(local(&e));
@@ -3578,7 +3599,30 @@ fn parse_note_pr(xml: &str) -> Option<NotePrXml> {
                 parsed.root = Some(local(&e));
             }
         } else if depth == 2 && root_in_ns && in_ns {
-            parsed.children.push((local(&e), attrs(&e)?));
+            // Only unprefixed attributes (which take no default namespace) or attributes in the
+            // OWPML namespace are settings. A foreign `f:type` must not stand in for `type`.
+            let mut map = std::collections::BTreeMap::new();
+            for attr in e.attributes() {
+                let attr = attr.ok()?;
+                if attr.key.as_namespace_binding().is_some() {
+                    continue;
+                }
+                let owned = match reader.resolver_mut().resolve_attribute(attr.key).0 {
+                    ResolveResult::Unbound => true,
+                    ResolveResult::Bound(ns) => is_owpml(ns.as_ref().as_bytes()),
+                    ResolveResult::Unknown(_) => false,
+                };
+                if !owned {
+                    continue;
+                }
+                let key = attr.key.local_name().into_inner().to_string();
+                let value = attr
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .ok()?
+                    .into_owned();
+                map.insert(key, value);
+            }
+            parsed.children.push((local(&e), map));
         }
         if !empty {
             depth += 1;
@@ -3675,11 +3719,17 @@ fn hwpx_note_shape(
         let matches = defaults.iter().any(|(default_name, default_attrs)| {
             default_name == name
                 && attrs.iter().all(|(key, value)| {
-                    let value = match (name.as_str(), key.as_str(), value.as_str()) {
-                        ("placement", "beneathText", "false") => "0",
-                        ("placement", "beneathText", "true") => "1",
-                        (_, _, value) => value,
-                    };
+                    // beneathText is xs:boolean: only 0/1/true/false, never a numeric variant.
+                    if (name.as_str(), key.as_str()) == ("placement", "beneathText") {
+                        let value = match value.as_str() {
+                            "false" => "0",
+                            "true" => "1",
+                            value => value,
+                        };
+                        return default_attrs
+                            .get(key)
+                            .is_some_and(|default| default == value);
+                    }
                     default_attrs
                         .get(key)
                         .is_some_and(|default| same_attribute_value(default, value))
