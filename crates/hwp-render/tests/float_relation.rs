@@ -3364,3 +3364,49 @@ fn main_738_a_crossing_table_with_a_footnote_keeps_the_fallback() {
         "a crossing table with a footnote must keep the fallback: {moved:?}"
     );
 }
+
+#[test]
+fn x2_a_multi_line_cell_still_cuts_the_first_piece_at_the_body_bottom() {
+    // #738 review (D2): the CELL planner cuts content at whole cached lines, so the last line
+    // that fits ends above the body bottom (16 pt lines in 30 pt of room). The probe measured
+    // the piece itself cut at the body bottom (X2 735.5 to 755.5), and the first piece's box
+    // must reach it, or the section keeps the fallback (`place_b23_crossing`).
+    let mut doc = crossing_doc(400, 30.0, 100.0, W_FRONT, &[]);
+    let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+        unreachable!()
+    };
+    let para = &mut t.cells[0].paragraphs[0];
+    para.chars = "AAAA BBBB CCCC DDDD"
+        .chars()
+        .map(hwp_model::HwpChar::Text)
+        .collect();
+    let line = para.line_segs[0].clone();
+    para.line_segs = (0..4)
+        .map(|i| LineSeg {
+            text_start: i * 5,
+            v_pos: i as i32 * 1600,
+            ..line.clone()
+        })
+        .collect();
+    let f = frames(&doc);
+    let right = right_column_left(&doc);
+    let first = (
+        CROSS_PAGE,
+        f.left + 10.0,
+        f.bottom - 30.0,
+        f.left + 110.0,
+        f.bottom,
+    );
+    let rest = (
+        CROSS_PAGE + 1,
+        right + 10.0,
+        f.top,
+        right + 110.0,
+        f.top + 70.0,
+    );
+    let got = cross_boxes(&doc);
+    assert!(
+        got.len() == 2 && box_close(got[0], first) && box_close(got[1], rest),
+        "D2: want {first:?} and {rest:?}, got {got:?}"
+    );
+}
