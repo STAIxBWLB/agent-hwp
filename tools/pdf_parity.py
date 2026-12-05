@@ -91,9 +91,11 @@ FONT_ROW = re.compile(
 )
 
 COVERAGE_RE = re.compile(
-    r"(?:글꼴 커버리지|font coverage) matched=(\d+) substituted=(\d+) "
-    r"missing=(\d+) subset_fallback=(\d+)"
+    r"(?:글꼴 커버리지|font coverage):? matched=(\d+) substituted=(\d+) "
+    r"missing=(\d+) subset_fallback=(\d+)",
+    re.IGNORECASE,
 )
+ANSI_STYLE_RE = re.compile(chr(27) + r"\[[0-9;]*m")
 
 
 def die(msg: str) -> "SystemExit":
@@ -556,7 +558,8 @@ def normalize_render_report(payload: object) -> dict:
 
 def parse_render_stderr(stderr: str) -> dict:
     """Parse current CLI stderr fallback into the same report summary as JSON."""
-    match = COVERAGE_RE.search(stderr or "")
+    stderr = ANSI_STYLE_RE.sub("", stderr or "")
+    match = COVERAGE_RE.search(stderr)
     coverage = None
     if match:
         coverage = _coverage_from_mapping(
@@ -568,7 +571,7 @@ def parse_render_stderr(stderr: str) -> dict:
             }
         )
     issues = []
-    for match in ISSUE_LINE_RE.finditer(stderr or ""):
+    for match in ISSUE_LINE_RE.finditer(stderr):
         issues.append(
             {
                 "code": match.group("code").lower(),
@@ -581,7 +584,14 @@ def parse_render_stderr(stderr: str) -> dict:
     )
     incomplete = sum(issue["count"] for issue in issues if issue["severity"] == "incomplete")
     fatal = sum(issue["count"] for issue in issues if issue["severity"] == "fatal")
-    complete = "issue accumulator incomplete" not in (stderr or "").lower()
+    normalized = stderr.lower()
+    complete = not any(
+        marker in normalized for marker in (
+            "issue accumulator incomplete",
+            "render issue log is incomplete",
+            "렌더 진단 기록이 불완전합니다",
+        )
+    )
     return {
         "coverage": coverage,
         "complete": complete,
