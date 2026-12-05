@@ -73,7 +73,11 @@ fn real_main() -> ExitCode {
                 .unwrap_or_default();
             let ascii = args.iter().any(|arg| arg == "--ascii");
             let machine = args.iter().any(|arg| arg == "--json");
-            OutputPolicy::new(color, ascii, machine).print_clap(&error, || command.render_usage());
+            OutputPolicy::new(color, ascii, machine).print_clap(
+                &error,
+                &mut help_target(&command, &args),
+                lang,
+            );
             return if error.use_stderr() {
                 ExitCode::from(2)
             } else {
@@ -100,6 +104,41 @@ fn real_main() -> ExitCode {
             }
         }
     }
+}
+
+/// Walks the same visible command path even when clap cannot produce ArgMatches.
+fn help_target(root: &clap::Command, args: &[std::ffi::OsString]) -> clap::Command {
+    let mut target = root;
+    let mut path = root.get_name().to_owned();
+    let mut remaining = args.iter();
+    while let Some(token) = remaining.next() {
+        let Some(token) = token.to_str() else {
+            break;
+        };
+        if token == "--" {
+            break;
+        }
+        if let Some(long) = token.strip_prefix("--") {
+            if let Some(option) = target
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some(long))
+                && option.get_action().takes_values()
+            {
+                let _ = remaining.next();
+            }
+            continue;
+        }
+        let Some(subcommand) = target.find_subcommand(token) else {
+            break;
+        };
+        target = subcommand;
+        path.push(' ');
+        path.push_str(target.get_name());
+        if !target.has_subcommands() {
+            break;
+        }
+    }
+    target.clone().bin_name(path)
 }
 
 fn report_failure(policy: &OutputPolicy, lang: i18n::Lang, error: &anyhow::Error) {

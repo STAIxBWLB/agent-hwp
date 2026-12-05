@@ -162,7 +162,11 @@ fn arg_rows(sub: &Command, lang: Lang) -> Vec<String> {
         // Column 4: help text and repeatability marker.
         // Avoid duplicating an explicit repeatability marker already in the help.
         // Append the standard marker only to unmarked Append actions.
-        let mut help = arg.get_help().map(plain).unwrap_or_default();
+        let mut help = arg
+            .get_long_help()
+            .or_else(|| arg.get_help())
+            .map(plain)
+            .unwrap_or_default();
         let marker = match lang {
             Lang::Ko => "반복 가능",
             Lang::En => "repeatable",
@@ -183,21 +187,29 @@ fn arg_rows(sub: &Command, lang: Lang) -> Vec<String> {
     rows
 }
 
+/// Lists visible subcommands in declaration order, using a full path for each nested command.
+fn command_paths(root: &Command) -> Vec<(String, &Command)> {
+    fn flatten<'a>(cmd: &'a Command, path: String, subs: &mut Vec<(String, &'a Command)>) {
+        for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = sub.get_name();
+            let full = if path.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{path} {name}")
+            };
+            subs.push((full.clone(), sub));
+            flatten(sub, full, subs);
+        }
+    }
+    let mut subs = Vec::new();
+    flatten(root, String::new(), &mut subs);
+    subs
+}
+
 /// Generate the complete Markdown reference from clap definitions.
 fn generate(lang: Lang) -> String {
     let root = i18n::localize(Cli::command(), lang);
-    // Flatten exposed subcommands (excluding hidden ones) in declaration order — nested
-    // subcommands (`export` under `skill`) also appear exactly once, with the full path ("skill export").
-    let mut subs: Vec<(String, &Command)> = Vec::new();
-    fn flatten<'a>(cmd: &'a Command, path: String, subs: &mut Vec<(String, &'a Command)>) {
-        subs.push((path.clone(), cmd));
-        for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
-            flatten(sub, format!("{path} {}", sub.get_name()), subs);
-        }
-    }
-    for sub in root.get_subcommands().filter(|c| !c.is_hide_set()) {
-        flatten(sub, sub.get_name().to_string(), &mut subs);
-    }
+    let subs = command_paths(&root);
 
     let mut out = String::new();
     match lang {
@@ -288,6 +300,21 @@ fn generate(lang: Lang) -> String {
                 out.push('\n');
             }
             out.push('\n');
+        }
+        if let Some(after) = sub.get_after_help() {
+            let text = after.to_string();
+            if let Some((heading, examples)) = text.split_once('\n') {
+                out.push_str(&format!("**{}**\n\n```sh\n", heading.trim_end_matches(':')));
+                for example in examples
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                {
+                    out.push_str(example);
+                    out.push('\n');
+                }
+                out.push_str("```\n\n");
+            }
         }
     }
 
@@ -407,4 +434,149 @@ fn korean_overlay_has_no_stale_entries() {
         "i18n 표의 죽은 항목:\n{}",
         stale.join("\n")
     );
+}
+
+/// Run with HWP_HELP_INVENTORY=1 and --nocapture to record the exact binary's help baseline.
+#[test]
+fn help_inventory() {
+    use unicode_width::UnicodeWidthStr;
+
+    let inventory = std::env::var_os("HWP_HELP_INVENTORY").is_some();
+    for (language, lang) in [("en", Lang::En), ("ko", Lang::Ko)] {
+        let root = i18n::localize(Cli::command(), lang);
+        let mut paths = command_paths(&root);
+        paths.insert(0, (String::new(), &root));
+        println!(
+            "language | command | summary cells | example | -h cells | --help cells | flags | summary"
+        );
+        for (path, command) in paths {
+            let summary = command.get_about().map(plain).unwrap_or_default();
+            let help_width = |flag| {
+                let out = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                    .env("COLUMNS", "80")
+                    .args(["--lang", language, "--color=never"])
+                    .args(path.split_ascii_whitespace())
+                    .arg(flag)
+                    .output()
+                    .expect("run ahwp help");
+                assert!(
+                    out.status.success(),
+                    "{language} {path} {flag}: {:?}",
+                    out.stderr
+                );
+                String::from_utf8(out.stdout)
+                    .expect("UTF-8 help")
+                    .lines()
+                    .map(UnicodeWidthStr::width)
+                    .max()
+                    .unwrap_or(0)
+            };
+            let brief = help_width("-h");
+            let full = help_width("--help");
+            if inventory {
+                println!(
+                    "{language} | ahwp {path} | {} | {} | {brief} | {full} | {} | {summary}",
+                    summary.width(),
+                    command.get_after_help().is_some() || command.get_after_long_help().is_some(),
+                    command
+                        .get_arguments()
+                        .filter(|arg| !arg.is_positional())
+                        .count()
+                );
+            }
+            assert!(
+                brief <= 80 && full <= 80,
+                "{language} ahwp {path}: {brief}/{full} cells"
+            );
+        }
+    }
+}
+
+#[test]
+fn command_summaries_and_examples_are_valid_in_both_languages() {
+    use clap::Parser as _;
+    use unicode_width::UnicodeWidthStr as _;
+
+    for lang in [Lang::En, Lang::Ko] {
+        let root = i18n::localize(Cli::command(), lang);
+        for (path, sub) in command_paths(&root) {
+            let summary = sub.get_about().map(plain).unwrap_or_default();
+            assert!(
+                !summary.is_empty() && summary.width() <= 60 && !summary.ends_with('.'),
+                "{lang:?} {path}: {summary}"
+            );
+            if lang == Lang::En {
+                assert!(summary.is_ascii(), "{path}: {summary}");
+            }
+
+            let after = sub.get_after_help().expect("example section").to_string();
+            let heading = match lang {
+                Lang::En => "Examples:",
+                Lang::Ko => "예시:",
+            };
+            let examples = after
+                .strip_prefix(heading)
+                .expect("localized example heading");
+            let mut count = 0;
+            for example in examples
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+            {
+                count += 1;
+                let command = format!("ahwp {path}");
+                assert!(
+                    example == command
+                        || example
+                            .strip_prefix(&command)
+                            .is_some_and(|s| s.starts_with(' ')),
+                    "{path}: {example}"
+                );
+                assert!(
+                    Cli::try_parse_from(example.split_ascii_whitespace()).is_ok(),
+                    "{path}: {example}"
+                );
+            }
+            assert!((1..=2).contains(&count), "{path}: {count} examples");
+        }
+    }
+}
+
+#[test]
+fn korean_help_metadata_keeps_enum_values_typed() {
+    use clap::FromArgMatches as _;
+    use hwp_cli::cli::{Cmd, InstallTarget, SegmentVersion, SkillCmd};
+
+    let mut app = i18n::localize(Cli::command(), Lang::Ko);
+    let cat = app
+        .clone()
+        .try_get_matches_from([
+            "ahwp",
+            "cat",
+            "document.hwpx",
+            "--segments",
+            "v2",
+            "--with-segments",
+        ])
+        .unwrap();
+    assert!(matches!(
+        Cli::from_arg_matches(&cat).unwrap().cmd,
+        Cmd::Cat {
+            segments: SegmentVersion::V2,
+            ..
+        }
+    ));
+
+    let export = app
+        .try_get_matches_from_mut(["ahwp", "skill", "export", "--install", "amazon-quick"])
+        .unwrap();
+    assert!(matches!(
+        Cli::from_arg_matches(&export).unwrap().cmd,
+        Cmd::Skill {
+            cmd: SkillCmd::Export {
+                install: Some(InstallTarget::AmazonQuick),
+                ..
+            }
+        }
+    ));
 }

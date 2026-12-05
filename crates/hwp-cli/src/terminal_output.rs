@@ -191,22 +191,80 @@ impl OutputPolicy {
     pub fn print_clap(
         &self,
         error: &clap::Error,
-        usage: impl FnOnce() -> clap::builder::StyledStr,
+        target: &mut clap::Command,
+        lang: crate::i18n::Lang,
     ) {
         let rendered = error.render();
-        if error.use_stderr() {
-            let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
-            let _ = write!(stream, "{}", rendered.ansi());
-            if !rendered
-                .to_string()
-                .lines()
-                .any(|line| line.starts_with("Usage:"))
-            {
-                let _ = writeln!(stream, "\n{}", usage().ansi());
-            }
-        } else {
+        if !error.use_stderr() {
             let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
-            let _ = write!(stream, "{}", rendered.ansi());
+            let text = rendered.ansi().to_string();
+            let text = if lang == crate::i18n::Lang::Ko {
+                text.replace(
+                    "Print help (see more with '--help')",
+                    "간단한 도움말 보기 (--help로 자세히 보기)",
+                )
+                .replace(
+                    "Print help (see a summary with '-h')",
+                    "자세한 도움말 보기 (-h로 요약 보기)",
+                )
+                .replace(
+                    "Print this message or the help of the given subcommand(s)",
+                    "현재 명령이나 하위 명령의 도움말 보기",
+                )
+                .replace(
+                    "Print help for the subcommand(s)",
+                    "하위 명령의 도움말 보기",
+                )
+                .replace("Print help", "도움말 보기")
+                .replace("Print version", "버전 보기")
+                .replace("Possible values:", "가능한 값:")
+                .replace("Usage:", "사용법:")
+                .replace("Arguments:", "인자:")
+                .replace("[COMMAND]", "[command]")
+                .replace("<COMMAND>", "<command>")
+            } else {
+                text
+            };
+            let _ = write!(stream, "{text}");
+            return;
+        }
+
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let rendered = rendered.ansi().to_string();
+        let message = rendered
+            .rsplit_once("\n\nFor more information, try ")
+            .map_or(rendered.as_str(), |(message, _)| message);
+        let message = message.trim_end();
+        let has_usage = anstream::adapter::strip_str(message)
+            .to_string()
+            .lines()
+            .any(|line| line.starts_with("Usage:"));
+        let mut message = message.to_owned();
+        if !has_usage {
+            message.push_str(&format!("\n\n{}", target.render_usage().ansi()));
+        }
+        if lang == crate::i18n::Lang::Ko {
+            message = message
+                .replacen("error:", "오류:", 1)
+                .replacen("Usage:", "사용법:", 1);
+        }
+        let _ = writeln!(stream, "{message}");
+        let name = target.get_bin_name().unwrap_or("ahwp");
+        let suffix = name.strip_prefix("ahwp").unwrap_or_default();
+        let accent = Role::Accent.style();
+        match lang {
+            crate::i18n::Lang::En => {
+                let _ = writeln!(
+                    stream,
+                    "\nRun '{accent}ahwp help{suffix}{accent:#}' for details."
+                );
+            }
+            crate::i18n::Lang::Ko => {
+                let _ = writeln!(
+                    stream,
+                    "\n자세한 내용은 '{accent}ahwp help{suffix}{accent:#}'를 실행하세요."
+                );
+            }
         }
     }
 
@@ -218,7 +276,7 @@ impl OutputPolicy {
             let _ = write!(stream, "{style}{marker}{style:#} ");
         }
         let what = printable(what);
-        let why = printable(why);
+        let why = diagnostic_reason(why);
         let _ = writeln!(stream, "{style}ahwp: {what}:{style:#} {why}");
         if let Some(next) = next {
             let accent = Role::Accent.style();
@@ -226,6 +284,17 @@ impl OutputPolicy {
             let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
         }
     }
+}
+
+fn diagnostic_reason(text: &str) -> String {
+    let mut report = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if index > 0 {
+            report.push_str("\n  ");
+        }
+        report.extend(line.chars().filter(|ch| !ch.is_control()));
+    }
+    report
 }
 
 fn printable(text: &str) -> String {
@@ -273,6 +342,16 @@ mod tests {
     use serde_json::Value;
 
     const FIXTURE_ROOT: &str = include_str!("../../../fixtures/cli-output-v1/tokens/v1.json");
+
+    #[test]
+    fn multiline_diagnostics_indent_lines_and_remove_other_controls() {
+        let control = char::from(27);
+        let text = format!("original cause\r\nnext{control} detail\nthird line\n");
+        assert_eq!(
+            super::diagnostic_reason(&text),
+            "original cause\n  next detail\n  third line"
+        );
+    }
 
     #[test]
     fn color_precedence_matches_shared_cases() {

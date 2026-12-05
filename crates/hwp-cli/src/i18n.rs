@@ -7,7 +7,10 @@
 //! canonical Korean overlay. Missing entries silently retain English, so `tests/cli_reference.rs`
 //! enforces **a Korean entry for every command and argument**.
 
-use clap::Command;
+use clap::builder::{EnumValueParser, PossibleValue, TypedValueParser};
+use clap::{Command, ValueEnum};
+
+use crate::cli::{InstallTarget, SegmentVersion};
 
 /// CLI display language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,12 +71,88 @@ impl Lang {
     }
 }
 
-/// Localizes help in the command tree; English leaves it unchanged.
+/// Normalizes value names and applies the selected help language.
 pub fn localize(command: Command, lang: Lang) -> Command {
+    let command = normalize_value_names(command);
     match lang {
         Lang::En => command,
         Lang::Ko => translate(command, ""),
     }
+}
+
+/// Translates the metadata of a typed enum parser without changing accepted values or their types.
+#[derive(Clone)]
+struct LocalizedEnum<T: ValueEnum + Clone + Send + Sync + 'static> {
+    parser: EnumValueParser<T>,
+    help: &'static [(&'static str, &'static str)],
+}
+
+impl<T: ValueEnum + Clone + Send + Sync + 'static> LocalizedEnum<T> {
+    fn new(help: &'static [(&'static str, &'static str)]) -> Self {
+        Self {
+            parser: EnumValueParser::new(),
+            help,
+        }
+    }
+}
+
+impl<T: ValueEnum + Clone + Send + Sync + 'static> TypedValueParser for LocalizedEnum<T> {
+    type Value = T;
+
+    fn parse_ref(
+        &self,
+        command: &Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<T, clap::Error> {
+        self.parser.parse_ref(command, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        let values = self.parser.possible_values()?;
+        Some(Box::new(values.map(|value| {
+            match self.help.iter().find(|(name, _)| *name == value.get_name()) {
+                Some((_, description)) => value.help(*description),
+                None => value,
+            }
+        })))
+    }
+}
+
+const KO_SEGMENT_VALUES: &[(&str, &str)] = &[
+    (
+        "v1",
+        "고정된 v0.8.x 엔벌로프. Markdown에서 문단마다 para 세그먼트 하나를 출력합니다.",
+    ),
+    (
+        "v2",
+        "공개 v2 엔벌로프. 스키마는 schemas/segment-envelope-v2.schema.json입니다.",
+    ),
+];
+
+const KO_INSTALL_VALUES: &[(&str, &str)] = &[
+    ("claude-code", "~/.claude/skills/hwp/"),
+    ("codex", "~/.codex/skills/hwp/"),
+    (
+        "amazon-quick",
+        "~/.quickwork/ 아래의 활성 Amazon Quick Desktop 프로필",
+    ),
+];
+
+fn normalize_value_names(command: Command) -> Command {
+    let normalize = |name: &str| name.to_ascii_lowercase().replace('_', "-");
+    command
+        .mut_args(|arg| {
+            if !arg.get_action().takes_values() {
+                return arg;
+            }
+            let names = arg.get_value_names().map_or_else(
+                || vec![normalize(arg.get_id().as_str())],
+                |names| names.iter().map(|name| normalize(name.as_str())).collect(),
+            );
+            arg.value_names(names)
+        })
+        .mut_subcommands(normalize_value_names)
 }
 
 /// `path` is the subcommand name (the root is the empty string). Nested subcommands
@@ -81,14 +160,82 @@ pub fn localize(command: Command, lang: Lang) -> Command {
 /// of depth (e.g. `("export", …)`).
 fn translate(command: Command, path: &str) -> Command {
     let command = match lookup(path, "") {
-        Some(text) => command.about(text),
+        Some(text) => match KO_SUMMARIES.iter().find(|(name, _)| *name == path) {
+            Some((_, summary)) => command.about(*summary).long_about(text),
+            None => command.about(text),
+        },
         None => command,
     };
-    let command = command.mut_args(|arg| {
-        let id = arg.get_id().as_str().to_string();
-        match lookup(path, &id) {
-            Some(text) => arg.help(text),
-            None => arg,
+    let after = command
+        .get_after_help()
+        .map(|text| text.to_string().replacen("Examples:", "예시:", 1));
+    let command = match after {
+        Some(after) => command.after_help(after),
+        None => command,
+    };
+    let mut template = String::from("{before-help}{about-with-newline}\n사용법: {usage}\n");
+    if command.get_subcommands().any(|sub| !sub.is_hide_set()) {
+        template.push_str("\n명령:\n{subcommands}\n");
+    }
+    if command
+        .get_arguments()
+        .any(|arg| arg.is_positional() && !arg.is_hide_set())
+    {
+        template.push_str("\n인자:\n{positionals}\n");
+    }
+    template.push_str("\n옵션:\n{options}{after-help}");
+    let command = command.help_template(template).mut_args(|arg| {
+        let id = arg.get_id().as_str().to_owned();
+        let Some(text) = lookup(path, &id) else {
+            return arg;
+        };
+        let summary = KO_FLAG_SUMMARIES
+            .iter()
+            .find(|(cmd, name, _)| *cmd == path && *name == id)
+            .map(|(_, _, summary)| *summary);
+        if !arg.get_action().takes_values() {
+            return match summary {
+                Some(summary) => arg.help(summary).long_help(text),
+                None => arg.help(text),
+            };
+        }
+        let mut arg = match (path, id.as_str()) {
+            ("cat", "segments") => {
+                arg.value_parser(LocalizedEnum::<SegmentVersion>::new(KO_SEGMENT_VALUES))
+            }
+            ("export", "install") => {
+                arg.value_parser(LocalizedEnum::<InstallTarget>::new(KO_INSTALL_VALUES))
+            }
+            _ => arg,
+        };
+        let mut help = text.to_owned();
+        let values = arg.get_possible_values();
+        let has_descriptions = values
+            .iter()
+            .any(|value| !value.is_hide_set() && value.get_help().is_some());
+        if !has_descriptions && !arg.is_hide_possible_values_set() && !values.is_empty() {
+            let visible = values
+                .iter()
+                .filter(|value| !value.is_hide_set())
+                .map(|value| value.get_name())
+                .collect::<Vec<_>>();
+            if !visible.is_empty() {
+                help.push_str(&format!(" [가능한 값: {}]", visible.join(", ")));
+                arg = arg.hide_possible_values(true);
+            }
+        }
+        let defaults = arg.get_default_values();
+        if !arg.is_hide_default_value_set() && !defaults.is_empty() {
+            let visible = defaults
+                .iter()
+                .map(|value| value.to_string_lossy())
+                .collect::<Vec<_>>();
+            help.push_str(&format!(" [기본값: {}]", visible.join(", ")));
+        }
+        let arg = arg.hide_default_value(true);
+        match summary {
+            Some(summary) => arg.help(summary).long_help(help),
+            None => arg.help(help),
         }
     });
     command.mut_subcommands(|sub| {
@@ -102,6 +249,63 @@ fn lookup(path: &str, arg: &str) -> Option<&'static str> {
         .find(|(cmd, id, _)| *cmd == path && *id == arg)
         .map(|(_, _, text)| *text)
 }
+
+const KO_FLAG_SUMMARIES: &[(&str, &str, &str)] = &[
+    ("split", "from", "제목, 책갈피 또는 주소에서 조각 시작하기"),
+    ("split", "to", "제목, 책갈피 또는 주소에서 조각 끝내기"),
+    ("render", "layout_json", "배치 좌표를 JSON으로 기록하기"),
+    ("new", "doc_foot", "문서 결문 필드 설정하기"),
+    (
+        "fill",
+        "set",
+        "자리표시자 값을 설정하거나 문서 조각 삽입하기",
+    ),
+    ("fill", "forms", "양식 필드도 함께 채우기"),
+    ("edit", "insert_para", "앵커 뒤에 문단 삽입하기"),
+    ("edit", "insert_para_before", "앵커 앞에 문단 삽입하기"),
+    ("edit", "delete_para", "텍스트를 기준으로 문단 지우기"),
+    ("edit", "add_row", "표에 행 추가하기"),
+    ("edit", "add_col", "표에 열 추가하기"),
+    ("edit", "clone_table", "앵커 뒤에 표 복제하기"),
+    ("edit", "set_para", "문단 서식 설정하기"),
+    ("edit", "set_cell_para", "셀 전체의 문단 서식 설정하기"),
+    ("edit", "set_page", "용지 크기, 여백 또는 방향 설정하기"),
+];
+
+const KO_SUMMARIES: &[(&str, &str)] = &[
+    ("", "HWP와 HWPX 문서 다루기"),
+    ("info", "문서 정보 보기"),
+    ("cat", "문서 텍스트 추출하기"),
+    ("grep", "문서 텍스트 검색하기"),
+    ("convert", "문서 형식 변환하기"),
+    ("merge", "입력 순서대로 문서 병합하기"),
+    ("split", "문서를 구역이나 쪽 범위로 나누기"),
+    ("render", "문서 쪽 렌더링하기"),
+    ("new", "새 문서 만들기"),
+    ("compose", "명세로 문서 조립하기"),
+    ("template", "양식과 데이터로 문서 만들기"),
+    ("diff", "렌더 결과와 기준 PNG 비교하기"),
+    ("compare", "두 문서 비교하기"),
+    ("edit", "문서 편집하기"),
+    ("fields", "문서 필드 나열하기"),
+    ("bookmarks", "책갈피 나열하기"),
+    ("styles", "문서 스타일 나열하기"),
+    ("slots", "양식 자리표시자 나열하기"),
+    ("fill", "양식 자리표시자 채우기"),
+    ("validate", "문서 구조 검사하기"),
+    ("redact", "개인정보 가리기"),
+    ("lint", "문서 표기와 구조 검사하기"),
+    ("certify", "정책에 따라 문서 인증하기"),
+    ("corpus", "구조화 문서 코퍼스 검증하기"),
+    ("mcp", "표준 입출력 MCP 서버 시작하기"),
+    ("serve", "HTTP MCP 서버 시작하기"),
+    ("update", "ahwp 업데이트 확인하거나 설치하기"),
+    ("paper", "학술지 양식 점검하기"),
+    ("inspect", "논문 역할별 스타일 맵 제안하기"),
+    ("skill", "내장 에이전트 스킬 관리하기"),
+    ("export", "내장 스킬 내보내거나 설치하기"),
+    ("dump", "레코드와 패키지 구조 보기"),
+];
 
 /// Korean help overlay: `(subcommand, argument id, text)`.
 /// An empty subcommand means the root; an empty argument id means the command description.
@@ -406,7 +610,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "new",
         "doc_foot",
-        "공문서 결문 블록 \"키=값\" (키: 발신명의|기안자|검토자|결재자|협조자|시행번호|시행일자|접수번호|접수일자|주소|홈페이지|전화|팩스|이메일|공개구분|수신자, 반복 가능. 수신자는 두문이 \"수신자 참조\"인 다수 수신 문서의 수신처 목록으로, 지정할 때만 결문 마지막 줄로 나온다)",
+        "공문서 결문 블록 \"키=값\" (키: 발신명의, 기안자, 검토자, 결재자, 협조자, 시행번호, 시행일자, 접수번호, 접수일자, 주소, 홈페이지, 전화, 팩스, 이메일, 공개구분, 수신자, 반복 가능. 수신자는 두문이 \"수신자 참조\"인 다수 수신 문서의 수신처 목록으로, 지정할 때만 결문 마지막 줄로 나온다)",
     ),
     (
         "new",
