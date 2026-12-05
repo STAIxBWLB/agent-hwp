@@ -20,7 +20,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Fixed**
 
 - Floating native HWPX charts anchored in the top-level body now use their PAGE or PARA origin
-  for the Hancom-measured non-flowing, in-front, top-left placement. The file writer is unchanged
+  for the Hancom-measured non-flowing, in-front, top-left placement
   ([#633](https://github.com/STAIxBWLB/agent-hwp/issues/633)).
 
 - A floating table anchored in the left column after a one-to-two column switch that crosses the
