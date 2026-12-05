@@ -1095,7 +1095,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || second.direction != 0
         || !second.same_width
         || second.gap < 0
-        || second.divider.is_some()
+        // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
+        // widths, so it leaves the B22 flow alone (#777). It is not painted inside the switched
+        // body until Hancom's extent for it is measured.
         || para.header.break_type & 0x04 == 0
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {

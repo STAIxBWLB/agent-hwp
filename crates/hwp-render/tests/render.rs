@@ -4047,6 +4047,64 @@ fn 페이지_걸친_문단의_표는_새쪽_흐름위치에_앵커() {
     );
 }
 
+/// GG-17 (#777): the column divider the HWP 5.0 reader takes from the Hancom-saved sample's
+/// COLDEF reaches the renderer. The sample switches to two columns mid-page, which no measured
+/// rule covers, so the read two-column definition becomes the section's initial one, the normal
+/// GG-17 path. Geometry only, no glyph checks.
+#[test]
+fn renders_the_hwp5_column_divider_of_the_hancom_sample() {
+    use hwp_render::display::{Item, PathCmd};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/samples/journal-template.hwp");
+    let mut doc = hwp5::read_document(&path).unwrap().document;
+    let section = &mut doc.sections[0];
+    let column = section
+        .paragraphs
+        .iter()
+        .flat_map(|para| &para.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Generic(g) => g.column_def.clone().filter(|c| c.count == 2),
+            _ => None,
+        })
+        .expect("two-column definition");
+    assert!(
+        column.divider.is_some(),
+        "the hwp5 reader drops the divider"
+    );
+    for para in &mut section.paragraphs {
+        for control in &mut para.controls {
+            if let hwp_model::Control::Generic(g) = control
+                && g.column_def.is_some()
+            {
+                g.column_def = Some(column.clone());
+            }
+        }
+    }
+
+    let page_def = doc.sections[0].section_def().unwrap().page.unwrap();
+    let body_left = page_def.margin_left.0 as f32 / 100.0;
+    let body_width =
+        (page_def.width.0 - page_def.margin_left.0 - page_def.margin_right.0) as f32 / 100.0;
+    let gap = column.gap as f32 / 100.0;
+    let expect_x = body_left + (body_width - gap) / 2.0 + gap / 2.0;
+
+    let mut store = hwp_render::FontStore::new();
+    let mut warns = hwp_render::RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    let page = &list.pages[0];
+    let drawn = page.items.iter().any(|item| match item {
+        Item::Path {
+            commands,
+            stroke: Some(_),
+            ..
+        } => matches!(commands.as_slice(),
+            [PathCmd::MoveTo(x1, y1), PathCmd::LineTo(x2, y2)]
+            if (x1 - x2).abs() < 0.01 && (x1 - expect_x).abs() < 0.1 && y2 - y1 > 100.0),
+        _ => false,
+    });
+    assert!(drawn, "no vertical column divider at x={expect_x}");
+}
+
 /// GG-17 draws a styled divider at the midpoint of a two-column gap.
 #[test]
 fn renders_multi_column_divider() {

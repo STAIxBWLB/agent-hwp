@@ -358,7 +358,7 @@ thing in the IR.
 | ctrl id | Name | Spec § | hwp-cli status | hwpx element | Code evidence |
 |---|---|---|---|---|---|
 | `secd` | section definition | 4.3.10.1 | partial + raw (PAGE_DEF semantic, the rest raw/Opaque) | `hp:secPr` | `body_text.rs:338`, `section.rs:136` |
-| `cold` | column definition | 4.3.10.2 | partial (ColumnDef, for rendering) | `hp:ctrl > hp:colPr` | `body_text.rs:555`, `section.rs:377` |
+| `cold` | column definition | 4.3.10.2 | partial (ColumnDef, for rendering; divider read for same-width columns, GG-17) | `hp:ctrl > hp:colPr` | `body_text.rs:parse_coldef`, `section.rs:377` |
 | `tbl ` | table | 4.3.9.1 | semantic (TABLE plus cells) | `hp:tbl` | `body_text.rs:380`, `section.rs:691` |
 | `gso ` | drawing object (common) | 4.3.9 | picture = partial (Picture), otherwise raw (rendered) | `hp:pic` / `hp:rect`, `ellipse`, `line`, `arc`, `polygon`, `curve` | `body_text.rs:309`, `section.rs:178`, `995` |
 | `eqed` | equation | 4.3.9.3 | partial (script, typeset for rendering) | `hp:equation` | `body_text.rs:517`, `section.rs:1130` |
@@ -371,6 +371,16 @@ thing in the IR.
 | `pghd` | page hiding | 4.3.10.7 | Generic (4B bitmap payload synthesized) | `hp:ctrl > hp:pageHiding` | `section.rs:446`, `595` |
 | `pgnp` | page number position | 4.3.10.9 | Generic (12B payload synthesized) | `hp:ctrl > hp:pageNum` | `section.rs:415`, `594` |
 | `bokm` | bookmark | 4.3.10.11 | Generic (name in CTRL_DATA) | `hp:ctrl > hp:bookmark` | `section.rs:562` |
+
+**COLDEF payload (confirmed bytes, #777).** After the 4-byte ctrl id, a same-width COLDEF is
+12 bytes: attr u16 (bits 0-1 kind, 2-9 count, 10-11 direction, 12 same width), gap i16 (HWPUNIT),
+attr2 u16, divider type u8 at offset 6, divider width index u8 at 7, divider COLORREF u32 at 8.
+Ground truth: the two-column COLDEF of `fixtures/samples/journal-template.hwp` is
+`08 10 dc 08 00 00 01 01 00 00 00 00`, and the same document saved by Hancom without 구분선 넣기
+differs only in bytes 6-7 (`00 00`). The divider color was black in both, so the COLORREF byte
+order is the spec's, not yet observed on a colored divider. When same width is off, the spec puts
+per-column widths before attr2; no Hancom sample confirms it, so the reader leaves `widths` and
+`divider` unset for that layout.
 
 *Odd/even adjustment (§4.3.10.8), index marks (§4.3.10.10), overlapping characters (§4.3.10.12) and
 ruby text (§4.3.10.13) pass through as Generic without separate semantic parsing. For an unknown
