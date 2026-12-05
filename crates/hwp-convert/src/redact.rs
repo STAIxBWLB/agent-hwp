@@ -164,9 +164,11 @@ pub struct RedactOptions {
     /// When true (the default), an account number needs a bank or account label in the same
     /// paragraph, in the same table row or in the column's header cell.
     pub strict_accounts: bool,
-    /// Blind-review scrub (`ahwp paper anonymize`, #603): the supplied names, emails and ORCIDs.
-    /// When non-empty, [`redact_metadata`] also clears the description and every free-text
-    /// property that contains one of them. Empty (the default) keeps the `redact` behavior.
+    /// Blind-review policy (`ahwp paper anonymize`, #603). When true, [`redact_metadata`] always
+    /// clears the description and also clears every free-text property that contains one of
+    /// [`Self::scrub_names`]. False (the default) keeps the `redact` behavior.
+    pub anonymize: bool,
+    /// The supplied names, emails and ORCIDs the blind-review policy looks for.
     pub scrub_names: Vec<String>,
 }
 
@@ -176,6 +178,7 @@ impl Default for RedactOptions {
             detectors: DetectorSet::default(),
             mask_char: '*',
             strict_accounts: true,
+            anonymize: false,
             scrub_names: Vec::new(),
         }
     }
@@ -1425,7 +1428,7 @@ pub fn redact_metadata(meta: &mut hwp_model::Metadata, opts: &RedactOptions) -> 
         ("description", &mut meta.description),
     ] {
         let Some(text) = field else { continue };
-        if !opts.scrub_names.is_empty()
+        if opts.anonymize
             && (name == "description"
                 || opts
                     .scrub_names
@@ -1458,8 +1461,8 @@ mod tests {
         RedactOptions::default()
     }
 
-    /// #603: with scrub names, the description and any free-text property holding a name are
-    /// cleared; without them the `redact` behavior is unchanged.
+    /// #603: the anonymize policy clears the description always and any free-text property holding
+    /// a supplied name; without the policy the `redact` behavior is unchanged.
     #[test]
     fn metadata_scrub_names_clear_named_properties_and_the_description() {
         let meta = || hwp_model::Metadata {
@@ -1475,6 +1478,7 @@ mod tests {
         assert_eq!(plain.title.as_deref(), Some("홍길동의 연구"));
         let mut scrubbed = meta();
         let scrub = RedactOptions {
+            anonymize: true,
             scrub_names: vec!["홍길동".into()],
             ..opts()
         };
@@ -1482,6 +1486,18 @@ mod tests {
         assert_eq!(outcome.cleared, ["author", "title", "description"]);
         assert_eq!(scrubbed.subject.as_deref(), Some("도시 바람"));
         assert_eq!((scrubbed.title, scrubbed.description), (None, None));
+        // The description is cleared by policy even with no identifiers to look for.
+        let mut nameless = meta();
+        let policy = RedactOptions {
+            anonymize: true,
+            ..opts()
+        };
+        assert!(
+            redact_metadata(&mut nameless, &policy)
+                .cleared
+                .contains(&"description")
+        );
+        assert_eq!(nameless.title.as_deref(), Some("홍길동의 연구"));
     }
 
     fn masked(text: &str) -> String {

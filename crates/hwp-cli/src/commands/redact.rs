@@ -850,7 +850,7 @@ fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
     Ok(found)
 }
 
-fn write_masked(
+pub(crate) fn write_masked(
     source: &Path,
     original: &hwp_model::Document,
     doc: &hwp_model::Document,
@@ -930,7 +930,7 @@ fn reject_stale_hwp_preview_image(source: &Path, staged: &Path) -> anyhow::Resul
 }
 
 /// Largest single stream or entry the final sweep inflates.
-const MAX_SWEEP_BYTES: u64 = hwp_cli::certification::MAX_INPUT_BYTES;
+pub(crate) const MAX_SWEEP_BYTES: u64 = hwp_cli::certification::MAX_INPUT_BYTES;
 
 /// How many masked original values survive anywhere in a staged output: every HWP5 stream (as
 /// stored and inflated), every HWPX package entry (inflated by the zip reader) and the raw file
@@ -969,7 +969,7 @@ fn decode_utf16le(raw: &[u8]) -> String {
 }
 
 /// The preview text of a written file, decoded as the readers do.
-fn read_preview(path: &Path, format: FileFormat) -> anyhow::Result<String> {
+pub(crate) fn read_preview(path: &Path, format: FileFormat) -> anyhow::Result<String> {
     Ok(match format {
         FileFormat::Hwp5 => {
             let mut container = hwp5::Hwp5Container::open(path)?;

@@ -139,9 +139,10 @@ syntax (used by `fill`, `slots` and the template tools).
   `paper-map-v1` role-to-style map bound to the template's SHA-256. Review the proposal with the author.
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — blind-review check (`anonymize-report-v1`): summary, history, mapped author/affiliation/
-  acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, the file name. `-o` writes a
-  scrubbed copy (never the input); exit 1 while findings remain. Unmapped identifying text is
-  only reported.
+  acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, captions it cannot edit, the
+  preview and stored bytes, the file name. `-o` writes a scrubbed copy (never the input) and
+  publishes it only when its rescan is clean; exit 1 while findings remain. Unmapped identifying
+  text is only reported.
 - `ahwp validate {file} [--json]` — structural validation (mimetype, required entries, XML
   parsing); exit code 0 when valid.
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:

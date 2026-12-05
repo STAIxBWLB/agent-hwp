@@ -1,31 +1,40 @@
 //! `ahwp paper anonymize` (#603): blind-review findings scan and scrubbed copy.
 //!
 //! The command reports first. Without `-o` it writes nothing and lists every finding:
-//! - document summary values that name a person;
+//! - document summary values that name a person, and any description;
 //! - document history, memos and change-tracking authors;
 //! - paragraphs in the author, affiliation, acknowledgement and bio roles of a paper map;
 //! - literal matches of the supplied names, emails and ORCIDs, with paragraph addresses;
-//! - a supplied name in the file name.
+//! - places that hold a match or a role paragraph but have no edit address (captions, raw-backed
+//!   lists), reported as unsupported locations;
+//! - a supplied string in the preview text or anywhere else in the stored bytes;
+//! - a supplied string in the file name.
 //!
-//! With `-o` it writes a scrubbed copy and never touches the input:
-//! 1. the native edit pipeline removes the top-level role paragraphs and the exact supplied
-//!    strings into a private staged file;
-//! 2. the existing `redact --metadata-only` path clears the summary from that file and
-//!    publishes the output atomically (it refuses history, memos and change-tracking authors,
-//!    which this command cannot clear either);
-//! 3. the output is validated and scanned again.
+//! With `-o` it writes a scrubbed copy and never touches the input. Every stage runs inside a
+//! private directory this command creates exclusively and removes afterwards:
+//! 1. the model drops the role paragraphs and the exact supplied strings, and redact's
+//!    source-preserving writer (`write_masked`) writes it, regenerating both previews from the
+//!    scrubbed model, so no stale preview survives. The HWPX path rebuilds the changed sections
+//!    from the model and never rewrites raw XML;
+//! 2. the existing `redact --metadata-only` path applies the anonymize policy to the summary;
+//! 3. the candidate is staged beside the destination, validated with `ahwp validate` and
+//!    rescanned there; only then is it published. A failure leaves an existing destination as
+//!    it was.
 //!
 //! Unmapped self-identifying text is reported, never deleted. The exit code is 1 when findings
-//! remain in the scanned file (the output when written), so a submission script can gate on it.
+//! remain or a map role could not be resolved, so a submission script can gate on it. Neither
+//! the report nor the human output carries a supplied string: they name it by its index.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use hwp_cli::paper_map::{PaperMap, PaperRole};
+use hwp_convert::segment_id::SegmentPath;
 use hwp_model::{Control, Document, HwpChar, Paragraph};
 use serde_json::{Value, json};
 
-use crate::commands::{cat, edit, paper_front_matter, redact};
+use crate::commands::{cat, paper_front_matter, redact};
 use crate::format::{FileFormat, detect};
 
 /// The map roles whose paragraphs identify the authors (#603 decisions).
@@ -48,12 +57,24 @@ pub struct AnonymizeRequest<'a> {
     pub json: bool,
 }
 
-/// One paragraph found by the scan: its address and, for a top-level paragraph, its index.
-struct Located {
-    address: String,
-    section: usize,
-    /// `Some(index)` for a top-level paragraph, which the scrub can delete.
-    top_level: Option<usize>,
+/// Where a paragraph sits: an `ahwp edit` address, or a location without one.
+#[derive(Clone)]
+enum Place {
+    /// `section.paragraph[.control.cell.paragraph | .control.seq ...]`.
+    Address(SegmentPath),
+    /// A caption or raw-backed list, with the host paragraph's path.
+    Unsupported {
+        location: &'static str,
+        host: SegmentPath,
+    },
+}
+
+fn path_text(path: &SegmentPath) -> String {
+    std::iter::once(path.section)
+        .chain(path.indices.iter().copied())
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
@@ -77,44 +98,113 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         .transpose()?;
     let format = detect(request.input)?;
 
-    let mut scrubbed = Value::Null;
-    let scanned: PathBuf = if let Some(output) = request.output {
+    let mut published = request.output.is_some();
+    let (scrubbed, scan_result) = if let Some(output) = request.output {
         crate::commands::output::reject_output_aliases(output, &[request.input])?;
-        scrubbed = scrub(request.input, output, format, map.as_ref(), &names)?;
-        let validation = crate::commands::validate::validate_json(output);
-        if validation["valid"] != Value::Bool(true) {
-            anyhow::bail!(
-                "익명화 출력이 구조 검증을 통과하지 못했습니다: {}. {}",
-                output.display(),
-                validation["errors"]
-            );
-        }
-        output.to_owned()
+        let scanned = RefCell::new(None);
+        let written = crate::commands::output::write_validated(
+            output,
+            None,
+            |staged| {
+                let work = PrivateDir::create(output)?;
+                let candidate = work.path().join(format!("candidate.{}", ext(format)));
+                let value = scrub(
+                    request.input,
+                    &candidate,
+                    work.path(),
+                    format,
+                    map.as_ref(),
+                    &names,
+                )?;
+                std::fs::copy(&candidate, staged)
+                    .context("익명화 사본을 출력 위치로 옮기지 못했습니다")?;
+                Ok(value)
+            },
+            |staged, _| {
+                let validation = crate::commands::validate::validate_json(staged);
+                if validation["valid"] != Value::Bool(true) {
+                    anyhow::bail!(
+                        "익명화 사본이 구조 검증(ahwp validate)을 통과하지 못해 게시하지 않았습니다 ({}). \
+                         입력을 한컴에서 다시 저장한 뒤 다시 실행하고, 계속 실패하면 -o 없이 실행해 검출 목록을 보고 한컴에서 직접 지우세요",
+                        validation["errors"]
+                    );
+                }
+                // The rescan reads the staged bytes, but the file name is the destination's. A
+                // candidate that still holds a finding is never published.
+                let (findings, unresolved) =
+                    scan_file(staged, output, format, map.as_ref(), &names)?;
+                let clean = findings.is_empty() && unresolved.is_empty();
+                *scanned.borrow_mut() = Some((findings, unresolved));
+                if !clean {
+                    return Err(NotClean.into());
+                }
+                Ok(())
+            },
+        );
+        let scrubbed = match written {
+            Ok(value) => value,
+            Err(error) if error.is::<NotClean>() => {
+                published = false;
+                eprintln!(
+                    "익명화 사본에 검출이 남아 출력을 쓰지 않았습니다: {}. 아래 위치를 한컴에서 지운 뒤 다시 실행하세요",
+                    output.display()
+                );
+                Value::Null
+            }
+            Err(error) => return Err(error),
+        };
+        let scanned = scanned
+            .into_inner()
+            .context("익명화 사본을 다시 검사하지 못했습니다")?;
+        (scrubbed, scanned)
     } else {
-        request.input.to_owned()
+        let scanned = scan_file(request.input, request.input, format, map.as_ref(), &names)?;
+        (Value::Null, scanned)
     };
-
-    let doc = cat::load_document(&scanned)?;
-    let (findings, unresolved) = scan(&scanned, &doc, format, map.as_ref(), &names)?;
+    let (findings, unresolved) = scan_result;
+    let clean = findings.is_empty() && unresolved.is_empty();
     let report = json!({
         "contract": "anonymize-report-v1",
         "input": request.input.display().to_string(),
-        "output": request.output.map(|path| path.display().to_string()),
+        "output": request
+            .output
+            .filter(|_| published)
+            .map(|path| path.display().to_string()),
         "needles": names.len(),
         "unresolved_roles": unresolved,
         "scrubbed": scrubbed,
         "findings": findings,
-        "clean": findings.is_empty(),
+        "clean": clean,
     });
     if request.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_human(&report, &names);
+        print_human(&report);
     }
-    if !findings.is_empty() {
+    // An unresolved role could hide identifying paragraphs, so it fails the gate too.
+    if !clean {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// The rescan of a staged candidate still found something; the candidate is discarded.
+#[derive(Debug)]
+struct NotClean;
+
+impl std::fmt::Display for NotClean {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("anonymized candidate still has findings")
+    }
+}
+
+impl std::error::Error for NotClean {}
+
+fn ext(format: FileFormat) -> &'static str {
+    match format {
+        FileFormat::Hwp5 => "hwp",
+        FileFormat::Hwpx => "hwpx",
+    }
 }
 
 /// The supplied names, emails and ORCIDs: `--names` (comma-separated) then `--from`, without
@@ -168,58 +258,78 @@ fn role_name(role: PaperRole) -> Value {
     serde_json::to_value(role).unwrap_or(Value::Null)
 }
 
-/// Every paragraph in document order (body, table cells, text-box and note lists), with the
-/// address `ahwp edit` resolves.
-fn paragraphs(doc: &Document) -> Vec<(Located, &Paragraph)> {
+/// Every paragraph in document order: body, table cells, generic-control lists and the captions
+/// of tables, pictures and generic controls. Captions and lists of a raw-backed control have no
+/// `ahwp edit` address and are marked unsupported.
+fn paragraphs(doc: &Document) -> Vec<(Place, &Paragraph)> {
     fn walk<'d>(
         para: &'d Paragraph,
-        section: usize,
-        path: &mut Vec<usize>,
-        out: &mut Vec<(Located, &'d Paragraph)>,
+        path: &mut SegmentPath,
+        unsupported: Option<(&'static str, &SegmentPath)>,
+        out: &mut Vec<(Place, &'d Paragraph)>,
     ) {
-        let address = std::iter::once(section)
-            .chain(path.iter().copied())
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(".");
-        out.push((
-            Located {
-                address,
-                section,
-                top_level: (path.len() == 1).then(|| path[0]),
+        let place = match unsupported {
+            Some((location, host)) => Place::Unsupported {
+                location,
+                host: host.clone(),
             },
-            para,
-        ));
+            None => Place::Address(path.clone()),
+        };
+        out.push((place, para));
+        let host = path.clone();
         for (control_index, control) in para.controls.iter().enumerate() {
-            match control {
+            let caption = match control {
                 Control::Table(table) => {
                     for (cell_index, cell) in table.cells.iter().enumerate() {
                         for (p, child) in cell.paragraphs.iter().enumerate() {
-                            path.extend([control_index, cell_index, p]);
-                            walk(child, section, path, out);
-                            path.truncate(path.len() - 3);
+                            path.indices.extend([control_index, cell_index, p]);
+                            walk(child, path, unsupported, out);
+                            path.indices.truncate(path.indices.len() - 3);
                         }
                     }
+                    table.caption.as_ref()
                 }
+                Control::Picture(picture) => picture.caption.as_ref(),
                 Control::Generic(generic) => {
+                    let raw = generic.raw_children.is_empty().not_then("raw_list");
                     let lists = generic.paragraph_lists.iter();
                     for (seq, child) in lists.flat_map(|l| l.paragraphs.iter()).enumerate() {
-                        path.extend([control_index, seq]);
-                        walk(child, section, path, out);
-                        path.truncate(path.len() - 2);
+                        path.indices.extend([control_index, seq]);
+                        let inner = unsupported.or(raw.map(|location| (location, &host)));
+                        walk(child, path, inner, out);
+                        path.indices.truncate(path.indices.len() - 2);
                     }
+                    generic.caption.as_ref()
                 }
-                _ => {}
+                _ => None,
+            };
+            for child in caption.into_iter().flat_map(|c| c.paragraphs.iter()) {
+                let inner = unsupported.unwrap_or(("caption", &host));
+                walk(child, &mut host.clone(), Some(inner), out);
             }
         }
     }
     let mut out = Vec::new();
     for (s, section) in doc.sections.iter().enumerate() {
         for (p, para) in section.paragraphs.iter().enumerate() {
-            walk(para, s, &mut vec![p], &mut out);
+            let mut path = SegmentPath {
+                section: s,
+                indices: vec![p],
+            };
+            walk(para, &mut path, None, &mut out);
         }
     }
     out
+}
+
+trait NotThen {
+    fn not_then<T>(self, value: T) -> Option<T>;
+}
+
+impl NotThen for bool {
+    fn not_then<T>(self, value: T) -> Option<T> {
+        (!self).then_some(value)
+    }
 }
 
 fn para_text(para: &Paragraph) -> String {
@@ -232,37 +342,46 @@ fn para_text(para: &Paragraph) -> String {
         .collect()
 }
 
-/// The findings in `path` and the map roles it could not resolve. Values never appear in a
-/// finding: a literal match carries the index of the supplied string instead.
+type Scan = (Vec<Value>, Vec<Value>);
+
+/// Scans the file at `path`. `shown` is the name the user sees (the destination for a staged
+/// candidate), used for the file-name finding.
+fn scan_file(
+    path: &Path,
+    shown: &Path,
+    format: FileFormat,
+    map: Option<&PaperMap>,
+    names: &[String],
+) -> anyhow::Result<Scan> {
+    let doc = cat::load_document(path)?;
+    scan(path, shown, &doc, format, map, names)
+}
+
+/// The findings and the map roles that could not be resolved. Values never appear in a finding:
+/// a supplied string is named by its index.
 fn scan(
     path: &Path,
+    shown: &Path,
     doc: &Document,
     format: FileFormat,
     map: Option<&PaperMap>,
     names: &[String],
-) -> anyhow::Result<(Vec<Value>, Vec<Value>)> {
+) -> anyhow::Result<Scan> {
     let mut findings = Vec::new();
     let meta = &doc.metadata;
     let named = |text: &Option<String>| {
         text.as_deref()
             .is_some_and(|text| names.iter().any(|name| text.contains(name.as_str())))
     };
-    let author_set = |text: &Option<String>| {
-        text.as_deref()
-            .is_some_and(|text| !text.trim().is_empty() && text != "hwp-cli")
-    };
+    let set = |text: &Option<String>| text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let person = |text: &Option<String>| set(text) && text.as_deref() != Some("hwp-cli");
     for (field, present) in [
-        ("author", author_set(&meta.author)),
-        ("last_saved_by", author_set(&meta.last_saved_by)),
+        ("author", person(&meta.author)),
+        ("last_saved_by", person(&meta.last_saved_by)),
         ("title", named(&meta.title)),
         ("subject", named(&meta.subject)),
         ("keywords", named(&meta.keywords)),
-        (
-            "description",
-            meta.description
-                .as_deref()
-                .is_some_and(|d| !d.trim().is_empty()),
-        ),
+        ("description", set(&meta.description)),
     ] {
         if present {
             findings.push(json!({"kind": "summary", "field": field}));
@@ -270,38 +389,90 @@ fn scan(
     }
     let locations = redact::name_locations(path, doc, format).map_err(|_| {
         anyhow::anyhow!(
-            "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못했습니다: {}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요",
-            path.display()
+            "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못했습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
         )
     })?;
     for (kind, count) in locations {
         findings.push(json!({"kind": kind, "count": count}));
     }
     let (styles, unresolved) = role_styles(doc, map);
-    for (located, para) in paragraphs(doc) {
-        if let Some((role, _)) = styles.iter().find(|(_, id)| para.style.0 == *id)
-            && !para_text(para).trim().is_empty()
-        {
-            findings.push(json!({
-                "kind": "role_paragraph",
-                "role": role_name(*role),
-                "address": located.address,
-            }));
-        }
+    let mut seen = vec![false; names.len()];
+    for (place, para) in paragraphs(doc) {
         let text = para_text(para);
-        for (needle, name) in names.iter().enumerate() {
-            let occurrences = text.matches(name.as_str()).count();
-            if occurrences > 0 {
-                findings.push(json!({
-                    "kind": "literal",
-                    "needle": needle,
-                    "address": located.address,
-                    "occurrences": occurrences,
-                }));
+        let role = styles
+            .iter()
+            .find(|(_, id)| para.style.0 == *id)
+            .filter(|_| !text.trim().is_empty())
+            .map(|(role, _)| role_name(*role));
+        let hits: Vec<(usize, usize)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (i, text.matches(name.as_str()).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        for (i, _) in &hits {
+            seen[*i] = true;
+        }
+        match &place {
+            Place::Address(path) => {
+                let address = path_text(path);
+                if let Some(role) = role {
+                    findings.push(json!({
+                        "kind": "role_paragraph", "role": role, "address": address,
+                    }));
+                }
+                for (needle, occurrences) in hits {
+                    findings.push(json!({
+                        "kind": "literal", "needle": needle, "address": address,
+                        "occurrences": occurrences,
+                    }));
+                }
+            }
+            Place::Unsupported { location, host } => {
+                let address = path_text(host);
+                if let Some(role) = role {
+                    findings.push(json!({
+                        "kind": "unsupported_location", "location": location,
+                        "address": address, "role": role,
+                    }));
+                }
+                for (needle, _) in hits {
+                    findings.push(json!({
+                        "kind": "unsupported_location", "location": location,
+                        "address": address, "needle": needle,
+                    }));
+                }
             }
         }
     }
-    let file_name = path
+    let preview = redact::read_preview(path, format).map_err(|_| {
+        anyhow::anyhow!(
+            "미리보기 텍스트를 읽지 못했습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
+        )
+    })?;
+    for (needle, name) in names.iter().enumerate() {
+        if preview.contains(name.as_str()) {
+            seen[needle] = true;
+            findings.push(json!({"kind": "preview_text", "needle": needle}));
+        }
+    }
+    // Last line of defense: any supplied string still stored anywhere in the file (a raw-backed
+    // record, an unread stream, a preview) that no finding above explains.
+    let blobs = stored_blobs(path, format)?;
+    for (needle, name) in names.iter().enumerate() {
+        if seen[needle] || summary_holds(meta, name) {
+            continue;
+        }
+        let utf8 = name.as_bytes();
+        let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        if blobs
+            .iter()
+            .any(|blob| contains(blob, utf8) || contains(blob, &utf16))
+        {
+            findings.push(json!({"kind": "stored_bytes", "needle": needle}));
+        }
+    }
+    let file_name = shown
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -313,19 +484,98 @@ fn scan(
     Ok((findings, unresolved))
 }
 
-/// Writes the scrubbed copy and returns what was removed.
+fn summary_holds(meta: &hwp_model::Metadata, name: &str) -> bool {
+    [
+        &meta.author,
+        &meta.last_saved_by,
+        &meta.title,
+        &meta.subject,
+        &meta.keywords,
+        &meta.description,
+    ]
+    .iter()
+    .any(|field| field.as_deref().is_some_and(|t| t.contains(name)))
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|window| window == needle)
+}
+
+/// The raw file and every stream or package entry, inflated.
+fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>> {
+    let unreadable = || {
+        anyhow::anyhow!(
+            "저장된 스트림을 끝까지 읽지 못해 이름이 남았는지 확인할 수 없습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
+        )
+    };
+    let mut blobs = vec![std::fs::read(path).map_err(|_| unreadable())?];
+    match format {
+        FileFormat::Hwp5 => {
+            for (_, bytes) in hwp5::container::all_stream_bytes(path, redact::MAX_SWEEP_BYTES)
+                .map_err(|_| unreadable())?
+            {
+                blobs.push(bytes);
+            }
+        }
+        FileFormat::Hwpx => {
+            // The raw package is compressed, so only the inflated entries are searched. XML is
+            // searched as its text content, so a string that also spells markup is no finding.
+            blobs.clear();
+            let mut package = hwpx::HwpxPackage::open(path).map_err(|_| unreadable())?;
+            for entry in package.entries().map_err(|_| unreadable())? {
+                let bytes = package
+                    .read_entry_bounded(&entry.name, redact::MAX_SWEEP_BYTES)
+                    .map_err(|_| unreadable())?;
+                let xml = entry.name.ends_with(".xml") || entry.name.ends_with(".hpf");
+                blobs.push(if xml { xml_text(&bytes) } else { bytes });
+            }
+        }
+    }
+    Ok(blobs)
+}
+
+/// The character data of an XML document with the predefined entities resolved, so the sweep
+/// sees text and not markup (namespace URIs and ID references spell ordinary words). Author
+/// attributes (memos, change tracking) are covered by `name_locations`, not this sweep.
+fn xml_text(xml: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(xml);
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    let mut quote = None;
+    for ch in text.chars() {
+        match (in_tag, quote, ch) {
+            (false, _, '<') => {
+                in_tag = true;
+                out.push('\n');
+            }
+            (false, _, c) => out.push(c),
+            (true, None, '>') => in_tag = false,
+            (true, None, q @ ('"' | '\'')) => quote = Some(q),
+            (true, Some(q), c) if c == q => quote = None,
+            (true, _, _) => {}
+        }
+    }
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+        .into_bytes()
+}
+
+/// Writes the scrubbed candidate and returns what was removed.
 fn scrub(
     input: &Path,
-    output: &Path,
+    candidate: &Path,
+    work: &Path,
     format: FileFormat,
     map: Option<&PaperMap>,
     names: &[String],
 ) -> anyhow::Result<Value> {
-    let doc = cat::load_document(input)?;
-    let blocked = redact::name_locations(input, &doc, format).map_err(|_| {
+    let original = cat::load_document(input)?;
+    let blocked = redact::name_locations(input, &original, format).map_err(|_| {
         anyhow::anyhow!(
-            "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못해 출력을 쓰지 않습니다: {}. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요",
-            input.display()
+            "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못해 출력을 쓰지 않습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
         )
     })?;
     if !blocked.is_empty() {
@@ -335,66 +585,51 @@ fn scrub(
             .collect::<Vec<_>>()
             .join(", ");
         anyhow::bail!(
-            "이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 쓰지 않습니다 ({kinds}). \
-             한컴에서 사본의 문서 이력·메모·변경 추적을 지운 뒤 그 사본으로 다시 실행하세요"
+            "사람 이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 쓰지 않습니다 ({kinds}). \
+             한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요"
         );
     }
 
-    let (styles, _) = role_styles(&doc, map);
-    let mut deletes: Vec<(usize, usize)> = paragraphs(&doc)
+    let mut doc = original.clone();
+    // Longest first. A string an earlier, longer one already removed is simply absent now: zero
+    // replacements is satisfied, and the rescan of the output is the final check.
+    let mut ordered: Vec<&String> = names.iter().collect();
+    ordered.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+    let mut removed = 0;
+    for name in ordered {
+        let count = hwp_convert::edit::replace_text(&mut doc, name, "", true).map_err(|_| {
+            anyhow::anyhow!(
+                "지정한 문자열을 지우면 해석하지 않은 범위 태그가 어긋나 출력을 쓰지 않습니다. -o 없이 실행해 위치를 확인하고 한컴에서 직접 지우세요"
+            )
+        })?;
+        removed += usize::from(count > 0);
+    }
+    let (styles, _) = role_styles(&original, map);
+    let mut deletes: Vec<SegmentPath> = paragraphs(&doc)
         .into_iter()
         .filter(|(_, para)| styles.iter().any(|(_, id)| para.style.0 == *id))
-        .filter_map(|(located, _)| located.top_level.map(|p| (located.section, p)))
+        .filter_map(|(place, _)| match place {
+            Place::Address(path) => Some(path),
+            Place::Unsupported { .. } => None,
+        })
         .collect();
-    // Delete from the end so earlier addresses stay valid.
-    deletes.sort_unstable_by(|a, b| b.cmp(a));
-    deletes.dedup();
-    let body_text: String = paragraphs(&doc)
-        .iter()
-        .map(|(_, para)| para_text(para))
-        .collect::<Vec<_>>()
-        .join("\n");
-    // Longest first, so a name is not left half-removed by a shorter one it contains.
-    let mut present: Vec<&String> = names
-        .iter()
-        .filter(|name| body_text.contains(name.as_str()))
-        .collect();
-    present.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
-
-    let mut operations = Vec::new();
-    for name in &present {
-        operations.push(edit::TypedEditOperation::Replace {
-            from: (*name).clone(),
-            to: String::new(),
-            address: None,
-        });
-    }
-    for (section, paragraph) in &deletes {
-        operations.push(edit::TypedEditOperation::DeletePara {
-            matching: String::new(),
-            address: Some(hwp_convert::address::Address {
-                section: *section,
-                indices: vec![*paragraph],
-                checksum: None,
-                chars: None,
-            }),
-        });
+    // From the end, so earlier addresses stay valid. A paragraph the model cannot delete (the
+    // section definition, the last one in its list) stays and the rescan reports it.
+    deletes.sort_by(|a, b| (b.section, &b.indices).cmp(&(a.section, &a.indices)));
+    let mut deleted = 0;
+    for path in &deletes {
+        if hwp_convert::structure::delete_paragraph_at(&mut doc, path).is_ok() {
+            deleted += 1;
+        }
     }
 
-    let staged = staged_path(output, format);
-    let _cleanup = RemoveOnDrop(staged.clone());
-    let metadata_source = if operations.is_empty() {
-        input
-    } else {
-        let plan =
-            edit::EditPlan::from_typed(operations, false, false, false, None, Default::default());
-        edit::execute(input, &staged, &plan)?;
-        staged.as_path()
-    };
-    let redact_report = redact::execute(&redact::RedactRequest {
-        input: metadata_source,
-        output,
+    let content = work.join(format!("content.{}", ext(format)));
+    redact::write_masked(input, &original, &doc, &content, format)?;
+    let report = redact::execute(&redact::RedactRequest {
+        input: &content,
+        output: candidate,
         options: hwp_convert::redact::RedactOptions {
+            anonymize: true,
             scrub_names: names.to_vec(),
             ..Default::default()
         },
@@ -405,78 +640,111 @@ fn scrub(
         print_dry_run_report: false,
     })?;
     Ok(json!({
-        "deleted_paragraphs": deletes.len(),
-        "removed_strings": present.len(),
-        "metadata": redact_report.get("metadata").cloned().unwrap_or(Value::Null),
+        "deleted_paragraphs": deleted,
+        "removed_strings": removed,
+        "metadata": report.get("metadata").cloned().unwrap_or(Value::Null),
     }))
 }
 
-/// A private sibling of the output for the edit stage, with the input's extension.
-fn staged_path(output: &Path, format: FileFormat) -> PathBuf {
-    let ext = match format {
-        FileFormat::Hwp5 => "hwp",
-        FileFormat::Hwpx => "hwpx",
-    };
-    let dir = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    dir.join(format!(".ahwp-anonymize-{}.{ext}", std::process::id()))
-}
+/// A directory this command created exclusively beside the destination. Only it is removed.
+struct PrivateDir(PathBuf);
 
-struct RemoveOnDrop(PathBuf);
+impl PrivateDir {
+    fn create(output: &Path) -> anyhow::Result<Self> {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        for _ in 0..16 {
+            let mut random = [0u8; 8];
+            getrandom::fill(&mut random).map_err(|error| {
+                anyhow::anyhow!("임시 디렉터리 이름을 만들지 못했습니다: {error}")
+            })?;
+            let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+            let path = parent.join(format!(".ahwp-anonymize-{suffix}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "출력 폴더에 임시 디렉터리를 만들 수 없습니다: {}. 쓰기 권한을 확인하세요",
+                            parent.display()
+                        )
+                    });
+                }
+            }
+        }
+        anyhow::bail!(
+            "출력 폴더에 임시 디렉터리를 만들 수 없습니다: {}",
+            parent.display()
+        )
+    }
 
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+    fn path(&self) -> &Path {
+        &self.0
     }
 }
 
-fn print_human(report: &Value, names: &[String]) {
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn print_human(report: &Value) {
     let findings = report["findings"].as_array().cloned().unwrap_or_default();
     if let Some(output) = report["output"].as_str() {
         eprintln!("익명화 사본 저장: {output}");
     }
-    for role in report["unresolved_roles"].as_array().into_iter().flatten() {
+    let unresolved = report["unresolved_roles"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for role in &unresolved {
         println!(
             "맵 역할 {}의 스타일이 이 문서에 없어 해당 문단을 찾지 못했습니다",
             role.as_str().unwrap_or_default()
         );
     }
     for finding in &findings {
-        let needle = |key: &str| {
-            finding[key]
-                .as_u64()
-                .and_then(|i| names.get(i as usize))
-                .cloned()
-                .unwrap_or_default()
-        };
+        let needle = format!("식별자 #{}", finding["needle"]);
+        let address = finding["address"].as_str().unwrap_or_default();
         let line = match finding["kind"].as_str().unwrap_or_default() {
             "summary" => format!(
                 "문서 정보 {} 항목에 값이 있습니다",
                 finding["field"].as_str().unwrap_or_default()
             ),
             "role_paragraph" => format!(
-                "{} 역할 문단: at {}",
-                finding["role"].as_str().unwrap_or_default(),
-                finding["address"].as_str().unwrap_or_default()
+                "{} 역할 문단: at {address}",
+                finding["role"].as_str().unwrap_or_default()
             ),
-            "literal" => format!(
-                "\"{}\" {}회: at {}",
-                needle("needle"),
-                finding["occurrences"],
-                finding["address"].as_str().unwrap_or_default()
+            "literal" => format!("{needle} {}회: at {address}", finding["occurrences"]),
+            "unsupported_location" => format!(
+                "{} 안의 {}: at {address} (자동으로 지울 수 없어 한컴에서 직접 지우세요)",
+                finding["location"].as_str().unwrap_or_default(),
+                finding["role"]
+                    .as_str()
+                    .map(|r| format!("{r} 역할 문단"))
+                    .unwrap_or(needle.clone())
             ),
-            "file_name" => format!("파일 이름에 \"{}\"이(가) 있습니다", needle("needle")),
+            "preview_text" => format!("미리보기 텍스트에 {needle}이(가) 있습니다"),
+            "stored_bytes" => format!("파일에 저장된 데이터에 {needle}이(가) 남아 있습니다"),
+            "file_name" => format!("파일 이름에 {needle}이(가) 있습니다"),
             kind => format!("{kind} {}건", finding["count"]),
         };
         println!("{line}");
     }
-    if findings.is_empty() {
+    if !unresolved.is_empty() {
+        println!(
+            "맵의 스타일을 이 문서에서 찾지 못한 역할이 있어 통과로 보지 않습니다. 이 원고로 ahwp paper inspect -o를 다시 실행해 맵을 새로 만드세요"
+        );
+    }
+    if findings.is_empty() && unresolved.is_empty() {
         println!("익명화 검출 없음");
     } else {
         println!(
-            "익명화 검출 {}건 (지정한 역할 밖의 신원 정보는 보고만 하고 지우지 않습니다)",
+            "익명화 검출 {}건 (식별자 번호는 --names, --from 순서입니다. 지정한 역할 밖의 신원 정보는 보고만 하고 지우지 않습니다)",
             findings.len()
         );
     }

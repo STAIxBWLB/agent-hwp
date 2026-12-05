@@ -1025,7 +1025,7 @@ pub enum PaperCmd {
     },
     /// Find or scrub author identity for blind review
     ///
-    /// Report what identifies the authors (document summary, history, author/affiliation/acknowledgement/bio role paragraphs from a paper map, supplied names, emails and ORCIDs, the file name). With -o, write a scrubbed copy; the input is never changed. Exits 1 when findings remain
+    /// Report what identifies the authors (document summary, history, author/affiliation/acknowledgement/bio role paragraphs from a paper map, supplied names, emails and ORCIDs, captions it cannot edit, the preview and stored bytes, the file name). With -o, write a scrubbed copy, published only when its rescan is clean; the input is never changed. Exits 1 when findings remain
     #[command(
         after_help = "Examples:\n  ahwp paper anonymize paper.hwp --names Hong,hong@example.com\n  ahwp paper anonymize paper.hwp --map map.json --from paper.md -o review.hwp"
     )]

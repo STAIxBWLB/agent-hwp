@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hwp-cli.staix.net/schemas/anonymize-report-v1.schema.json",
   "title": "ahwp paper anonymize report v1",
-  "description": "Blind-review findings for one HWP/HWPX file (#603). findings lists what remains in the scanned file: the output when -o was given, else the input. No finding carries a document value: a literal or file_name finding names the supplied string by its zero-based index (needle) in the order --names then --from. Addresses are section.paragraph[.control.cell.paragraph | .control.seq ...], the form ahwp edit resolves. clean is true exactly when findings is empty; the command then exits 0, otherwise 1.",
+  "description": "Blind-review findings for one HWP/HWPX file (#603). findings lists what remains in the scanned file: the output when -o was given, else the input. Captions and raw-backed lists are reported as unsupported_location. No finding carries a document value: a literal or file_name finding names the supplied string by its zero-based index (needle) in the order --names then --from. Addresses are section.paragraph[.control.cell.paragraph | .control.seq ...], the form ahwp edit resolves. clean is true exactly when findings and unresolved_roles are both empty (an unresolved role could hide identifying paragraphs); the command then exits 0, otherwise 1.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -199,6 +199,71 @@
           "properties": {
             "kind": {
               "const": "file_name"
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "location",
+            "address"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unsupported_location"
+            },
+            "location": {
+              "description": "caption: a table, picture or object caption; raw_list: a list inside a control kept as raw records. Neither has an ahwp edit address, so -o cannot remove it.",
+              "enum": [
+                "caption",
+                "raw_list"
+              ]
+            },
+            "address": {
+              "description": "The host paragraph's address.",
+              "$ref": "#/$defs/address"
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "role": {
+              "$ref": "#/$defs/role"
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "needle"
+              ]
+            },
+            {
+              "required": [
+                "role"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "needle"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "preview_text",
+                "stored_bytes"
+              ],
+              "description": "preview_text: the stored preview text holds the string. stored_bytes: the string is still stored somewhere in the file (raw file bytes, a stream or package entry) with no other finding to explain it."
             },
             "needle": {
               "type": "integer",

@@ -15,15 +15,33 @@ pub(crate) fn author_identifiers(markdown: &str) -> anyhow::Result<Vec<String>> 
         );
     };
     let value: serde_yaml::Value =
-        serde_yaml::from_str(yaml).context("front matter YAML을 읽을 수 없습니다")?;
+        serde_yaml::from_str(yaml).context(
+            "front matter YAML을 읽을 수 없습니다. YAML 문법(들여쓰기, 콜론 뒤 공백, 따옴표)을 고치거나 --from 대신 --names로 이름을 주세요",
+        )?;
     let authors = value
         .get("authors")
         .and_then(serde_yaml::Value::as_sequence)
         .context("front matter에 authors 목록이 없습니다. authors: [{name: ..., email: ...}] 형식으로 넣거나 --names로 이름을 주세요")?;
     let mut found = Vec::new();
-    for author in authors {
+    for (index, author) in authors.iter().enumerate() {
+        // A mistyped entry would silently drop an author from the scan, so it is refused.
+        if !author.is_mapping() {
+            anyhow::bail!(
+                "front matter authors의 {}번째 항목이 {{name: ..., email: ...}} 형식이 아닙니다. 형식을 고치거나 --names로 이름을 주세요",
+                index + 1
+            );
+        }
         for key in ["name", "name_en", "email", "orcid"] {
-            if let Some(text) = author.get(key).and_then(serde_yaml::Value::as_str) {
+            let Some(value) = author.get(key) else {
+                continue;
+            };
+            let Some(text) = value.as_str() else {
+                anyhow::bail!(
+                    "front matter authors의 {}번째 항목에서 {key} 값이 문자열이 아닙니다. 따옴표로 감싸거나 --names로 이름을 주세요",
+                    index + 1
+                );
+            };
+            {
                 let text = text.trim();
                 if !text.is_empty() && !found.iter().any(|seen| seen == text) {
                     found.push(text.to_owned());
@@ -74,5 +92,15 @@ mod tests {
     fn refuses_missing_front_matter_or_authors() {
         assert!(author_identifiers("# 본문\n").is_err());
         assert!(author_identifiers("---\ntitle: x\n---\n").is_err());
+        let mistyped = author_identifiers("---\nauthors:\n  - 홍길동\n---\n").unwrap_err();
+        assert!(format!("{mistyped:#}").contains("1번째"), "{mistyped:#}");
+        let numeric =
+            author_identifiers("---\nauthors:\n  - {name: 홍길동, orcid: 123}\n---\n").unwrap_err();
+        assert!(format!("{numeric:#}").contains("orcid"), "{numeric:#}");
+        let malformed = author_identifiers("---\nauthors: [{name: 홍\n---\n").unwrap_err();
+        assert!(
+            format!("{malformed:#}").contains("--names"),
+            "{malformed:#}"
+        );
     }
 }

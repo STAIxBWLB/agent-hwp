@@ -824,6 +824,8 @@ fn paper_anonymize_reports_history_and_refuses_to_write_past_it() {
             .any(|k| k == "document_history")
     );
     let output = temp_path::TempPath::new("ahwp-anon", "history-review.hwp");
+    // An existing destination survives a refused run byte for byte.
+    std::fs::write(&output, b"previous review copy").unwrap();
     let out = run_anonymize(&[
         input.as_os_str(),
         "--names".as_ref(),
@@ -833,7 +835,11 @@ fn paper_anonymize_reports_history_and_refuses_to_write_past_it() {
     ]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("document_history"));
-    assert!(!output.exists(), "no output past document history");
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        b"previous review copy",
+        "a refused run leaves the destination as it was"
+    );
 }
 
 /// The file name finding, and --from reading names from front matter.
@@ -857,4 +863,340 @@ fn paper_anonymize_flags_a_name_in_the_file_name_and_reads_front_matter() {
     let report = report_of(&out);
     assert_eq!(report["needles"], 2);
     assert!(kinds(&report).iter().any(|k| k == "file_name"));
+}
+
+/// A map role whose style is not in the manuscript under the same id and name could hide an
+/// author block, so it fails the gate even with no other finding.
+#[test]
+fn paper_anonymize_fails_the_gate_on_an_unresolved_role() {
+    let (_input, map) = anonymize_inputs("t5");
+    let mut doc = sample_template();
+    doc.metadata = Default::default();
+    let author = PaperRole::ALL
+        .iter()
+        .position(|&r| r == PaperRole::Author)
+        .unwrap();
+    doc.header.styles[author].name = "renamed style".into();
+    let input = temp_path::TempPath::new("ahwp-anon", "t5-renamed.hwp");
+    hwp5::write::write_document(&doc, &input, &Default::default()).unwrap();
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&out);
+    assert_report_schema(&report);
+    assert_eq!(report["unresolved_roles"], serde_json::json!(["author"]));
+    assert_eq!(report["clean"], false, "{report:#}");
+    assert_eq!(out.status.code(), Some(1), "{report:#}");
+}
+
+/// Reads one HWP5 stream of `path`, or `None` when it is absent.
+fn hwp5_stream(path: &Path, name: &str) -> Option<Vec<u8>> {
+    let mut file = cfb::open(path).ok()?;
+    let mut stream = file.open_stream(name).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn holds(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Blocker 1: the preview text is regenerated from the scrubbed model, so no supplied name
+/// survives in PrvText, and the scan reports a name in an input's preview.
+#[test]
+fn paper_anonymize_regenerates_the_preview_without_the_names() {
+    let (input, map) = anonymize_inputs("t6");
+    let preview = hwp5_stream(&input, "/PrvText").expect("the writer stores a preview");
+    assert!(
+        holds(&preview, &utf16("홍길동")),
+        "setup: the input preview names the author"
+    );
+    let scan = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "홍길동".as_ref(),
+        "--json".as_ref(),
+    ]);
+    assert!(kinds(&report_of(&scan)).iter().any(|k| k == "preview_text"));
+
+    let output = temp_path::TempPath::new("ahwp-anon", "t6-review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{:#}", report_of(&out));
+    let preview = hwp5_stream(&output, "/PrvText").unwrap_or_default();
+    for name in ANON_NAMES.split(',') {
+        assert!(!holds(&preview, &utf16(name)), "PrvText still holds {name}");
+    }
+}
+
+/// Blocker 2: an HWPX scrub edits text through the model, never the raw XML, so a string that
+/// is both text and markup is removed from the text and leaves the markup intact.
+#[test]
+fn paper_anonymize_hwpx_touches_only_text() {
+    let mut doc = anonymize_manuscript();
+    // "PrIDRef" is both body text and part of section0.xml's paraPrIDRef/charPrIDRef names.
+    let body = PaperRole::ALL
+        .iter()
+        .position(|&r| r == PaperRole::Body)
+        .unwrap();
+    doc.sections[0].paragraphs[body].chars = "결과는 PrIDRef 표와 같다."
+        .chars()
+        .map(HwpChar::Text)
+        .collect();
+    let input = temp_path::TempPath::new("ahwp-anon", "t7-manuscript.hwpx");
+    hwpx::write_document(&doc, &input).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "t7-review.hwpx");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "홍길동,PrIDRef".as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+    assert_eq!(report["scrubbed"]["removed_strings"], 2, "{report:#}");
+    let validate = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["validate".as_ref(), output.as_os_str()])
+        .output()
+        .unwrap();
+    assert!(
+        validate.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validate.stdout)
+    );
+    let cat = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["cat".as_ref(), output.as_os_str()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&cat.stdout);
+    assert!(
+        !text.contains("홍길동") && !text.contains("PrIDRef") && text.contains("결과는  표와"),
+        "{text}"
+    );
+    let mut package = hwpx::HwpxPackage::open(&output).unwrap();
+    let section = package
+        .read_entry_bounded("Contents/section0.xml", 1 << 24)
+        .unwrap();
+    let section = String::from_utf8(section).unwrap();
+    assert!(
+        section.contains("paraPrIDRef") && section.contains("charPrIDRef"),
+        "the markup keeps its attribute names"
+    );
+}
+
+/// Blocker 3: the command cleans up only the private directory it created; a look-alike entry
+/// beside the destination survives.
+#[test]
+fn paper_anonymize_never_removes_files_it_did_not_create() {
+    let (input, map) = anonymize_inputs("t8");
+    let dir = std::env::temp_dir().join(format!("ahwp-anon-own-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let decoy = dir.join(".ahwp-anonymize-decoy.hwp");
+    std::fs::write(&decoy, b"not ours").unwrap();
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "-o".as_ref(),
+        dir.join("review.hwp").as_os_str(),
+    ]);
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let decoy_kept = std::fs::read(&decoy).ok();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(decoy_kept.as_deref(), Some(&b"not ours"[..]));
+    assert_eq!(left, [".ahwp-anonymize-decoy.hwp", "review.hwp"]);
+}
+
+/// Blockers 4 and 6: a name in a caption has no edit address, so the scan reports it as an
+/// unsupported location, and a candidate the rescan rejects is never published nor replaces an
+/// existing destination.
+#[test]
+fn paper_anonymize_reports_a_caption_and_keeps_the_destination() {
+    let mut doc = anonymize_manuscript();
+    let body = PaperRole::ALL
+        .iter()
+        .position(|&r| r == PaperRole::Body)
+        .unwrap();
+    let para = &mut doc.sections[0].paragraphs[body];
+    para.chars.push(HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"gso ",
+        payload: Vec::new(),
+        ctrl_index: Some(para.controls.len() as u32),
+    });
+    para.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"gso ",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: vec![hwp_model::ShapeGeom {
+            placement: None,
+            kind: hwp_model::ShapeKind::Rect,
+            x: 0,
+            y: 0,
+            w: 3000,
+            h: 1500,
+            points: Vec::new(),
+            fill: 0xFFFF_FFFF,
+            fill_gradient: None,
+            border_color: 0,
+            border_width: 10,
+            round_ratio: 0,
+            border_style: 0,
+            arrow_start: 0,
+            arrow_end: 0,
+            anchored: true,
+            description: None,
+            image_fill_dropped: false,
+            text_margins: None,
+        }],
+        equation: None,
+        column_def: None,
+        caption: Some(hwp_model::Caption {
+            side: hwp_model::CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 200,
+            width: None,
+            last_width: 3000,
+            paragraphs: vec![Paragraph {
+                chars: "사진: 김철수".chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        }),
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+    let input = temp_path::TempPath::new("ahwp-anon", "t9-manuscript.hwpx");
+    hwpx::write_document(&doc, &input).unwrap();
+    let scan = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "김철수".as_ref(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&scan);
+    assert_report_schema(&report);
+    assert!(
+        report["findings"].as_array().unwrap().iter().any(|f| {
+            f["kind"] == "unsupported_location"
+                && f["location"] == "caption"
+                && f["address"] == format!("0.{body}")
+                && f["needle"] == 0
+        }),
+        "{report:#}"
+    );
+
+    // The scrub cannot address a caption, so the copy would still name the author: -o refuses
+    // and publishes nothing.
+    let output = temp_path::TempPath::new("ahwp-anon", "t9-review.hwpx");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "김철수".as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!output.exists(), "nothing is published");
+
+    // A candidate the rescan rejects (here: the destination's own name) is never published.
+    let named = temp_path::TempPath::new("ahwp-anon", "t9-김철수-review.hwpx");
+    std::fs::write(&named, b"previous review copy").unwrap();
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "김철수".as_ref(),
+        "-o".as_ref(),
+        named.as_os_str(),
+    ]);
+    assert!(!out.status.success());
+    assert_eq!(
+        std::fs::read(&named).unwrap(),
+        b"previous review copy",
+        "a copy that still names someone is not published"
+    );
+}
+
+/// Blocker 5: the description is cleared by policy, even with no names supplied.
+#[test]
+fn paper_anonymize_always_clears_the_description() {
+    let mut doc = sample_template();
+    doc.metadata = Default::default();
+    doc.metadata.description = Some("심사 전 초안".into());
+    let input = temp_path::TempPath::new("ahwp-anon", "t10-manuscript.hwp");
+    hwp5::write::write_document(&doc, &input, &Default::default()).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "t10-review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&out);
+    assert!(
+        !kinds(&report).iter().any(|k| k == "summary:description"),
+        "{report:#}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+}
+
+/// Blocker 7: a shorter string inside a longer one is satisfied once the longer one removed it.
+#[test]
+fn paper_anonymize_accepts_overlapping_names() {
+    let (input, map) = anonymize_inputs("t11");
+    let output = temp_path::TempPath::new("ahwp-anon", "t11-review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        "홍길동,길동,hong@example.com".as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(report_of(&out)["clean"], true);
+}
+
+/// The human output names a supplied string by its index, never its value.
+#[test]
+fn paper_anonymize_human_output_carries_no_identifier() {
+    let (input, _map) = anonymize_inputs("t12");
+    let out = run_anonymize(&[input.as_os_str(), "--names".as_ref(), "김철수".as_ref()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("식별자 #0"), "{stdout}");
+    assert!(!stdout.contains("김철수"), "{stdout}");
 }
