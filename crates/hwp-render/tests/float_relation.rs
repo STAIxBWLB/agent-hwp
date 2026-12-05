@@ -2319,6 +2319,254 @@ fn assert_q8_right_column(kind: &str, object: fn() -> Control) {
     );
 }
 
+/// #730 probe L2: in a left-column paragraph after the switch, COLUMN L resolves against the
+/// left column's left edge (85.0 + 10 on the probe), with PARA T (the relations L2 measured).
+/// The vertical origin follows the anchor paragraph, so only the horizontal one is asserted;
+/// main drew these objects at their raw offsets from the sheet (text boxes, shapes, equations)
+/// or in the flow at the body left (tables).
+fn assert_q8_left_column(kind: &str, object: fn() -> Control) {
+    let doc = switched(60, object);
+    let f = frames(&doc);
+    let right = right_column_left(&doc);
+    let origins = item_origins(&doc);
+    assert!(
+        origins
+            .iter()
+            .any(|&(x, _)| (f.left + 10.0 - 0.02..f.left + 25.0).contains(&x)),
+        "L2 {kind}: nothing drawn at the left column + 10"
+    );
+    assert!(
+        origins.iter().any(|&(x, _)| x >= right - 0.02),
+        "L2 {kind}: the switched section must stay measured"
+    );
+}
+
+/// PARA T, as the #730 probe measured in the left column.
+const PV: (u8, u8) = (PARA_V, START);
+
+/// A floating table at PARA T / COLUMN L 10 pt across and 100 pt above its anchor paragraph,
+/// so its grid never reaches the body bottom (a crossing one keeps the section on the
+/// fallback, Q9-2C), with or without its cell's marker picture.
+fn lifted_table(wrap: u32, marker: bool) -> Control {
+    let mut t = float_table(PV, SH, wrap);
+    if let Some(p) = t.placement.as_mut() {
+        p.vert_offset = -10000;
+    }
+    t.common_data[4..8].copy_from_slice(&(-10000i32).to_le_bytes());
+    if !marker {
+        t.cells[0].paragraphs[0].controls.clear();
+    }
+    Control::Table(t)
+}
+
+#[test]
+fn l2_left_column_objects_resolve_against_the_left_column_after_the_switch() {
+    for (kind, object) in [
+        (
+            "HWP5 text box",
+            (|| Control::Generic(hwp5_gso(PV, SH, W_FRONT, true))) as fn() -> Control,
+        ),
+        ("HWP5 shape", || {
+            Control::Generic(hwp5_gso(PV, SH, W_BEHIND, false))
+        }),
+        ("HWPX text box", || {
+            Control::Generic(hwpx_shape(PV, SH, TextWrap::InFrontOfText, true))
+        }),
+        ("HWP5 equation", || equation(PV, SH, false)),
+        ("floating table IN_FRONT", || lifted_table(W_FRONT, true)),
+        ("floating table BEHIND", || lifted_table(W_BEHIND, true)),
+        ("PARA L picture", || {
+            Control::Picture(front(PV, (PARA_H, START)))
+        }),
+    ] {
+        assert_q8_left_column(kind, object);
+    }
+}
+
+#[test]
+fn main_l2_a_left_column_page_relative_object_keeps_main() {
+    // Ruling 2026-12-03: L2 measured COLUMN and PARA only, so a left-column text box at
+    // PAGE T / COLUMN L keeps main (its raw offsets), not the left column + 10, page top + 10.
+    // The right-column ones still resolve (round 6), so the section stays measured.
+    let doc = switched(120, || {
+        Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true))
+    });
+    let f = frames(&doc);
+    let origins = item_origins(&doc);
+    assert!(
+        !origins
+            .iter()
+            .any(|&(x, y)| close_to((x, y), (f.left + 10.0, f.top + 10.0))),
+        "main: a left-column PAGE-relative text box must keep main"
+    );
+    assert!(
+        origins
+            .iter()
+            .any(|&(x, _)| x >= right_column_left(&doc) - 0.02),
+        "the section stays measured"
+    );
+}
+
+#[test]
+fn main_l2_a_page_relative_floating_table_keeps_the_fallback() {
+    // A floating table that keeps main flows, and in a left-column paragraph a PAGE-relative
+    // one would (ruling 2026-12-03), so the switch admits only COLUMN/PARA tables.
+    assert_switch_keeps_the_fallback(
+        "a PAGE-relative floating table",
+        Control::Table(float_table((PAGE, START), (COLUMN, START), W_FRONT)),
+    );
+}
+
+#[test]
+fn main_q9_a_switched_table_crossing_the_body_bottom_keeps_the_fallback() {
+    // #730 Q9-2C-2/3: Hancom splits or moves a switched-body table that crosses the body
+    // bottom, which is not modelled, so the whole section keeps the fallback (ruling
+    // 2026-12-03). Paragraph 50 holds a 600 pt table at PARA/COLUMN L/T 10,10 (probe 2's
+    // setup); the other paragraphs after
+    // the switch hold picture probes. The reference is the same section forced onto the
+    // fallback by a SQUARE shape in its last paragraph: every probe must match it. Laid out on
+    // the measured path, the probes before the table would run in two columns.
+    let build = |forced: bool| {
+        let mut doc = switched(60, || Control::Picture(front(PV, (PARA_H, START))));
+        let mut tall = float_table_h(PV, SH, W_FRONT, 60000);
+        tall.cells[0].paragraphs[0].controls.clear();
+        doc.sections[0].paragraphs[50].controls = vec![Control::Table(tall)];
+        if forced {
+            doc.sections[0].paragraphs[59].controls = vec![Control::Generic(hwp5_gso(
+                (PAGE, START),
+                (COLUMN, START),
+                W_SQUARE,
+                false,
+            ))];
+        }
+        doc
+    };
+    let probes = |doc: &Document| {
+        images(&layout(doc))
+            .iter()
+            .map(|i| (i.0, i.2, i.3))
+            .collect::<Vec<_>>()
+    };
+    let mut want = probes(&build(true));
+    let mut got = probes(&build(false));
+    // The last paragraph's probe exists only in `got`.
+    got.pop();
+    want.truncate(got.len());
+    let moved: Vec<_> = want
+        .iter()
+        .zip(&got)
+        .filter(|(w, g)| w.0 != g.0 || !close_to((w.1, w.2), (g.1, g.2)))
+        .take(3)
+        .collect();
+    assert!(
+        moved.is_empty() && !got.is_empty(),
+        "main: a section whose switched-body table crosses the body bottom keeps the fallback \
+         (first probes off the fallback: {moved:?})"
+    );
+}
+
+/// An image's (page, x, y).
+type Probe = (usize, f32, f32);
+
+#[test]
+fn l1_measured_b16_configuration_tables_take_no_flow_room_after_the_switch() {
+    // Ruling 2026-12-03 (second), #730 L1/L2 and round 6 R6-1: after the switch an IN_FRONT or
+    // BEHIND table at PARA/COLUMN L/T 10,10, the B14/B16 configuration, takes B23 in either
+    // column: no flow room, grid at the column edge + 10. Odd paragraphs hold picture probes;
+    // such a table sits in paragraph 4 (left column) and in the last paragraph (right column),
+    // well above the body bottom. Every probe matches the table-free section, and each table's
+    // cell marker sits inside its grid at the column edge + 10. B16 flowed these tables.
+    for wrap in [W_FRONT, W_BEHIND] {
+        let build = |tables: bool| {
+            let mut doc = switched(50, || Control::Picture(front(PV, (PARA_H, START))));
+            for (index, para) in doc.sections[0].paragraphs.iter_mut().enumerate().skip(2) {
+                if index % 2 == 0 {
+                    para.controls.clear();
+                }
+            }
+            if tables {
+                for index in [4, 48] {
+                    doc.sections[0].paragraphs[index].controls =
+                        vec![Control::Table(float_table(PV, SH, wrap))];
+                }
+            }
+            doc
+        };
+        let bare = build(false);
+        let f = frames(&bare);
+        let right = right_column_left(&bare);
+        let want: Vec<_> = images(&layout(&bare))
+            .iter()
+            .map(|i| (i.0, i.2, i.3))
+            .collect();
+        let got: Vec<_> = images(&layout(&build(true)))
+            .iter()
+            .map(|i| (i.0, i.2, i.3))
+            .collect();
+        let (markers, probes): (Vec<Probe>, Vec<Probe>) = got.iter().partition(|i| {
+            [f.left, right]
+                .iter()
+                .any(|&x| (x + 10.0 + 0.5..x + 20.0).contains(&i.1))
+        });
+        assert_eq!(
+            probes.len(),
+            want.len(),
+            "L1 wrap {wrap:#x}: probes {probes:?} vs {want:?}"
+        );
+        assert!(
+            probes
+                .iter()
+                .zip(&want)
+                .all(|(g, w)| g.0 == w.0 && close_to((g.1, g.2), (w.1, w.2))),
+            "L1 wrap {wrap:#x}: the tables took flow room"
+        );
+        for (side, x) in [("left", f.left), ("right", right)] {
+            assert!(
+                markers.iter().any(|m| (x + 10.0..x + 20.0).contains(&m.1)),
+                "L2 wrap {wrap:#x}: no table grid at the {side} column + 10: {markers:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn main_b16_a_one_column_in_front_table_in_the_same_configuration_still_flows() {
+    // Ruling 2026-12-03 (second): only a switched body skips B14/B16. In one column an
+    // IN_FRONT/BEHIND table at PARA/COLUMN L/T 10,10 keeps B14/B16, which lays it out in the
+    // flow, so the next paragraph starts below its 80 pt grid.
+    for wrap in [W_FRONT, W_BEHIND] {
+        let mut doc = document(3);
+        let bare = probe_para_top(doc.clone(), 1);
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Table(float_table(PV, SH, wrap)));
+        let pushed = probe_para_top(doc, 1);
+        assert!(
+            pushed > bare + 60.0,
+            "B16 wrap {wrap:#x}: the next paragraph must start below the grid ({bare} -> {pushed})"
+        );
+    }
+}
+
+#[test]
+fn l1_a_floating_table_in_every_paragraph_keeps_both_columns() {
+    // #730 probe L1: floating tables take no flow room in either column, so a switched section
+    // with one in every paragraph stays measured: tables are placed in both columns, at each
+    // column's left edge + 10. The section fills both columns of one page: a paragraph moved to
+    // a new page loses its anchor (P16) and keeps the section on the fallback.
+    let doc = switched(60, || lifted_table(W_FRONT, true));
+    let f = frames(&doc);
+    let origins = item_origins(&doc);
+    for (side, x) in [("left", f.left), ("right", right_column_left(&doc))] {
+        assert!(
+            origins
+                .iter()
+                .any(|&(px, _)| (x + 10.0 - 0.02..x + 25.0).contains(&px)),
+            "L1: no floating table at the {side} column + 10"
+        );
+    }
+}
+
 const SV: (u8, u8) = (PAGE, START);
 const SH: (u8, u8) = (COLUMN, START);
 
@@ -2388,13 +2636,12 @@ fn main_q8_ineligible_controls_keep_the_fallback() {
 }
 
 #[test]
-fn main_q8_a_floating_table_after_the_switch_keeps_the_fallback() {
-    // #726 admits no floating table: in the left column it would keep main, which flows it
-    // (#730).
-    assert_switch_keeps_the_fallback(
-        "a floating table",
-        Control::Table(float_table((PAGE, START), (COLUMN, START), W_FRONT)),
-    );
+fn main_q8_a_captioned_floating_table_after_the_switch_keeps_the_fallback() {
+    // A captioned floating table does not take the B23 placement (`gso::object_candidate`), so
+    // it would flow and keeps the section on the fallback (#730 admits only B23 tables).
+    let mut t = float_table((PAGE, START), (COLUMN, START), W_FRONT);
+    t.caption = Some(caption(CaptionSide::Bottom, 850));
+    assert_switch_keeps_the_fallback("a captioned floating table", Control::Table(t));
 }
 
 #[test]
@@ -2509,6 +2756,8 @@ fn q8_switch_objects_take_no_flow_room() {
         ("HWP5 text box", || {
             Control::Generic(hwp5_gso(SV, SH, W_FRONT, true))
         }),
+        ("floating table IN_FRONT", || lifted_table(W_FRONT, false)),
+        ("floating table BEHIND", || lifted_table(W_BEHIND, false)),
     ] {
         let got = probe_boxes(Some(object));
         let moved: Vec<_> = want
@@ -2676,6 +2925,132 @@ fn segments_c_a_captioned_wmf_keeps_its_stroke_with_one_item_left() {
         assert!(
             warns.display_item_budget_exceeded(),
             "{label}: the caption runs out"
+        );
+    }
+}
+
+/// #730 review: whether the switched section built by `build(false)` lays its picture probes
+/// out exactly as the same section forced onto the fallback by a SQUARE shape in its last
+/// paragraph (`build(true)`), so a switched-body table that lost its B23 placement never
+/// flows through the measured two-column body. Returns the first probes that differ.
+fn switched_keeps_the_fallback(build: impl Fn(bool) -> Document) -> Vec<(Probe, Probe)> {
+    let force = |forced: bool| {
+        let mut doc = build(forced);
+        if forced {
+            let last = doc.sections[0].paragraphs.len() - 1;
+            doc.sections[0].paragraphs[last].controls = vec![Control::Generic(hwp5_gso(
+                (PAGE, START),
+                (COLUMN, START),
+                W_SQUARE,
+                false,
+            ))];
+        }
+        doc
+    };
+    let probes = |doc: &Document| -> Vec<Probe> {
+        images(&layout(doc))
+            .iter()
+            .map(|i| (i.0, i.2, i.3))
+            .collect()
+    };
+    let want = probes(&force(true));
+    let mut got = probes(&force(false));
+    // The last paragraph's probe exists only in `got`.
+    got.truncate(want.len().min(got.len()));
+    assert!(!got.is_empty(), "no probes drawn");
+    want.iter()
+        .zip(&got)
+        .filter(|(w, g)| w.0 != g.0 || !close_to((w.1, w.2), (g.1, g.2)))
+        .take(3)
+        .map(|(w, g)| (*w, *g))
+        .collect()
+}
+
+fn picture_probe() -> Control {
+    Control::Picture(front(PV, (PARA_H, START)))
+}
+
+#[test]
+fn main_f2_a_left_column_table_before_a_page_relative_object_keeps_the_fallback() {
+    // #730 review (f2-left-column-table-flow): in a left-column paragraph, a fitting PARA/COLUMN
+    // table followed by a PAGE-relative text box passes the switch admission, but the left-column
+    // scope refuses the text box, F2 then drops the paragraph's anchor and the table would flow
+    // through the measured body. The section keeps the fallback instead.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(60, picture_probe);
+        doc.sections[0].paragraphs[5].controls = vec![
+            lifted_table(W_FRONT, false),
+            Control::Generic(hwp5_gso((PAGE, START), (COLUMN, START), W_FRONT, true)),
+        ];
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: F2 must not send an admitted switched-body table into the flow ({moved:?})"
+    );
+}
+
+#[test]
+fn main_p16_a_switched_table_whose_paragraph_moves_to_a_new_page_keeps_the_fallback() {
+    // #730 review (boundary-drops-switched-table-anchor), cacheless path: a paragraph that moves
+    // to a new page loses its anchor (P16), so its table would flow. The tables from
+    // paragraph 55 on reach the next page.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(80, picture_probe);
+        for para in &mut doc.sections[0].paragraphs[55..75] {
+            para.controls = vec![lifted_table(W_FRONT, false)];
+        }
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: a switched-body table without an anchor keeps the fallback ({moved:?})"
+    );
+}
+
+#[test]
+fn main_p17_a_switched_table_after_a_saved_column_reset_keeps_the_fallback() {
+    // #730 review (boundary-drops-switched-table-anchor), saved path: a cached paragraph whose
+    // first line carries a column-boundary flag loses its anchor (P17), so its table would flow.
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = switched(30, picture_probe);
+        let para = &mut doc.sections[0].paragraphs[10];
+        let mut first = cached_line(0);
+        first.flags = 0x2;
+        para.line_segs = vec![first];
+        para.controls = vec![lifted_table(W_FRONT, false)];
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "main: a saved column reset must not send a switched-body table into the flow ({moved:?})"
+    );
+}
+
+#[test]
+fn main_q9_the_scratch_pass_is_bounded_by_the_callers_budget() {
+    // #730 review (scratch-layout-bypasses-budget): the Q9 fit check lays the document out in
+    // a scratch pass first. That pass takes the caller's page and display-item limits, and when
+    // it runs out the exhaustion reaches the caller at once: no final pass allocates after it.
+    let mut doc = switched(60, picture_probe);
+    let mut tall = float_table_h(PV, SH, W_FRONT, 60000);
+    tall.cells[0].paragraphs[0].controls.clear();
+    doc.sections[0].paragraphs[50].controls = vec![Control::Table(tall)];
+    for (pages, items) in [(1, usize::MAX), (usize::MAX, 3)] {
+        let mut store = FontStore::new_isolated();
+        let mut warns = RenderIssueAccumulator::new();
+        warns.set_page_limit(pages);
+        warns.set_display_item_limit(items);
+        let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+        assert!(
+            warns.page_budget_exceeded() || warns.display_item_budget_exceeded(),
+            "budget ({pages}, {items}) must be exhausted"
+        );
+        assert!(
+            list.pages.is_empty(),
+            "main: an exhausted scratch pass must stop the layout before the final pass \
+             ({pages}, {items}: {} pages laid out)",
+            list.pages.len()
         );
     }
 }

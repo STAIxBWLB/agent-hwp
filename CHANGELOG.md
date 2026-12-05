@@ -10,6 +10,20 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- Place floating objects anchored in the left column after a measured one-to-two column switch
+  by their COLUMN or PARA relation, and place floating tables after the switch in either column:
+  Hancom showed they take no room in the two-column flow and resolve against their own column.
+  In that switched body an IN_FRONT/BEHIND table in the B14/B16 configuration is placed like
+  the other floating objects. A PAPER- or PAGE-relative object in a left-column paragraph keeps
+  its previous placement, and a section whose switched-body table would cross the body bottom
+  keeps the previous layout, as does one whose switched-body table would lose its placement at a
+  page or column boundary or next to an unmeasured object. The extra layout pass this check
+  needs stays within the caller's page and display-item budget
+  ([#730](https://github.com/STAIxBWLB/agent-hwp/issues/730); crossing tables:
+  [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
+
 ## [2.4.0]
 
 **Compatibility**

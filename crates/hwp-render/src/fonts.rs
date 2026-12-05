@@ -156,6 +156,18 @@ pub struct FontStore {
     /// layout at a time (#321). The layout owns the lifetime: it clears this on
     /// entry and exit, since the keys are cell addresses inside that document.
     pub(crate) measured_cells: HashMap<MeasuredCell, f32>,
+    /// Set by the layout when a floating table in a measured switched body fails the B23
+    /// body-bottom fit (Q9 in two columns, #730), for the section being laid out.
+    pub(crate) switch_table_unfit: bool,
+    /// The address of the top-level paragraph of a measured switched body whose objects the
+    /// layout is placing, so the table arm can tell an admitted switched-body table that lost
+    /// its B23 placement (no anchor, F2, a boundary, the body-bottom fit) from a nested one
+    /// (#730). `None` outside that call.
+    pub(crate) switched_top_para: Option<usize>,
+    /// Sections whose measured one-to-two switch keeps the fallback because a switched-body
+    /// floating table failed that fit in an earlier pass (#730). Owned by the layout like
+    /// `measured_cells`.
+    pub(crate) switch_off: Vec<usize>,
 }
 
 /// A table cell's measure-pass input: its address in the document being laid
@@ -185,6 +197,9 @@ impl FontStore {
             resolutions: Vec::new(),
             resolutions_complete: true,
             measured_cells: HashMap::new(),
+            switch_table_unfit: false,
+            switched_top_para: None,
+            switch_off: Vec::new(),
         }
     }
 

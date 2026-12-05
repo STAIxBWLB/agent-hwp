@@ -1019,9 +1019,49 @@ fn layout_document_inner(
     // document's entries answer for another's, and do not keep them past the
     // borrow (#321).
     store.measured_cells.clear();
+    store.switch_off.clear();
+    // #730 (ruling 2026-12-03): a switched body whose floating table fails the body-bottom fit
+    // keeps the fallback. Only a document with such a table pays for the extra pass, which lays
+    // out with scratch diagnostics until no further section turns its switch off (each pass
+    // turns off at least one, so it ends within the section count).
+    if doc.sections.iter().any(switch_admits_a_table) {
+        loop {
+            let before = store.switch_off.len();
+            // The scratch pass is bounded like the caller. A pass that runs out stopped
+            // before its fit checks finished, so its verdict is not trusted: the exhaustion
+            // goes to the caller, whose bounded entry point then fails.
+            let mut scratch = warnings.scratch();
+            layout_document_pages(
+                doc,
+                store,
+                &mut scratch,
+                &mut SegmentRecorder::disabled(),
+                None,
+            );
+            store.measured_cells.clear();
+            if warnings.absorb_budget(&scratch) {
+                store.switch_off.clear();
+                return DisplayList { pages: Vec::new() };
+            }
+            if store.switch_off.len() == before {
+                break;
+            }
+        }
+    }
     let list = layout_document_pages(doc, store, warnings, rec, anchors);
     store.measured_cells.clear();
+    store.switch_off.clear();
     list
+}
+
+/// Whether a section's measured switch admits a floating table in its switched body, the one
+/// case whose fit the layout must check in an extra pass (#730).
+fn switch_admits_a_table(section: &Section) -> bool {
+    measured_two_column_switch(section).is_some_and(|(index, _)| {
+        section.paragraphs[index..]
+            .iter()
+            .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+    })
 }
 
 /// The measured #710 body switches once from one column to an equal-width, left-to-right
@@ -1035,10 +1075,10 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
 /// left-to-right two-column definition at an explicit page break, with no column break after it.
-/// The switched body may hold pictures and, since #726, text boxes, shapes and equations that
-/// take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph that design row F2 does
-/// not drop, and whose text holds no unsized inline equation, which a switched section does not
-/// measure); every other control, floating tables included (#730), keeps the fallback.
+/// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
+/// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
+/// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
+/// switched section does not measure); every other control keeps the fallback.
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1060,9 +1100,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
-                // #726, round 6 R6-1: a floating text box, shape or equation that takes the
-                // B20/B23 placement leaves the two-column flow as it is. Design row F2 is a
-                // paragraph-wide decision, made once. Floating tables keep the fallback (#730).
+                // #726 round 6 R6-1 and #730 probe L1: a floating text box, shape, equation or
+                // table that takes the B20/B23 placement leaves the two-column flow as it is, in
+                // either column. Design row F2 is a paragraph-wide decision, made once.
                 let mut f2 = None;
                 para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
@@ -1072,7 +1112,14 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
                             // whose text holds an unsized one keeps the fallback, where they are.
                             && !holds_unsized_inline_equation(control)
                             && !*f2.get_or_insert_with(|| {
-                                crate::gso::mixed_after_b20(para, false, |_| false)
+                                crate::gso::mixed_after_b20(
+                                    para,
+                                    crate::gso::Scope {
+                                        switched_body: true,
+                                        ..Default::default()
+                                    },
+                                    |_| false,
+                                )
                             }))
                 })
             }
@@ -1177,8 +1224,8 @@ fn layout_document_pages(
                 .all(|para| para.header.break_type & 0x08 == 0);
         // Rules B20 and B23 (#633): floating objects take the measured placement only while the
         // section is still one column (design row P19), or after #713's measured one-to-two
-        // switch (`switched_columns`, phase B row Q8), where only right-column paragraphs get an
-        // anchor (`b20_anchor_at`). The gate starts from the column count in force at the section
+        // switch (`switched_columns`, phase B row Q8), where paragraphs in either column get an
+        // anchor (`b20_anchor_at`, #730). The gate starts from the column count in force at the section
         // start and is re-read at every paragraph from the active layout state (#710), so from
         // the first other multi-column definition or column break on, paragraphs keep main.
         let mut b20_single_column = col_count == 1;
@@ -1189,8 +1236,9 @@ fn layout_document_pages(
             body_width
         };
         let mut col_band = 0usize;
-        let column_switch =
-            measured_two_column_switch(section).filter(|&(_, gap)| gap < body_width);
+        let column_switch = measured_two_column_switch(section)
+            .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
+        store.switch_table_unfit = false;
         let mut switched_columns = false;
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
@@ -1421,9 +1469,9 @@ fn layout_document_pages(
             // re-pointed, when the paragraph crosses a page or column boundary. While the section
             // is one column it resolves against the body column (row P19). After #713's measured
             // one-to-two switch (`column_switch`, phase B row Q8) it resolves COLUMN and PARA
-            // against the active right column (round 4 G16-G18, round 1 p14, round 3 N4); a
-            // paragraph in the left column after the switch, and every other multi-column layout,
-            // keeps main's placement (#710).
+            // against the active column: the right one (round 4 G16-G18, round 1 p14, round 3 N4,
+            // round 6 R6-2) or the left one (#730 probe L2: box x0 95.0 = column left 85.0 + 10).
+            // Every other multi-column layout keeps main's placement (#710).
             b20_single_column &= switched_columns
                 || (col_count == 1
                     && para.header.break_type & 0x08 == 0
@@ -1436,20 +1484,22 @@ fn layout_document_pages(
             let single_column = b20_single_column;
             let b20_anchor_at = |line_top: f32, band: usize| {
                 let column_left = body_left + band as f32 * body_column_stride;
-                (single_column && (!switched_columns || band % 2 == 1)).then(|| {
-                    crate::gso::AnchorCtx {
-                        frames: crate::gso::FloatFrames {
-                            paper: (w, h),
-                            body: (body_left, body_top, body_width, body_bottom - body_top),
-                            column: (column_left, cacheless_width),
-                            para: (
-                                column_left + geom.left,
-                                line_top - geom.spacing_top,
-                                (cacheless_width - geom.left - geom.right).max(0.0),
-                            ),
-                        },
-                        nested: false,
-                    }
+                single_column.then(|| crate::gso::AnchorCtx {
+                    frames: crate::gso::FloatFrames {
+                        paper: (w, h),
+                        body: (body_left, body_top, body_width, body_bottom - body_top),
+                        column: (column_left, cacheless_width),
+                        para: (
+                            column_left + geom.left,
+                            line_top - geom.spacing_top,
+                            (cacheless_width - geom.left - geom.right).max(0.0),
+                        ),
+                    },
+                    nested: false,
+                    // #730 L2: a left-column paragraph after the switch admits only the
+                    // relations measured there.
+                    column_relations_only: switched_columns && band.is_multiple_of(2),
+                    switched_body: switched_columns,
                 })
             };
             let mut b20_anchor: Option<crate::gso::AnchorCtx> = None;
@@ -1850,6 +1900,8 @@ fn layout_document_pages(
                         owner: rec.current_owner(),
                     }),
                 };
+                store.switched_top_para =
+                    switched_columns.then_some(std::ptr::from_ref(para) as usize);
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -1870,6 +1922,7 @@ fn layout_document_pages(
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
                     );
+                store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
                 // that break then failed (an exhausted page budget), no new page opened and the
                 // final-page slice below would draw on the same page a second time.
@@ -2234,6 +2287,7 @@ fn layout_document_pages(
             }
 
             page_notes.extend(para_foot_notes.drain(..).map(|(_, note)| note));
+            store.switched_top_para = switched_columns.then_some(std::ptr::from_ref(para) as usize);
             let (objects_bottom, objects_split, _, row_growth) = layout_para_objects(
                 doc,
                 store,
@@ -2270,6 +2324,7 @@ fn layout_document_pages(
                 &notes,
                 inline_table.as_ref().map(|table| table.index),
             );
+            store.switched_top_para = None;
             content_bottom = objects_bottom;
             equation_flow.shift += row_growth;
             equation_flow.active |= row_growth > 0.0;
@@ -2408,6 +2463,9 @@ fn layout_document_pages(
         // Turn this section's spans into rows **before** any furniture is prepended: the
         // prepends splice onto the front of `page.items` and would shift every recorded index.
         rec.resolve(&pages);
+        if std::mem::take(&mut store.switch_table_unfit) && switched_columns {
+            store.switch_off.push(section_index);
+        }
 
         // Prepend the page border to every page in this section.
         if let Some(border) = &page_border {
@@ -4176,14 +4234,28 @@ fn layout_para_objects<'s>(
             .iter()
             .enumerate()
             .map(|(index, control)| match control {
-                Control::Table(table) if crate::gso::b23_table_candidate(para, index, a.nested) => {
+                Control::Table(table)
+                    if crate::gso::b23_table_candidate(para, index, a.scope()) =>
+                {
                     b23_table_origin(doc, store, page, para, index, table, avail_width, a, notes)
                 }
                 _ => None,
             })
             .collect();
-        if crate::gso::mixed_after_b20(para, a.nested, |index| {
-            crate::gso::b23_table_candidate(para, index, a.nested) && b23_origins[index].is_none()
+        // #730 Q9-2C-2/3: Hancom splits or moves a switched-body table that crosses the body
+        // bottom, which is not modelled; the section keeps the fallback instead (a second
+        // layout pass, `layout_document_inner`).
+        if a.switched_body
+            && !a.nested
+            && (0..para.controls.len()).any(|index| {
+                crate::gso::b23_table_candidate(para, index, a.scope())
+                    && b23_origins[index].is_none()
+            })
+        {
+            store.switch_table_unfit = true;
+        }
+        if crate::gso::mixed_after_b20(para, a.scope(), |index| {
+            crate::gso::b23_table_candidate(para, index, a.scope()) && b23_origins[index].is_none()
         }) {
             anchor = None;
         }
@@ -4296,6 +4368,16 @@ fn layout_para_objects<'s>(
                 // is laid out without pagination: Hancom clips a grid that crosses the body
                 // bottom (Q9), which is not modelled, so such a table keeps main.
                 let b20_origin = anchor.and(b23_origins.get(control_index).copied().flatten());
+                // #730: an admitted switched-body table that does not take B23 here (its anchor
+                // was dropped by a boundary or the cacheless split, F2 cleared it, or it fails
+                // the body-bottom fit) would flow through the two-column body, which is not
+                // measured, so the section keeps the fallback.
+                if b20_origin.is_none()
+                    && store.switched_top_para == Some(std::ptr::from_ref(para) as usize)
+                    && crate::gso::b20_switch_object(control)
+                {
+                    store.switch_table_unfit = true;
+                }
                 let (table_x, table_y) =
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
                 let measure_table_equations =

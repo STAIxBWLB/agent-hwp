@@ -222,10 +222,14 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   excludes it from every other row (`SegmentRecorder::items_attached`, `owners_at`,
   `page_head_reordered`); the page is rebuilt once and the recorder remapped in one pass. The
   paragraph's anchor (`gso::AnchorCtx`) is built from its first placed line in a section that is
-  still one column, or in the right column after #713's measured one-to-two switch (its column
-  frame is that column; the switched body may hold pictures and, since #726, text boxes, shapes
-  and equations that take the B20/B23 placement, `gso::b20_switch_object`, while a floating
-  table keeps the section on the fallback, #730), and dropped at any page or column boundary inside the paragraph and
+  still one column, or in either column after #713's measured one-to-two switch (its column
+  frame is that column; the switched body may hold pictures and, since #726 and #730, text
+  boxes, shapes, equations and floating tables that take the B20/B23 placement,
+  `gso::b20_switch_object`; in a left-column paragraph only horizontal COLUMN or PARA with
+  vertical PARA resolve, `AnchorCtx::column_relations_only`, the relations probe L2 measured;
+  in the switched body B14/B16 do not own a table, `Scope::switched_body`; a switched-body table
+  that fails the body-bottom fit sends the section back to the fallback through a second pass in
+  `layout_document_inner`, Q9-2C), and dropped at any page or column boundary inside the paragraph and
   after a table in it splits or moves. The cells and text-box text of a top-level body paragraph
   receive it with `nested` set (`layout_box_para_iter`'s `anchor`, `layout_table`'s
   `cell_anchor`); a nested picture is drawn where its cell or text box draws, not in a paint
