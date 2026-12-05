@@ -6,8 +6,15 @@ fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
     command.envs([("LANG", "en_US.UTF-8"), ("COLUMNS", "80")]);
     for key in [
-        "NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "TERM", "LC_ALL",
-        "LC_CTYPE", "LC_MESSAGES", "HWP_LANG",
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+        "CLICOLOR",
+        "TERM",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "HWP_LANG",
     ] {
         command.env_remove(key);
     }
@@ -31,11 +38,19 @@ fn info_report_and_json_follow_color_precedence() {
     let created = call().args(["new", "-o", "report.hwp"]).output().unwrap();
     assert!(created.status.success(), "{:?}", created.stderr);
 
-    let plain = stdout(call().args(["info", "report.hwp", "--color=never"]).output().unwrap());
+    let plain = stdout(
+        call()
+            .args(["info", "report.hwp", "--color=never"])
+            .output()
+            .unwrap(),
+    );
     assert!(plain.starts_with("파일:   report.hwp\n포맷:   HWP 5.0 (바이너리)\n"));
     assert!(plain.lines().all(|line| line.chars().count() <= 80));
 
-    let colored = call().args(["info", "report.hwp", "--color=always"]).output().unwrap();
+    let colored = call()
+        .args(["info", "report.hwp", "--color=always"])
+        .output()
+        .unwrap();
     let colored = stdout(colored);
     let esc = char::from(27);
     assert!(colored.starts_with(&format!(
@@ -43,26 +58,33 @@ fn info_report_and_json_follow_color_precedence() {
     )));
 
     let auto = |no_color: &str| {
-        stdout(call()
-            .env("FORCE_COLOR", "1")
-            .env("NO_COLOR", no_color)
-            .args(["info", "report.hwp"])
-            .output()
-            .unwrap())
+        stdout(
+            call()
+                .env("FORCE_COLOR", "1")
+                .env("NO_COLOR", no_color)
+                .args(["info", "report.hwp"])
+                .output()
+                .unwrap(),
+        )
     };
     assert_eq!(auto("1"), plain);
     assert!(auto("").contains(char::from(27)));
     let machine = |color: &str| {
-        stdout(call()
-            .env("FORCE_COLOR", "1")
-            .args(["info", "report.hwp", "--json", color])
-            .output()
-            .unwrap())
+        stdout(
+            call()
+                .env("FORCE_COLOR", "1")
+                .args(["info", "report.hwp", "--json", color])
+                .output()
+                .unwrap(),
+        )
     };
     let json = machine("--color=always");
     assert!(!json.contains(char::from(27)));
     assert_eq!(json, machine("--color=never"));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["format"], "hwp5");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["format"],
+        "hwp5"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -80,7 +102,10 @@ fn usage_and_execution_errors_use_different_exit_codes() {
     assert!(text.contains("\n  -> Check the file path"));
     assert!(!text.contains('→'));
 
-    let usage = command().args(["--color=rainbow", "info"]).output().unwrap();
+    let usage = command()
+        .args(["--color=rainbow", "info"])
+        .output()
+        .unwrap();
     assert_eq!(usage.status.code(), Some(2));
     assert!(usage.stdout.is_empty());
     assert!(String::from_utf8(usage.stderr).unwrap().contains("Usage:"));

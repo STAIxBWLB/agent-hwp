@@ -117,7 +117,12 @@ fn print_metadata(meta: &Metadata, output: &OutputPolicy) -> anyhow::Result<()> 
     Ok(())
 }
 
-pub fn run(path: &Path, as_json: bool, body_stats: bool, output: &OutputPolicy) -> anyhow::Result<()> {
+pub fn run(
+    path: &Path,
+    as_json: bool,
+    body_stats: bool,
+    output: &OutputPolicy,
+) -> anyhow::Result<()> {
     if as_json {
         let mut out = info_json(path)?;
         if body_stats {
@@ -133,7 +138,11 @@ pub fn run(path: &Path, as_json: bool, body_stats: bool, output: &OutputPolicy) 
     }
     if let Some(legacy) = crate::format::detect_legacy(path)? {
         let doc = crate::commands::cat::load_document(path)?;
-        output.report_row(Role::Key, "포맷:", format_args!("   {} (읽기 전용)", legacy.label()))?;
+        output.report_row(
+            Role::Key,
+            "포맷:",
+            format_args!("   {} (읽기 전용)", legacy.label()),
+        )?;
         if !doc.meta.source_version.is_empty() {
             println!("버전:   {}", doc.meta.source_version);
         }

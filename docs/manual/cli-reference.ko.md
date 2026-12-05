@@ -62,6 +62,7 @@
 |---|---|---|---|
 | `<FILE>` |  |  | 대상 HWP/HWPX 파일 |
 | `--format` | `plain` \| `markdown` \| `json` \| `html` \| `csv` | `plain` | 출력 포맷 |
+| `--json` |  |  | JSON으로 출력 |
 | `--preview` |  |  | 본문 파싱 없이 PrvText 미리보기만 출력 |
 | `--with-header-footer` |  |  | 머리말/꼬리말 텍스트도 추출에 포함 (기본: 제외) |
 | `--with-hidden` |  |  | 숨은 설명 텍스트도 추출에 포함 (기본: 제외) |
@@ -238,6 +239,7 @@ TemplateSpec/Data v1에서 typed native HWP/HWPX 생성
 | `--font-dir` | `<FONT_DIR>` |  | 추가 폰트 디렉터리 (반복 가능) |
 | `--tolerance` | `<TOLERANCE>` | `16` | 채널 차이 허용 오차 (이하면 동일 취급) |
 | `--format` | `text` \| `json` | `text` | 리포트 출력 형식 (json = 기계 판독, parity 배치 러너용) |
+| `--json` |  |  | JSON으로 출력 |
 | `--ours-png` | `<OURS_PNG>` |  | 문서 렌더 대신 이 래스터(우리 PDF의 pdftoppm 결과)를 --ref와 비교; 입력 경로는 리포트 기록용 |
 
 ## `ahwp compare`
@@ -251,6 +253,7 @@ TemplateSpec/Data v1에서 typed native HWP/HWPX 생성
 | `<A>` |  |  | 첫 번째 HWP/HWPX 파일 |
 | `<B>` |  |  | 두 번째 HWP/HWPX 파일 |
 | `--format` | `text` \| `json` | `text` | 리포트 출력 형식 |
+| `--json` |  |  | JSON으로 출력 |
 | `--password` | `<PASSWORD>` |  | 명령줄에서 직접 입력할 암호 |
 | `--password-stdin` |  |  | 표준 입력에서 UTF-8 암호 한 줄 읽기 |
 
@@ -336,6 +339,7 @@ TemplateSpec/Data v1에서 typed native HWP/HWPX 생성
 |---|---|---|---|
 | `<FILE>` |  |  | 대상 HWP/HWPX 파일 |
 | `--format` | `text` \| `json` | `text` | 출력 포맷 |
+| `--json` |  |  | JSON으로 출력 |
 
 ## `ahwp slots`
 

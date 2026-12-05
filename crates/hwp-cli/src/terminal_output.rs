@@ -15,12 +15,7 @@ pub enum Color {
 }
 
 impl Color {
-    pub fn enabled(
-        self,
-        tty: bool,
-        machine: bool,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> bool {
+    pub fn enabled(self, tty: bool, machine: bool, env: impl Fn(&str) -> Option<String>) -> bool {
         if machine {
             return false;
         }
@@ -122,7 +117,6 @@ impl Marker {
     }
 }
 
-
 /// Resolve each stream independently. Machine output overrides all other color settings.
 pub struct OutputPolicy {
     pub ascii: bool,
@@ -161,12 +155,20 @@ impl OutputPolicy {
         writeln!(stream, "{style}{label}{style:#}{value}")
     }
 
-    pub fn print_clap(&self, error: &clap::Error, usage: impl FnOnce() -> clap::builder::StyledStr) {
+    pub fn print_clap(
+        &self,
+        error: &clap::Error,
+        usage: impl FnOnce() -> clap::builder::StyledStr,
+    ) {
         let rendered = error.render();
         if error.use_stderr() {
             let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
             let _ = write!(stream, "{}", rendered.ansi());
-            if !rendered.to_string().lines().any(|line| line.starts_with("Usage:")) {
+            if !rendered
+                .to_string()
+                .lines()
+                .any(|line| line.starts_with("Usage:"))
+            {
                 let _ = writeln!(stream, "\n{}", usage().ansi());
             }
         } else {

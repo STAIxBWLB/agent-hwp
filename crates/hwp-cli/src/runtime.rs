@@ -31,8 +31,11 @@ pub(crate) fn run() -> ExitCode {
     {
         Ok(worker) => worker,
         Err(error) => {
-            OutputPolicy::new(Color::Never, false, false)
-                .error("could not start the command worker", &error.to_string(), None);
+            OutputPolicy::new(Color::Never, false, false).error(
+                "could not start the command worker",
+                &error.to_string(),
+                None,
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -116,7 +119,9 @@ fn machine_output(matches: &clap::ArgMatches) -> bool {
             .ok()
             .flatten()
             .is_some_and(|mut values| values.any(|value| value == "json"))
-        || matches.subcommand().is_some_and(|(_, sub)| machine_output(sub))
+        || matches
+            .subcommand()
+            .is_some_and(|(_, sub)| machine_output(sub))
 }
 
 fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
@@ -154,7 +159,11 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             password,
         } => commands::cat::run(
             &file,
-            if json { hwp_cli::cli::TextFormat::Json } else { format },
+            if json {
+                hwp_cli::cli::TextFormat::Json
+            } else {
+                format
+            },
             preview,
             with_header_footer,
             with_hidden,
@@ -274,7 +283,11 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             out.as_deref(),
             font_dir,
             tolerance,
-            if json { hwp_cli::cli::DiffFormat::Json } else { format },
+            if json {
+                hwp_cli::cli::DiffFormat::Json
+            } else {
+                format
+            },
             ours_png.as_deref(),
         ),
         Cmd::Compare {
@@ -286,7 +299,11 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
         } => match commands::compare::run(
             &a,
             &b,
-            if json { hwp_cli::cli::CompareFormat::Json } else { format },
+            if json {
+                hwp_cli::cli::CompareFormat::Json
+            } else {
+                format
+            },
             password,
         )? {
             commands::compare::CompareOutcome::Identical => Ok(()),
@@ -443,7 +460,11 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
         Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json),
         Cmd::Styles { file, format, json } => commands::styles::run(
             &file,
-            if json { hwp_cli::cli::StylesFormat::Json } else { format },
+            if json {
+                hwp_cli::cli::StylesFormat::Json
+            } else {
+                format
+            },
         ),
         Cmd::Slots {
             file,
