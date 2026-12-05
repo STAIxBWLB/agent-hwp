@@ -382,6 +382,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 format
             },
             password,
+            policy,
         )? {
             commands::compare::CompareOutcome::Identical => Ok(()),
             commands::compare::CompareOutcome::Different => std::process::exit(1),

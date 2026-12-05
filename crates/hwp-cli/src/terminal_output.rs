@@ -273,6 +273,56 @@ impl OutputPolicy {
         facts: &[(ReportLabel, String)],
     ) -> std::io::Result<()> {
         self.report_row(Role::Header, title.text(self.lang), format_args!(""))?;
+        self.fact_lines(facts)
+    }
+
+    pub fn group_facts(
+        &self,
+        title: ReportLabel,
+        facts: &[(ReportLabel, String)],
+    ) -> std::io::Result<()> {
+        self.report_row(Role::Value, "", format_args!(""))?;
+        let marker = self.marker(Marker::Section);
+        self.report_row(
+            Role::Section,
+            &format!("{marker} {}", title.text(self.lang)),
+            format_args!(""),
+        )?;
+        self.fact_lines(facts)
+    }
+
+    pub fn marker(&self, marker: Marker) -> &'static str {
+        marker.text(self.ascii)
+    }
+
+    /// Writes the report's document-text lines without truncating them.
+    pub fn diff_line(&self, text: &str) -> std::io::Result<()> {
+        let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        let mut prefix = "";
+        for line in text.split('\n') {
+            let line = printable(line);
+            if let Some(width) = self.columns {
+                let mut remaining = line.as_str();
+                if remaining.is_empty() {
+                    writeln!(stream)?;
+                }
+                while !remaining.is_empty() {
+                    let part = chunks(remaining, width - prefix.len())
+                        .next()
+                        .expect("nonempty line");
+                    writeln!(stream, "{prefix}{part}")?;
+                    remaining = &remaining[part.len()..];
+                    prefix = "  ";
+                }
+            } else {
+                writeln!(stream, "{prefix}{line}")?;
+            }
+            prefix = "  ";
+        }
+        Ok(())
+    }
+
+    fn fact_lines(&self, facts: &[(ReportLabel, String)]) -> std::io::Result<()> {
         let key_width = facts
             .iter()
             .map(|(label, _)| label.text(self.lang).width())
