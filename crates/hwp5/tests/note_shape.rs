@@ -255,3 +255,19 @@ fn omitted_placement_boolean_reports_no_loss() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn local_namespace_declarations_on_note_children_are_not_settings() {
+    let (_, _, warnings) = shapes(
+        "note-child-namespace.hwp",
+        vec![note_pr(
+            "hp:endNotePr",
+            "",
+            r#"<hp:placement xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns="urn:example:extension" place="END_OF_DOCUMENT" beneathText="0"/>"#,
+        )],
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
