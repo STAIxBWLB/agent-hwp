@@ -297,6 +297,21 @@ fn generate(lang: Lang) -> String {
             }
             out.push('\n');
         }
+        if let Some(after) = sub.get_after_help() {
+            let text = after.to_string();
+            if let Some((heading, examples)) = text.split_once('\n') {
+                out.push_str(&format!("**{}**\n\n```sh\n", heading.trim_end_matches(':')));
+                for example in examples
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                {
+                    out.push_str(example);
+                    out.push('\n');
+                }
+                out.push_str("```\n\n");
+            }
+        }
     }
 
     // Normalize to one final newline.
