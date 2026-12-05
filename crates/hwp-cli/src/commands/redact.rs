@@ -577,7 +577,7 @@ fn output_format_of(output: &Path) -> anyhow::Result<FileFormat> {
 }
 
 /// The preview image of the masked document, rendered at the writer's preview size.
-fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
+pub(crate) fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
     let font_dir =
         std::path::PathBuf::from(std::env::var("HWP_FONT_DIR").unwrap_or_else(|_| "fonts".into()));
     let options = hwp_render::RenderOptions {

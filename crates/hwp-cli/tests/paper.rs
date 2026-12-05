@@ -832,8 +832,12 @@ fn paper_anonymize_reports_history_and_refuses_to_write_past_it() {
         ANON_NAMES.as_ref(),
         "-o".as_ref(),
         output.as_os_str(),
+        "--json".as_ref(),
     ]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    assert!(report["output"].is_null());
+    assert!(kinds(&report).iter().any(|kind| kind == "document_history"));
     assert!(String::from_utf8_lossy(&out.stderr).contains("document_history"));
     assert_eq!(
         std::fs::read(&output).unwrap(),
@@ -1288,6 +1292,78 @@ fn paper_anonymize_reports_an_unverified_preview_image() {
         assert!(
             kinds(&report).iter().any(|k| k == "preview_image"),
             "{report:#}"
+        );
+    }
+}
+
+#[test]
+fn paper_anonymize_replaces_the_image_on_a_summary_only_hwp() {
+    let mut doc = sample_template();
+    doc.metadata.author = Some("Fictional Saver".into());
+    let input = temp_path::TempPath::new("ahwp-anon", "summary-only.hwp");
+    hwp5::write::write_document(&doc, &input, &Default::default()).unwrap();
+    let previous = b"synthetic stale preview";
+    hwp5::container::replace_stream(&input, "/PrvImage", previous).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "summary-only-review.hwp");
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "Fictional Saver".as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(report_of(&run)["clean"], true);
+    assert_ne!(hwp5_stream(&output, "/PrvImage").unwrap(), previous);
+    assert!(!holds(&std::fs::read(&output).unwrap(), previous));
+    assert_eq!(hwp5_stream(&input, "/PrvImage").unwrap(), previous);
+}
+
+#[test]
+fn paper_anonymize_finds_encoded_and_cdata_identifiers_in_package_xml() {
+    let source = temp_path::TempPath::new("ahwp-anon", "ancillary-source.hwpx");
+    hwpx::write_document(&sample_template(), &source).unwrap();
+    let input = temp_path::TempPath::new("ahwp-anon", "ancillary-input.hwpx");
+    let mut base = zip::ZipArchive::new(std::fs::File::open(&source).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+    for index in 0..base.len() {
+        writer
+            .raw_copy_file(base.by_index_raw(index).unwrap())
+            .unwrap();
+    }
+    writer
+        .start_file(
+            "Contents/ancillary.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    std::io::Write::write_all(
+        &mut writer,
+        b"<entry><name>&#70;ictional Saver</name><name><![CDATA[Private Author]]></name></entry>",
+    )
+    .unwrap();
+    writer.finish().unwrap();
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "Fictional Saver,Private Author".as_ref(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(run.status.code(), Some(1));
+    let report = report_of(&run);
+    let findings = report["findings"].as_array().unwrap();
+    for needle in [0, 1] {
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["kind"] == "stored_bytes" && finding["needle"] == needle),
+            "{report}"
         );
     }
 }

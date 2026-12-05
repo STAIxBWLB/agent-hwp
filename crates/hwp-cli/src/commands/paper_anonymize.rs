@@ -140,9 +140,21 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             Err(error) if error.chain().any(|cause| cause.is::<NotClean>()) => {
                 published = false;
                 eprintln!(
-                    "익명화 사본에 검출이 남아 출력을 쓰지 않았습니다: {}. 아래 위치를 한컴에서 지운 뒤 다시 실행하세요",
-                    output.display()
+                    "익명화 사본에 검출이 남아 출력을 쓰지 않았습니다. 파일 이름 검출은 다른 -o 이름을 지정하고, 문서 안의 검출은 한컴에서 지운 뒤 다시 실행하세요"
                 );
+                Value::Null
+            }
+            Err(error) if error.chain().any(|cause| cause.is::<StoredHistory>()) => {
+                published = false;
+                *scanned.borrow_mut() = Some(scan_file(
+                    request.input,
+                    request.input,
+                    format,
+                    map.as_ref(),
+                    &names,
+                    false,
+                )?);
+                eprintln!("{StoredHistory}");
                 Value::Null
             }
             Err(error) => return Err(error),
@@ -558,7 +570,11 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
                     .read_entry_bounded(&entry.name, redact::MAX_SWEEP_BYTES)
                     .map_err(|_| unreadable())?;
                 let xml = entry.name.ends_with(".xml") || entry.name.ends_with(".hpf");
-                blobs.push(if xml { xml_text(&bytes) } else { bytes });
+                blobs.push(if xml {
+                    xml_text(&bytes).map_err(|_| unreadable())?
+                } else {
+                    bytes
+                });
             }
         }
     }
@@ -568,31 +584,28 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
 /// The character data of an XML document with the predefined entities resolved, so the sweep
 /// sees text and not markup (namespace URIs and ID references spell ordinary words). Author
 /// attributes (memos, change tracking) are covered by `name_locations`, not this sweep.
-fn xml_text(xml: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(xml);
-    let mut out = String::with_capacity(text.len());
-    let mut in_tag = false;
-    let mut quote = None;
-    for ch in text.chars() {
-        match (in_tag, quote, ch) {
-            (false, _, '<') => {
-                in_tag = true;
-                out.push('\n');
-            }
-            (false, _, c) => out.push(c),
-            (true, None, '>') => in_tag = false,
-            (true, None, q @ ('"' | '\'')) => quote = Some(q),
-            (true, Some(q), c) if c == q => quote = None,
-            (true, _, _) => {}
+fn xml_text(xml: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
+    let mut out = Vec::new();
+    for node in document.descendants().filter(|node| node.is_text()) {
+        if let Some(text) = node.text() {
+            out.extend_from_slice(text.as_bytes());
+            out.push(b'\n');
         }
     }
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-        .into_bytes()
+    Ok(out)
 }
+
+#[derive(Debug)]
+struct StoredHistory;
+
+impl std::fmt::Display for StoredHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)에 이름이 남을 수 있어 출력을 쓰지 않았습니다. 한컴에서 사본의 해당 항목을 지운 뒤 다시 실행하세요")
+    }
+}
+
+impl std::error::Error for StoredHistory {}
 
 /// Writes the scrubbed candidate and returns what was removed.
 fn scrub(
@@ -610,15 +623,7 @@ fn scrub(
         )
     })?;
     if !blocked.is_empty() {
-        let kinds = blocked
-            .iter()
-            .map(|(kind, n)| format!("{kind} {n}건"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        anyhow::bail!(
-            "사람 이름이 남을 수 있지만 이 명령으로 지울 수 없는 위치가 있어 출력을 쓰지 않습니다 ({kinds}). \
-             한컴에서 사본의 메모(memos)·변경 추적(track_change_authors)·문서 이력(document_history)을 지운 뒤 다시 실행하세요"
-        );
+        return Err(StoredHistory.into());
     }
 
     let mut doc = original.clone();
@@ -655,9 +660,26 @@ fn scrub(
     }
 
     let content = work.join(format!(".anonymize-content-stage.{}", ext(format)));
-    redact::write_masked(input, &original, &doc, &content, format)?;
+    let metadata_source = if format == FileFormat::Hwp5 && removed == 0 && deleted == 0 {
+        if has_preview_image(input, format)? {
+            let image = redact::preview_image(&doc).context(
+                "미리보기 이미지를 다시 만들 수 없습니다. HWP_FONT_DIR을 확인하거나 한컴에서 미리보기 이미지 저장을 끄고 다시 저장하세요",
+            )?;
+            let remediation = "미리보기 이미지를 교체할 수 없습니다. 쓰기 가능한 다른 -o 폴더를 지정하거나 한컴에서 미리보기 이미지 저장을 끄고 다시 저장하세요";
+            std::fs::copy(input, &content).map_err(|_| anyhow::anyhow!(remediation))?;
+            hwp5::container::replace_stream(&content, "/PrvImage", &image)
+                .and_then(|()| hwp5::container::compact_in_place(&content))
+                .map_err(|_| anyhow::anyhow!(remediation))?;
+            content.as_path()
+        } else {
+            input
+        }
+    } else {
+        redact::write_masked(input, &original, &doc, &content, format)?;
+        content.as_path()
+    };
     let report = redact::execute(&redact::RedactRequest {
-        input: &content,
+        input: metadata_source,
         output: candidate,
         options: hwp_convert::redact::RedactOptions {
             anonymize: true,

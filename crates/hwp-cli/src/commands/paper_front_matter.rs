@@ -15,9 +15,9 @@ pub(crate) fn author_identifiers(markdown: &str) -> anyhow::Result<Vec<String>> 
         );
     };
     let value: serde_yaml::Value =
-        serde_yaml::from_str(yaml).context(
-            "front matter YAML을 읽을 수 없습니다. YAML 문법(들여쓰기, 콜론 뒤 공백, 따옴표)을 고치거나 --from 대신 --names로 이름을 주세요",
-        )?;
+        serde_yaml::from_str(yaml).map_err(|_| anyhow::anyhow!(
+            "front matter YAML을 읽을 수 없습니다. YAML 문법(들여쓰기, 콜론 뒤 공백, 따옴표)을 고치거나 --from 대신 --names로 이름을 주세요"
+        ))?;
     let authors = value
         .get("authors")
         .and_then(serde_yaml::Value::as_sequence)
