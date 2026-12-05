@@ -5766,6 +5766,9 @@ fn canonical_document(
                     }
                 }
                 hwp_model::Control::SectionDef(def) => {
+                    // The bindings in scope at the HWPX secPr are reader context for the raw
+                    // children (#206), not document content: only HWPX sources carry them.
+                    def.secpr_xmlns.clear();
                     if matches!(target, Some(SemanticTarget::Hwp))
                         && (is_default_secpr_projection(&def.secpr_raw_children)
                             || def.secpr_raw_children == [hwp_model::SECPR_PAGEPR_SLOT])
@@ -6412,6 +6415,7 @@ fn project_hwp5_paragraphs(paragraphs: &mut [hwp_model::Paragraph], reported: Re
                     def.endnote_shape_raw = None;
                     def.page_border_fills_raw.clear();
                     def.secpr_raw_children.clear();
+                    def.secpr_xmlns.clear();
                 }
                 hwp_model::Control::Table(table) => {
                     // 5. Table and cell attribute bytes. HWPX stores the same facts in named
