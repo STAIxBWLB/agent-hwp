@@ -3380,12 +3380,12 @@ fn x2_a_multi_line_cell_still_cuts_the_first_piece_at_the_body_bottom() {
         .chars()
         .map(hwp_model::HwpChar::Text)
         .collect();
-    let line = para.line_segs[0].clone();
+    let line = para.line_segs[0];
     para.line_segs = (0..4)
         .map(|i| LineSeg {
             text_start: i * 5,
             v_pos: i as i32 * 1600,
-            ..line.clone()
+            ..line
         })
         .collect();
     let f = frames(&doc);
