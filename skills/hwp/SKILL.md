@@ -140,7 +140,7 @@ syntax (used by `fill`, `slots` and the template tools).
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — blind-review check (`anonymize-report-v1`): summary, history, mapped author/affiliation/
   acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, captions it cannot edit, the
-  preview and stored bytes, the file name. `-o` writes a scrubbed copy (never the input) and
+  preview text and image and stored bytes, the file name. `-o` writes a scrubbed copy (never the input) and
   publishes it only when its rescan is clean; exit 1 while findings remain. Unmapped identifying
   text is only reported.
 - `ahwp validate {file} [--json]` — structural validation (mimetype, required entries, XML

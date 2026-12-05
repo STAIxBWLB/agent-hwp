@@ -1244,3 +1244,50 @@ fn paper_anonymize_keeps_and_reports_a_role_paragraph_holding_the_section_defini
     );
     assert!(!output.exists(), "nothing is published");
 }
+
+/// A stored preview image cannot be read, so a scan reports it for HWP and HWPX alike.
+#[test]
+fn paper_anonymize_reports_an_unverified_preview_image() {
+    let doc = anonymize_manuscript();
+    let hwp = temp_path::TempPath::new("ahwp-anon", "t14-manuscript.hwp");
+    hwp5::write::write_document(&doc, &hwp, &Default::default()).unwrap();
+    {
+        let mut file = cfb::open_rw(&hwp).unwrap();
+        if !file.is_stream("/PrvImage") {
+            let mut stream = file.create_stream("/PrvImage").unwrap();
+            std::io::Write::write_all(&mut stream, b"\x89PNG synthetic").unwrap();
+        }
+    }
+    let hwpx_plain = temp_path::TempPath::new("ahwp-anon", "t14-plain.hwpx");
+    hwpx::write_document(&doc, &hwpx_plain).unwrap();
+    let hwpx_path = temp_path::TempPath::new("ahwp-anon", "t14-manuscript.hwpx");
+    {
+        let mut source = zip::ZipArchive::new(std::fs::File::open(&hwpx_plain).unwrap()).unwrap();
+        let mut out = zip::ZipWriter::new(std::fs::File::create(&hwpx_path).unwrap());
+        let mut has_image = false;
+        for i in 0..source.len() {
+            let entry = source.by_index_raw(i).unwrap();
+            has_image |= entry.name().unwrap().starts_with("Preview/PrvImage");
+            out.raw_copy_file(entry).unwrap();
+        }
+        if !has_image {
+            out.start_file(
+                "Preview/PrvImage.png",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            std::io::Write::write_all(&mut out, b"\x89PNG synthetic").unwrap();
+        }
+        out.finish().unwrap();
+    }
+    for input in [&hwp, &hwpx_path] {
+        let out = run_anonymize(&[input.as_os_str(), "--json".as_ref()]);
+        let report = report_of(&out);
+        assert_report_schema(&report);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            kinds(&report).iter().any(|k| k == "preview_image"),
+            "{report:#}"
+        );
+    }
+}

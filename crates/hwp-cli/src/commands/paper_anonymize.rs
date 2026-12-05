@@ -7,11 +7,12 @@
 //! - literal matches of the supplied names, emails and ORCIDs, with paragraph addresses;
 //! - places that hold a match or a role paragraph but have no edit address (captions, raw-backed
 //!   lists), reported as unsupported locations;
-//! - a supplied string in the preview text or anywhere else in the stored bytes;
+//! - a supplied string in the preview text or anywhere else in the stored bytes, and a stored
+//!   preview image, whose pixels no scan can read (a regenerated one is trusted);
 //! - a supplied string in the file name.
 //!
-//! With `-o` it writes a scrubbed copy and never touches the input. Every stage runs inside a
-//! private directory this command creates exclusively and removes afterwards:
+//! With `-o` it writes a scrubbed copy and never touches the input. Every stage runs inside the
+//! shared output helper's owner-only staging workspace, removed afterwards:
 //! 1. the model drops the role paragraphs and the exact supplied strings, and redact's
 //!    source-preserving writer (`write_masked`) writes it, regenerating both previews from the
 //!    scrubbed model, so no stale preview survives. The HWPX path rebuilds the changed sections
@@ -26,7 +27,7 @@
 //! the report nor the human output carries a supplied string: they name it by its index.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Context as _;
 use hwp_cli::paper_map::{PaperMap, PaperRole};
@@ -106,19 +107,12 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             output,
             None,
             |staged| {
-                let work = PrivateDir::create(output)?;
-                let candidate = work.path().join(format!("candidate.{}", ext(format)));
-                let value = scrub(
-                    request.input,
-                    &candidate,
-                    work.path(),
-                    format,
-                    map.as_ref(),
-                    &names,
+                // The staged path lives in the shared output helper's private workspace
+                // (owner-only, removed afterwards); every intermediate stays beside it.
+                let work = staged.parent().context(
+                    "출력 작업 폴더를 확인할 수 없습니다. 쓰기 가능한 다른 폴더를 -o로 지정해 다시 실행하세요",
                 )?;
-                std::fs::copy(&candidate, staged)
-                    .context("익명화 사본을 출력 위치로 옮기지 못했습니다")?;
-                Ok(value)
+                scrub(request.input, staged, work, format, map.as_ref(), &names)
             },
             |staged, _| {
                 let validation = crate::commands::validate::validate_json(staged);
@@ -132,7 +126,7 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
                 // The rescan reads the staged bytes, but the file name is the destination's. A
                 // candidate that still holds a finding is never published.
                 let (findings, unresolved) =
-                    scan_file(staged, output, format, map.as_ref(), &names)?;
+                    scan_file(staged, output, format, map.as_ref(), &names, true)?;
                 let clean = findings.is_empty() && unresolved.is_empty();
                 *scanned.borrow_mut() = Some((findings, unresolved));
                 if !clean {
@@ -143,7 +137,7 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         );
         let scrubbed = match written {
             Ok(value) => value,
-            Err(error) if error.is::<NotClean>() => {
+            Err(error) if error.chain().any(|cause| cause.is::<NotClean>()) => {
                 published = false;
                 eprintln!(
                     "익명화 사본에 검출이 남아 출력을 쓰지 않았습니다: {}. 아래 위치를 한컴에서 지운 뒤 다시 실행하세요",
@@ -158,7 +152,14 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             .context("익명화 사본을 다시 검사하지 못했습니다")?;
         (scrubbed, scanned)
     } else {
-        let scanned = scan_file(request.input, request.input, format, map.as_ref(), &names)?;
+        let scanned = scan_file(
+            request.input,
+            request.input,
+            format,
+            map.as_ref(),
+            &names,
+            false,
+        )?;
         (Value::Null, scanned)
     };
     let (findings, unresolved) = scan_result;
@@ -352,9 +353,39 @@ fn scan_file(
     format: FileFormat,
     map: Option<&PaperMap>,
     names: &[String],
+    preview_regenerated: bool,
 ) -> anyhow::Result<Scan> {
     let doc = cat::load_document(path)?;
-    scan(path, shown, &doc, format, map, names)
+    let mut scanned = scan(path, shown, &doc, format, map, names)?;
+    // A stored preview image may show a name the byte sweep cannot read. Only an image this
+    // command just regenerated from the scrubbed model is trusted.
+    if !preview_regenerated && has_preview_image(path, format)? {
+        scanned.0.push(json!({"kind": "preview_image"}));
+    }
+    Ok(scanned)
+}
+
+fn has_preview_image(path: &Path, format: FileFormat) -> anyhow::Result<bool> {
+    let unreadable = || {
+        anyhow::anyhow!(
+            "미리보기 이미지가 있는지 확인하지 못했습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
+        )
+    };
+    Ok(match format {
+        FileFormat::Hwp5 => hwp5::container::Hwp5Container::open(path)
+            .map_err(|_| unreadable())?
+            .list_streams()
+            .iter()
+            .any(|stream| stream.path == "/PrvImage"),
+        FileFormat::Hwpx => {
+            let mut package = hwpx::HwpxPackage::open(path).map_err(|_| unreadable())?;
+            package
+                .entries()
+                .map_err(|_| unreadable())?
+                .iter()
+                .any(|entry| entry.name.starts_with("Preview/PrvImage"))
+        }
+    })
 }
 
 /// The findings and the map roles that could not be resolved. Values never appear in a finding:
@@ -623,7 +654,7 @@ fn scrub(
         }
     }
 
-    let content = work.join(format!("content.{}", ext(format)));
+    let content = work.join(format!(".anonymize-content-stage.{}", ext(format)));
     redact::write_masked(input, &original, &doc, &content, format)?;
     let report = redact::execute(&redact::RedactRequest {
         input: &content,
@@ -644,52 +675,6 @@ fn scrub(
         "removed_strings": removed,
         "metadata": report.get("metadata").cloned().unwrap_or(Value::Null),
     }))
-}
-
-/// A directory this command created exclusively beside the destination. Only it is removed.
-struct PrivateDir(PathBuf);
-
-impl PrivateDir {
-    fn create(output: &Path) -> anyhow::Result<Self> {
-        let parent = output
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        for _ in 0..16 {
-            let mut random = [0u8; 8];
-            getrandom::fill(&mut random).map_err(|error| {
-                anyhow::anyhow!("임시 디렉터리 이름을 만들지 못했습니다: {error}")
-            })?;
-            let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-            let path = parent.join(format!(".ahwp-anonymize-{suffix}"));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "출력 폴더에 임시 디렉터리를 만들 수 없습니다: {}. 쓰기 권한을 확인하세요",
-                            parent.display()
-                        )
-                    });
-                }
-            }
-        }
-        anyhow::bail!(
-            "출력 폴더에 임시 디렉터리를 만들 수 없습니다: {}",
-            parent.display()
-        )
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn print_human(report: &Value) {
@@ -729,6 +714,7 @@ fn print_human(report: &Value) {
                     .unwrap_or(needle.clone())
             ),
             "preview_text" => format!("미리보기 텍스트에 {needle}이(가) 있습니다"),
+            "preview_image" => "미리보기 이미지는 내용을 확인할 수 없습니다. -o로 다시 만들거나 한컴에서 미리보기 이미지 저장을 끄고 다시 저장하세요".to_owned(),
             "stored_bytes" => format!("파일에 저장된 데이터에 {needle}이(가) 남아 있습니다"),
             "file_name" => format!("파일 이름에 {needle}이(가) 있습니다"),
             kind => format!("{kind} {}건", finding["count"]),
