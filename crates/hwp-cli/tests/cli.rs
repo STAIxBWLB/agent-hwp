@@ -16,6 +16,8 @@ fn fixture(rel: &str) -> PathBuf {
         .join(rel)
 }
 
+#[path = "common/child_io.rs"]
+mod child_io;
 #[path = "common/fixture_skip.rs"]
 mod fixture_skip;
 
@@ -3224,7 +3226,7 @@ fn convert_multi_input_out_dir_and_txt_csv() {
 fn convert_stdin_stdout_pipe() {
     let src = make_doc("s_tier_pipe", "파이프 본문입니다.\n");
     let bytes = std::fs::read(&src).unwrap();
-    let mut child = hwp()
+    let child = hwp()
         .arg("convert")
         .arg("-")
         .args(["-o", "-", "--to", "txt"])
@@ -3232,8 +3234,7 @@ fn convert_stdin_stdout_pipe() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(&bytes).unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = child_io::feed_and_wait(child, bytes);
     assert!(
         out.status.success(),
         "pipe: {}",
