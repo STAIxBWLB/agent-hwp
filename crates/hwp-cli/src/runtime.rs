@@ -615,16 +615,19 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     .map_err(anyhow::Error::msg)?,
                 strict_accounts,
             };
-            commands::redact::run(&commands::redact::RedactRequest {
-                input: &input,
-                output: &output,
-                options,
-                metadata: commands::redact::MetadataMode::from_flags(metadata, metadata_only)?,
-                report: report.as_deref(),
-                dry_run,
-                verify,
-                print_dry_run_report: true,
-            })
+            commands::redact::run(
+                &commands::redact::RedactRequest {
+                    input: &input,
+                    output: &output,
+                    options,
+                    metadata: commands::redact::MetadataMode::from_flags(metadata, metadata_only)?,
+                    report: report.as_deref(),
+                    dry_run,
+                    verify,
+                    print_dry_run_report: true,
+                },
+                policy,
+            )
         }
         Cmd::Lint {
             file,
