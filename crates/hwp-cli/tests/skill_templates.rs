@@ -423,20 +423,25 @@ fn skill_templates_are_usable_today() {
             }
         }
 
-        // 7. hwp lint stays silent on every embedded template source that --template resolves
-        // to (regression guard carried in from Phase 2.3, `tests/lint.rs::silent_on_embedded_templates`).
-        let lint_output = hwp().arg("lint").arg(&template).output().unwrap();
+        // 7. Every embedded template source that --template resolves to has no lint findings.
+        let lint_output = hwp()
+            .args(["lint", "--json"])
+            .arg(&template)
+            .output()
+            .unwrap();
         assert!(
             lint_output.status.success(),
             "{}: hwp lint 실행 실패\nstderr: {}",
             case.slug,
             String::from_utf8_lossy(&lint_output.stderr)
         );
+        let lint_report: serde_json::Value = serde_json::from_slice(&lint_output.stdout).unwrap();
         assert!(
-            lint_output.stdout.is_empty(),
-            "{}: hwp lint가 --template 소스에서 findings를 냄(0건이어야 함):\n{}",
-            case.slug,
-            String::from_utf8_lossy(&lint_output.stdout)
+            lint_report["findings"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "{}: template source must have no lint findings: {lint_report}",
+            case.slug
         );
     }
 
