@@ -124,6 +124,19 @@ pub(crate) fn write_with_private_input_snapshot<T>(
     Ok((hash, value))
 }
 
+/// Pass a read-only command one private snapshot and the digest of the same bytes.
+pub(crate) fn read_private_input_snapshot<T>(
+    input: &Path,
+    reader: impl FnOnce(&Path, &str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let workspace = StagedOutput::create_workspace(
+        &std::env::temp_dir().join("ahwp-input"),
+        DestinationSnapshot::Missing,
+    )?;
+    let (snapshot, hash) = copy_input_snapshot(input, u64::MAX, &workspace.workspace)?;
+    reader(&snapshot, &hash)
+}
+
 /// Snapshot-bound multi-file counterpart of the single-output transaction.
 /// The first entry supplies the native stage; false entries are verified but not published.
 /// Additional immutable inputs include reviewed operation files read before this transaction.

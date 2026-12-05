@@ -34,6 +34,8 @@
 - [`ahwp mcp`](#ahwp-mcp)
 - [`ahwp serve`](#ahwp-serve)
 - [`ahwp update`](#ahwp-update)
+- [`ahwp paper`](#ahwp-paper)
+- [`ahwp paper inspect`](#ahwp-paper-inspect)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
 - [`ahwp dump`](#ahwp-dump)
@@ -467,6 +469,26 @@ MCP(Model Context Protocol) stdio 서버 — AI 에이전트용 도구 인터페
 | `--tag` | `<TAG>` |  | 특정 릴리스로 고정 (예: "v0.2.0" — 이전 버전으로 되돌릴 때) |
 | `--force` |  |  | 같은 버전이어도 다시 받아 교체 (손상된 설치 복구용) |
 | `--json` |  |  | JSON으로 출력 |
+
+## `ahwp paper`
+
+학술 논문 양식 점검
+
+**사용법:** `ahwp paper <COMMAND>`
+
+_인자·플래그 없음_
+
+## `ahwp paper inspect`
+
+논문 역할별 스타일 맵 제안
+
+**사용법:** `ahwp paper inspect [OPTIONS] <TEMPLATE>`
+
+| 인자/플래그 | 값 | 기본값 | 설명 |
+|---|---|---|---|
+| `<TEMPLATE>` |  |  | 학술지 HWP/HWPX 양식 |
+| `-o, --output` | `<OUTPUT>` |  | paper-map-v1 JSON 파일 저장 |
+| `--json` |  |  | 논문 스타일 맵을 JSON으로 표준 출력에 표시 |
 
 ## `ahwp skill`
 
