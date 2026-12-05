@@ -2274,6 +2274,40 @@ mod tests {
         assert_eq!(map.rows[0].chars, Some(CharRange { start: 18, end: 21 }));
     }
 
+    #[test]
+    fn split_carried_list_markers_do_not_overlap_source_ranges() {
+        let mut rec = SegmentRecorder::new();
+        let mut first = page_with(0);
+        let mut rest = page_with(0);
+        let mut fork = rec.fork();
+        fork.begin_paragraph(0, 0, &Paragraph::default(), &first);
+        first.items.push(glyphs(0, "1."));
+        fork.marker_drawn(&first);
+        first.items.push(glyphs(0, "abc"));
+
+        fork.page_pushed();
+        rest.items.push(glyphs(0, "1"));
+        rest.items.push(glyphs(0, "."));
+        fork.marker_drawn(&rest);
+        rest.items.push(glyphs(3, "def"));
+        fork.end_segment(&rest);
+        let carried = rec.absorb(fork, Some((0, first.items.len())), (1, rest.items.len()));
+
+        rec.page_pushed();
+        rec.attach_carried(carried, 0, rest.items.len());
+        rec.resolve(&[first, rest]);
+        let map = rec.finish();
+        let rows = rows_of(&map, kind::PARA);
+        assert_eq!(
+            rows.iter().map(|row| (row.page, row.chars)).collect::<Vec<_>>(),
+            vec![
+                (0, Some(CharRange { start: 0, end: 3 })),
+                (1, Some(CharRange { start: 3, end: 6 })),
+            ]
+        );
+        assert_eq!((rows[0].item_count, rows[1].item_count), (2, 3));
+    }
+
     /// A list marker is the paragraph's - inside its box and its item count - but it is
     /// synthesized text at `start_wchar` 0, no character of the paragraph. A split cell
     /// paragraph redraws it at the head of every fragment, so counting it put each fragment's
