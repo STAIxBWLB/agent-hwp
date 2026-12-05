@@ -30,7 +30,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - The HWP 5.0 reader reads the column divider of an equal-width column definition, so
   `paper inspect`, rendering and `.hwp` to `.hwpx` conversion keep it. A page-start one-to-two
-  column switch with a divider keeps its measured layout; the divider is not yet drawn there
+  column switch with a divider keeps its measured layout; the divider is not yet drawn there.
+  Divider bytes outside the named line types (1-11) or the width table (0-15) leave it unset
   ([#777](https://github.com/STAIxBWLB/agent-hwp/issues/777)).
 - Floating native HWPX charts anchored in the top-level body now use their PAGE or PARA origin
   for the Hancom-measured non-flowing, in-front, top-left placement
