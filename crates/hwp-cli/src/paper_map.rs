@@ -37,21 +37,21 @@ macro_rules! paper_roles {
 // Match complete normalized labels. Generic styles such as Normal or 바탕글 carry
 // no journal role by themselves, even when used throughout the sample.
 paper_roles! {
-    Title => ["title", "koreantitle", "제목", "논문제목", "국문제목", "한글제목"],
-    TitleEn => ["titleen", "englishtitle", "영문제목", "영어제목"],
+    Title => ["title", "koreantitle", "제목", "논문제목", "국문제목", "한글제목", "국문논제"],
+    TitleEn => ["titleen", "englishtitle", "영문제목", "영어제목", "영문논제"],
     Author => ["author", "authors", "저자", "저자명", "국문저자", "국문저자명"],
     AuthorEn => ["authoren", "englishauthor", "englishauthors", "영문저자", "영문저자명"],
     Affiliation => ["affiliation", "affiliations", "소속", "저자소속", "국문소속"],
     AffiliationEn => ["affiliationen", "englishaffiliation", "영문소속"],
     AbstractHeading => ["abstractheading", "abstracttitle", "초록제목", "요약제목"],
-    Abstract => ["abstract", "koreanabstract", "초록", "국문초록", "요약", "국문요약"],
+    Abstract => ["abstract", "koreanabstract", "초록", "국문초록", "요약", "국문요약", "요약본문"],
     AbstractEn => ["abstracten", "englishabstract", "영문초록", "영문요약"],
     Keywords => ["keywords", "koreankeywords", "키워드", "주제어", "국문주제어", "핵심어"],
     KeywordsEn => ["keywordsen", "englishkeywords", "영문키워드", "영문주제어", "영문핵심어"],
-    Heading1 => ["heading1", "sectionheading", "제목1", "개요1", "대제목"],
-    Heading2 => ["heading2", "subsectionheading", "제목2", "개요2", "중제목"],
-    Heading3 => ["heading3", "제목3", "개요3", "소제목"],
-    Heading4 => ["heading4", "제목4", "개요4"],
+    Heading1 => ["heading1", "sectionheading", "제목1", "대제목"],
+    Heading2 => ["heading2", "subsectionheading", "제목2", "중제목"],
+    Heading3 => ["heading3", "제목3", "소제목"],
+    Heading4 => ["heading4", "제목4"],
     Body => ["body", "bodytext", "본문"],
     BodyFirst => ["bodyfirst", "firstbodyparagraph", "본문첫문단", "첫문단"],
     CaptionFigure => ["captionfigure", "figurecaption", "그림설명", "그림캡션", "그림제목"],
@@ -62,10 +62,10 @@ paper_roles! {
     Footnote => ["footnote", "각주"],
     Acknowledgement => ["acknowledgement", "acknowledgment", "acknowledgements", "acknowledgments", "감사의글", "사사"],
     ReferenceHeading => ["referenceheading", "referencesheading", "참고문헌제목"],
-    Reference => ["reference", "references", "bibliography", "참고문헌", "참고문헌항목"],
+    Reference => ["reference", "references", "bibliography", "참고문헌", "참고문헌항목", "참고문헌내용"],
     AppendixHeading => ["appendixheading", "appendixtitle", "부록제목"],
     BioHeading => ["bioheading", "biographyheading", "저자소개제목", "저자약력제목"],
-    Bio => ["bio", "authorbio", "biography", "저자소개", "저자약력"],
+    Bio => ["bio", "authorbio", "biography", "저자소개", "저자약력", "약력본문"],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,27 +316,40 @@ fn find_body(doc: &Document, roles: &BTreeMap<PaperRole, RoleProposal>) -> Optio
         .filter(|(role, _)| role.in_body())
         .map(|(_, proposal)| proposal.style.id)
         .collect();
-    let mut range: Option<BodyRange> = None;
+    let has_body_style =
+        |para: &hwp_model::Paragraph| body_styles.contains(&(para.style.0 as usize));
+    let mut range = None;
     for (section, contents) in doc.sections.iter().enumerate() {
-        for (index, para) in contents.paragraphs.iter().enumerate() {
-            if !body_styles.contains(&(para.style.0 as usize)) {
-                continue;
-            }
-            match &mut range {
-                None => {
-                    range = Some(BodyRange {
-                        section,
-                        start: index,
-                        end_exclusive: index + 1,
-                    })
-                }
-                Some(range) if range.section == section && range.end_exclusive == index => {
-                    range.end_exclusive += 1;
-                }
-                // Disjoint or multi-section body candidates require author review.
-                Some(_) => return None,
-            }
+        let paras = &contents.paragraphs;
+        let Some(start) = paras.iter().position(has_body_style) else {
+            continue;
+        };
+        let end_exclusive = paras
+            .iter()
+            .rposition(has_body_style)
+            .expect("start exists")
+            + 1;
+        if range.is_some()
+            || paras[start..end_exclusive].iter().any(|para| {
+                // Object-only anchors between recognized body paragraphs may
+                // use the template's generic style. Unknown text still makes
+                // the replacement range ambiguous.
+                !has_body_style(para)
+                    && !(para.own_text().trim().is_empty()
+                        && !para.controls.is_empty()
+                        && para.controls.iter().all(|control| {
+                            matches!(control, Control::Table(_) | Control::Picture(_))
+                                || matches!(control, Control::Generic(generic) if &generic.ctrl_id == b"eqed")
+                        }))
+            })
+        {
+            return None;
         }
+        range = Some(BodyRange {
+            section,
+            start,
+            end_exclusive,
+        });
     }
     range
 }
