@@ -1,7 +1,7 @@
 //! `hwp edit` progress echoes must not let a user value forge stderr lines (#530).
 //!
-//! `--set-meta` echoed its value with Display, so a value holding `\nError: forged` printed a
-//! fake `Error: ` line ahead of a later operation's real refusal. Every echo now uses Debug.
+//! `--set-meta` echoed its value with Display, so a value holding `\nahwp: forged` printed a
+//! fake `ahwp: ` line ahead of a later operation's real refusal. Every echo now uses Debug.
 
 use std::process::Command;
 
@@ -33,7 +33,7 @@ fn set_meta_value_cannot_forge_an_error_line() {
         .arg(&src)
         .arg("-o")
         .arg(dir.join("out.hwpx"))
-        .args(["--set-meta", "title=x\nError: forged", "--add-row", "99"])
+        .args(["--set-meta", "title=x\nahwp: forged", "--add-row", "99"])
         .output()
         .unwrap();
     assert!(
@@ -43,11 +43,11 @@ fn set_meta_value_cannot_forge_an_error_line() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let first_error = stderr
         .lines()
-        .find(|line| line.starts_with("Error: "))
-        .unwrap_or_else(|| panic!("no Error: line in stderr:\n{stderr}"));
+        .find(|line| line.starts_with("ahwp: "))
+        .unwrap_or_else(|| panic!("no ahwp: line in stderr:\n{stderr}"));
     assert!(
         !first_error.contains("forged") && first_error.contains("99"),
-        "first Error: line must be the real refusal, got {first_error:?}\nstderr:\n{stderr}"
+        "first ahwp: line must be the real refusal, got {first_error:?}\nstderr:\n{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

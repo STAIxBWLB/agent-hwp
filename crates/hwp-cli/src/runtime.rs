@@ -69,7 +69,7 @@ fn real_main() -> ExitCode {
                     };
                     Color::from_str(value, false).ok()
                 })
-                .last()
+                .next_back()
                 .unwrap_or_default();
             let ascii = args.iter().any(|arg| arg == "--ascii");
             let machine = args.iter().any(|arg| arg == "--json");
