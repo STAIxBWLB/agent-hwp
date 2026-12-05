@@ -88,10 +88,17 @@ fn real_main() -> ExitCode {
         i18n::Lang::En => "command failed",
         i18n::Lang::Ko => "명령 실행 실패",
     };
-    match dispatch(cli) {
+    match dispatch(cli, &policy) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            policy.error(what, &format!("{error:#}"), None);
+            let next = error
+                .downcast_ref::<std::io::Error>()
+                .filter(|error| error.kind() == std::io::ErrorKind::NotFound)
+                .map(|_| match lang {
+                    i18n::Lang::En => "Check the file path and try again.",
+                    i18n::Lang::Ko => "파일 경로를 확인한 뒤 다시 실행하세요.",
+                });
+            policy.error(what, &format!("{error:#}"), next);
             ExitCode::FAILURE
         }
     }
@@ -112,7 +119,7 @@ fn machine_output(matches: &clap::ArgMatches) -> bool {
         || matches.subcommand().is_some_and(|(_, sub)| machine_output(sub))
 }
 
-fn dispatch(cli: Cli) -> anyhow::Result<()> {
+fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Paper {
             cmd:
@@ -126,7 +133,7 @@ fn dispatch(cli: Cli) -> anyhow::Result<()> {
             file,
             json,
             body_stats,
-        } => commands::info::run(&file, json, body_stats),
+        } => commands::info::run(&file, json, body_stats, policy),
         Cmd::Dump {
             file,
             stream,

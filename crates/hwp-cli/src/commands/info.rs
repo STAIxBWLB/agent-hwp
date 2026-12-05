@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use hwp_cli::terminal_output::{OutputPolicy, Role};
 use hwp_model::Metadata;
 use serde_json::{Value, json};
 
@@ -100,8 +101,8 @@ pub fn info_json(path: &Path) -> anyhow::Result<Value> {
     }
 }
 
-/// 메타데이터를 사람용 텍스트로 출력 (비어 있으면 아무것도 출력 안 함).
-fn print_metadata(meta: &Metadata) {
+/// Prints each nonempty metadata field.
+fn print_metadata(meta: &Metadata, output: &OutputPolicy) -> anyhow::Result<()> {
     let rows = [
         ("제목", &meta.title),
         ("지은이", &meta.author),
@@ -110,12 +111,13 @@ fn print_metadata(meta: &Metadata) {
     ];
     for (label, val) in rows {
         if let Some(v) = val.as_deref().filter(|v| !v.is_empty()) {
-            println!("{label}:   {v}");
+            output.report_row(Role::Key, label, format_args!(":   {v}"))?;
         }
     }
+    Ok(())
 }
 
-pub fn run(path: &Path, as_json: bool, body_stats: bool) -> anyhow::Result<()> {
+pub fn run(path: &Path, as_json: bool, body_stats: bool, output: &OutputPolicy) -> anyhow::Result<()> {
     if as_json {
         let mut out = info_json(path)?;
         if body_stats {
@@ -131,16 +133,16 @@ pub fn run(path: &Path, as_json: bool, body_stats: bool) -> anyhow::Result<()> {
     }
     if let Some(legacy) = crate::format::detect_legacy(path)? {
         let doc = crate::commands::cat::load_document(path)?;
-        println!("포맷:   {} (읽기 전용)", legacy.label());
+        output.report_row(Role::Key, "포맷:", format_args!("   {} (읽기 전용)", legacy.label()))?;
         if !doc.meta.source_version.is_empty() {
             println!("버전:   {}", doc.meta.source_version);
         }
         println!("구역:   {}개", doc.sections.len());
-        print_metadata(&doc.metadata);
+        print_metadata(&doc.metadata, output)?;
     } else {
         match detect(path)? {
-            FileFormat::Hwp5 => info_hwp5_text(path)?,
-            FileFormat::Hwpx => info_hwpx_text(path)?,
+            FileFormat::Hwp5 => info_hwp5_text(path, output)?,
+            FileFormat::Hwpx => info_hwpx_text(path, output)?,
         }
     }
     if body_stats {
@@ -150,20 +152,19 @@ pub fn run(path: &Path, as_json: bool, body_stats: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `--body-stats` (#296): 본문을 파싱해 표 배치(글자처럼 취급) 수를 센다. 기본 info는
-/// 컨테이너 계층만 읽는 계약(모듈 주석 참조)이라 opt-in 플래그로만 동작한다.
+/// Counts the inline and floating tables only when `--body-stats` opts into parsing the body.
 fn body_table_stats(path: &Path) -> anyhow::Result<(usize, usize, usize)> {
     let mut doc = crate::commands::cat::load_document(path)?;
     Ok(hwp_convert::table_placement_stats(&mut doc))
 }
 
-fn info_hwp5_text(path: &Path) -> anyhow::Result<()> {
+fn info_hwp5_text(path: &Path, output: &OutputPolicy) -> anyhow::Result<()> {
     let container = hwp5::Hwp5Container::open(path)?;
     let header = container.file_header();
     let streams = container.list_streams();
 
-    println!("파일:   {}", path.display());
-    println!("포맷:   HWP 5.0 (바이너리)");
+    output.report_row(Role::Header, "파일:", format_args!("   {}", path.display()))?;
+    output.report_row(Role::Key, "포맷:", format_args!("   HWP 5.0 (바이너리)"))?;
     println!("버전:   {}", header.version);
     let attrs = header.attribute_names();
     println!(
@@ -175,7 +176,7 @@ fn info_hwp5_text(path: &Path) -> anyhow::Result<()> {
         }
     );
     println!("섹션:   {}개", container.body_sections().len());
-    print_metadata(&read_metadata(path, FileFormat::Hwp5));
+    print_metadata(&read_metadata(path, FileFormat::Hwp5), output)?;
     println!("스트림: {}개", streams.len());
     for s in &streams {
         println!("  {:<40} {:>10} B", printable(&s.path), s.size);
@@ -183,20 +184,20 @@ fn info_hwp5_text(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn info_hwpx_text(path: &Path) -> anyhow::Result<()> {
+fn info_hwpx_text(path: &Path, output: &OutputPolicy) -> anyhow::Result<()> {
     let mut pkg = hwpx::HwpxPackage::open(path)?;
     let version = pkg.version_info()?;
     let entries = pkg.entries()?;
     let sections = pkg.section_entries()?;
 
-    println!("파일:   {}", path.display());
-    println!("포맷:   HWPX (OWPML)");
+    output.report_row(Role::Header, "파일:", format_args!("   {}", path.display()))?;
+    output.report_row(Role::Key, "포맷:", format_args!("   HWPX (OWPML)"))?;
     if !version.is_empty() {
         let pairs: Vec<String> = version.iter().map(|(k, v)| format!("{k}={v}")).collect();
         println!("버전:   {}", pairs.join(" "));
     }
     println!("섹션:   {}개", sections.len());
-    print_metadata(&read_metadata(path, FileFormat::Hwpx));
+    print_metadata(&read_metadata(path, FileFormat::Hwpx), output)?;
     println!("엔트리: {}개", entries.len());
     for e in &entries {
         println!("  {:<40} {:>10} B", e.name, e.size);
@@ -204,7 +205,7 @@ fn info_hwpx_text(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 제어 문자가 들어간 스트림 이름(`\x05HwpSummaryInformation`)을 표시 가능하게.
+/// Makes control characters in stream names printable.
 fn printable(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { '?' } else { c })

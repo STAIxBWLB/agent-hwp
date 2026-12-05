@@ -150,6 +150,17 @@ impl OutputPolicy {
         }
     }
 
+    pub fn report_row(
+        &self,
+        role: Role,
+        label: &str,
+        value: std::fmt::Arguments<'_>,
+    ) -> std::io::Result<()> {
+        let style = role.style();
+        let mut stream = AutoStream::new(std::io::stdout().lock(), self.stdout);
+        writeln!(stream, "{style}{label}{style:#}{value}")
+    }
+
     pub fn print_clap(&self, error: &clap::Error) {
         let rendered = error.render();
         if error.use_stderr() {
