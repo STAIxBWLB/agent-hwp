@@ -1,10 +1,13 @@
-//! `hwp bookmarks` — 책갈피(bokm) 목록.
+//! Lists the document bookmarks.
 
 use std::path::Path;
 
+use hwp_cli::i18n::ReportLabel as Label;
+use hwp_cli::terminal_output::OutputPolicy;
+
 use crate::commands::cat::load_document;
 
-pub fn run(file: &Path, as_json: bool) -> anyhow::Result<()> {
+pub fn run(file: &Path, as_json: bool, output: &OutputPolicy) -> anyhow::Result<()> {
     let doc = load_document(file)?;
     let bookmarks = hwp_convert::list_bookmarks(&doc);
 
@@ -17,13 +20,11 @@ pub fn run(file: &Path, as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if bookmarks.is_empty() {
-        println!("책갈피 없음");
-        return Ok(());
-    }
-    println!("책갈피 {}개:", bookmarks.len());
-    for (i, b) in bookmarks.iter().enumerate() {
-        println!("  [{i}] {:?}", b.name);
-    }
+    let rows = bookmarks
+        .into_iter()
+        .enumerate()
+        .map(|(id, bookmark)| [id.to_string(), bookmark.name])
+        .collect();
+    output.report_table(Label::Bookmarks, [Label::Id, Label::Name], 1, rows)?;
     Ok(())
 }

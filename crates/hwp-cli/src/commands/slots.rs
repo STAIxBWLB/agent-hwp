@@ -7,9 +7,18 @@
 
 use std::path::Path;
 
+use hwp_cli::i18n::ReportLabel as Label;
+use hwp_cli::terminal_output::OutputPolicy;
+
 use crate::commands::cat::load_document;
 
-pub fn run(path: &Path, json: bool, forms: bool, occurrences: bool) -> anyhow::Result<()> {
+pub fn run(
+    path: &Path,
+    json: bool,
+    forms: bool,
+    occurrences: bool,
+    output: &OutputPolicy,
+) -> anyhow::Result<()> {
     if occurrences {
         println!("{}", serde_json::to_string_pretty(&discover(path)?)?);
         return Ok(());
@@ -28,19 +37,33 @@ pub fn run(path: &Path, json: bool, forms: bool, occurrences: bool) -> anyhow::R
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else if forms {
-        let fields = hwp_convert::scan_form_fields(&doc);
-        if fields.is_empty() {
-            eprintln!("양식 필드 없음");
-        }
-        for f in &fields {
-            println!("{}\t{}\t{}", f.key, f.source.as_str(), f.occurrences);
-        }
-    } else if slots.is_empty() {
-        eprintln!("자리표시자 없음");
+        let rows = hwp_convert::scan_form_fields(&doc)
+            .into_iter()
+            .map(|field| {
+                [
+                    field.key,
+                    field.source.as_str().to_owned(),
+                    field.occurrences.to_string(),
+                ]
+            })
+            .collect();
+        output.report_table(
+            Label::FormFields,
+            [Label::Name, Label::Source, Label::Occurrences],
+            0,
+            rows,
+        )?;
     } else {
-        for p in &slots {
-            println!("{}\t{}", p.name, p.occurrences);
-        }
+        let rows = slots
+            .into_iter()
+            .map(|slot| [slot.name, slot.occurrences.to_string()])
+            .collect();
+        output.report_table(
+            Label::Placeholders,
+            [Label::Name, Label::Occurrences],
+            0,
+            rows,
+        )?;
     }
     Ok(())
 }

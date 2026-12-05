@@ -90,7 +90,7 @@ fn real_main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
-    let policy = OutputPolicy::new(cli.color, cli.ascii, machine);
+    let policy = OutputPolicy::new(cli.color, cli.ascii, machine).with_language(lang);
     let compare = matches!(&cli.cmd, Cmd::Compare { .. });
     match dispatch(cli, &policy) {
         Ok(()) => ExitCode::SUCCESS,
@@ -533,8 +533,8 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 commands::edit::run(&input, &output, &plan)
             }
         }
-        Cmd::Fields { file, json } => commands::fields::run(&file, json),
-        Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json),
+        Cmd::Fields { file, json } => commands::fields::run(&file, json, policy),
+        Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json, policy),
         Cmd::Styles { file, format, json } => commands::styles::run(
             &file,
             if json {
@@ -542,13 +542,14 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             } else {
                 format
             },
+            policy,
         ),
         Cmd::Slots {
             file,
             json,
             forms,
             occurrences,
-        } => commands::slots::run(&file, json, forms, occurrences),
+        } => commands::slots::run(&file, json, forms, occurrences, policy),
         Cmd::Fill {
             input,
             output,

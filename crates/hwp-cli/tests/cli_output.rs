@@ -313,3 +313,28 @@ fn generated_help_command_has_localized_usage_and_a_lowercase_placeholder() {
     assert!(!help.contains("COMMAND"), "{help}");
     assert!(help.lines().all(|line| line.width() <= 80), "{help}");
 }
+
+#[test]
+fn empty_listings_have_one_localized_stdout_form() {
+    let path =
+        std::env::temp_dir().join(format!("ahwp-empty-listings-{}.hwpx", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let created = command().args(["new", "-o"]).arg(&path).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+    for (verb, en, ko) in [
+        ("fields", "Fields", "필드"),
+        ("bookmarks", "Bookmarks", "책갈피"),
+        ("slots", "Placeholders", "자리표시자"),
+    ] {
+        for (lang, title, detail) in [("en", en, "No results"), ("ko", ko, "결과 없음")] {
+            let out = command()
+                .args(["--lang", lang, "--color=never", verb])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+            assert_eq!(stdout(out), format!("{title}\n  -  {detail}\n"));
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

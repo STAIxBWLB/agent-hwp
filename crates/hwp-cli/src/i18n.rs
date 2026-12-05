@@ -1313,3 +1313,55 @@ mod tests {
         }
     }
 }
+
+/// Labels shared by the human listings. JSON uses its established schema names.
+#[derive(Clone, Copy)]
+pub enum ReportLabel {
+    Fields,
+    Bookmarks,
+    Styles,
+    Placeholders,
+    FormFields,
+    Results,
+    Empty,
+    Id,
+    Name,
+    EnglishName,
+    Kind,
+    Control,
+    Value,
+    Instruction,
+    Size,
+    Uses,
+    Source,
+    Occurrences,
+}
+
+impl ReportLabel {
+    pub fn text(self, lang: Lang) -> &'static str {
+        let (en, ko) = match self {
+            Self::Fields => ("Fields", "필드"),
+            Self::Bookmarks => ("Bookmarks", "책갈피"),
+            Self::Styles => ("Styles", "스타일"),
+            Self::Placeholders => ("Placeholders", "자리표시자"),
+            Self::FormFields => ("Form fields", "양식 필드"),
+            Self::Results => ("Results", "결과"),
+            Self::Empty => ("No results", "결과 없음"),
+            Self::Id => ("ID", "ID"),
+            Self::Name => ("NAME", "이름"),
+            Self::EnglishName => ("ENGLISH NAME", "영문 이름"),
+            Self::Kind => ("KIND", "종류"),
+            Self::Control => ("CONTROL", "컨트롤"),
+            Self::Value => ("VALUE", "값"),
+            Self::Instruction => ("INSTRUCTION", "명령"),
+            Self::Size => ("SIZE", "크기"),
+            Self::Uses => ("USES", "사용 문단"),
+            Self::Source => ("SOURCE", "출처"),
+            Self::Occurrences => ("OCCURRENCES", "등장 횟수"),
+        };
+        match lang {
+            Lang::En => en,
+            Lang::Ko => ko,
+        }
+    }
+}

@@ -215,10 +215,12 @@ fn source_slots(markdown: &str) -> BTreeSet<String> {
 
 /// Slot names reported by `hwp slots` (one `name<TAB>count` line per slot).
 fn reported_slots(stdout: &[u8]) -> BTreeSet<String> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.split('\t').next().unwrap_or(line).to_owned())
+    let listing: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+    listing["placeholders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| slot["name"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -326,7 +328,11 @@ fn skill_templates_are_usable_today() {
         );
 
         // 2. slots — every source slot must survive import inside a single run
-        let output = hwp().arg("slots").arg(&created).output().unwrap();
+        let output = hwp()
+            .args(["slots", "--json"])
+            .arg(&created)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}: slots 단계 실패\nstderr: {}",

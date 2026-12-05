@@ -19,6 +19,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Changed**
 
+- `fields`, `bookmarks`, `styles`, and `slots` use readable tables with English or Korean labels.
+  Empty `slots` results now appear on stdout, with the same empty-result label as other listings
+  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+
 - ahwp help uses shorter command summaries and includes runnable examples. Korean help translates
   the section headings and built-in labels. Usage errors point to the selected command's help, and
   diagnostic continuation lines remain readable on stderr

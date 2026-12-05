@@ -46,30 +46,3 @@ fn style_json(style: &NamedStyle) -> serde_json::Value {
         "used_by": style.used_by,
     })
 }
-
-/// One line per style for a terminal: `id name (english) kind  size pt, N paragraph(s)`.
-pub fn styles_text(styles: &[NamedStyle]) -> String {
-    if styles.is_empty() {
-        return "스타일 없음\n".to_string();
-    }
-    let mut out = format!("스타일 {}개:\n", styles.len());
-    for style in styles {
-        let kind = style.kind.map_or("?", |kind| match kind {
-            hwp_convert::StyleKind::Paragraph => "문단",
-            hwp_convert::StyleKind::Character => "글자",
-        });
-        let size = style
-            .attrs
-            .char
-            .as_ref()
-            .map_or_else(|| "-".to_string(), |c| format!("{}pt", c.size_pt));
-        out.push_str(&format!(
-            "  [{}] {:?} ({}) {kind} {size} 사용 {}문단\n",
-            style.id,
-            style.name,
-            style.english_name,
-            style.used_by.len()
-        ));
-    }
-    out
-}
