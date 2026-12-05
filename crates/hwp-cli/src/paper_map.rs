@@ -245,9 +245,18 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
             if kind == StyleKind::Paragraph
                 && let Some((role, confidence, evidence)) = identify(style)
             {
+                let builtin = match evidence {
+                    NameEvidence::Name => {
+                        matches!(style.name.trim(), "본문" | "각주" | "Body" | "Footnote")
+                    }
+                    NameEvidence::EnglishName => {
+                        matches!(style.english_name.trim(), "Body" | "Footnote")
+                    }
+                    NameEvidence::NumberedName | NameEvidence::NumberedEnglishName => false,
+                };
                 candidates.entry(role).or_default().push(RoleProposal {
                     style: info.clone(),
-                    confidence: if info.body_paragraphs == 0 {
+                    confidence: if info.body_paragraphs == 0 && builtin {
                         Confidence::Low
                     } else {
                         confidence
@@ -261,13 +270,16 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
     let roles: BTreeMap<_, _> = candidates
         .into_iter()
         .filter_map(|(role, mut matches)| {
-            // Prefer a unique exact label to a weaker numbered label. Equal-strength
-            // matches need the author's decision regardless of their sample usage.
+            // Prefer exact labels to weaker matches. Sample usage only
+            // breaks a High-confidence tie when exactly one is used.
             if matches
                 .iter()
                 .any(|candidate| candidate.confidence == Confidence::High)
             {
                 matches.retain(|candidate| candidate.confidence == Confidence::High);
+                if matches.len() > 1 {
+                    matches.retain(|candidate| candidate.style.body_paragraphs > 0);
+                }
             }
             (matches.len() == 1).then(|| (role, matches.remove(0)))
         })

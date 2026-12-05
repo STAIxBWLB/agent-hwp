@@ -218,13 +218,12 @@ fn paper_inspect_maps_the_hancom_saved_journal_sample() {
             PaperRole::AppendixHeading
         ]
     );
+    assert_eq!(
+        map.roles[&PaperRole::AppendixHeading].style.name,
+        "부록제목"
+    );
     for (role, proposal) in &map.roles {
-        let expected = if unused.contains(role) {
-            Confidence::Low
-        } else {
-            Confidence::High
-        };
-        assert_eq!(proposal.confidence, expected, "{role:?}");
+        assert_eq!(proposal.confidence, Confidence::High, "{role:?}");
     }
     let body = map.sample_body.as_ref().expect("contiguous sample body");
     let section = &map.sections[body.section];
@@ -332,6 +331,42 @@ fn paper_inspect_prefers_used_journal_body_style_to_unused_builtin() {
     assert_eq!(body.style.id, builtin);
     assert_eq!(body.style.body_paragraphs, 0);
     assert_eq!(body.confidence, Confidence::Low);
+}
+
+#[test]
+fn paper_inspect_keeps_an_unused_exact_venue_style_high() {
+    let mut doc = Document::default();
+    for (name, english_name) in [("부록제목", ""), ("Untitled style", "Footnote")] {
+        doc.header.styles.push(hwp_model::Style {
+            name: name.into(),
+            english_name: english_name.into(),
+            ..Default::default()
+        });
+    }
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    let appendix = &map.roles[&PaperRole::AppendixHeading];
+    assert_eq!(appendix.style.body_paragraphs, 0);
+    assert_eq!(appendix.confidence, Confidence::High);
+    assert_eq!(map.roles[&PaperRole::Footnote].confidence, Confidence::Low);
+}
+
+#[test]
+fn paper_inspect_breaks_an_exact_name_tie_only_with_a_single_used_style() {
+    let mut doc = sample_template();
+    let title = doc.sections[0].paragraphs[0].style;
+    let alternative = hwp_model::StyleId(doc.header.styles.len() as u16);
+    doc.header.styles.push(hwp_model::Style {
+        name: "한글제목".into(),
+        ..Default::default()
+    });
+
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    assert_eq!(map.roles[&PaperRole::Title].style.id, title.0 as usize);
+    assert_eq!(map.roles[&PaperRole::Title].confidence, Confidence::High);
+
+    doc.sections[0].paragraphs[1].style = alternative;
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    assert!(map.missing.contains(&PaperRole::Title));
 }
 
 #[test]
