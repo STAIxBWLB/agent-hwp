@@ -183,21 +183,29 @@ fn arg_rows(sub: &Command, lang: Lang) -> Vec<String> {
     rows
 }
 
+/// Lists visible subcommands in declaration order, using a full path for each nested command.
+fn command_paths(root: &Command) -> Vec<(String, &Command)> {
+    fn flatten<'a>(cmd: &'a Command, path: String, subs: &mut Vec<(String, &'a Command)>) {
+        for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = sub.get_name();
+            let full = if path.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{path} {name}")
+            };
+            subs.push((full.clone(), sub));
+            flatten(sub, full, subs);
+        }
+    }
+    let mut subs = Vec::new();
+    flatten(root, String::new(), &mut subs);
+    subs
+}
+
 /// Generate the complete Markdown reference from clap definitions.
 fn generate(lang: Lang) -> String {
     let root = i18n::localize(Cli::command(), lang);
-    // Flatten exposed subcommands (excluding hidden ones) in declaration order — nested
-    // subcommands (`export` under `skill`) also appear exactly once, with the full path ("skill export").
-    let mut subs: Vec<(String, &Command)> = Vec::new();
-    fn flatten<'a>(cmd: &'a Command, path: String, subs: &mut Vec<(String, &'a Command)>) {
-        subs.push((path.clone(), cmd));
-        for sub in cmd.get_subcommands().filter(|c| !c.is_hide_set()) {
-            flatten(sub, format!("{path} {}", sub.get_name()), subs);
-        }
-    }
-    for sub in root.get_subcommands().filter(|c| !c.is_hide_set()) {
-        flatten(sub, sub.get_name().to_string(), &mut subs);
-    }
+    let subs = command_paths(&root);
 
     let mut out = String::new();
     match lang {
@@ -407,4 +415,56 @@ fn korean_overlay_has_no_stale_entries() {
         "i18n 표의 죽은 항목:\n{}",
         stale.join("\n")
     );
+}
+
+/// Run with HWP_HELP_INVENTORY=1 and --nocapture to record the exact binary's help baseline.
+#[test]
+fn help_inventory() {
+    use unicode_width::UnicodeWidthStr as _;
+
+    if std::env::var_os("HWP_HELP_INVENTORY").is_none() {
+        return;
+    }
+    for (language, lang) in [("en", Lang::En), ("ko", Lang::Ko)] {
+        let root = i18n::localize(Cli::command(), lang);
+        let mut paths = command_paths(&root);
+        paths.insert(0, (String::new(), &root));
+        println!(
+            "language | command | summary cells | example | -h cells | --help cells | flags | summary"
+        );
+        for (path, command) in paths {
+            let summary = command.get_about().map(plain).unwrap_or_default();
+            let help_width = |flag| {
+                let out = std::process::Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                    .env("COLUMNS", "80")
+                    .args(["--lang", language, "--color=never"])
+                    .args(path.split_ascii_whitespace())
+                    .arg(flag)
+                    .output()
+                    .expect("run ahwp help");
+                assert!(
+                    out.status.success(),
+                    "{language} {path} {flag}: {:?}",
+                    out.stderr
+                );
+                String::from_utf8(out.stdout)
+                    .expect("UTF-8 help")
+                    .lines()
+                    .map(UnicodeWidthStr::width)
+                    .max()
+                    .unwrap_or(0)
+            };
+            println!(
+                "{language} | ahwp {path} | {} | {} | {} | {} | {} | {summary}",
+                summary.width(),
+                command.get_after_help().is_some() || command.get_after_long_help().is_some(),
+                help_width("-h"),
+                help_width("--help"),
+                command
+                    .get_arguments()
+                    .filter(|arg| !arg.is_positional())
+                    .count()
+            );
+        }
+    }
 }
