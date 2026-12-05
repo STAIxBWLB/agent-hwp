@@ -215,10 +215,12 @@ fn source_slots(markdown: &str) -> BTreeSet<String> {
 
 /// Slot names reported by `hwp slots` (one `name<TAB>count` line per slot).
 fn reported_slots(stdout: &[u8]) -> BTreeSet<String> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.split('\t').next().unwrap_or(line).to_owned())
+    let listing: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+    listing["placeholders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| slot["name"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -326,7 +328,11 @@ fn skill_templates_are_usable_today() {
         );
 
         // 2. slots — every source slot must survive import inside a single run
-        let output = hwp().arg("slots").arg(&created).output().unwrap();
+        let output = hwp()
+            .args(["slots", "--json"])
+            .arg(&created)
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}: slots 단계 실패\nstderr: {}",
@@ -417,20 +423,25 @@ fn skill_templates_are_usable_today() {
             }
         }
 
-        // 7. hwp lint stays silent on every embedded template source that --template resolves
-        // to (regression guard carried in from Phase 2.3, `tests/lint.rs::silent_on_embedded_templates`).
-        let lint_output = hwp().arg("lint").arg(&template).output().unwrap();
+        // 7. Every embedded template source that --template resolves to has no lint findings.
+        let lint_output = hwp()
+            .args(["lint", "--json"])
+            .arg(&template)
+            .output()
+            .unwrap();
         assert!(
             lint_output.status.success(),
             "{}: hwp lint 실행 실패\nstderr: {}",
             case.slug,
             String::from_utf8_lossy(&lint_output.stderr)
         );
+        let lint_report: serde_json::Value = serde_json::from_slice(&lint_output.stdout).unwrap();
         assert!(
-            lint_output.stdout.is_empty(),
-            "{}: hwp lint가 --template 소스에서 findings를 냄(0건이어야 함):\n{}",
-            case.slug,
-            String::from_utf8_lossy(&lint_output.stdout)
+            lint_report["findings"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "{}: template source must have no lint findings: {lint_report}",
+            case.slug
         );
     }
 

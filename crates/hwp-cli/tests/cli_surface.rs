@@ -105,7 +105,7 @@ fn diff_self_consistency() {
     }
     let diff = |reference: &PathBuf| -> String {
         let r = hwp()
-            .arg("diff")
+            .args(["--lang", "en", "diff"])
             .arg(fixture())
             .arg("--ref")
             .arg(reference)
@@ -123,19 +123,19 @@ fn diff_self_consistency() {
     };
     // 1. Self-comparison: exactly zero.
     let same = diff(&p1);
-    for needle in [
-        "잉크 적용률(완전성): 100.0%",
-        "dx=0px, dy=0px",
-        "픽셀 차이율: 0.00%",
-    ] {
-        assert!(same.contains(needle), "자기 일치 지표: {needle}\n{same}");
+    fn metric<'a>(report: &'a str, label: &str) -> &'a str {
+        report
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("missing {label}: {report}"))
+            .trim()
     }
-    // 2. Cross-page comparison must detect a difference.
+    assert_eq!(metric(&same, "Ink ratio:"), "100.0%");
+    assert_eq!(metric(&same, "Position offset:"), "dx=0px, dy=0px");
+    assert_eq!(metric(&same, "Pixel difference:"), "0.00%");
+    // Cross-page comparison must detect a difference.
     let cross = diff(&p2);
-    assert!(
-        !cross.contains("픽셀 차이율: 0.00%"),
-        "1쪽 vs 2쪽은 차이가 나야 정상(전부 백지 렌더 회귀 검출): {cross}"
-    );
+    assert_ne!(metric(&cross, "Pixel difference:"), "0.00%", "{cross}");
 }
 
 /// Both PDF paths, delegated convert and direct render, emit structurally valid PDFs.

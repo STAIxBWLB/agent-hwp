@@ -465,8 +465,10 @@ fn clean_input_publishes_a_verified_copy() {
         let out = ok(redact(&input, &output, &report_path), "redact");
         assert!(output.exists(), "{format}: a clean run must publish -o");
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("검증된 사본"),
-            "{format}: stderr says a copy was published"
+            ["Published a verified copy", "검증된 사본"]
+                .iter()
+                .any(|text| String::from_utf8_lossy(&out.stdout).contains(text)),
+            "{format}: stdout confirms a verified copy"
         );
         let value = report(&report_path);
         assert_eq!(value["total"], 0);

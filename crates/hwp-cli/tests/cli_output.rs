@@ -51,12 +51,13 @@ fn info_report_and_json_follow_color_precedence() {
             .output()
             .unwrap(),
     );
-    assert!(plain.starts_with("파일:   report.hwp\n포맷:   HWP 5.0 (바이너리)\n"));
+    assert!(plain.starts_with("Document information\nFile:"));
+    assert!(plain.contains("HWP 5.0 (binary)"));
     assert!(plain.lines().all(|line| line.width() <= 80));
     assert!(
         plain
             .lines()
-            .any(|line| line.starts_with("제목:") && line.ends_with("..."))
+            .any(|line| line.starts_with("Title:") && line.ends_with("..."))
     );
     let ascii = stdout(
         call()
@@ -65,7 +66,7 @@ fn info_report_and_json_follow_color_precedence() {
             .output()
             .unwrap(),
     );
-    assert!(ascii.lines().any(|line| line.starts_with("> 스트림:")));
+    assert!(ascii.lines().any(|line| line.starts_with("> Streams (")));
 
     let colored = call()
         .args(["info", "report.hwp", "--color=always"])
@@ -74,8 +75,16 @@ fn info_report_and_json_follow_color_precedence() {
     let colored = stdout(colored);
     let esc = char::from(27);
     assert!(colored.starts_with(&format!(
-        "{esc}[1m{esc}[34m파일:{esc}[0m   report.hwp\n{esc}[34m포맷:{esc}[0m"
+        "{esc}[1m{esc}[34mDocument information{esc}[0m\n{esc}[34mFile:{esc}[0m"
     )));
+    let korean = stdout(
+        call()
+            .args(["--lang", "ko", "info", "report.hwp"])
+            .output()
+            .unwrap(),
+    );
+    assert!(korean.starts_with("문서 정보\n파일:"), "{korean}");
+    assert!(korean.contains("HWP 5.0 (바이너리)"), "{korean}");
 
     assert_eq!(anstream::adapter::strip_str(&colored).to_string(), plain);
 
@@ -312,4 +321,275 @@ fn generated_help_command_has_localized_usage_and_a_lowercase_placeholder() {
     assert!(help.contains("[command]"), "{help}");
     assert!(!help.contains("COMMAND"), "{help}");
     assert!(help.lines().all(|line| line.width() <= 80), "{help}");
+}
+
+#[test]
+fn empty_listings_have_one_localized_stdout_form() {
+    let path =
+        std::env::temp_dir().join(format!("ahwp-empty-listings-{}.hwpx", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let created = command().args(["new", "-o"]).arg(&path).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+    for (verb, en, ko) in [
+        ("fields", "Fields", "필드"),
+        ("bookmarks", "Bookmarks", "책갈피"),
+        ("slots", "Placeholders", "자리표시자"),
+    ] {
+        for (lang, title, detail) in [("en", en, "No results"), ("ko", ko, "결과 없음")] {
+            let out = command()
+                .args(["--lang", lang, "--color=never", verb])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.stderr.is_empty(), "{:?}", out.stderr);
+            assert_eq!(stdout(out), format!("{title}\n  -  {detail}\n"));
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn validate_reports_a_localized_status_and_summary() {
+    let input = std::env::temp_dir().join(format!(
+        "ahwp-validation-report-{}.hwpx",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&input);
+    let created = command().args(["new", "-o"]).arg(&input).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+    for (lang, heading, summary) in [
+        ("en", "Document validation", "Summary: 0 errors, 0 warnings"),
+        ("ko", "문서 검증", "요약: 오류 0건, 경고 0건"),
+    ] {
+        let report = stdout(
+            command()
+                .args(["--lang", lang, "validate"])
+                .arg(&input)
+                .output()
+                .unwrap(),
+        );
+        assert!(report.starts_with(heading), "{report}");
+        assert_eq!(report.lines().last(), Some(summary));
+        assert!(report.lines().all(|line| line.width() <= 80));
+    }
+    std::fs::remove_file(input).unwrap();
+}
+
+#[test]
+fn paper_inspect_lists_roles_and_confidence_in_both_languages() {
+    let input = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/samples/journal-template.hwp");
+    for (lang, title, heading, confidence, summary) in [
+        (
+            "en",
+            "Paper style map",
+            "CONFIDENCE",
+            "High",
+            "Missing roles: 0",
+        ),
+        ("ko", "논문 스타일 맵", "신뢰도", "높음", "미지정 역할: 0"),
+    ] {
+        let report = stdout(
+            command()
+                .args(["--lang", lang, "--color=never", "paper", "inspect"])
+                .arg(&input)
+                .output()
+                .unwrap(),
+        );
+        assert!(report.starts_with(title), "{report}");
+        assert!(report.contains(heading), "{report}");
+        assert!(report.contains(confidence), "{report}");
+        assert_eq!(report.lines().last(), Some(summary));
+        assert!(report.lines().all(|line| line.width() <= 80));
+    }
+}
+
+#[test]
+fn edit_uses_status_marks_without_echoing_edit_values() {
+    let dir = std::env::temp_dir().join(format!("ahwp-edit-status-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("input.hwpx");
+    let output = dir.join("output.hwpx");
+    let created = command().args(["new", "-o"]).arg(&input).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+
+    let edit = command()
+        .args([
+            "--lang",
+            "en",
+            "--ascii",
+            "edit",
+            "--set-meta",
+            "title=unlogged sentinel",
+        ])
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(edit.stderr.clone()).unwrap();
+    assert!(
+        stderr.lines().any(|line| line.trim() == "~  --set-meta"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ok --set-meta: 1 applied, 0 unapplied"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("unlogged sentinel"), "{stderr}");
+    assert!(stdout(edit).starts_with("ok Edited document:"));
+    assert!(output.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn localized_report_goldens_at_eighty_cells() {
+    use serde_json::{Map, Value};
+
+    let dir = std::env::temp_dir().join(format!("ahwp-report-goldens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, target) in [
+        ("fixtures/samples/journal-template.hwp", "journal.hwp"),
+        ("fixtures/samples/report-tables.hwpx", "sample.hwpx"),
+    ] {
+        std::fs::copy(root.join(name), dir.join(target)).unwrap();
+    }
+    std::fs::write(dir.join("input.md"), "Anchor\n\n{{department}}\n").unwrap();
+    std::fs::write(dir.join("lint.md"), "Date: 2026.6.19\n").unwrap();
+    let mut pixmap = tiny_skia::Pixmap::new(8, 8).unwrap();
+    pixmap.fill(tiny_skia::Color::BLACK);
+    pixmap.save_png(dir.join("actual.png")).unwrap();
+    pixmap.save_png(dir.join("reference.png")).unwrap();
+
+    let run = |lang: &str, color: &str, args: &[&str], code| {
+        let result = command()
+            .current_dir(&dir)
+            .args(["--lang", lang, "--color", color])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+
+    run(
+        "en",
+        "never",
+        &["new", "--from", "input.md", "-o", "input.hwpx"],
+        0,
+    );
+    run(
+        "en",
+        "never",
+        &[
+            "edit",
+            "input.hwpx",
+            "--create-field",
+            "Anchor=>recipient=Taylor",
+            "--create-bookmark",
+            "Anchor=>point",
+            "-o",
+            "edited.hwpx",
+        ],
+        0,
+    );
+
+    let cases: &[(&str, &[&str], i32)] = &[
+        ("info", &["info", "sample.hwpx"], 0),
+        ("fields", &["fields", "edited.hwpx"], 0),
+        ("bookmarks", &["bookmarks", "edited.hwpx"], 0),
+        ("slots", &["slots", "input.hwpx"], 0),
+        ("styles", &["styles", "input.hwpx"], 0),
+        ("paper_inspect", &["paper", "inspect", "journal.hwp"], 0),
+        ("validate", &["validate", "input.hwpx"], 0),
+        ("lint", &["lint", "lint.md"], 0),
+        ("compare", &["compare", "input.hwpx", "edited.hwpx"], 1),
+        (
+            "diff",
+            &[
+                "diff",
+                "input.hwpx",
+                "--ref",
+                "reference.png",
+                "--ours-png",
+                "actual.png",
+                "-o",
+                "diff.png",
+            ],
+            0,
+        ),
+    ];
+    let mut snapshots = Map::new();
+    for (name, args, code) in cases {
+        for (lang, color) in [("en", "never"), ("ko", "never"), ("en", "always")] {
+            let text = run(lang, color, args, *code);
+            let plain = anstream::adapter::strip_str(&text).to_string();
+            assert!(
+                plain.lines().all(|line| line.width() <= 80),
+                "{name}: {plain}"
+            );
+            assert_eq!(
+                text.contains(char::from(27)),
+                color == "always",
+                "{name}: {text}"
+            );
+            snapshots.insert(format!("{name}.{lang}.{color}"), Value::String(text));
+        }
+    }
+    let golden = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/cli-human-reports-v1.json");
+    let text = format!("{}\n", serde_json::to_string_pretty(&snapshots).unwrap());
+    if std::env::var("HWP_UPDATE_REPORT_GOLDENS").as_deref() == Ok("1") {
+        std::fs::write(golden, text).unwrap();
+    } else {
+        let expected: Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+        assert_eq!(snapshots.len(), expected.len());
+        for (name, actual) in &snapshots {
+            assert_eq!(Some(actual), expected.get(name), "{name}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn undeclared_option_keeps_usage_at_the_current_command() {
+    let output = command()
+        .args(["--lang=en", "--bogus", "paper", "inspect"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.ends_with("Run 'ahwp help' for details.\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn korean_usage_translation_preserves_user_input() {
+    let output = command()
+        .args([
+            "--lang=ko",
+            "paper",
+            "inspect",
+            "journal.hwp",
+            "--color=Usage:",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Usage:"), "{stderr}");
+    assert!(
+        stderr.lines().any(|line| line.starts_with("사용법:")),
+        "{stderr}"
+    );
 }

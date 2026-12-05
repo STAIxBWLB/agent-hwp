@@ -197,6 +197,42 @@ const STRUCT_ITEM_MARK_DOUBLE_MESSAGE: &str = "목록 항목 앞에 부호를 �
 const STRUCT_ROMAN_HEADING_MESSAGE: &str =
     "머리글 로마 숫자는 ASCII `I.` 대신 전각 `Ⅰ.`(U+2160)을 사용합니다 — 공문서 마크다운 계약";
 
+impl Finding {
+    /// English presentation of the established finding. The stable JSON report
+    /// continues to serialize the original message.
+    pub fn english_message(&self) -> &'static str {
+        match self.message.as_str() {
+            NOTATION_DATE_MESSAGE => {
+                "Write dates as YYYY. M. D. Use spaces after the periods and omit leading zeroes."
+            }
+            NOTATION_TIME_MESSAGE => {
+                "Use 24-hour HH:MM with a leading zero for a single-digit hour."
+            }
+            NOTATION_MONEY_ABBR_MESSAGE => "Write the full amount in won, with digit grouping.",
+            NOTATION_MONEY_READING_MESSAGE => {
+                "Include the Korean reading of the amount in parentheses."
+            }
+            NOTATION_ATTACH_COLON_MESSAGE => "Leave two spaces after the attachment label.",
+            NOTATION_ATTACH_NUMBER_MESSAGE => "Omit the number for a single attachment.",
+            NOTATION_ATTACH_QUANTITY_MESSAGE => "End the attachment quantity with a period.",
+            NOTATION_END_DOT_MESSAGE => "End the document's closing marker with a period.",
+            NOTATION_PUNCT_TILDE_MESSAGE => "Use the mathematical tilde ∼ for a range.",
+            NOTATION_PUNCT_COLON_MESSAGE => {
+                "Place the colon immediately after the label and follow it with one space."
+            }
+            AI_STYLE_MARKS_MESSAGE => {
+                "Use the official list markers or a nested list for these items."
+            }
+            STRUCT_ITEM_MARK_MESSAGE => "Express the item marker through nested list indentation.",
+            STRUCT_ITEM_MARK_DOUBLE_MESSAGE => {
+                "Remove the typed marker so the list engine can supply its own."
+            }
+            STRUCT_ROMAN_HEADING_MESSAGE => "Use the full-width Roman numeral Ⅰ. for the heading.",
+            _ => "See the rule information in the JSON report.",
+        }
+    }
+}
+
 /// One linted text block: a paragraph or heading at structural depth 0, with
 /// its Text events concatenated (`text`), a per-segment source-offset map
 /// (`segs`: concat byte offset → source byte offset) and the masked URL spans

@@ -355,12 +355,37 @@ pub(crate) fn reject_loss(context: &str, report: &PreservationReport) -> anyhow:
     )
 }
 
-pub(crate) fn print_report(report: &PreservationReport) {
+pub(crate) fn print_report(
+    report: &PreservationReport,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
+) {
+    use hwp_cli::i18n::{Lang, ReportLabel};
     for event in &report.events {
-        eprintln!(
-            "보존 경고: {} ({:?}, {:?}, {} item(s))",
-            event.code, event.resource, event.disposition, event.count
-        );
+        let resource = match event.resource {
+            PreservationResourceKind::ContainerStream => "container_stream",
+            PreservationResourceKind::ContainerStorage => "container_storage",
+            PreservationResourceKind::PackageEntry => "package_entry",
+            PreservationResourceKind::Control => "control",
+            PreservationResourceKind::BinaryAsset => "binary_asset",
+            PreservationResourceKind::Relationship => "relationship",
+            PreservationResourceKind::Metadata => "metadata",
+        };
+        let disposition = match event.disposition {
+            PreservationDisposition::Removed => "removed",
+            PreservationDisposition::ChangedNonTarget => "changed_non_target",
+            PreservationDisposition::Unrepresentable => "unrepresentable",
+        };
+        let detail = match policy.language() {
+            Lang::En => format!(
+                "{}: {} affected ({resource}, {disposition})",
+                event.code, event.count
+            ),
+            Lang::Ko => format!(
+                "{}: {}건 영향 ({resource}, {disposition})",
+                event.code, event.count
+            ),
+        };
+        policy.warning(ReportLabel::Preservation, &detail);
     }
 }
 

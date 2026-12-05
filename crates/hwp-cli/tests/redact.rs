@@ -418,7 +418,7 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
     let report = dir.join("report.json");
     let run = ok(
         hwp()
-            .arg("redact")
+            .args(["--lang", "ko", "redact"])
             .arg(&sample)
             .arg("-o")
             .arg(&output)
@@ -439,7 +439,7 @@ fn committed_sample_has_no_false_positive_on_real_layout() {
         std::fs::read(&sample).unwrap(),
         "a clean run publishes the input unchanged"
     );
-    assert!(String::from_utf8_lossy(&run.stderr).contains("검증된 사본"));
+    assert!(String::from_utf8_lossy(&run.stdout).contains("검증된 사본"));
 }
 
 #[test]

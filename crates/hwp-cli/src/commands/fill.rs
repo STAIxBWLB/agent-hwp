@@ -30,6 +30,7 @@ pub struct FillReport {
     pub preservation: hwp_model::PreservationReport,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     input: &Path,
     output: &Path,
@@ -38,6 +39,7 @@ pub fn run(
     json: bool,
     allow_partial: bool,
     forms: bool,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     let data_value: Option<serde_json::Value> = match data {
         Some(d) => {
@@ -71,23 +73,28 @@ pub fn run(
         forms,
         &[],
     )?;
-    crate::commands::preservation::print_report(&report.preservation);
+    crate::commands::preservation::print_report(&report.preservation, policy);
 
     if json {
         println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
-    } else if report.mode == "tables" {
-        for warning in &report.warnings {
-            eprintln!("경고: {warning}");
-        }
-        eprintln!(
-            "[hwp] 표 채움: {}건 (+{}행) -> {}",
-            report.filled, report.rows_added, report.output
-        );
     } else {
+        use hwp_cli::i18n::{Lang, ReportLabel as Label};
         for warning in &report.warnings {
-            eprintln!("경고: {warning}");
+            policy.warning(Label::DocumentWrite, warning);
         }
-        eprintln!("[hwp] {}건 치환 -> {}", report.replaced, report.output);
+        let detail = match (policy.language(), report.mode) {
+            (Lang::En, "tables") => format!(
+                "{} replacements, {} rows added",
+                report.filled, report.rows_added
+            ),
+            (Lang::Ko, "tables") => {
+                format!("{}건 채움, {}행 추가", report.filled, report.rows_added)
+            }
+            (Lang::En, _) => format!("{} replacements", report.replaced),
+            (Lang::Ko, _) => format!("{}건 치환", report.replaced),
+        };
+        let label = Label::FilledTemplate.text(policy.language());
+        policy.confirmation(&format!("{label}: {} ({detail})", report.output))?;
     }
     Ok(())
 }

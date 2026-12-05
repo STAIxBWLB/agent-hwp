@@ -27,18 +27,20 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Slot names `hwp slots` reports, one `name<TAB>count` line each.
+/// Slot names in the stable JSON listing.
 fn reported_slots(path: &Path) -> BTreeSet<String> {
-    let output = hwp().arg("slots").arg(path).output().unwrap();
+    let output = hwp().args(["slots", "--json"]).arg(path).output().unwrap();
     assert!(
         output.status.success(),
         "hwp slots failed\nstderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.split('\t').next().unwrap_or(line).to_string())
+    let listing: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    listing["placeholders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| slot["name"].as_str().unwrap().to_owned())
         .collect()
 }
 

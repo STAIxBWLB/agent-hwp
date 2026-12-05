@@ -5,7 +5,9 @@ use std::io;
 use std::path::Path;
 
 use anyhow::Context as _;
+use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::paper_map::{self, PaperMap};
+use hwp_cli::terminal_output::{OutputPolicy, Role};
 
 use crate::commands::{cat, output};
 use crate::format::{self, LegacyFormat};
@@ -38,6 +40,7 @@ pub(crate) fn run_inspect(
     template: &Path,
     destination: Option<&Path>,
     json: bool,
+    policy: &OutputPolicy,
 ) -> anyhow::Result<()> {
     let source = fs::canonicalize(template).with_context(|| {
         format!(
@@ -68,27 +71,41 @@ pub(crate) fn run_inspect(
     if json {
         write_json(&mut io::stdout().lock(), &map)?;
     } else if let Some(destination) = destination {
-        eprintln!("논문 스타일 맵 저장: {}", destination.display());
+        let label = Label::SavedPaperStyleMap.text(policy.language());
+        policy.confirmation(&format!("{label}: {}", destination.display()))?;
     } else {
-        println!(
-            "제안 스타일 {}개, 미지정 역할 {}개",
-            map.roles.len(),
-            map.missing.len()
-        );
-        for (role, proposal) in &map.roles {
-            let role = serde_json::to_value(role)?;
-            let confidence = match proposal.confidence {
-                paper_map::Confidence::High => "높음",
-                paper_map::Confidence::Low => "낮음",
-            };
-            println!(
-                "{}: {} [{}] ({})",
-                role.as_str().unwrap_or_default(),
-                proposal.style.name.escape_debug(),
-                proposal.style.id,
-                confidence,
-            );
-        }
+        let lang = policy.language();
+        let rows = map
+            .roles
+            .iter()
+            .map(|(role, proposal)| {
+                let role = serde_json::to_value(role)?;
+                let confidence = match (lang, proposal.confidence) {
+                    (Lang::En, paper_map::Confidence::High) => "High",
+                    (Lang::En, paper_map::Confidence::Low) => "Low",
+                    (Lang::Ko, paper_map::Confidence::High) => "높음",
+                    (Lang::Ko, paper_map::Confidence::Low) => "낮음",
+                };
+                Ok([
+                    role.as_str().unwrap_or_default().to_owned(),
+                    proposal.style.id.to_string(),
+                    confidence.to_owned(),
+                    proposal.style.name.clone(),
+                ])
+            })
+            .collect::<Result<Vec<_>, serde_json::Error>>()?;
+        policy.report_table(
+            Label::PaperStyleMap,
+            [Label::Role, Label::Id, Label::Confidence, Label::Name],
+            3,
+            rows,
+        )?;
+        let label = Label::MissingRoles.text(lang);
+        policy.report_row(
+            Role::Key,
+            &format!("{label}:"),
+            format_args!(" {}", map.missing.len()),
+        )?;
     }
     Ok(())
 }

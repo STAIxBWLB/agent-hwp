@@ -90,7 +90,7 @@ fn real_main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
-    let policy = OutputPolicy::new(cli.color, cli.ascii, machine);
+    let policy = OutputPolicy::new(cli.color, cli.ascii, machine).with_language(lang);
     let compare = matches!(&cli.cmd, Cmd::Compare { .. });
     match dispatch(cli, &policy) {
         Ok(()) => ExitCode::SUCCESS,
@@ -119,11 +119,16 @@ fn help_target(root: &clap::Command, args: &[std::ffi::OsString]) -> clap::Comma
             break;
         }
         if let Some(long) = token.strip_prefix("--") {
-            if let Some(option) = target
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, false), |(name, _)| (name, true));
+            let Some(option) = target
                 .get_arguments()
-                .find(|arg| arg.get_long() == Some(long))
-                && option.get_action().takes_values()
-            {
+                .find(|arg| arg.get_long() == Some(name))
+            else {
+                break;
+            };
+            if !inline && option.get_action().takes_values() {
                 let _ = remaining.next();
             }
             continue;
@@ -210,7 +215,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     output,
                     json,
                 },
-        } => commands::paper::run_inspect(&template, output.as_deref(), json),
+        } => commands::paper::run_inspect(&template, output.as_deref(), json, policy),
         Cmd::Info {
             file,
             json,
@@ -280,6 +285,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             },
             font_dir,
             password,
+            policy,
         ),
         Cmd::Grep {
             pattern,
@@ -292,7 +298,17 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             strict,
             loss_report,
             password,
-        } => commands::merge::run(&inputs, &output, strict, loss_report.as_deref(), password),
+        } => {
+            commands::merge::run(&inputs, &output, strict, loss_report.as_deref(), password)?;
+            let label = i18n::ReportLabel::MergedDocuments.text(policy.language());
+            let count = inputs.len();
+            let detail = match policy.language() {
+                i18n::Lang::En => format!("{count} inputs"),
+                i18n::Lang::Ko => format!("입력 {count}개"),
+            };
+            policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
+            Ok(())
+        }
         Cmd::Split {
             input,
             out_dir,
@@ -305,21 +321,31 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             strict,
             loss_report,
             password,
-        } => commands::split::run(
-            &input,
-            &out_dir,
-            &pages,
-            from.map(|from| commands::split::RangeRequest {
-                from,
-                to,
-                end_exclusive,
-                source_sha256,
-                report: range_report,
-            }),
-            strict,
-            loss_report.as_deref(),
-            password,
-        ),
+        } => {
+            let report = commands::split::run(
+                &input,
+                &out_dir,
+                &pages,
+                from.map(|from| commands::split::RangeRequest {
+                    from,
+                    to,
+                    end_exclusive,
+                    source_sha256,
+                    report: range_report,
+                }),
+                strict,
+                loss_report.as_deref(),
+                password,
+            )?;
+            let label = i18n::ReportLabel::SplitDocument.text(policy.language());
+            let count = report.fragments.len();
+            let detail = match policy.language() {
+                i18n::Lang::En => format!("{count} fragments"),
+                i18n::Lang::Ko => format!("조각 {count}개"),
+            };
+            policy.confirmation(&format!("{label}: {} ({detail})", out_dir.display()))?;
+            Ok(())
+        }
         Cmd::Render {
             input,
             output,
@@ -340,6 +366,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             report.as_deref(),
             layout_json.as_deref(),
             password,
+            policy,
         ),
         Cmd::Diff {
             input,
@@ -366,6 +393,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 format
             },
             ours_png.as_deref(),
+            policy,
         ),
         Cmd::Compare {
             a,
@@ -382,6 +410,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 format
             },
             password,
+            policy,
         )? {
             commands::compare::CompareOutcome::Identical => Ok(()),
             commands::compare::CompareOutcome::Different => std::process::exit(1),
@@ -398,7 +427,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             tag,
             force,
             json,
-        } => commands::update::run(check, tag.as_deref(), force, json),
+        } => commands::update::run(check, tag.as_deref(), force, json, policy),
         Cmd::New {
             output,
             from,
@@ -463,8 +492,10 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 ..options
             };
             match embedded {
-                Some(text) => commands::new::run_embedded(&output, text, &set_meta, &options),
-                None => commands::new::run(&output, from.as_deref(), &set_meta, &options),
+                Some(text) => {
+                    commands::new::run_embedded(&output, text, &set_meta, &options, policy)
+                }
+                None => commands::new::run(&output, from.as_deref(), &set_meta, &options, policy),
             }
         }
         Cmd::Compose {
@@ -481,6 +512,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             dry_run,
             report,
             allow_visual_fallback,
+            policy,
         ),
         Cmd::Template {
             template,
@@ -498,6 +530,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             data_format,
             dry_run,
             report,
+            policy,
         ),
         Cmd::Edit(args) => {
             if args.ops.is_some() {
@@ -527,14 +560,14 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                         return Err(error);
                     }
                 };
-                commands::edit::run(&input, &output, &plan)
+                commands::edit::run(&input, &output, &plan, policy)
             } else {
                 let (input, output, plan) = commands::edit::EditPlan::from_args(args);
-                commands::edit::run(&input, &output, &plan)
+                commands::edit::run(&input, &output, &plan, policy)
             }
         }
-        Cmd::Fields { file, json } => commands::fields::run(&file, json),
-        Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json),
+        Cmd::Fields { file, json } => commands::fields::run(&file, json, policy),
+        Cmd::Bookmarks { file, json } => commands::bookmarks::run(&file, json, policy),
         Cmd::Styles { file, format, json } => commands::styles::run(
             &file,
             if json {
@@ -542,13 +575,14 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             } else {
                 format
             },
+            policy,
         ),
         Cmd::Slots {
             file,
             json,
             forms,
             occurrences,
-        } => commands::slots::run(&file, json, forms, occurrences),
+        } => commands::slots::run(&file, json, forms, occurrences, policy),
         Cmd::Fill {
             input,
             output,
@@ -565,8 +599,9 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             json,
             allow_partial,
             forms,
+            policy,
         ),
-        Cmd::Validate { file, json } => commands::validate::run(&file, json),
+        Cmd::Validate { file, json } => commands::validate::run(&file, json, policy),
         Cmd::Redact {
             input,
             output,
@@ -587,16 +622,19 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     .map_err(anyhow::Error::msg)?,
                 strict_accounts,
             };
-            commands::redact::run(&commands::redact::RedactRequest {
-                input: &input,
-                output: &output,
-                options,
-                metadata: commands::redact::MetadataMode::from_flags(metadata, metadata_only)?,
-                report: report.as_deref(),
-                dry_run,
-                verify,
-                print_dry_run_report: true,
-            })
+            commands::redact::run(
+                &commands::redact::RedactRequest {
+                    input: &input,
+                    output: &output,
+                    options,
+                    metadata: commands::redact::MetadataMode::from_flags(metadata, metadata_only)?,
+                    report: report.as_deref(),
+                    dry_run,
+                    verify,
+                    print_dry_run_report: true,
+                },
+                policy,
+            )
         }
         Cmd::Lint {
             file,
@@ -608,7 +646,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 hwp_cli::cli::LintProfileArg::Gongmun => hwp_convert::lint::LintProfile::Gongmun,
                 hwp_cli::cli::LintProfileArg::Report => hwp_convert::lint::LintProfile::Report,
             };
-            commands::lint::run(&file, profile, json, strict)
+            commands::lint::run(&file, profile, json, strict, policy)
         }
         Cmd::Certify {
             input,
@@ -621,7 +659,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 output,
                 install,
                 quick_profile,
-            } => commands::skill::run(output, install, quick_profile),
+            } => commands::skill::run(output, install, quick_profile, policy),
         },
     }
 }
