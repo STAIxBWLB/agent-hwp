@@ -1279,7 +1279,8 @@ fn note_line_type(code: u8) -> &'static str {
     }
 }
 
-/// Separator width index to "N mm" (reuses Hangul's width table). Integers as "1 mm", fractions as "0.12 mm".
+/// Separator width index to "N mm" (reuses Hangul's width table). Integers as "1 mm", fractions
+/// as "0.12 mm".
 fn note_line_width_mm(code: u8) -> String {
     let line = hwp_model::BorderLine {
         line_type: 1,
