@@ -320,6 +320,7 @@ pub fn run(
     output: Option<PathBuf>,
     install: Option<InstallTarget>,
     quick_profile: Option<PathBuf>,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     match resolve_target(output, install, quick_profile.as_deref())? {
         ExportTarget::Plain(dir) => {
@@ -329,9 +330,16 @@ pub fn run(
         ExportTarget::QuickProfile(profile) => {
             let written = export_quick(&profile)?;
             println!("{}", written.display());
-            println!(
-                "참고: 공문서 안내·참고 문서·템플릿 등 공문서 관련 파일은 Amazon Quick에 설치되지 않았습니다 (SKILL.md만 설치됨)."
-            );
+            use hwp_cli::i18n::{Lang, ReportLabel};
+            let detail = match policy.language() {
+                Lang::En => {
+                    "Amazon Quick installs SKILL.md only. Use the plain export for the guides, references and templates."
+                }
+                Lang::Ko => {
+                    "Amazon Quick에는 SKILL.md만 설치됩니다. 안내 문서, 참고 자료, 템플릿은 기본 내보내기로 받으세요."
+                }
+            };
+            policy.diagnostic(ReportLabel::SkillExport, detail);
         }
     }
     Ok(())

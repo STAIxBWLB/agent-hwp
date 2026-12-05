@@ -25,7 +25,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Human `diff` prints aligned metrics, with the image confirmation on stdout.
   Failed `certify` and `corpus` runs identify the published report directory.
   File confirmations for `new`, `compose`, `template`, `fill`, `merge`, `split`,
-  `redact`, `render`, and file-output `convert` use localized stdout lines.
+  `redact`, `render`, and file-output `convert` use localized stdout lines. The Amazon Quick
+  capability note from `skill export` goes to stderr.
   `lint` and `validate` mark findings by severity, confirm clean inputs, and print localized summaries.
   Empty `slots` results now appear on stdout, with the same empty-result label as other listings
   ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).

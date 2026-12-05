@@ -654,7 +654,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 output,
                 install,
                 quick_profile,
-            } => commands::skill::run(output, install, quick_profile),
+            } => commands::skill::run(output, install, quick_profile, policy),
         },
     }
 }
