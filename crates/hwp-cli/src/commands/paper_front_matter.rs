@@ -98,6 +98,7 @@ mod tests {
             author_identifiers("---\nauthors:\n  - {name: 홍길동, orcid: 123}\n---\n").unwrap_err();
         assert!(format!("{numeric:#}").contains("orcid"), "{numeric:#}");
         let malformed = author_identifiers("---\nauthors: [{name: 홍\n---\n").unwrap_err();
+        assert_eq!(malformed.chain().count(), 1);
         assert!(
             format!("{malformed:#}").contains("--names"),
             "{malformed:#}"

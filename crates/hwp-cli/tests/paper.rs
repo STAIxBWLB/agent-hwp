@@ -1367,3 +1367,32 @@ fn paper_anonymize_finds_encoded_and_cdata_identifiers_in_package_xml() {
         );
     }
 }
+
+#[test]
+fn paper_anonymize_reports_a_destination_identifier_without_echoing_it() {
+    let input = temp_path::TempPath::new("ahwp-anon", "destination-input.hwp");
+    hwp5::write::write_document(&sample_template(), &input, &Default::default()).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "Fictional Saver.hwp");
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "Fictional Saver".as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("Fictional Saver"), "{stderr}");
+    assert!(stderr.contains("다른 -o"), "{stderr}");
+    let report = report_of(&run);
+    assert!(report["output"].is_null());
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "file_name" && f["needle"] == 0)
+    );
+    assert!(!output.exists());
+}
