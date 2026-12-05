@@ -3558,3 +3558,36 @@ fn x2_an_undecorated_crossing_table_still_takes_the_continuation() {
         "an undecorated crossing table must keep the section measured"
     );
 }
+
+#[test]
+fn main_738_a_whole_crossing_that_grows_without_its_anchor_keeps_the_fallback() {
+    let moved = switched_keeps_the_fallback(|_| {
+        let mut doc = crossing_doc(400, 5.0, 600.0, W_FRONT, &[]);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
+            unreachable!()
+        };
+        let mut text = table.cells[0].paragraphs[0].clone();
+        text.line_segs.clear();
+        table.cells[0].paragraphs = vec![text; 32];
+        let host = &mut table.cells[0].paragraphs[0];
+        host.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        // The nested B23 table takes no flow room in the anchored preflight.
+        // Detached drawing has no anchor, so its 200 pt can extend the row.
+        host.controls.push(Control::Table(float_table_h(
+            PV,
+            (PARA_H, START),
+            W_FRONT,
+            20000,
+        )));
+        doc
+    });
+    assert!(
+        moved.is_empty(),
+        "a detached table taller than the body must keep the fallback: {moved:?}"
+    );
+}

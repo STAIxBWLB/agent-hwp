@@ -27,7 +27,7 @@ use crate::error::RenderError;
 use crate::fonts::FontStore;
 use crate::footnote::{self, Note};
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
-use crate::segment_map::{SegmentMap, SegmentRecorder};
+use crate::segment_map::{CarriedSegments, SegmentMap, SegmentRecorder};
 use crate::shape::{InlineItem, shape_range_flow, shape_range_page};
 use crate::tab::TabStop;
 
@@ -2546,21 +2546,15 @@ struct PageLayers {
 struct LayerEntry {
     items: Vec<Item>,
     owner: Option<usize>,
-    /// Inner spans' ranges within `items` (uid, start, end): a #738 crossing table's cells and
-    /// cell paragraphs, attached with the entry when it is placed.
-    nested: Vec<(usize, usize, usize)>,
+    /// A crossing table's cell and paragraph spans are placed with this entry.
+    carried: CarriedSegments,
 }
 
 impl LayerEntry {
     /// Attributes the entry placed at `at` on the page being filled.
-    fn attach(&self, rec: &mut SegmentRecorder, owner: Option<usize>, at: usize) {
-        rec.items_attached(owner, at, self.items.len());
-        for &(uid, start, end) in &self.nested {
-            let end = end.min(self.items.len());
-            if end > start {
-                rec.items_attached(Some(uid), at + start, end - start);
-            }
-        }
+    fn attach(&mut self, rec: &mut SegmentRecorder, at: usize, count: usize) {
+        rec.items_attached(self.owner, at, count);
+        rec.attach_carried(std::mem::take(&mut self.carried), at, count);
     }
 }
 
@@ -2569,7 +2563,7 @@ impl PageLayers {
         let entry = LayerEntry {
             items,
             owner,
-            nested: Vec::new(),
+            carried: CarriedSegments::default(),
         };
         match layer {
             crate::gso::Layer::Front => self.front.push(entry),
@@ -2659,14 +2653,8 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
         }
         head.extend(rest);
         page.items = head;
-        for (entry, at, count) in entries {
-            rec.items_attached(entry.owner, at, count);
-            for &(uid, start, end) in &entry.nested {
-                let end = end.min(count);
-                if end > start {
-                    rec.items_attached(Some(uid), at + start, end - start);
-                }
-            }
+        for (mut entry, at, count) in entries {
+            entry.attach(rec, at, count);
         }
     }
     // Body content ends here: front items and everything after them are outside the open
@@ -2674,7 +2662,8 @@ fn flush_page_layers(page: &mut PageList, layers: &mut PageLayers, rec: &mut Seg
     rec.content_end(page);
     for mut entry in layers.front.drain(..) {
         let at = page.items.len();
-        entry.attach(rec, entry.owner, at);
+        let count = entry.items.len();
+        entry.attach(rec, at, count);
         page.items.append(&mut entry.items);
     }
 }
@@ -4231,7 +4220,7 @@ fn place_b23_crossing<'s>(
     let mut fork = rec.fork();
     let (first, rest) = match plan.kind {
         CrossingKind::Whole => {
-            layout_table(
+            let (bottom, _, _, _, _) = layout_table(
                 doc,
                 store,
                 &mut scratch,
@@ -4250,6 +4239,11 @@ fn place_b23_crossing<'s>(
                 &[],
                 None,
             );
+            // Drawing without the source anchor can grow the cell beyond its
+            // preflight height. Validate the geometry we actually carry.
+            if !bottom.is_finite() || bottom > plan.body_bottom + 0.01 {
+                return false;
+            }
             (None, scratch.items)
         }
         CrossingKind::Split => {
@@ -4319,7 +4313,7 @@ fn place_b23_crossing<'s>(
     let offset = page.items.len();
     let placed = first.as_ref().map(|items| (offset, items.len()));
     let rest_page = usize::from(placed.is_some());
-    let nested = rec.absorb(fork, placed, (rest_page, rest.len()));
+    let carried = rec.absorb(fork, placed, (rest_page, rest.len()));
     if let Some(items) = first {
         page.items.extend(items);
     }
@@ -4328,7 +4322,7 @@ fn place_b23_crossing<'s>(
         LayerEntry {
             items: rest,
             owner: rec.current_owner(),
-            nested,
+            carried,
         },
     ));
     true
