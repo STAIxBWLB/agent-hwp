@@ -119,11 +119,16 @@ fn help_target(root: &clap::Command, args: &[std::ffi::OsString]) -> clap::Comma
             break;
         }
         if let Some(long) = token.strip_prefix("--") {
-            if let Some(option) = target
+            let (name, inline) = long
+                .split_once('=')
+                .map_or((long, false), |(name, _)| (name, true));
+            let Some(option) = target
                 .get_arguments()
-                .find(|arg| arg.get_long() == Some(long))
-                && option.get_action().takes_values()
-            {
+                .find(|arg| arg.get_long() == Some(name))
+            else {
+                break;
+            };
+            if !inline && option.get_action().takes_values() {
                 let _ = remaining.next();
             }
             continue;

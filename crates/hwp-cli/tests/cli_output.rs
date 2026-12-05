@@ -558,3 +558,38 @@ fn localized_report_goldens_at_eighty_cells() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn undeclared_option_keeps_usage_at_the_current_command() {
+    let output = command()
+        .args(["--lang=en", "--bogus", "paper", "inspect"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.ends_with("Run 'ahwp help' for details.\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn korean_usage_translation_preserves_user_input() {
+    let output = command()
+        .args([
+            "--lang=ko",
+            "paper",
+            "inspect",
+            "journal.hwp",
+            "--color=Usage:",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Usage:"), "{stderr}");
+    assert!(
+        stderr.lines().any(|line| line.starts_with("사용법:")),
+        "{stderr}"
+    );
+}

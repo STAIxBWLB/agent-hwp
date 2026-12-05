@@ -511,9 +511,20 @@ impl OutputPolicy {
             message.push_str(&format!("\n\n{}", target.render_usage().ansi()));
         }
         if lang == crate::i18n::Lang::Ko {
-            message = message
-                .replacen("error:", "오류:", 1)
-                .replacen("Usage:", "사용법:", 1);
+            message = message.replacen("error:", "오류:", 1);
+            let mut offset = 0;
+            for line in message.split_inclusive('\n') {
+                if anstream::adapter::strip_str(line)
+                    .to_string()
+                    .starts_with("Usage:")
+                    && let Some(start) = line.find("Usage:")
+                {
+                    let start = offset + start;
+                    message.replace_range(start..start + "Usage:".len(), "사용법:");
+                    break;
+                }
+                offset += line.len();
+            }
         }
         let _ = writeln!(stream, "{message}");
         let name = target.get_bin_name().unwrap_or("ahwp");
