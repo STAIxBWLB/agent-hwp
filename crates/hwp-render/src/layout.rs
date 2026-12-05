@@ -1900,6 +1900,7 @@ fn layout_document_pages(
                         owner: rec.current_owner(),
                     }),
                     detached: false,
+                    cut_bottoms: Vec::new(),
                 };
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
@@ -2319,6 +2320,7 @@ fn layout_document_pages(
                     // A cached paragraph's fragments are outside #723's scope.
                     bg_slice: None,
                     detached: false,
+                    cut_bottoms: Vec::new(),
                 }),
                 warnings,
                 rec,
@@ -2412,6 +2414,9 @@ fn layout_document_pages(
                         rec.resolve(&pages);
                         return DisplayList { pages };
                     }
+                    // #738 D1: the continuation lands on the immediate next page, even when
+                    // the first endnote did not fit on the last body page.
+                    flush_layers(&mut page, &mut layers, rec);
                     content_bottom = body_top;
                     page_limit = body_bottom;
                     continue;
@@ -2732,6 +2737,10 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// and opens an empty one, with no layers, notes, numbering or flow state, so a switched-body
     /// crossing table can be cut into pieces that the caller places itself.
     detached: bool,
+    /// The detached context's record of where the table content drawn on each finished
+    /// scratch page ends (`break_page`'s `drawn_bottom`): the fragment planner's own cut,
+    /// independent of the table's fill or border decoration (#738 D2).
+    cut_bottoms: Vec<f32>,
 }
 
 /// An open paragraph background fragment handed to [`TableSplitCtx::break_page`]: the
@@ -2773,6 +2782,7 @@ impl TableSplitCtx<'_, '_> {
         rec: &mut SegmentRecorder,
     ) -> bool {
         if self.detached {
+            self.cut_bottoms.push(drawn_bottom);
             rec.page_pushed();
             let next = PageList {
                 width_pt: page.width_pt,
@@ -4265,6 +4275,7 @@ fn place_b23_crossing<'s>(
                 layers: &mut layers,
                 bg_slice: None,
                 detached: true,
+                cut_bottoms: Vec::new(),
             };
             let (_, split, _, whole, _) = layout_table(
                 doc,
@@ -4286,14 +4297,12 @@ fn place_b23_crossing<'s>(
                 None,
             );
             // D2: the measured first piece ends at the body bottom (X2 755.5, X8 755.5).
-            let reaches_bottom = pieces.first().is_some_and(|piece| {
-                piece
-                    .items
-                    .iter()
-                    .filter_map(item_bottom)
-                    .fold(f32::NEG_INFINITY, f32::max)
-                    >= plan.body_bottom - 0.5
-            });
+            // The planner's cut, not the drawn decoration, so a table without fill or border is
+            // checked the same way.
+            let reaches_bottom = scratch_ctx
+                .cut_bottoms
+                .first()
+                .is_some_and(|&cut| cut >= plan.body_bottom - 0.5);
             if !split || whole || pieces.len() != 1 || !reaches_bottom {
                 return false;
             }
@@ -4323,21 +4332,6 @@ fn place_b23_crossing<'s>(
         },
     ));
     true
-}
-
-/// The lowest y an item draws to, for the fills and strokes a table piece is made of.
-fn item_bottom(item: &Item) -> Option<f32> {
-    match item {
-        Item::Rect { y, h, .. } => Some(y + h),
-        Item::Path { commands, .. } => commands
-            .iter()
-            .filter_map(|c| match c {
-                PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => Some(*y),
-                _ => None,
-            })
-            .reduce(f32::max),
-        _ => None,
-    }
 }
 
 /// The anchor a flowing top-level table gives its cells (phase B, row Q7), decided once before
@@ -4558,11 +4552,12 @@ fn layout_para_objects<'s>(
                 .iter()
                 .enumerate()
                 .map(|(index, control)| match control {
-                    // Notes inside a crossing table are not measured, so it keeps the fallback.
+                    // Notes (footnotes or endnotes) inside a crossing table are not measured, so
+                    // it keeps the fallback.
                     Control::Table(table)
                         if crate::gso::b23_table_candidate(para, index, a.scope())
                             && b23_origins[index].is_none()
-                            && footnote::object_footnotes(notes, control).next().is_none() =>
+                            && !footnote::object_has_notes(notes, control) =>
                     {
                         b23_crossing_plan(
                             doc,

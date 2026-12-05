@@ -977,6 +977,9 @@ impl SegmentRecorder {
                 children[*parent].push(index);
             }
         }
+        // Attached ranges by owner, kept whole for the character ranges below (#738): a
+        // paragraph's own attached glyphs exclude those its child spans attached.
+        let attached_all = attached_by_uid.clone();
         for (index, span) in spans.iter().enumerate() {
             let mut emitted = false;
             let attached = attached_by_uid.remove(&span.uid).unwrap_or_default();
@@ -1029,6 +1032,25 @@ impl SegmentRecorder {
                 };
                 let mut own = own_indices(&spans, &children[index], page_index, source_lo, hi);
                 own.retain(|&i| !in_hole(page_index, i));
+                // Glyphs placed away from the span (a #738 crossing table's carried piece)
+                // still carry this paragraph's characters, less those of its children.
+                if span.kind == kind::PARA && !extra.is_empty() {
+                    let child_ranges: Vec<(usize, usize)> = children[index]
+                        .iter()
+                        .filter_map(|&child| attached_all.get(&spans[child].uid))
+                        .flatten()
+                        .filter(|&&(page, _, _)| page == page_index)
+                        .map(|&(_, a, b)| (a, b))
+                        .collect();
+                    own.extend(
+                        extra
+                            .iter()
+                            .flat_map(|&(a, b)| a..b)
+                            .filter(|i| !child_ranges.iter().any(|&(a, b)| (a..b).contains(i))),
+                    );
+                    own.sort_unstable();
+                    own.dedup();
+                }
                 self.map.rows.push(SegmentRow {
                     page: page_index,
                     kind: span.kind,
