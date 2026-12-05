@@ -193,7 +193,7 @@ impl OutputPolicy {
         )?;
 
         let headings = labels.map(|label| label.text(self.lang));
-        let mut widths = headings.map(UnicodeWidthStr::width);
+        let mut widths = headings.map(|heading| heading.width());
         let rows: Vec<_> = rows
             .into_iter()
             .map(|row| row.map(|cell| printable(&cell)))
@@ -203,7 +203,17 @@ impl OutputPolicy {
                 widths[column] = widths[column].max(text.width().min(32));
             }
         }
-        let budget = self.columns.unwrap_or(80).saturating_sub(2 * (N - 1));
+        for (column, width) in widths.iter_mut().enumerate() {
+            if column != flexible
+                && rows
+                    .iter()
+                    .all(|row| row[column].is_empty() || row[column] == "-")
+            {
+                *width = 0;
+            }
+        }
+        let visible = widths.iter().filter(|&&width| width > 0).count();
+        let budget = self.columns.unwrap_or(80).saturating_sub(2 * (visible - 1));
         while widths.iter().sum::<usize>() > budget {
             let Some(column) = (0..N).filter(|&c| widths[c] > 1).max_by_key(|&c| widths[c]) else {
                 break;
@@ -219,8 +229,10 @@ impl OutputPolicy {
         for row in rows {
             let value = row[flexible].as_str();
             let mut parts = chunks(value, widths[flexible]);
-            let mut cells = row.each_ref().map(String::as_str);
-            cells[flexible] = parts.next().unwrap_or_default();
+            let mut cells = row
+                .each_ref()
+                .map(|text| if text.is_empty() { "-" } else { text.as_str() });
+            cells[flexible] = parts.next().unwrap_or("-");
             table_line(&mut stream, cells, &widths, Role::Value.style())?;
             for part in parts {
                 let mut cells = [""; N];
