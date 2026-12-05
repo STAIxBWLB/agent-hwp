@@ -1,6 +1,10 @@
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
+#[allow(dead_code)]
+#[path = "../../hwp5/tests/support/hwp3.rs"]
+mod hwp3_support;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -560,4 +564,44 @@ fn paper_inspect_encrypted_template_names_the_protection_and_a_working_step() {
         !stderr.contains("HWP 5.0(.hwp) 또는 HWPX(.hwpx)"),
         "{stderr}"
     );
+}
+
+/// Runs `paper inspect -o map.json` on a legacy template and asserts the refusal: a failure that
+/// names the supported formats and the conversion step, with no map written (#768).
+fn assert_legacy_refused(name: &str, bytes: &[u8], label: &str) {
+    let input = temp_path::TempPath::new("ahwp-paper-legacy", name);
+    std::fs::write(&input, bytes).unwrap();
+    let map = temp_path::TempPath::new("ahwp-paper-legacy", &format!("{name}.map.json"));
+    let output = run_inspect(&input, Some(&map));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "{label}: a legacy template must be refused"
+    );
+    assert!(
+        stderr.contains("HWP 5.0(.hwp) 또는 HWPX(.hwpx)여야 합니다")
+            && stderr.contains(label)
+            && stderr.contains("ahwp convert"),
+        "{label}: {stderr}"
+    );
+    assert!(output.stdout.is_empty(), "{label}: no map on stdout");
+    assert!(!map.exists(), "{label}: no map file is written");
+}
+
+#[test]
+fn paper_inspect_refuses_an_hml_template_before_publishing_a_map() {
+    let hml = r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<HWPML Version="2.8" SubVersion="8.0.0.0" Style2="embed">
+<HEAD SecCnt="1"></HEAD>
+<BODY><SECTION Id="0"><P><TEXT CharShape="0"><CHAR>본문</CHAR></TEXT></P></SECTION></BODY>
+</HWPML>"#;
+    assert_legacy_refused("template.hml", hml.as_bytes(), "HWPML(.hml)");
+}
+
+#[test]
+fn paper_inspect_refuses_an_hwp3_template_before_publishing_a_map() {
+    let mut bytes = hwp3_support::prefix(false);
+    hwp3_support::shapes(&mut bytes);
+    hwp3_support::text_list(&mut bytes, &[0xd065, 0x8b69]);
+    assert_legacy_refused("template.hwp", &bytes, "HWP 3.x");
 }

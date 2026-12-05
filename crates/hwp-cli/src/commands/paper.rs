@@ -8,6 +8,31 @@ use anyhow::Context as _;
 use hwp_cli::paper_map::{self, PaperMap};
 
 use crate::commands::{cat, output};
+use crate::format::{self, LegacyFormat};
+
+/// `paper inspect` refuses a read-only legacy template (HWPML, HWP 3.x) before any map is
+/// built: `paper build` fills only HWP 5.0 or HWPX templates, so a map bound to a legacy
+/// input could never be consumed (#768). Both formats convert with `ahwp convert`.
+#[derive(Debug)]
+pub(crate) struct LegacyTemplateRefusal {
+    pub format: LegacyFormat,
+    pub template: String,
+}
+
+impl std::fmt::Display for LegacyTemplateRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "논문 양식은 HWP 5.0(.hwp) 또는 HWPX(.hwpx)여야 합니다: {}은(는) 읽기 전용 {} 파일입니다. \
+             먼저 `ahwp convert {} -o <출력>.hwp`(또는 .hwpx)로 변환한 뒤 변환한 파일로 다시 실행하세요",
+            self.template,
+            self.format.label(),
+            self.template
+        )
+    }
+}
+
+impl std::error::Error for LegacyTemplateRefusal {}
 
 pub(crate) fn run_inspect(
     template: &Path,
@@ -71,6 +96,15 @@ pub(crate) fn run_inspect(
 fn inspect_snapshot(snapshot: &Path, hash: &str, template: &Path) -> anyhow::Result<PaperMap> {
     // The extension-neutral snapshot allows format detection from the bytes.
     // Any failure must describe the user's template rather than its private copy.
+    // A legacy-signature error (an unsupported HWP 1.x/2.x variant) is left to the loader below,
+    // which reports it with the template's own path.
+    if let Ok(Some(format)) = format::detect_legacy(snapshot) {
+        return Err(LegacyTemplateRefusal {
+            format,
+            template: template.to_string_lossy().into_owned(),
+        }
+        .into());
+    }
     let document = cat::load_document_with_options(snapshot, &cat::LoadOptions::default())
         .map_err(|error| {
             let template = template.to_string_lossy();
