@@ -44,6 +44,7 @@
 - [`ahwp update`](#ahwp-update)
 - [`ahwp paper`](#ahwp-paper)
 - [`ahwp paper inspect`](#ahwp-paper-inspect)
+- [`ahwp paper anonymize`](#ahwp-paper-anonymize)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
 - [`ahwp dump`](#ahwp-dump)
@@ -668,6 +669,28 @@ ahwp paper inspect journal.hwp
 
 ```sh
 ahwp paper inspect journal.hwp -o map.json
+```
+
+## `ahwp paper anonymize`
+
+저자를 드러내는 항목(문서 정보, 문서 이력, 논문 맵의 저자·소속·감사의 글·저자 소개 역할 문단, 지정한 이름·이메일·ORCID, 파일 이름)을 보고합니다. -o를 주면 지운 사본을 쓰며 입력은 바꾸지 않습니다. 검출이 남으면 종료 코드 1
+
+**사용법:** `ahwp paper anonymize [OPTIONS] <input>`
+
+| 인자/플래그 | 값 | 기본값 | 설명 |
+|---|---|---|---|
+| `<input>` |  |  | HWP/HWPX 원고 |
+| `--map` | `<map>` |  | 저자·소속·감사의 글·저자 소개 스타일을 지정한 paper-map-v1 JSON |
+| `--names` | `<names>` |  | 찾을 이름·이메일·ORCID (쉼표로 구분) (반복 가능) |
+| `--from` | `<from>` |  | front matter에 저자 목록이 있는 Markdown 원고 |
+| `-o, --output` | `<output>` |  | 지운 사본 저장 (입력 파일은 불가) |
+| `--json` |  |  | anonymize-report-v1 JSON을 표준 출력에 표시 |
+
+**예시**
+
+```sh
+ahwp paper anonymize paper.hwp --names Hong,hong@example.com
+ahwp paper anonymize paper.hwp --map map.json --from paper.md -o review.hwp
 ```
 
 ## `ahwp skill`

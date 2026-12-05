@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `ahwp paper anonymize` checks a manuscript for blind review: document summary, document
+  history, author/affiliation/acknowledgement/bio paragraphs from a paper map, supplied names,
+  emails and ORCIDs (`--names`, or `--from` front matter) with paragraph addresses, and the file
+  name. `-o` writes a scrubbed copy through the edit pipeline and the existing metadata scrub,
+  never touching the input. It exits 1 while findings remain; the JSON is `anonymize-report-v1`
+  ([#603](https://github.com/STAIxBWLB/agent-hwp/issues/603)).
 - `ahwp paper inspect` proposes a reviewable role-to-style map for a journal template and
   records its page setup, sample body range, header/footer slots and summary fields.
   The `paper-map-v1` JSON binds the proposal to the exact template bytes

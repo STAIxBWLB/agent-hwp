@@ -605,3 +605,256 @@ fn paper_inspect_refuses_an_hwp3_template_before_publishing_a_map() {
     hwp3_support::text_list(&mut bytes, &[0xd065, 0x8b69]);
     assert_legacy_refused("template.hwp", &bytes, "HWP 3.x");
 }
+
+/// #603: a synthetic manuscript on the sample template with a populated summary, an author
+/// block, an affiliation, an acknowledgement and an author email in an unmapped body paragraph.
+fn anonymize_manuscript() -> Document {
+    let mut doc = sample_template();
+    doc.metadata.author = Some("홍길동".into());
+    doc.metadata.title = Some("홍길동의 도시 바람 연구".into());
+    doc.metadata.description = Some("심사 전 초안".into());
+    let set = |doc: &mut Document, role: PaperRole, text: &str| {
+        let index = PaperRole::ALL.iter().position(|&r| r == role).unwrap();
+        doc.sections[0].paragraphs[index].chars = text.chars().map(HwpChar::Text).collect();
+    };
+    set(&mut doc, PaperRole::Author, "홍길동 · 김철수");
+    set(&mut doc, PaperRole::AuthorEn, "Gildong Hong, Cheolsu Kim");
+    set(&mut doc, PaperRole::Affiliation, "모형대학교 환경자료학과");
+    set(
+        &mut doc,
+        PaperRole::Acknowledgement,
+        "이 연구는 홍길동이 받은 연구비로 수행했다.",
+    );
+    set(
+        &mut doc,
+        PaperRole::Body,
+        "문의: hong@example.com, 결과는 표와 같다.",
+    );
+    doc
+}
+
+const ANON_NAMES: &str = "홍길동,김철수,Gildong Hong,hong@example.com";
+
+fn run_anonymize(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "anonymize"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn anonymize_inputs(tag: &str) -> (temp_path::TempPath, temp_path::TempPath) {
+    let input = temp_path::TempPath::new("ahwp-anon", &format!("{tag}-manuscript.hwp"));
+    let map = temp_path::TempPath::new("ahwp-anon", &format!("{tag}-map.json"));
+    hwp5::write::write_document(&anonymize_manuscript(), &input, &Default::default()).unwrap();
+    let inspected = run_inspect(&input, Some(&map));
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    (input, map)
+}
+
+fn report_of(output: &std::process::Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("no report: {}", String::from_utf8_lossy(&output.stderr)))
+}
+
+fn kinds(report: &Value) -> Vec<String> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let detail = f["field"]
+                .as_str()
+                .or(f["role"].as_str())
+                .map(|d| format!(":{d}"))
+                .unwrap_or_default();
+            format!("{}{detail}", f["kind"].as_str().unwrap())
+        })
+        .collect()
+}
+
+fn assert_report_schema(report: &Value) {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../schemas/anonymize-report-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(
+        validator.is_valid(report),
+        "{:?}",
+        validator.iter_errors(report).collect::<Vec<_>>()
+    );
+}
+
+/// AC2: without -o the command writes nothing, exits 1 and lists every finding.
+#[test]
+fn paper_anonymize_without_output_lists_every_finding_and_writes_nothing() {
+    let (source, map) = anonymize_inputs("t1");
+    // A private directory, so the "writes nothing" check sees no other test's files.
+    let dir = std::env::temp_dir().join(format!("ahwp-anon-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("manuscript.hwp");
+    std::fs::copy(&source, &input).unwrap();
+    let before = std::fs::read(&input).unwrap();
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = report_of(&out);
+    assert_report_schema(&report);
+    let found = kinds(&report);
+    for expected in [
+        "summary:author",
+        "summary:title",
+        "summary:description",
+        "role_paragraph:author",
+        "role_paragraph:author_en",
+        "role_paragraph:affiliation",
+        "role_paragraph:acknowledgement",
+        "literal",
+    ] {
+        assert!(
+            found.iter().any(|k| k == expected),
+            "{expected} in {found:?}"
+        );
+    }
+    // The unmapped body email is a literal finding at the body paragraph's address.
+    let body = PaperRole::ALL
+        .iter()
+        .position(|&r| r == PaperRole::Body)
+        .unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "literal"
+                && f["needle"] == 3
+                && f["address"] == format!("0.{body}"))
+    );
+    assert_eq!(report["output"], Value::Null);
+    assert_eq!(std::fs::read(&input).unwrap(), before);
+    let entries = std::fs::read_dir(&dir).unwrap().count();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(entries, 1, "a scan writes no file");
+}
+
+/// AC1: -o writes a scrubbed copy: empty author fields, none of the supplied names, valid
+/// structure, the input unchanged, and exit 0 because nothing remains.
+#[test]
+fn paper_anonymize_writes_a_scrubbed_copy_without_the_supplied_names() {
+    let (input, map) = anonymize_inputs("t2");
+    let before = std::fs::read(&input).unwrap();
+    let output = temp_path::TempPath::new("ahwp-anon", "review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&out);
+    assert_report_schema(&report);
+    assert_eq!(out.status.code(), Some(0), "{report:#}");
+    assert_eq!(report["clean"], true);
+    assert_eq!(
+        std::fs::read(&input).unwrap(),
+        before,
+        "the input is never changed"
+    );
+
+    let ahwp = |args: &[&std::ffi::OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let info = ahwp(&["info".as_ref(), "--json".as_ref(), output.as_os_str()]);
+    assert!(info.status.success());
+    let info: Value = serde_json::from_slice(&info.stdout).unwrap();
+    let text = info.to_string();
+    for name in ANON_NAMES.split(',') {
+        assert!(!text.contains(name), "info still holds {name}: {text}");
+        let grep = ahwp(&["grep".as_ref(), name.as_ref(), output.as_os_str()]);
+        assert_eq!(grep.status.code(), Some(1), "grep finds {name}");
+    }
+    let validate = ahwp(&["validate".as_ref(), output.as_os_str()]);
+    assert!(
+        validate.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validate.stdout)
+    );
+    // The body sentence around the removed email stays.
+    let cat = ahwp(&["cat".as_ref(), output.as_os_str()]);
+    assert!(String::from_utf8_lossy(&cat.stdout).contains("결과는 표와 같다"));
+}
+
+/// Document history is reported, and -o refuses rather than leave a name in it.
+#[test]
+fn paper_anonymize_reports_history_and_refuses_to_write_past_it() {
+    let (input, _map) = anonymize_inputs("t3");
+    {
+        let mut file = cfb::open_rw(&input).unwrap();
+        file.create_storage("/DocHistory").unwrap();
+        let mut stream = file.create_stream("/DocHistory/HistoryLastDoc").unwrap();
+        std::io::Write::write_all(&mut stream, b"synthetic history").unwrap();
+    }
+    let scan = run_anonymize(&[input.as_os_str(), "--json".as_ref()]);
+    assert_eq!(scan.status.code(), Some(1));
+    assert!(
+        kinds(&report_of(&scan))
+            .iter()
+            .any(|k| k == "document_history")
+    );
+    let output = temp_path::TempPath::new("ahwp-anon", "history-review.hwp");
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "-o".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("document_history"));
+    assert!(!output.exists(), "no output past document history");
+}
+
+/// The file name finding, and --from reading names from front matter.
+#[test]
+fn paper_anonymize_flags_a_name_in_the_file_name_and_reads_front_matter() {
+    let input = temp_path::TempPath::new("ahwp-anon", "홍길동_manuscript.hwp");
+    hwp5::write::write_document(&anonymize_manuscript(), &input, &Default::default()).unwrap();
+    let front = temp_path::TempPath::new("ahwp-anon", "paper.md");
+    std::fs::write(
+        &front,
+        "---\nauthors:\n  - {name: 홍길동, email: hong@example.com}\n---\n# 본문\n",
+    )
+    .unwrap();
+    let out = run_anonymize(&[
+        input.as_os_str(),
+        "--from".as_ref(),
+        front.as_os_str(),
+        "--json".as_ref(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = report_of(&out);
+    assert_eq!(report["needles"], 2);
+    assert!(kinds(&report).iter().any(|k| k == "file_name"));
+}

@@ -656,7 +656,7 @@ fn is_only_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<bool
 }
 
 /// How many places of each kind can hold a person's name that this command cannot clear.
-type NameLocations = BTreeMap<&'static str, usize>;
+pub(crate) type NameLocations = BTreeMap<&'static str, usize>;
 
 /// Finds those places (#694). How Hancom stores them once cleared is not established, so they
 /// are refused rather than rewritten. Memos are counted in the stored sections as well as the
@@ -667,7 +667,7 @@ type NameLocations = BTreeMap<&'static str, usize>;
 /// No genuine file with HWPX history is available. An element in a history namespace counts
 /// whatever its prefix. So does a package part with `history` in its name, in case history is
 /// stored in another form; `BinData/` holds the user's own files and is skipped.
-fn name_locations(
+pub(crate) fn name_locations(
     source: &Path,
     doc: &hwp_model::Document,
     format: FileFormat,
