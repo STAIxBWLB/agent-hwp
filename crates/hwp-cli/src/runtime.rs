@@ -87,11 +87,17 @@ fn real_main() -> ExitCode {
         Err(error) => error.exit(),
     };
     let policy = OutputPolicy::new(cli.color, cli.ascii, machine);
+    let compare = matches!(&cli.cmd, Cmd::Compare { .. });
     match dispatch(cli, &policy) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             report_failure(&policy, lang, &error);
-            ExitCode::FAILURE
+            // A diff-compatible comparison must distinguish differences from failed execution.
+            if compare {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

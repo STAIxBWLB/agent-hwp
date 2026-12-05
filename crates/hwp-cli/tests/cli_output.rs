@@ -171,3 +171,36 @@ fn usage_and_execution_errors_use_different_exit_codes() {
     assert!(usage.stdout.is_empty());
     assert!(String::from_utf8(usage.stderr).unwrap().contains("Usage:"));
 }
+
+#[test]
+fn info_piped_without_columns_keeps_the_full_entry_name() {
+    use std::io::Write as _;
+
+    let path = std::env::temp_dir().join(format!("ahwp-long-entry-{}.hwpx", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let created = command().args(["new", "-o"]).arg(&path).output().unwrap();
+    assert!(created.status.success(), "{:?}", created.stderr);
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    let name = "BinData/entry-with-a-name-longer-than-the-table-width-cap.bin";
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"fixture").unwrap();
+    zip.finish().unwrap();
+
+    let info = stdout(
+        command()
+            .env_remove("COLUMNS")
+            .arg("info")
+            .arg(&path)
+            .output()
+            .unwrap(),
+    );
+    assert!(info.contains(name), "{info}");
+    std::fs::remove_file(path).unwrap();
+}

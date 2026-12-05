@@ -137,16 +137,16 @@ fn added_cell_paragraph_prints_its_cell_and_its_text() {
     );
 }
 
-/// An operational failure uses the shared failure code and writes its diagnostic to stderr.
+/// An operational failure is distinct from differences found, as in diff(1).
 #[test]
-fn unreadable_input_exits_one() {
+fn unreadable_input_exits_two() {
     let dir = tmp_dir("unreadable");
     let a = dir.join("a.json");
     write_json_doc(&a, "첫 문단\n");
     let missing = dir.join("does-not-exist.hwpx");
 
     let output = hwp().arg("compare").arg(&a).arg(&missing).output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         !stdout.contains("동일합니다") && !stdout.contains('+') && !stdout.contains('-'),

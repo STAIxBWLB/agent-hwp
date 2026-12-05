@@ -177,11 +177,12 @@ impl OutputPolicy {
     }
 
     pub fn report_entry(&self, name: &str, bytes: u64) -> std::io::Result<()> {
-        let size = format!("{bytes} B");
-        let cap = self.columns.map_or(32, |columns| {
-            columns.saturating_sub(4 + size.width()).min(32)
-        });
         let name = printable(name);
+        let Some(columns) = self.columns else {
+            return self.report_row(Role::Value, "", format_args!("  {name:<40} {bytes:>10} B"));
+        };
+        let size = format!("{bytes} B");
+        let cap = columns.saturating_sub(4 + size.width()).min(32);
         let name = shorten(&name, cap);
         let pad = cap.saturating_sub(name.width());
         self.report_row(Role::Value, "", format_args!("  {name}{:pad$}  {size}", ""))
