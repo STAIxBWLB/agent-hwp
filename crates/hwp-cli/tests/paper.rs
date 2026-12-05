@@ -209,7 +209,7 @@ fn paper_inspect_maps_the_hancom_saved_journal_sample() {
             .values()
             .all(|proposal| proposal.confidence == Confidence::High)
     );
-    let body = map.sample_body.expect("contiguous sample body");
+    let body = map.sample_body.as_ref().expect("contiguous sample body");
     let section = &map.sections[body.section];
     assert!(section.page.is_some());
     assert!(
