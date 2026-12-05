@@ -1417,7 +1417,7 @@ pub fn run(
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
-            crate::commands::preservation::print_report(&report.preservation);
+            crate::commands::preservation::print_report(&report.preservation, policy);
             let lang = policy.language();
             for op in &report.ops {
                 let marker = match op.status {

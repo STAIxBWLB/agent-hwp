@@ -157,7 +157,7 @@ fn report_file_conversion(
     for warning in &report.warnings {
         policy.warning(Label::DocumentWrite, warning);
     }
-    crate::commands::preservation::print_report(&report.preservation);
+    crate::commands::preservation::print_report(&report.preservation, policy);
     let label = Label::ConvertedDocument.text(policy.language());
     let arrow = policy.marker(Marker::Next);
     policy.confirmation(&format!(

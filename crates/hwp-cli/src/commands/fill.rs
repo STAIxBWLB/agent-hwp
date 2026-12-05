@@ -73,7 +73,7 @@ pub fn run(
         forms,
         &[],
     )?;
-    crate::commands::preservation::print_report(&report.preservation);
+    crate::commands::preservation::print_report(&report.preservation, policy);
 
     if json {
         println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
