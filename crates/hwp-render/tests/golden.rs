@@ -111,3 +111,61 @@ fn 골든_기준_대조() {
     }
     eprintln!("골든 대조 {checked}건 완료");
 }
+
+/// Compare just the solid-color picture boxes against the Hancom raster. Text and chart ink
+/// are excluded from this placement check because they use different font engines.
+#[test]
+fn golden_633_para_and_nested_picture_boxes() {
+    if std::env::var("HWP_GOLDEN").as_deref() != Ok("1") {
+        return;
+    }
+    let Some(probe_dir) = std::env::var_os("HWP_633_GOLDEN_DIR").map(PathBuf::from) else {
+        eprintln!("Set HWP_633_GOLDEN_DIR to the local #633 Hancom probe directory.");
+        return;
+    };
+    let doc =
+        load_doc(&probe_dir.join("floats.hancom-resave.hwpx")).expect("load #633 Hancom resave");
+    let out = render_document(
+        &doc,
+        &RenderOptions {
+            dpi: GOLDEN_DPI,
+            font_dirs: font_dirs(),
+        },
+    )
+    .expect("render #633 Hancom resave");
+    for (page, rgb) in [(4, [255, 0, 255]), (12, [128, 128, 0])] {
+        let name = format!("floats.golden-{page:02}.png");
+        let reference = hwp_render::load_png(&probe_dir.join(&name)).expect("load Hancom PNG");
+        let expected = color_bounds(&reference, rgb).expect("solid probe picture in Hancom PNG");
+        let rendered = out.pages.get(page - 1).expect("rendered probe page");
+        let actual = color_bounds(rendered, rgb).expect("solid probe picture in rendered PNG");
+        // At 150 DPI, three pixels cover raster rounding and the probe's 0.5 pt precision.
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 3),
+            "#633 page {page}: Hancom box {expected:?}, rendered {actual:?}",
+        );
+        eprintln!("#633 page {page}: Hancom box {expected:?}, rendered {actual:?}");
+    }
+}
+
+fn color_bounds(pixmap: &tiny_skia::Pixmap, rgb: [u8; 3]) -> Option<[u32; 4]> {
+    let w = pixmap.width();
+    let mut bounds: Option<[u32; 4]> = None;
+    for (i, pixel) in pixmap.pixels().iter().enumerate() {
+        let color = [pixel.red(), pixel.green(), pixel.blue()];
+        if pixel.alpha() != 255 || !color.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 8) {
+            continue;
+        }
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        bounds = Some(match bounds {
+            None => [x, y, x, y],
+            Some([left, top, right, bottom]) => {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            }
+        });
+    }
+    bounds
+}

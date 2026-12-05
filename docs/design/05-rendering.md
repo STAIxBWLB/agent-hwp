@@ -271,6 +271,12 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
   keep the flow placement. Nested (phase B), text boxes, shapes and tables resolve against the outer
   paragraph's anchor; nested equations keep main.
 
+- **Native HWPX charts (#633)**: the Hancom resave of the floating-object probe retains
+  `textWrap=IN_FRONT_OF_TEXT` and explicit TOP/LEFT PAGE or PARA relations on pages 10-11.
+  Non-flowing top-level charts with these placements use the shared frame resolver without
+  advancing the cursor. Inline charts, unmeasured wraps and alignments, and nested or
+  switched-body charts keep their previous placement. Hancom's HWP resave uses OLE for these charts.
+
 ### 1.7 Headers, footers and footnotes (`Furniture`, `render_page_notes`)
 
 The first `b"head"` and `b"foot"` gso found in a section repeats on every page. Footnotes are numbered

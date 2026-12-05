@@ -2103,6 +2103,7 @@ fn parse_chart_control(
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
         ..Default::default()
     };
+    let text_wrap = text_wrap_code(attr(start, "textWrap").as_deref());
     if !empty {
         loop {
             let event = next_event(reader)?;
@@ -2125,6 +2126,15 @@ fn parse_chart_control(
                                 vert_rel_to_code(attr(tag, "vertRelTo").as_deref());
                             placement.horz_rel_to =
                                 horz_rel_to_code(attr(tag, "horzRelTo").as_deref());
+                            if let Some((vrel, hrel, valign, halign)) = object_pos_codes(tag) {
+                                placement.vert_rel_to = vrel;
+                                placement.horz_rel_to = hrel;
+                                placement.vert_align = valign;
+                                placement.horz_align = halign;
+                                if let Some(wrap) = text_wrap {
+                                    placement.text_wrap = wrap;
+                                }
+                            }
                         }
                         _ => (),
                     }
@@ -2581,6 +2591,33 @@ mod page_ctrl_tests {
         assert!(g.radial);
         assert_eq!(g.stops.len(), 3);
         assert!((g.stops[1].0 - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn chart_preserves_named_wrap_and_position_alignment() {
+        let xml = concat!(
+            r#"<hs:sec><hp:p><hp:run><hp:chart chartIDRef="Chart/chart1.xml" textWrap="IN_FRONT_OF_TEXT">"#,
+            r#"<hp:sz width="22680" height="11340"/>"#,
+            r#"<hp:pos treatAsChar="0" flowWithText="0" vertRelTo="PARA" horzRelTo="PARA" "#,
+            r#"vertAlign="TOP" horzAlign="LEFT" vertOffset="3000" horzOffset="2000"/>"#,
+            r#"</hp:chart></hp:run></hp:p></hs:sec>"#,
+        );
+        let (section, _) = parse_section(xml).unwrap();
+        let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
+            panic!("chart must be a generic control");
+        };
+        let pos = &control.chart.as_ref().expect("native chart").placement;
+        assert_eq!(pos.text_wrap, hwp_model::TextWrap::InFrontOfText);
+        assert_eq!((pos.vert_rel_to, pos.horz_rel_to), (2, 3));
+        assert_eq!((pos.vert_align, pos.horz_align), (0, 0));
+        assert_eq!((pos.vert_offset, pos.horz_offset), (3000, 2000));
+
+        let right = xml.replace("horzAlign=\"LEFT\"", "horzAlign=\"RIGHT\"");
+        let (section, _) = parse_section(&right).unwrap();
+        let Control::Generic(control) = &section.paragraphs[0].controls[0] else {
+            panic!("chart must be a generic control");
+        };
+        assert_eq!(control.chart.as_ref().unwrap().placement.horz_align, 2);
     }
 
     /// Legacy malformed-file compatibility: normalize raw 0x09 inside hp:t to InlineCtrl(9), dropping
