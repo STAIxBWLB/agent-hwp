@@ -37,6 +37,7 @@ pub use control::{
     HWP5_GENERATED_PICTURE_INSTANCE_IDS, HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR, PageDef,
     ParagraphList, Picture, SECPR_PAGEPR_SLOT, SectionDef, ShapeGeom, ShapeKind, Table,
     TablePageBreak, TextWrap, is_hwp5_generated_floating_picture_header,
+    is_hwp5_writer_floating_picture_header,
 };
 pub use document::{BinStream, DocMeta, Document, Metadata, Section};
 pub use header::{

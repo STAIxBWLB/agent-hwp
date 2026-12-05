@@ -318,6 +318,24 @@ pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_00
 /// mode, so the HWPX writer uses this header check alone to decide whether a picture
 /// is the writer's own default.
 pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
+    generated_floating_picture_header_with(picture, HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR)
+}
+
+/// True when `picture.common_data` is the HWP5 writer's generated floating header with either
+/// default word, the current [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] or the pre-#696
+/// [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`], under the same exact-bytes conditions as
+/// [`is_hwp5_generated_floating_picture_header`]. HWP output uses it to treat either as the
+/// writer's own placement-less default; HWPX loss exemption needs only the legacy word, since
+/// the current one is a named wrap.
+pub fn is_hwp5_writer_floating_picture_header(picture: &Picture) -> bool {
+    generated_floating_picture_header_with(picture, HWP5_GENERATED_FLOATING_PICTURE_ATTR)
+        || generated_floating_picture_header_with(
+            picture,
+            HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR,
+        )
+}
+
+fn generated_floating_picture_header_with(picture: &Picture, word: u32) -> bool {
     if picture.treat_as_char {
         return false;
     }
@@ -337,8 +355,7 @@ pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
     if !HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id) {
         return false;
     }
-    let word = u32::from_le_bytes([common[0], common[1], common[2], common[3]]);
-    if word != HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR {
+    if common[..4] != word.to_le_bytes() {
         return false;
     }
     let mut expected = Vec::with_capacity(common.len());
