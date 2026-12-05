@@ -441,3 +441,120 @@ fn edit_uses_status_marks_without_echoing_edit_values() {
     assert!(output.is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn localized_report_goldens_at_eighty_cells() {
+    use serde_json::{Map, Value};
+
+    let dir = std::env::temp_dir().join(format!("ahwp-report-goldens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, target) in [
+        ("fixtures/samples/journal-template.hwp", "journal.hwp"),
+        ("fixtures/samples/report-tables.hwpx", "sample.hwpx"),
+    ] {
+        std::fs::copy(root.join(name), dir.join(target)).unwrap();
+    }
+    std::fs::write(dir.join("input.md"), "Anchor\n\n{{department}}\n").unwrap();
+    std::fs::write(dir.join("lint.md"), "Date: 2026.6.19\n").unwrap();
+    let mut pixmap = tiny_skia::Pixmap::new(8, 8).unwrap();
+    pixmap.fill(tiny_skia::Color::BLACK);
+    pixmap.save_png(dir.join("actual.png")).unwrap();
+    pixmap.save_png(dir.join("reference.png")).unwrap();
+
+    let run = |lang: &str, color: &str, args: &[&str], code| {
+        let result = command()
+            .current_dir(&dir)
+            .args(["--lang", lang, "--color", color])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+
+    run(
+        "en",
+        "never",
+        &["new", "--from", "input.md", "-o", "input.hwpx"],
+        0,
+    );
+    run(
+        "en",
+        "never",
+        &[
+            "edit",
+            "input.hwpx",
+            "--create-field",
+            "Anchor=>recipient=Taylor",
+            "--create-bookmark",
+            "Anchor=>point",
+            "-o",
+            "edited.hwpx",
+        ],
+        0,
+    );
+
+    let cases: &[(&str, &[&str], i32)] = &[
+        ("info", &["info", "sample.hwpx"], 0),
+        ("fields", &["fields", "edited.hwpx"], 0),
+        ("bookmarks", &["bookmarks", "edited.hwpx"], 0),
+        ("slots", &["slots", "input.hwpx"], 0),
+        ("styles", &["styles", "input.hwpx"], 0),
+        ("paper_inspect", &["paper", "inspect", "journal.hwp"], 0),
+        ("validate", &["validate", "input.hwpx"], 0),
+        ("lint", &["lint", "lint.md"], 0),
+        ("compare", &["compare", "input.hwpx", "edited.hwpx"], 1),
+        (
+            "diff",
+            &[
+                "diff",
+                "input.hwpx",
+                "--ref",
+                "reference.png",
+                "--ours-png",
+                "actual.png",
+                "-o",
+                "diff.png",
+            ],
+            0,
+        ),
+    ];
+    let mut snapshots = Map::new();
+    for (name, args, code) in cases {
+        for (lang, color) in [("en", "never"), ("ko", "never"), ("en", "always")] {
+            let text = run(lang, color, args, *code);
+            let plain = anstream::adapter::strip_str(&text).to_string();
+            assert!(
+                plain.lines().all(|line| line.width() <= 80),
+                "{name}: {plain}"
+            );
+            assert_eq!(
+                text.contains(char::from(27)),
+                color == "always",
+                "{name}: {text}"
+            );
+            snapshots.insert(format!("{name}.{lang}.{color}"), Value::String(text));
+        }
+    }
+    let golden = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/cli-human-reports-v1.json");
+    let text = format!("{}\n", serde_json::to_string_pretty(&snapshots).unwrap());
+    if std::env::var("HWP_UPDATE_REPORT_GOLDENS").as_deref() == Ok("1") {
+        std::fs::write(golden, text).unwrap();
+    } else {
+        let expected: Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(golden).unwrap()).unwrap();
+        assert_eq!(snapshots.len(), expected.len());
+        for (name, actual) in &snapshots {
+            assert_eq!(Some(actual), expected.get(name), "{name}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
