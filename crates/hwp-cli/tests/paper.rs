@@ -360,6 +360,18 @@ fn paper_inspect_breaks_an_exact_name_tie_only_with_a_single_used_style() {
         ..Default::default()
     });
 
+    // Establish that the alternative is independently High even when unused,
+    // so the first tie below really competes with the used original.
+    let original_name = std::mem::take(&mut doc.header.styles[title.0 as usize].name);
+    let map = paper_map::inspect(&doc, "0".repeat(64));
+    assert_eq!(
+        map.roles
+            .get(&PaperRole::Title)
+            .map(|proposal| (proposal.style.id, proposal.confidence)),
+        Some((alternative.0 as usize, Confidence::High))
+    );
+    doc.header.styles[title.0 as usize].name = original_name;
+
     let map = paper_map::inspect(&doc, "0".repeat(64));
     assert_eq!(
         map.roles
