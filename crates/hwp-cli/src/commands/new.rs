@@ -244,6 +244,7 @@ pub fn run(
     from: Option<&Path>,
     set_meta: &[String],
     options: &NewOptions,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     let owned;
     let input = match from {
@@ -265,7 +266,7 @@ pub fn run(
         }
         None => NewInput::Empty,
     };
-    finish(output, input, set_meta, options)
+    finish(output, input, set_meta, options, policy)
 }
 
 /// Same as [`run`] but sources markdown text from an embedded `--template` skeleton
@@ -277,6 +278,7 @@ pub fn run_embedded(
     text: &str,
     set_meta: &[String],
     options: &NewOptions,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     finish(
         output,
@@ -287,6 +289,7 @@ pub fn run_embedded(
         },
         set_meta,
         options,
+        policy,
     )
 }
 
@@ -328,11 +331,16 @@ fn finish(
     input: NewInput<'_>,
     set_meta: &[String],
     options: &NewOptions,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
     let report = execute(output, input, set_meta, options)?;
-    crate::commands::convert::print_warnings(&report.warnings);
+    use hwp_cli::i18n::ReportLabel as Label;
+    for warning in &report.warnings {
+        policy.warning(Label::DocumentWrite, warning);
+    }
     crate::commands::preservation::print_report(&report.preservation);
-    eprintln!("생성 완료: {}", output.display());
+    let label = Label::CreatedDocument.text(policy.language());
+    policy.confirmation(&format!("{label}: {}", output.display()))?;
     Ok(())
 }
 

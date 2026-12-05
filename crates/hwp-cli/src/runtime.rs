@@ -465,8 +465,10 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 ..options
             };
             match embedded {
-                Some(text) => commands::new::run_embedded(&output, text, &set_meta, &options),
-                None => commands::new::run(&output, from.as_deref(), &set_meta, &options),
+                Some(text) => {
+                    commands::new::run_embedded(&output, text, &set_meta, &options, policy)
+                }
+                None => commands::new::run(&output, from.as_deref(), &set_meta, &options, policy),
             }
         }
         Cmd::Compose {
@@ -483,6 +485,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             dry_run,
             report,
             allow_visual_fallback,
+            policy,
         ),
         Cmd::Template {
             template,
@@ -500,6 +503,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             data_format,
             dry_run,
             report,
+            policy,
         ),
         Cmd::Edit(args) => {
             if args.ops.is_some() {
@@ -568,6 +572,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             json,
             allow_partial,
             forms,
+            policy,
         ),
         Cmd::Validate { file, json } => commands::validate::run(&file, json, policy),
         Cmd::Redact {

@@ -354,6 +354,19 @@ impl OutputPolicy {
         )
     }
 
+    pub fn warning(&self, label: ReportLabel, detail: &str) {
+        let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
+        let style = Role::Warning.style();
+        if self.stderr_tty {
+            let marker = self.marker(Marker::Warn);
+            let _ = write!(stream, "{style}{marker}{style:#} ");
+        }
+        let level = ReportLabel::Warning.text(self.lang);
+        let label = label.text(self.lang);
+        let detail = diagnostic_reason(detail);
+        let _ = writeln!(stream, "{style}ahwp: {level}: {label}:{style:#} {detail}");
+    }
+
     pub fn diagnostic(&self, label: ReportLabel, detail: &str) {
         let mut stream = AutoStream::new(std::io::stderr().lock(), self.stderr);
         let style = Role::Hint.style();
