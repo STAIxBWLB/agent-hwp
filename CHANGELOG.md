@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Converting HWPX to HWP keeps the section's footnote and endnote number format (number shape,
+  prefix, suffix and superscript), so Hancom draws `(i)`, `(ii)` instead of `1)`, `2)`. Settings
+  without Hancom-measured bytes keep the default and are reported
+  ([#690](https://github.com/STAIxBWLB/agent-hwp/issues/690)).
 - A floating picture that ahwp writes to `.hwp` without a placement (an `edit --seal` stamp, for
   example) now uses wrap code 3, Hancom's IN_FRONT_OF_TEXT (0x046a4310), instead of code 5, so a
   Hancom save to `.hwpx` keeps the stamp in front of the text instead of pushing the text down.

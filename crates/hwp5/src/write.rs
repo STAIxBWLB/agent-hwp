@@ -3486,6 +3486,113 @@ const DEFAULT_ENDNOTE_SHAPE: [u8; 28] = [
     0x52, 0x03, 0x37, 0x02, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
 ];
 
+/// The HWPX section's `<hp:footNotePr>`/`<hp:endNotePr>` defaults: the HWPX writer's constants
+/// minus `autoNumFormat`, the only child mapped into the note shape (#690). Any other child
+/// that differs is not mapped and is reported.
+const HWPX_NOTE_PR_REST: [(&str, &str); 2] = [
+    (
+        "hp:footNotePr",
+        r##"<hp:noteLine length="-1" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="283" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="EACH_COLUMN" beneathText="0"/>"##,
+    ),
+    (
+        "hp:endNotePr",
+        r##"<hp:noteLine length="14692344" type="SOLID" width="0.12 mm" color="#000000"/><hp:noteSpacing betweenNotes="0" belowLine="567" aboveLine="850"/><hp:numbering type="CONTINUOUS" newNum="1"/><hp:placement place="END_OF_DOCUMENT" beneathText="0"/>"##,
+    ),
+];
+
+/// One XML attribute's value from a start tag (`name="value"`), with the five predefined
+/// entities decoded.
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!(" {name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let value = &tag[start..start + tag[start..].find('"')?];
+    Some(
+        value
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// The 28-byte note shape (format 5.0 §4.3.10.1.2) for an HWPX section's `element`
+/// (`hp:footNotePr` or `hp:endNotePr`), starting from the writer's `default` (#690).
+///
+/// Only fields established by Hancom's native HWP Save As of the #677 probe
+/// (`autoNumFormat type="ROMAN_SMALL" prefixChar="(" suffixChar=")" supscript="1"`, saved as
+/// `03 10 00 00 | 00 00 | 28 00 | 29 00`, footnote and endnote alike) are mapped: the number
+/// shape in bits 0-7 for DIGIT (0) and ROMAN_SMALL (3), superscript in bit 12, the prefix
+/// character at byte 6 and the suffix character at byte 8 (one UTF-16 unit each, 0 for none).
+/// Every other value (another number type, a user character, a multi-unit prefix or suffix,
+/// any other child differing from the default) keeps the default and is reported.
+fn hwpx_note_shape(
+    raw_children: &[String],
+    element: &str,
+    default: &[u8; 28],
+    warnings: &mut WriteReport,
+) -> [u8; 28] {
+    let mut shape = *default;
+    let open = format!("<{element}>");
+    let Some(xml) = raw_children.iter().find(|c| c.starts_with(&open)) else {
+        return shape;
+    };
+    let mut unmapped = Vec::new();
+    let format_start = xml.find("<hp:autoNumFormat ");
+    let format_tag = format_start.and_then(|i| xml[i..].find("/>").map(|end| &xml[i..i + end + 2]));
+    if let Some(tag) = format_tag {
+        match xml_attr(tag, "type").as_deref() {
+            Some("DIGIT") | None => {}
+            Some("ROMAN_SMALL") => shape[0] = 3,
+            Some(other) => unmapped.push(format!("type={other}")),
+        }
+        if xml_attr(tag, "userChar").is_some_and(|c| !c.is_empty()) {
+            unmapped.push("userChar".to_string());
+        }
+        for (name, at) in [("prefixChar", 6), ("suffixChar", 8)] {
+            let Some(value) = xml_attr(tag, name) else {
+                continue;
+            };
+            let units: Vec<u16> = value.encode_utf16().collect();
+            match units.as_slice() {
+                [] => shape[at..at + 2].copy_from_slice(&0u16.to_le_bytes()),
+                [unit] => shape[at..at + 2].copy_from_slice(&unit.to_le_bytes()),
+                _ => unmapped.push(name.to_string()),
+            }
+        }
+        match xml_attr(tag, "supscript").as_deref() {
+            Some("1") => shape[1] |= 0x10,
+            Some("0") => shape[1] &= !0x10,
+            _ => {}
+        }
+    }
+    let rest = match (format_start, format_tag) {
+        (Some(i), Some(tag)) => format!("{}{}", &xml[open.len()..i], &xml[i + tag.len()..]),
+        _ => xml[open.len()..].to_string(),
+    };
+    let rest = rest.strip_suffix(&format!("</{element}>")).unwrap_or(&rest);
+    let expected = HWPX_NOTE_PR_REST
+        .iter()
+        .find(|(name, _)| *name == element)
+        .map_or("", |(_, rest)| rest);
+    if rest != expected {
+        unmapped.push("noteLine/noteSpacing/numbering/placement".to_string());
+    }
+    if !unmapped.is_empty() {
+        warnings.warning(format!(
+            "구역 {element}의 일부 설정({})은 HWP 주석 모양으로 옮기지 못해 기본값으로 저장했습니다",
+            unmapped.join(", ")
+        ));
+        warnings.loss(
+            PreservationCode::ControlMetadataUnrepresentable,
+            PreservationResourceKind::Metadata,
+            PreservationDisposition::Unrepresentable,
+            1,
+        );
+    }
+    shape
+}
+
 /// secd children: PAGE_BORDER_FILL (14 bytes) for BOTH/EVEN/ODD. Layout: properties (u32), four
 /// HWPUNIT16 margins (left/right/top/bottom=1417), borderFillID (u16)=1, always present in
 /// synthesized DocInfo. The first u32 properties value is 1 (flags=1): genuine Hangul-saved 가나다.hwp
@@ -4723,7 +4830,7 @@ fn emit_control(
     warnings: &mut WriteReport,
 ) -> RecordNode {
     match control {
-        Control::SectionDef(def) => emit_section_def(def),
+        Control::SectionDef(def) => emit_section_def(def, warnings),
         Control::Table(table) => emit_table(
             table,
             synthesize,
@@ -4966,7 +5073,7 @@ pub fn note_has_redundant_raw_children(note: &hwp_model::GenericControl) -> bool
             .collect::<Vec<_>>()
 }
 
-fn emit_section_def(def: &SectionDef) -> RecordNode {
+fn emit_section_def(def: &SectionDef, warnings: &mut WriteReport) -> RecordNode {
     let mut w = ByteWriter::new();
     w.write_bytes(b"dces");
     if def.data.is_empty() {
@@ -4998,7 +5105,13 @@ fn emit_section_def(def: &SectionDef) -> RecordNode {
         // 5.1.0.1 values. Hangul expects footnote/endnote shapes and three page borders
         // (BOTH/EVEN/ODD) under a section definition; PAGE_DEF alone causes corruption/tampering
         // rejection. PAGE_BORDER_FILL ends with borderFillID=1 (two bytes), always present.
-        for shape in [&DEFAULT_FOOTNOTE_SHAPE, &DEFAULT_ENDNOTE_SHAPE] {
+        // #690: an HWPX section's footNotePr/endNotePr number format survives into the two
+        // note shapes, for the fields Hancom's native HWP Save As established.
+        for (element, default) in [
+            ("hp:footNotePr", &DEFAULT_FOOTNOTE_SHAPE),
+            ("hp:endNotePr", &DEFAULT_ENDNOTE_SHAPE),
+        ] {
+            let shape = hwpx_note_shape(&def.secpr_raw_children, element, default, warnings);
             children.push(RecordNode {
                 tag: tag::FOOTNOTE_SHAPE,
                 data: shape.to_vec(),
