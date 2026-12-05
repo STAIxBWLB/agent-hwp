@@ -548,7 +548,7 @@ fn set_cell_by_label_partial_and_table_scope_are_deterministic() {
     // #785: the request preflight could not resolve counts toward the operation's status line.
     let stderr = String::from_utf8_lossy(&scoped_result.stderr);
     assert!(
-        stderr.contains("⚠  --set-cell-by-label: 1 applied, 1 unapplied"),
+        stderr.contains("--set-cell-by-label: 1 applied, 1 unapplied"),
         "{stderr}"
     );
 }
