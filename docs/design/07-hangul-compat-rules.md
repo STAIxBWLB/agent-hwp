@@ -282,6 +282,32 @@ from coincidence; cross-measurement is the only way to fix such a constant. (Lim
 base 1000 with 160% line spacing, so a different cell font size may make it inaccurate. The current
 writer always uses body 1000, so it is safe.)
 
+### Render-only cacheless CELL breaks (#689)
+
+In the local #677 `cell-notes` probe, Hancom exports the 63 labelled lines and both note anchors
+once each across pages 2–4 from both cacheless HWPX and native HWP. The HWPX resave records
+1000 HU line height, 600 HU line spacing and 2050 HU between successive paragraphs. The
+2050 HU is the 1600 HU line advance plus 300 HU before and 150 HU after each paragraph.
+Page runs restart at 300 HU in the cell. The two Hancom PDFs agree on the line ranges,
+01–29, 30–60, and 61–63. This establishes cell paragraph advance for the measured case.
+
+For the floating over-height CELL table with one top-aligned cell, single-line paragraphs
+and optional note anchors, use those paragraph spacing fields in the render-only line geometry
+fed to the CELL fragment planner. Saved caches and the typed diagnostics outside the measured
+scope retain their existing behavior. The projected fragment keeps its first paragraph's
+before-space both in page fitting and in the painted origin. A note marker is included in
+the width check before accepting a single-line projection. Outline, numbered and bulleted
+paragraphs keep the existing diagnostics because the projection does not reserve list-marker
+width.
+
+In the ahwp probe, retaining the 300 HU start space shifts the first label on each
+cacheless fragment down by 3 pt. The break lines remain 30 and 62 in both ahwp inputs
+(cacheless HWPX and cached native HWP), compared with 29 and 60 in Hancom. The residual
+difference is in page packing. For example, at the top of page 3 ahwp fits lines
+against the remaining body height and draws the fragment border down to about 750 pt
+from the page top, while Hancom closes the fragment at about 733 pt. The probe does
+not establish Hancom's criterion for ending the fragment there.
+
 ### Native-cache cell-margin sentinel rule (#540 G2, #576)
 
 Native line-cache synthesis resolves only `0xffff` to the table's `inner_margins` on the same

@@ -199,6 +199,12 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    the cell diagonals still belong to the complete cell and are applied only when the fragment is
    the whole cell, or on its first fragment respectively.
 
+For the floating, one-row, one-cell CELL case measured in #689, an over-height row can also
+split without saved line caches. The top-aligned cell holds single-line text paragraphs without list markers
+and may contain note anchors. The fragment planner and painter share the temporary line geometry,
+including the paragraph spacing measured in Hancom's cell resaves. The source document and
+serialized line caches are untouched. See the #689 evidence in [07](07-hangul-compat-rules.md#render-only-cacheless-cell-breaks-689).
+
 `cell_margins`: the cell's own, then the table's `inner_margins`, then the default
 `DEFAULT_CELL_MARGINS=[510,510,141,141]` HWPUNIT. The return value is /100 pt.
 

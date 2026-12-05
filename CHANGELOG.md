@@ -31,6 +31,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   raw-kept text boxes and shape captions. A picture record too short to retarget refuses the merge
   ([#701](https://github.com/STAIxBWLB/agent-hwp/issues/701)).
 
+- Split an over-height floating CELL table with one cacheless, top-aligned cell of single-line
+  paragraphs without list markers across pages, retaining its note anchors
+  ([#689](https://github.com/STAIxBWLB/agent-hwp/issues/689)).
+
 ## [2.4.0]
 
 **Compatibility**
