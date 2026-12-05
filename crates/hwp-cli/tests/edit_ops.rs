@@ -3831,7 +3831,7 @@ fn fast_path_replace_report_matches_the_apply_loop_report() {
     let run = |output: &str, extra: &[&str]| {
         let report_path = dir.join(format!("{output}.json"));
         let run = hwp()
-            .arg("edit")
+            .args(["--lang", "en", "edit"])
             .arg(&base)
             .arg("-o")
             .arg(dir.join(output))
@@ -3869,7 +3869,7 @@ fn fast_path_replace_report_matches_the_apply_loop_report() {
         String::from_utf8_lossy(&slow.stderr)
     );
     assert!(
-        fast_stderr.contains("치환(패키지 보존)"),
+        fast_stderr.contains("Package-preserving replacement"),
         "a replace-only hwpx batch must take the package-preserving fast path: {fast_stderr}"
     );
     assert_eq!(fast_report["applied_count"], 2, "{fast_report}");

@@ -1598,14 +1598,19 @@ fn execute_with_policy(
         for (entry, n) in &report.counts {
             legacy_notice!(legacy_notices, "치환(패키지 보존): {entry} ({n}건)");
         }
-        if let Some(policy) = policy
-            && plan.typed_operations.is_empty()
-        {
-            let detail = match policy.language() {
-                Lang::En => format!("--replace: {} applied", report.applied_requests),
-                Lang::Ko => format!("--replace: {}건 적용", report.applied_requests),
+        if let Some(policy) = policy {
+            let route = match policy.language() {
+                Lang::En => "Package-preserving replacement",
+                Lang::Ko => "패키지 보존 치환",
             };
-            policy.operation_status(Marker::Ok, &detail);
+            policy.diagnostic(Label::Edit, route);
+            if plan.typed_operations.is_empty() {
+                let detail = match policy.language() {
+                    Lang::En => format!("--replace: {} applied", report.applied_requests),
+                    Lang::Ko => format!("--replace: {}건 적용", report.applied_requests),
+                };
+                policy.operation_status(Marker::Ok, &detail);
+            }
         }
         return Ok(EditReport {
             output: output.display().to_string(),
