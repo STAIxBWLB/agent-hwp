@@ -172,8 +172,9 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
             _ => {}
         }
     }
-    // A secPr's raw children keep their prefixes but not the section root's declarations, so
-    // record the bindings in scope at each secPr of this section (#206).
+    // A secPr's raw children keep their prefixes but not their ancestors' declarations, so
+    // record the bindings in scope at each secPr of this section (#206): the section root's,
+    // overridden by those the paragraph, run and secPr declared (already merged above).
     let root_xmlns = root_xmlns.unwrap_or_default();
     for paragraph in &mut section.paragraphs {
         for control in &mut paragraph.controls {
@@ -226,6 +227,10 @@ fn parse_paragraph(
     }
     let mut wchar_pos = 0u32;
     let mut last_shape: Option<u16> = None;
+    // The declarations of this paragraph and of the run being read, the ancestors between the
+    // section root and a secPr (#206). Each run start replaces the run's.
+    let paragraph_xmlns = xmlns_declarations(start);
+    let mut run_xmlns: Vec<String> = Vec::new();
 
     loop {
         let remaining = *reader.get_ref();
@@ -236,6 +241,7 @@ fn parse_paragraph(
                 let name = e.local_name().as_ref().as_bytes().to_vec();
                 match name.as_slice() {
                     b"run" => {
+                        run_xmlns = xmlns_declarations(e);
                         let id = attr_u16(e, "charPrIDRef").unwrap_or(0);
                         if last_shape != Some(id) {
                             // If the previous run added no characters (empty hp:t), two character shapes
@@ -274,7 +280,12 @@ fn parse_paragraph(
                         wchar_pos += 1;
                     }
                     b"secPr" => {
-                        let own_xmlns = xmlns_declarations(e);
+                        // In scope at secPr below the section root: its paragraph's, then its
+                        // run's, then its own declarations, the inner one winning.
+                        let own_xmlns = override_xmlns(
+                            &override_xmlns(&paragraph_xmlns, &run_xmlns),
+                            &xmlns_declarations(e),
+                        );
                         let mut def = if empty {
                             SectionDef {
                                 data: Vec::new(),

@@ -1105,6 +1105,7 @@ fn materialize_document(
     source_preserving: bool,
 ) -> Result<HwpStreamMaterialization> {
     let mut report = WriteReport::new();
+    let _note_xmlns = NoteSectionXmlns::set(&doc.hwpx_section_xmlns);
     let input_bin_names = doc
         .bin_streams
         .iter()
@@ -3519,6 +3520,30 @@ struct NotePrXml {
     children: Vec<(String, std::collections::BTreeMap<String, String>)>,
 }
 
+thread_local! {
+    /// `Document::hwpx_section_xmlns` of the document being written: the fallback scope for a
+    /// section whose `secpr_xmlns` is empty. Set for one `materialize_document` call by
+    /// [`NoteSectionXmlns`].
+    static NOTE_SECTION_XMLNS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Scopes [`NOTE_SECTION_XMLNS`] to one document write and clears it on drop.
+struct NoteSectionXmlns;
+
+impl NoteSectionXmlns {
+    fn set(declarations: &[String]) -> Self {
+        NOTE_SECTION_XMLNS.with(|xmlns| *xmlns.borrow_mut() = declarations.to_vec());
+        Self
+    }
+}
+
+impl Drop for NoteSectionXmlns {
+    fn drop(&mut self) {
+        NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow_mut().clear());
+    }
+}
+
 fn parse_note_pr(xml: &str, scope_xmlns: &[String]) -> Option<NotePrXml> {
     use quick_xml::events::{BytesStart, Event};
     use quick_xml::name::ResolveResult;
@@ -3530,12 +3555,14 @@ fn parse_note_pr(xml: &str, scope_xmlns: &[String]) -> Option<NotePrXml> {
             .is_some_and(|uri| uri == HWPML_PARAGRAPH_NS)
     };
     let local = |e: &BytesStart<'_>| e.local_name().into_inner().to_string();
-    // The fragment inherits the bindings in scope at its own secPr (`SectionDef::secpr_xmlns`:
-    // that section's root overridden by the secPr's declarations). Without them (an IR from
-    // another origin, or a synthesized section) the fragment sits under the root the HWPX
-    // writer emits, which binds `hp` to the OWPML paragraph namespace.
+    // The fragment inherits the bindings in scope at its own secPr (`SectionDef::secpr_xmlns`).
+    // An IR without them (exported before #206, or from another origin) falls back to the
+    // document's section-root declarations (`Document::hwpx_section_xmlns`, set for the write by
+    // `NoteSectionXmlns`) under the root the HWPX writer emits, which binds `hp` to the OWPML
+    // paragraph namespace.
     let scope = if scope_xmlns.is_empty() {
-        format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\"")
+        let fallback = NOTE_SECTION_XMLNS.with(|xmlns| xmlns.borrow().join(" "));
+        format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\" {fallback}")
     } else {
         scope_xmlns.join(" ")
     };

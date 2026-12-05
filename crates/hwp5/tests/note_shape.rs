@@ -575,3 +575,62 @@ fn a_note_element_in_no_namespace_keeps_the_default_with_its_own_reason() {
         "reported with its own reason: {warnings:?}"
     );
 }
+
+#[test]
+fn an_older_ir_without_secpr_bindings_falls_back_to_the_section_root_aliases() {
+    // #206 review: JSON IR exported before `secpr_xmlns` existed has no per-section scope.
+    // Its section-root alias, kept in `Document::hwpx_section_xmlns`, still resolves.
+    let mut doc = hwp_convert::from_markdown("older IR");
+    for control in &mut doc.sections[0].paragraphs[0].controls {
+        if let hwp_model::Control::SectionDef(def) = control {
+            def.secpr_raw_children = vec![note_pr(
+                "x:footNotePr",
+                r#"<x:autoNumFormat type="ROMAN_SMALL" userChar="" prefixChar="(" suffixChar=")" supscript="1"/>"#,
+                "",
+            )];
+        }
+    }
+    doc.hwpx_section_xmlns = vec![format!("xmlns:x=\"{PARAGRAPH_NS}\"")];
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(
+        !json.contains("secpr_xmlns"),
+        "the older IR carries no secpr_xmlns"
+    );
+    let doc: hwp_model::Document = serde_json::from_str(&json).unwrap();
+    let out = temp_path::TempPath::new("hwp5-note-shape-tests", "older-ir.hwp");
+    let warnings = hwp5::write_document(&doc, &out, &hwp5::WriteOptions::default()).unwrap();
+    let reread = hwp5::read_document(&out).unwrap().document;
+    let foot = reread.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|c| match c {
+            hwp_model::Control::SectionDef(def) => def.footnote_shape_raw.clone(),
+            _ => None,
+        })
+        .expect("footnote shape");
+    assert_eq!(foot[..10], ROMAN, "the root alias of an older IR maps");
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn an_alias_declared_on_the_run_is_in_scope_at_secpr() {
+    // #206 review: secPr sits in hp:p and hp:run, so their declarations are in scope too.
+    let xml = section_xml("urn:example:vendor", None).replace(
+        r#"<hp:run charPrIDRef="0">"#,
+        &format!(r#"<hp:run charPrIDRef="0" xmlns:x="{PARAGRAPH_NS}">"#),
+    );
+    let def = read_section_def(&xml);
+    let (shapes, warnings) = footnote_shapes("run-alias.hwp", &[def]);
+    assert_eq!(
+        shapes[0][..10],
+        ROMAN,
+        "the run's binding wins over the root's"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
+    );
+}
