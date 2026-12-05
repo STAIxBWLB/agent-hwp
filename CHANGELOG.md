@@ -10,6 +10,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- `ahwp paper inspect` proposes a reviewable role-to-style map for a journal template and
+  records its page setup, sample body range, header/footer slots and summary fields.
+  The `paper-map-v1` JSON binds the proposal to the exact template bytes
+  ([#598](https://github.com/STAIxBWLB/agent-hwp/issues/598)).
+
 **Fixed**
 
 - A floating table anchored in the left column after a one-to-two column switch that crosses the

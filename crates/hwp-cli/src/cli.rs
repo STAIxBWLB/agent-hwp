@@ -678,6 +678,12 @@ pub enum Cmd {
         json: bool,
     },
 
+    /// Inspect an academic paper template
+    Paper {
+        #[command(subcommand)]
+        cmd: PaperCmd,
+    },
+
     /// Manage the bundled agent skill (SKILL.md for AI coding assistants)
     Skill {
         #[command(subcommand)]
@@ -860,6 +866,22 @@ pub struct EditArgs {
     /// output file; prints the edit-report-v1 report to stdout unless --report is also given
     #[arg(long = "dry-run")]
     pub dry_run: bool,
+}
+
+/// `ahwp paper` subcommand.
+#[derive(Subcommand)]
+pub enum PaperCmd {
+    /// Propose a paper role-to-style map
+    Inspect {
+        /// HWP/HWPX journal template
+        template: PathBuf,
+        /// Write a paper-map-v1 JSON file
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Print the paper map as JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `ahwp skill` subcommand.
