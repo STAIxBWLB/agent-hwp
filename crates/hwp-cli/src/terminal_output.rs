@@ -218,7 +218,7 @@ impl OutputPolicy {
             let _ = write!(stream, "{style}{marker}{style:#} ");
         }
         let what = printable(what);
-        let why = printable(why);
+        let why = diagnostic_reason(why);
         let _ = writeln!(stream, "{style}ahwp: {what}:{style:#} {why}");
         if let Some(next) = next {
             let accent = Role::Accent.style();
@@ -226,6 +226,17 @@ impl OutputPolicy {
             let _ = writeln!(stream, "  {accent}{marker} {next}{accent:#}");
         }
     }
+}
+
+fn diagnostic_reason(text: &str) -> String {
+    let mut report = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if index > 0 {
+            report.push_str("\n  ");
+        }
+        report.extend(line.chars().filter(|ch| !ch.is_control()));
+    }
+    report
 }
 
 fn printable(text: &str) -> String {
@@ -273,6 +284,16 @@ mod tests {
     use serde_json::Value;
 
     const FIXTURE_ROOT: &str = include_str!("../../../fixtures/cli-output-v1/tokens/v1.json");
+
+    #[test]
+    fn multiline_diagnostics_indent_lines_and_remove_other_controls() {
+        let control = char::from(27);
+        let text = format!("original cause\r\nnext{control} detail\nthird line\n");
+        assert_eq!(
+            super::diagnostic_reason(&text),
+            "original cause\n  next detail\n  third line"
+        );
+    }
 
     #[test]
     fn color_precedence_matches_shared_cases() {

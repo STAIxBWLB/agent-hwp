@@ -204,3 +204,21 @@ fn info_piped_without_columns_keeps_the_full_entry_name() {
     assert!(info.contains(name), "{info}");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn usage_fallback_names_the_nested_command() {
+    let output = command()
+        .args([
+            "--lang",
+            "en",
+            "paper",
+            "inspect",
+            "journal.hwp",
+            "--color=rainbow",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Usage: ahwp paper inspect"), "{stderr}");
+}
