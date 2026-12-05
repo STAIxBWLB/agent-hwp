@@ -77,6 +77,8 @@ fn info_report_and_json_follow_color_precedence() {
         "{esc}[1m{esc}[34m파일:{esc}[0m   report.hwp\n{esc}[34m포맷:{esc}[0m"
     )));
 
+    assert_eq!(anstream::adapter::strip_str(&colored).to_string(), plain);
+
     let auto = |no_color: &str| {
         stdout(
             call()
