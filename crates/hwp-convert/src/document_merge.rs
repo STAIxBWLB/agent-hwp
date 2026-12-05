@@ -156,8 +156,10 @@ fn dropped_package_passthrough_fields(input: &Document) -> Vec<&'static str> {
 /// running maximum to avoid colliding with an earlier input's.
 ///
 /// Returns `Err` only when `inputs` is empty, a GSO object-id/z-order counter
-/// overflows, or a DocHeader collection length / shifted id reference
-/// overflows the u16 id space (#173).
+/// overflows, a DocHeader collection length / shifted id reference
+/// overflows the u16 id space (#173), or a later input holds a picture record
+/// too short to carry its BinItem ID, which cannot follow the shifted BIN_DATA
+/// table (#701; the message names the input and asks to re-save it in Hangul).
 pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
     let (first, rest) = inputs
         .split_first()
@@ -260,34 +262,13 @@ fn shift_id(id: &mut u16, offset: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the shifted BinItem ID into a picture's preserved raw SHAPE_COMPONENT_PICTURE record
-/// (bytes 71..73, 한글문서파일형식 5.0 §4.3.9.4), so the saved record names the same item as the
-/// shifted `BinRef::Id` (#701). The HWP5 writer keeps that record as read, so without this the
-/// merged picture still names the first input's image. The reader derives `BinRef::Id` from
-/// these bytes, so the modeled reference is the authority; every other byte is kept. A picture
-/// record too short to hold the field cannot be retargeted, so the merge refuses.
-fn retarget_raw_picture_bin_item(
-    records: &mut [hwp_model::OpaqueRecord],
-    to: u16,
-) -> Result<(), String> {
-    for record in records {
-        if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG {
-            let field = record
-                .data
-                .get_mut(71..73)
-                .ok_or_else(short_picture_record)?;
-            field.copy_from_slice(&to.to_le_bytes());
-        }
-        retarget_raw_picture_bin_item(&mut record.children, to)?;
-    }
-    Ok(())
-}
-
-/// Shifts the BinItem ID of every SHAPE_COMPONENT_PICTURE record in a raw-backed control's
-/// record tree by `offset` (#701). HWP5 text boxes, shape captions, headers and footers are
-/// written from `GenericControl::raw_children` verbatim, so a picture in their paragraph lists
-/// is saved from these records, not from the modeled `Picture`. Every ID in one input refers to
-/// that input's BIN_DATA table, which the merge appends at `offset`.
+/// Shifts the BinItem ID (bytes 71..73, 한글문서파일형식 5.0 §4.3.9.4) of every
+/// SHAPE_COMPONENT_PICTURE record in a preserved record tree by `offset` (#701). The HWP5 writer
+/// emits these records as read: a picture's own `extras` (which hold every picture of a gso
+/// group, each with its own item) and the `raw_children` of text boxes, shape captions, headers
+/// and footers. Every ID in one input refers to that input's BIN_DATA table, which the merge
+/// appends at `offset`, so each record keeps naming its own image. Every other byte is kept; a
+/// picture record too short to hold the field refuses the merge.
 fn shift_raw_picture_bin_items(
     records: &mut [hwp_model::OpaqueRecord],
     offset: u16,
@@ -827,7 +808,7 @@ fn remap_paragraph(
                     }
                     BinRef::Id(id) => {
                         shift_id(&mut id.0, bd_off)?;
-                        retarget_raw_picture_bin_item(&mut pic.extras, id.0)?;
+                        shift_raw_picture_bin_items(&mut pic.extras, bd_off)?;
                     }
                 }
                 if let Some(cap) = &mut pic.caption {
@@ -1068,7 +1049,7 @@ fn remap_paragraph_general(para: &mut Paragraph, offsets: &HeaderOffsets) -> Res
                     }
                     BinRef::Id(id) => {
                         shift_id(&mut id.0, offsets.bin_data)?;
-                        retarget_raw_picture_bin_item(&mut pic.extras, id.0)?;
+                        shift_raw_picture_bin_items(&mut pic.extras, offsets.bin_data)?;
                     }
                 }
                 if let Some(cap) = &mut pic.caption {
@@ -3576,7 +3557,6 @@ mod tests {
                 }],
             }]
         };
-        assert!(retarget_raw_picture_bin_item(&mut short(), 2).is_err());
         let message =
             name_short_picture_input(shift_raw_picture_bin_items(&mut short(), 1).unwrap_err(), 3);
         assert!(

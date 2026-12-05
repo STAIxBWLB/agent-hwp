@@ -27,8 +27,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   through its saved line cache ([#698](https://github.com/STAIxBWLB/agent-hwp/issues/698)).
 - Merging `.hwp` inputs that each hold a picture to `.hwp` keeps every picture on its own image:
   the saved picture record now names the shifted BinData item instead of the first input's,
-  including pictures inside table cells and inside raw-kept text boxes and shape captions. A
-  picture record too short to retarget refuses the merge
+  including every picture of a grouped shape and pictures inside table cells, table captions and
+  raw-kept text boxes and shape captions. A picture record too short to retarget refuses the merge
   ([#701](https://github.com/STAIxBWLB/agent-hwp/issues/701)).
 
 ## [2.4.0]

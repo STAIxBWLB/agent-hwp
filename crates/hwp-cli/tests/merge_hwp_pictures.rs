@@ -21,7 +21,28 @@ fn png(rgba: [u8; 4]) -> Vec<u8> {
 /// One paragraph with one inline picture of `rgba`. `general` adds a style and a border fill
 /// so the merge takes the general header graft (`remap_paragraph_general`).
 fn input(rgba: [u8; 4], general: bool) -> Document {
+    input_with(&[rgba], general)
+}
+
+/// One paragraph with one inline picture per colour, each on its own image item.
+fn input_with(colours: &[[u8; 4]], general: bool) -> Document {
     let mut doc = hwp_convert::from_markdown("Owner-authored image paragraph.\n");
+    doc.hwpx_bin_manifest.clear();
+    for (k, rgba) in colours.iter().enumerate() {
+        add_picture(&mut doc, *rgba, &format!("logo{k}"));
+    }
+    if general {
+        doc.header.styles.push(hwp_model::Style {
+            name: "ExtraStyle".into(),
+            english_name: "ExtraStyle".into(),
+            ..Default::default()
+        });
+        doc.header.border_fills.push(Default::default());
+    }
+    doc
+}
+
+fn add_picture(doc: &mut Document, rgba: [u8; 4], item: &str) {
     let paragraph = &mut doc.sections[0].paragraphs[0];
     let index = paragraph.controls.len() as u32;
     paragraph.controls.push(Control::Picture(Picture {
@@ -42,7 +63,7 @@ fn input(rgba: [u8; 4], general: bool) -> Document {
         effects_raw: vec![],
         placement: None,
         caption: None,
-        bin_ref: BinRef::ItemRef("logo".into()),
+        bin_ref: BinRef::ItemRef(item.into()),
         extras: vec![],
     }));
     paragraph.chars.insert(
@@ -54,20 +75,12 @@ fn input(rgba: [u8; 4], general: bool) -> Document {
             ctrl_index: Some(index),
         },
     );
+    let href = format!("BinData/{item}.png");
     doc.bin_streams.push(BinStream {
-        name: "BinData/logo.png".into(),
+        name: href.clone(),
         data: png(rgba),
     });
-    doc.hwpx_bin_manifest = vec![("logo".into(), "BinData/logo.png".into())];
-    if general {
-        doc.header.styles.push(hwp_model::Style {
-            name: "ExtraStyle".into(),
-            english_name: "ExtraStyle".into(),
-            ..Default::default()
-        });
-        doc.header.border_fills.push(Default::default());
-    }
-    doc
+    doc.hwpx_bin_manifest.push((item.into(), href));
 }
 
 /// Where each input's picture sits.
@@ -76,6 +89,8 @@ enum Nest {
     Top,
     /// In a paragraph of a 1x1 table's cell.
     Cell,
+    /// In the caption of a 1x1 table (a modeled `Table` caption).
+    TableCaption,
     /// Top level, plus a raw-backed text box gso whose paragraph holds a second picture record
     /// naming item 1. HWPX-to-HWP conversion drops text boxes, so the gso is added to the
     /// written `.hwp` as records; the HWP5 writer emits `raw_children` verbatim.
@@ -95,9 +110,21 @@ fn para(id: u32, inner: &str) -> String {
 const INLINE_POS: &str = r#"<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>"#;
 
 fn cell_table(pic: &str) -> String {
+    table(&para(900101, pic), "")
+}
+
+/// A 1x1 table whose caption holds the picture and whose cell holds plain text.
+fn caption_table(pic: &str) -> String {
+    let caption = format!(
+        r#"<hp:caption side="BOTTOM" fullSz="0" width="20000" gap="850" lastWidth="20000">{SUB}{}</hp:subList></hp:caption>"#,
+        para(900103, pic)
+    );
+    table(&para(900102, ""), &caption)
+}
+
+fn table(cell: &str, caption: &str) -> String {
     format!(
-        r#"<hp:tbl id="900100" zOrder="50" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="20000" widthRelTo="ABSOLUTE" height="5000" heightRelTo="ABSOLUTE" protect="0"/>{INLINE_POS}<hp:outMargin left="283" right="283" top="283" bottom="283"/><hp:inMargin left="510" right="510" top="141" bottom="141"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1">{SUB}{}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="20000" height="5000"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc></hp:tr></hp:tbl>"#,
-        para(900101, pic)
+        r#"<hp:tbl id="900100" zOrder="50" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="20000" widthRelTo="ABSOLUTE" height="5000" heightRelTo="ABSOLUTE" protect="0"/>{INLINE_POS}<hp:outMargin left="283" right="283" top="283" bottom="283"/>{caption}<hp:inMargin left="510" right="510" top="141" bottom="141"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1">{SUB}{cell}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="20000" height="5000"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc></hp:tr></hp:tbl>"#
     )
 }
 
@@ -126,6 +153,7 @@ fn nest_picture(path: &Path, nest: Nest) {
         let pic = &xml[start..end];
         let wrapped = match nest {
             Nest::Cell => cell_table(pic),
+            Nest::TableCaption => caption_table(pic),
             Nest::Top | Nest::RawTextBox | Nest::RawCaption => pic.to_string(),
         };
         *data = format!("{}{wrapped}{}", &xml[..start], &xml[end..]).into_bytes();
@@ -238,6 +266,104 @@ fn raw_gso_picture_ids(doc: &Document) -> Vec<u16> {
         })
         .map(|r| u16::from_le_bytes([r.data[71], r.data[72]]))
         .collect()
+}
+
+/// Folds the document's two top-level pictures into one gso group: the first picture's
+/// `extras` get a container SHAPE_COMPONENT holding both pictures' record trees (items 1 and 2),
+/// and the second picture control goes. The reader models such a group as one `Picture`.
+fn group_pictures(path: &Path) {
+    let mut doc = hwp5::read_document(path).unwrap().document;
+    let para = &mut doc.sections[0].paragraphs[0];
+    let at: Vec<usize> = para
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Control::Picture(_)))
+        .map(|(i, _)| i)
+        .collect();
+    let [first, second] = at[..] else {
+        panic!("two pictures to group")
+    };
+    let Control::Picture(other) = para.controls.remove(second) else {
+        unreachable!()
+    };
+    para.chars.retain(
+        |ch| !matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. } if *i as usize == second),
+    );
+    let Control::Picture(picture) = &mut para.controls[first] else {
+        unreachable!()
+    };
+    let mut members = std::mem::take(&mut picture.extras);
+    members.extend(other.extras);
+    picture.extras = vec![record(SHAPE_COMPONENT, b"noc$noc$".to_vec(), members)];
+    hwp5::write_document(&doc, path, &Default::default()).unwrap();
+}
+
+fn picture_ids(records: &[OpaqueRecord], out: &mut Vec<u16>) {
+    for r in records {
+        if r.tag == PICTURE {
+            out.push(u16::from_le_bytes([r.data[71], r.data[72]]));
+        }
+        picture_ids(&r.children, out);
+    }
+}
+
+const SECOND: [[u8; 4]; 3] = [[250, 200, 0, 255], [0, 200, 200, 255], [120, 0, 120, 255]];
+
+/// #701 review: a gso group read as one `Picture` holds two picture records on two items.
+/// After the merge each record names its own input's own item and shows its own image.
+fn group_case(name: &str, general: bool) {
+    let count = 3;
+    let dir = temp_path::TempPath::new("hwp701-merge-pictures", name);
+    std::fs::create_dir_all(&*dir).unwrap();
+    let mut args = vec!["merge".to_string()];
+    for n in 0..count {
+        let hwpx = format!("in{n}.hwpx");
+        let hwp = format!("in{n}.hwp");
+        hwpx::write_document(
+            &input_with(&[COLOURS[n], SECOND[n]], general),
+            &dir.join(&hwpx),
+        )
+        .unwrap();
+        ahwp(&dir, &["convert", &hwpx, "-o", &hwp]);
+        group_pictures(&dir.join(&hwp));
+        let read = hwp5::read_document(&dir.join(&hwp)).unwrap().document;
+        let found = pictures(&read);
+        assert_eq!(
+            found.len(),
+            1,
+            "{name}: input {n} reads as one group picture"
+        );
+        let mut ids = Vec::new();
+        picture_ids(&found[0].extras, &mut ids);
+        assert_eq!(ids, [1, 2], "{name}: input {n}'s group names items 1 and 2");
+        args.push(hwp);
+    }
+    args.extend(["-o".into(), "out.hwp".into()]);
+    ahwp(&dir, &args.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let merged = hwp5::read_document(&dir.join("out.hwp")).unwrap().document;
+    let found = pictures(&merged);
+    assert_eq!(found.len(), count, "{name}: one group per input");
+    for (n, picture) in found.iter().enumerate() {
+        let mut ids = Vec::new();
+        picture_ids(&picture.extras, &mut ids);
+        let own = [2 * n as u16 + 1, 2 * n as u16 + 2];
+        assert_eq!(
+            ids, own,
+            "{name}: group {n}'s records name its own input's two items"
+        );
+        for (id, colour) in own.iter().zip([COLOURS[n], SECOND[n]]) {
+            let bytes = merged
+                .resolve_bin(&BinRef::Id(hwp_model::BinDataId(*id)))
+                .expect("image resolves");
+            assert_eq!(
+                centre_pixel(bytes),
+                colour,
+                "{name}: group {n} item {id} image"
+            );
+        }
+    }
 }
 
 fn ahwp(dir: &Path, args: &[&str]) {
@@ -433,4 +559,24 @@ fn fast_path_3_hwp_inputs_raw_caption_pictures_keep_their_own_images() {
 #[test]
 fn general_path_3_hwp_inputs_raw_caption_pictures_keep_their_own_images() {
     case("general-3-raw_caption", 3, true, Nest::RawCaption);
+}
+
+#[test]
+fn fast_path_3_hwp_inputs_table_caption_pictures_keep_their_own_images() {
+    case("fast-3-table_caption", 3, false, Nest::TableCaption);
+}
+
+#[test]
+fn general_path_3_hwp_inputs_table_caption_pictures_keep_their_own_images() {
+    case("general-3-table_caption", 3, true, Nest::TableCaption);
+}
+
+#[test]
+fn fast_path_3_hwp_inputs_picture_groups_keep_their_own_images() {
+    group_case("fast-3-group", false);
+}
+
+#[test]
+fn general_path_3_hwp_inputs_picture_groups_keep_their_own_images() {
+    group_case("general-3-group", true);
 }
