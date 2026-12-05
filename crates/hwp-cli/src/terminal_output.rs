@@ -211,8 +211,17 @@ impl OutputPolicy {
                     "Print this message or the help of the given subcommand(s)",
                     "현재 명령이나 하위 명령의 도움말 보기",
                 )
+                .replace(
+                    "Print help for the subcommand(s)",
+                    "하위 명령의 도움말 보기",
+                )
                 .replace("Print help", "도움말 보기")
                 .replace("Print version", "버전 보기")
+                .replace("Possible values:", "가능한 값:")
+                .replace("Usage:", "사용법:")
+                .replace("Arguments:", "인자:")
+                .replace("[COMMAND]", "[command]")
+                .replace("<COMMAND>", "<command>")
             } else {
                 text
             };

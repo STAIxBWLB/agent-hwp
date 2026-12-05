@@ -7,7 +7,10 @@
 //! canonical Korean overlay. Missing entries silently retain English, so `tests/cli_reference.rs`
 //! enforces **a Korean entry for every command and argument**.
 
-use clap::Command;
+use clap::builder::{EnumValueParser, PossibleValue, TypedValueParser};
+use clap::{Command, ValueEnum};
+
+use crate::cli::{InstallTarget, SegmentVersion};
 
 /// CLI display language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +80,65 @@ pub fn localize(command: Command, lang: Lang) -> Command {
     }
 }
 
+/// Translates the metadata of a typed enum parser without changing accepted values or their types.
+#[derive(Clone)]
+struct LocalizedEnum<T: ValueEnum + Clone + Send + Sync + 'static> {
+    parser: EnumValueParser<T>,
+    help: &'static [(&'static str, &'static str)],
+}
+
+impl<T: ValueEnum + Clone + Send + Sync + 'static> LocalizedEnum<T> {
+    fn new(help: &'static [(&'static str, &'static str)]) -> Self {
+        Self {
+            parser: EnumValueParser::new(),
+            help,
+        }
+    }
+}
+
+impl<T: ValueEnum + Clone + Send + Sync + 'static> TypedValueParser for LocalizedEnum<T> {
+    type Value = T;
+
+    fn parse_ref(
+        &self,
+        command: &Command,
+        arg: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<T, clap::Error> {
+        self.parser.parse_ref(command, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        let values = self.parser.possible_values()?;
+        Some(Box::new(values.map(|value| {
+            match self.help.iter().find(|(name, _)| *name == value.get_name()) {
+                Some((_, description)) => value.help(*description),
+                None => value,
+            }
+        })))
+    }
+}
+
+const KO_SEGMENT_VALUES: &[(&str, &str)] = &[
+    (
+        "v1",
+        "고정된 v0.8.x 엔벌로프. Markdown에서 문단마다 para 세그먼트 하나를 출력합니다.",
+    ),
+    (
+        "v2",
+        "공개 v2 엔벌로프. 스키마는 schemas/segment-envelope-v2.schema.json입니다.",
+    ),
+];
+
+const KO_INSTALL_VALUES: &[(&str, &str)] = &[
+    ("claude-code", "~/.claude/skills/hwp/"),
+    ("codex", "~/.codex/skills/hwp/"),
+    (
+        "amazon-quick",
+        "~/.quickwork/ 아래의 활성 Amazon Quick Desktop 프로필",
+    ),
+];
+
 fn normalize_value_names(command: Command) -> Command {
     let normalize = |name: &str| name.to_ascii_lowercase().replace('_', "-");
     command
@@ -137,9 +199,21 @@ fn translate(command: Command, path: &str) -> Command {
                 None => arg.help(text),
             };
         }
+        let mut arg = match (path, id.as_str()) {
+            ("cat", "segments") => {
+                arg.value_parser(LocalizedEnum::<SegmentVersion>::new(KO_SEGMENT_VALUES))
+            }
+            ("export", "install") => {
+                arg.value_parser(LocalizedEnum::<InstallTarget>::new(KO_INSTALL_VALUES))
+            }
+            _ => arg,
+        };
         let mut help = text.to_owned();
         let values = arg.get_possible_values();
-        if !arg.is_hide_possible_values_set() && !values.is_empty() {
+        let has_descriptions = values
+            .iter()
+            .any(|value| !value.is_hide_set() && value.get_help().is_some());
+        if !has_descriptions && !arg.is_hide_possible_values_set() && !values.is_empty() {
             let visible = values
                 .iter()
                 .filter(|value| !value.is_hide_set())
@@ -147,6 +221,7 @@ fn translate(command: Command, path: &str) -> Command {
                 .collect::<Vec<_>>();
             if !visible.is_empty() {
                 help.push_str(&format!(" [가능한 값: {}]", visible.join(", ")));
+                arg = arg.hide_possible_values(true);
             }
         }
         let defaults = arg.get_default_values();
@@ -157,7 +232,7 @@ fn translate(command: Command, path: &str) -> Command {
                 .collect::<Vec<_>>();
             help.push_str(&format!(" [기본값: {}]", visible.join(", ")));
         }
-        let arg = arg.hide_possible_values(true).hide_default_value(true);
+        let arg = arg.hide_default_value(true);
         match summary {
             Some(summary) => arg.help(summary).long_help(help),
             None => arg.help(help),

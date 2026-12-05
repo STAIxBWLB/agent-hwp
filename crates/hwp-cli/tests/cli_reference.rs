@@ -541,3 +541,42 @@ fn command_summaries_and_examples_are_valid_in_both_languages() {
         }
     }
 }
+
+#[test]
+fn korean_help_metadata_keeps_enum_values_typed() {
+    use clap::FromArgMatches as _;
+    use hwp_cli::cli::{Cmd, InstallTarget, SegmentVersion, SkillCmd};
+
+    let mut app = i18n::localize(Cli::command(), Lang::Ko);
+    let cat = app
+        .clone()
+        .try_get_matches_from([
+            "ahwp",
+            "cat",
+            "document.hwpx",
+            "--segments",
+            "v2",
+            "--with-segments",
+        ])
+        .unwrap();
+    assert!(matches!(
+        Cli::from_arg_matches(&cat).unwrap().cmd,
+        Cmd::Cat {
+            segments: SegmentVersion::V2,
+            ..
+        }
+    ));
+
+    let export = app
+        .try_get_matches_from_mut(["ahwp", "skill", "export", "--install", "amazon-quick"])
+        .unwrap();
+    assert!(matches!(
+        Cli::from_arg_matches(&export).unwrap().cmd,
+        Cmd::Skill {
+            cmd: SkillCmd::Export {
+                install: Some(InstallTarget::AmazonQuick),
+                ..
+            }
+        }
+    ));
+}
