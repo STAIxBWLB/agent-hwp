@@ -382,13 +382,14 @@ fn tight_and_through_become_square_in_hwp5_and_are_reported() {
 #[test]
 fn unmeasured_hwp5_codes_become_in_front_of_text_in_hwpx_and_are_reported() {
     for site in SITES {
-        // Our own default (code 5): no placement in, exactly 0x04aa4310 out, no loss.
+        // Our own default since #696: no placement in, exactly 0x046a4310 (code 3, Hancom's
+        // IN_FRONT_OF_TEXT) out; HWPX gets IN_FRONT_OF_TEXT with no loss.
         let (hwp, _) = to_hwp(&document(site, None), &format!("{site:?}-default.hwp"));
         let pic = the_picture(&hwp, site);
-        assert_eq!(attr(&pic), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+        assert_eq!(attr(&pic), 0x046a_4310, "{site:?}: the exact default word");
         assert_eq!(
             pic.placement.as_ref().map(|p| p.text_wrap),
-            Some(TextWrap::Hwp5Code(5))
+            Some(TextWrap::InFrontOfText)
         );
         let (x, report) = to_hwpx(&hwp, &format!("{site:?}-default.hwpx"));
         assert_eq!(
@@ -400,6 +401,27 @@ fn unmeasured_hwp5_codes_become_in_front_of_text_in_hwpx_and_are_reported() {
             the_picture(&x, site).placement.map(|p| p.text_wrap),
             Some(TextWrap::InFrontOfText)
         );
+        // A file ahwp wrote before #696 (0x04aa4310, code 5): still our default, not a loss.
+        // Raw-backed sites keep their records as read, so only the rewritable sites qualify.
+        if matches!(site, Site::Body | Site::Cell) {
+            let legacy = legacy_hwp(hwp.clone(), &format!("{site:?}-default.hwp"));
+            let pic = the_picture(&legacy, site);
+            assert_eq!(attr(&pic), 0x04aa_4310);
+            assert_eq!(
+                pic.placement.as_ref().map(|p| p.text_wrap),
+                Some(TextWrap::Hwp5Code(5))
+            );
+            let (x, report) = to_hwpx(&legacy, &format!("{site:?}-legacy.hwpx"));
+            assert_eq!(
+                wrap_losses(&report),
+                0,
+                "{site:?}: the pre-#696 default is not a loss"
+            );
+            assert_eq!(
+                the_picture(&x, site).placement.map(|p| p.text_wrap),
+                Some(TextWrap::InFrontOfText)
+            );
+        }
         // A foreign code 4-7 (here the same word with PAGE relations, so it is not our default).
         for code in [4u32, 5, 6, 7] {
             let tag = format!("{site:?}-code{code}");
@@ -535,13 +557,47 @@ fn hwp5_default(name: &str, description: Option<&str>) -> Document {
         p.description = description.map(str::to_string);
     }
     let (hwp, _) = to_hwp(&doc, name);
+    assert_eq!(
+        attr(&the_picture(&hwp, Site::Body)),
+        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR,
+        "the writer's default since #696"
+    );
+    // The recognizer covers the word written before #696 (code 5): rewrite it as such a file.
+    let hwp = legacy_hwp(hwp, name);
     let pic = the_picture(&hwp, Site::Body);
-    assert_eq!(attr(&pic), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    assert_eq!(
+        attr(&pic),
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+    );
     assert!(
         hwp_model::is_hwp5_generated_floating_picture_header(&pic),
         "the HWP5 writer's own default must pass the shared header check"
     );
     hwp
+}
+
+/// `hwp` (read from the writer's own `.hwp`) rewritten with the pre-#696 default word, as a file
+/// ahwp wrote before #696 reads.
+fn legacy_hwp(mut hwp: Document, name: &str) -> Document {
+    set_picture_attr(&mut hwp, |word| {
+        if word == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR {
+            hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+        } else {
+            word
+        }
+    });
+    let path = temp(&format!("legacy-{name}"));
+    write_hwp(&hwp, &path);
+    let legacy = hwp5::read_document(&path).unwrap().document;
+    // AC4 (#696): such a file re-serializes byte for byte.
+    let again = temp(&format!("legacy-again-{name}"));
+    write_hwp(&legacy, &again);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(&again).unwrap(),
+        "{name}: a pre-#696 file stays byte-identical when re-serialized"
+    );
+    legacy
 }
 
 fn edit_picture(doc: &mut Document, f: &dyn Fn(&mut Picture)) {
@@ -726,7 +782,7 @@ fn cli_hwp_to_hwpx_accepts_the_exact_default_and_refuses_a_foreign_header() {
     let reread = the_picture(&hwp5::read_document(&input).unwrap().document, Site::Body);
     assert_eq!(
         attr(&reread),
-        hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
     );
     assert!(!hwp_model::is_hwp5_generated_floating_picture_header(
         &reread
@@ -917,7 +973,10 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
         .iter()
         .find(|p| instance_id(p) == 0x0000_0011)
         .expect("the second input's picture renumbered to primary max + 1");
-    assert_eq!(attr(moved), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    assert_eq!(
+        attr(moved),
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+    );
     assert!(!hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id(moved)));
     let out = temp("merge-two-step.hwpx");
     let report = temp("merge-two-step-loss.json");
@@ -972,7 +1031,7 @@ fn merge_moving_the_default_id_out_of_range_reports_the_wrap_in_hwpx() {
     assert_eq!(merged.len(), 2);
     assert!(
         merged.iter().any(|p| instance_id(p) == 0x3000_0101
-            && attr(p) == hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR),
+            && attr(p) == hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR),
         "the second picture is renumbered to primary max + 1, inside the range"
     );
     let out = temp("merge-inside-merged.hwpx");
@@ -1286,7 +1345,7 @@ fn hwp_with_word(name: &str, word: u32) -> PathBuf {
 /// edit refuse and publish nothing.
 #[test]
 fn an_unnamed_wrap_code_is_reported_even_with_unnamed_relation_or_alignment() {
-    let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
+    let base = hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
     for code in 4..=7u32 {
         for (axis, word) in [
             ("vert-rel-3", (base & !(0x3 << 3)) | (3 << 3)),
@@ -1342,7 +1401,7 @@ fn an_unnamed_wrap_code_is_reported_even_with_unnamed_relation_or_alignment() {
 /// HWP5 -> HWP5 is byte-identical. The exact generated header still reports nothing.
 #[test]
 fn an_unnamed_relation_with_a_named_wrap_keeps_mains_output() {
-    let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
+    let base = hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR & !(0x7 << 21);
     let input = hwp_with_word(
         "unnamed-rel-named-wrap",
         (base & !(0x7 << 10)) | (3 << 10) | (1 << 21),
@@ -1429,7 +1488,7 @@ fn an_unnamed_hwpx_relation_writes_mains_hwp_stamp_and_keeps_offsets() {
     assert_eq!(
         attr(&pic),
         hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR,
-        "main's stamp"
+        "the writer's default stamp"
     );
     assert_eq!(
         (pic.vert_offset, pic.horz_offset),
@@ -1444,7 +1503,8 @@ fn an_unnamed_hwpx_relation_writes_mains_hwp_stamp_and_keeps_offsets() {
 /// advice (plain convert, then rerun the edit on the converted file) works.
 #[test]
 fn a_clone_moving_our_stamp_out_of_range_refuses_and_the_advice_works() {
-    let (mut doc, _) = to_hwp(&document(Site::Cell, None), "clone-stamp-seed.hwp");
+    let (seed, _) = to_hwp(&document(Site::Cell, None), "clone-stamp-seed.hwp");
+    let mut doc = legacy_hwp(seed, "clone-stamp-seed.hwp");
     assert!(hwp_model::is_hwp5_generated_floating_picture_header(
         &the_picture(&doc, Site::Cell)
     ));
@@ -1737,7 +1797,7 @@ fn new_from_json_raw_code_without_extras_publishes_as_on_main() {
     assert_eq!(
         attr(&pic),
         hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR,
-        ".hwp writes the writer's default word, as on main"
+        ".hwp writes the writer's default word"
     );
 }
 
@@ -2553,10 +2613,14 @@ fn guard_native_synthesized_and_placementless_pictures_publish_to_hwp() {
 /// steps: restore the placement (publishes) or use a named wrap (publishes).
 #[test]
 fn an_edit_that_makes_a_foreign_header_our_default_is_refused() {
-    let (ours, _) = to_hwp(&document(Site::Body, None), "dflt-seed.hwp");
+    let (seed, _) = to_hwp(&document(Site::Body, None), "dflt-seed.hwp");
+    let ours = legacy_hwp(seed, "dflt-seed.hwp");
     let mut doc = ours.clone();
     let p = body_picture(&mut doc);
-    assert_eq!(attr(p), hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR);
+    assert_eq!(
+        attr(p),
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+    );
     let foreign = 0x04aa_4308u32;
     p.common_data[..4].copy_from_slice(&foreign.to_le_bytes());
     let original = hwp_model::control::picture_placement_from_attr(foreign);

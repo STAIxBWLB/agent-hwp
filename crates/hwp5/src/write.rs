@@ -2225,8 +2225,9 @@ fn patch_picture_extras_fx(
 }
 
 /// The object-common attribute the writer synthesizes for a picture without native
-/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310, unchanged
-/// from before #633: its wrap bits read as code 5, which has no measured meaning). One that
+/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT, in front of the text
+/// (0x046a4310, wrap code 3; #696 replaced 0x04aa4310, whose code 5 Hancom draws in front of
+/// the text but saves to HWPX as TOP_AND_BOTTOM). One that
 /// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment (§4.3.9.1
 /// table 70 bits 3-12) and its text wrap in Hancom's codes (bits 21-23, see
 /// [`crate::body_text::text_wrap_code`]). A wrap with no measured HWP5 code (TIGHT,
@@ -2238,7 +2239,7 @@ fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR;
     debug_assert_eq!(
         base,
-        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21)
+        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (3 << 21)
     );
     // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored for both
     // on save, and `emit_picture` reports the substitution.
