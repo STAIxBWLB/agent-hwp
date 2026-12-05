@@ -28,9 +28,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Hancom showed they take no room in the two-column flow and resolve against their own column.
   In that switched body an IN_FRONT/BEHIND table in the B14/B16 configuration is placed like
   the other floating objects. A PAPER- or PAGE-relative object in a left-column paragraph keeps
-  its previous placement, and a section whose switched-body table would cross the body bottom
-  keeps the previous layout, as does one whose switched-body table would lose its placement at a
-  page or column boundary or next to an unmeasured object. The extra layout pass this check
+  its previous placement. A section with a switched-body table crossing the body bottom outside
+  the measured #738 cases keeps the previous layout. The fallback also applies when a switched-body
+  table would lose its placement at a page or column boundary or next to an unmeasured object. The extra layout pass this check
   needs stays within the caller's page and display-item budget
   ([#730](https://github.com/STAIxBWLB/agent-hwp/issues/730); crossing tables:
   [#738](https://github.com/STAIxBWLB/agent-hwp/issues/738)).
