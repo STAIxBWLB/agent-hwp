@@ -1167,7 +1167,11 @@ mod tests {
                 .divider
         };
         assert_eq!(coldef(0, 1), None, "line type 0 is no divider");
-        assert_eq!(coldef(12, 1).map(|d| d.line_type), Some(12), "type 12 is kept");
+        assert_eq!(
+            coldef(12, 1).map(|d| d.line_type),
+            Some(12),
+            "type 12 is kept"
+        );
         assert_eq!(coldef(1, 16), None, "out-of-range width index");
         assert_eq!(coldef(1, 0xff), None, "out-of-range width index");
         assert!(coldef(11, 15).is_some());
