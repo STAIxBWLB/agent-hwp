@@ -475,7 +475,16 @@ fn section_xml(root_x: &str, secpr_x: Option<&str>) -> String {
 /// Writes one section per definition (their captured children and scopes) and returns each
 /// reread footnote shape with the write warnings.
 fn footnote_shapes(name: &str, defs: &[hwp_model::SectionDef]) -> (Vec<Vec<u8>>, Vec<String>) {
+    footnote_shapes_with_legacy_xmlns(name, defs, Vec::new())
+}
+
+fn footnote_shapes_with_legacy_xmlns(
+    name: &str,
+    defs: &[hwp_model::SectionDef],
+    legacy_xmlns: Vec<String>,
+) -> (Vec<Vec<u8>>, Vec<String>) {
     let mut doc = hwp_convert::from_markdown("note scopes");
+    doc.hwpx_section_xmlns = legacy_xmlns;
     let template = doc.sections[0].clone();
     doc.sections.clear();
     for source in defs {
@@ -573,5 +582,48 @@ fn a_note_element_in_no_namespace_keeps_the_default_with_its_own_reason() {
             .iter()
             .any(|w| w.contains("footNotePr(no namespace)")),
         "reported with its own reason: {warnings:?}"
+    );
+}
+
+#[test]
+fn a_note_uses_the_effective_paragraph_and_run_bindings() {
+    for (label, start) in [
+        (
+            "paragraph",
+            r#"<hp:p id="0" paraPrIDRef="0" styleIDRef="0">"#,
+        ),
+        ("run", r#"<hp:run charPrIDRef="0">"#),
+    ] {
+        let binding = format!(r#"{} xmlns:x="{PARAGRAPH_NS}">"#, &start[..start.len() - 1]);
+        let xml = section_xml("urn:example:vendor", None).replace(start, &binding);
+        let def = read_section_def(&xml);
+        let (shapes, warnings) = footnote_shapes(&format!("note-{label}-scope.hwp"), &[def]);
+        assert_eq!(
+            shapes[0][..10],
+            ROMAN,
+            "{label}: the nearest ancestor binding wins"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.contains("NotePr")),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn an_older_ir_uses_its_document_namespace_bindings() {
+    let mut def = read_section_def(&section_xml(PARAGRAPH_NS, None));
+    def.secpr_xmlns.clear();
+    let legacy_xmlns = vec![format!(r#"xmlns:x="{PARAGRAPH_NS}""#)];
+    let (shapes, warnings) =
+        footnote_shapes_with_legacy_xmlns("legacy-note-scope.hwp", &[def], legacy_xmlns);
+    assert_eq!(
+        shapes[0][..10],
+        ROMAN,
+        "legacy IR resolves its saved aliases"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("NotePr")),
+        "{warnings:?}"
     );
 }
