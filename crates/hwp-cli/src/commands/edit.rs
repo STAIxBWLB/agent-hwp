@@ -23,6 +23,14 @@ use crate::commands::cat::load_document;
 
 pub(crate) mod form_bindings;
 
+macro_rules! legacy_notice {
+    ($enabled:expr, $($arg:tt)*) => {
+        if $enabled {
+            eprintln!($($arg)*);
+        }
+    };
+}
+
 enum EditOperation {
     Replace(Vec<String>),
     SetCell(Vec<String>),
@@ -1520,13 +1528,7 @@ fn execute_with_policy(
     plan: &EditPlan,
     policy: Option<&OutputPolicy>,
 ) -> anyhow::Result<EditReport> {
-    macro_rules! legacy_notice {
-        ($($arg:tt)*) => {
-            if policy.is_none() {
-                eprintln!($($arg)*);
-            }
-        };
-    }
+    let legacy_notices = policy.is_none();
 
     // Legacy inputs (HWPML, HWP 3.x) are read-only whatever the output format: refuse before any
     // path (form bindings, the HWPX fast path, JSON/Markdown output) can publish an edit.
@@ -1594,7 +1596,7 @@ fn execute_with_policy(
             crate::commands::output::write_validated(output, Some(input), writer, verifier)?
         };
         for (entry, n) in &report.counts {
-            legacy_notice!("치환(패키지 보존): {entry} ({n}건)");
+            legacy_notice!(legacy_notices, "치환(패키지 보존): {entry} ({n}건)");
         }
         if let Some(policy) = policy
             && plan.typed_operations.is_empty()
@@ -1728,7 +1730,7 @@ fn execute_with_policy(
                     }
                     let n = hwp_convert::replace_text(&mut doc, from, to, true)
                         .map_err(anyhow::Error::msg)?;
-                    legacy_notice!("치환: {from:?} → {to:?} ({n}건)");
+                    legacy_notice!(legacy_notices, "치환: {from:?} → {to:?} ({n}건)");
                     record_effect(
                         &before,
                         &doc,
@@ -1747,7 +1749,7 @@ fn execute_with_policy(
                     let (ti, r, c) = parse_cell_loc(loc, "--set-cell")?;
                     hwp_convert::set_cell(&mut doc, ti, r, c, text)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("셀 설정: 표{ti} ({r},{c}) = {text:?}");
+                    legacy_notice!(legacy_notices, "셀 설정: 표{ti} ({r},{c}) = {text:?}");
                     record_effect(
                         &before,
                         &doc,
@@ -1788,6 +1790,7 @@ fn execute_with_policy(
                     )
                     .map_err(|error| anyhow::anyhow!(error))?;
                     legacy_notice!(
+                        legacy_notices,
                         "양식 셀 설정: 표{} ({},{})",
                         resolved.candidate.table,
                         resolved.candidate.row,
@@ -1808,10 +1811,13 @@ fn execute_with_policy(
                     if hwp_convert::create_field(&mut doc, anchor, name, value)
                         .map_err(anyhow::Error::msg)?
                     {
-                        legacy_notice!("누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}");
+                        legacy_notice!(
+                            legacy_notices,
+                            "누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}"
+                        );
                         edits += 1;
                     } else {
-                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!(legacy_notices, "경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-field {spec:?}"));
                     }
                 }
@@ -1824,10 +1830,13 @@ fn execute_with_policy(
                     if hwp_convert::create_bookmark(&mut doc, anchor, name)
                         .map_err(anyhow::Error::msg)?
                     {
-                        legacy_notice!("책갈피 생성: {anchor:?} 뒤에 이름={name:?}");
+                        legacy_notice!(
+                            legacy_notices,
+                            "책갈피 생성: {anchor:?} 뒤에 이름={name:?}"
+                        );
                         edits += 1;
                     } else {
-                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!(legacy_notices, "경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-bookmark {spec:?}"));
                     }
                 }
@@ -1847,11 +1856,12 @@ fn execute_with_policy(
                         .map_err(anyhow::Error::msg)?
                     {
                         legacy_notice!(
+                            legacy_notices,
                             "하이퍼링크 생성: {anchor:?} 뒤에 표시={display:?} URL={url:?}"
                         );
                         edits += 1;
                     } else {
-                        legacy_notice!("경고: 앵커 {anchor:?}를 찾지 못했습니다");
+                        legacy_notice!(legacy_notices, "경고: 앵커 {anchor:?}를 찾지 못했습니다");
                         unapplied.push(format!("--create-hyperlink {spec:?}"));
                     }
                 }
@@ -1864,7 +1874,7 @@ fn execute_with_policy(
                     let (path, size) = parse_image_size(rhs)?;
                     hwp_convert::insert_image(&mut doc, anchor, Path::new(path), size)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("이미지 삽입: {anchor:?} 뒤에 {path:?}");
+                    legacy_notice!(legacy_notices, "이미지 삽입: {anchor:?} 뒤에 {path:?}");
                     edits += 1;
                 }
             }
@@ -1877,7 +1887,7 @@ fn execute_with_policy(
                     let measure = seal_measurer(&doc);
                     hwp_convert::insert_seal(&mut doc, anchor, Path::new(path), size_mm, measure)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("도장 날인: {anchor:?} 위에 {path:?}");
+                    legacy_notice!(legacy_notices, "도장 날인: {anchor:?} 위에 {path:?}");
                     edits += 1;
                 }
             }
@@ -1891,11 +1901,12 @@ fn execute_with_policy(
                         .map_err(anyhow::Error::msg)?;
                     if n == 0 {
                         legacy_notice!(
+                            legacy_notices,
                             "경고: 필드 {name:?}를 찾지 못했습니다 (hwp fields로 이름 확인)"
                         );
                         unapplied.push(format!("--set-field {spec:?}"));
                     } else {
-                        legacy_notice!("필드 설정: {name:?} = {value:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "필드 설정: {name:?} = {value:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1912,7 +1923,7 @@ fn execute_with_policy(
                 for spec in specs {
                     let before = doc.clone();
                     hwp_convert::apply_meta(&mut doc, spec).map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("메타데이터 설정: {spec:?}");
+                    legacy_notice!(legacy_notices, "메타데이터 설정: {spec:?}");
                     record_effect(
                         &before,
                         &doc,
@@ -1931,10 +1942,13 @@ fn execute_with_policy(
                     let fmt = parse_char_format(attrs)?;
                     let n = hwp_convert::set_char_format(&mut doc, pattern, &fmt);
                     if n == 0 {
-                        legacy_notice!("경고: 서식 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!(
+                            legacy_notices,
+                            "경고: 서식 대상 {pattern:?}를 찾지 못했습니다"
+                        );
                         unapplied.push(format!("--set-format {spec:?}"));
                     } else {
-                        legacy_notice!("글자 서식: {pattern:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "글자 서식: {pattern:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1956,10 +1970,13 @@ fn execute_with_policy(
                     let align = parse_align(name)?;
                     let n = hwp_convert::set_para_align(&mut doc, pattern, align);
                     if n == 0 {
-                        legacy_notice!("경고: 정렬 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!(
+                            legacy_notices,
+                            "경고: 정렬 대상 {pattern:?}를 찾지 못했습니다"
+                        );
                         unapplied.push(format!("--set-align {spec:?}"));
                     } else {
-                        legacy_notice!("문단 정렬: {pattern:?} = {name:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "문단 정렬: {pattern:?} = {name:?} ({n}건)");
                     }
                     if n > 0 {
                         record_effect(
@@ -1981,10 +1998,14 @@ fn execute_with_policy(
                         hwp_convert::insert_paragraph_checked(&mut doc, anchor, text, true)
                             .map_err(|error| anyhow::anyhow!(error))?;
                     if inserted {
-                        legacy_notice!("문단 삽입(앞): {anchor:?} 앞에 {text:?}");
+                        legacy_notice!(legacy_notices, "문단 삽입(앞): {anchor:?} 앞에 {text:?}");
                         edits += 1;
                     } else {
-                        legacy_notice!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
+                        legacy_notice!(
+                            legacy_notices,
+                            "{}",
+                            paragraph_miss_message(&doc, anchor, "앵커")
+                        );
                         unapplied.push(format!("--insert-para-before {spec:?}"));
                     }
                 }
@@ -1998,10 +2019,14 @@ fn execute_with_policy(
                         hwp_convert::insert_paragraph_checked(&mut doc, anchor, text, false)
                             .map_err(|error| anyhow::anyhow!(error))?;
                     if inserted {
-                        legacy_notice!("문단 삽입(뒤): {anchor:?} 뒤에 {text:?}");
+                        legacy_notice!(legacy_notices, "문단 삽입(뒤): {anchor:?} 뒤에 {text:?}");
                         edits += 1;
                     } else {
-                        legacy_notice!("{}", paragraph_miss_message(&doc, anchor, "앵커"));
+                        legacy_notice!(
+                            legacy_notices,
+                            "{}",
+                            paragraph_miss_message(&doc, anchor, "앵커")
+                        );
                         unapplied.push(format!("--insert-para {spec:?}"));
                     }
                 }
@@ -2011,12 +2036,13 @@ fn execute_with_policy(
                     let n = hwp_convert::delete_paragraph(&mut doc, matching);
                     if n == 0 {
                         legacy_notice!(
+                            legacy_notices,
                             "{}",
                             paragraph_miss_message(&doc, matching, "삭제 대상 문단")
                         );
                         unapplied.push(format!("--delete-para {matching:?}"));
                     } else {
-                        legacy_notice!("문단 삭제: {matching:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "문단 삭제: {matching:?} ({n}건)");
                     }
                     edits += n;
                 }
@@ -2027,6 +2053,7 @@ fn execute_with_policy(
                     hwp_convert::add_rows_at(&mut doc, s.table, s.at, s.count, s.template_row)
                         .map_err(|e| anyhow::anyhow!(e))?;
                     legacy_notice!(
+                        legacy_notices,
                         "표 행 추가: 표{} 위치{} 개수{} 템플릿{}",
                         s.table,
                         fmt_at(s.at),
@@ -2042,6 +2069,7 @@ fn execute_with_policy(
                     hwp_convert::add_table_columns(&mut doc, s.table, s.at, s.count)
                         .map_err(|e| anyhow::anyhow!(e))?;
                     legacy_notice!(
+                        legacy_notices,
                         "표 열 추가: 표{} 위치{} 개수{} (전체 폭 유지)",
                         s.table,
                         fmt_at(s.at),
@@ -2059,7 +2087,7 @@ fn execute_with_policy(
                     let row: u16 = r.trim().parse().context("행 번호")?;
                     hwp_convert::delete_table_row(&mut doc, ti, row)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("표 행 삭제: 표{ti} 행{row}");
+                    legacy_notice!(legacy_notices, "표 행 삭제: 표{ti} 행{row}");
                     edits += 1;
                 }
             }
@@ -2072,7 +2100,7 @@ fn execute_with_policy(
                     let col: u16 = c.trim().parse().context("열 번호")?;
                     hwp_convert::delete_table_column(&mut doc, ti, col)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("표 열 삭제: 표{ti} 열{col} (전체 폭 유지)");
+                    legacy_notice!(legacy_notices, "표 열 삭제: 표{ti} 열{col} (전체 폭 유지)");
                     edits += 1;
                 }
             }
@@ -2089,7 +2117,7 @@ fn execute_with_policy(
                     let c2: u16 = parts[4].trim().parse().context("c2")?;
                     hwp_convert::merge_cells(&mut doc, ti, r1, c1, r2, c2)
                         .map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("셀 병합: 표{ti} ({r1},{c1})-({r2},{c2})");
+                    legacy_notice!(legacy_notices, "셀 병합: 표{ti} ({r1},{c1})-({r2},{c2})");
                     edits += 1;
                 }
             }
@@ -2103,7 +2131,7 @@ fn execute_with_policy(
                     let r: u16 = parts[1].trim().parse().context("행 번호")?;
                     let c: u16 = parts[2].trim().parse().context("열 번호")?;
                     hwp_convert::split_cell(&mut doc, ti, r, c).map_err(|e| anyhow::anyhow!(e))?;
-                    legacy_notice!("셀 분할: 표{ti} ({r},{c})");
+                    legacy_notice!(legacy_notices, "셀 분할: 표{ti} ({r},{c})");
                     edits += 1;
                 }
             }
@@ -2126,6 +2154,7 @@ fn execute_with_policy(
                         }
                     })?;
                     legacy_notice!(
+                        legacy_notices,
                         "표 삽입: {anchor:?} 뒤 ({}x{})",
                         rows.len(),
                         rows.first().map_or(0, Vec::len)
@@ -2142,7 +2171,12 @@ fn execute_with_policy(
                         hwp_convert::CloneTextMode::Blank => "blank",
                         hwp_convert::CloneTextMode::Keep => "keep",
                     };
-                    legacy_notice!("표 복제: 표{} → {:?} 뒤 ({mode})", s.source_table, s.anchor);
+                    legacy_notice!(
+                        legacy_notices,
+                        "표 복제: 표{} → {:?} 뒤 ({mode})",
+                        s.source_table,
+                        s.anchor
+                    );
                     edits += 1;
                 }
             }
@@ -2155,10 +2189,13 @@ fn execute_with_policy(
                     let props = parse_para_props(kv, "--set-para")?;
                     let n = hwp_convert::set_para_props(&mut doc, pattern, &props);
                     if n == 0 {
-                        legacy_notice!("경고: 문단모양 대상 {pattern:?}를 찾지 못했습니다");
+                        legacy_notice!(
+                            legacy_notices,
+                            "경고: 문단모양 대상 {pattern:?}를 찾지 못했습니다"
+                        );
                         unapplied.push(format!("--set-para {spec:?}"));
                     } else {
-                        legacy_notice!("문단 모양: {pattern:?} {kv:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "문단 모양: {pattern:?} {kv:?} ({n}건)");
                         record_effect(
                             &before,
                             &doc,
@@ -2180,10 +2217,16 @@ fn execute_with_policy(
                     let n = hwp_convert::set_cell_para_props(&mut doc, ti, r, c, &props)
                         .map_err(|e| anyhow::anyhow!("--set-cell-para {loc:?}: {e}"))?;
                     if n == 0 {
-                        legacy_notice!("경고: 셀 문단모양 대상 {loc:?}에 적용할 속성이 없습니다");
+                        legacy_notice!(
+                            legacy_notices,
+                            "경고: 셀 문단모양 대상 {loc:?}에 적용할 속성이 없습니다"
+                        );
                         unapplied.push(format!("--set-cell-para {spec:?}"));
                     } else {
-                        legacy_notice!("셀 문단 모양: 표{ti} ({r},{c}) {kv:?} ({n}건)");
+                        legacy_notice!(
+                            legacy_notices,
+                            "셀 문단 모양: 표{ti} ({r},{c}) {kv:?} ({n}건)"
+                        );
                         record_effect(
                             &before,
                             &doc,
@@ -2205,10 +2248,10 @@ fn execute_with_policy(
                 }
                 let n = hwp_convert::set_page_def(&mut doc, &props);
                 if n == 0 {
-                    legacy_notice!("경고: 구역 정의를 찾지 못했습니다");
+                    legacy_notice!(legacy_notices, "경고: 구역 정의를 찾지 못했습니다");
                     unapplied.push("--set-page".to_string());
                 } else {
-                    legacy_notice!("페이지 설정: {}건", specs.len());
+                    legacy_notice!(legacy_notices, "페이지 설정: {}건", specs.len());
                     record_effect(
                         &before,
                         &doc,
@@ -2227,10 +2270,13 @@ fn execute_with_policy(
                     )
                     .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        legacy_notice!("경고: 그림을 찾지 못했습니다 (앵커 {anchor:?})");
+                        legacy_notice!(
+                            legacy_notices,
+                            "경고: 그림을 찾지 못했습니다 (앵커 {anchor:?})"
+                        );
                         unapplied.push(format!("--delete-image {anchor:?}"));
                     } else {
-                        legacy_notice!("그림 삭제: {anchor:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "그림 삭제: {anchor:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2249,10 +2295,10 @@ fn execute_with_policy(
                             .map_err(anyhow::Error::msg)?
                     };
                     if n == 0 {
-                        legacy_notice!("경고: 표를 찾지 못했습니다 ({spec:?})");
+                        legacy_notice!(legacy_notices, "경고: 표를 찾지 못했습니다 ({spec:?})");
                         unapplied.push(format!("--delete-table {spec:?}"));
                     } else {
-                        legacy_notice!("표 삭제: {spec:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "표 삭제: {spec:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2263,10 +2309,10 @@ fn execute_with_policy(
                         hwp_convert::delete_object(&mut doc, hwp_convert::ObjectKind::Field, name)
                             .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        legacy_notice!("경고: 필드를 찾지 못했습니다 ({name:?})");
+                        legacy_notice!(legacy_notices, "경고: 필드를 찾지 못했습니다 ({name:?})");
                         unapplied.push(format!("--delete-field {name:?}"));
                     } else {
-                        legacy_notice!("필드 삭제: {name:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "필드 삭제: {name:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2280,10 +2326,10 @@ fn execute_with_policy(
                     )
                     .map_err(anyhow::Error::msg)?;
                     if n == 0 {
-                        legacy_notice!("경고: 책갈피를 찾지 못했습니다 ({name:?})");
+                        legacy_notice!(legacy_notices, "경고: 책갈피를 찾지 못했습니다 ({name:?})");
                         unapplied.push(format!("--delete-bookmark {name:?}"));
                     } else {
-                        legacy_notice!("책갈피 삭제: {name:?} ({n}건)");
+                        legacy_notice!(legacy_notices, "책갈피 삭제: {name:?} ({n}건)");
                         edits += n;
                     }
                 }
@@ -2296,17 +2342,30 @@ fn execute_with_policy(
                 // D-08's byte-stability promises on a second run.
                 let (eligible, changed) = hwp_convert::style_tables(&mut doc);
                 if eligible == 0 {
-                    legacy_notice!("경고: 스타일링 대상 표를 찾지 못했습니다(1열 표는 건너뜀)");
+                    legacy_notice!(
+                        legacy_notices,
+                        "경고: 스타일링 대상 표를 찾지 못했습니다(1열 표는 건너뜀)"
+                    );
                     unapplied.push("--style-tables".to_string());
                 } else if changed == 0 {
-                    legacy_notice!("표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)");
+                    legacy_notice!(
+                        legacy_notices,
+                        "표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)"
+                    );
                 } else {
-                    legacy_notice!("표 스타일링: {changed}개");
+                    legacy_notice!(legacy_notices, "표 스타일링: {changed}개");
                     edits += changed;
                 }
             }
             EditOperation::SetTablePlacement { placement, table } => {
-                apply_table_placement_op(&mut doc, *placement, *table, &mut edits, &mut unapplied);
+                apply_table_placement_op(
+                    &mut doc,
+                    *placement,
+                    *table,
+                    &mut edits,
+                    &mut unapplied,
+                    legacy_notices,
+                );
             }
         }
         if let Some(policy) = policy {
@@ -2410,6 +2469,7 @@ fn execute_with_policy(
             &mut offsets,
             output_format,
             &plan.assets.context(),
+            legacy_notices,
         ) {
             // #531: the op that refused carries the classified refusal; the report keeps every
             // earlier op's outcome, and the error propagates unchanged.
@@ -4040,6 +4100,7 @@ fn apply_typed_operation(
     offsets: &mut IndexOffsets,
     output_format: OutputFormat,
     assets: &hwp_cli::insert_blocks::AssetContext,
+    legacy_notices: bool,
 ) -> anyhow::Result<()> {
     // One slot per `plan.typed_operations` entry (`preflight_addressed_ops`), consumed in
     // lockstep with this loop regardless of operation kind so the position alignment holds.
@@ -4065,7 +4126,7 @@ fn apply_typed_operation(
                 );
             }
             let id = hwp_convert::styles::edit::create_style(doc, request)?;
-            eprintln!("스타일 생성: {}", id.0);
+            legacy_notice!(legacy_notices, "스타일 생성: {}", id.0);
             *edits += 1;
         }
         TypedEditOperation::UpdateStyle { request } => {
@@ -4076,7 +4137,7 @@ fn apply_typed_operation(
                 );
             }
             if hwp_convert::styles::edit::update_style(doc, request)? {
-                eprintln!("스타일 갱신: {}", id.0);
+                legacy_notice!(legacy_notices, "스타일 갱신: {}", id.0);
                 *edits += 1;
             }
         }
@@ -4099,7 +4160,7 @@ fn apply_typed_operation(
                 &hwp_convert::styles::edit::StyleSelector::Id(id.0),
                 *clear_direct,
             )? {
-                eprintln!("스타일 적용: {} ({current_path})", id.0);
+                legacy_notice!(legacy_notices, "스타일 적용: {} ({current_path})", id.0);
                 *edits += 1;
             }
         }
@@ -4148,7 +4209,10 @@ fn apply_typed_operation(
                         unapplied
                             .push(format!("replace address={address} from={from:?} to={to:?}"));
                     } else {
-                        eprintln!("치환(범위): {address} {from:?} → {to:?} ({count}건)");
+                        legacy_notice!(
+                            legacy_notices,
+                            "치환(범위): {address} {from:?} → {to:?} ({count}건)"
+                        );
                         *edits += 1;
                     }
                 } else {
@@ -4165,7 +4229,10 @@ fn apply_typed_operation(
                             "replace address={current_path} from={from:?} to={to:?}"
                         ));
                     } else {
-                        eprintln!("치환(주소): {current_path} {from:?} → {to:?} ({count}건)");
+                        legacy_notice!(
+                            legacy_notices,
+                            "치환(주소): {current_path} {from:?} → {to:?} ({count}건)"
+                        );
                         *edits += 1;
                     }
                 }
@@ -4173,7 +4240,7 @@ fn apply_typed_operation(
                 let before = doc.clone();
                 let count =
                     hwp_convert::replace_text(doc, from, to, true).map_err(anyhow::Error::msg)?;
-                eprintln!("치환: {from:?} → {to:?} ({count}건)");
+                legacy_notice!(legacy_notices, "치환: {from:?} → {to:?} ({count}건)");
                 record_effect(&before, doc, replace_request(from, to), edits, unapplied);
             }
         }
@@ -4186,7 +4253,10 @@ fn apply_typed_operation(
             let before = doc.clone();
             hwp_convert::set_cell(doc, *table, *row, *col, text)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("셀 설정: 표{table} ({row},{col}) = {text:?}");
+            legacy_notice!(
+                legacy_notices,
+                "셀 설정: 표{table} ({row},{col}) = {text:?}"
+            );
             record_effect(
                 &before,
                 doc,
@@ -4211,9 +4281,12 @@ fn apply_typed_operation(
                 &resolved.text,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "양식 셀 설정: 표{} ({},{})",
-                resolved.candidate.table, resolved.candidate.row, resolved.candidate.col
+                resolved.candidate.table,
+                resolved.candidate.row,
+                resolved.candidate.col
             );
             record_effect(&before, doc, resolved.request, edits, unapplied);
         }
@@ -4223,7 +4296,10 @@ fn apply_typed_operation(
             value,
         } => {
             if hwp_convert::create_field(doc, anchor, name, value).map_err(anyhow::Error::msg)? {
-                eprintln!("누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}");
+                legacy_notice!(
+                    legacy_notices,
+                    "누름틀 생성: {anchor:?} 뒤에 이름={name:?} 값={value:?}"
+                );
                 *edits += 1;
             } else {
                 unapplied.push(format!("create_field anchor={anchor:?} name={name:?}"));
@@ -4231,7 +4307,7 @@ fn apply_typed_operation(
         }
         TypedEditOperation::CreateBookmark { anchor, name } => {
             if hwp_convert::create_bookmark(doc, anchor, name).map_err(anyhow::Error::msg)? {
-                eprintln!("책갈피 생성: {anchor:?} 뒤에 이름={name:?}");
+                legacy_notice!(legacy_notices, "책갈피 생성: {anchor:?} 뒤에 이름={name:?}");
                 *edits += 1;
             } else {
                 unapplied.push(format!("create_bookmark anchor={anchor:?} name={name:?}"));
@@ -4245,7 +4321,10 @@ fn apply_typed_operation(
             if hwp_convert::create_hyperlink(doc, anchor, url, display)
                 .map_err(anyhow::Error::msg)?
             {
-                eprintln!("하이퍼링크 생성: {anchor:?} 뒤에 표시={display:?} URL={url:?}");
+                legacy_notice!(
+                    legacy_notices,
+                    "하이퍼링크 생성: {anchor:?} 뒤에 표시={display:?} URL={url:?}"
+                );
                 *edits += 1;
             } else {
                 unapplied.push(format!("create_hyperlink anchor={anchor:?} url={url:?}"));
@@ -4261,7 +4340,7 @@ fn apply_typed_operation(
                 .unwrap_or(ImageSize::Natural);
             hwp_convert::insert_image(doc, anchor, path, size)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("이미지 삽입: {anchor:?} 뒤에 {path:?}");
+            legacy_notice!(legacy_notices, "이미지 삽입: {anchor:?} 뒤에 {path:?}");
             *edits += 1;
         }
         TypedEditOperation::Seal {
@@ -4272,7 +4351,7 @@ fn apply_typed_operation(
             let measure = seal_measurer(doc);
             hwp_convert::insert_seal(doc, anchor, path, *size_mm, measure)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("도장 날인: {anchor:?} 위에 {path:?}");
+            legacy_notice!(legacy_notices, "도장 날인: {anchor:?} 위에 {path:?}");
             *edits += 1;
         }
         TypedEditOperation::SetField { name, value } => {
@@ -4281,7 +4360,10 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("set_field name={name:?}"));
             } else {
-                eprintln!("필드 설정: {name:?} = {value:?} ({count}건)");
+                legacy_notice!(
+                    legacy_notices,
+                    "필드 설정: {name:?} = {value:?} ({count}건)"
+                );
                 record_effect(
                     &before,
                     doc,
@@ -4345,7 +4427,10 @@ fn apply_typed_operation(
                 }
                 hwp_convert::restyle_range_at(doc, &current_path, w_start, w_end, format)
                     .map_err(|error| anyhow::anyhow!(error))?;
-                eprintln!("글자 서식(주소): {current_path} [{w_start}, {w_end})");
+                legacy_notice!(
+                    legacy_notices,
+                    "글자 서식(주소): {current_path} [{w_start}, {w_end})"
+                );
                 *edits += 1;
             } else {
                 let before = doc.clone();
@@ -4353,7 +4438,7 @@ fn apply_typed_operation(
                 if count == 0 {
                     unapplied.push(format!("set_format pattern={pattern:?}"));
                 } else {
-                    eprintln!("글자 서식: {pattern:?} ({count}건)");
+                    legacy_notice!(legacy_notices, "글자 서식: {pattern:?} ({count}건)");
                     record_effect(
                         &before,
                         doc,
@@ -4374,7 +4459,7 @@ fn apply_typed_operation(
                     .expect("preflight_addressed_ops resolved every addressed set_align op");
                 let current_path = offsets.current_path(&target.path)?;
                 if hwp_convert::set_para_align_at(doc, &current_path, *align) {
-                    eprintln!("문단 정렬(주소): {current_path} = {align}");
+                    legacy_notice!(legacy_notices, "문단 정렬(주소): {current_path} = {align}");
                     *edits += 1;
                 } else {
                     unapplied.push(format!("set_align address={current_path} align={align}"));
@@ -4385,7 +4470,10 @@ fn apply_typed_operation(
                 if count == 0 {
                     unapplied.push(format!("set_align pattern={pattern:?}"));
                 } else {
-                    eprintln!("문단 정렬: {pattern:?} = {align} ({count}건)");
+                    legacy_notice!(
+                        legacy_notices,
+                        "문단 정렬: {pattern:?} = {align} ({count}건)"
+                    );
                     record_effect(
                         &before,
                         doc,
@@ -4422,7 +4510,8 @@ fn apply_typed_operation(
                     .last_mut()
                     .expect("preflight paragraph path") += 1;
             }
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "블록 삽입: {count}개 문단 (missing_style={})",
                 request.missing_style.as_str()
             );
@@ -4465,17 +4554,27 @@ fn apply_typed_operation(
                             .map_err(|error| anyhow::anyhow!(error))?;
                     }
                 }
-                eprintln!("문단 삽입(주소): {current_path} before={before} text={text:?}");
+                legacy_notice!(
+                    legacy_notices,
+                    "문단 삽입(주소): {current_path} before={before} text={text:?}"
+                );
                 offsets.record_insert(&new_path);
                 *edits += 1;
             } else {
                 match hwp_convert::insert_paragraph_checked(doc, anchor, text, *before) {
                     Ok(true) => {
-                        eprintln!("문단 삽입: {anchor:?}, before={before}, text={text:?}");
+                        legacy_notice!(
+                            legacy_notices,
+                            "문단 삽입: {anchor:?}, before={before}, text={text:?}"
+                        );
                         *edits += 1;
                     }
                     Ok(false) => {
-                        eprintln!("{}", paragraph_miss_message(doc, anchor, "앵커"));
+                        legacy_notice!(
+                            legacy_notices,
+                            "{}",
+                            paragraph_miss_message(doc, anchor, "앵커")
+                        );
                         unapplied.push(format!("insert_para anchor={anchor:?}"));
                     }
                     Err(error) => return Err(anyhow::anyhow!(error)),
@@ -4489,19 +4588,20 @@ fn apply_typed_operation(
                 let current_path = offsets.current_path(&target.path)?;
                 hwp_convert::delete_paragraph_at(doc, &current_path)
                     .map_err(|error| anyhow::anyhow!(error))?;
-                eprintln!("문단 삭제(주소): {current_path}");
+                legacy_notice!(legacy_notices, "문단 삭제(주소): {current_path}");
                 offsets.record_delete(&current_path);
                 *edits += 1;
             } else {
                 let count = hwp_convert::delete_paragraph(doc, matching);
                 if count == 0 {
-                    eprintln!(
+                    legacy_notice!(
+                        legacy_notices,
                         "{}",
                         paragraph_miss_message(doc, matching, "삭제 대상 문단")
                     );
                     unapplied.push(format!("delete_para matching={matching:?}"));
                 } else {
-                    eprintln!("문단 삭제: {matching:?} ({count}건)");
+                    legacy_notice!(legacy_notices, "문단 삭제: {matching:?} ({count}건)");
                     *edits += count;
                 }
             }
@@ -4520,7 +4620,10 @@ fn apply_typed_operation(
             };
             hwp_convert::move_paragraph(doc, &from_current, &to_list, to_index)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("문단 이동(주소): {from_current} → {to_list} index={to_index}");
+            legacy_notice!(
+                legacy_notices,
+                "문단 이동(주소): {from_current} → {to_list} index={to_index}"
+            );
             offsets.record_move(&from_current, &to_list, to_index);
             *edits += 1;
         }
@@ -4530,7 +4633,10 @@ fn apply_typed_operation(
             let current_path = offsets.current_path(&target.path)?;
             let new_level = hwp_convert::shift_head_level_at(doc, &current_path, 1)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("문단 들여쓰기(주소): {current_path} → 수준 {new_level}");
+            legacy_notice!(
+                legacy_notices,
+                "문단 들여쓰기(주소): {current_path} → 수준 {new_level}"
+            );
             *edits += 1;
         }
         TypedEditOperation::OutdentPara { .. } => {
@@ -4539,7 +4645,10 @@ fn apply_typed_operation(
             let current_path = offsets.current_path(&target.path)?;
             let new_level = hwp_convert::shift_head_level_at(doc, &current_path, -1)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("문단 내어쓰기(주소): {current_path} → 수준 {new_level}");
+            legacy_notice!(
+                legacy_notices,
+                "문단 내어쓰기(주소): {current_path} → 수준 {new_level}"
+            );
             *edits += 1;
         }
         TypedEditOperation::KeepTogether {
@@ -4566,7 +4675,8 @@ fn apply_typed_operation(
             let current_path = offsets.current_path(&target.path)?;
             let changed = hwp_convert::set_break_before_at(doc, &current_path, *on)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "쪽 나눔(주소): {current_path} → {}{}",
                 if *on { "켬" } else { "끔" },
                 if changed { "" } else { " (이미 적용됨)" }
@@ -4587,7 +4697,8 @@ fn apply_typed_operation(
             let changed =
                 hwp_convert::set_indent_level_at(doc, &current_path, *level, *step, *hanging)
                     .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "들여쓰기 수준(주소): {current_path} → {level}{}",
                 if changed { "" } else { " (이미 적용됨)" }
             );
@@ -4603,7 +4714,8 @@ fn apply_typed_operation(
         } => {
             hwp_convert::add_rows_at(doc, *table, *at, *count, *template_row)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "표 행 추가: 표{table} 위치={} 개수={count} 템플릿={}",
                 fmt_at(*at),
                 fmt_at(*template_row)
@@ -4613,7 +4725,8 @@ fn apply_typed_operation(
         TypedEditOperation::AddCol { table, at, count } => {
             hwp_convert::add_table_columns(doc, *table, *at, *count)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "표 열 추가: 표{table} 위치={} 개수={count} (전체 폭 유지)",
                 fmt_at(*at)
             );
@@ -4622,13 +4735,13 @@ fn apply_typed_operation(
         TypedEditOperation::DeleteRow { table, row } => {
             hwp_convert::delete_table_row(doc, *table, *row)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("표 행 삭제: 표{table} 행{row}");
+            legacy_notice!(legacy_notices, "표 행 삭제: 표{table} 행{row}");
             *edits += 1;
         }
         TypedEditOperation::DeleteCol { table, col } => {
             hwp_convert::delete_table_column(doc, *table, *col)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("표 열 삭제: 표{table} 열{col}");
+            legacy_notice!(legacy_notices, "표 열 삭제: 표{table} 열{col}");
             *edits += 1;
         }
         TypedEditOperation::MergeCells {
@@ -4640,18 +4753,19 @@ fn apply_typed_operation(
         } => {
             hwp_convert::merge_cells(doc, *table, *r1, *c1, *r2, *c2)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("셀 병합: 표{table} ({r1},{c1})-({r2},{c2})");
+            legacy_notice!(legacy_notices, "셀 병합: 표{table} ({r1},{c1})-({r2},{c2})");
             *edits += 1;
         }
         TypedEditOperation::SplitCell { table, row, col } => {
             hwp_convert::split_cell(doc, *table, *row, *col)
                 .map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!("셀 분할: 표{table} ({row},{col})");
+            legacy_notice!(legacy_notices, "셀 분할: 표{table} ({row},{col})");
             *edits += 1;
         }
         TypedEditOperation::AddTable { anchor, rows } => {
             hwp_convert::add_table(doc, anchor, rows).map_err(|error| anyhow::anyhow!(error))?;
-            eprintln!(
+            legacy_notice!(
+                legacy_notices,
                 "표 삽입: {anchor:?} 뒤 ({}x{})",
                 rows.len(),
                 rows.first().map_or(0, Vec::len)
@@ -4669,7 +4783,10 @@ fn apply_typed_operation(
                 hwp_convert::CloneTextMode::Blank => "blank",
                 hwp_convert::CloneTextMode::Keep => "keep",
             };
-            eprintln!("표 복제: 표{source_table} → {anchor:?} 뒤 ({mode})");
+            legacy_notice!(
+                legacy_notices,
+                "표 복제: 표{source_table} → {anchor:?} 뒤 ({mode})"
+            );
             *edits += 1;
         }
         TypedEditOperation::SetPara {
@@ -4682,7 +4799,7 @@ fn apply_typed_operation(
                     .expect("preflight_addressed_ops resolved every addressed set_para op");
                 let current_path = offsets.current_path(&target.path)?;
                 if hwp_convert::apply_para_props_at(doc, &current_path, props) {
-                    eprintln!("문단 모양(주소): {current_path}");
+                    legacy_notice!(legacy_notices, "문단 모양(주소): {current_path}");
                     *edits += 1;
                 } else {
                     unapplied.push(format!("set_para address={current_path}"));
@@ -4693,7 +4810,7 @@ fn apply_typed_operation(
                 if count == 0 {
                     unapplied.push(format!("set_para pattern={pattern:?}"));
                 } else {
-                    eprintln!("문단 모양: {pattern:?} ({count}건)");
+                    legacy_notice!(legacy_notices, "문단 모양: {pattern:?} ({count}건)");
                     record_effect(
                         &before,
                         doc,
@@ -4716,7 +4833,10 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("set_cell_para table={table} row={row} col={col}"));
             } else {
-                eprintln!("셀 문단 모양: 표{table} ({row},{col}) ({count}건)");
+                legacy_notice!(
+                    legacy_notices,
+                    "셀 문단 모양: 표{table} ({row},{col}) ({count}건)"
+                );
                 record_effect(
                     &before,
                     doc,
@@ -4732,7 +4852,7 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push("set_page".to_string());
             } else {
-                eprintln!("페이지 설정: {count}구역");
+                legacy_notice!(legacy_notices, "페이지 설정: {count}구역");
                 record_effect(&before, doc, "set_page".to_string(), edits, unapplied);
             }
         }
@@ -4742,7 +4862,7 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("delete_image anchor={anchor:?}"));
             } else {
-                eprintln!("그림 삭제: {anchor:?} ({count}건)");
+                legacy_notice!(legacy_notices, "그림 삭제: {anchor:?} ({count}건)");
                 *edits += count;
             }
         }
@@ -4758,7 +4878,10 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("delete_table index={index:?} anchor={anchor:?}"));
             } else {
-                eprintln!("표 삭제: index={index:?} anchor={anchor:?} ({count}건)");
+                legacy_notice!(
+                    legacy_notices,
+                    "표 삭제: index={index:?} anchor={anchor:?} ({count}건)"
+                );
                 *edits += count;
             }
         }
@@ -4768,7 +4891,7 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("delete_field name={name:?}"));
             } else {
-                eprintln!("필드 삭제: {name:?} ({count}건)");
+                legacy_notice!(legacy_notices, "필드 삭제: {name:?} ({count}건)");
                 *edits += count;
             }
         }
@@ -4778,7 +4901,7 @@ fn apply_typed_operation(
             if count == 0 {
                 unapplied.push(format!("delete_bookmark name={name:?}"));
             } else {
-                eprintln!("책갈피 삭제: {name:?} ({count}건)");
+                legacy_notice!(legacy_notices, "책갈피 삭제: {name:?} ({count}건)");
                 *edits += count;
             }
         }
@@ -4792,7 +4915,7 @@ fn apply_typed_operation(
             let number =
                 hwp_convert::edit::add_memo(doc, *section, anchor, author, *created_filetime, body)
                     .map_err(anyhow::Error::msg)?;
-            eprintln!("메모 추가: {number}");
+            legacy_notice!(legacy_notices, "메모 추가: {number}");
             *edits += 1;
         }
         TypedEditOperation::SetMemoText {
@@ -4802,12 +4925,12 @@ fn apply_typed_operation(
         } => {
             hwp_convert::edit::set_memo_text(doc, *section, *number, body)
                 .map_err(anyhow::Error::msg)?;
-            eprintln!("메모 본문 수정: {number}");
+            legacy_notice!(legacy_notices, "메모 본문 수정: {number}");
             *edits += 1;
         }
         TypedEditOperation::RemoveMemo { section, number } => {
             hwp_convert::edit::remove_memo(doc, *section, *number).map_err(anyhow::Error::msg)?;
-            eprintln!("메모 삭제: {number}");
+            legacy_notice!(legacy_notices, "메모 삭제: {number}");
             *edits += 1;
         }
         TypedEditOperation::StyleTables { preset: _ } => {
@@ -4816,14 +4939,17 @@ fn apply_typed_operation(
             if eligible == 0 {
                 unapplied.push("style_tables".to_string());
             } else if changed == 0 {
-                eprintln!("표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)");
+                legacy_notice!(
+                    legacy_notices,
+                    "표 스타일링: 이미 적용되어 있습니다({eligible}개 확인)"
+                );
             } else {
-                eprintln!("표 스타일링: {changed}개");
+                legacy_notice!(legacy_notices, "표 스타일링: {changed}개");
                 *edits += changed;
             }
         }
         TypedEditOperation::SetTablePlacement { placement, table } => {
-            apply_table_placement_op(doc, *placement, *table, edits, unapplied);
+            apply_table_placement_op(doc, *placement, *table, edits, unapplied, legacy_notices);
         }
     }
     Ok(())
@@ -4837,6 +4963,7 @@ fn apply_table_placement_op(
     table: Option<usize>,
     edits: &mut usize,
     unapplied: &mut Vec<String>,
+    legacy_notices: bool,
 ) {
     let name = match placement {
         hwp_convert::TablePlacement::Inline => "inline",
@@ -4844,14 +4971,17 @@ fn apply_table_placement_op(
     };
     match hwp_convert::set_table_placement(doc, table, placement) {
         None => {
-            eprintln!("경고: 배치를 바꿀 표를 찾지 못했습니다 (table={table:?})");
+            legacy_notice!(
+                legacy_notices,
+                "경고: 배치를 바꿀 표를 찾지 못했습니다 (table={table:?})"
+            );
             unapplied.push(format!(
                 "set_table_placement placement={name} table={table:?}"
             ));
         }
-        Some(0) => eprintln!("표 배치({name}): 이미 적용되어 있습니다"),
+        Some(0) => legacy_notice!(legacy_notices, "표 배치({name}): 이미 적용되어 있습니다"),
         Some(changed) => {
-            eprintln!("표 배치({name}): {changed}개");
+            legacy_notice!(legacy_notices, "표 배치({name}): {changed}개");
             *edits += changed;
         }
     }
