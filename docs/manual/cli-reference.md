@@ -252,7 +252,7 @@ Compare a render against a Hancom reference PNG (offset and pixel difference)
 
 ## `ahwp compare`
 
-Report text and structural differences between two documents, leaving both untouched (not `diff`, which compares a render against a Hancom reference PNG). Exit codes: 0 identical, 1 differences found or comparison failed, 2 usage error
+Report text and structural differences between two documents, leaving both untouched (not `diff`, which compares a render against a Hancom reference PNG). Exit codes follow diff(1): 0 identical, 1 differences found, 2 the run failed
 
 **Usage:** `ahwp compare [OPTIONS] <A> <B>`
 
