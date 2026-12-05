@@ -238,7 +238,10 @@ struct Span {
 
 impl Span {
     fn source_start(&self, page: usize, start: usize) -> usize {
-        match self.marker_ends.binary_search_by_key(&page, |&(page, _)| page) {
+        match self
+            .marker_ends
+            .binary_search_by_key(&page, |&(page, _)| page)
+        {
             Ok(index) => start.max(self.marker_ends[index].1),
             Err(_) => start,
         }
@@ -927,9 +930,11 @@ impl SegmentRecorder {
             {
                 open.start_item += count;
             }
-            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, index)| {
-                *p == page && (*index > at || (nested && *index == at))
-            }) {
+            if let Some((_, index)) = open
+                .marker_ends
+                .last_mut()
+                .filter(|(p, index)| *p == page && (*index > at || (nested && *index == at)))
+            {
                 *index += count;
             }
         }
@@ -939,9 +944,11 @@ impl SegmentRecorder {
             if span.start_page == page && span.start_item >= at {
                 span.start_item += count;
             }
-            if let Some((_, index)) = span.marker_ends.last_mut().filter(|(p, index)| {
-                *p == page && *index >= at
-            }) {
+            if let Some((_, index)) = span
+                .marker_ends
+                .last_mut()
+                .filter(|(p, index)| *p == page && *index >= at)
+            {
                 *index += count;
             }
             if span.end_page == page && span.end_item > at {
@@ -2319,7 +2326,9 @@ mod tests {
         let map = rec.finish();
         let rows = rows_of(&map, kind::PARA);
         assert_eq!(
-            rows.iter().map(|row| (row.page, row.chars)).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|row| (row.page, row.chars))
+                .collect::<Vec<_>>(),
             vec![
                 (0, Some(CharRange { start: 0, end: 3 })),
                 (1, Some(CharRange { start: 3, end: 6 })),
