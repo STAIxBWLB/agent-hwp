@@ -1,7 +1,7 @@
-//! PNG 백엔드 — tiny-skia 래스터화.
+//! PNG backend: tiny-skia rasterization.
 //!
-//! 글리프 윤곽선을 ttf-parser(rustybuzz 재수출)로 추출해 tiny-skia
-//! Path로 채운다. 합성 굵게 = fill+stroke, 합성 기울임 = skew 변환.
+//! Glyph outlines are extracted with ttf-parser (re-exported by rustybuzz) and filled as tiny-skia
+//! paths. Synthetic bold = fill+stroke, synthetic italic = a skew transform.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -19,7 +19,7 @@ use crate::display::{DisplayList, Fill, Gradient, Item, PageList, PathCmd, path_
 use crate::error::RenderError;
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
-/// 기울임 시뮬레이션 각도의 탄젠트 (≈12°).
+/// Tangent of the simulated italic angle (about 12°).
 const ITALIC_SKEW: f32 = 0.2126;
 const MAX_RASTER_DIMENSION: u32 = 16_384;
 const MAX_RASTER_PIXELS: u64 = 32 * 1024 * 1024;
@@ -36,10 +36,11 @@ pub fn render_png(list: &DisplayList, dpi: f32) -> Result<Vec<Pixmap>, RenderErr
     render_png_pages_with_issues(list, dpi, None, &mut issues)
 }
 
-/// 선택한 1-기반 페이지 번호만 래스터화한다. `None`이면 전체 페이지.
+/// Rasterizes only the selected 1-based page numbers. `None` means every page.
 ///
-/// 레이아웃은 전체 문서 구조를 확인하지만 Pixmap은 선택된 페이지만 만들며, 선택 집합의
-/// 총 픽셀 수도 제한해 긴 문서가 페이지별 상한을 우회해 메모리를 소진하지 못하게 한다.
+/// Layout still sees the whole document structure, but Pixmaps are made only for the selected
+/// pages, and the total pixel count of the selection is capped so a long document cannot bypass the
+/// per-page limit and exhaust memory.
 pub fn render_png_pages(
     list: &DisplayList,
     dpi: f32,
@@ -196,7 +197,7 @@ fn render_page(
                     }
                     None => {
                         issues.push(RenderIssueCode::ImageDecodePlaceholder, b"png");
-                        // 디코드 실패: 자홍색 placeholder (조용한 누락 금지)
+                        // Decode failure: a magenta placeholder (never drop silently)
                         if let Some(rect) = tiny_skia::Rect::from_xywh(
                             *x * px_scale,
                             *y * px_scale,
@@ -215,7 +216,7 @@ fn render_page(
                     Ok(f) => f,
                     Err(_) => continue,
                 };
-                // 글자 음영(배경 하이라이트) — 글리프 뒤에 사각형.
+                // Character shading (background highlight): a rectangle behind the glyphs.
                 if run.shade_color != 0xFFFF_FFFF
                     && let Some(rect) = tiny_skia::Rect::from_xywh(
                         *x * px_scale,
@@ -229,12 +230,13 @@ fn render_page(
                     sp.set_color_rgba8(sr, sg, sb, 255);
                     pixmap.fill_rect(rect, &sp, Transform::identity(), None);
                 }
-                // 그림자 — 본문 전에 오프셋 복사.
+                // Shadow: an offset copy drawn before the body.
                 if let Some(sc) = run.shadow {
                     let (dx, dy) = run.shadow_offset();
                     draw_glyph_run(&mut pixmap, &face, run, *x, *y, px_scale, sc, dx, dy);
                 }
-                // 양각/음각 — 흰 하이라이트 사본 오프셋(양각=좌상, 음각=우하).
+                // Emboss/engrave: an offset white highlight copy (emboss = top left, engrave =
+                // bottom right).
                 if run.emboss || run.engrave {
                     let d = run.size_pt * 0.05 * if run.emboss { -1.0 } else { 1.0 };
                     draw_glyph_run(&mut pixmap, &face, run, *x, *y, px_scale, 0x00FF_FFFF, d, d);
@@ -348,7 +350,8 @@ fn render_page(
     Ok(pixmap)
 }
 
-/// 그러데이션 → tiny-skia 셰이더. 경로 bbox(pt) 기준, transform=px_scale로 device 정합.
+/// Gradient to tiny-skia shader. Relative to the path bbox (pt), with transform=px_scale to align
+/// with the device.
 fn gradient_shader(g: &Gradient, cmds: &[PathCmd], px_scale: f32) -> Option<Shader<'static>> {
     let (x0, y0, x1, y1) = path_bbox(cmds);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -607,8 +610,8 @@ fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// 글리프 런 하나를 (x, y) 베이스라인에 그린다. (dx, dy) 평행이동(그림자용),
-/// color로 채운다. bold/italic/장평/글리프 y_offset(첨자) 반영.
+/// Draws one glyph run at baseline (x, y), translated by (dx, dy) (for shadows) and filled with
+/// color. Applies bold, italic, character width ratio and glyph y_offset (sub/superscript).
 #[allow(clippy::too_many_arguments)]
 fn draw_glyph_run(
     pixmap: &mut Pixmap,
@@ -635,7 +638,7 @@ fn draw_glyph_run(
             .is_some()
             && let Some(path) = builder.path.finish()
         {
-            // 크기 스케일·y뒤집기(폰트 y-up)·장평·기울임·베이스라인 이동·DPI 스케일
+            // Size scale, y flip (font y-up), width ratio, italic, baseline shift, DPI scale
             let mut t = Transform::from_scale(glyph_scale * run.x_scale, -glyph_scale);
             if run.italic {
                 t = t.post_concat(Transform::from_skew(-ITALIC_SKEW, 0.0));
@@ -643,7 +646,7 @@ fn draw_glyph_run(
             t = t.post_translate(pen_x + glyph.x_offset + dx, y - glyph.y_offset + dy);
             t = t.post_scale(px_scale, px_scale);
             if run.outline {
-                // 외곽선: 채움 없이 윤곽선만(빈 글자).
+                // Outline: the contour only, no fill (hollow glyphs).
                 let stroke = Stroke {
                     width: run.size_pt * 0.025 / glyph_scale,
                     ..Stroke::default()
@@ -652,7 +655,8 @@ fn draw_glyph_run(
             } else {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, t, None);
                 if run.bold {
-                    // 합성 굵게 4.5% (한컴 굵게 대조 보정 — pdf.rs BOLD_STROKE와 동일)
+                    // Synthetic bold 4.5% (calibrated against Hancom bold, same as pdf.rs
+                    // BOLD_STROKE)
                     let stroke = Stroke {
                         width: run.size_pt * 0.045 / glyph_scale,
                         ..Stroke::default()
@@ -665,7 +669,7 @@ fn draw_glyph_run(
     }
 }
 
-/// COLORREF(0x00BBGGRR) → (r, g, b). 0xFFFFFFFF(없음)는 검정 취급.
+/// COLORREF(0x00BBGGRR) to (r, g, b). 0xFFFFFFFF (none) is treated as black.
 fn colorref_rgb(c: u32) -> (u8, u8, u8) {
     if c == 0xFFFF_FFFF {
         return (0, 0, 0);

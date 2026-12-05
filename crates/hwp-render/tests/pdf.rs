@@ -1,8 +1,8 @@
-//! PDF 백엔드 스모크 테스트.
+//! PDF backend smoke tests.
 //!
-//! 폰트 가용성에 의존하지 않는 구조 불변식만 검증한다: 유효한 PDF 헤더/트레일러,
-//! 페이지 수, 임베드 CID 폰트 + Identity-H + ToUnicode 존재.
-//! 시각 충실도(PDF→PNG vs PNG 백엔드)는 README의 pdftoppm 교차검증으로 확인한다.
+//! Checks only structural invariants that do not depend on font availability: a valid PDF header
+//! and trailer, the page count, and the presence of an embedded CID font, Identity-H and ToUnicode.
+//! Visual fidelity (PDF to PNG vs the PNG backend) is checked by the README's pdftoppm cross-check.
 
 use std::path::PathBuf;
 
@@ -28,7 +28,7 @@ fn load_or_skip(rel: &str) -> Option<hwp_model::Document> {
     Some(hwp5::read_document(&p).unwrap().document)
 }
 
-/// PDF 바이트 안에서 부분 바이트열 출현 횟수.
+/// Occurrences of a byte substring inside the PDF bytes.
 fn count(haystack: &[u8], needle: &[u8]) -> usize {
     if needle.is_empty() || haystack.len() < needle.len() {
         return 0;
@@ -62,7 +62,7 @@ fn 유효한_pdf_구조() {
     );
     assert!(pdf.len() > 1000, "PDF가 너무 작음: {} bytes", pdf.len());
 
-    // 임베드 검색 가능 텍스트의 증거.
+    // Evidence of embedded searchable text.
     assert!(count(pdf, b"/Identity-H") >= 1, "Identity-H 인코딩 없음");
     assert!(
         count(pdf, b"/CIDFontType2") + count(pdf, b"/CIDFontType0") >= 1,
@@ -88,7 +88,7 @@ fn 페이지_수_일치() {
     assert!(total > 1, "멀티페이지 문서여야 함: {total}쪽");
 
     let out = render_document_pdf(&doc, &opts, None).unwrap();
-    // 페이지 트리 1개(/Type /Pages) + 페이지 N개(/Type /Page) = "/Type /Page" N+1회.
+    // One page tree (/Type /Pages) + N pages (/Type /Page) = "/Type /Page" N+1 times.
     let page_markers = count(&out.data, b"/Type /Page");
     assert_eq!(
         page_markers,
@@ -108,13 +108,13 @@ fn 페이지_선택() {
     assert!(total >= 3);
 
     let out = render_document_pdf(&doc, &opts, Some(&[1, 2])).unwrap();
-    // 선택한 2쪽 + 페이지 트리 1개.
+    // The 2 selected pages + one page tree.
     assert_eq!(count(&out.data, b"/Type /Page"), 3);
 }
 
 #[test]
 fn 표_문서_렌더() {
-    // 표(선·셀 채움·텍스트)를 포함해도 유효한 PDF가 나와야 한다.
+    // Including a table (lines, cell fills, text) must still give a valid PDF.
     let Some(doc) = load_or_skip("hwp5/work_report.hwp") else {
         return;
     };
@@ -129,9 +129,9 @@ fn 빈_문서_렌더() {
         return;
     };
     let out = render_document_pdf(&doc, &RenderOptions::default(), None).unwrap();
-    // 텍스트가 없어도 유효한 1쪽 PDF.
+    // A valid one-page PDF even with no text.
     assert!(out.data.starts_with(b"%PDF-"));
-    assert_eq!(count(&out.data, b"/Type /Page"), 2); // 페이지 1 + 트리 1
+    assert_eq!(count(&out.data, b"/Type /Page"), 2); // page 1 + tree 1
 }
 
 #[test]
