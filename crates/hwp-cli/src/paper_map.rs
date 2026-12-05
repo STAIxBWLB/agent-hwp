@@ -375,15 +375,16 @@ fn find_body(doc: &Document, roles: &BTreeMap<PaperRole, RoleProposal>) -> Optio
             + 1;
         if range.is_some()
             || paras[start..end_exclusive].iter().any(|para| {
-                // Object-only anchors between recognized body paragraphs may
-                // use the template's generic style. Unknown text still makes
-                // the replacement range ambiguous.
+                // Spacers and layout-only anchors may use the generic style.
+                // Unknown text still makes the replacement range ambiguous.
                 !has_body_style(para)
                     && !(para.own_text().trim().is_empty()
-                        && !para.controls.is_empty()
                         && para.controls.iter().all(|control| {
-                            matches!(control, Control::Table(_) | Control::Picture(_))
-                                || matches!(control, Control::Generic(generic) if &generic.ctrl_id == b"eqed")
+                            matches!(
+                                control,
+                                Control::Table(_) | Control::Picture(_) | Control::SectionDef(_)
+                            ) || matches!(control, Control::Generic(generic)
+                                if matches!(&generic.ctrl_id, b"eqed" | b"cold" | b"secd"))
                         }))
             })
         {

@@ -397,3 +397,77 @@ fn paper_inspect_missing_template_names_the_path_and_next_step() {
     );
     assert!(stderr.contains("양식 경로와 읽기 권한을 확인"), "{stderr}");
 }
+
+#[test]
+fn paper_inspect_keeps_blank_and_layout_only_paragraphs_in_the_body_range() {
+    let mut original = sample_template();
+    let cold = original.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find(|control| matches!(control, Control::Generic(generic) if &generic.ctrl_id == b"cold"))
+        .expect("column definition")
+        .clone();
+    let secd = Control::SectionDef(hwp_model::SectionDef {
+        data: Vec::new(),
+        page: None,
+        extras: Vec::new(),
+        secpr_raw_children: Vec::new(),
+        footnote_shape_raw: None,
+        endnote_shape_raw: None,
+        page_border_fills_raw: Vec::new(),
+    });
+
+    for controls in [vec![], vec![cold.clone()], vec![secd.clone()]] {
+        let mut doc = original.clone();
+        doc.sections[0].paragraphs.insert(
+            12,
+            Paragraph {
+                controls,
+                ..Default::default()
+            },
+        );
+        let map = paper_map::inspect(&doc, "0".repeat(64));
+        assert_eq!(
+            map.sample_body,
+            Some(paper_map::BodyRange {
+                section: 0,
+                start: 11,
+                end_exclusive: 23
+            })
+        );
+
+        doc.sections[0].paragraphs[12]
+            .chars
+            .push(HwpChar::Text('X'));
+        assert!(
+            paper_map::inspect(&doc, "0".repeat(64))
+                .sample_body
+                .is_none()
+        );
+    }
+    let another_body_para = original.sections[0].paragraphs[11].clone();
+    original.sections.push(hwp_model::Section {
+        paragraphs: vec![another_body_para],
+        ..Default::default()
+    });
+    assert!(
+        paper_map::inspect(&original, "0".repeat(64))
+            .sample_body
+            .is_none()
+    );
+}
+
+#[test]
+fn paper_inspect_wrong_format_names_the_template_instead_of_its_snapshot() {
+    let input = temp_path::TempPath::new("ahwp-paper", "wrong-format.hwp");
+    std::fs::write(&input, b"not a journal template").unwrap();
+    let output = run_inspect(&input, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains(&*input.to_string_lossy()), "{stderr}");
+    assert!(
+        stderr.contains("HWP 5.0(.hwp) 또는 HWPX(.hwpx)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("input.snapshot"), "{stderr}");
+}

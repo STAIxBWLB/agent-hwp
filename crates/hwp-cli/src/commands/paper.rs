@@ -14,7 +14,7 @@ pub(crate) fn run_inspect(
     destination: Option<&Path>,
     json: bool,
 ) -> anyhow::Result<()> {
-    let template = fs::canonicalize(template).with_context(|| {
+    let source = fs::canonicalize(template).with_context(|| {
         format!(
             "파일을 열 수 없습니다: {}. 양식 경로와 읽기 권한을 확인한 뒤 다시 실행하세요",
             template.display()
@@ -22,12 +22,12 @@ pub(crate) fn run_inspect(
     })?;
     let map = if let Some(destination) = destination {
         let (_, map) = output::write_snapshot_output_set(
-            &template,
+            &source,
             &[],
             u64::MAX,
             &[(destination.to_owned(), true)],
             |snapshot, stages, hash| {
-                let map = inspect_snapshot(snapshot, hash)?;
+                let map = inspect_snapshot(snapshot, hash, template)?;
                 let mut file = fs::File::create(&stages[0])?;
                 write_json(&mut file, &map)?;
                 Ok(map)
@@ -35,7 +35,9 @@ pub(crate) fn run_inspect(
         )?;
         map
     } else {
-        output::read_private_input_snapshot(&template, inspect_snapshot)?
+        output::read_private_input_snapshot(&source, |snapshot, hash| {
+            inspect_snapshot(snapshot, hash, template)
+        })?
     };
 
     if json {
@@ -66,10 +68,16 @@ pub(crate) fn run_inspect(
     Ok(())
 }
 
-fn inspect_snapshot(snapshot: &Path, hash: &str) -> anyhow::Result<PaperMap> {
-    // The transaction provides a private, extension-neutral copy, so the
-    // loader selects the parser by the original bytes rather than "./*.json".
-    let document = cat::load_document(snapshot)?;
+fn inspect_snapshot(snapshot: &Path, hash: &str, template: &Path) -> anyhow::Result<PaperMap> {
+    // The extension-neutral snapshot allows format detection from the bytes.
+    // Any failure must describe the user's template rather than its private copy.
+    let document = cat::load_document(snapshot).map_err(|error| {
+        let template = template.to_string_lossy();
+        let cause = format!("{error:#}").replace(snapshot.to_string_lossy().as_ref(), &template);
+        anyhow::anyhow!(
+            "논문 양식을 읽을 수 없습니다: {template}. {cause}. HWP 5.0(.hwp) 또는 HWPX(.hwpx) 파일을 지정하세요"
+        )
+    })?;
     Ok(paper_map::inspect(&document, hash.to_owned()))
 }
 
