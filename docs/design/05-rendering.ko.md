@@ -88,7 +88,7 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 6. **쪽 분할**(본문 흐름에서만, `TableSplitCtx` 경유; 셀/글상자 안 중첩 표는 나누지 않음): 표가 `body_bottom`을 넘으면 `Table::page_break_policy()`(`attr` bits 0-1)로 결정. NONE이면 통째로 다음 쪽으로(04 §6.1 불변식), 한 쪽보다 클 때만 행 분할로 폴백. TABLE/CELL은 행 경계에서 나눔. 셀 내부 분할은 TABLE 정책만 미지원이고, CELL은 한 쪽보다 큰 단일 행을 기존 cached line 경계에서 이어 그림(soft `v_pos` 채움, 행 단위 빈 continuation fragment, span 인지 채움, 쪽 하단 sliver 봉인 — 계약은 21-pdf-parity §6). 안전하지 않은 cache나 단편화된 행과 교차하는 row-span은 `table_cell_fragmentation_incomplete`로 보고하고, 새 쪽에도 안 들어가는 묶음은 넘치며 `TableRowTooTallClipped` 보고. `treat_as_char` 표는 "한 글자"라 나누지 않음(GE-8). 분할마다 표준 쪽 마감 순서(노트 → 가구 → `push_page_checked` → 흐름 상태 리셋)를 거치므로 다음 문단의 한글 경계 플래그가 흡수돼 이중 분할되지 않는다. `repeat_header()`면 선두의 "모든 셀이 `Cell::is_header()`(`list_attr` bit18)"인 행들을 이어지는 쪽 `body_top`에 다시 그린다. `row_span`이 가로지르는 후보 경계는 제외하므로 병합 셀은 절단되지 않고 하나의 분할 불가 행 묶음으로 이동한다. 이 묶음이 한 쪽보다 크면 `TableRowTooTallClipped`로 보고한다. 방출되는 모든 조각은 셀의 4변 테두리를 그대로 갖는다: 한글은 각 쪽의 조각을 자기 가로선으로 닫아 분할된 행이 경계 양쪽에서 닫힌 상자로 보인다(오라클 실측 — 우리가 긋지 않던 자리에 쪽 하단과 연속 상단 모두 전폭 가로선이 있다). 세로정렬과 대각선은 여전히 셀 전체의 속성이라 조각이 셀 전체일 때만, 또는 첫 조각에만 적용한다.
 
 #689에서 실측한 떠 있는 1행 1셀 CELL 표는 한 쪽보다 높은 행에 저장 줄 캐시가 없어도
-분할한다. 위쪽 정렬 셀에는 한 줄 문단과 주석 앵커가 올 수 있다. 분할 판정과 그리기는
+분할한다. 위쪽 정렬 셀에는 목록 마커가 없는 한 줄 문단과 주석 앵커가 올 수 있다. 분할 판정과 그리기는
 한컴 재저장본에서 확인한 셀 문단 간격을 포함한 임시 줄 좌표를 함께 쓴다. 원본 문서와
 파일에 저장하는 줄 캐시는 바뀌지 않는다. 실측 근거는 [07](07-hangul-compat-rules.ko.md)을 참고한다.
 

@@ -200,8 +200,8 @@ After the paragraph, `layout_para_objects` places tables, images, text boxes, sh
    the whole cell, or on its first fragment respectively.
 
 For the floating, one-row, one-cell CELL case measured in #689, an over-height row can also
-split without saved line caches. The top-aligned cell holds single-line text paragraphs and
-may contain note anchors. The fragment planner and painter share the temporary line geometry,
+split without saved line caches. The top-aligned cell holds single-line text paragraphs without list markers
+and may contain note anchors. The fragment planner and painter share the temporary line geometry,
 including the paragraph spacing measured in Hancom's cell resaves. The source document and
 serialized line caches are untouched. See the #689 evidence in [07](07-hangul-compat-rules.md#render-only-cacheless-cell-breaks-689).
 

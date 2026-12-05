@@ -7119,6 +7119,10 @@ fn cacheless_cell_fragment_lines(
     };
     for para in paragraphs {
         let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+        // Plain line synthesis does not reserve the painted list marker's advance.
+        if shape.is_some_and(|shape| shape.head_type() != 0) {
+            return None;
+        }
         let before = shape.map_or(0, |shape| shape.spacing_top.max(0) / 2);
         v = v.saturating_add(before);
         let lines = compute_cell_render_linesegs(store, doc, para, width_hu, &mut v, warnings);

@@ -296,7 +296,9 @@ and optional note anchors, use those paragraph spacing fields in the render-only
 fed to the CELL fragment planner. Saved caches and the typed diagnostics outside the measured
 scope retain their existing behavior. The projected fragment keeps its first paragraph's
 before-space both in page fitting and in the painted origin. A note marker is included in
-the width check before accepting a single-line projection.
+the width check before accepting a single-line projection. Outline, numbered and bulleted
+paragraphs keep the existing diagnostics because the projection does not reserve list-marker
+width.
 
 In the ahwp probe, retaining the 300 HU start space shifts the first label on each
 cacheless fragment down by 3 pt. The break lines remain 30 and 62 in both ahwp inputs
