@@ -194,6 +194,42 @@ fn paper_inspect_maps_journal_styles_and_binds_both_outputs() {
 }
 
 #[test]
+fn paper_inspect_maps_the_hancom_saved_journal_sample() {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let (_, map) = parse_map(run_inspect(&input, None));
+    assert_eq!(
+        map.roles.len(),
+        PaperRole::ALL.len(),
+        "missing: {:?}",
+        map.missing
+    );
+    assert!(
+        map.roles
+            .values()
+            .all(|proposal| proposal.confidence == Confidence::High)
+    );
+    let body = map.sample_body.expect("contiguous sample body");
+    let section = &map.sections[body.section];
+    assert!(section.page.is_some());
+    assert!(
+        section
+            .columns
+            .iter()
+            .any(|column| { column.paragraph == body.start && column.definition.count == 2 })
+    );
+    for field in ["DOI", "issn", "number", "pages", "volume"] {
+        assert!(
+            map.header_footer_slots
+                .iter()
+                .any(|slot| slot.name == field)
+        );
+    }
+    map.verify_template(&std::fs::read(&input).unwrap())
+        .unwrap();
+}
+
+#[test]
 fn paper_inspect_leaves_unknown_styles_unmapped_and_refuses_same_file_output() {
     let mut doc = hwp_convert::from_markdown("Sample");
     for style in &mut doc.header.styles {
