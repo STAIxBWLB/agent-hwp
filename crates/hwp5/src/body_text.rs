@@ -1,12 +1,12 @@
-//! BodyText 섹션 스트림 → [`Section`] 파싱.
+//! Parses a BodyText section stream into a [`Section`].
 //!
-//! 실측으로 확정한 구조 (fixtures 기준):
-//! - 섹션 루트는 PARA_HEADER 트리들의 나열.
-//! - CTRL_HEADER의 ctrl_id는 **역순으로 저장**된다 (b"dces" = secd).
-//! - 표: CTRL_HEADER(tbl) 아래에 TABLE 레코드 + 셀마다
-//!   [LIST_HEADER, PARA_HEADER...]가 **형제로** 나열된다 — LIST_HEADER가
-//!   새 셀을 열고 다음 LIST_HEADER 전까지의 문단이 그 셀 소속.
-//! - TABLE의 "행 크기" 배열은 행별 셀 개수다.
+//! Structure established by measurement (on the fixtures):
+//! - The section root is a sequence of PARA_HEADER trees.
+//! - A CTRL_HEADER's ctrl_id is **stored reversed** (b"dces" = secd).
+//! - Table: under CTRL_HEADER(tbl) come a TABLE record and, per cell,
+//!   [LIST_HEADER, PARA_HEADER...] as **siblings**. A LIST_HEADER
+//!   opens a new cell, and the paragraphs up to the next LIST_HEADER belong to it.
+//! - TABLE's "row size" array is the cell count of each row.
 
 use hwp_model::{
     Caption, CaptionDirection, CaptionSide, Cell, CharKind, CharShapeId, ColumnDef, Control,
@@ -20,7 +20,7 @@ use crate::doc_info::to_opaque;
 use crate::error::Result;
 use crate::record::{RecordNode, tag};
 
-/// 섹션 레코드 트리를 Section으로 변환한다.
+/// Converts a section record tree into a Section.
 pub fn parse_section(roots: &[RecordNode]) -> (Section, Vec<String>) {
     let mut section = Section::default();
     let mut warnings = Vec::new();
@@ -43,7 +43,7 @@ pub fn parse_section(roots: &[RecordNode]) -> (Section, Vec<String>) {
 pub(crate) fn parse_paragraph(node: &RecordNode, warnings: &mut Vec<String>) -> Paragraph {
     let mut para = Paragraph::default();
 
-    // PARA_HEADER 페이로드 (22바이트 prefix + 버전별 tail)
+    // PARA_HEADER payload (22-byte prefix plus a version-dependent tail)
     let mut nchars = None;
     match parse_para_header(&node.data) {
         Ok((shape, style, info, n)) => {
@@ -83,7 +83,8 @@ pub(crate) fn parse_paragraph(node: &RecordNode, warnings: &mut Vec<String>) -> 
         }
     }
 
-    // 위치 산수의 정합성 검증: 분류표가 틀리면 즉시 드러나는 강력한 불변식
+    // Position arithmetic check: a strong invariant that exposes a wrong classification table at
+    // once
     if let Some(n) = nchars
         && !para.chars.is_empty()
         && para.wchar_len() != n
@@ -120,7 +121,7 @@ fn parse_para_header(data: &[u8]) -> Result<(ParaShapeId, StyleId, ParaHeaderInf
     Ok((para_shape, style, info, nchars_raw & 0x7FFF_FFFF))
 }
 
-/// PARA_TEXT 디코딩 — 컨트롤 문자 분류표가 위치 산수의 기준.
+/// Decodes PARA_TEXT. The control-character classification table drives the position arithmetic.
 fn decode_para_text(data: &[u8], warnings: &mut Vec<String>) -> Vec<HwpChar> {
     let units: Vec<u16> = data
         .as_chunks::<2>()
@@ -150,7 +151,7 @@ fn decode_para_text(data: &[u8], warnings: &mut Vec<String>) -> Vec<HwpChar> {
                         ));
                         break;
                     }
-                    // [코드, 정보 6 WCHAR, 코드] — 정보부를 바이트로 보존
+                    // [code, 6 WCHARs of info, code]: the info part is kept as bytes
                     let payload: Vec<u8> = units[i + 1..i + 7]
                         .iter()
                         .flat_map(|w| w.to_le_bytes())
@@ -164,7 +165,7 @@ fn decode_para_text(data: &[u8], warnings: &mut Vec<String>) -> Vec<HwpChar> {
                     if char_kind(u) == CharKind::Inline {
                         chars.push(HwpChar::InlineCtrl { code: u, payload });
                     } else {
-                        // 선두 4바이트 = 역순 ctrl_id
+                        // The first 4 bytes are the reversed ctrl_id
                         let mut ctrl_id = [payload[0], payload[1], payload[2], payload[3]];
                         ctrl_id.reverse();
                         chars.push(HwpChar::ExtCtrl {
@@ -178,7 +179,7 @@ fn decode_para_text(data: &[u8], warnings: &mut Vec<String>) -> Vec<HwpChar> {
                 }
             }
         } else if (0xD800..0xDC00).contains(&u) {
-            // 서로게이트 쌍
+            // Surrogate pair
             if i + 1 < units.len() && (0xDC00..0xE000).contains(&units[i + 1]) {
                 let c = char::decode_utf16([u, units[i + 1]])
                     .next()
@@ -283,7 +284,7 @@ fn parse_control(node: &RecordNode, warnings: &mut Vec<String>) -> Control {
         });
     }
     let mut ctrl_id = [node.data[0], node.data[1], node.data[2], node.data[3]];
-    ctrl_id.reverse(); // 역순 저장 → 정방향
+    ctrl_id.reverse(); // stored reversed, so flip to forward order
     let rest = node.data[4..].to_vec();
 
     match &ctrl_id {
@@ -310,7 +311,7 @@ fn parse_control(node: &RecordNode, warnings: &mut Vec<String>) -> Control {
     }
 }
 
-/// 서브트리에서 SHAPE_COMPONENT_PICTURE 레코드를 찾는다.
+/// Finds the SHAPE_COMPONENT_PICTURE record in a subtree.
 fn find_picture_record(children: &[RecordNode]) -> Option<&RecordNode> {
     for child in children {
         if child.tag == tag::SHAPE_COMPONENT_PICTURE {
@@ -401,10 +402,11 @@ fn take_gso_caption(
     (caption, extras)
 }
 
-/// gso 그림 개체: 개체 공통 속성(크기)과 그림 레코드의 BinItem ID를 추출한다.
+/// gso picture object: extracts the object common attributes (size) and the picture record's
+/// BinItem ID.
 ///
-/// 그림 개체 속성 레이아웃 (스펙 §표 91): 테두리 색(4)+굵기(4)+속성(4)
-/// + 꼭지점 4점(32) + 자르기(16) + 안쪽 여백(8) + 밝기(1)+명암(1)+효과(1)
+/// Picture object attribute layout (spec table 91): border color(4) + width(4) + attribute(4)
+/// + 4 corner points(32) + crop(16) + inner margin(8) + brightness(1) + contrast(1) + effect(1)
 /// + **BinItem ID (2 bytes)** at offset 71, followed by border alpha (1 byte)
 ///   and instance ID (4 bytes)
 /// + variable picture-effect data from tables 107-108, with flags at byte 78.
@@ -413,15 +415,16 @@ fn parse_picture_gso(
     children: &[RecordNode],
     warnings: &mut Vec<String>,
 ) -> Result<hwp_model::Picture> {
-    // 개체 공통 속성(표 69): 속성(4) 세로offset(4) 가로offset(4) 폭(4) 높이(4) z-order(4)
+    // Object common attributes (table 69): attribute(4) vert offset(4) horz offset(4) width(4)
+    // height(4) z-order(4)
     let mut r = ByteReader::new(common);
     let attr = r.read_u32()?;
     let vert_offset = r.read_i32()?;
     let horz_offset = r.read_i32()?;
     let width = HwpUnit(r.read_i32()?);
     let height = HwpUnit(r.read_i32()?);
-    // z-order는 폭/높이 뒤(@20) — GsoPlacement(표 69)와 동일 레이아웃. 손상·짧은
-    // 데이터면 0 폴백.
+    // z-order follows width/height (@20), the same layout as GsoPlacement (table 69). Damaged or
+    // short data falls back to 0.
     let z_order = r.read_i32().unwrap_or(0).max(0) as u32;
 
     let pic_node = find_picture_record(children)
@@ -473,10 +476,11 @@ fn parse_picture_gso(
         width,
         height,
         treat_as_char: attr & 1 != 0,
-        // 부유(글 앞) 그림 배치 승계(GE-9): 세로/가로 오프셋·z-order를 실값으로
-        // 올린다. GE-8이 TABLE에 쓴 GsoPlacement와 동일 표 69 레이아웃. hwpx write가
-        // floating `<hp:pos>`/zOrder에 그대로 방출한다. common_data raw는 그대로
-        // 두므로 hwp5→hwp5 identity 재직렬화는 무손실.
+        // Floating (in front of text) picture placement carried over (GE-9): the vertical and
+        // horizontal offsets and z-order become real values. Same table 69 layout as the
+        // GsoPlacement GE-8 wrote for TABLE. The hwpx writer emits them as the floating
+        // `<hp:pos>`/zOrder. The raw common_data is left untouched, so hwp5 to hwp5 identity
+        // re-serialization stays lossless.
         z_order,
         vert_offset,
         horz_offset,
@@ -572,7 +576,7 @@ fn parse_section_def(
         data,
         page: None,
         extras: Vec::new(),
-        // hwp5 출신 구역은 hwpx 원문 자식이 없다(writer가 기존 상수 템플릿 방출).
+        // A section from hwp5 has no raw hwpx children (the writer emits its constant template).
         secpr_raw_children: Vec::new(),
         footnote_shape_raw: None,
         endnote_shape_raw: None,
@@ -588,9 +592,10 @@ fn parse_section_def(
                 }
             }
         } else {
-            // FOOTNOTE_SHAPE·PAGE_BORDER_FILL은 extras에 그대로 보존하면서(identity
-            // 정본) 교차 변환용으로 raw 필드에 **병행** 사본을 둔다. 정품 실측 순서상
-            // 첫 FOOTNOTE_SHAPE가 각주, 둘째가 미주다.
+            // FOOTNOTE_SHAPE and PAGE_BORDER_FILL stay in extras as they are (the identity source
+            // of truth), with a **parallel** copy in the raw fields for cross-format conversion. In
+            // measured genuine order the first FOOTNOTE_SHAPE is the footnote's and the second the
+            // endnote's.
             if child.tag == tag::FOOTNOTE_SHAPE {
                 if def.footnote_shape_raw.is_none() {
                     def.footnote_shape_raw = Some(child.data.clone());
@@ -721,11 +726,12 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
     if let Some(done) = current_cell.take() {
         table.cells.push(done);
     }
-    // 개체 공통 속성(표 69)을 배치(GsoPlacement)로 승계한다 — hwpx write가
-    // treatAsChar·sz·pos를 이 값에서 방출하도록. 하드코딩 treatAsChar=1(글자처럼)은
-    // 원본이 부유(0)인 긴 표까지 "한 글자"로 배치해 페이지 분할을 막고 하단을 관통시킨다
-    // (정답지 직대조 확정 — GE-8). hwp5→hwp5 재직렬화는 common_data 원문을 그대로 쓰므로
-    // 무손실 왕복(identity)에는 영향이 없다.
+    // Carry the object common attributes (table 69) over as the placement (GsoPlacement), so the
+    // hwpx writer emits treatAsChar, sz and pos from them. A hard-coded treatAsChar=1 (like a
+    // character) placed even a long table whose original is floating (0) as "one character", which
+    // blocks page splitting and runs past the bottom (established by direct comparison with the
+    // ground truth, GE-8). hwp5 to hwp5 re-serialization writes the raw common_data as is, so the
+    // lossless round trip (identity) is unaffected.
     table.placement = parse_gso_common_placement(&table.common_data);
     table
 }
@@ -798,7 +804,8 @@ fn parse_table_record(data: &[u8], table: &mut Table) -> Result<()> {
     Ok(())
 }
 
-/// 셀 LIST_HEADER: 문단 수 i32 + 속성 u32 + 셀 속성 (실측 46바이트 레이아웃).
+/// Cell LIST_HEADER: paragraph count i32 + attribute u32 + cell attributes (measured 46-byte
+/// layout).
 fn parse_cell_header(data: &[u8]) -> Result<Cell> {
     let mut r = ByteReader::new(data);
     let _para_count = r.read_i32()?;
@@ -858,13 +865,15 @@ pub(crate) fn parse_generic(
     children: &[RecordNode],
     warnings: &mut Vec<String>,
 ) -> GenericControl {
-    // 다단 정의(cold): CTRL_HEADER 페이로드에서 ColumnDef 파싱(렌더러 단 배치용).
+    // Column definition (cold): parse ColumnDef from the CTRL_HEADER payload (for renderer column
+    // layout).
     let column_def = if &ctrl_id == b"cold" {
         parse_coldef(&data)
     } else {
         None
     };
-    // 수식(eqed): 자식 EQEDIT 레코드의 스크립트 + 공통 속성(크기)로 Equation(렌더 조판용).
+    // Equation (eqed): the child EQEDIT record's script plus the common attributes (size) give an
+    // Equation (for render typesetting).
     let equation = if &ctrl_id == b"eqed" {
         parse_eqed(&data, children).map(Box::new)
     } else {
@@ -882,7 +891,7 @@ pub(crate) fn parse_generic(
         data,
         paragraph_lists: Vec::new(),
         extras: Vec::new(),
-        // 원본 자식 서브트리를 중첩 그대로 보존 → 무손실 재직렬화.
+        // Keep the original child subtree nested as is, for lossless re-serialization.
         raw_children: children.iter().map(to_opaque).collect(),
         gso_shapes: Vec::new(),
         equation,
@@ -1032,12 +1041,12 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
     })
 }
 
-/// 문단 리스트를 재귀 수집한다.
+/// Collects paragraph lists recursively.
 ///
-/// 글상자/도형은 CTRL_HEADER(gso) → SHAPE_COMPONENT → LIST_HEADER처럼
-/// 컨테이너 레코드 한 단계 아래에 문단을 두므로(실측), 문단을 포함하는
-/// 서브트리는 내려가며 수집한다. 이때 GenericControl의 IR은 원본 중첩
-/// 구조를 평탄화한다 — 정확한 재직렬화는 L0 바이패스 경로의 몫이다.
+/// Text boxes and shapes put paragraphs one container record down, as in
+/// CTRL_HEADER(gso) -> SHAPE_COMPONENT -> LIST_HEADER (measured), so subtrees holding
+/// paragraphs are descended into. The GenericControl IR flattens the original nesting.
+/// Exact re-serialization is the job of the L0 bypass path.
 fn collect_paragraph_lists(
     children: &[RecordNode],
     g: &mut GenericControl,
@@ -1050,13 +1059,13 @@ fn collect_paragraph_lists(
                     header_data: child.data.clone(),
                     paragraphs: Vec::new(),
                 });
-                // LIST_HEADER가 자식으로 문단을 갖는 변형도 방어
+                // Also guard the variant where LIST_HEADER has paragraphs as children
                 collect_paragraph_lists(&child.children, g, warnings);
             }
             tag::PARA_HEADER => {
                 let para = parse_paragraph(child, warnings);
                 if g.paragraph_lists.is_empty() {
-                    // LIST_HEADER 없이 문단이 오는 변형 방어
+                    // Guard the variant where paragraphs come without a LIST_HEADER
                     g.paragraph_lists.push(ParagraphList {
                         header_data: Vec::new(),
                         paragraphs: Vec::new(),
@@ -1069,7 +1078,8 @@ fn collect_paragraph_lists(
                     .push(para);
             }
             _ if subtree_has_paragraphs(child) => {
-                // 컨테이너(SHAPE_COMPONENT 등): 페이로드는 보존하고 자식으로 재귀
+                // Container (SHAPE_COMPONENT and the like): keep the payload and recurse into the
+                // children
                 g.extras.push(hwp_model::OpaqueRecord {
                     tag: child.tag,
                     data: child.data.clone(),
@@ -1113,27 +1123,28 @@ mod tests {
             assert_eq!(text_wrap_from_attr(attr), wrap, "{attr:#010x}");
             assert_eq!(text_wrap_code(wrap), Some((attr >> 21) & 0x7), "{wrap:?}");
         }
-        // Our placement-less default (0x04aa4310) and codes 6-7 have no measured meaning.
+        // The pre-#696 default (0x04aa4310) and codes 6-7 have no measured meaning.
         assert_eq!(text_wrap_from_attr(0x04aa_4310), TextWrap::Hwp5Code(5));
         assert_eq!(text_wrap_from_attr(7 << 21), TextWrap::Hwp5Code(7));
         assert_eq!(text_wrap_code(TextWrap::Tight), None);
         assert_eq!(text_wrap_code(TextWrap::Through), None);
     }
 
-    /// GE-9: 부유 그림의 세로/가로 오프셋·z-order를 개체 공통 속성(표 69)에서
-    /// 실값으로 승계한다(이전엔 전부 0 하드코딩 → 좌상단 뭉침).
+    /// GE-9: a floating picture's vertical and horizontal offsets and z-order are carried over as
+    /// real values from the object common attributes (table 69). Before, all were hard-coded 0,
+    /// piling up at the top left.
     #[test]
     fn 부유_그림_배치_승계() {
         let mut common = Vec::new();
-        common.extend_from_slice(&0u32.to_le_bytes()); // attr: 글자처럼=0(부유)
-        common.extend_from_slice(&5000i32.to_le_bytes()); // 세로 offset
-        common.extend_from_slice(&3000i32.to_le_bytes()); // 가로 offset
-        common.extend_from_slice(&10000i32.to_le_bytes()); // 폭
-        common.extend_from_slice(&8000i32.to_le_bytes()); // 높이
+        common.extend_from_slice(&0u32.to_le_bytes()); // attr: like a character = 0 (floating)
+        common.extend_from_slice(&5000i32.to_le_bytes()); // vertical offset
+        common.extend_from_slice(&3000i32.to_le_bytes()); // horizontal offset
+        common.extend_from_slice(&10000i32.to_le_bytes()); // width
+        common.extend_from_slice(&8000i32.to_le_bytes()); // height
         common.extend_from_slice(&7i32.to_le_bytes()); // z-order
-        common.extend_from_slice(&[0u8; 8]); // 바깥 여백 4×u16
+        common.extend_from_slice(&[0u8; 8]); // outer margin 4 x u16
 
-        // 그림 레코드: 71B 스킵 후 bin_id(u16).
+        // Picture record: skip 71 bytes, then bin_id(u16).
         let mut pic_data = vec![0u8; 71];
         pic_data.extend_from_slice(&3u16.to_le_bytes());
         let pic_node = RecordNode {
@@ -1177,18 +1188,18 @@ mod tests {
     #[test]
     fn 그림_변환_보정_속성_파싱() {
         let mut common = Vec::new();
-        common.extend_from_slice(&1u32.to_le_bytes()); // attr: 글자처럼
-        common.extend_from_slice(&[0u8; 20]); // offsets/폭/높이/z-order
+        common.extend_from_slice(&1u32.to_le_bytes()); // attr: like a character
+        common.extend_from_slice(&[0u8; 20]); // offsets/width/height/z-order
 
         // A 91-byte picture record containing crop, adjustments, bin ID, and effect flags.
         let mut pic_data = vec![0u8; 91];
         for (o, v) in [(44, 100i32), (48, 200), (52, 4100), (56, 3200)] {
             pic_data[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
-        pic_data[68] = 30u8; // 밝기 +30
-        pic_data[69] = (-20i8) as u8; // 명암 -20
+        pic_data[68] = 30u8; // brightness +30
+        pic_data[69] = (-20i8) as u8; // contrast -20
         pic_data[71..73].copy_from_slice(&3u16.to_le_bytes());
-        pic_data[78..82].copy_from_slice(&0x3u32.to_le_bytes()); // 효과 플래그
+        pic_data[78..82].copy_from_slice(&0x3u32.to_le_bytes()); // effect flags
         let pic_node = RecordNode {
             tag: tag::SHAPE_COMPONENT_PICTURE,
             data: pic_data,
@@ -1248,12 +1259,12 @@ mod tests {
     fn caption_header_bytes(side: u32, full_size: bool, gap: u16, max_width: i32) -> Vec<u8> {
         let flags = side | u32::from(full_size) << 2;
         let mut d = Vec::new();
-        d.extend_from_slice(&1i32.to_le_bytes()); // 문단 수
-        d.extend_from_slice(&0u32.to_le_bytes()); // listflags: 가로
-        d.extend_from_slice(&flags.to_le_bytes()); // 캡션 속성 (표 73)
-        d.extend_from_slice(&0i32.to_le_bytes()); // 캡션 폭 (가로 방향이라 미사용)
-        d.extend_from_slice(&gap.to_le_bytes()); // 캡션과 틀 사이 간격
-        d.extend_from_slice(&max_width.to_le_bytes()); // 텍스트 최대 길이(=개체 폭)
+        d.extend_from_slice(&1i32.to_le_bytes()); // paragraph count
+        d.extend_from_slice(&0u32.to_le_bytes()); // listflags: horizontal
+        d.extend_from_slice(&flags.to_le_bytes()); // caption attributes (table 73)
+        d.extend_from_slice(&0i32.to_le_bytes()); // caption width (unused when horizontal)
+        d.extend_from_slice(&gap.to_le_bytes()); // gap between caption and frame
+        d.extend_from_slice(&max_width.to_le_bytes()); // maximum text length (= object width)
         d
     }
 
@@ -1274,8 +1285,8 @@ mod tests {
         tbl.extend_from_slice(&1u16.to_le_bytes()); // rows
         tbl.extend_from_slice(&1u16.to_le_bytes()); // cols
         tbl.extend_from_slice(&0u16.to_le_bytes()); // cellspacing
-        tbl.extend_from_slice(&[0u8; 8]); // 안쪽 여백
-        tbl.extend_from_slice(&1u16.to_le_bytes()); // 행별 셀 수
+        tbl.extend_from_slice(&[0u8; 8]); // inner margin
+        tbl.extend_from_slice(&1u16.to_le_bytes()); // cells per row
         tbl.extend_from_slice(&1u16.to_le_bytes()); // border fill id
 
         // 34-byte cell LIST_HEADER with position, spans, dimensions, and margins.
@@ -1285,7 +1296,7 @@ mod tests {
         cell.extend_from_slice(&[0u8; 8]); // col/row/colspan/rowspan
         cell.extend_from_slice(&1000i32.to_le_bytes());
         cell.extend_from_slice(&500i32.to_le_bytes());
-        cell.extend_from_slice(&[0u8; 8]); // 여백
+        cell.extend_from_slice(&[0u8; 8]); // margin
         cell.extend_from_slice(&1u16.to_le_bytes()); // border fill
 
         let children = vec![
@@ -1294,7 +1305,7 @@ mod tests {
                 data: caption_header_bytes(3, false, 850, 42520), // bottom
                 children: Vec::new(),
             },
-            para_header_node(), // 캡션 문단
+            para_header_node(), // caption paragraph
             RecordNode {
                 tag: tag::TABLE,
                 data: tbl,
@@ -1305,7 +1316,7 @@ mod tests {
                 data: cell,
                 children: Vec::new(),
             },
-            para_header_node(), // 셀 문단
+            para_header_node(), // cell paragraph
         ];
 
         let mut warnings = Vec::new();
@@ -1336,10 +1347,10 @@ mod tests {
     #[test]
     fn 그림_캡션_분리() {
         let mut common = Vec::new();
-        common.extend_from_slice(&1u32.to_le_bytes()); // attr: 글자처럼
-        common.extend_from_slice(&[0u8; 16]); // 오프셋/폭/높이
+        common.extend_from_slice(&1u32.to_le_bytes()); // attr: like a character
+        common.extend_from_slice(&[0u8; 16]); // offsets/width/height
         common.extend_from_slice(&[0u8; 4]); // z-order
-        common.extend_from_slice(&[0u8; 8]); // 바깥 여백
+        common.extend_from_slice(&[0u8; 8]); // outer margin
 
         let mut pic_data = vec![0u8; 71];
         pic_data.extend_from_slice(&2u16.to_le_bytes()); // bin id

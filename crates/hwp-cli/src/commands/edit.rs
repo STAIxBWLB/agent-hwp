@@ -5800,6 +5800,9 @@ fn canonical_document(
                     // HWPX uses the same guard to project code 5 to IN_FRONT_OF_TEXT (B20).
                     let writer_default_header =
                         hwp_model::is_hwp5_generated_floating_picture_header(picture);
+                    // HWP output: either default word, current (code 3) or pre-#696 (code 5).
+                    let hwp_writer_header =
+                        hwp_model::is_hwp5_writer_floating_picture_header(picture);
                     // Compare relations, alignment, wrap and the measured picture settings.
                     // Offsets, size and z-order are compared on the Picture itself.
                     picture.placement = picture
@@ -5825,7 +5828,7 @@ fn canonical_document(
                     if !picture.treat_as_char {
                         match target {
                             Some(SemanticTarget::Hwp) => {
-                                if writer_default_header
+                                if hwp_writer_header
                                     && source_doc.resolve_bin(&picture.bin_ref).is_some_and(
                                         |bytes| {
                                             let mut probe = picture.clone();
@@ -9804,8 +9807,12 @@ mod tests {
         );
         for (what, word) in [
             (
-                "wrap IN_FRONT_OF_TEXT",
-                (default_word & !(0x7 << 21)) | (3 << 21),
+                "wrap code 5 (legacy default)",
+                (default_word & !(0x7 << 21)) | (5 << 21),
+            ),
+            (
+                "wrap TOP_AND_BOTTOM",
+                (default_word & !(0x7 << 21)) | (1 << 21),
             ),
             ("wrap SQUARE", default_word & !(0x7 << 21)),
             (
@@ -9846,32 +9853,37 @@ mod tests {
         // and the HWPX writer stamps it IN_FRONT_OF_TEXT, so the semantic check expects that.
         // Each document is compared with a copy of itself whose only change is that stamp, so a
         // check that stamped every HWP5 code, or ignored the header, fails here.
+        // B20 concerns files written with the pre-#696 legacy word (code 5); the current
+        // default word is a real IN_FRONT_OF_TEXT and needs no projection.
+        let legacy_word = hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR;
+        let mut legacy = same.clone();
+        reread_as(&mut legacy, legacy_word);
         let hwpx =
             |doc: &hwp_model::Document| semantic_signature_for(doc, Some(SemanticTarget::Hwpx));
         assert_eq!(
-            hwpx(&same),
-            hwpx(&stamped_as_in_front(&same)),
+            hwpx(&legacy),
+            hwpx(&stamped_as_in_front(&legacy)),
             "our exact default is IN_FRONT_OF_TEXT in HWPX"
         );
         for code in [4u32, 6, 7] {
-            let mut foreign = same.clone();
-            reread_as(&mut foreign, (default_word & !(0x7 << 21)) | (code << 21));
+            let mut foreign = legacy.clone();
+            reread_as(&mut foreign, (legacy_word & !(0x7 << 21)) | (code << 21));
             assert_ne!(
                 hwpx(&foreign),
                 hwpx(&stamped_as_in_front(&foreign)),
                 "foreign code {code} must not project to IN_FRONT_OF_TEXT"
             );
         }
-        let mut foreign_header = same.clone();
+        let mut foreign_header = legacy.clone();
         mutate_picture(&mut foreign_header, &|picture| picture.common_data[24] = 1);
         assert_ne!(
             hwpx(&foreign_header),
             hwpx(&stamped_as_in_front(&foreign_header)),
-            "a same-word foreign header keeps code 5"
+            "a legacy-word foreign header keeps code 5"
         );
         // An edited offset leaves common_data behind the Picture, so the header no longer
         // matches: the writer reports the loss and the check keeps code 5.
-        let mut moved = same.clone();
+        let mut moved = legacy.clone();
         mutate_picture(&mut moved, &|p| p.vert_offset += 1);
         assert_ne!(
             hwpx(&moved),
@@ -9889,7 +9901,7 @@ mod tests {
             |s| s.out_margins[2] = 850,
             |s| s.out_margins[3] = 1134,
         ] {
-            let mut changed = same.clone();
+            let mut changed = legacy.clone();
             mutate_picture(&mut changed, &|p| {
                 let mut settings = hwp_model::control::PicturePositionSettings::default();
                 edit(&mut settings);
@@ -9897,12 +9909,12 @@ mod tests {
                 assert!(!hwp_model::is_hwp5_generated_floating_picture_header(p));
             });
             assert_ne!(signature(&source), signature(&changed));
-            assert_ne!(hwpx(&changed), hwpx(&stamped_as_in_front(&same)));
+            assert_ne!(hwpx(&changed), hwpx(&stamped_as_in_front(&legacy)));
         }
         // A relation changed only in the placement keeps the stored header, but the HWPX writer
         // writes the JSON placement, so it is not our default: code 5 stays in the signature,
         // as the writer reports it, and the relation itself is still compared.
-        let mut moved = same.clone();
+        let mut moved = legacy.clone();
         mutate_picture(&mut moved, &|p| {
             p.placement.as_mut().unwrap().vert_rel_to = 1
         });
@@ -9913,7 +9925,7 @@ mod tests {
         );
         assert_ne!(
             hwpx(&moved),
-            hwpx(&stamped_as_in_front(&same)),
+            hwpx(&stamped_as_in_front(&legacy)),
             "the edited relation must still be compared"
         );
     }
@@ -9963,7 +9975,7 @@ mod tests {
         p.horz_align = 2;
     });
     hwp_picture_placement_signature_case!(hwp_picture_signature_wrap, |p| {
-        p.text_wrap = hwp_model::TextWrap::InFrontOfText;
+        p.text_wrap = hwp_model::TextWrap::TopAndBottom;
     });
 
     /// The same document with every floating picture's HWP5 wrap code (any of them) written as

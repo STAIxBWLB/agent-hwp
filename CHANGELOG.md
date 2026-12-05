@@ -19,6 +19,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A floating picture that ahwp writes to `.hwp` without a placement (an `edit --seal` stamp, for
+  example) now uses wrap code 3, Hancom's IN_FRONT_OF_TEXT (0x046a4310), instead of code 5, so a
+  Hancom save to `.hwpx` keeps the stamp in front of the text instead of pushing the text down.
+  Files written with the old 0x04aa4310 still convert without a loss and stay byte-identical
+  ([#696](https://github.com/STAIxBWLB/agent-hwp/issues/696)).
 - Place floating objects anchored in the left column after a measured one-to-two column switch
   by their COLUMN or PARA relation, and place floating tables after the switch in either column:
   Hancom showed they take no room in the two-column flow and resolve against their own column.

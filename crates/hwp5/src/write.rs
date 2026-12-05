@@ -2225,8 +2225,9 @@ fn patch_picture_extras_fx(
 }
 
 /// The object-common attribute the writer synthesizes for a picture without native
-/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT (0x04aa4310, unchanged
-/// from before #633: its wrap bits read as code 5, which has no measured meaning). One that
+/// `common_data`. A floating picture defaults to PARA/PARA, TOP/LEFT, in front of the text
+/// (0x046a4310, wrap code 3; #696 replaced 0x04aa4310, whose code 5 Hancom draws in front of
+/// the text but saves to HWPX as TOP_AND_BOTTOM). One that
 /// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment (§4.3.9.1
 /// table 70 bits 3-12) and its text wrap in Hancom's codes (bits 21-23, see
 /// [`crate::body_text::text_wrap_code`]). A wrap with no measured HWP5 code (TIGHT,
@@ -2238,7 +2239,7 @@ fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR;
     debug_assert_eq!(
         base,
-        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (5 << 21)
+        (0x040a_6000 & !(1 << 13)) | (2 << 3) | (3 << 8) | (3 << 21)
     );
     // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored for both
     // on save, and `emit_picture` reports the substitution.
@@ -2901,16 +2902,18 @@ fn synth_pictures_para(
                 // non-overlap defect). Set PARA bits (vertRelTo=2<<3, horzRelTo=3<<8) to match HWPX
                 // D1 PARA placement and offset semantics.
                 //
-                // Set wrapping (bits21-23) to code 5, kept unchanged: GM-7 records Hancom opening
-                // this seal. The sample's 0x040a6000 wrap=0 (SQUARE) pushes body text away and
-                // prevents overlap (D2 hardware defect: seal shifted right). Hancom-saved pairs
-                // later showed its codes are 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT,
-                // 3 IN_FRONT_OF_TEXT (genuine annual attr 0x046a4000 is 3 = IN_FRONT_OF_TEXT,
-                // not TOP_AND_BOTTOM as first read), so code 5 has no measured meaning (#633).
-                // Also clear bit13 (restrict to body
-                // area), since the specification says it overrides overlap-allowed bit14. The
-                // HWPX writer stamps this exact default as IN_FRONT_OF_TEXT without a loss,
-                // which is a writer convention, not a measured meaning of code 5.
+                // Set wrapping (bits21-23) to code 3, IN_FRONT_OF_TEXT (#696). The sample's
+                // 0x040a6000 wrap=0 (SQUARE) pushes body text away and prevents overlap (D2
+                // hardware defect: seal shifted right). Hancom-saved pairs showed the codes are
+                // 0 SQUARE, 1 TOP_AND_BOTTOM, 2 BEHIND_TEXT, 3 IN_FRONT_OF_TEXT (genuine annual
+                // attr 0x046a4000 is 3; spec table 70). Writers before #696 wrote code 5, which
+                // has no measured meaning (#633) and Hancom resaves to HWPX as TOP_AND_BOTTOM,
+                // pushing the text down (#696 probe step 4); code 3 keeps the stamp in front
+                // through open, HWP resave, HWPX resave and edit (steps 1-5).
+                // Also clear bit13 (restrict to body area), since the specification says it
+                // overrides overlap-allowed bit14. The HWPX writer's code-5 exemption (stamp it
+                // as IN_FRONT_OF_TEXT without a loss) now applies only to pre-#696 files whose
+                // header still carries the legacy word.
                 // A TIGHT/THROUGH wrap is reported once, by `emit_picture`, which every
                 // written picture (synthesized or native) passes through.
                 let attr = generated_picture_attr(p);

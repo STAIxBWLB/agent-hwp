@@ -1,17 +1,17 @@
-//! WMF(Windows Metafile) 벡터 이미지의 bounded 해석기.
+//! Bounded interpreter for WMF (Windows Metafile) vector images.
 //!
-//! HWP/HWPX 그림 바이너리로 들어온 WMF를 레이아웃 시점에 해석해 기존 디스플레이
-//! 리스트 항목(`Item::Path`/`Item::Image`/`Item::Glyphs`)으로 내린다. 백엔드별
-//! 디코드 경로는 건드리지 않는다. 부분집합 밖 레코드는 계열당 한 번 typed
-//! omission(`wmf_unsupported_record_omitted`)을 남기고 계속 진행하며, 손상된
-//! 스트림은 자홍색 placeholder + `wmf_parse_invalid_placeholder`로 끝낸다
-//! (shape_draw.rs의 소비단 전용 패턴과 동일한 규율).
+//! WMF arriving as HWP/HWPX picture binaries is interpreted at layout time and lowered to existing
+//! display list items (`Item::Path`/`Item::Image`/`Item::Glyphs`). Per-backend
+//! decode paths are untouched. Records outside the subset leave one typed
+//! omission (`wmf_unsupported_record_omitted`) per family and processing continues. A corrupt
+//! stream ends with a magenta placeholder plus `wmf_parse_invalid_placeholder`
+//! (same discipline as the consumer-only pattern in shape_draw.rs).
 //!
-//! 실측 부분집합(사내 코퍼스 7개 파일): placeable 헤더 없음, 18B 표준 헤더
+//! Measured subset (7 in-house corpus files): no placeable header, 18B standard header
 //! (type=1, headerSize=9 words, version=0x0300), MM_ANISOTROPIC + SetWindowOrg/Ext.
-//! 레코드: `size:u32`(16비트 워드 수, 6B 헤더 포함) + `func:u16` + params.
-//! WMF는 API 인자 순서를 뒤집어 기록하므로 점/크기 인자는 (Y, X) 순서다
-//! (SetWindowOrg/Ext, MoveTo — MS-WMF 2.3.5 및 dstX 실측으로 확정).
+//! Record: `size:u32` (count of 16-bit words, 6B header included) + `func:u16` + params.
+//! WMF records API arguments in reverse order, so point/size arguments are (Y, X)
+//! (SetWindowOrg/Ext, MoveTo: confirmed by MS-WMF 2.3.5 and measured dstX).
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use crate::display::{Fill, FillRule, Item, PageList, PathCmd, Stroke};
 use crate::fonts::FontStore;
 use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
-// ── 레코드 함수 코드 (실측 부분집합) ──
+// ── Record function codes (measured subset) ──
 const EOF: u16 = 0x0000;
 const SAVE_DC: u16 = 0x001E;
 const RESTORE_DC: u16 = 0x0127;
@@ -51,37 +51,37 @@ const DIB_BIT_BLT: u16 = 0x0940;
 const EXT_TEXT_OUT: u16 = 0x0A32;
 const DIB_STRETCH_BLT: u16 = 0x0B41;
 
-// raster op (관측값만 지원).
+// Raster ops (observed values only).
 const ROP_SRCAND: u32 = 0x0088_00C6;
 const ROP_SRCPAINT: u32 = 0x00EE_0086;
 const ROP_SRCCOPY: u32 = 0x00CC_0020;
 
-// ── 해석 상한 (초과 시 wmf_budget_exceeded + placeholder) ──
+// ── Interpretation limits (exceeding them yields wmf_budget_exceeded + placeholder) ──
 const MAX_RECORDS: u32 = 200_000;
 const MAX_OBJECTS: usize = 4_096;
 const MAX_DC_STACK: usize = 64;
 const MAX_DIB_PIXELS: u64 = 16_777_216;
 
-/// placeholder 자홍 (COLORREF 0x00BBGGRR → R=255,B=255).
+/// Placeholder magenta (COLORREF 0x00BBGGRR → R=255,B=255).
 const PLACEHOLDER_MAGENTA: u32 = 0x00FF_00FF;
 
-/// draw_wmf의 결과. Placeholder면 자홍색 사각형과 typed issue는 이미 방출됐으므로
-/// 호출자는 `Item::Image` 폴 백을 추가하지 않아야 한다.
+/// Result of draw_wmf. On Placeholder the magenta rectangle and typed issue are already emitted,
+/// so the caller must not add an `Item::Image` fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WmfOutcome {
     Drawn,
     Placeholder,
-    /// 아무것도 방출하지 않았으니 호출자가 기존 래스터 경로(`Item::Image`)로
-    /// 폴 백해야 한다 (현재는 crop이 윈도우와 전혀 겹치지 않는 퇴화 경우뿐).
+    /// Nothing was emitted, so the caller must fall back to the existing raster path (`Item::Image`)
+    /// (currently only the degenerate case where the crop does not overlap the window at all).
     Fallback,
 }
 
-/// WMF 바이트 판정. PNG/JPEG/BMP/GIF 매직과 충돌하지 않도록 표준 헤더의
-/// type/headerSize/version/선언 크기를 모두 검증한다 (보수적).
+/// Detects WMF bytes. To avoid clashing with PNG/JPEG/BMP/GIF magic, it checks the standard header's
+/// type/headerSize/version/declared size (conservative).
 pub fn is_wmf(data: &[u8]) -> bool {
     const PLACEABLE_MAGIC: [u8; 4] = 0x9AC6_CDD7u32.to_le_bytes();
     let hdr = if data.starts_with(&PLACEABLE_MAGIC) {
-        // placeable 헤더 22B 뒤에 표준 헤더가 온다.
+        // The standard header follows the 22B placeable header.
         if data.len() < 22 + 18 {
             return false;
         }
@@ -103,11 +103,11 @@ pub fn is_wmf(data: &[u8]) -> bool {
         && size_words * 2 <= hdr.len()
 }
 
-/// WMF 스트림을 해석해 목표 상자 (x, y, w, h) pt 안에 display item을 방출한다.
-/// `crop`은 소스 이미지 HWPUNIT(96dpi: px×75)의 (left, top, right, bottom) —
-/// 윈도우 논리 좌표로 환산(px=HWPUNIT/75)해 윈도우와 교차한 가시 영역이 목표
-/// 상자를 채우도록 매핑한다 (래스터 crop 경로와 같은 의미). `None`이면 윈도우
-/// 전체를 매핑한다. crop이 윈도우와 겹치지 않으면 [`WmfOutcome::Fallback`].
+/// Interprets a WMF stream and emits display items inside the target box (x, y, w, h) in pt.
+/// `crop` is (left, top, right, bottom) in source image HWPUNIT (96dpi: px×75).
+/// It is converted to window logical coordinates (px=HWPUNIT/75) and the visible area intersected with the window fills the target
+/// box (same meaning as the raster crop path). `None` maps the whole
+/// window. If the crop does not overlap the window, [`WmfOutcome::Fallback`].
 #[allow(clippy::too_many_arguments)]
 pub fn draw_wmf(
     data: &[u8],
@@ -147,8 +147,8 @@ pub fn draw_wmf(
     }
 }
 
-/// 해석 실패 분류. Invalid=손상/절단 스트림, Budget=상한 초과,
-/// NoView=crop이 윈도우와 불겹침(아무것도 그릴 수 없음 → 호출자 폴 백).
+/// Failure classes. Invalid=corrupt/truncated stream, Budget=limit exceeded,
+/// NoView=crop does not overlap the window (nothing can be drawn, caller falls back).
 enum Fail {
     Invalid,
     Budget,
@@ -157,40 +157,40 @@ enum Fail {
 
 type PResult<T> = Result<T, Fail>;
 
-/// GDI 펜. style 5(PS_NULL)은 선택 시점에 None으로 접는다.
+/// GDI pen. Style 5 (PS_NULL) is folded to None at selection time.
 #[derive(Clone, Copy)]
 struct Pen {
     color: u32,
-    /// 논리 단위 폭 (0=1px 가닥 — 방출 시 1논리단위로 승격).
+    /// Width in logical units (0=1px hairline, promoted to 1 logical unit on emit).
     width: i32,
 }
 
-/// GDI 브러시 (LOGBRUSH16 style 0/1/2 + 패턴 브러시).
+/// GDI brush (LOGBRUSH16 style 0/1/2 + pattern brush).
 #[derive(Clone, Copy)]
 enum Brush {
     Solid(u32),
     Null,
-    /// fg=브러시 색, WMF hatch 0..5 → 표29 style 1..6은 방출 시 +1.
+    /// fg=brush color. WMF hatch 0..5 maps to table 29 style 1..6 via +1 on emit.
     Hatch {
         color: u32,
         hatch: u16,
     },
-    /// DIBCreatePatternBrush (8x8 1bpp 디더 실측) — 생성 시점에 디더 밀도를
-    /// 단색으로 접은 근사 채움색을 보관한다 (density-blend; 상세는
-    /// `pattern_density_blend` 주석). 실제 타일 패턴 프리미티브가 디스플레이
-    /// 리스트에 생기면 이 variant의 payload만 교체하면 호출 측 변경 없이
-    /// 되돌릴 수 있다.
+    /// DIBCreatePatternBrush (measured 8x8 1bpp dither). Holds an approximate fill color with the
+    /// dither density folded into a solid at creation time (density-blend, see the
+    /// `pattern_density_blend` comment). Once the display list gains a real tiled pattern
+    /// primitive, only this variant's payload needs replacing, with no change on the
+    /// caller side.
     Pattern(u32),
 }
 
-/// LOGFONT16의 렌더 관련 필드만.
+/// Only the render-relevant fields of LOGFONT16.
 #[derive(Clone)]
 struct WmfFont {
-    /// lfHeight (음수=em 높이). 논리 단위.
+    /// lfHeight (negative=em height). Logical units.
     height: i32,
     bold: bool,
     italic: bool,
-    /// CP949 → UTF-8 패밀리 이름.
+    /// Family name, CP949 → UTF-8.
     face: String,
 }
 
@@ -201,7 +201,7 @@ enum GdiObject {
     Font(WmfFont),
 }
 
-/// DC 상태 (객체 테이블은 메타파일 공유라 Save/Restore 대상이 아니다).
+/// DC state (the object table is shared by the metafile, so it is not saved/restored).
 #[derive(Clone)]
 struct Dc {
     win_org: (i32, i32),
@@ -211,7 +211,7 @@ struct Dc {
     text_color: u32,
     text_align: u16,
     fill_rule: FillRule,
-    /// MoveTo / TA_UPDATECP가 갱신하는 현재 위치 (논리 단위).
+    /// Current position updated by MoveTo / TA_UPDATECP (logical units).
     cur_pos: (i32, i32),
     pen: Option<Pen>,
     brush: Brush,
@@ -227,7 +227,7 @@ impl Default for Dc {
             bk_color: 0x00FF_FFFF,
             text_color: 0,
             text_align: 0,                // TA_LEFT|TA_TOP
-            fill_rule: FillRule::EvenOdd, // GDI 기본 ALTERNATE
+            fill_rule: FillRule::EvenOdd, // GDI default ALTERNATE
             cur_pos: (0, 0),
             pen: Some(Pen { color: 0, width: 0 }),
             brush: Brush::Solid(0x00FF_FFFF),
@@ -237,12 +237,12 @@ impl Default for Dc {
 }
 
 struct Interpreter<'a> {
-    /// 목표 상자 (pt).
+    /// Target box (pt).
     x: f64,
     y: f64,
     w: f64,
     h: f64,
-    /// 소스 이미지 HWPUNIT crop (left, top, right, bottom). None=윈도우 전체.
+    /// Source image HWPUNIT crop (left, top, right, bottom). None=whole window.
     crop: Option<[f32; 4]>,
     page: &'a mut PageList,
     store: &'a mut FontStore,
@@ -252,7 +252,7 @@ struct Interpreter<'a> {
     table: Vec<Option<GdiObject>>,
 }
 
-// ── 바이트 리더 (전부 경계 검사) ──
+// ── Byte reader (everything bounds-checked) ──
 fn rd_u16(d: &[u8], o: usize) -> PResult<u16> {
     d.get(o..o + 2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
@@ -304,14 +304,14 @@ impl Interpreter<'_> {
         if hdr.len() < 18 {
             return Err(Fail::Invalid);
         }
-        // is_wmf가 게이트지만 직접 호출 경로를 위해 한 번 더 검증한다.
+        // is_wmf is the gate, but validate again for direct call paths.
         if !is_wmf(data) {
             return Err(Fail::Invalid);
         }
-        let mut off = 9 * 2; // headerSize(9 words) — 실측은 항상 표준 18B
+        let mut off = 9 * 2; // headerSize(9 words), always the standard 18B in measurements
         for _ in 0..MAX_RECORDS {
             if off + 6 > hdr.len() {
-                // EOF 없이 끝나면 절단으로 본다.
+                // Ending without EOF counts as truncation.
                 return Err(Fail::Invalid);
             }
             let size_words = rd_u32(hdr, off)? as usize;
@@ -329,16 +329,16 @@ impl Interpreter<'_> {
             self.record(func, params)?;
             off = end;
         }
-        Err(Fail::Budget) // 레코드 상한
+        Err(Fail::Budget) // record limit
     }
 
     fn record(&mut self, func: u16, p: &[u8]) -> PResult<()> {
         match func {
-            // ── 상태/윈도잉 ──
-            SET_MAP_MODE | SET_STRETCH_BLT_MODE => {} // 해석상 무의미 (MM_ANISOTROPIC 실측)
+            // ── State/windowing ──
+            SET_MAP_MODE | SET_STRETCH_BLT_MODE => {} // meaningless for interpretation (MM_ANISOTROPIC measured)
             SET_ROP2 => {
-                // R2_COPYPEN(13)·R2_MASKPEN(9) 실측. v1은 항상 COPYPEN처럼 그린다
-                // (MASKPEN의 dst&pen 합성은 미지원 — 오차는 색 합성에 국한).
+                // R2_COPYPEN(13) and R2_MASKPEN(9) measured. v1 always draws as COPYPEN
+                // (MASKPEN dst&pen compositing unsupported, error limited to color compositing).
             }
             SET_BK_MODE => self.dc.bk_mode = rd_u16(p, 0)?,
             SET_BK_COLOR => self.dc.bk_color = rd_u32(p, 0)? & 0x00FF_FFFF,
@@ -347,11 +347,11 @@ impl Interpreter<'_> {
             SET_POLY_FILL_MODE => {
                 self.dc.fill_rule = match rd_u16(p, 0)? {
                     2 => FillRule::NonZero, // WINDING
-                    _ => FillRule::EvenOdd, // ALTERNATE(1) 외 값도 방어적으로 even-odd
+                    _ => FillRule::EvenOdd, // values other than ALTERNATE(1) also defensively even-odd
                 };
             }
             SET_WINDOW_ORG => {
-                // WMF는 (Y, X) 순서로 기록한다.
+                // WMF records in (Y, X) order.
                 self.dc.win_org = (i32::from(rd_i16(p, 2)?), i32::from(rd_i16(p, 0)?));
             }
             SET_WINDOW_EXT => {
@@ -366,7 +366,7 @@ impl Interpreter<'_> {
             RESTORE_DC => {
                 let n = rd_i16(p, 0).unwrap_or(-1);
                 if n < 0 {
-                    // 음수=상대 (실측 -1, 드물게 -2). 스택이 비면 GDI 오류 → 무시.
+                    // Negative=relative (measured -1, rarely -2). Empty stack is a GDI error, ignored.
                     let pops = (-i32::from(n)).min(self.stack.len() as i32);
                     for _ in 0..pops {
                         if let Some(dc) = self.stack.pop() {
@@ -374,7 +374,7 @@ impl Interpreter<'_> {
                         }
                     }
                 } else if n > 0 && self.stack.len() >= n as usize {
-                    // 양수=절대(1-기반 저장 번호) — 그 이후 저장분을 모두 버린다.
+                    // Positive=absolute (1-based save number). Discard all later saves.
                     while self.stack.len() >= n as usize {
                         if let Some(dc) = self.stack.pop() {
                             self.dc = dc;
@@ -382,14 +382,14 @@ impl Interpreter<'_> {
                     }
                 }
             }
-            // ── 객체 테이블 (GDI: 첫 빈 슬롯에 생성) ──
+            // ── Object table (GDI: created in the first free slot) ──
             CREATE_PEN_INDIRECT => {
-                // LOGPEN16: style u16, width POINTL(x i16만 유효 — y는 무시,
-                // GDI는 x 컴포넌트만 펜 폭으로 쓴다), COLORREF u32.
+                // LOGPEN16: style u16, width POINTL (only x i16 is valid, y is ignored,
+                // GDI uses only the x component as pen width), COLORREF u32.
                 let style = rd_u16(p, 0)?;
                 let width = i32::from(rd_i16(p, 2)?);
                 let color = rd_u32(p, 6)? & 0x00FF_FFFF;
-                // PS_NULL(5)만 접는다. 파선 계열(1..4)은 미관측 — 실선으로 그린다.
+                // Fold only PS_NULL(5). Dashed styles (1..4) unobserved, drawn solid.
                 let pen = (style != 5).then_some(Pen { color, width });
                 self.create_object(GdiObject::Pen(pen))?;
             }
@@ -407,7 +407,7 @@ impl Interpreter<'_> {
                 self.create_object(GdiObject::Brush(brush))?;
             }
             CREATE_FONT_INDIRECT => {
-                // LOGFONT16(50B): lfHeight i16 … lfFaceName은 offset 18, 32B CP949.
+                // LOGFONT16(50B): lfHeight i16 … lfFaceName at offset 18, 32B CP949.
                 if p.len() < 50 {
                     return Err(Fail::Invalid);
                 }
@@ -428,15 +428,15 @@ impl Interpreter<'_> {
                 }))?;
             }
             DIB_CREATE_PATTERN_BRUSH => {
-                // style u16 + colorUsage u16 + packed DIB (실측 8x8 1bpp 디더).
+                // style u16 + colorUsage u16 + packed DIB (measured 8x8 1bpp dither).
                 if p.len() < 4 {
                     return Err(Fail::Invalid);
                 }
                 let brush = match pattern_density_blend(&p[4..], &self.dc) {
                     Some(color) => Brush::Pattern(color),
                     None => {
-                        // 8x8 mono가 아닌 형태는 미관측 — bounded skip (생성 시점에
-                        // 한 번 남긴다). 슬롯 인덱스 유지를 위해 null 브러시로 등록.
+                        // Shapes other than 8x8 mono unobserved, bounded skip (logged once at
+                        // creation). Registered as a null brush to keep slot indices.
                         self.unsupported(DIB_CREATE_PATTERN_BRUSH);
                         Brush::Null
                     }
@@ -449,7 +449,7 @@ impl Interpreter<'_> {
                     Some(GdiObject::Pen(pen)) => self.dc.pen = *pen,
                     Some(GdiObject::Brush(brush)) => self.dc.brush = *brush,
                     Some(GdiObject::Font(font)) => self.dc.font = Some(font.clone()),
-                    None => {} // 잘못된 인덱스는 GDI도 조용히 실패
+                    None => {} // GDI also fails silently on a bad index
                 }
             }
             DELETE_OBJECT => {
@@ -458,21 +458,21 @@ impl Interpreter<'_> {
                     *slot = None;
                 }
             }
-            // ── 클리핑: 디스플레이 리스트에 클립 프리미티브가 없어 v1은 무시한다
-            // (issue 없음 — 경계 밖 잉크가 살짝 넘칠 수 있음. 측정 후 재검토). ──
+            // ── Clipping: the display list has no clip primitive, so v1 ignores it
+            // (no issue, ink may slightly overflow bounds. Revisit after measurement). ──
             EXCLUDE_CLIP_RECT | INTERSECT_CLIP_RECT | SELECT_CLIP_REGION => {}
-            // ── Escape: 실측은 전부 MFCOMMENT(0x000F) — 조용히 무시. ──
-            // ── Escape: MFCOMMENT(0x000F)만 조용히 무시 (실측 전부 이것).
-            // 그 외 escape 함수는 detail=함수 id만 담아 bounded-skip. ──
+            // ── Escape: all measured are MFCOMMENT(0x000F), silently ignored. ──
+            // ── Escape: only MFCOMMENT(0x000F) is silently ignored (all measured are this).
+            // Other escape functions bounded-skip with detail=function id only. ──
             ESCAPE => {
                 let esc = rd_u16(p, 0)?;
                 if esc != 0x000F {
                     self.unsupported(esc);
                 }
             }
-            // ── 그리기 ──
+            // ── Drawing ──
             MOVE_TO => {
-                // (Y, X) 순서. TA_UPDATECP 텍스트의 기준점.
+                // (Y, X) order. Reference point for TA_UPDATECP text.
                 self.dc.cur_pos = (i32::from(rd_i16(p, 2)?), i32::from(rd_i16(p, 0)?));
             }
             POLYGON | POLYLINE => {
@@ -508,13 +508,13 @@ impl Interpreter<'_> {
             }
             DIB_STRETCH_BLT => self.dib_stretch_blit(p)?,
             DIB_BIT_BLT => {
-                // rop u32 + (srcY, srcX, H, W, dstY, dstX) i16×6 — 실측 3996건 전부
-                // 폭 또는 높이가 0이라 GDI 의미상 아무것도 칠하지 않는다. 정확히 skip
-                // (typed issue도 불필요 — 0-면적 blit 생략은 의미 동치).
+                // rop u32 + (srcY, srcX, H, W, dstY, dstX) i16×6. All 3996 measured have
+                // zero width or height, so by GDI semantics nothing is painted. Exact skip
+                // (no typed issue needed, omitting a zero-area blit is semantically equivalent).
                 let height = rd_i16(p, 8)?;
                 let width = rd_i16(p, 10)?;
                 if height != 0 && width != 0 {
-                    // 비0-면적 DIBBitBlt는 미관측 — 부분집합 밖.
+                    // Non-zero-area DIBBitBlt unobserved, outside the subset.
                     self.unsupported(func);
                 }
             }
@@ -524,7 +524,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// 부분집합 밖 레코드 계열 — detail은 함수 코드만 (내용 무첨가).
+    /// Record family outside the subset. Detail is the function code only (no content).
     fn unsupported(&mut self, func: u16) {
         self.warnings.push(
             RenderIssueCode::WmfUnsupportedRecordOmitted,
@@ -549,12 +549,12 @@ impl Interpreter<'_> {
         Err(Fail::Budget)
     }
 
-    /// 현재 DC의 가시 논리 영역 (ox, oy, ex, ey): 윈도우(org/ext — 파일 기록은
-    /// (Y, X) 순서라 X-ext가 두 번째)와 crop의 교차. ext가 음수면 절댓값을 쓴다
-    /// (뒤집힌 윈도우는 미관측 — 방어적 처리). crop은 HWPUNIT → px(=/75) 환산 후
-    /// 교차하며, 교차가 비면 Fail::NoView다. 부분 crop일 때 영역 밖 잉크는 클립
-    /// 프리미티브 부재로 상자 밖까지 그려질 수 있다 (클립 레코드 무시와 같은
-    /// 클래스의 v1 한계 — 코퍼스 crop은 전부 full-extent라 실영향 없음).
+    /// Visible logical area of the current DC (ox, oy, ex, ey): the window (org/ext, recorded
+    /// in (Y, X) order so X-ext is second) intersected with the crop. Negative ext uses its absolute value
+    /// (flipped windows unobserved, defensive handling). The crop is converted HWPUNIT → px (=/75) before
+    /// intersecting, and an empty intersection is Fail::NoView. With a partial crop, ink outside the area can
+    /// be drawn beyond the box since there is no clip primitive (a v1 limit of the same class
+    /// as ignoring clip records, no real impact as all corpus crops are full-extent).
     fn view(&self) -> PResult<(f64, f64, f64, f64)> {
         let (ex, ey) = self.dc.win_ext;
         if ex == 0 || ey == 0 {
@@ -578,7 +578,7 @@ impl Interpreter<'_> {
         Ok((x0, y0, x1 - x0, y1 - y0))
     }
 
-    /// (lx, ly) 논리 좌표 → 페이지 pt (가시 영역이 목표 상자를 채우도록).
+    /// (lx, ly) logical coordinates → page pt (so the visible area fills the target box).
     fn map(&self, lx: i32, ly: i32) -> PResult<(f32, f32)> {
         let (ox, oy, ex, ey) = self.view()?;
         let px = self.x + (f64::from(lx) - ox) * self.w / ex;
@@ -590,7 +590,7 @@ impl Interpreter<'_> {
         Ok((px, py))
     }
 
-    /// x축 논리 단위 → pt 스케일 (펜 폭·텍스트 진행량에 사용).
+    /// x-axis logical unit → pt scale (used for pen width and text advance).
     fn sx(&self) -> PResult<f32> {
         let (_, _, ex, _) = self.view()?;
         let s = (self.w / ex) as f32;
@@ -626,7 +626,7 @@ impl Interpreter<'_> {
             Brush::Null => None,
             Brush::Hatch { color, hatch } => Some(Fill::Hatch {
                 fg: color,
-                // OPAQUE면 배경색으로 먼저 칠하고, TRANSPARENT이면 투명.
+                // OPAQUE paints with the background color first, TRANSPARENT stays transparent.
                 bg: if self.dc.bk_mode == 1 {
                     self.dc.bk_color
                 } else {
@@ -634,7 +634,7 @@ impl Interpreter<'_> {
                 },
                 style: u32::from(hatch).min(5) + 1,
             }),
-            Brush::Pattern(color) => Some(Fill::Solid(color)), // density-blend 근사
+            Brush::Pattern(color) => Some(Fill::Solid(color)), // density-blend approximation
         }
     }
 
@@ -646,7 +646,7 @@ impl Interpreter<'_> {
         Ok(Some(Stroke::solid(pen.color, width)))
     }
 
-    /// 다각형(닫힘) — 현재 브러시로 채우고 펜으로 스트로크.
+    /// Polygon (closed): filled with the current brush and stroked with the pen.
     fn emit_polygon(&mut self, polys: &[&[(i32, i32)]], close: bool) -> PResult<()> {
         let mut commands = Vec::new();
         for poly in polys {
@@ -667,7 +667,7 @@ impl Interpreter<'_> {
         }
         let (fill, stroke) = (self.current_fill(), self.current_stroke()?);
         if fill.is_none() && stroke.is_none() {
-            return Ok(()); // 보이지 않는 프레임
+            return Ok(()); // invisible frame
         }
         if !self.warnings.charge_display_items(1) {
             return Err(Fail::Budget);
@@ -681,7 +681,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// 열린折선 — 펜으로만.
+    /// Open polyline: pen only.
     fn emit_polyline(&mut self, pts: &[(i32, i32)]) -> PResult<()> {
         let Some(stroke) = self.current_stroke()? else {
             return Ok(());
@@ -710,7 +710,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// ExtTextOut — CP949 문자열을 현재 폰트로 셰이핑해 Glyphs로 방출한다.
+    /// ExtTextOut: shapes a CP949 string with the current font and emits Glyphs.
     fn ext_text_out(&mut self, p: &[u8]) -> PResult<()> {
         let ty = i32::from(rd_i16(p, 0)?);
         let tx = i32::from(rd_i16(p, 2)?);
@@ -723,13 +723,13 @@ impl Interpreter<'_> {
         let has_rect = options & 0x0006 != 0; // ETO_OPAQUE(2)|ETO_CLIPPED(4)
         let str_off = if has_rect { 16 } else { 8 };
         let bytes = p.get(str_off..str_off + count).ok_or(Fail::Invalid)?;
-        // 문자열은 짝수 길이로 패딩, 뒤에 dx i16 배열이 올 수 있다. dx(글자별
-        // 위치)는 v1에서 무시 — 셰이핑 어드밴스로 대체한다(미세 자간 오차 가능).
+        // The string is padded to even length and may be followed by a dx i16 array. dx (per-glyph
+        // positions) is ignored in v1 and replaced by shaping advances (minor spacing error possible).
         let (text, _, _) = encoding_rs::EUC_KR.decode(bytes);
         if text.is_empty() {
             return Ok(());
         }
-        // ETO_OPAQUE: 명시 사각형을 배경색으로 먼저 칠한다.
+        // ETO_OPAQUE: paint the explicit rectangle with the background color first.
         if options & 0x0002 != 0 {
             let (l, t, r, b) = (
                 i32::from(rd_i16(p, 8)?),
@@ -755,7 +755,7 @@ impl Interpreter<'_> {
             }
         }
         let font = self.dc.font.clone().unwrap_or(WmfFont {
-            // 폰트 미선택 — GDI 스톡 폰트 대신 ~10pt 상당 폴 백 이름 없음 경로.
+            // No font selected: fallback path with no name, about 10pt, instead of the GDI stock font.
             height: 0,
             bold: false,
             italic: false,
@@ -767,7 +767,7 @@ impl Interpreter<'_> {
             10.0
         };
         let Some(selection) = self.store.resolve_family_selection(&font.face, font.bold) else {
-            return Ok(()); // FontMissing은 resolver가 이미 기록했다
+            return Ok(()); // the resolver already recorded FontMissing
         };
         let Some(run) = crate::shape::shape_text_with_font(
             &selection.font,
@@ -779,7 +779,7 @@ impl Interpreter<'_> {
         ) else {
             return Ok(());
         };
-        // TA_UPDATECP(1): x,y 인자 대신 현재 위치를 쓰고 진행량만큼 갱신한다.
+        // TA_UPDATECP(1): use the current position instead of the x,y args and advance it.
         let (tx, ty) = if self.dc.text_align & 1 != 0 {
             self.dc.cur_pos
         } else {
@@ -792,9 +792,9 @@ impl Interpreter<'_> {
             _ => {}                        // TA_LEFT
         }
         match self.dc.text_align & 24 {
-            24 => {}                  // TA_BASELINE — y가 곧 베이스라인
+            24 => {}                  // TA_BASELINE: y is the baseline
             8 => gy -= size_pt * 0.2, // TA_BOTTOM
-            _ => gy += size_pt * 0.8, // TA_TOP — 위쪽 기준을 베이스라인으로
+            _ => gy += size_pt * 0.8, // TA_TOP: convert the top reference to a baseline
         }
         if self.dc.text_align & 1 != 0 {
             let advance_lu = (run.width_pt / self.sx()?) as i32;
@@ -810,18 +810,18 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// DIBStretchBlt — packed DIB을 RGBA로 디코드해 PNG 바이트의 Item::Image로.
+    /// DIBStretchBlt: decodes the packed DIB to RGBA and emits Item::Image with PNG bytes.
     ///
-    /// 실측 ROP 3종의 의미를 blit 단독으로 근사한다 (코퍼스에서 마스크/컬러 쌍은
-    /// 인접하지 않고 사이에 텍스트·다각형이 끼어 있어 쌍 결합은 z-order상 부정확):
-    /// - SRCCOPY: 불투명 blit.
-    /// - SRCPAINT(1bpp): dst|src — src가 흰색인 곳만 해당 색으로 덮는다
-    ///   → 밝은 픽셀=불투명, 어두운 픽셀=투명 알파로 정확히 동치.
-    /// - SRCAND: dst&src — 흰 픽셀은 dst 유지(투명), 나머지는 src 색으로 덮는
-    ///   근사(dst가 흰색이면 정확; 아니면 채널 AND와 다를 수 있음).
+    /// Approximates the three measured ROPs per blit alone (in the corpus mask/color pairs are
+    /// not adjacent, with text and polygons between them, so pairing would be wrong in z-order):
+    /// - SRCCOPY: opaque blit.
+    /// - SRCPAINT(1bpp): dst|src, covers with the color only where src is white
+    ///   → exactly equivalent to bright pixel=opaque, dark pixel=transparent alpha.
+    /// - SRCAND: dst&src, white pixels keep dst (transparent), others are covered with the src color
+    ///   (approximation: exact when dst is white, otherwise may differ from a channel AND).
     fn dib_stretch_blit(&mut self, p: &[u8]) -> PResult<()> {
         let rop = rd_u32(p, 0)?;
-        // (srcY, srcX, srcH, srcW, dstH, dstW, dstY, dstX) — 실측 확정 순서.
+        // (srcY, srcX, srcH, srcW, dstH, dstW, dstY, dstX): order confirmed by measurement.
         let src_h = rd_i16(p, 8)?;
         let src_w = rd_i16(p, 10)?;
         let dst_h = i32::from(rd_i16(p, 12)?);
@@ -829,12 +829,12 @@ impl Interpreter<'_> {
         let dst_y = i32::from(rd_i16(p, 16)?);
         let dst_x = i32::from(rd_i16(p, 18)?);
         if src_h != 0 || src_w != 0 {
-            // 소스 영역 지정 blit는 미관측 (실측은 항상 0=전체 소스).
+            // Blits with a source subregion unobserved (always 0=whole source in measurements).
             self.unsupported(DIB_STRETCH_BLT);
             return Ok(());
         }
         if dst_w == 0 || dst_h == 0 {
-            return Ok(()); // 0-면적은 아무것도 칠하지 않는다 (정확한 skip)
+            return Ok(()); // zero area paints nothing (exact skip)
         }
         if !matches!(rop, ROP_SRCCOPY | ROP_SRCPAINT | ROP_SRCAND) {
             self.unsupported(DIB_STRETCH_BLT);
@@ -844,36 +844,36 @@ impl Interpreter<'_> {
         let mut img = match decode_dib(dib) {
             Ok(img) => img,
             Err(DibFail::Unsupported) => {
-                // 압축(RLE)·미지원 bpp 등 미관측 조합 — 이 blit만 생략.
+                // Unobserved combos such as compression (RLE) or unsupported bpp: skip only this blit.
                 self.unsupported(DIB_STRETCH_BLT);
                 return Ok(());
             }
             Err(DibFail::Budget) => return Err(Fail::Budget),
             Err(DibFail::Invalid) => return Err(Fail::Invalid),
         };
-        // SRCPAINT는 1bpp 마스크에서만 알파 합성 의미가 성립한다 (실측 전부 1bpp).
+        // SRCPAINT has alpha-compositing meaning only for a 1bpp mask (all measured are 1bpp).
         if rop == ROP_SRCPAINT && img.bpp != 1 {
             self.unsupported(DIB_STRETCH_BLT);
             return Ok(());
         }
         match rop {
             ROP_SRCPAINT => {
-                // 밝은(흰) 픽셀만 불투명 — dst|mask의 동치 변환.
+                // Only bright (white) pixels are opaque: equivalent transform of dst|mask.
                 for px in img.rgba.as_chunks_mut::<4>().0 {
                     let lum = u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]);
                     px[3] = if lum > 3 * 128 { 255 } else { 0 };
                 }
             }
             ROP_SRCAND => {
-                // 흰 픽셀은 dst 유지(투명), 나머지는 src 색.
+                // White pixels keep dst (transparent), others take the src color.
                 for px in img.rgba.as_chunks_mut::<4>().0 {
                     let white = px[0] >= 250 && px[1] >= 250 && px[2] >= 250;
                     px[3] = if white { 0 } else { 255 };
                 }
             }
-            _ => {} // SRCCOPY — 불투명 그대로
+            _ => {} // SRCCOPY: opaque as is
         }
-        // 음수 폭/높이는 GDI에서 미러링 (실측 dstW<0 존재).
+        // Negative width/height mirrors in GDI (measured dstW<0 exists).
         let (dst_x, dst_w) = if dst_w < 0 {
             img.flip_horizontal();
             (dst_x + dst_w, -dst_w)
@@ -913,7 +913,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// 손상/상한 초과 시 전체 이미지 상자를 자홍색으로 — 백엔드 placeholder와 동일 규칙.
+    /// On corruption or limit overflow, the whole image box goes magenta, same rule as the backend placeholder.
     fn placeholder(&mut self, code: RenderIssueCode, detail: &[u8]) {
         self.warnings.push(code, detail);
         if !self.warnings.charge_display_items(1) {
@@ -929,7 +929,7 @@ impl Interpreter<'_> {
     }
 }
 
-/// 디코드된 DIB (top-down RGBA 행렬).
+/// Decoded DIB (top-down RGBA matrix).
 struct Dib {
     w: u32,
     h: u32,
@@ -961,25 +961,25 @@ impl Dib {
     }
 }
 
-/// packed DIB 디코드 실패 분류.
+/// Packed DIB decode failure classes.
 enum DibFail {
-    /// 손상/절단 — 전체 스트림을 placeholder로.
+    /// Corrupt/truncated: the whole stream becomes a placeholder.
     Invalid,
-    /// 픽셀 상한 초과 — budget placeholder.
+    /// Pixel limit exceeded: budget placeholder.
     Budget,
-    /// 미관측 조합(압축·bpp·COREHEADER) — 이 blit만 typed omission.
+    /// Unobserved combo (compression, bpp, COREHEADER): typed omission for this blit only.
     Unsupported,
 }
 
-/// packed DIB(BITMAPINFOHEADER 40B + 팔레트 + bottom-up 픽셀)을 top-down RGBA로.
-/// bpp 1/4/8(RGBQUAD 팔레트)·24(BGR)만 지원. 팔레트가 없는 1bpp(실측 — 헤더 바로
-/// 뒤에 픽셀이 오는 기록기가 있다)는 0=검정/1=흰색 기본 팔레트를 적용한다.
+/// Packed DIB (BITMAPINFOHEADER 40B + palette + bottom-up pixels) to top-down RGBA.
+/// Only bpp 1/4/8 (RGBQUAD palette) and 24 (BGR). A paletteless 1bpp (measured: some writers put
+/// pixels right after the header) uses the default palette 0=black/1=white.
 fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
     if dib.len() < 40 {
         return Err(DibFail::Invalid);
     }
     if rd_u32(dib, 0).map_err(|_| DibFail::Invalid)? != 40 {
-        return Err(DibFail::Unsupported); // BITMAPCOREHEADER(12B) 등 미관측
+        return Err(DibFail::Unsupported); // BITMAPCOREHEADER(12B) etc. unobserved
     }
     let rd = |o: usize| rd_i32(dib, o).map_err(|_| DibFail::Invalid);
     let w = rd(4)?;
@@ -994,9 +994,9 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
     if planes != 1 || !matches!(bpp, 1 | 4 | 8 | 24) || compression != 0 {
         return Err(DibFail::Unsupported);
     }
-    // biClrUsed는 팔레트 할당 크기를 결정하므로 검증 전에 신뢰할 수 없다 —
-    // 1<<bpp(합법 상한, 실측 최대 164/8bpp)를 넘으면 손상으로 본다. 픽셀 버퍼는
-    // 위의 MAX_DIB_PIXELS 검사 이후에만 할당된다.
+    // biClrUsed sizes the palette allocation, so it cannot be trusted before validation.
+    // Above 1<<bpp (legal max, measured max 164/8bpp) it counts as corrupt. The pixel buffer
+    // is allocated only after the MAX_DIB_PIXELS check above.
     if bpp <= 8 && clr_used > (1usize << bpp) {
         return Err(DibFail::Invalid);
     }
@@ -1006,8 +1006,8 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
     }
     let stride = (u64::from(w) * u64::from(bpp)).div_ceil(32) * 4;
     let img_bytes = (stride * u64::from(h)) as usize;
-    // 픽셀은 항상 스트림 끝에서 img_bytes만큼 — 팔레트를 잘라 쓰는 기록기
-    // (1bpp 무팔레트 실측)와 정상 기록기를 같은 식으로 커버한다.
+    // Pixels are always the last img_bytes of the stream. This covers writers that truncate the palette
+    // (measured paletteless 1bpp) and normal writers with the same formula.
     let Some(px_off) = dib.len().checked_sub(img_bytes) else {
         return Err(DibFail::Invalid);
     };
@@ -1015,7 +1015,7 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
         return Err(DibFail::Invalid);
     }
     let pal_avail = (px_off - 40) / 4;
-    // 팔레트: clrUsed > 0이면 그 수, 아니면 1<<bpp. 부족분은 회색조로 보충.
+    // Palette: clrUsed entries if > 0, else 1<<bpp. Missing entries are filled with grayscale.
     let pal_needed = if bpp <= 8 {
         if clr_used > 0 {
             clr_used
@@ -1032,7 +1032,7 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
             // RGBQUAD = (B, G, R, reserved).
             palette.push((dib[o + 2], dib[o + 1], dib[o]));
         } else {
-            // 기본 회색조 램프 (1bpp: 0=검정, 1=흰색).
+            // Default grayscale ramp (1bpp: 0=black, 1=white).
             let v = (i * 255 / (pal_needed - 1).max(1)) as u8;
             palette.push((v, v, v));
         }
@@ -1070,14 +1070,14 @@ fn decode_dib(dib: &[u8]) -> Result<Dib, DibFail> {
     Ok(Dib { w, h, bpp, rgba })
 }
 
-/// 모노 패턴 브러시의 디더 밀도 → 단색 근사 (density-blend).
+/// Dither density of a mono pattern brush → solid approximation (density-blend).
 ///
-/// 8x8 1bpp 디더는 출력 해상도에서 평탄한 틴트로 읽히므로 1-bit 비율을 밀도로
-/// fg/bg를 채널별로 섞어 `Fill::Solid`로 내린다. GDI의 모노 패턴 실현 색은 DIB
-/// 팔레트가 아니라 생성 시점 DC의 text color(1-bit)와 bk color(0-bit)다.
-/// (채움 시점 bk mode가 TRANSPARENT면 0-bit가 비쳐야 하지만 v1은 그 뉘앙스를
-/// 무시하고 혼합 단색을 그대로 쓴다.) 기대 형태(8x8 1bpp BI_RGB)가 아니면
-/// None — 호출자가 typed omission으로 bounded-skip한다.
+/// An 8x8 1bpp dither reads as a flat tint at output resolution, so the 1-bit ratio is used as density
+/// to blend fg/bg per channel into a `Fill::Solid`. GDI realizes mono pattern colors not from the DIB
+/// palette but from the DC's text color (1-bit) and bk color (0-bit) at creation time.
+/// (If the bk mode is TRANSPARENT at fill time the 0-bits should show through, but v1 ignores that
+/// nuance and uses the blended solid as is.) Returns None if not the expected shape (8x8 1bpp BI_RGB),
+/// and the caller bounded-skips with a typed omission.
 fn pattern_density_blend(dib: &[u8], dc: &Dc) -> Option<u32> {
     if dib.len() < 72 {
         return None;
@@ -1093,7 +1093,7 @@ fn pattern_density_blend(dib: &[u8], dc: &Dc) -> Option<u32> {
     if w != 8 || h.unsigned_abs() != 8 || planes != 1 || bpp != 1 || compression != 0 {
         return None;
     }
-    // 픽셀은 스트림 끝 32B (stride 4B × 8행) — decode_dib와 같은 끝 기준 역산.
+    // Pixels are the last 32B of the stream (stride 4B × 8 rows), same end-based offset as decode_dib.
     let px = &dib[dib.len() - 32..];
     let bits: u32 = px.iter().map(|b| b.count_ones()).sum();
     let (fg, bg) = (dc.text_color, dc.bk_color);
@@ -1102,11 +1102,11 @@ fn pattern_density_blend(dib: &[u8], dc: &Dc) -> Option<u32> {
         let b = (bg >> shift) & 0xFF;
         (f * bits + b * (64 - bits) + 32) / 64
     };
-    // COLORREF(0x00BBGGRR) 채널은 바이트 경계 — shift 0/8/16 (R/G/B).
+    // COLORREF(0x00BBGGRR) channels are byte-aligned: shift 0/8/16 (R/G/B).
     Some(mix(0) | (mix(8) << 8) | (mix(16) << 16))
 }
 
-/// RGBA → PNG 인코딩 (hwp-convert의 encode_png과 같은 품질 설정).
+/// RGBA → PNG encoding (same quality settings as hwp-convert's encode_png).
 fn encode_png(img: &Dib) -> Option<Vec<u8>> {
     use image::ImageEncoder as _;
     let mut out = std::io::Cursor::new(Vec::new());
@@ -1141,14 +1141,14 @@ mod tests {
         assert_eq!(points, vec![(2, 3)]);
     }
 
-    /// 인메모리 WMF 빌더 (png.rs의 synthetic-PNG 패턴과 동일한 접근).
+    /// In-memory WMF builder (same approach as the synthetic-PNG pattern in png.rs).
     struct Builder {
         recs: Vec<u8>,
     }
 
     impl Builder {
-        /// SetWindowOrg(0,0) + SetWindowExt(Y=100, X=200)를 심고 시작한다.
-        /// (파일 기록 순서는 Y 먼저 — ext 좌표계 (200 x 100).)
+        /// Starts with SetWindowOrg(0,0) + SetWindowExt(Y=100, X=200).
+        /// (File order is Y first, ext coordinate system (200 x 100).)
         fn new() -> Self {
             let mut b = Builder { recs: Vec::new() };
             b.rec(SET_WINDOW_ORG, &u16_params(&[0, 0]));
@@ -1156,7 +1156,7 @@ mod tests {
             b
         }
 
-        /// 레코드 하나: size(워드) + func + params(짝수 패딩).
+        /// One record: size (words) + func + params (even padding).
         fn rec(&mut self, func: u16, params: &[u8]) -> &mut Self {
             let size_words = (6 + params.len()).div_ceil(2);
             self.recs
@@ -1185,7 +1185,7 @@ mod tests {
             self.create_pen_xy(style, width as i16, 0, color)
         }
 
-        /// POINTL x/y를 따로 쓰는 변형 — y 무시 검증용.
+        /// Variant writing POINTL x/y separately, for verifying y is ignored.
         fn create_pen_xy(&mut self, style: u16, x: i16, y: i16, color: u32) -> &mut Self {
             let mut p = Vec::new();
             p.extend_from_slice(&style.to_le_bytes());
@@ -1216,7 +1216,7 @@ mod tests {
         fn finish(&self) -> Vec<u8> {
             let mut out = Vec::new();
             let size_words = (18 + self.recs.len() + 6) / 2;
-            out.extend_from_slice(&1u16.to_le_bytes()); // type = 메모리 메타파일
+            out.extend_from_slice(&1u16.to_le_bytes()); // type = memory metafile
             out.extend_from_slice(&9u16.to_le_bytes()); // headerSize (words)
             out.extend_from_slice(&0x0300u16.to_le_bytes());
             out.extend_from_slice(&(size_words as u32).to_le_bytes());
@@ -1234,7 +1234,7 @@ mod tests {
         vals.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
-    /// 8x8 1bpp DIB. rows[0]이 맨 위 행. palette=None이면 무팔레트(기본 흑백).
+    /// 8x8 1bpp DIB. rows[0] is the top row. palette=None means paletteless (default black/white).
     fn dib_1bpp(rows: [u8; 8], palette: Option<[(u8, u8, u8); 2]>) -> Vec<u8> {
         let mut d = Vec::new();
         d.extend_from_slice(&40u32.to_le_bytes()); // biSize
@@ -1253,14 +1253,14 @@ mod tests {
                 d.extend_from_slice(&[b, g, r, 0]); // RGBQUAD
             }
         }
-        // bottom-up: 마지막 행부터 기록. stride=4B(패딩).
+        // bottom-up: write from the last row. stride=4B (padded).
         for row in rows.iter().rev() {
             d.extend_from_slice(&[*row, 0, 0, 0]);
         }
         d
     }
 
-    /// 2x2 24bpp DIB (전부 같은 색).
+    /// 2x2 24bpp DIB (all the same color).
     fn dib_24bpp(rgb: (u8, u8, u8)) -> Vec<u8> {
         let mut d = Vec::new();
         d.extend_from_slice(&40u32.to_le_bytes());
@@ -1287,7 +1287,7 @@ mod tests {
         p.extend_from_slice(&rop.to_le_bytes());
         let (dst_y, dst_x, dst_h, dst_w) = dst;
         for v in [
-            dib_i16(dib, 8), // srcY = biHeight (실측 기록기 관행)
+            dib_i16(dib, 8), // srcY = biHeight (measured writer convention)
             dib_i16(dib, 4), // srcX = biWidth
             0,
             0,
@@ -1326,7 +1326,7 @@ mod tests {
             store: FontStore::new(),
             warnings: RenderIssueAccumulator::new(),
         };
-        // 목표 상자 (10, 20, 200, 100) pt — ext (200, 100)이므로 sx=1, sy=1.
+        // Target box (10, 20, 200, 100) pt, ext (200, 100) so sx=1, sy=1.
         let outcome = draw_wmf(
             data,
             10.0,
@@ -1366,7 +1366,7 @@ mod tests {
             .expect("Path가 방출되어야 함");
         assert!(matches!(path.1, Some(Fill::Solid(0x0000_00FF))));
         assert_eq!(*path.2, DispFillRule::NonZero);
-        // (0,0)→(10,20), (200,0)→(210,20): ext X=200, sx=1 (Y,X 기록 순서 고정 확인).
+        // (0,0)→(10,20), (200,0)→(210,20): ext X=200, sx=1 (confirms fixed (Y,X) record order).
         assert!(
             matches!(path.0[0], PathCmd::MoveTo(x, y) if (x - 10.0).abs() < 1e-3 && (y - 20.0).abs() < 1e-3)
         );
@@ -1392,7 +1392,7 @@ mod tests {
     #[test]
     fn pen_polyline_stroke() {
         let mut b = Builder::new();
-        b.create_pen(0, 4, 0x0000_FF00) // solid, 4논리단위, green
+        b.create_pen(0, 4, 0x0000_FF00) // solid, 4 logical units, green
             .select_object(0)
             .points(POLYLINE, &[(0, 0), (50, 50)]);
         let (ctx, outcome) = draw(&b.finish());
@@ -1445,14 +1445,14 @@ mod tests {
         b.rec(EXT_TEXT_OUT, &p);
         let (ctx, outcome) = draw(&b.finish());
         assert_eq!(outcome, WmfOutcome::Drawn);
-        // 첫 항목은 배경 Rect (ETO_OPAQUE).
+        // The first item is the background Rect (ETO_OPAQUE).
         let Item::Rect { x, y, w, h, fill } = ctx.page.items[0] else {
             panic!("배경 Rect가 먼저 와야 함: {:?}", ctx.page.items.len());
         };
         assert_eq!(fill, 0x00FF_FFFF);
         assert!((x - 10.0).abs() < 1e-3 && (y - 20.0).abs() < 1e-3);
         assert!((w - 50.0).abs() < 1e-3 && (h - 20.0).abs() < 1e-3);
-        // 둘째는 Glyphs — TA_TOP이므로 baseline = y + 0.8·size (size=20pt).
+        // Second is Glyphs. TA_TOP, so baseline = y + 0.8·size (size=20pt).
         let Item::Glyphs { x, y, run } = &ctx.page.items[1] else {
             panic!("Glyphs여야 함");
         };
@@ -1465,7 +1465,7 @@ mod tests {
     #[test]
     fn stretch_blit_copy_and_masked_alpha() {
         let mut b = Builder::new();
-        // 1bpp SRCPAINT 마스크: 윗 4행만 1.
+        // 1bpp SRCPAINT mask: only the top 4 rows are 1.
         let mask = dib_1bpp([0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00], None);
         let color = dib_1bpp(
             [0x00; 8],
@@ -1497,15 +1497,15 @@ mod tests {
             .collect();
         assert_eq!(images.len(), 3);
         let decode = |png: &Vec<u8>| image::load_from_memory(png).unwrap().to_rgba8();
-        // 마스크: 상단 행은 불투명 흰색, 하단 행은 투명.
+        // Mask: top rows opaque white, bottom rows transparent.
         let m = decode(images[0]);
         assert_eq!(m.dimensions(), (8, 8));
         assert_eq!(m.get_pixel(0, 0).0[3], 255);
         assert_eq!(m.get_pixel(0, 7).0[3], 0);
-        // SRCAND: 전부 idx0(red) → 불투명 빨강 (흰색이 아니므로).
+        // SRCAND: all idx0 (red) → opaque red (since it is not white).
         let c = decode(images[1]);
         assert_eq!(c.get_pixel(0, 0).0, [255, 0, 0, 255]);
-        // SRCCOPY: 불투명 원색.
+        // SRCCOPY: opaque original color.
         let s = decode(images[2]);
         assert_eq!(s.dimensions(), (2, 2));
         assert_eq!(s.get_pixel(0, 0).0, [9, 8, 7, 255]);
@@ -1551,8 +1551,8 @@ mod tests {
     #[test]
     fn truncated_stream_is_placeholder() {
         let mut data = Builder::new().finish();
-        data.truncate(data.len() - 10); // EOF와 레코드 일부 절단
-        // 마지막 완전 레코드가 선언 크기를 넘지 않도록, 크기만 부풀린 변형도 검사.
+        data.truncate(data.len() - 10); // truncate EOF and part of a record
+        // Also check a variant that only inflates the size, so the last complete record stays within the declared size.
         let (ctx, outcome) = draw(&data);
         assert_eq!(outcome, WmfOutcome::Placeholder);
         assert_eq!(ctx.page.items.len(), 1);
@@ -1577,14 +1577,14 @@ mod tests {
         assert!(!is_wmf(b"GIF89a........"));
         assert!(!is_wmf(b"BM.........."));
         assert!(!is_wmf(b"short"));
-        // 버전/헤더 크기 불일치는 거부.
+        // Reject version/header size mismatches.
         let mut bad = Builder::new().finish();
         bad[4] = 0x00;
         bad[5] = 0x01; // version 0x0100
         assert!(!is_wmf(&bad));
     }
 
-    /// crop 테스트용: 단 하나의 삼각형을 그리는 스트림.
+    /// For crop tests: a stream drawing a single triangle.
     fn one_triangle() -> Vec<u8> {
         let mut b = Builder::new();
         b.create_solid_brush(0x0000_00FF)
@@ -1611,7 +1611,7 @@ mod tests {
     fn full_extent_crop_matches_no_crop() {
         let data = one_triangle();
         let (plain, po) = draw(&data);
-        // 윈도우는 X=200, Y=100 — full-extent crop은 HWPUNIT(=px×75)으로 동일 범위.
+        // Window is X=200, Y=100. A full-extent crop in HWPUNIT (=px×75) covers the same range.
         let (cropped, co) = draw_with_crop(&data, Some([0.0, 0.0, 200.0 * 75.0, 100.0 * 75.0]));
         assert_eq!(po, WmfOutcome::Drawn);
         assert_eq!(co, WmfOutcome::Drawn);
@@ -1621,7 +1621,7 @@ mod tests {
     #[test]
     fn partial_crop_remaps_subwindow_onto_box() {
         let data = one_triangle();
-        // 오른쪽 절반만: 가시 영역 = x∈[100,200], y∈[0,100] → sx=200/100=2.
+        // Right half only: visible area = x∈[100,200], y∈[0,100] → sx=200/100=2.
         let (ctx, outcome) =
             draw_with_crop(&data, Some([100.0 * 75.0, 0.0, 200.0 * 75.0, 100.0 * 75.0]));
         assert_eq!(outcome, WmfOutcome::Drawn);
@@ -1634,7 +1634,7 @@ mod tests {
     #[test]
     fn disjoint_crop_falls_back_without_items_or_issues() {
         let data = one_triangle();
-        // 윈도우(X 0..200) 밖의 crop — 호출자가 래스터 경로로 폴 백해야 한다.
+        // Crop outside the window (X 0..200): the caller must fall back to the raster path.
         let (ctx, outcome) =
             draw_with_crop(&data, Some([300.0 * 75.0, 0.0, 400.0 * 75.0, 100.0 * 75.0]));
         assert_eq!(outcome, WmfOutcome::Fallback);
@@ -1642,11 +1642,11 @@ mod tests {
         assert_eq!(ctx.warnings.finish().issue_count, 0, "조용한 폴 백");
     }
 
-    /// 패턴 브러시 삼각형의 채움색을 꺼낸다.
+    /// Extracts the fill color of a pattern-brush triangle.
     fn pattern_fill(rows: [u8; 8]) -> (Ctx, Option<u32>) {
         let mut b = Builder::new();
-        b.rec(SET_TEXT_COLOR, &0x0000_0000u32.to_le_bytes()) // 1-bit = 검정
-            .rec(SET_BK_COLOR, &0x00FF_FFFFu32.to_le_bytes()) // 0-bit = 흰색
+        b.rec(SET_TEXT_COLOR, &0x0000_0000u32.to_le_bytes()) // 1-bit = black
+            .rec(SET_BK_COLOR, &0x00FF_FFFFu32.to_le_bytes()) // 0-bit = white
             .create_pattern_brush(&dib_1bpp(rows, Some([(0, 0, 0), (255, 255, 255)])))
             .select_object(0)
             .points(POLYGON, &[(0, 0), (10, 0), (0, 10)]);
@@ -1664,20 +1664,20 @@ mod tests {
 
     #[test]
     fn pattern_brush_density_blend_solid() {
-        // 50% 체커보드 → fg(검정)/bg(흰색)의 정확한 중간색.
+        // 50% checkerboard → exact midpoint of fg (black)/bg (white).
         let (_, fill) = pattern_fill([0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]);
         assert_eq!(fill, Some(0x0080_8080));
-        // 100% → fg 그대로.
+        // 100% → fg as is.
         let (_, fill) = pattern_fill([0xFF; 8]);
         assert_eq!(fill, Some(0x0000_0000));
-        // 0% → bg 그대로.
+        // 0% → bg as is.
         let (_, fill) = pattern_fill([0x00; 8]);
         assert_eq!(fill, Some(0x00FF_FFFF));
     }
 
     #[test]
     fn pattern_brush_unexpected_form_is_typed_omission() {
-        // 8x8 1bpp가 아닌 형태 (bpp=4로 변조) — 생성 시점 omission + 채움 없음.
+        // Shape other than 8x8 1bpp (tampered to bpp=4): omission at creation + no fill.
         let mut dib = dib_1bpp([0xFF; 8], Some([(0, 0, 0), (255, 255, 255)]));
         dib[14] = 4; // biBitCount = 4
         let mut b = Builder::new();
@@ -1702,8 +1702,8 @@ mod tests {
 
     #[test]
     fn pattern_blend_non_grayscale_channels() {
-        // fg=red(0x000000FF), bg=blue(0x00FF0000), 50% 체커보드.
-        // 채널별 (f·32 + b·32 + 32)/64: R=(255·32+32)/64=128, G=(0+32)/64=0,
+        // fg=red(0x000000FF), bg=blue(0x00FF0000), 50% checkerboard.
+        // Per channel (f·32 + b·32 + 32)/64: R=(255·32+32)/64=128, G=(0+32)/64=0,
         // B=(255·32+32)/64=128 → 0x00800080.
         let mut b = Builder::new();
         b.rec(SET_TEXT_COLOR, &0x0000_00FFu32.to_le_bytes())
@@ -1728,7 +1728,7 @@ mod tests {
 
     #[test]
     fn pen_width_uses_pointl_x_only() {
-        // width POINTL = (x=3, y=0x7FFF) — y가 새면 폭이 깨진다.
+        // width POINTL = (x=3, y=0x7FFF). If y leaks, the width breaks.
         let mut b = Builder::new();
         b.create_pen_xy(0, 3, 0x7FFF, 0)
             .select_object(0)
@@ -1745,8 +1745,8 @@ mod tests {
     #[test]
     fn escape_only_mfcomment_is_silent() {
         let mut b = Builder::new();
-        // MFCOMMENT(0x000F) ×2 — 무시. SETABORTPROC(0x0200), 클립 보드 escape
-        // (0x0201) — 각각 omission. 0x0200을 한 번 더 → 같은 id는 sample dedup.
+        // MFCOMMENT(0x000F) ×2 ignored. SETABORTPROC(0x0200) and clipboard escape
+        // (0x0201) each omitted. 0x0200 once more → same id is sample-deduped.
         for esc in [0x000Fu16, 0x000F, 0x0200, 0x0201, 0x0200] {
             b.rec(ESCAPE, &esc.to_le_bytes());
         }
