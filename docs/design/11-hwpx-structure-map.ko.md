@@ -120,7 +120,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 **감사 포인트:** `FULL_XMLNS`는 15종을 선언하지만 실제 요소를 방출하는 것은 `hp/hs/hc/hh/dc/opf`
 (+settings의 `ha/config`)뿐이다. `hp10/hhs/hm/hpf/ooxmlchart/hwpunitchar/epub`은 **선언만 하고
-방출 요소가 없다** — 즉 2016 확장·이력·바탕쪽·차트를 우리가 생성하지 않는다는 뜻(→ §5 미구현).
+방출 요소가 없다**. 2016 확장·이력·바탕쪽은 생성하지 않는다(§5 참고). 네이티브 차트는 DrawingML 파트를 사용한다.
 
 ---
 
