@@ -6,6 +6,14 @@
 
 이 문서는 `ahwp` CLI의 clap 정의에서 자동 생성된다. 직접 편집하지 말고, 명령·플래그가 바뀌면 `HWP_UPDATE_DOCS=1 cargo test -p agent-hwp --test cli_reference`로 재생성하라 — CI 테스트가 코드와 문서의 동기화를 강제한다.
 
+## 전역 옵션
+
+| 옵션 | 값 | 기본값 | 설명 |
+|---|---|---|---|
+| `--lang` | `en` \| `ko` |  | 도움말과 공통 CLI 오류 표시 언어 (기본: 로케일, 없으면 영문). HWP_LANG로도 지정 가능 |
+| `--color` | `auto` \| `always` \| `never` | `auto` | 사람이 읽는 출력의 색상 모드 |
+| `--ascii` |  |  | 사람이 읽는 출력에 ASCII 기호 사용 |
+
 ## 명령 색인
 
 - [`ahwp info`](#ahwp-info)

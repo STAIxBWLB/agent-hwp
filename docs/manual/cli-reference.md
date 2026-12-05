@@ -6,6 +6,14 @@
 
 This document is generated from the clap definitions of the `ahwp` CLI. Do not edit it by hand: when a command or flag changes, regenerate it with `HWP_UPDATE_DOCS=1 cargo test -p agent-hwp --test cli_reference`. A CI test enforces that it stays in sync with the code.
 
+## Global options
+
+| Option | Value | Default | Description |
+|---|---|---|---|
+| `--lang` | `en` \| `ko` |  | Language for help and common CLI diagnostics (default: locale, then English). HWP_LANG also works |
+| `--color` | `auto` \| `always` \| `never` | `auto` | Color mode for human output |
+| `--ascii` |  |  | Use ASCII markers in human output |
+
 ## Command index
 
 - [`ahwp info`](#ahwp-info)
