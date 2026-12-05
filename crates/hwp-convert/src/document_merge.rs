@@ -184,7 +184,8 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
         let sections_before = target.sections.len();
 
         let dropped_bin_data = if palette_compatible(&target.header, &input.header) {
-            graft_palette_compatible(&mut target, input, &missing_bin_name, &unresolved_primary)?
+            graft_palette_compatible(&mut target, input, &missing_bin_name, &unresolved_primary)
+                .map_err(|e| name_short_picture_input(e, input_index + 1))?
         } else {
             general_path_used = true;
             let (offsets, dropped) =
@@ -193,7 +194,8 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             for section in &input.sections {
                 let mut section = section.clone();
                 for p in &mut section.paragraphs {
-                    unresolvable_border_fill_refs += remap_paragraph_general(p, &offsets)?;
+                    unresolvable_border_fill_refs += remap_paragraph_general(p, &offsets)
+                        .map_err(|e| name_short_picture_input(e, input_index + 1))?;
                 }
                 target.sections.push(section);
             }
@@ -305,8 +307,24 @@ fn shift_raw_picture_bin_items(
     Ok(())
 }
 
+/// Marker the retarget helpers return for a picture record too short to retarget;
+/// [`name_short_picture_input`] turns it into the user-facing refusal naming the input.
+const SHORT_PICTURE_RECORD: &str = "short picture record";
+
 fn short_picture_record() -> String {
-    "그림 레코드가 짧아 BinData 참조를 옮길 수 없어 병합할 수 없습니다".to_string()
+    SHORT_PICTURE_RECORD.to_string()
+}
+
+/// Names the merge input (1-based position) and the next step in the short-picture refusal;
+/// other errors pass through unchanged.
+fn name_short_picture_input(error: String, position: usize) -> String {
+    if error == SHORT_PICTURE_RECORD {
+        format!(
+            "{position}번째 입력의 그림 레코드가 짧아 BinData 참조를 옮길 수 없어 병합할 수 없습니다. 한글에서 그 입력을 다시 저장한 뒤 병합하세요"
+        )
+    } else {
+        error
+    }
 }
 
 /// u16 length of a header collection, refusing when it no longer fits the id
@@ -3559,6 +3577,12 @@ mod tests {
             }]
         };
         assert!(retarget_raw_picture_bin_item(&mut short(), 2).is_err());
+        let message =
+            name_short_picture_input(shift_raw_picture_bin_items(&mut short(), 1).unwrap_err(), 3);
+        assert!(
+            message.starts_with("3번째 입력") && message.contains("다시 저장"),
+            "{message}"
+        );
         assert!(shift_raw_picture_bin_items(&mut short(), 1).is_err());
         let mut full = short();
         full[0].children[0].data = vec![0; 91];

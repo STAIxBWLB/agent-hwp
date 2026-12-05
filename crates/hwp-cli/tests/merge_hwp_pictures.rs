@@ -366,6 +366,11 @@ fn case(name: &str, count: usize, general: bool, nest: Nest) {
     let converted = hwpx::read_document(&dir.join("out.hwpx")).unwrap();
     let converted = converted.document;
     let found = pictures(&converted);
+    assert!(
+        found.len() >= count,
+        "{name}: the HWPX conversion keeps every picture, got {}",
+        found.len()
+    );
     let per_input = (found.len() / count).max(1);
     for (i, picture) in found.iter().enumerate() {
         let n = i / per_input;
