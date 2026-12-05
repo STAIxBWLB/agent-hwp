@@ -1461,3 +1461,70 @@ fn paper_anonymize_finds_a_decoded_bookmark_name_attribute() {
         "{report}"
     );
 }
+
+#[test]
+fn paper_anonymize_never_overwrites_the_map_or_front_matter() {
+    let input = temp_path::TempPath::new("ahwp-anon", "alias-manuscript.hwp");
+    let doc = hwp_convert::from_markdown("Ordinary manuscript text.");
+    hwp5::write::write_document(&doc, &input, &Default::default()).unwrap();
+    let map = temp_path::TempPath::new("ahwp-anon", "alias-map.json");
+    assert!(run_inspect(&input, Some(&map)).status.success());
+    let front = temp_path::TempPath::new("ahwp-anon", "alias-front.md");
+    std::fs::write(&front, "---\nauthors: [{name: Fictional Saver}]\n---\n").unwrap();
+    for (option, auxiliary) in [("--map", &map), ("--from", &front)] {
+        let original = std::fs::read(auxiliary).unwrap();
+        let run = run_anonymize(&[
+            input.as_os_str(),
+            option.as_ref(),
+            auxiliary.as_os_str(),
+            "-o".as_ref(),
+            auxiliary.as_os_str(),
+        ]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{option}: {stderr}");
+        assert!(
+            stderr.contains("같은 파일") && stderr.contains("다른 출력 경로"),
+            "{option}: {stderr}"
+        );
+        assert_eq!(std::fs::read(auxiliary).unwrap(), original);
+    }
+}
+
+#[test]
+fn paper_anonymize_refuses_deep_rdf_before_parsing() {
+    let xml = format!("{}text{}", "<a>".repeat(140), "</a>".repeat(140));
+    let input = hwpx_with_extra_entry("deep-rdf", "Contents/ancillary.rdf", xml.as_bytes());
+    let run = run_anonymize(&[input.as_os_str(), "--json".as_ref()]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(run.stdout.is_empty());
+    assert!(
+        stderr.contains("저장된 스트림을 끝까지 읽지 못해"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn paper_anonymize_finds_identifiers_in_package_entry_names() {
+    let input = hwpx_with_extra_entry(
+        "entry-name",
+        "BinData/FictionalSaver.dat",
+        b"ordinary payload",
+    );
+    let run = run_anonymize(&[
+        input.as_os_str(),
+        "--names".as_ref(),
+        "FictionalSaver".as_ref(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&run);
+    assert_eq!(run.status.code(), Some(1), "{report}");
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["kind"] == "stored_bytes" && finding["needle"] == 0),
+        "{report}"
+    );
+}

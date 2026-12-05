@@ -119,7 +119,11 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         findings.extend(destination_findings);
         (Value::Null, (findings, unresolved))
     } else if let Some(output) = request.output {
-        crate::commands::output::reject_output_aliases(output, &[request.input])?;
+        let inputs: Vec<_> = [Some(request.input), request.from, request.map]
+            .into_iter()
+            .flatten()
+            .collect();
+        crate::commands::output::reject_output_aliases(output, &inputs)?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
             output,
@@ -612,6 +616,7 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
             blobs.clear();
             let mut package = hwpx::HwpxPackage::open(path).map_err(|_| unreadable())?;
             for entry in package.entries().map_err(|_| unreadable())? {
+                blobs.push(entry.name.as_bytes().to_vec());
                 let bytes = package
                     .read_entry_bounded(&entry.name, redact::MAX_SWEEP_BYTES)
                     .map_err(|_| unreadable())?;
@@ -633,7 +638,7 @@ fn stored_blobs(path: &Path, format: FileFormat) -> anyhow::Result<Vec<Vec<u8>>>
 
 /// Decoded XML character data and attribute values, with each value kept separate.
 fn xml_text(xml: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
+    let document = redact::parse_bounded_hwpx_xml(xml)?;
     let mut out = Vec::new();
     for node in document.descendants() {
         if node.is_text()

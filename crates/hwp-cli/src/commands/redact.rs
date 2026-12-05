@@ -822,6 +822,17 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
 /// it parses, so its own node limit comes too late.
 const MAX_XML_MARKUP: usize = 4_000_000;
 
+pub(crate) fn parse_bounded_hwpx_xml(
+    xml: &[u8],
+) -> anyhow::Result<resvg::usvg::roxmltree::Document<'_>> {
+    let markup = xml.iter().filter(|byte| b"<=".contains(byte)).count();
+    anyhow::ensure!(markup <= MAX_XML_MARKUP, "too much markup");
+    hwp_cli::certification::preflight_hwpx_xml("", xml, &mut 0)?;
+    Ok(resvg::usvg::roxmltree::Document::parse(
+        std::str::from_utf8(xml)?,
+    )?)
+}
+
 /// `(memo fields, change-tracking authors, history elements)` in one package XML part. The
 /// author name also matches Hancom's `trackchage` spelling of its change-tracking settings.
 /// History elements are matched by namespace. Hancom files declare
@@ -838,10 +849,7 @@ const MAX_XML_MARKUP: usize = 4_000_000;
 /// tag, comment, CDATA section and processing instruction at the same byte up to the first error
 /// in the strict one, so they see the same depth.
 fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
-    let markup = xml.iter().filter(|byte| b"<=".contains(byte)).count();
-    anyhow::ensure!(markup <= MAX_XML_MARKUP, "too much markup");
-    hwp_cli::certification::preflight_hwpx_xml("", xml, &mut 0)?;
-    let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
+    let document = parse_bounded_hwpx_xml(xml)?;
     let mut found = (0, 0, 0);
     for node in document.descendants() {
         let declaration = node
