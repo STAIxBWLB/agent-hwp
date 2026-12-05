@@ -2006,11 +2006,7 @@ fn execute_with_policy(
                         legacy_notice!(legacy_notices, "문단 삽입(앞): {anchor:?} 앞에 {text:?}");
                         edits += 1;
                     } else {
-                        legacy_notice!(
-                            legacy_notices,
-                            "{}",
-                            paragraph_miss_message(&doc, anchor, "앵커")
-                        );
+                        report_paragraph_miss(policy, &doc, anchor, "앵커");
                         unapplied.push(format!("--insert-para-before {spec:?}"));
                     }
                 }
@@ -2027,11 +2023,7 @@ fn execute_with_policy(
                         legacy_notice!(legacy_notices, "문단 삽입(뒤): {anchor:?} 뒤에 {text:?}");
                         edits += 1;
                     } else {
-                        legacy_notice!(
-                            legacy_notices,
-                            "{}",
-                            paragraph_miss_message(&doc, anchor, "앵커")
-                        );
+                        report_paragraph_miss(policy, &doc, anchor, "앵커");
                         unapplied.push(format!("--insert-para {spec:?}"));
                     }
                 }
@@ -2040,11 +2032,7 @@ fn execute_with_policy(
                 for matching in specs {
                     let n = hwp_convert::delete_paragraph(&mut doc, matching);
                     if n == 0 {
-                        legacy_notice!(
-                            legacy_notices,
-                            "{}",
-                            paragraph_miss_message(&doc, matching, "삭제 대상 문단")
-                        );
+                        report_paragraph_miss(policy, &doc, matching, "삭제 대상 문단");
                         unapplied.push(format!("--delete-para {matching:?}"));
                     } else {
                         legacy_notice!(legacy_notices, "문단 삭제: {matching:?} ({n}건)");
@@ -5341,6 +5329,32 @@ fn apply_para_prop(
         ),
     }
     Ok(())
+}
+
+fn report_paragraph_miss(
+    policy: Option<&OutputPolicy>,
+    doc: &hwp_model::Document,
+    text: &str,
+    subject: &str,
+) {
+    let Some(policy) = policy else {
+        eprintln!("{}", paragraph_miss_message(doc, text, subject));
+        return;
+    };
+    let detail = match (
+        policy.language(),
+        hwp_convert::text_in_unwritable_object(doc, text),
+    ) {
+        (Lang::En, true) => {
+            "The paragraph is inside a source-preserved object. Choose a paragraph outside that object."
+        }
+        (Lang::Ko, true) => {
+            "원본을 보존하는 개체 안의 문단은 편집할 수 없어 적용하지 않았습니다. 개체 밖의 문단을 지정하세요."
+        }
+        (Lang::En, false) => "No matching paragraph was found. Check the text used to locate it.",
+        (Lang::Ko, false) => "일치하는 문단을 찾지 못했습니다. 찾을 문단의 텍스트를 확인하세요.",
+    };
+    policy.operation_status(Marker::Warn, detail);
 }
 
 /// Explains a paragraph insert/delete that matched nothing writable. When the text does live
