@@ -260,7 +260,14 @@ fn paper_inspect_leaves_unknown_styles_unmapped_and_refuses_same_file_output() {
     assert_eq!(map.missing, PaperRole::ALL);
     assert_eq!(map.unmapped.len(), doc.header.styles.len());
     assert!(map.sample_body.is_none());
-    assert!(!run_inspect(&input, Some(&input)).status.success());
+    let aliased = run_inspect(&input, Some(&input));
+    let stderr = String::from_utf8_lossy(&aliased.stderr);
+    assert!(!aliased.status.success());
+    assert!(
+        stderr.contains("출력이 immutable 입력과 같은 파일이어서 게시할 수 없습니다")
+            && stderr.contains("다른 출력 경로를 지정하세요"),
+        "the same-file refusal names its cause and next step: {stderr}"
+    );
     assert_eq!(std::fs::read(&input).unwrap(), original);
 }
 
@@ -470,4 +477,58 @@ fn paper_inspect_wrong_format_names_the_template_instead_of_its_snapshot() {
         "{stderr}"
     );
     assert!(!stderr.contains("input.snapshot"), "{stderr}");
+}
+
+/// A password-protected template is already HWP, so the refusal names the protection and a step
+/// that works (`paper inspect` takes no password), never the format hint or `--password-stdin`.
+#[test]
+fn paper_inspect_encrypted_template_names_the_protection_and_a_working_step() {
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+    let input = temp_path::TempPath::new("ahwp-paper", "protected.hwp");
+    let created = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("new")
+        .arg("-o")
+        .arg(&*input)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "base template creation failed");
+    // Mark the HWP 5.0 FileHeader as password-encrypted (attribute bit 1, EncryptVersion 4).
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&*input)
+        .unwrap();
+    let mut cfb = cfb::CompoundFile::open(file).unwrap();
+    let mut header = Vec::new();
+    cfb.open_stream("/FileHeader")
+        .unwrap()
+        .read_to_end(&mut header)
+        .unwrap();
+    let attributes = u32::from_le_bytes(header[36..40].try_into().unwrap()) | (1 << 1);
+    header[36..40].copy_from_slice(&attributes.to_le_bytes());
+    header[44..48].copy_from_slice(&4u32.to_le_bytes());
+    let mut stream = cfb.open_stream("/FileHeader").unwrap();
+    stream.seek(SeekFrom::Start(0)).unwrap();
+    stream.write_all(&header).unwrap();
+    drop(stream);
+    cfb.flush().unwrap();
+    drop(cfb);
+
+    let output = run_inspect(&input, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains(&*input.to_string_lossy()), "{stderr}");
+    assert!(
+        stderr.contains("암호로 보호되어"),
+        "names the cause: {stderr}"
+    );
+    assert!(
+        stderr.contains("암호를 해제해 저장한 뒤 다시 실행하세요"),
+        "gives a working next step: {stderr}"
+    );
+    assert!(!stderr.contains("--password-stdin"), "{stderr}");
+    assert!(
+        !stderr.contains("HWP 5.0(.hwp) 또는 HWPX(.hwpx)"),
+        "{stderr}"
+    );
 }
