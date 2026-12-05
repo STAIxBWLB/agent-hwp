@@ -494,11 +494,15 @@ fn criterion_1_full_block_order_두문_to_연락처() {
         );
     }
 
-    // Regression guard (Phase 2.3): `hwp lint` must stay silent on the framed document.
-    let lint = command_output(hwp().arg("lint").arg(&out), "hwp lint (framed document)");
+    // Regression guard (Phase 2.3): `hwp lint` must report no findings on the framed document.
+    let lint = command_output(
+        hwp().args(["lint", "--json"]).arg(&out),
+        "hwp lint (framed document)",
+    );
     assert_success(&lint, "hwp lint (framed document)");
     assert!(
-        String::from_utf8_lossy(&lint.stdout).trim().is_empty(),
+        serde_json::from_slice::<serde_json::Value>(&lint.stdout).unwrap()["findings"]
+            == serde_json::json!([]),
         "hwp lint must report zero findings on the framed document, got:\n{}",
         String::from_utf8_lossy(&lint.stdout)
     );
@@ -537,10 +541,14 @@ fn notice_head_produces_agency_and_wrapped_number() {
         "공고문 head must be a table control (D-02)"
     );
 
-    let lint = command_output(hwp().arg("lint").arg(&out), "hwp lint (notice head)");
+    let lint = command_output(
+        hwp().args(["lint", "--json"]).arg(&out),
+        "hwp lint (notice head)",
+    );
     assert_success(&lint, "hwp lint (notice head)");
     assert!(
-        String::from_utf8_lossy(&lint.stdout).trim().is_empty(),
+        serde_json::from_slice::<serde_json::Value>(&lint.stdout).unwrap()["findings"]
+            == serde_json::json!([]),
         "hwp lint must report zero findings, got:\n{}",
         String::from_utf8_lossy(&lint.stdout)
     );
@@ -662,10 +670,14 @@ fn press_head_produces_title_agency_time_and_contact_rows() {
         "blocks: {blocks:?}"
     );
 
-    let lint = command_output(hwp().arg("lint").arg(&out), "hwp lint (press head)");
+    let lint = command_output(
+        hwp().args(["lint", "--json"]).arg(&out),
+        "hwp lint (press head)",
+    );
     assert_success(&lint, "hwp lint (press head)");
     assert!(
-        String::from_utf8_lossy(&lint.stdout).trim().is_empty(),
+        serde_json::from_slice::<serde_json::Value>(&lint.stdout).unwrap()["findings"]
+            == serde_json::json!([]),
         "hwp lint must report zero findings, got:\n{}",
         String::from_utf8_lossy(&lint.stdout)
     );
