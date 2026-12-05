@@ -2723,7 +2723,7 @@ fn publish_guard_styletables_noop() {
 
     let run = |input: &Path, out: &Path| {
         hwp()
-            .arg("edit")
+            .args(["--lang", "en", "--ascii", "edit"])
             .arg(input)
             .arg("-o")
             .arg(out)
@@ -2740,7 +2740,7 @@ fn publish_guard_styletables_noop() {
         "style_tables-only ops must publish despite zero non-style edits: {stderr1}"
     );
     assert!(
-        stderr1.contains("이미 적용되어 있습니다"),
+        stderr1.contains("ok [0] style_tables: 0 pieces touched"),
         "the GFM table is styled at import time, so run 1 is a recorded no-op: {stderr1}"
     );
     assert!(run1_out.exists(), "run 1 must publish an output document");
@@ -2753,7 +2753,7 @@ fn publish_guard_styletables_noop() {
         "the second style_tables run must stay exit 0: {stderr2}"
     );
     assert!(
-        stderr2.contains("이미 적용되어 있습니다"),
+        stderr2.contains("ok [0] style_tables: 0 pieces touched"),
         "the second run must record the same no-op note: {stderr2}"
     );
     assert_bytes_eq(
@@ -3505,7 +3505,7 @@ fn table_noops_report_applied_with_nothing_touched() {
     .unwrap();
     let report_path = dir.join("report.json");
     let run = hwp()
-        .arg("edit")
+        .args(["--lang", "en", "--ascii", "edit"])
         .arg(&base)
         .arg("-o")
         .arg(dir.join("out.hwpx"))
@@ -3518,11 +3518,12 @@ fn table_noops_report_applied_with_nothing_touched() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert_eq!(
-        stderr.matches("이미 적용되어 있습니다").count(),
-        2,
-        "both table ops must be no-ops here: {stderr}"
-    );
+    for expected in [
+        "ok [0] style_tables: 0 pieces touched",
+        "ok [1] set_table_placement: 0 pieces touched",
+    ] {
+        assert!(stderr.contains(expected), "expected {expected}: {stderr}");
+    }
 
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
