@@ -68,12 +68,29 @@ impl Lang {
     }
 }
 
-/// Localizes help in the command tree; English leaves it unchanged.
+/// Normalizes value names and applies the selected help language.
 pub fn localize(command: Command, lang: Lang) -> Command {
+    let command = normalize_value_names(command);
     match lang {
         Lang::En => command,
         Lang::Ko => translate(command, ""),
     }
+}
+
+fn normalize_value_names(command: Command) -> Command {
+    let normalize = |name: &str| name.to_ascii_lowercase().replace('_', "-");
+    command
+        .mut_args(|arg| {
+            if !arg.get_action().takes_values() {
+                return arg;
+            }
+            let names = arg.get_value_names().map_or_else(
+                || vec![normalize(arg.get_id().as_str())],
+                |names| names.iter().map(|name| normalize(name.as_str())).collect(),
+            );
+            arg.value_names(names)
+        })
+        .mut_subcommands(normalize_value_names)
 }
 
 /// `path` is the subcommand name (the root is the empty string). Nested subcommands

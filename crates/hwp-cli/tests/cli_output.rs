@@ -256,3 +256,9 @@ fn korean_help_translates_builtin_sections_and_labels() {
         assert!(!help.contains(label), "unexpected {label}: {help}");
     }
 }
+
+#[test]
+fn merge_usage_names_each_repeated_input() {
+    let help = stdout(command().args(["merge", "--help"]).output().unwrap());
+    assert!(help.contains("<input> <input>..."), "{help}");
+}

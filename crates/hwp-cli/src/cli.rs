@@ -211,7 +211,7 @@ pub enum Cmd {
     Merge {
         /// Input HWP/HWPX files, two or more, in the order they are concatenated
         /// (standard input "-" is not accepted; pass file paths directly)
-        #[arg(required = true, num_args = 2..)]
+        #[arg(required = true, num_args = 2.., value_name = "input")]
         inputs: Vec<PathBuf>,
         /// Output file path (".hwp" writes HWP5, ".hwpx" writes HWPX)
         #[arg(short, long)]
