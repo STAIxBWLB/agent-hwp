@@ -1098,6 +1098,28 @@ fn record_paragraph_lists(node: &RecordNode, table: &Table) -> Option<Vec<(usize
     Some(lists)
 }
 
+/// IR saved before per-secPr scope was recorded carries its extension bindings at document
+/// level. Supply these only for section definitions without captured scope.
+fn restore_legacy_note_xmlns(doc: &mut Document) {
+    if doc.hwpx_section_xmlns.is_empty() {
+        return;
+    }
+    let mut scope = doc.hwpx_section_xmlns.clone();
+    if !scope.iter().any(|decl| decl.starts_with("xmlns:hp=")) {
+        scope.push(format!("xmlns:hp=\"{HWPML_PARAGRAPH_NS}\""));
+    }
+    for section in &mut doc.sections {
+        for control in section.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::SectionDef(def) = control
+                && def.secpr_xmlns.is_empty()
+                && !def.secpr_raw_children.is_empty()
+            {
+                def.secpr_xmlns.clone_from(&scope);
+            }
+        }
+    }
+}
+
 fn materialize_document(
     doc: &Document,
     opts: &WriteOptions,
@@ -1134,6 +1156,7 @@ fn materialize_document(
     let add_tracking_tail = parse_version(&doc.meta.source_version).to_u32() >= 0x05_00_03_02;
     let doc = if needs_normalize(doc) || synthesize {
         let mut d = doc.clone();
+        restore_legacy_note_xmlns(&mut d);
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
         if synth_pictures {
@@ -1186,6 +1209,11 @@ fn materialize_document(
                 }
             }
         }
+        normalized = d;
+        &normalized
+    } else if !doc.hwpx_section_xmlns.is_empty() {
+        let mut d = doc.clone();
+        restore_legacy_note_xmlns(&mut d);
         normalized = d;
         &normalized
     } else {
@@ -3531,7 +3559,7 @@ fn parse_note_pr(xml: &str, scope_xmlns: &[String]) -> Option<NotePrXml> {
     };
     let local = |e: &BytesStart<'_>| e.local_name().into_inner().to_string();
     // The fragment inherits the bindings in scope at its own secPr (`SectionDef::secpr_xmlns`:
-    // that section's root overridden by the secPr's declarations). Without them (an IR from
+    // the effective ancestor scope, or the fallback recorded on older IR). Without them (an IR from
     // another origin, or a synthesized section) the fragment sits under the root the HWPX
     // writer emits, which binds `hp` to the OWPML paragraph namespace.
     let scope = if scope_xmlns.is_empty() {
