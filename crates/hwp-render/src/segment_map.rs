@@ -211,9 +211,8 @@ struct OpenSpan {
     path: SegmentPath,
     start_page: usize,
     start_item: usize,
-    /// Where source text begins on `start_page`: items before it are a list marker, which is
-    /// drawn but is no character of the paragraph. `start_item` unless told otherwise.
-    chars_from: usize,
+    /// Page and item boundary after each drawn list marker. Markers are geometry only.
+    marker_ends: Vec<(usize, usize)>,
     parent: Option<usize>,
     /// The span cap was already reached when this span opened, so closing it records nothing.
     /// It still occupies the stack, because `end_segment` pops by position.
@@ -226,8 +225,8 @@ struct Span {
     id: String,
     start_page: usize,
     start_item: usize,
-    /// See [`OpenSpan::chars_from`].
-    chars_from: usize,
+    /// See [`OpenSpan::marker_ends`].
+    marker_ends: Vec<(usize, usize)>,
     end_page: usize,
     end_item: usize,
     chars: Option<CharRange>,
@@ -235,6 +234,15 @@ struct Span {
     /// cannot be a span index at recording time; it is resolved through a uid map instead.
     uid: usize,
     parent: Option<usize>,
+}
+
+impl Span {
+    fn source_start(&self, page: usize, start: usize) -> usize {
+        match self.marker_ends.binary_search_by_key(&page, |&(page, _)| page) {
+            Ok(index) => start.max(self.marker_ends[index].1),
+            Err(_) => start,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -373,7 +381,7 @@ impl SegmentRecorder {
                 path: open.path.clone(),
                 start_page: 0,
                 start_item: 0,
-                chars_from: 0,
+                marker_ends: Vec::new(),
                 parent: open.parent,
                 dropped: open.dropped,
             })
@@ -418,9 +426,8 @@ impl SegmentRecorder {
                         page: rest_page,
                         start: 0,
                         end,
-                        // A paragraph already open on page zero begins the
-                        // continuation with its source; its marker is on page zero.
-                        chars_from: (span.kind == kind::PARA).then_some(0),
+                        chars_from: (span.kind == kind::PARA)
+                            .then(|| span.source_start(rest_page, 0).min(end)),
                     });
                 }
             }
@@ -430,11 +437,18 @@ impl SegmentRecorder {
             } else {
                 len
             };
+            span.marker_ends.retain_mut(|(page, index)| {
+                if *page != span.start_page {
+                    return false;
+                }
+                *page = self.page;
+                *index = offset + (*index).clamp(start, end);
+                true
+            });
             span.start_page = self.page;
             span.end_page = self.page;
             span.start_item = offset + start;
             span.end_item = offset + end;
-            span.chars_from = offset + span.chars_from.clamp(start, end);
             self.spans.push(span);
         }
         later
@@ -457,14 +471,14 @@ impl SegmentRecorder {
                     start: at + start,
                     end: at + end,
                     chars_from: (span.kind == kind::PARA)
-                        .then_some(at + span.chars_from.clamp(start, end)),
+                        .then(|| at + span.source_start(span.start_page, start).min(end)),
                 });
             }
             span.start_page = self.page;
             span.end_page = self.page;
             span.start_item = at + start;
             span.end_item = at + start;
-            span.chars_from = at + start;
+            span.marker_ends.clear();
             self.spans.push(span);
         }
         for mut items in carried.attached {
@@ -590,7 +604,9 @@ impl SegmentRecorder {
         for open in &mut self.open {
             if open.start_page == page {
                 map(&mut open.start_item);
-                map(&mut open.chars_from);
+            }
+            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, _)| *p == page) {
+                map(index);
             }
         }
         let tail = self.page_spans_from();
@@ -599,7 +615,9 @@ impl SegmentRecorder {
         for span in &mut self.spans[tail..] {
             if span.start_page == page {
                 map(&mut span.start_item);
-                map(&mut span.chars_from);
+            }
+            if let Some((_, index)) = span.marker_ends.last_mut().filter(|(p, _)| *p == page) {
+                map(index);
             }
             if span.end_page == page {
                 map(&mut span.end_item);
@@ -675,7 +693,7 @@ impl SegmentRecorder {
             path,
             start_page: self.page,
             start_item: page.items.len(),
-            chars_from: page.items.len(),
+            marker_ends: Vec::new(),
             parent,
             dropped,
         });
@@ -860,7 +878,7 @@ impl SegmentRecorder {
             id: segment_id::control_id(&path, control),
             start_page: self.page,
             start_item: 0,
-            chars_from: 0,
+            marker_ends: Vec::new(),
             end_page: self.page,
             end_item: 0,
             chars: Some(CharRange { start: at, end: at }),
@@ -901,8 +919,7 @@ impl SegmentRecorder {
         }
         let page = self.page;
         let inside = |uid: usize| owner.is_some_and(|owner| uid > owner);
-        // `chars_from` is a start-side index and shifts under the same comparison as
-        // `start_item`.
+        // Marker ends are source-start boundaries and shift like span starts.
         for open in &mut self.open {
             let nested = inside(open.uid);
             if open.start_page == page
@@ -910,10 +927,10 @@ impl SegmentRecorder {
             {
                 open.start_item += count;
             }
-            if open.start_page == page
-                && (open.chars_from > at || (nested && open.chars_from == at))
-            {
-                open.chars_from += count;
+            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, index)| {
+                *p == page && (*index > at || (nested && *index == at))
+            }) {
+                *index += count;
             }
         }
         let tail = self.page_spans_from();
@@ -922,8 +939,10 @@ impl SegmentRecorder {
             if span.start_page == page && span.start_item >= at {
                 span.start_item += count;
             }
-            if span.start_page == page && span.chars_from >= at {
-                span.chars_from += count;
+            if let Some((_, index)) = span.marker_ends.last_mut().filter(|(p, index)| {
+                *p == page && *index >= at
+            }) {
+                *index += count;
             }
             if span.end_page == page && span.end_item > at {
                 span.end_item += count;
@@ -946,7 +965,12 @@ impl SegmentRecorder {
     /// source range starts after them. Its box still includes the marker.
     pub(crate) fn marker_drawn(&mut self, page: &PageList) {
         if let Some(open) = self.open.last_mut().filter(|_| self.enabled) {
-            open.chars_from = page.items.len();
+            let end = page.items.len();
+            if let Some((_, index)) = open.marker_ends.last_mut().filter(|(p, _)| *p == self.page) {
+                *index = end;
+            } else {
+                open.marker_ends.push((self.page, end));
+            }
         }
     }
 
@@ -967,7 +991,7 @@ impl SegmentRecorder {
             id: open.id,
             start_page: open.start_page,
             start_item: open.start_item,
-            chars_from: open.chars_from,
+            marker_ends: open.marker_ends,
             end_page: self.page,
             end_item: page.items.len(),
             chars: None,
@@ -1097,11 +1121,7 @@ impl SegmentRecorder {
                 if indices.is_empty() {
                     continue;
                 }
-                let source_lo = if page_index == span.start_page {
-                    lo.max(span.chars_from)
-                } else {
-                    lo
-                };
+                let source_lo = span.source_start(page_index, lo);
                 let mut own = own_indices(&spans, &children[index], page_index, source_lo, hi);
                 own.retain(|&i| !in_hole(page_index, i));
                 // Glyphs placed away from the span (a #738 crossing table's carried piece)

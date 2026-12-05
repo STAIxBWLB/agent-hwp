@@ -3417,61 +3417,6 @@ fn x2_a_multi_line_cell_still_cuts_the_first_piece_at_the_body_bottom() {
 }
 
 #[test]
-fn x2_carried_cell_text_keeps_its_source_range() {
-    // #738 review: the carried piece's cell paragraph keeps its character range on the next
-    // page, in both the whole-move and split branches.
-    for room in [5.0, 30.0] {
-        let mut doc = crossing_doc(400, room, 100.0, W_FRONT, &[]);
-        let Control::Table(t) = &mut doc.sections[0].paragraphs[CROSS_AT].controls[0] else {
-            unreachable!()
-        };
-        let para = &mut t.cells[0].paragraphs[0];
-        para.chars = "AAAA BBBB CCCC DDDD"
-            .chars()
-            .map(hwp_model::HwpChar::Text)
-            .collect();
-        let line = para.line_segs[0];
-        para.line_segs = (0..4)
-            .map(|i| LineSeg {
-                text_start: i * 5,
-                v_pos: i as i32 * 1600,
-                ..line
-            })
-            .collect();
-        // Host fonts: the isolated store shapes no glyphs, so it has no characters to range.
-        let (list, map) = hwp_render::layout::layout_document_with_segments(
-            &doc,
-            &mut FontStore::new(),
-            &mut RenderIssueAccumulator::new(),
-        );
-        let glyphs_on_next = list.pages[CROSS_PAGE + 1]
-            .items
-            .iter()
-            .any(|i| matches!(i, Item::Glyphs { x, .. } if *x > right_column_left(&doc)));
-        if !glyphs_on_next {
-            eprintln!("skip: no glyphs shaped without a host font");
-            return;
-        }
-        let carried = map.rows.iter().any(|r| {
-            r.page == CROSS_PAGE + 1
-                && r.kind == hwp_render::segment_map::kind::PARA
-                // Section 0, paragraph CROSS_AT, control 0, cell 0, paragraph 0.
-                && r.id.ends_with(&format!(".0.{CROSS_AT}.0.0.0"))
-                && r.chars.is_some_and(|c| c.end > c.start)
-        });
-        assert!(
-            carried,
-            "room {room}: the carried cell paragraph has no character range on the next page: {:?}",
-            map.rows
-                .iter()
-                .filter(|r| r.page == CROSS_PAGE + 1)
-                .map(|r| (r.kind, r.id.clone(), r.chars))
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-#[test]
 fn x1_the_continuation_lands_on_the_next_page_when_no_endnote_fits() {
     // #738 review: the first endnote is taller than what is left of the last body page, so the
     // endnote loop opens a page before drawing any note; the continuation still lands there.

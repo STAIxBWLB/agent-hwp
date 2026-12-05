@@ -265,10 +265,10 @@ Walks `para.controls`, placing objects vertically from `object_y` (the anchor to
 - **Rule B23 (#633)**: a floating text box, shape, equation or table that `gso::b20_plan` admits
   takes the B20 frame, alignment and offsets instead of its raw offsets (`b20_object_origin`; a
   text box's bottom caption joins the aligned extent). These kinds keep main's paint order. A
-  B23 table is laid out at its origin without pagination, and the flow cursor and paragraph bottom
-  stay where they were once its notes are queued; a table whose grid, measured as it will be laid
-  out (`b23_table_origin`, `measured_table_height`), would end below the body bottom keeps the
-  flow placement. Nested (phase B), text boxes, shapes and tables resolve against the outer
+  B23 table that fits is laid out at its origin without pagination. The flow cursor and paragraph
+  bottom stay where they were once its notes are queued. If the measured grid would cross the body
+  bottom, the #738 cases split or move the table into the next page's right column. Other crossings
+  keep the flow placement. Nested (phase B), text boxes, shapes and tables resolve against the outer
   paragraph's anchor; nested equations keep main.
 
 ### 1.7 Headers, footers and footnotes (`Furniture`, `render_page_notes`)
