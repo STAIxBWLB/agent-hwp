@@ -1,6 +1,7 @@
-//! `hwp render` — 페이지 렌더링 (PNG/JPEG/WebP/SVG/PDF).
+//! `hwp render`: page rendering (PNG/JPEG/WebP/SVG/PDF).
 //!
-//! PNG/JPEG/WebP/SVG는 페이지별 파일(out-1.png …)로, PDF는 단일 멀티페이지 파일로 쓴다.
+//! PNG/JPEG/WebP/SVG are written one file per page (out-1.png ...), PDF as a single multi-page
+//! file.
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
@@ -123,7 +124,7 @@ fn run_with_report_with_options(
             anyhow::bail!("렌더 입력이 문서 로드 중 바뀌었습니다");
         }
     }
-    // --font-dir 미지정 시 번들 함초롬 글꼴(HWP_FONT_DIR/fonts)을 기본 로드.
+    // Without --font-dir, load the bundled Hamchorom fonts (HWP_FONT_DIR/fonts) by default.
     let opts = hwp_render::RenderOptions {
         dpi,
         font_dirs: crate::commands::convert::resolve_font_dirs(font_dirs),
@@ -251,7 +252,7 @@ fn run_with_report_with_options(
             }
         }
         RenderFormat::Pdf => {
-            // PNG/SVG와 달리 PDF는 단일 멀티페이지 파일이다 (페이지별 분리 없음).
+            // Unlike PNG/SVG, PDF is a single multi-page file (no per-page split).
             let total = hwp_render::count_pages(&doc, &opts);
             let selected = parse_pages(pages_spec, total)?;
             let result = hwp_render::render_document_pdf(&doc, &opts, Some(&selected))?;
@@ -727,7 +728,7 @@ pub(crate) fn page_path(base: &Path, page: usize, multi: bool) -> PathBuf {
     }
 }
 
-/// "all" | "3" | "1-5" → 1-기반 페이지 번호 목록.
+/// "all" | "3" | "1-5" to a list of 1-based page numbers.
 pub(crate) fn parse_pages(spec: &str, total: usize) -> anyhow::Result<Vec<usize>> {
     if total == 0 {
         anyhow::bail!("렌더링된 페이지가 없습니다");
@@ -746,7 +747,7 @@ pub(crate) fn parse_pages(spec: &str, total: usize) -> anyhow::Result<Vec<usize>
     Ok(pages)
 }
 
-/// out.png → out-3.png 형태의 페이지별 경로.
+/// A per-page path of the form out.png to out-3.png.
 fn numbered_path(base: &Path, page: usize) -> PathBuf {
     let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("page");
     let ext = base.extension().and_then(|s| s.to_str()).unwrap_or("png");

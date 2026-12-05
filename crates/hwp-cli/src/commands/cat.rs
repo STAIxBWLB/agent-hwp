@@ -1,8 +1,8 @@
-//! `hwp cat` — 텍스트 추출.
+//! `hwp cat`: text extraction.
 //!
-//! 본문 파싱 기반 추출(plain/markdown/json)과 `--preview`(PrvText)를
-//! 지원한다. 평문 미리보기는 컨테이너 계층만 사용한다. 보호 문서는 preview
-//! 텍스트를 노출하기 전에 bounded reader로 암호를 인증한다.
+//! Supports extraction from the parsed body (plain/markdown/json) and `--preview` (PrvText).
+//! A plain preview uses only the container layer. For a protected document the password is
+//! authenticated with a bounded reader before any preview text is exposed.
 
 use std::fmt;
 use std::io::{BufRead as _, Read as _};
@@ -171,10 +171,10 @@ pub fn resolve_password_args(
     Ok(Some(ResolvedPassword(line)))
 }
 
-/// 포맷을 감지해 IR로 읽는다 (cat/convert/render 공용).
+/// Detects the format and reads it into the IR (shared by cat/convert/render).
 ///
-/// `.json` 입력은 IR 직렬화본으로 보고 역직렬화한다(편집 왕복 경로) — 그 외는
-/// 매직 바이트로 hwp5/hwpx를 판별한다.
+/// `.json` input is taken as a serialized IR and deserialized (the edit round-trip path). Anything
+/// else is identified as hwp5 or hwpx by its magic bytes.
 pub fn load_document(path: &Path) -> anyhow::Result<Document> {
     load_document_with_options(path, &LoadOptions::default()).map_err(anyhow::Error::new)
 }
@@ -403,16 +403,17 @@ pub(crate) fn render_memos(
 const HML_RECOVERY: &str = "한글(한컴오피스)에서 열어 HWPX 또는 HWP 5.0(.hwp)로 다시 저장하거나, \
      문서를 나눠 다시 시도하세요";
 
-/// 본문 텍스트 추출.
+/// Extracts the body text.
 ///
-/// `preview`면 평문은 본문 파싱 없이 PrvText 미리보기만 출력하고, 보호 문서는 먼저 암호를
-/// 인증한다. `with_header_footer`/`with_hidden`은
-/// 머리말·꼬리말/숨은 설명 포함 여부(기본 제외) — plain·markdown 경로에 일관되게 적용된다
-/// (html/json은 옵션 미대상). `segments`가 `Some`이면 각 출력 문자 범위의 원본 좌표를 한 줄
-/// JSON 봉투로 함께 내고, 그 값이 봉투 버전을 고른다 — v1은 markdown 전용으로 바이트가
-/// 고정된 v0.8.x 봉투(D-04), v2는 markdown과 json 두 포맷 전용(D-03)이며
-/// `schemas/segment-envelope-v2.schema.json`이 정본이다.
-/// `memos` appends the memo appendix (`--with-memos`) after plain or markdown output.
+/// With `preview`, plain output prints only the PrvText preview without parsing the body, and a
+/// protected document has its password authenticated first. `with_header_footer`/`with_hidden`
+/// choose whether headers/footers and hidden comments are included (excluded by default), applied
+/// consistently on the plain and markdown paths (html/json do not take them). When `segments` is
+/// `Some`, the source coordinates of each output character range are emitted as a one-line JSON
+/// envelope, and its value picks the envelope version: v1 is markdown-only, the byte-frozen v0.8.x
+/// envelope (D-04), and v2 is for markdown and json (D-03), with
+/// `schemas/segment-envelope-v2.schema.json` as the source of truth. `memos` appends the memo
+/// appendix (`--with-memos`) after plain or markdown output.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     path: &Path,
@@ -511,7 +512,8 @@ pub fn run(
         }
         TextFormat::Markdown if segments == Some(SegmentVersion::V1) => {
             let (markdown, segments) = hwp_convert::to_markdown_with_segments(&doc, &md_opts())?;
-            // 한 줄 컴팩트 JSON 봉투 + 개행. kind는 현재 항상 "para"(미래 확장용).
+            // One-line compact JSON envelope plus a newline. kind is always "para" for now
+            // (reserved for future use).
             let segments: Vec<serde_json::Value> = segments
                 .iter()
                 .map(|s| {
@@ -590,7 +592,7 @@ fn preview(path: &Path, options: &LoadOptions<'_>) -> Result<(), LoadDocumentErr
             let raw = pkg
                 .read_entry_bounded("Preview/PrvText.txt", MAX_PREVIEW_BYTES)
                 .map_err(map_hwpx_read_error)?;
-            // HWPX 미리보기는 보통 UTF-8이지만 UTF-16LE인 경우도 방어
+            // HWPX previews are usually UTF-8, but guard against UTF-16LE too
             if raw.iter().take(64).any(|&b| b == 0) {
                 decode_utf16le(&raw)
             } else {
@@ -609,7 +611,7 @@ fn decode_utf16le(raw: &[u8]) -> String {
         .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
-    // 후행 NUL 제거 후 손실 허용 디코드
+    // Strip trailing NULs, then decode lossily
     let end = units.iter().rposition(|&u| u != 0).map_or(0, |i| i + 1);
     String::from_utf16_lossy(&units[..end])
 }

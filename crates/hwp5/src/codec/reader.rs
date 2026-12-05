@@ -1,6 +1,6 @@
-//! 리틀엔디언 바이트 커서.
+//! Little-endian byte cursor.
 //!
-//! 모든 읽기는 실패 시 `Err`를 반환한다 — panic 금지 (손상 파일 내성).
+//! Every read returns `Err` on failure, never a panic (tolerance for damaged files).
 
 use crate::error::{Hwp5Error, Result};
 
@@ -26,7 +26,7 @@ impl<'a> ByteReader<'a> {
         self.remaining() == 0
     }
 
-    /// 남은 바이트 전부를 복사 없이 반환하고 커서를 끝으로 옮긴다.
+    /// Returns all remaining bytes without copying and moves the cursor to the end.
     pub fn take_rest(&mut self) -> &'a [u8] {
         let rest = &self.data[self.pos..];
         self.pos = self.data.len();
@@ -64,7 +64,7 @@ impl<'a> ByteReader<'a> {
         Ok(self.read_u32()? as i32)
     }
 
-    /// WCHAR(UTF-16LE 코드 유닛) n개를 읽는다.
+    /// Reads n WCHARs (UTF-16LE code units).
     pub fn read_wchars(&mut self, n: usize) -> Result<Vec<u16>> {
         let b = self.read_bytes(n * 2)?;
         Ok(b.as_chunks::<2>()
@@ -78,14 +78,14 @@ impl<'a> ByteReader<'a> {
         Ok(self.read_u8()? as i8)
     }
 
-    /// HWP 문자열: WORD 길이 + UTF-16LE 문자들.
+    /// HWP string: a WORD length followed by UTF-16LE characters.
     pub fn read_hwp_string(&mut self) -> Result<String> {
         let len = self.read_u16()? as usize;
         let units = self.read_wchars(len)?;
         Ok(String::from_utf16_lossy(&units))
     }
 
-    /// u16 배열을 고정 크기로 읽는다.
+    /// Reads a u16 array of fixed size.
     pub fn read_u16_array<const N: usize>(&mut self) -> Result<[u16; N]> {
         let mut out = [0u16; N];
         for slot in &mut out {
@@ -105,6 +105,6 @@ mod tests {
         assert_eq!(r.read_u8().unwrap(), 0x01);
         assert_eq!(r.read_u16().unwrap(), 0x0302);
         assert_eq!(r.remaining(), 2);
-        assert!(r.read_u32().is_err()); // 부족하면 Err, panic 아님
+        assert!(r.read_u32().is_err()); // too short gives Err, not a panic
     }
 }
