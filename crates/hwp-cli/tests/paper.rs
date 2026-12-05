@@ -245,6 +245,34 @@ fn paper_inspect_maps_the_hancom_saved_journal_sample() {
         .unwrap();
 }
 
+/// GG-17 (#777): the two-column section of the Hancom-saved sample draws a column divider
+/// (구분선 넣기), and paper inspect publishes it with the column definition.
+#[test]
+fn paper_inspect_reports_the_hwp5_column_divider() {
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let (_, map) = parse_map(run_inspect(&input, None));
+    let two_column: Vec<_> = map
+        .sections
+        .iter()
+        .flat_map(|section| &section.columns)
+        .filter(|column| column.definition.count == 2)
+        .collect();
+    assert!(!two_column.is_empty(), "no two-column definition");
+    for column in two_column {
+        assert_eq!(
+            column.definition.divider,
+            Some(hwp_model::BorderLine {
+                line_type: 1,
+                width: 1,
+                color: 0,
+            }),
+            "two-column divider at paragraph {}",
+            column.paragraph
+        );
+    }
+}
+
 #[test]
 fn paper_inspect_leaves_unknown_styles_unmapped_and_refuses_same_file_output() {
     let mut doc = hwp_convert::from_markdown("Sample");

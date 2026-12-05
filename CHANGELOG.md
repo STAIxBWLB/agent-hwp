@@ -28,6 +28,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- The HWP 5.0 reader reads the column divider of an equal-width column definition, so
+  `paper inspect`, rendering and `.hwp` to `.hwpx` conversion keep it. A page-start one-to-two
+  column switch with a divider keeps its measured layout and draws the divider
+  ([#777](https://github.com/STAIxBWLB/agent-hwp/issues/777)).
 - A floating table anchored in the left column after a one-to-two column switch that crosses the
   body bottom now continues the way Hancom lays it out: it splits at the body bottom, or moves whole
   when only a few points remain, and the rest goes to the next page's right column at the body

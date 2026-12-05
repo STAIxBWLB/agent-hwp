@@ -1095,7 +1095,6 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || second.direction != 0
         || !second.same_width
         || second.gap < 0
-        || second.divider.is_some()
         || para.header.break_type & 0x04 == 0
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
@@ -1240,6 +1239,8 @@ fn layout_document_pages(
             .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
         store.switch_table_unfit = false;
         let mut switched_columns = false;
+        // First page of the switched two-column body, for its divider (GG-17, #777).
+        let mut switch_page = None;
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
         // blank pages and columns.
@@ -1389,6 +1390,7 @@ fn layout_document_pages(
                 && para_index == index
             {
                 switched_columns = true;
+                switch_page = Some(pages.len());
                 col_count = 2;
                 col_gap = gap;
                 col_width = (body_width - gap) / 2.0;
@@ -2513,6 +2515,27 @@ fn layout_document_pages(
                     col_width,
                     col_gap,
                     col_count,
+                    warnings,
+                );
+            }
+        }
+        // The measured one-to-two switch starts at an explicit page break, so its divider spans
+        // the body of every page from the switch page on (GG-17, #777).
+        if let (Some(first), Some((index, _))) = (switch_page, column_switch)
+            && let Some(divider) =
+                body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
+            && divider.is_visible()
+        {
+            for p in pages.iter_mut().skip(first) {
+                prepend_col_dividers(
+                    p,
+                    &divider,
+                    body_left,
+                    body_top,
+                    body_bottom,
+                    col_width,
+                    col_gap,
+                    2,
                     warnings,
                 );
             }

@@ -1026,18 +1026,41 @@ fn parse_coldef(data: &[u8]) -> Option<ColumnDef> {
     }
     let attr = u16::from_le_bytes([data[0], data[1]]);
     let gap = i16::from_le_bytes([data[2], data[3]]) as i32;
+    let same_width = (attr >> 12) & 1 != 0;
     Some(ColumnDef {
         count: ((attr >> 2) & 0xFF).max(1),
         kind: (attr & 0x3) as u8,
         direction: ((attr >> 10) & 0x3) as u8,
-        same_width: (attr >> 12) & 1 != 0,
+        same_width,
         gap,
+        // Per-column widths sit between the gap and the divider only when same_width is off
+        // (한글문서파일형식 5.0 §4.3.10.2). No Hancom-saved unequal-width sample exists yet, so
+        // that layout is unconfirmed and both widths and the divider stay unset for it.
         widths: Vec::new(),
-        // TODO(GG-17): divider type/width/color offsets remain unknown. Tables
-        // 138/139 specify 14 bytes, but observed E-5 payloads use 16 bytes and
-        // all fixtures are single-column with zero divider bytes. Parse only
-        // the HWPX representation until a ground-truth HWP5 sample exists.
-        divider: None,
+        divider: if same_width {
+            parse_coldef_divider(data)
+        } else {
+            None
+        },
+    })
+}
+
+/// Reads the column divider of a same-width COLDEF payload (GG-17).
+///
+/// Layout confirmed on Hancom-saved bytes (`fixtures/samples/journal-template.hwp` against the
+/// same document saved without 구분선 넣기): attr u16, gap i16, attr2 u16, divider type u8 at 6,
+/// divider width index u8 at 7, divider COLORREF u32 at 8..12. The two saves differ only in bytes
+/// 6 and 7 (`01 01` against `00 00`). A payload shorter than 12 bytes leaves the divider unset.
+fn parse_coldef_divider(data: &[u8]) -> Option<hwp_model::BorderLine> {
+    let bytes = data.get(6..12)?;
+    let line_type = bytes[0];
+    if line_type == 0 {
+        return None;
+    }
+    Some(hwp_model::BorderLine {
+        line_type,
+        width: bytes[1],
+        color: u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]),
     })
 }
 
@@ -1101,6 +1124,34 @@ fn subtree_has_paragraphs(node: &RecordNode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GG-17 (#777): the two-column COLDEF payloads of the committed Hancom save
+    /// `fixtures/samples/journal-template.hwp` (구분선 넣기 on) and of the same document saved
+    /// with the divider off. They differ only in the divider type and width bytes.
+    #[test]
+    fn coldef_divider_follows_hancom_saved_bytes() {
+        let with = [0x08, 0x10, 0xdc, 0x08, 0, 0, 0x01, 0x01, 0, 0, 0, 0];
+        let def = parse_coldef(&with).unwrap();
+        assert_eq!((def.count, def.same_width, def.gap), (2, true, 2268));
+        assert!(def.widths.is_empty());
+        assert_eq!(
+            def.divider,
+            Some(hwp_model::BorderLine {
+                line_type: 1,
+                width: 1,
+                color: 0,
+            })
+        );
+
+        let without = [0x08, 0x10, 0xdc, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse_coldef(&without).unwrap().divider, None);
+        // Truncated payloads and the unconfirmed unequal-width layout leave the divider unset.
+        assert_eq!(parse_coldef(&with[..10]).unwrap().divider, None);
+        let mut unequal = with;
+        unequal[1] = 0x00;
+        let def = parse_coldef(&unequal).unwrap();
+        assert_eq!((def.divider, def.widths.len()), (None, 0));
+    }
 
     /// Rule B20 (#633): object-common attribute words Hancom saved, each paired one to one
     /// with the `textWrap` of the same object in the matching HWPX save.

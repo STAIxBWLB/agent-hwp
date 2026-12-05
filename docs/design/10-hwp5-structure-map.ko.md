@@ -334,7 +334,7 @@ GenericControl로 문단 리스트를 수집한다. hwpx는 `section.rs`가 OWPM
 | ctrl ID | 이름 | 스펙 § | hwp-cli 상태 | hwpx 대응 요소 | 근거 코드 |
 |---|---|---|---|---|---|
 | `secd` | 구역 정의 | 4.3.10.1 | 부분파싱+raw(PAGE_DEF 의미파싱, 나머지 raw/Opaque) | `hp:secPr` | `body_text.rs:338`, `section.rs:136` |
-| `cold` | 단 정의 | 4.3.10.2 | 부분파싱(ColumnDef, 렌더용) | `hp:ctrl > hp:colPr` | `body_text.rs:555`, `section.rs:377` |
+| `cold` | 단 정의 | 4.3.10.2 | 부분파싱(ColumnDef, 렌더용. 너비 동일 단의 구분선 읽기, GG-17) | `hp:ctrl > hp:colPr` | `body_text.rs:parse_coldef`, `section.rs:377` |
 | `tbl ` | 표 | 4.3.9.1 | 의미파싱(TABLE + 셀) | `hp:tbl` | `body_text.rs:380`, `section.rs:691` |
 | `gso ` | 그리기 개체(공통) | 4.3.9 | 그림=부분파싱(Picture), 그 외=raw(렌더) | `hp:pic` / `hp:rect`·`ellipse`·`line`·`arc`·`polygon`·`curve` | `body_text.rs:309`, `section.rs:178`·`995` |
 | `eqed` | 수식 | 4.3.9.3 | 부분파싱(스크립트, 렌더 조판) | `hp:equation` | `body_text.rs:517`, `section.rs:1130` |
@@ -347,6 +347,15 @@ GenericControl로 문단 리스트를 수집한다. hwpx는 `section.rs`가 OWPM
 | `pghd` | 감추기 | 4.3.10.7 | Generic(페이로드 4B 비트맵 합성) | `hp:ctrl > hp:pageHiding` | `section.rs:446`·`595` |
 | `pgnp` | 쪽 번호 위치 | 4.3.10.9 | Generic(페이로드 12B 합성) | `hp:ctrl > hp:pageNum` | `section.rs:415`·`594` |
 | `bokm` | 책갈피 | 4.3.10.11 | Generic(이름 CTRL_DATA) | `hp:ctrl > hp:bookmark` | `section.rs:562` |
+
+**COLDEF 페이로드(바이트 확인, #777).** 4바이트 ctrl id 뒤, 너비 동일 COLDEF는 12바이트다:
+attr u16(비트 0-1 종류, 2-9 단 수, 10-11 방향, 12 너비 동일), 간격 i16(HWPUNIT), attr2 u16,
+오프셋 6의 구분선 종류 u8, 7의 구분선 굵기 인덱스 u8, 8의 구분선 COLORREF u32.
+근거: `fixtures/samples/journal-template.hwp`의 2단 COLDEF는 `08 10 dc 08 00 00 01 01 00 00 00 00`이고,
+같은 문서를 구분선 넣기 없이 한글로 저장하면 6-7바이트(`00 00`)만 다르다. 두 파일 모두 구분선 색이
+검정이므로 COLORREF 바이트 순서는 스펙을 따르며, 색 있는 구분선으로는 아직 관측하지 않았다. 너비
+동일이 꺼지면 스펙상 단별 너비가 attr2 앞에 오지만 이를 확인한 한글 표본이 없어, reader는 그
+레이아웃에서 `widths`와 `divider`를 비워 둔다.
 
 *홀/짝수 조정(§4.3.10.8)·찾아보기 표식(§4.3.10.10)·글자 겹침(§4.3.10.12)·덧말(§4.3.10.13)은 별도
 의미 파싱 없이 Generic으로 통과 — 미지 ctrl_id는 `section.rs:597`이 요소 이름 앞 4바이트를 ctrl_id로
