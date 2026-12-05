@@ -129,6 +129,11 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
   `para` 세그먼트 id). `--format json`은 `hwp-styles-v1`.
 - `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]`으로 양식의 SHA-256에
   연결된 `paper-map-v1` 역할별 스타일 맵을 제안하고 저자와 검토합니다.
+- `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
+  — 블라인드 심사 점검(`anonymize-report-v1`): 문서 정보, 문서 이력, 맵의 저자·소속·감사의 글·
+  저자 소개 문단, 지정한 이름·이메일·ORCID, 자동으로 지울 수 없는 캡션, 미리보기 텍스트·이미지와 저장된 데이터,
+  파일 이름. `-o`는 지운 사본을 쓰며 입력은 바꾸지 않고, 다시 검사해 검출이 없을 때만 저장합니다.
+  검출이 남으면 종료 코드 1. 맵에 없는 신원 정보는 보고만 합니다.
 - `ahwp validate {file} [--json]` — 구조 검증 (mimetype, 필수 엔트리, XML 파싱);
   유효하면 종료 코드 0.
 - `ahwp dump {file} [--stream DocInfo|BodyText/Section0|Contents/header.xml] [--raw] [--json]`:

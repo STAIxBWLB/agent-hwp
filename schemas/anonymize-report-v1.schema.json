@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/anonymize-report-v1.schema.json",
+  "title": "ahwp paper anonymize report v1",
+  "description": "Blind-review findings for one HWP/HWPX file (#603). findings lists what remains in the scanned file: the output when -o was given, else the input. Captions and raw-backed lists are reported as unsupported_location. No finding carries a document value: a literal or file_name finding names the supplied string by its zero-based index (needle) in the order --names then --from. Addresses are section.paragraph[.control.cell.paragraph | .control.seq ...], the form ahwp edit resolves. clean is true exactly when findings and unresolved_roles are both empty (an unresolved role could hide identifying paragraphs); the command then exits 0, otherwise 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "input",
+    "output",
+    "needles",
+    "unresolved_roles",
+    "scrubbed",
+    "findings",
+    "clean"
+  ],
+  "properties": {
+    "contract": {
+      "const": "anonymize-report-v1"
+    },
+    "input": {
+      "type": "string"
+    },
+    "output": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "needles": {
+      "description": "How many distinct names, emails and ORCIDs were supplied.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "unresolved_roles": {
+      "description": "Identifying map roles whose style is not in this document under the same id and name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/role"
+      }
+    },
+    "scrubbed": {
+      "description": "What -o removed, or null for a scan.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deleted_paragraphs",
+            "removed_strings",
+            "metadata"
+          ],
+          "properties": {
+            "deleted_paragraphs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "removed_strings": {
+              "description": "Distinct supplied strings removed from the body.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "metadata": {
+              "description": "The metadata section of the hwp-redact-report-v1 the summary scrub produced."
+            }
+          }
+        }
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "clean": {
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "role": {
+      "enum": [
+        "author",
+        "author_en",
+        "affiliation",
+        "affiliation_en",
+        "acknowledgement",
+        "bio_heading",
+        "bio"
+      ]
+    },
+    "address": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)+$"
+    },
+    "finding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "field"
+          ],
+          "properties": {
+            "kind": {
+              "const": "summary"
+            },
+            "field": {
+              "enum": [
+                "author",
+                "last_saved_by",
+                "title",
+                "subject",
+                "keywords",
+                "description"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "count"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "document_history",
+                "memos",
+                "track_change_authors"
+              ]
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "role",
+            "address"
+          ],
+          "properties": {
+            "kind": {
+              "const": "role_paragraph"
+            },
+            "role": {
+              "$ref": "#/$defs/role"
+            },
+            "address": {
+              "$ref": "#/$defs/address"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "needle",
+            "address",
+            "occurrences"
+          ],
+          "properties": {
+            "kind": {
+              "const": "literal"
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "address": {
+              "$ref": "#/$defs/address"
+            },
+            "occurrences": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "needle"
+          ],
+          "properties": {
+            "kind": {
+              "const": "file_name"
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "location",
+            "address"
+          ],
+          "properties": {
+            "kind": {
+              "const": "unsupported_location"
+            },
+            "location": {
+              "description": "caption: a table, picture or object caption; raw_list: a list inside a control kept as raw records. Neither has an ahwp edit address, so -o cannot remove it.",
+              "enum": [
+                "caption",
+                "raw_list"
+              ]
+            },
+            "address": {
+              "description": "The host paragraph's address.",
+              "$ref": "#/$defs/address"
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "role": {
+              "$ref": "#/$defs/role"
+            }
+          },
+          "oneOf": [
+            {
+              "required": [
+                "needle"
+              ]
+            },
+            {
+              "required": [
+                "role"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "needle"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "preview_text",
+                "stored_bytes"
+              ],
+              "description": "preview_text: the stored preview text holds the string. stored_bytes: the string is still stored somewhere in the file (raw file bytes, a stream or package entry) with no other finding to explain it."
+            },
+            "needle": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "preview_image",
+              "description": "The file stores a preview image (HWP /PrvImage, HWPX Preview/PrvImage.*). Its pixels cannot be checked, so it is reported until -o regenerates it from the scrubbed document."
+            }
+          }
+        }
+      ]
+    }
+  }
+}

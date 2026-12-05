@@ -44,6 +44,7 @@ This document is generated from the clap definitions of the `ahwp` CLI. Do not e
 - [`ahwp update`](#ahwp-update)
 - [`ahwp paper`](#ahwp-paper)
 - [`ahwp paper inspect`](#ahwp-paper-inspect)
+- [`ahwp paper anonymize`](#ahwp-paper-anonymize)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
 - [`ahwp dump`](#ahwp-dump)
@@ -724,6 +725,30 @@ Propose a paper role-to-style map
 
 ```sh
 ahwp paper inspect journal.hwp -o map.json
+```
+
+## `ahwp paper anonymize`
+
+Find or scrub author identity for blind review
+
+Report what identifies the authors (document summary, history, author/affiliation/acknowledgement/bio role paragraphs from a paper map, supplied names, emails and ORCIDs, captions it cannot edit, the preview and stored bytes, the file name). With -o, write a scrubbed copy, published only when its rescan is clean; the input is never changed. Exits 1 when findings remain
+
+**Usage:** `ahwp paper anonymize [OPTIONS] <input>`
+
+| Argument/flag | Value | Default | Description |
+|---|---|---|---|
+| `<input>` |  |  | HWP/HWPX manuscript |
+| `--map` | `<map>` |  | paper-map-v1 JSON naming the author, affiliation, acknowledgement and bio styles |
+| `--names` | `<names>` |  | Names, emails or ORCIDs to find, comma-separated (repeatable) |
+| `--from` | `<from>` |  | Markdown manuscript whose front matter lists the authors |
+| `-o, --output` | `<output>` |  | Write a scrubbed copy (never the input) |
+| `--json` |  |  | Print the anonymize-report-v1 JSON on stdout |
+
+**Examples**
+
+```sh
+ahwp paper anonymize paper.hwp --names Hong,hong@example.com
+ahwp paper anonymize paper.hwp --map map.json --from paper.md -o review.hwp
 ```
 
 ## `ahwp skill`
