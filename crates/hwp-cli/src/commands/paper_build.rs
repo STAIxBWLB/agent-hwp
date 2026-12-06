@@ -481,7 +481,19 @@ impl StyleApplier<'_> {
             .styles
             .get(proposal.style.id)
             .filter(|style| {
-                style.name == proposal.style.name && style.attr & 7 == 0 && !style.kind_unknown
+                style.name == proposal.style.name
+                    && style.attr & 7 == 0
+                    && !style.kind_unknown
+                    && self
+                        .header
+                        .para_shapes
+                        .get(usize::from(style.para_shape.0))
+                        .is_some()
+                    && self
+                        .header
+                        .char_shapes
+                        .get(usize::from(style.char_shape.0))
+                        .is_some()
             })
             .ok_or_else(|| self.missing(role))?;
         let (para_shape, char_shape) = (style.para_shape, style.char_shape);

@@ -1663,8 +1663,7 @@ fn paper_build_refuses_full_width_images_without_publishing() {
     assert!(!output.exists());
 }
 
-#[test]
-fn paper_build_refuses_writer_preservation_loss_before_publication() {
+fn paper_build_template_with_separate_layout() -> Document {
     let mut doc = sample_template();
     let layout_style = hwp_model::StyleId(doc.header.styles.len() as u16);
     let mut title = doc.sections[0].paragraphs[1].clone();
@@ -1675,6 +1674,12 @@ fn paper_build_refuses_writer_preservation_loss_before_publication() {
     });
     doc.sections[0].paragraphs[0].style = layout_style;
     doc.sections[0].paragraphs.insert(1, title);
+    doc
+}
+
+#[test]
+fn paper_build_refuses_writer_preservation_loss_before_publication() {
+    let mut doc = paper_build_template_with_separate_layout();
     doc.header.fonts[0][0].type_info = Some(" extension=\"retained\"".into());
     let template = temp_path::TempPath::new("ahwp-paper-build", "loss-template.hwpx");
     hwpx::write_document(&doc, &template).unwrap();
@@ -1703,4 +1708,46 @@ fn paper_build_refuses_writer_preservation_loss_before_publication() {
     );
     assert_eq!(run.status.code(), Some(1));
     assert_eq!(std::fs::read(&output).unwrap(), existing);
+}
+
+#[test]
+fn paper_build_refuses_a_mapped_style_with_a_missing_paragraph_shape() {
+    let mut doc = paper_build_template_with_separate_layout();
+    let body = PaperRole::ALL
+        .iter()
+        .position(|role| *role == PaperRole::Body)
+        .unwrap();
+    doc.header.styles[body].para_shape =
+        hwp_model::ParaShapeId((doc.header.para_shapes.len() + 5) as u16);
+    let template = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape.hwpx");
+    hwpx::write_document(&doc, &template).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    assert_eq!(map.roles[&PaperRole::Body].style.id, body);
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "shape-list.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Sample\n---\n- A manuscript list item.\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "shape-list.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("body 역할") && stderr.contains("invalid-shape-map.json"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(!output.exists());
 }
