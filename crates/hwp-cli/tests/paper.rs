@@ -1919,3 +1919,26 @@ fn paper_build_accepts_shared_styles_for_body_roles() {
     );
     assert!(output.exists());
 }
+
+#[test]
+fn paper_build_refuses_shared_heading_numbering_exemplars() {
+    let (template, map, manuscript, output, mut reviewed) = journal_build_fixture(
+        "shared-headings",
+        "---\ntitle: Paper\n---\n# Section\n\n## Subsection\n\nManuscript body.\n",
+    );
+    reviewed.roles.insert(
+        PaperRole::Heading2,
+        reviewed.roles[&PaperRole::Heading1].clone(),
+    );
+    std::fs::write(&map, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("heading1 역할과 heading2 역할이 같은 스타일")
+            && stderr.contains("shared-headings.json")
+            && stderr.contains("각 역할에 다른 문단 스타일"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(!output.exists());
+}
