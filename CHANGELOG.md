@@ -10,6 +10,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.5.0]
+
+**Compatibility**
+
+- Human failure diagnostics on stderr start with `ahwp:` instead of `Error:`. Exit codes do not
+  change: general failures exit 1, usage errors exit 2, and `compare` keeps its diff(1) codes
+  ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
+- Some human messages move between streams. The Amazon Quick capability note from `skill export`
+  moves to stderr. `edit`'s published-file confirmation and an empty `slots` result move to
+  stdout, and `diff` prints its image confirmation on stdout. Scripts that parse human output
+  should use `--json` ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+
 **Added**
 
 - `ahwp paper build` fills a journal template from a Markdown manuscript and a reviewed
