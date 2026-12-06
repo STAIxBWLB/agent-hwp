@@ -3875,8 +3875,9 @@ fn one_column_bottom(doc: &Document) -> f32 {
     frames(doc).top + (3200.0 + 1000.0) / 100.0
 }
 
-/// #787 probes d and g (B22): a text-only mid-page switch opens both columns on the same page,
-/// below the one-column flow, and the switched lines count from that region top. The right
+/// #787 probes d and f-j (B22): a text-only mid-page switch opens both columns on the same
+/// page, 1136 HWPUNIT below the bottom of the last one-column line, and the switched lines
+/// count from that region top. The right
 /// column (four lines) is taller than the left (three), so the divider, which runs from the
 /// region top to the lowest line in either column, is exactly the right column's extent; a
 /// right column counted from the body top would end higher. Main fell back to one column and
@@ -3894,11 +3895,12 @@ fn b22_mid_page_switch_opens_both_columns_at_the_region_top() {
     assert_eq!(found.len(), 1, "one divider, on the switch page: {found:?}");
     let (page, top, bottom) = found[0];
     assert_eq!(page, 0);
+    let region_top = one_column_bottom(&doc) + 11.36;
     assert!(
-        top >= one_column_bottom(&doc) - 0.05,
-        "the region opens below the one-column flow: {found:?}"
+        (top - region_top).abs() < 0.05,
+        "the region opens 1136 below the last one-column line: {found:?} vs {region_top}"
     );
-    let want = top + (4800.0 + 1000.0) / 100.0;
+    let want = region_top + (4800.0 + 1000.0) / 100.0;
     assert!(
         (bottom - want).abs() < 0.05,
         "the right column counts from the region top: bottom {bottom} vs {want}"
@@ -3948,5 +3950,25 @@ fn b22_mid_page_switch_with_an_object_keeps_the_fallback() {
     assert!(
         list.pages.len() > 1,
         "the fallback pages at the v_pos resets"
+    );
+}
+
+/// #787 probe g (B22): near the page bottom each column holds one paragraph whose line is saved
+/// at v_pos 150 (its space-before); the right column's line repeats the left one's v_pos, which
+/// opens the right column, and the next reset opens the next page. The divider on the switch
+/// page ends at that one line's bottom.
+#[test]
+fn b22_mid_page_switch_opens_a_column_at_a_repeated_v_pos() {
+    let doc = mid_page_switch(&[150, 150, 0, 1600]);
+    let list = layout(&doc);
+    assert_eq!(list.pages.len(), 2, "the third column top is a page top");
+    let found = vertical_lines_at(&list, switched_divider_x(&doc));
+    assert_eq!(found.len(), 2, "{found:?}");
+    let region_top = one_column_bottom(&doc) + 11.36;
+    let want = region_top + (150.0 + 1000.0) / 100.0;
+    assert!(
+        (found[0].2 - want).abs() < 0.05,
+        "one line per column on the switch page: bottom {} vs {want}",
+        found[0].2
     );
 }

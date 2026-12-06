@@ -1227,6 +1227,9 @@ fn layout_document_pages(
             items: Vec::new(),
         };
         let mut prev_v_pos = -1i32;
+        // The bottom (top + saved line height) of the last saved line placed on the current page,
+        // which places a mid-page switch's region (#787). `None` after a cacheless paragraph.
+        let mut last_line_bottom: Option<f32> = None;
         let mut equation_flow = CachedEquationFlow::default();
         // Flow cursor: bottom y of content actually placed on this page, in page coordinates.
         let mut content_bottom = body_top;
@@ -1424,9 +1427,15 @@ fn layout_document_pages(
             {
                 if paras_on_page > 0 {
                     // #787: a mid-page switch opens the two-column region below the one-column
-                    // flow. Its saved lines count from the region top, so the v_pos reset at the
-                    // switch is not a column boundary.
-                    switch_top = Some((pages.len(), content_bottom));
+                    // flow, at the bottom of the last saved line plus 1136 HWPUNIT (B22; probes
+                    // d, f-j: independent of that line's spacing, the paragraph spacing on either
+                    // side and the switch paragraph's style). Its saved lines count from the
+                    // region top, so the v_pos reset at the switch is not a column boundary.
+                    // After a cacheless paragraph, which has no measured line, the flow
+                    // position stands in.
+                    let region_top =
+                        last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
+                    switch_top = Some((pages.len(), region_top));
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
@@ -1576,6 +1585,7 @@ fn layout_document_pages(
             // against its own line box; any new extent moves the following content.
             let equation_wraps = measured_lines.iter().any(|line| line.overflows);
             if para.line_segs.is_empty() || equation_wraps {
+                last_line_bottom = None;
                 // Cacheless body advance follows declared line spacing. Its fallback
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
@@ -2081,7 +2091,13 @@ fn layout_document_pages(
                 let suppress_reset = equation_flow.active && seg.flags & 0x3 == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
-                } else if seg.v_pos < prev_v_pos && !suppress_reset {
+                } else if (seg.v_pos < prev_v_pos
+                    // #787 probe g: in a switched body a line saved at the v_pos of the line
+                    // before it opens the next column (both column tops sit at v_pos 150 when
+                    // each starts with its paragraph's space-before).
+                    || (switched_columns && seg.v_pos == prev_v_pos))
+                    && !suppress_reset
+                {
                     let band = col_band + 1;
                     (true, col_count == 1 || band.is_multiple_of(col_count))
                 } else {
@@ -2201,6 +2217,7 @@ fn layout_document_pages(
                         band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     stored_baseline.max(content_bottom + ascent)
                 };
+                last_line_bottom = Some(baseline_y - ascent + height);
                 // Every saved line, drawn or empty, lowers the switched divider (#780).
                 if switched_columns {
                     extend_switch_extent(
