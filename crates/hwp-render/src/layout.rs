@@ -1082,7 +1082,8 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
-/// left-to-right two-column definition at an explicit page break, with no column break after it.
+/// left-to-right two-column definition at an explicit page break, or in mid-page for a
+/// text-only switched body (#787), with no column break after it.
 /// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
