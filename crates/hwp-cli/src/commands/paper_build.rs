@@ -70,6 +70,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             request.map.display()
         )
     })?;
+    validate_role_styles(&map, request.map)?;
     let text = fs::read_to_string(request.manuscript).with_context(|| {
         format!(
             "원고를 읽을 수 없습니다: {}. 경로와 UTF-8 인코딩을 확인하세요",
@@ -281,6 +282,23 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             Lang::Ko => "학술지 원고 작성 완료",
         };
         policy.confirmation(&format!("{message}: {}", request.output.display()))?;
+    }
+    Ok(())
+}
+
+fn validate_role_styles(map: &PaperMap, path: &Path) -> anyhow::Result<()> {
+    let mut seen = BTreeMap::new();
+    for (&role, proposal) in &map.roles {
+        if let Some(previous) = seen.insert(proposal.style.id, role) {
+            let previous = serde_json::to_value(previous)?;
+            let role = serde_json::to_value(role)?;
+            anyhow::bail!(
+                "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 다시 실행하세요",
+                previous.as_str().unwrap_or_default(),
+                role.as_str().unwrap_or_default(),
+                path.display()
+            );
+        }
     }
     Ok(())
 }
@@ -555,7 +573,18 @@ impl StyleApplier<'_> {
         for (_, id) in &mut paragraph.char_shape_runs {
             let mut mapped = base_shape.clone();
             if let Some(imported) = shapes.get(usize::from(id.0)) {
+                // HWP 5.0 §4.2.6.
+                const UNDERLINE: u32 = 0xfc;
+                const SCRIPT: u32 = (1 << 15) | (1 << 16);
                 mapped.attr |= imported.attr & 3;
+                if imported.underline_kind() != 0 {
+                    mapped.attr = (mapped.attr & !UNDERLINE) | (imported.attr & UNDERLINE);
+                    mapped.underline_color = imported.underline_color;
+                    mapped.underline_shape = imported.underline_shape;
+                }
+                if imported.attr & SCRIPT != 0 {
+                    mapped.attr = (mapped.attr & !SCRIPT) | (imported.attr & SCRIPT);
+                }
                 mapped.strike |= imported.strike;
             }
             *id = CharShapeId(shape_id(shapes, mapped)?);
@@ -703,7 +732,6 @@ fn front_values(
         for (_, text) in &mut identity {
             text.clear();
         }
-        values.insert(BioHeading, String::new());
     } else {
         let orcids = front
             .authors
@@ -715,6 +743,9 @@ fn front_values(
                 .1
                 .push_str(&format!(" (ORCID: {})", orcids.join(", ")));
         }
+    }
+    if variant == PaperVariant::Review || front.bio.is_empty() {
+        values.insert(BioHeading, String::new());
     }
     values.extend(identity);
     values
