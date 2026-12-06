@@ -11,7 +11,9 @@ use hwp_cli::terminal_output::OutputPolicy;
 use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
-use hwp_model::{Control, DocHeader, HwpChar, HwpUnit, Paragraph, StyleId};
+use hwp_model::{
+    CharShapeId, Control, DocHeader, HwpChar, HwpUnit, ParaShapeId, Paragraph, StyleId,
+};
 use serde::Serialize;
 
 use crate::commands::{cat, convert, output, validate};
@@ -112,7 +114,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         let mut style = StyleApplier {
             map: &map,
             map_path: request.map,
-            header: &built.header,
+            header: &mut built.header,
             used: &mut report.roles_used,
         };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
@@ -121,7 +123,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             .iter_mut()
             .zip(roles)
         {
-            style.apply(paragraph, role)?;
+            style.apply(paragraph, role, true)?;
             if let Some(width) = column_width {
                 size_pictures(paragraph, width);
             }
@@ -152,7 +154,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                             continue;
                         }
                         set_text(&mut paragraph, value);
-                        style.apply(&mut paragraph, role)?;
+                        style.apply(&mut paragraph, role, false)?;
                         if role == PaperRole::Author && request.variant == PaperVariant::Final {
                             for author in front.authors.iter().filter(|author| author.corresponding)
                             {
@@ -393,6 +395,15 @@ impl HeadingNumbers {
             .iter()
             .position(|character| matches!(character, HwpChar::Text(_)))
             .unwrap_or(0);
+        let offset = paragraph.chars[..position]
+            .iter()
+            .map(HwpChar::wchar_width)
+            .sum::<u32>();
+        for (start, _) in &mut paragraph.char_shape_runs {
+            if *start > offset {
+                *start += prefix.len() as u32;
+            }
+        }
         paragraph
             .chars
             .splice(position..position, prefix.chars().map(HwpChar::Text));
@@ -417,7 +428,7 @@ fn heading_prefix(text: &str) -> Option<(char, usize, Option<char>)> {
 struct StyleApplier<'a> {
     map: &'a PaperMap,
     map_path: &'a Path,
-    header: &'a DocHeader,
+    header: &'a mut DocHeader,
     used: &'a mut BTreeMap<PaperRole, usize>,
 }
 
@@ -431,7 +442,12 @@ impl StyleApplier<'_> {
         )
     }
 
-    fn apply(&mut self, paragraph: &mut Paragraph, role: PaperRole) -> anyhow::Result<()> {
+    fn apply(
+        &mut self,
+        paragraph: &mut Paragraph,
+        role: PaperRole,
+        preserve_imported: bool,
+    ) -> anyhow::Result<()> {
         let proposal = self
             .map
             .roles
@@ -446,11 +462,68 @@ impl StyleApplier<'_> {
                 style.name == proposal.style.name && style.attr & 7 == 0 && !style.kind_unknown
             })
             .ok_or_else(|| self.missing(role))?;
+        let (para_shape, char_shape) = (style.para_shape, style.char_shape);
+        let source_shape = paragraph.para_shape;
         paragraph.style = StyleId(u16::from(id));
-        paragraph.para_shape = style.para_shape;
-        paragraph.char_shape_runs = vec![(0, style.char_shape)];
+        paragraph.para_shape = para_shape;
+        if preserve_imported {
+            self.retain_list_shape(paragraph, source_shape)?;
+            self.retain_emphasis(paragraph, char_shape)?;
+        } else {
+            paragraph.char_shape_runs = vec![(0, char_shape)];
+        }
         paragraph.line_segs.clear();
         *self.used.entry(role).or_default() += 1;
+        Ok(())
+    }
+
+    fn retain_list_shape(
+        &mut self,
+        paragraph: &mut Paragraph,
+        source_id: ParaShapeId,
+    ) -> anyhow::Result<()> {
+        const LIST_BITS: u32 = 0x1f << 23;
+        let shapes = &mut self.header.para_shapes;
+        let Some(source) = shapes.get(usize::from(source_id.0)) else {
+            return Ok(());
+        };
+        if !matches!(source.head_type(), 2 | 3) {
+            return Ok(());
+        }
+        let mut mapped = shapes[usize::from(paragraph.para_shape.0)].clone();
+        mapped.attr1 = (mapped.attr1 & !LIST_BITS) | (source.attr1 & LIST_BITS);
+        mapped.numbering_id = source.numbering_id;
+        mapped.list_level = source.list_level;
+        mapped.margin_left = source.margin_left;
+        mapped.indent = source.indent;
+        paragraph.para_shape = ParaShapeId(shape_id(shapes, mapped)?);
+        Ok(())
+    }
+
+    fn retain_emphasis(
+        &mut self,
+        paragraph: &mut Paragraph,
+        base: CharShapeId,
+    ) -> anyhow::Result<()> {
+        if paragraph.char_shape_runs.is_empty() {
+            paragraph.char_shape_runs.push((0, base));
+            return Ok(());
+        }
+        let shapes = &mut self.header.char_shapes;
+        let base_shape = shapes
+            .get(usize::from(base.0))
+            .context(
+                "매핑된 스타일의 글자 모양이 없습니다. 양식의 스타일을 확인하고 맵을 다시 만드세요",
+            )?
+            .clone();
+        for (_, id) in &mut paragraph.char_shape_runs {
+            let mut mapped = base_shape.clone();
+            if let Some(imported) = shapes.get(usize::from(id.0)) {
+                mapped.attr |= imported.attr & 3;
+                mapped.strike |= imported.strike;
+            }
+            *id = CharShapeId(shape_id(shapes, mapped)?);
+        }
         Ok(())
     }
 
@@ -459,7 +532,7 @@ impl StyleApplier<'_> {
             match control {
                 Control::Table(table) => {
                     for paragraph in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
-                        self.apply(paragraph, PaperRole::TableText)?;
+                        self.apply(paragraph, PaperRole::TableText, true)?;
                         self.nested(paragraph)?;
                     }
                 }
@@ -469,7 +542,7 @@ impl StyleApplier<'_> {
                         .iter_mut()
                         .flat_map(|list| &mut list.paragraphs)
                     {
-                        self.apply(paragraph, PaperRole::Footnote)?;
+                        self.apply(paragraph, PaperRole::Footnote, true)?;
                         self.nested(paragraph)?;
                     }
                 }
@@ -478,6 +551,17 @@ impl StyleApplier<'_> {
         }
         Ok(())
     }
+}
+
+fn shape_id<T: PartialEq>(shapes: &mut Vec<T>, shape: T) -> anyhow::Result<u16> {
+    if let Some(index) = shapes.iter().position(|existing| *existing == shape) {
+        return Ok(u16::try_from(index)?);
+    }
+    let id = u16::try_from(shapes.len()).context(
+        "양식의 모양 정의 수가 한도를 넘었습니다. 사용하지 않는 스타일이 적은 양식으로 다시 실행하세요",
+    )?;
+    shapes.push(shape);
+    Ok(id)
 }
 
 fn set_text(paragraph: &mut Paragraph, text: &str) {
