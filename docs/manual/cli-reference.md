@@ -44,6 +44,7 @@ This document is generated from the clap definitions of the `ahwp` CLI. Do not e
 - [`ahwp update`](#ahwp-update)
 - [`ahwp paper`](#ahwp-paper)
 - [`ahwp paper inspect`](#ahwp-paper-inspect)
+- [`ahwp paper build`](#ahwp-paper-build)
 - [`ahwp paper anonymize`](#ahwp-paper-anonymize)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
@@ -693,9 +694,9 @@ ahwp update --check
 
 ## `ahwp paper`
 
-Inspect journal templates
+Inspect templates and build journal manuscripts
 
-Inspect an academic paper template
+Inspect a journal template, build a manuscript, or check it for blind review
 
 **Usage:** `ahwp paper <COMMAND>`
 
@@ -725,6 +726,30 @@ Propose a paper role-to-style map
 
 ```sh
 ahwp paper inspect journal.hwp -o map.json
+```
+
+## `ahwp paper build`
+
+Build a journal manuscript from Markdown
+
+Replace the sample body and populate the mapped journal styles.
+
+**Usage:** `ahwp paper build --template <t> --map <m> --from <md> -o <out> [options]`
+
+| Argument/flag | Value | Default | Description |
+|---|---|---|---|
+| `--template` | `<file>` |  | HWP or HWPX journal template |
+| `--map` | `<map>` |  | Reviewed paper-map-v1 JSON |
+| `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
+| `-o, --output` | `<out>` |  | Publish the built manuscript |
+| `--variant` | `review` \| `final` | `final` | Build a review or final copy |
+| `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |
+| `--report` |  |  | Print the paper-build-report-v1 JSON on stdout |
+
+**Examples**
+
+```sh
+ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
 ```
 
 ## `ahwp paper anonymize`

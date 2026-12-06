@@ -44,6 +44,7 @@
 - [`ahwp update`](#ahwp-update)
 - [`ahwp paper`](#ahwp-paper)
 - [`ahwp paper inspect`](#ahwp-paper-inspect)
+- [`ahwp paper build`](#ahwp-paper-build)
 - [`ahwp paper anonymize`](#ahwp-paper-anonymize)
 - [`ahwp skill`](#ahwp-skill)
 - [`ahwp skill export`](#ahwp-skill-export)
@@ -641,7 +642,7 @@ ahwp update --check
 
 ## `ahwp paper`
 
-학술 논문 양식 점검
+학술지 양식을 점검하거나 원고를 작성하고 심사용으로 검사합니다.
 
 **사용법:** `ahwp paper <COMMAND>`
 
@@ -669,6 +670,28 @@ ahwp paper inspect journal.hwp
 
 ```sh
 ahwp paper inspect journal.hwp -o map.json
+```
+
+## `ahwp paper build`
+
+맵에 지정된 학술지 스타일로 예시 본문을 바꾸고 원고를 작성합니다.
+
+**사용법:** `ahwp paper build --template <t> --map <m> --from <md> -o <out> [options]`
+
+| 인자/플래그 | 값 | 기본값 | 설명 |
+|---|---|---|---|
+| `--template` | `<file>` |  | 학술지 HWP/HWPX 양식 |
+| `--map` | `<map>` |  | 검토한 paper-map-v1 JSON |
+| `--from` | `<md>` |  | YAML 머리말이 있는 마크다운 원고 |
+| `-o, --output` | `<out>` |  | 작성한 원고 저장 |
+| `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
+| `--bib` | `<bib>` |  | 참고문헌 지원 예약 옵션 (#602) |
+| `--report` |  |  | paper-build-report-v1 JSON을 표준 출력에 표시 |
+
+**예시**
+
+```sh
+ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
 ```
 
 ## `ahwp paper anonymize`
