@@ -1767,3 +1767,178 @@ fn paper_build_refuses_a_mapped_style_with_a_missing_paragraph_shape() {
     assert_eq!(run.status.code(), Some(1));
     assert!(!output.exists());
 }
+
+fn journal_build_fixture(
+    tag: &str,
+    text: &str,
+) -> (
+    std::path::PathBuf,
+    temp_path::TempPath,
+    temp_path::TempPath,
+    temp_path::TempPath,
+    PaperMap,
+) {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let map = temp_path::TempPath::new("ahwp-paper-followups", &format!("{tag}.json"));
+    let (_, reviewed) = parse_map(run_inspect(&template, Some(&map)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-followups", &format!("{tag}.md"));
+    std::fs::write(&manuscript, text).unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-followups", &format!("{tag}.hwp"));
+    (template, map, manuscript, output, reviewed)
+}
+
+fn build_final_paper(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    output: &Path,
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(manuscript)
+        .args(["--variant", "final", "-o"])
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn paper_build_refuses_shared_roles_at_map_validation() {
+    let (template, map, manuscript, output, mut reviewed) = journal_build_fixture(
+        "shared-roles",
+        "---\ntitle: 논문\ntitle_en: Paper\n---\nManuscript body.\n",
+    );
+    reviewed.roles.insert(
+        PaperRole::TitleEn,
+        reviewed.roles[&PaperRole::Title].clone(),
+    );
+    std::fs::write(&map, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("title 역할과 title_en 역할이 같은 스타일")
+            && stderr.contains("shared-roles.json")
+            && stderr.contains("각 역할에 다른 문단 스타일"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(!output.exists());
+}
+
+#[test]
+fn paper_build_keeps_inline_attributes_on_the_mapped_base_shape() {
+    let (template, map, manuscript, output, reviewed) = journal_build_fixture(
+        "inline-attributes",
+        "---\ntitle: Paper\n---\nP<sup>S</sup><sub>Q</sub><u>U</u> plain.\n",
+    );
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let built = hwp5::read_document(&output).unwrap().document;
+    let paragraph = built
+        .sections
+        .iter()
+        .flat_map(|s| &s.paragraphs)
+        .find(|para| para.own_text().contains("PSQU plain."))
+        .unwrap();
+    let role = reviewed.roles[&PaperRole::Body].style.id;
+    assert_eq!(usize::from(paragraph.style.0), role);
+    let base = &built.header.char_shapes[usize::from(built.header.styles[role].char_shape.0)];
+    let mut offset = 0;
+    for ch in &paragraph.chars {
+        if let HwpChar::Text(c @ ('S' | 'Q' | 'U')) = ch {
+            let (_, id) = paragraph
+                .char_shape_runs
+                .iter()
+                .rev()
+                .find(|(start, _)| *start <= offset)
+                .unwrap();
+            let shape = &built.header.char_shapes[usize::from(id.0)];
+            assert!(
+                match c {
+                    'S' => shape.is_superscript(),
+                    'Q' => shape.is_subscript(),
+                    'U' => shape.has_underline(),
+                    _ => unreachable!(),
+                },
+                "attribute was lost on {c}"
+            );
+            assert_eq!(shape.face_ids, base.face_ids);
+            assert_eq!(shape.base_size, base.base_size);
+        }
+        offset += ch.wchar_width();
+    }
+}
+
+#[test]
+fn paper_build_final_without_bio_clears_the_bio_heading() {
+    let (template, map, manuscript, output, reviewed) =
+        journal_build_fixture("no-bio", "---\ntitle: Paper\n---\nManuscript body.\n");
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let built = hwp5::read_document(&output).unwrap().document;
+    let bio_heading = reviewed.roles[&PaperRole::BioHeading].style.id;
+    assert!(
+        !built
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .any(|para| usize::from(para.style.0) == bio_heading),
+        "the final output keeps an empty biography section"
+    );
+}
+
+#[test]
+fn paper_build_accepts_shared_styles_for_body_roles() {
+    let (template, map, manuscript, output, mut reviewed) = journal_build_fixture(
+        "shared-captions",
+        "---\ntitle: Paper\n---\nManuscript body.\n",
+    );
+    reviewed.roles.insert(
+        PaperRole::CaptionTable,
+        reviewed.roles[&PaperRole::CaptionFigure].clone(),
+    );
+    std::fs::write(&map, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(output.exists());
+}
+
+#[test]
+fn paper_build_refuses_shared_heading_numbering_exemplars() {
+    let (template, map, manuscript, output, mut reviewed) = journal_build_fixture(
+        "shared-headings",
+        "---\ntitle: Paper\n---\n# Section\n\n## Subsection\n\nManuscript body.\n",
+    );
+    reviewed.roles.insert(
+        PaperRole::Heading2,
+        reviewed.roles[&PaperRole::Heading1].clone(),
+    );
+    std::fs::write(&map, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("heading1 역할과 heading2 역할이 같은 스타일")
+            && stderr.contains("shared-headings.json")
+            && stderr.contains("각 역할에 다른 문단 스타일"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(!output.exists());
+}
