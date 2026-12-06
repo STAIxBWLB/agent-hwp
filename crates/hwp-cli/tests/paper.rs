@@ -1942,3 +1942,39 @@ fn paper_build_refuses_shared_heading_numbering_exemplars() {
     assert_eq!(run.status.code(), Some(1));
     assert!(!output.exists());
 }
+
+#[test]
+fn paper_build_keeps_link_color_without_recoloring_plain_text() {
+    let (template, map, manuscript, output, reviewed) = journal_build_fixture(
+        "link-color",
+        "---\ntitle: Paper\n---\nX[Link](https://example.invalid/)Y\n",
+    );
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let built = hwp5::read_document(&output).unwrap().document;
+    let paragraph = built.sections.iter().flat_map(|s| &s.paragraphs)
+        .find(|para| para.own_text() == "XLinkY").unwrap();
+    let source = hwp5::read_document(&template).unwrap().document;
+    let style = &source.header.styles[reviewed.roles[&PaperRole::Body].style.id];
+    let base = &source.header.char_shapes[usize::from(style.char_shape.0)];
+    let link_blue = 0x00ff0000;
+    assert_ne!(base.text_color, link_blue);
+
+    let mut offset = 0;
+    for ch in &paragraph.chars {
+        if let HwpChar::Text(c) = ch {
+            let (_, id) = paragraph.char_shape_runs.iter().rev()
+                .find(|(start, _)| *start <= offset).unwrap();
+            let shape = &built.header.char_shapes[usize::from(id.0)];
+            if matches!(c, 'X' | 'Y') {
+                assert_eq!(shape.text_color, base.text_color, "plain {c}");
+            } else {
+                assert_eq!(shape.text_color, link_blue, "link {c}");
+                assert!(shape.has_underline(), "link {c}");
+            }
+            assert_eq!(shape.face_ids, base.face_ids);
+            assert_eq!(shape.base_size, base.base_size);
+        }
+        offset += ch.wchar_width();
+    }
+}
