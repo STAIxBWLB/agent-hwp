@@ -177,6 +177,32 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 return Err(style.missing(*role));
             }
         }
+        if request.variant == PaperVariant::Final
+            && let Some(header) = &front.header
+        {
+            let values = [
+                ("volume", &header.volume),
+                ("number", &header.number),
+                ("pages", &header.pages),
+                ("doi", &header.doi),
+            ];
+            let slots = map
+                .header_footer_slots
+                .iter()
+                .filter_map(|slot| {
+                    values
+                        .iter()
+                        .find(|(key, _)| slot.name.eq_ignore_ascii_case(key))
+                        .and_then(|(_, value)| value.as_ref())
+                        .map(|value| (slot.name.clone(), value.clone()))
+                })
+                .collect();
+            hwp_convert::field::replace_furniture_slots(&mut built, &slots).map_err(|error| {
+                anyhow::anyhow!(
+                    "머리말 값을 채울 수 없습니다: {error}. 양식의 자리표시자를 확인하세요"
+                )
+            })?;
+        }
         built.metadata.title = Some(front.title);
         built.metadata.author = (request.variant == PaperVariant::Final)
             .then(|| {
