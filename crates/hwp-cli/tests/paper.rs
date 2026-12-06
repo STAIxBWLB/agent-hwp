@@ -1712,15 +1712,31 @@ fn paper_build_refuses_writer_preservation_loss_before_publication() {
 
 #[test]
 fn paper_build_refuses_a_mapped_style_with_a_missing_paragraph_shape() {
-    let mut doc = paper_build_template_with_separate_layout();
+    let doc = paper_build_template_with_separate_layout();
     let body = PaperRole::ALL
         .iter()
         .position(|role| *role == PaperRole::Body)
         .unwrap();
-    doc.header.styles[body].para_shape =
-        hwp_model::ParaShapeId((doc.header.para_shapes.len() + 100) as u16);
     let template = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape.hwpx");
     hwpx::write_document(&doc, &template).unwrap();
+    let mut package = hwpx::HwpxPackage::open(&template).unwrap();
+    let bytes = package
+        .read_entry_bounded("Contents/header.xml", 1 << 24)
+        .unwrap();
+    drop(package);
+    let mut header = String::from_utf8(bytes).unwrap();
+    let style = header.find(&format!("<hh:style id=\"{body}\"")).unwrap();
+    let shape_ref = "paraPrIDRef=\"";
+    let start = style + header[style..].find(shape_ref).unwrap() + shape_ref.len();
+    let end = start + header[start..].find('"').unwrap();
+    let missing_shape = doc.header.para_shapes.len() + 100;
+    header.replace_range(start..end, &missing_shape.to_string());
+    hwpx::patch::replace_entry(&template, "Contents/header.xml", header.as_bytes()).unwrap();
+    let reopened = hwpx::read_document(&template).unwrap().document;
+    assert_eq!(
+        usize::from(reopened.header.styles[body].para_shape.0),
+        missing_shape
+    );
     let map_path = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape-map.json");
     let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
     assert_eq!(map.roles[&PaperRole::Body].style.id, body);
