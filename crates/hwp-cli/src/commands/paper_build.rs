@@ -11,7 +11,7 @@ use hwp_cli::terminal_output::OutputPolicy;
 use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
-use hwp_model::{Control, DocHeader, HwpChar, Paragraph, StyleId};
+use hwp_model::{Control, DocHeader, HwpChar, HwpUnit, Paragraph, StyleId};
 use serde::Serialize;
 
 use crate::commands::{cat, convert, output, validate};
@@ -72,7 +72,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         "맵에 교체할 예시 본문 범위가 없습니다. 양식의 본문 역할과 연속 범위를 확인하고 ahwp paper inspect를 다시 실행하세요",
     )?;
 
-    let report = output::read_private_input_snapshot(request.template, |snapshot, _| {
+    let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
         let (fragment, warnings) = hwp_convert::from_markdown::from_manuscript_blocks_report(
@@ -92,6 +92,8 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         }
 
         let roles = body_roles(&fragment, &map);
+        let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
+        let column_width = column_width_at(&actual, body_range.section, body_range.start);
         let (mut built, imported) = replace_imported_body(
             &template,
             body_range.section,
@@ -120,6 +122,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             .zip(roles)
         {
             style.apply(paragraph, role)?;
+            if let Some(width) = column_width {
+                size_pictures(paragraph, width);
+            }
             numbering.apply(paragraph, role);
             style.nested(paragraph)?;
         }
@@ -280,6 +285,54 @@ fn body_roles(fragment: &hwp_model::Document, map: &PaperMap) -> Vec<PaperRole> 
             role
         })
         .collect()
+}
+
+fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i32> {
+    let section = map.sections.iter().find(|entry| entry.section == section)?;
+    let page = section.page?;
+    let body_width = page
+        .width
+        .0
+        .checked_sub(page.margin_left.0)?
+        .checked_sub(page.margin_right.0)?
+        .checked_sub(page.gutter.0)?;
+    let Some(column) = section
+        .columns
+        .iter()
+        .rfind(|column| column.paragraph <= paragraph)
+    else {
+        return (body_width > 0).then_some(body_width);
+    };
+    let definition = &column.definition;
+    let count = i32::from(definition.count).max(1);
+    let width = if definition.same_width {
+        body_width.checked_sub(definition.gap.checked_mul(count - 1)?)? / count
+    } else {
+        *definition.widths.iter().min()?
+    };
+    (width > 0).then_some(width)
+}
+
+fn size_pictures(paragraph: &mut Paragraph, width: i32) {
+    for control in &mut paragraph.controls {
+        match control {
+            Control::Picture(picture) if picture.width.0 > 0 => {
+                let height =
+                    i64::from(picture.height.0) * i64::from(width) / i64::from(picture.width.0);
+                picture.width = HwpUnit(width);
+                picture.height = HwpUnit(height.clamp(1, i64::from(i32::MAX)) as i32);
+            }
+            Control::Table(table) => {
+                for cell in &mut table.cells {
+                    let cell_width = cell.width.0.clamp(1, width);
+                    for paragraph in &mut cell.paragraphs {
+                        size_pictures(paragraph, cell_width);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 const HEADINGS: [PaperRole; 4] = [
