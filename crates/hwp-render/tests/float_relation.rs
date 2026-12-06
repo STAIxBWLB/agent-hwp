@@ -3972,3 +3972,39 @@ fn b22_mid_page_switch_opens_a_column_at_a_repeated_v_pos() {
         found[0].2
     );
 }
+
+/// #787 (B22): the region top is measured only below a saved line. A mid-page switch after a
+/// cacheless paragraph keeps the prior behavior: no divider, and a page at every v_pos reset.
+#[test]
+fn b22_mid_page_switch_after_a_cacheless_paragraph_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[2].line_segs.clear();
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider after a cacheless paragraph"
+    );
+    assert!(
+        list.pages.len() > 1,
+        "the fallback pages at the v_pos resets"
+    );
+}
+
+/// #787 (B22, #789): an object drawn in the one-column part may end below its host line, which
+/// no probe measured, so a mid-page switch below one keeps the prior behavior.
+#[test]
+fn b22_mid_page_switch_below_a_one_column_object_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[1]
+        .controls
+        .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider below a one-column object"
+    );
+    assert!(
+        list.pages.len() > 1,
+        "the fallback pages at the v_pos resets"
+    );
+}

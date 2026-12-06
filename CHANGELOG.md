@@ -117,8 +117,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - The renderer lays out a text-only one-to-two column switch in mid-page, as Hancom does: the
   two columns open below the one-column text on the same page and fill in order before the next
   page, with the divider from the switch point. Previously the body fell back to one column and
-  opened a page at every column top. A mid-page switch whose body holds objects keeps the prior
-  layout ([#787](https://github.com/STAIxBWLB/agent-hwp/issues/787)).
+  opened a page at every column top. A mid-page switch with objects in either part, or right
+  after a paragraph without saved lines, keeps the prior layout ([#787](https://github.com/STAIxBWLB/agent-hwp/issues/787)).
 
 ## [2.4.0]
 

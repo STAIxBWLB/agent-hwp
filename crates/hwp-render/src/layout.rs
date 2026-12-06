@@ -1072,8 +1072,8 @@ fn switch_admits_a_table(section: &Section) -> bool {
     })
 }
 
-/// The measured #710 body switches once from one column to an equal-width, left-to-right
-/// newspaper pair at an explicit page break. Keep the section-wide definition for other cases.
+/// The column definition a body paragraph carries, if any. The measured switch reads it to go
+/// once from one column to an equal-width, left-to-right newspaper pair (#710, #787).
 fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     para.controls.iter().find_map(|control| match control {
         Control::Generic(control) => control.column_def.as_ref(),
@@ -1082,8 +1082,8 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
-/// left-to-right two-column definition at an explicit page break, or in mid-page for a
-/// text-only switched body (#787), with no column break after it.
+/// left-to-right two-column definition at an explicit page break, or in mid-page where
+/// `mid_page_switch_is_measured` admits it (#787), with no column break after it.
 /// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
@@ -1107,9 +1107,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
         // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
-        // #787 measured the switch in mid-page as well, for a text-only switched body only: a
-        // mid-page switch whose body holds any control keeps the fallback (#789).
-        || (para.header.break_type & 0x04 == 0 && !switched_body_is_text_only(&section.paragraphs[index..]))
+        // #787 measured the switch in mid-page as well; any mid-page case its probes did not
+        // cover keeps the fallback (`mid_page_switch_is_measured`, #789).
+        || (para.header.break_type & 0x04 == 0 && !mid_page_switch_is_measured(section, index))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
@@ -1141,6 +1141,35 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         return None;
     }
     Some((index, second.gap as f32 / 100.0))
+}
+
+/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a text-only
+/// switched body, a one-column part above it that draws no object (an object ending below its
+/// host line would move the region, unmeasured, #789), and a paragraph before the switch with
+/// saved lines and no unsized inline equation, so the region opens 1136 HU below a saved line.
+fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
+    let draws_object = |control: &Control| match control {
+        Control::Table(_) | Control::Picture(_) => true,
+        Control::Generic(g) => {
+            g.ctrl_id == *b"gso "
+                || g.ctrl_id == *b"eqed"
+                || g.equation.is_some()
+                || g.chart.is_some()
+                || g.container_box.is_some()
+                || !g.gso_shapes.is_empty()
+        }
+        Control::SectionDef(_) => false,
+    };
+    switched_body_is_text_only(&section.paragraphs[index..])
+        && section.paragraphs[..index]
+            .iter()
+            .all(|para| !para.controls.iter().any(draws_object))
+        && index
+            .checked_sub(1)
+            .and_then(|prev| section.paragraphs.get(prev))
+            .is_some_and(|prev| {
+                !prev.line_segs.is_empty() && !crate::shape::has_unsized_inline_equation(prev)
+            })
 }
 
 /// Whether a switched body holds no control but its column definition: the one body measured
@@ -1432,8 +1461,8 @@ fn layout_document_pages(
                     // d, f-j: independent of that line's spacing, the paragraph spacing on either
                     // side and the switch paragraph's style). Its saved lines count from the
                     // region top, so the v_pos reset at the switch is not a column boundary.
-                    // After a cacheless paragraph, which has no measured line, the flow
-                    // position stands in.
+                    // `mid_page_switch_is_measured` admits only a switch after a saved line;
+                    // the flow position is a defensive stand-in that the gate never reaches.
                     let region_top =
                         last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
                     switch_top = Some((pages.len(), region_top));
