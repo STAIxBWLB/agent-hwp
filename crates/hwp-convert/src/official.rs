@@ -29,6 +29,8 @@ pub enum HeadingNumbering {
     /// Korean official-document ladder: `#` is the document title and gets no number;
     /// `##`~`#####` get `Ⅰ.` / `1.` / `가.` / `1)`, each level counting independently.
     Official,
+    /// Heading text is left as authored.
+    Unnumbered,
 }
 
 impl OfficialPreset {

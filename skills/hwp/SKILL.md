@@ -137,6 +137,9 @@ syntax (used by `fill`, `slots` and the template tools).
   segment ids `ahwp cat --with-segments --segments v2` publishes. `--format json` is `hwp-styles-v1`.
 - `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]` — propose a
   `paper-map-v1` role-to-style map bound to the template's SHA-256. Review the proposal with the author.
+- `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--report]`
+  — build from a template and its exact paper map. Review omits identifying front matter.
+  `--report` prints `paper-build-report-v1`.
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — blind-review check (`anonymize-report-v1`): summary, history, mapped author/affiliation/
   acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, captions it cannot edit, the

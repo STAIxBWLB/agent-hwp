@@ -1528,3 +1528,242 @@ fn paper_anonymize_finds_identifiers_in_package_entry_names() {
         "{report}"
     );
 }
+
+#[test]
+fn paper_build_publishes_both_variants_on_the_journal_template() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let manuscript = samples.join("journal-manuscript.md");
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../schemas/paper-build-report-v1.schema.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::validator_for(&schema).unwrap();
+    for variant in ["final", "review"] {
+        let output = temp_path::TempPath::new("ahwp-paper-build", &format!("{variant}.hwp"));
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["paper", "build", "--template"])
+            .arg(&template)
+            .arg("--map")
+            .arg(&*map_path)
+            .arg("--from")
+            .arg(&manuscript)
+            .args(["--variant", variant, "--report", "-o"])
+            .arg(&*output)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert!(schema.is_valid(&report), "{report}");
+        assert_eq!(report["variant"], variant);
+        for role in [
+            "heading1",
+            "heading2",
+            "heading3",
+            "heading4",
+            "body",
+            "table_text",
+            "footnote",
+        ] {
+            assert!(report["roles_used"][role].as_u64().is_some(), "{report}");
+        }
+        let (_, built) = parse_map(run_inspect(&output, None));
+        assert_eq!(built.sections.len(), map.sections.len());
+        for (actual, expected) in built.sections.iter().zip(&map.sections) {
+            assert_eq!(actual.page, expected.page);
+            assert!(
+                actual
+                    .columns
+                    .iter()
+                    .map(|column| &column.definition)
+                    .eq(expected.columns.iter().map(|column| &column.definition))
+            );
+        }
+
+        let styles = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .arg("styles")
+            .arg(&*output)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            styles.status.success(),
+            "{}",
+            String::from_utf8_lossy(&styles.stderr)
+        );
+        let styles: Value = serde_json::from_slice(&styles.stdout).unwrap();
+        let heading = map.roles[&PaperRole::Heading1].style.id;
+        assert!(
+            !styles["styles"][heading]["used_by"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        for text in [
+            "가상저자 윤새벽",
+            "Fictional Author Dawn Yun",
+            "모형과학원",
+            "dawn@example.invalid",
+            "0000-0002-1825-0097",
+            "합성 연구 기금의 가상 지원을 받았다.",
+            "가상저자는 모형 자료를 연구한다.",
+        ] {
+            let grep = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .args(["grep", text])
+                .arg(&*output)
+                .output()
+                .unwrap();
+            assert_eq!(
+                grep.status.code(),
+                Some(i32::from(variant == "review")),
+                "{variant} {text}: {}",
+                String::from_utf8_lossy(&grep.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn paper_build_refuses_full_width_images_without_publishing() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let map = temp_path::TempPath::new("ahwp-paper-build", "full-width-map.json");
+    parse_map(run_inspect(&template, Some(&map)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "full-width.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Sample\n---\n![Illustration](figure.png){width=full}\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "full-width.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("STAIxBWLB/agent-hwp#789") && stderr.contains("속성을 빼고"),
+        "{stderr}"
+    );
+    assert!(!output.exists());
+}
+
+fn paper_build_template_with_separate_layout() -> Document {
+    let mut doc = sample_template();
+    let layout_style = hwp_model::StyleId(doc.header.styles.len() as u16);
+    let mut title = doc.sections[0].paragraphs[1].clone();
+    title.style = hwp_model::StyleId(0);
+    doc.header.styles.push(hwp_model::Style {
+        name: "Layout setup".into(),
+        ..doc.header.styles[0].clone()
+    });
+    doc.sections[0].paragraphs[0].style = layout_style;
+    doc.sections[0].paragraphs.insert(1, title);
+    doc
+}
+
+#[test]
+fn paper_build_refuses_writer_preservation_loss_before_publication() {
+    let mut doc = paper_build_template_with_separate_layout();
+    doc.header.fonts[0][0].type_info = Some(" extension=\"retained\"".into());
+    let template = temp_path::TempPath::new("ahwp-paper-build", "loss-template.hwpx");
+    hwpx::write_document(&doc, &template).unwrap();
+    let map = temp_path::TempPath::new("ahwp-paper-build", "loss-map.json");
+    parse_map(run_inspect(&template, Some(&map)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "loss.md");
+    std::fs::write(&manuscript, "---\ntitle: Sample\n---\nManuscript body.\n").unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "loss.hwp");
+    let existing = b"existing destination";
+    std::fs::write(&output, existing).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("font_type_info_unrepresentable"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(std::fs::read(&output).unwrap(), existing);
+}
+
+#[test]
+fn paper_build_refuses_a_mapped_style_with_a_missing_paragraph_shape() {
+    let doc = paper_build_template_with_separate_layout();
+    let body = PaperRole::ALL
+        .iter()
+        .position(|role| *role == PaperRole::Body)
+        .unwrap();
+    let template = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape.hwpx");
+    hwpx::write_document(&doc, &template).unwrap();
+    let mut package = hwpx::HwpxPackage::open(&template).unwrap();
+    let bytes = package
+        .read_entry_bounded("Contents/header.xml", 1 << 24)
+        .unwrap();
+    drop(package);
+    let mut header = String::from_utf8(bytes).unwrap();
+    let style = header.find(&format!("<hh:style id=\"{body}\"")).unwrap();
+    let shape_ref = "paraPrIDRef=\"";
+    let start = style + header[style..].find(shape_ref).unwrap() + shape_ref.len();
+    let end = start + header[start..].find('"').unwrap();
+    let missing_shape = doc.header.para_shapes.len() + 100;
+    header.replace_range(start..end, &missing_shape.to_string());
+    hwpx::patch::replace_entry(&template, "Contents/header.xml", header.as_bytes()).unwrap();
+    let reopened = hwpx::read_document(&template).unwrap().document;
+    assert_eq!(
+        usize::from(reopened.header.styles[body].para_shape.0),
+        missing_shape
+    );
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    assert_eq!(map.roles[&PaperRole::Body].style.id, body);
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "shape-list.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Sample\n---\n- A manuscript list item.\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "shape-list.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("body 역할") && stderr.contains("invalid-shape-map.json"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(!output.exists());
+}

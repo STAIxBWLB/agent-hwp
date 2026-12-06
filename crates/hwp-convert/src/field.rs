@@ -518,6 +518,43 @@ pub fn replace_slots(
     Ok(counts)
 }
 
+/// Replace literal slots in the document's headers and footers only.
+pub fn replace_furniture_slots(
+    doc: &mut Document,
+    values: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let lookup = hwp_model::slot_lookup(values)?;
+    for apply in [false, true] {
+        let mut counts = BTreeMap::new();
+        for paragraph in doc
+            .sections
+            .iter_mut()
+            .flat_map(|section| &mut section.paragraphs)
+        {
+            for control in &mut paragraph.controls {
+                let Control::Generic(control) = control else {
+                    continue;
+                };
+                if !matches!(&control.ctrl_id, b"head" | b"foot") {
+                    continue;
+                }
+                let mut changed = false;
+                for paragraph in control
+                    .paragraph_lists
+                    .iter_mut()
+                    .flat_map(|list| &mut list.paragraphs)
+                {
+                    changed |= replace_slots_in(paragraph, &lookup, &mut counts, apply)?;
+                }
+                if apply && changed {
+                    control.hwpx_raw_xml = None;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate or apply [`replace_slots`] on `para` and its nested paragraphs.
 /// Only the apply pass invalidates captured raw XML and writes characters.
 fn replace_slots_in(

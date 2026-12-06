@@ -19,6 +19,7 @@ pub mod new;
 pub(crate) mod output;
 pub mod paper;
 pub mod paper_anonymize;
+pub mod paper_build;
 mod paper_front_matter;
 pub(crate) mod preservation;
 mod protection;

@@ -24,6 +24,7 @@ pub mod merge;
 mod object_id_alloc;
 pub mod odt;
 pub mod official;
+pub mod paper;
 pub mod picture_placement_check;
 pub mod redact;
 pub mod report_blocks;

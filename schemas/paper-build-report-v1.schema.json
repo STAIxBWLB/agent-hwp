@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/paper-build-report-v1.schema.json",
+  "title": "ahwp paper build report v1",
+  "description": "Role usage, omissions and the page count of a published manuscript.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "variant",
+    "roles_used",
+    "roles_missing",
+    "omitted_blocks",
+    "page_count"
+  ],
+  "properties": {
+    "contract": {
+      "const": "paper-build-report-v1"
+    },
+    "variant": {
+      "enum": [
+        "review",
+        "final"
+      ]
+    },
+    "roles_used": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/role"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "roles_missing": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/role"
+      }
+    },
+    "omitted_blocks": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "authors",
+          "affiliations",
+          "acknowledgement",
+          "orcid",
+          "bio",
+          "corresponding_author_footnotes",
+          "header"
+        ]
+      }
+    },
+    "page_count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "role": {
+      "type": "string",
+      "enum": [
+        "title",
+        "title_en",
+        "author",
+        "author_en",
+        "affiliation",
+        "affiliation_en",
+        "abstract_heading",
+        "abstract",
+        "abstract_en",
+        "keywords",
+        "keywords_en",
+        "heading1",
+        "heading2",
+        "heading3",
+        "heading4",
+        "body",
+        "body_first",
+        "caption_figure",
+        "caption_table",
+        "caption_equation",
+        "table_text",
+        "equation",
+        "footnote",
+        "acknowledgement",
+        "reference_heading",
+        "reference",
+        "appendix_heading",
+        "bio_heading",
+        "bio"
+      ]
+    }
+  }
+}

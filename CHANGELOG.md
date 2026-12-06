@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `ahwp paper build` fills a journal template from a Markdown manuscript and a reviewed
+  paper map. It publishes a final HWP or a review copy that omits identifying front matter.
+  `--report` lists mapped roles, variant omissions, and the layout page count
+  ([#599](https://github.com/STAIxBWLB/agent-hwp/issues/599)).
 - `ahwp paper anonymize` checks a manuscript for blind review: document summary, document
   history, author/affiliation/acknowledgement/bio paragraphs from a paper map, supplied names,
   emails and ORCIDs (`--names`, or `--from` front matter) with paragraph addresses, captions and
