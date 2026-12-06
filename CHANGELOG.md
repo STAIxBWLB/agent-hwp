@@ -10,6 +10,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.5.0]
+
+**Compatibility**
+
+- Human failure diagnostics on stderr read `ahwp: <what>: <why>` instead of `Error: ...`. On a
+  terminal a failure marker precedes the prefix. Exit code meanings do not change: general
+  failures exit 1, usage errors exit 2, and `compare` keeps its diff(1) codes
+  ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
+- Human file confirmations move from stderr to stdout: `new`, `compose`, `template`, `fill`,
+  `merge`, `split`, `redact`, `render`, file-output `convert` and `edit`. A command that confirms
+  a published file on stdout exits 1 when stdout is closed, after the file is published. An empty
+  `slots` result also moves to stdout, and the Amazon Quick capability note from `skill export`
+  moves to stderr. Human `diff` prints its image confirmation on stdout; with `--json` it stays
+  on stderr. Scripts that parse human `cat`, `compare`, `diff` or `styles` output should use
+  `--json`; `diff --json` writes the difference image only when `-o` names it
+  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+
 **Added**
 
 - `ahwp paper build` fills a journal template from a Markdown manuscript and a reviewed
