@@ -1030,6 +1030,7 @@ pub enum PaperCmd {
     ///
     /// Replace the sample body and populate the mapped journal styles.
     #[command(
+        override_usage = "ahwp paper build --template <t> --map <m> --from <md> -o <out> [options]",
         after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp"
     )]
     Build {
