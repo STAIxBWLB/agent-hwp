@@ -792,9 +792,9 @@ pub enum Cmd {
         json: bool,
     },
 
-    /// Inspect journal templates
+    /// Inspect templates and build journal manuscripts
     ///
-    /// Inspect an academic paper template
+    /// Inspect a journal template, build a manuscript, or check it for blind review
     #[command(after_help = "Examples:\n  ahwp paper inspect journal.hwp")]
     Paper {
         #[command(subcommand)]
