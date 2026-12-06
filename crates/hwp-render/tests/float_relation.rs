@@ -2320,8 +2320,9 @@ fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
 }
 
 /// #777 follow-up: a divider on the switched two-column definition is flow-neutral, so B22 still
-/// applies (the COLUMN anchor resolves against the right column, as without a divider), and the
-/// divider is not painted inside the switched body until Hancom's extent is measured.
+/// applies (the COLUMN anchor resolves against the right column, as without a divider). #780
+/// measured the divider in a text-only switched body; a body holding objects is unmeasured, so
+/// the line stays unpainted there.
 #[test]
 fn b22_switch_with_a_divider_keeps_its_flow_and_paints_no_divider() {
     let picture = || Control::Picture(front((PAGE, START), (COLUMN, START)));
@@ -3614,5 +3615,213 @@ fn main_738_a_whole_crossing_that_grows_without_its_anchor_keeps_the_fallback() 
     assert!(
         moved.is_empty(),
         "a detached table taller than the body must keep the fallback: {moved:?}"
+    );
+}
+
+/// Every vertical path at x within 0.5 pt of `x`: (page, top, bottom).
+fn vertical_lines_at(list: &DisplayList, x: f32) -> Vec<(usize, f32, f32)> {
+    use hwp_render::display::PathCmd;
+    let mut out = Vec::new();
+    for (page, p) in list.pages.iter().enumerate() {
+        for item in &p.items {
+            if let Item::Path {
+                commands,
+                stroke: Some(_),
+                ..
+            } = item
+                && let [PathCmd::MoveTo(x1, y1), PathCmd::LineTo(x2, y2)] = commands.as_slice()
+                && (x1 - x).abs() < 0.5
+                && (x2 - x).abs() < 0.5
+            {
+                out.push((page, y1.min(*y2), y1.max(*y2)));
+            }
+        }
+    }
+    out
+}
+
+/// A text-only page-break switch whose two-column definition carries a solid divider.
+fn switched_with_divider(paras: usize) -> Document {
+    let mut doc = document(paras);
+    doc.sections[0].paragraphs[0].controls.push(column_def(1));
+    let mut cold = column_def(2);
+    if let Control::Generic(g) = &mut cold {
+        g.column_def
+            .as_mut()
+            .expect("column_def builds one")
+            .divider = Some(hwp_model::BorderLine {
+            line_type: 1,
+            width: 1,
+            color: 0,
+        });
+    }
+    doc.sections[0].paragraphs[1].controls.push(cold);
+    doc.sections[0].paragraphs[1].header.break_type |= 0x04;
+    doc
+}
+
+/// The divider x: the gap midpoint of the switched pair (Hancom 297.60 on the #780 probes).
+fn switched_divider_x(doc: &Document) -> f32 {
+    let f = frames(doc);
+    let gap = 2268.0 / 100.0;
+    f.left + (f.width - gap) / 2.0 + gap / 2.0
+}
+
+/// #780 probe a (B22): with a short switched body the divider runs on the switched page only,
+/// from the body top to the bottom of the lowest saved line in either column, not to the body
+/// bottom. Hancom: 297.60, 107.76 to 209.16, the last line's v_pos + line height.
+#[test]
+fn b22_divider_spans_the_switched_page_to_its_lowest_line() {
+    let mut doc = switched_with_divider(4);
+    let lines = [(0, 1000), (1600, 1000), (3200, 1000)];
+    for (para, (v_pos, line_height)) in doc.sections[0].paragraphs[1..].iter_mut().zip(lines) {
+        para.line_segs = vec![LineSeg {
+            text_start: 0,
+            v_pos,
+            line_height,
+            text_height: line_height,
+            baseline_gap: line_height * 85 / 100,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: 20000,
+            flags: 0,
+        }];
+    }
+    let f = frames(&doc);
+    let x = switched_divider_x(&doc);
+    let found = vertical_lines_at(&layout(&doc), x);
+    assert_eq!(
+        found.len(),
+        1,
+        "one divider, on the switched page: {found:?}"
+    );
+    let (page, top, bottom) = found[0];
+    assert_eq!(page, 1, "the switch opens page 2");
+    assert!(
+        (top - f.top).abs() < 0.05,
+        "top {top} vs body top {}",
+        f.top
+    );
+    let want = f.top + (3200.0 + 1000.0) / 100.0;
+    assert!((bottom - want).abs() < 0.05, "bottom {bottom} vs {want}");
+}
+
+/// #780 probe b (B22): a switched body that runs on draws the divider on every switched page,
+/// each from the body top to that page's lowest line, never on the one-column page before.
+#[test]
+fn b22_divider_repeats_on_every_switched_page_within_the_body() {
+    let doc = switched_with_divider(85);
+    let f = frames(&doc);
+    let x = switched_divider_x(&doc);
+    let list = layout(&doc);
+    let found = vertical_lines_at(&list, x);
+    let switched_pages = list.pages.len() - 1;
+    assert!(switched_pages >= 2, "the body must span two switched pages");
+    assert_eq!(
+        found.iter().map(|l| l.0).collect::<Vec<_>>(),
+        (1..list.pages.len()).collect::<Vec<_>>(),
+        "one divider per switched page: {found:?}"
+    );
+    for &(_, top, bottom) in &found {
+        assert!(
+            (top - f.top).abs() < 0.05,
+            "top {top} vs body top {}",
+            f.top
+        );
+        assert!(
+            bottom > f.top && bottom <= f.bottom + 0.05,
+            "bottom {bottom} in the body"
+        );
+    }
+    let last = found.last().expect("checked above");
+    assert!(
+        last.2 < found[0].2 - 1.0,
+        "the last page's divider stops at its own lowest line: {found:?}"
+    );
+}
+
+/// #780 (B22): an empty paragraph is a line, so trailing empty paragraphs in the switched body
+/// lower the divider to their own bottom.
+#[test]
+fn b22_divider_reaches_trailing_empty_lines() {
+    let text_only = switched_with_divider(6);
+    let mut trailing = switched_with_divider(12);
+    for para in &mut trailing.sections[0].paragraphs[6..] {
+        para.chars.clear();
+        para.char_shape_runs.truncate(1);
+    }
+    let x = switched_divider_x(&text_only);
+    let bottom = |doc: &Document| {
+        let found = vertical_lines_at(&layout(doc), x);
+        assert_eq!(found.len(), 1, "one divider: {found:?}");
+        found[0].2
+    };
+    let (short, long) = (bottom(&text_only), bottom(&trailing));
+    assert!(
+        long > short + 20.0,
+        "six empty lines lower the divider: {short} -> {long}"
+    );
+}
+
+/// #780 (B22): a saved empty paragraph (one zero-length line seg) is a line too, so trailing
+/// saved blank lines lower the divider to the last one's v_pos + line height.
+#[test]
+fn b22_divider_reaches_trailing_saved_blank_lines() {
+    let mut doc = switched_with_divider(6);
+    let seg = |v_pos| LineSeg {
+        text_start: 0,
+        v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 20000,
+        flags: 0,
+    };
+    for (n, para) in doc.sections[0].paragraphs[1..].iter_mut().enumerate() {
+        if n >= 2 {
+            para.chars.clear();
+            para.char_shape_runs.truncate(1);
+        }
+        para.line_segs = vec![seg(n as i32 * 1600)];
+    }
+    let f = frames(&doc);
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "one divider: {found:?}");
+    let want = f.top + (4.0 * 1600.0 + 1000.0) / 100.0;
+    assert!(
+        (found[0].2 - want).abs() < 0.05,
+        "bottom {} vs the last saved blank line {want}",
+        found[0].2
+    );
+}
+
+#[test]
+fn b22_divider_stops_at_the_body_bottom_after_a_trailing_blank() {
+    let mut doc = switched_with_divider(3);
+    let f = frames(&doc);
+    let paras = &mut doc.sections[0].paragraphs;
+    paras[1].line_segs = vec![LineSeg {
+        text_start: 0,
+        v_pos: ((f.bottom - f.top) * 100.0).round() as i32 - 1100,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 0,
+        col_start: 0,
+        seg_width: 20000,
+        flags: 0,
+    }];
+    paras[2].chars.clear();
+    paras[2].char_shape_runs.truncate(1);
+
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "one switched divider: {found:?}");
+    let bottom = found[0].2;
+    assert!(
+        (bottom - f.bottom).abs() < 0.05,
+        "divider ends at the body bottom: {bottom} vs {}",
+        f.bottom
     );
 }
