@@ -12,8 +12,8 @@ use hwp_convert::paper::{PaperFrontMatter, parse_manuscript, replace_imported_bo
 use hwp_model::{Control, DocHeader, HwpChar, Paragraph, StyleId};
 use serde::Serialize;
 
-use crate::cli::PaperVariant;
 use crate::commands::{cat, convert, output, validate};
+use hwp_cli::cli::PaperVariant;
 
 pub(crate) struct Request<'a> {
     pub template: &'a Path,
