@@ -153,7 +153,11 @@ pub fn replace_imported_body(
     }
 
     let hyperlink_index = usize::from(crate::from_markdown::shapes::HYPERLINK);
-    let hyperlink_color = body.header.char_shapes.get(hyperlink_index).map(|shape| shape.text_color);
+    let hyperlink_color = body
+        .header
+        .char_shapes
+        .get(hyperlink_index)
+        .map(|shape| shape.text_color);
     let merged = merge_documents(&[template.clone(), body])?;
     // The general graft appends all source shapes; the palette path keeps palette IDs.
     let hyperlink = hyperlink_color.map(|text_color| {
@@ -164,7 +168,7 @@ pub fn replace_imported_body(
         };
         u16::try_from(index)
             .map(|id| ImportedHyperlink { shape: hwp_model::CharShapeId(id), text_color })
-            .map_err(|_| "그림과 글자 모양이 너무 많습니다. 원고나 양식의 글자 모양을 줄인 뒤 다시 실행하세요".to_owned())
+            .map_err(|_| "글자 모양 ID가 한도를 넘었습니다. 양식의 사용하지 않는 스타일을 정리한 뒤 다시 실행하세요".to_owned())
     }).transpose()?;
     if merged.losses.iter().any(|loss| {
         !matches!(
@@ -191,7 +195,11 @@ pub fn replace_imported_body(
     let count = blocks.len();
     let paragraphs = &mut output.sections[section].paragraphs;
     crate::structure::splice_compiled_paragraphs(paragraphs, range, blocks);
-    Ok(ImportedPaperBody { document: output, paragraph_count: count, hyperlink })
+    Ok(ImportedPaperBody {
+        document: output,
+        paragraph_count: count,
+        hyperlink,
+    })
 }
 
 fn is_layout_control(control: &hwp_model::Control) -> bool {

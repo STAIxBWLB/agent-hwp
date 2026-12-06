@@ -1950,10 +1950,18 @@ fn paper_build_keeps_link_color_without_recoloring_plain_text() {
         "---\ntitle: Paper\n---\nX[Link](https://example.invalid/)Y\n",
     );
     let run = build_final_paper(&template, &map, &manuscript, &output);
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let built = hwp5::read_document(&output).unwrap().document;
-    let paragraph = built.sections.iter().flat_map(|s| &s.paragraphs)
-        .find(|para| para.own_text() == "XLinkY").unwrap();
+    let paragraph = built
+        .sections
+        .iter()
+        .flat_map(|s| &s.paragraphs)
+        .find(|para| para.own_text() == "XLinkY")
+        .unwrap();
     let source = hwp5::read_document(&template).unwrap().document;
     let style = &source.header.styles[reviewed.roles[&PaperRole::Body].style.id];
     let base = &source.header.char_shapes[usize::from(style.char_shape.0)];
@@ -1963,8 +1971,12 @@ fn paper_build_keeps_link_color_without_recoloring_plain_text() {
     let mut offset = 0;
     for ch in &paragraph.chars {
         if let HwpChar::Text(c) = ch {
-            let (_, id) = paragraph.char_shape_runs.iter().rev()
-                .find(|(start, _)| *start <= offset).unwrap();
+            let (_, id) = paragraph
+                .char_shape_runs
+                .iter()
+                .rev()
+                .find(|(start, _)| *start <= offset)
+                .unwrap();
             let shape = &built.header.char_shapes[usize::from(id.0)];
             if matches!(c, 'X' | 'Y') {
                 assert_eq!(shape.text_color, base.text_color, "plain {c}");
