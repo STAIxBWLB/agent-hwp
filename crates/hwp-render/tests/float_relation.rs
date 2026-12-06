@@ -4008,3 +4008,33 @@ fn b22_mid_page_switch_below_a_one_column_object_keeps_the_fallback() {
         "the fallback pages at the v_pos resets"
     );
 }
+
+/// #787 (B22, probes d and f-j): both columns open at the region top, so a cacheless switched
+/// body (a `paper build` preview) starts its left column there, as it starts at the body top
+/// after a page-break switch: the left column's extent below the divider top is the same in
+/// both. A left column that flowed from the one-column flow position, above the region top,
+/// would end higher.
+#[test]
+fn b22_mid_page_switch_cacheless_body_starts_at_the_region_top() {
+    let cacheless = |mut doc: Document| {
+        for para in &mut doc.sections[0].paragraphs[3..] {
+            para.line_segs.clear();
+        }
+        let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+        assert_eq!(found.len(), 1, "one divider: {found:?}");
+        found[0]
+    };
+    let region_top = one_column_bottom(&mid_page_switch(&[0])) + 11.36;
+    let mid = cacheless(mid_page_switch(&[0, 1600, 3200]));
+    let mut at_break = mid_page_switch(&[0, 1600, 3200]);
+    at_break.sections[0].paragraphs[3].header.break_type |= 0x04;
+    let page = cacheless(at_break);
+    assert!(
+        (mid.1 - region_top).abs() < 0.05,
+        "divider at the region top: {mid:?}"
+    );
+    assert!(
+        ((mid.2 - mid.1) - (page.2 - page.1)).abs() < 0.05,
+        "the cacheless left column flows from the region top: {mid:?} vs page-break {page:?}"
+    );
+}

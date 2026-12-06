@@ -1466,6 +1466,9 @@ fn layout_document_pages(
                     let region_top =
                         last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
                     switch_top = Some((pages.len(), region_top));
+                    // Both columns open at the region top (probes d, f-j), so a cacheless
+                    // switched body flows from it too, not from the one-column flow position.
+                    content_bottom = region_top;
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
