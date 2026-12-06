@@ -24,7 +24,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `slots` result also moves to stdout, and the Amazon Quick capability note from `skill export`
   moves to stderr. Human `diff` prints its image confirmation on stdout; with `--json` it stays
   on stderr. Scripts that parse human `cat`, `compare`, `diff` or `styles` output should use
-  `--json` ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+  `--json`; `diff --json` writes the difference image only when `-o` names it
+  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
 
 **Added**
 
