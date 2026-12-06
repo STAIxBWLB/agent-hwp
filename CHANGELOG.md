@@ -118,7 +118,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   two columns open below the one-column text on the same page and fill in order before the next
   page, with the divider from the switch point. Previously the body fell back to one column and
   opened a page at every column top. A mid-page switch with objects in either part, or right
-  after a paragraph without saved lines, keeps the prior layout ([#787](https://github.com/STAIxBWLB/agent-hwp/issues/787)).
+  after a paragraph without saved lines, keeps the prior layout, so a `paper build` preview whose
+  paragraph before the switch has no saved lines stays one column for now
+  ([#787](https://github.com/STAIxBWLB/agent-hwp/issues/787)).
 
 ## [2.4.0]
 
