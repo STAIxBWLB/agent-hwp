@@ -3825,3 +3825,128 @@ fn b22_divider_stops_at_the_body_bottom_after_a_trailing_blank() {
         f.bottom
     );
 }
+
+/// #787: a text-only mid-page switch. Paragraphs 0..3 are one column (v_pos 0, 1600, 3200 from
+/// the body top); paragraph 3 switches to two columns with a divider and no page break. The
+/// switched paragraphs carry Hancom's region-relative saved v_pos (`switched`, one line each);
+/// a v_pos reset is a column top, so the body fills left, then right, then the next page.
+fn mid_page_switch(switched: &[i32]) -> Document {
+    let mut doc = switched_with_divider(3 + switched.len());
+    doc.sections[0].paragraphs[1].controls.clear();
+    doc.sections[0].paragraphs[1].header.break_type &= !0x04;
+    let mut cold = column_def(2);
+    if let Control::Generic(g) = &mut cold {
+        g.column_def
+            .as_mut()
+            .expect("column_def builds one")
+            .divider = Some(hwp_model::BorderLine {
+            line_type: 1,
+            width: 1,
+            color: 0,
+        });
+    }
+    doc.sections[0].paragraphs[3].controls.push(cold);
+    for (n, para) in doc.sections[0].paragraphs[..3].iter_mut().enumerate() {
+        para.line_segs = vec![saved_line(n as i32 * 1600, 40000)];
+    }
+    for (&v_pos, para) in switched.iter().zip(&mut doc.sections[0].paragraphs[3..]) {
+        para.line_segs = vec![saved_line(v_pos, 20000)];
+    }
+    doc
+}
+
+/// A saved one-line cache: `v_pos` and a 1000-unit line, 600 spacing.
+fn saved_line(v_pos: i32, seg_width: i32) -> LineSeg {
+    LineSeg {
+        text_start: 0,
+        v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width,
+        flags: 0,
+    }
+}
+
+/// The bottom of the one-column flow above the switch: the third line's v_pos + its height.
+fn one_column_bottom(doc: &Document) -> f32 {
+    frames(doc).top + (3200.0 + 1000.0) / 100.0
+}
+
+/// #787 probes d and g (B22): a text-only mid-page switch opens both columns on the same page,
+/// below the one-column flow, and the switched lines count from that region top. The right
+/// column (four lines) is taller than the left (three), so the divider, which runs from the
+/// region top to the lowest line in either column, is exactly the right column's extent; a
+/// right column counted from the body top would end higher. Main fell back to one column and
+/// opened a page at every v_pos reset.
+#[test]
+fn b22_mid_page_switch_opens_both_columns_at_the_region_top() {
+    let doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let list = layout(&doc);
+    assert_eq!(
+        list.pages.len(),
+        1,
+        "the switched body stays on the switch page"
+    );
+    let found = vertical_lines_at(&list, switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "one divider, on the switch page: {found:?}");
+    let (page, top, bottom) = found[0];
+    assert_eq!(page, 0);
+    assert!(
+        top >= one_column_bottom(&doc) - 0.05,
+        "the region opens below the one-column flow: {found:?}"
+    );
+    let want = top + (4800.0 + 1000.0) / 100.0;
+    assert!(
+        (bottom - want).abs() < 0.05,
+        "the right column counts from the region top: bottom {bottom} vs {want}"
+    );
+}
+
+/// #787 probes d and g (B22): a switched body that runs on continues both columns from the body
+/// top on the next page, where the divider starts at the body top again.
+#[test]
+fn b22_mid_page_switch_continues_at_the_body_top() {
+    let mut lines: Vec<i32> = (0..6).map(|n| n * 1600).collect();
+    lines.extend((0..6).map(|n| n * 1600));
+    lines.extend((0..2).map(|n| n * 1600));
+    let doc = mid_page_switch(&lines);
+    let f = frames(&doc);
+    let list = layout(&doc);
+    assert_eq!(list.pages.len(), 2, "the third column top is a page top");
+    let found = vertical_lines_at(&list, switched_divider_x(&doc));
+    assert_eq!(
+        found.iter().map(|l| l.0).collect::<Vec<_>>(),
+        vec![0, 1],
+        "one divider per switched page: {found:?}"
+    );
+    assert!(found[0].1 >= one_column_bottom(&doc) - 0.05, "{found:?}");
+    let (_, top, bottom) = found[1];
+    assert!(
+        (top - f.top).abs() < 0.05,
+        "page 2 starts at the body top: {found:?}"
+    );
+    let want = f.top + (1600.0 + 1000.0) / 100.0;
+    assert!((bottom - want).abs() < 0.05, "bottom {bottom} vs {want}");
+}
+
+/// #787 (ruling: objects move to #789): a mid-page switch whose body holds a picture keeps the
+/// current fallback, which paints no divider and pages at the v_pos resets.
+#[test]
+fn b22_mid_page_switch_with_an_object_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4]
+        .controls
+        .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+    assert!(
+        list.pages.len() > 1,
+        "the fallback pages at the v_pos resets"
+    );
+}
