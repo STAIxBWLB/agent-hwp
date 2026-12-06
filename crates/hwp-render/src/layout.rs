@@ -1072,8 +1072,8 @@ fn switch_admits_a_table(section: &Section) -> bool {
     })
 }
 
-/// The measured #710 body switches once from one column to an equal-width, left-to-right
-/// newspaper pair at an explicit page break. Keep the section-wide definition for other cases.
+/// The column definition a body paragraph carries, if any. The measured switch reads it to go
+/// once from one column to an equal-width, left-to-right newspaper pair (#710, #787).
 fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     para.controls.iter().find_map(|control| match control {
         Control::Generic(control) => control.column_def.as_ref(),
@@ -1082,7 +1082,8 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
-/// left-to-right two-column definition at an explicit page break, with no column break after it.
+/// left-to-right two-column definition at an explicit page break, or in mid-page where
+/// `mid_page_switch_is_measured` admits it (#787), with no column break after it.
 /// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
@@ -1106,7 +1107,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
         // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
-        || para.header.break_type & 0x04 == 0
+        // #787 measured the switch in mid-page as well; any mid-page case its probes did not
+        // cover keeps the fallback (`mid_page_switch_is_measured`, #789).
+        || (para.header.break_type & 0x04 == 0 && !mid_page_switch_is_measured(section, index))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
@@ -1138,6 +1141,45 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         return None;
     }
     Some((index, second.gap as f32 / 100.0))
+}
+
+/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a text-only
+/// switched body, a one-column part above it that draws no object (an object ending below its
+/// host line would move the region, unmeasured, #789), and a paragraph before the switch with
+/// saved lines and no unsized inline equation, so the region opens 1136 HU below a saved line.
+fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
+    let draws_object = |control: &Control| match control {
+        Control::Table(_) | Control::Picture(_) => true,
+        Control::Generic(g) => {
+            g.ctrl_id == *b"gso "
+                || g.ctrl_id == *b"eqed"
+                || g.equation.is_some()
+                || g.chart.is_some()
+                || g.container_box.is_some()
+                || !g.gso_shapes.is_empty()
+        }
+        Control::SectionDef(_) => false,
+    };
+    switched_body_is_text_only(&section.paragraphs[index..])
+        && section.paragraphs[..index]
+            .iter()
+            .all(|para| !para.controls.iter().any(draws_object))
+        && index
+            .checked_sub(1)
+            .and_then(|prev| section.paragraphs.get(prev))
+            .is_some_and(|prev| {
+                !prev.line_segs.is_empty() && !crate::shape::has_unsized_inline_equation(prev)
+            })
+}
+
+/// Whether a switched body holds no control but its column definition: the one body measured
+/// for a mid-page switch (#787) and for the switched divider (#780).
+fn switched_body_is_text_only(body: &[Paragraph]) -> bool {
+    body.iter().all(|para| {
+        para.controls
+            .iter()
+            .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
+    })
 }
 
 /// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
@@ -1215,6 +1257,9 @@ fn layout_document_pages(
             items: Vec::new(),
         };
         let mut prev_v_pos = -1i32;
+        // The bottom (top + saved line height) of the last saved line placed on the current page,
+        // which places a mid-page switch's region (#787). `None` after a cacheless paragraph.
+        let mut last_line_bottom: Option<f32> = None;
         let mut equation_flow = CachedEquationFlow::default();
         // Flow cursor: bottom y of content actually placed on this page, in page coordinates.
         let mut content_bottom = body_top;
@@ -1253,6 +1298,15 @@ fn layout_document_pages(
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
         let mut switch_extent: Vec<(usize, f32)> = Vec::new();
+        // #787: the top of the switched region on its first page, where a mid-page switch starts
+        // both columns and the divider; every later page starts at the body top.
+        let mut switch_top: Option<(usize, f32)> = None;
+        // The y that a saved line's v_pos counts from: the body top, or the region top on the
+        // page of a mid-page switch (#787), whose saved lines are region-relative.
+        let band_origin_on = |switch_top: Option<(usize, f32)>, page: usize| match switch_top {
+            Some((first, top)) if first == page => top,
+            _ => body_top,
+        };
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
         // blank pages and columns.
@@ -1334,7 +1388,7 @@ fn layout_document_pages(
                 && (!switched_columns || (para.line_segs.is_empty() && !explicit_page));
             if body_overflow && switched_columns && col_band == 0 {
                 col_band = 1;
-                content_bottom = body_top;
+                content_bottom = band_origin_on(switch_top, pages.len());
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
             } else if body_overflow {
@@ -1401,6 +1455,24 @@ fn layout_document_pages(
             if let Some((index, gap)) = column_switch
                 && para_index == index
             {
+                if paras_on_page > 0 {
+                    // #787: a mid-page switch opens the two-column region below the one-column
+                    // flow, at the bottom of the last saved line plus 1136 HWPUNIT (B22; probes
+                    // d, f-j: independent of that line's spacing, the paragraph spacing on either
+                    // side and the switch paragraph's style). Its saved lines count from the
+                    // region top, so the v_pos reset at the switch is not a column boundary.
+                    // `mid_page_switch_is_measured` admits only a switch after a saved line;
+                    // the flow position is a defensive stand-in that the gate never reaches.
+                    let region_top =
+                        last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
+                    switch_top = Some((pages.len(), region_top));
+                    // Both columns open at the region top (probes d, f-j), so a cacheless
+                    // switched body flows from it too, not from the one-column flow position.
+                    content_bottom = region_top;
+                    prev_v_pos = -1;
+                } else {
+                    switch_top = Some((pages.len(), body_top));
+                }
                 switched_columns = true;
                 col_count = 2;
                 col_gap = gap;
@@ -1546,6 +1618,7 @@ fn layout_document_pages(
             // against its own line box; any new extent moves the following content.
             let equation_wraps = measured_lines.iter().any(|line| line.overflows);
             if para.line_segs.is_empty() || equation_wraps {
+                last_line_bottom = None;
                 // Cacheless body advance follows declared line spacing. Its fallback
                 // baseline and paragraph-spacing placement remain distinct from cached layout.
                 // Set when the greedy wrap itself crossed a page boundary (#282).
@@ -2051,7 +2124,13 @@ fn layout_document_pages(
                 let suppress_reset = equation_flow.active && seg.flags & 0x3 == 0;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
-                } else if seg.v_pos < prev_v_pos && !suppress_reset {
+                } else if (seg.v_pos < prev_v_pos
+                    // #787 probe g: in a switched body a line saved at the v_pos of the line
+                    // before it opens the next column (both column tops sit at v_pos 150 when
+                    // each starts with its paragraph's space-before).
+                    || (switched_columns && seg.v_pos == prev_v_pos))
+                    && !suppress_reset
+                {
                     let band = col_band + 1;
                     (true, col_count == 1 || band.is_multiple_of(col_count))
                 } else {
@@ -2059,7 +2138,8 @@ fn layout_document_pages(
                 };
                 let ascent = measured.ascent(seg);
                 let height = measured.height(seg);
-                let stored_top = body_top + seg.v_pos as f32 / 100.0;
+                let band_origin = band_origin_on(switch_top, pages.len());
+                let stored_top = band_origin + seg.v_pos as f32 / 100.0;
                 let suppressed = seg.v_pos < prev_v_pos && suppress_reset;
                 if suppressed {
                     equation_flow.shift = content_bottom + gap - stored_top;
@@ -2090,7 +2170,7 @@ fn layout_document_pages(
                     equation_flow = CachedEquationFlow::default();
                 } else if overflow {
                     equation_flow.active = true;
-                    equation_flow.shift = body_top - stored_top;
+                    equation_flow.shift = band_origin - stored_top;
                 }
                 if is_boundary && has_flow_in_current_band {
                     // Finish the current page/column background slice before
@@ -2147,17 +2227,19 @@ fn layout_document_pages(
                         // A column boundary advances within the current page.
                         col_band += 1;
                     }
-                    content_bottom = body_top;
+                    content_bottom = band_origin_on(switch_top, pages.len());
                     // The next line establishes the new slice top and insertion
                     // point on the current page.
                     bg_slice_top = None;
                     bg_slice_insert = page.items.len();
                 }
+                // A page boundary above moves the origin to the new page's body top.
+                let band_origin = band_origin_on(switch_top, pages.len());
                 prev_v_pos = seg.v_pos;
                 has_flow_in_current_band = true;
 
                 let baseline_y = if overflow {
-                    body_top + ascent
+                    band_origin + ascent
                 } else if equation_flow.active {
                     shifted_top + ascent
                 } else if measured.grows {
@@ -2165,9 +2247,10 @@ fn layout_document_pages(
                 } else {
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
-                        body_top + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
+                        band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     stored_baseline.max(content_bottom + ascent)
                 };
+                last_line_bottom = Some(baseline_y - ascent + height);
                 // Every saved line, drawn or empty, lowers the switched divider (#780).
                 if switched_columns {
                     extend_switch_extent(
@@ -2535,26 +2618,24 @@ fn layout_document_pages(
         }
 
         // #780: the measured switch paints its divider on every page of the switched body, at the
-        // gap midpoint, from the body top to the bottom of the lowest line in either column
-        // (B22). Only a text-only switched body is measured; objects keep the line unpainted.
+        // gap midpoint, from the body top (the region top on a mid-page switch's page, #787) to
+        // the bottom of the lowest line in either column (B22). Only a text-only switched body
+        // is measured; objects keep the line unpainted.
         if switched_columns
             && let Some((index, _)) = column_switch
             && let Some(divider) =
                 body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
             && divider.is_visible()
-            && section.paragraphs[index..].iter().all(|para| {
-                para.controls
-                    .iter()
-                    .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
-            })
+            && switched_body_is_text_only(&section.paragraphs[index..])
         {
             for &(page_index, bottom) in &switch_extent {
                 let bottom = bottom.min(body_bottom);
+                let top = band_origin_on(switch_top, page_index);
                 if let Some(p) = pages.get_mut(page_index)
-                    && bottom > body_top
+                    && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, body_top, bottom, col_width, col_gap, 2, warnings,
+                        p, &divider, body_left, top, bottom, col_width, col_gap, 2, warnings,
                     );
                 }
             }
