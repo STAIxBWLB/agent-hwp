@@ -1030,20 +1030,20 @@ pub enum PaperCmd {
     ///
     /// Replace the sample body and populate the mapped journal styles.
     #[command(
-        after_help = "Examples:\n  ahwp paper build --template journal.hwp --map map.json --from paper.md -o review.hwp --variant review"
+        after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp"
     )]
     Build {
         /// HWP or HWPX journal template
-        #[arg(long)]
+        #[arg(long, value_name = "file")]
         template: PathBuf,
         /// Reviewed paper-map-v1 JSON
-        #[arg(long)]
+        #[arg(long, value_name = "map")]
         map: PathBuf,
         /// Markdown manuscript with YAML front matter
-        #[arg(long)]
+        #[arg(long, value_name = "md")]
         from: PathBuf,
         /// Publish the built manuscript
-        #[arg(short, long)]
+        #[arg(short, long, value_name = "out")]
         output: PathBuf,
         /// Build a review or final copy
         #[arg(long, value_enum, default_value = "final")]
