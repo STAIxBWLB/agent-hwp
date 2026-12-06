@@ -114,6 +114,18 @@ pub fn requests_full_width_image(markdown: &str) -> bool {
         })
 }
 
+/// A grafted manuscript and the importer palette entry used for its hyperlink text.
+pub struct ImportedPaperBody {
+    pub document: hwp_model::Document,
+    pub paragraph_count: usize,
+    pub hyperlink: Option<ImportedHyperlink>,
+}
+
+pub struct ImportedHyperlink {
+    pub shape: hwp_model::CharShapeId,
+    pub text_color: u32,
+}
+
 /// Replace the sample body with a Markdown importer fragment while preserving the template's
 /// section, document metadata and layout setup at the opening paragraph.
 pub fn replace_imported_body(
@@ -121,7 +133,7 @@ pub fn replace_imported_body(
     section: usize,
     range: std::ops::Range<usize>,
     body: hwp_model::Document,
-) -> Result<(hwp_model::Document, usize), String> {
+) -> Result<ImportedPaperBody, String> {
     use crate::document_merge::{MergeLoss, merge_documents};
 
     let samples = template
@@ -140,7 +152,24 @@ pub fn replace_imported_body(
         return Err("예시 본문 중간에 구역 또는 단 설정이 있습니다. 배치 설정을 본문 시작으로 옮긴 양식을 저장하고 맵을 다시 만드세요".to_owned());
     }
 
+    let hyperlink_index = usize::from(crate::from_markdown::shapes::HYPERLINK);
+    let hyperlink_color = body
+        .header
+        .char_shapes
+        .get(hyperlink_index)
+        .map(|shape| shape.text_color);
     let merged = merge_documents(&[template.clone(), body])?;
+    // The general graft appends all source shapes; the palette path keeps palette IDs.
+    let hyperlink = hyperlink_color.map(|text_color| {
+        let index = if merged.general_path_used {
+            template.header.char_shapes.len() + hyperlink_index
+        } else {
+            hyperlink_index
+        };
+        u16::try_from(index)
+            .map(|id| ImportedHyperlink { shape: hwp_model::CharShapeId(id), text_color })
+            .map_err(|_| "글자 모양 ID가 한도를 넘었습니다. 양식의 사용하지 않는 스타일을 정리한 뒤 다시 실행하세요".to_owned())
+    }).transpose()?;
     if merged.losses.iter().any(|loss| {
         !matches!(
             loss,
@@ -166,7 +195,11 @@ pub fn replace_imported_body(
     let count = blocks.len();
     let paragraphs = &mut output.sections[section].paragraphs;
     crate::structure::splice_compiled_paragraphs(paragraphs, range, blocks);
-    Ok((output, count))
+    Ok(ImportedPaperBody {
+        document: output,
+        paragraph_count: count,
+        hyperlink,
+    })
 }
 
 fn is_layout_control(control: &hwp_model::Control) -> bool {
@@ -274,14 +307,45 @@ mod tests {
             "New heading.\n\nNew body.",
             &Default::default(),
         );
-        let (output, inserted) = replace_imported_body(&template, 0, 0..2, fragment).unwrap();
-        assert_eq!(inserted, 2);
+        let imported = replace_imported_body(&template, 0, 0..2, fragment).unwrap();
+        assert_eq!(imported.paragraph_count, 2);
+        let output = imported.document;
         assert_eq!(output.sections.len(), 1);
         let paragraphs = &output.sections[0].paragraphs;
         assert_eq!(paragraphs[0].controls, setup);
         assert_eq!(paragraphs[0].own_text(), "New heading.");
         assert_eq!(paragraphs[1].own_text(), "New body.");
         assert_eq!(paragraphs[2].own_text(), "Keep this.");
+    }
+
+    #[test]
+    fn palette_compatible_body_keeps_the_hyperlink_shape_id() {
+        let template = crate::from_markdown("Old body.");
+        let fragment = crate::from_markdown::from_markdown_blocks(
+            "[New link](https://example.invalid/)",
+            &Default::default(),
+        );
+        assert!(crate::merge::palette_compatible(
+            &template.header,
+            &fragment.header
+        ));
+        let expected_color = fragment.header.char_shapes[10].text_color;
+        let imported = replace_imported_body(&template, 0, 0..1, fragment).unwrap();
+        let hyperlink = imported
+            .hyperlink
+            .expect("the importer has a hyperlink shape");
+        assert_eq!(hyperlink.shape, hwp_model::CharShapeId(10));
+        assert_eq!(hyperlink.text_color, expected_color);
+        assert_eq!(
+            imported.document.header.char_shapes[10].text_color,
+            expected_color
+        );
+        assert!(
+            imported.document.sections[0].paragraphs[0]
+                .char_shape_runs
+                .iter()
+                .any(|(_, shape)| *shape == hyperlink.shape)
+        );
     }
 
     #[test]
