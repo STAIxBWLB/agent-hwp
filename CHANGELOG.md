@@ -15,8 +15,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Compatibility**
 
 - Human failure diagnostics on stderr read `ahwp: <what>: <why>` instead of `Error: ...`. On a
-  terminal a failure marker precedes the prefix. Exit codes do not change: general failures exit
-  1, usage errors exit 2, and `compare` keeps its diff(1) codes
+  terminal a failure marker precedes the prefix. Exit code meanings do not change: general
+  failures exit 1, usage errors exit 2, and `compare` keeps its diff(1) codes
   ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
 - Some human messages move between streams. The Amazon Quick capability note from `skill export`
   moves to stderr. `edit`'s published-file confirmation and an empty `slots` result move to
