@@ -3796,3 +3796,32 @@ fn b22_divider_reaches_trailing_saved_blank_lines() {
         found[0].2
     );
 }
+
+#[test]
+fn b22_divider_stops_at_the_body_bottom_after_a_trailing_blank() {
+    let mut doc = switched_with_divider(3);
+    let f = frames(&doc);
+    let paras = &mut doc.sections[0].paragraphs;
+    paras[1].line_segs = vec![LineSeg {
+        text_start: 0,
+        v_pos: ((f.bottom - f.top) * 100.0).round() as i32 - 1100,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 0,
+        col_start: 0,
+        seg_width: 20000,
+        flags: 0,
+    }];
+    paras[2].chars.clear();
+    paras[2].char_shape_runs.truncate(1);
+
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "one switched divider: {found:?}");
+    let bottom = found[0].2;
+    assert!(
+        (bottom - f.bottom).abs() < 0.05,
+        "divider ends at the body bottom: {bottom} vs {}",
+        f.bottom
+    );
+}
