@@ -102,6 +102,118 @@ pub fn parse_manuscript(markdown: &str) -> Result<(PaperFrontMatter, &str), Pape
     Ok((front, body))
 }
 
+/// Replace the sample body with a Markdown importer fragment while preserving the template's
+/// section, document metadata and layout setup at the opening paragraph.
+pub fn replace_imported_body(
+    template: &hwp_model::Document,
+    section: usize,
+    range: std::ops::Range<usize>,
+    body: hwp_model::Document,
+) -> Result<(hwp_model::Document, usize), String> {
+    use crate::document_merge::{MergeLoss, merge_documents};
+
+    let samples = template
+        .sections
+        .get(section)
+        .and_then(|section| section.paragraphs.get(range.clone()))
+        .filter(|samples| !samples.is_empty())
+        .ok_or_else(|| {
+            "교체할 본문 범위가 올바르지 않습니다. 양식으로 ahwp paper inspect를 다시 실행하세요"
+                .to_owned()
+        })?;
+    if samples[1..]
+        .iter()
+        .any(|p| p.controls.iter().any(is_layout_control))
+    {
+        return Err("예시 본문 중간에 구역 또는 단 설정이 있습니다. 배치 설정을 본문 시작으로 옮긴 양식을 저장하고 맵을 다시 만드세요".to_owned());
+    }
+
+    let merged = merge_documents(&[template.clone(), body])?;
+    if merged.losses.iter().any(|loss| {
+        !matches!(
+            loss,
+            MergeLoss::GsoObjectIdRenumbered { .. } | MergeLoss::MetadataSuperseded { .. }
+        )
+    }) {
+        return Err(
+            "본문 리소스를 양식에 복사할 수 없습니다. 원고의 표와 그림을 확인한 뒤 다시 실행하세요"
+                .to_owned(),
+        );
+    }
+    let mut output = merged.document;
+    let mut blocks: Vec<_> = output
+        .sections
+        .split_off(template.sections.len())
+        .into_iter()
+        .flat_map(|section| section.paragraphs)
+        .collect();
+    let first = blocks.first_mut().ok_or_else(|| {
+        "교체할 본문 문단이 없습니다. 원고에 본문을 추가한 뒤 다시 실행하세요".to_owned()
+    })?;
+    carry_layout_controls(&samples[0], first)?;
+    let count = blocks.len();
+    let paragraphs = &mut output.sections[section].paragraphs;
+    paragraphs.splice(range, blocks);
+    crate::edit::fixup_last_para_flag(paragraphs);
+    Ok((output, count))
+}
+
+fn is_layout_control(control: &hwp_model::Control) -> bool {
+    use hwp_model::Control;
+    match control {
+        Control::SectionDef(_) => true,
+        Control::Generic(g) => matches!(
+            &g.ctrl_id,
+            b"cold" | b"pgnp" | b"head" | b"foot" | b"pghd" | b"pgct" | b"nwno"
+        ),
+        _ => false,
+    }
+}
+
+fn carry_layout_controls(
+    anchor: &hwp_model::Paragraph,
+    first: &mut hwp_model::Paragraph,
+) -> Result<(), String> {
+    use hwp_model::HwpChar;
+    let (chars, controls): (Vec<_>, Vec<_>) = anchor
+        .chars
+        .iter()
+        .filter_map(|ch| match ch {
+            HwpChar::ExtCtrl {
+                ctrl_index: Some(i),
+                ..
+            } => anchor
+                .controls
+                .get(*i as usize)
+                .filter(|control| is_layout_control(control))
+                .map(|control| (ch.clone(), control.clone())),
+            _ => None,
+        })
+        .unzip();
+    if controls.len()
+        != anchor
+            .controls
+            .iter()
+            .filter(|c| is_layout_control(c))
+            .count()
+    {
+        return Err("본문 시작의 구역 및 단 설정을 읽을 수 없습니다. 한컴에서 양식을 다시 저장하고 맵을 다시 만드세요".to_owned());
+    }
+    let added_width = chars.iter().map(HwpChar::wchar_width).sum::<u32>();
+    for (position, _) in &mut first.char_shape_runs {
+        if *position != 0 {
+            *position += added_width;
+        }
+    }
+    first.chars.splice(0..0, chars);
+    first.controls.splice(0..0, controls);
+    crate::field::relink_ctrl_index(first);
+    first.header.break_type |= anchor.header.break_type;
+    first.header.ctrl_mask = 0;
+    first.line_segs.clear();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +227,24 @@ mod tests {
         assert_eq!(front.title, "논문");
         assert!(front.authors[0].corresponding);
         assert_eq!(body, "# 본문\r\n");
+    }
+
+    #[test]
+    fn replaces_the_sample_body_and_retains_the_section_setup() {
+        let template = crate::from_markdown("Old heading.\n\nOld body.\n\nKeep this.");
+        let setup = template.sections[0].paragraphs[0].controls.clone();
+        let fragment = crate::from_markdown::from_markdown_blocks(
+            "New heading.\n\nNew body.",
+            &Default::default(),
+        );
+        let (output, inserted) = replace_imported_body(&template, 0, 0..2, fragment).unwrap();
+        assert_eq!(inserted, 2);
+        assert_eq!(output.sections.len(), 1);
+        let paragraphs = &output.sections[0].paragraphs;
+        assert_eq!(paragraphs[0].controls, setup);
+        assert_eq!(paragraphs[0].own_text(), "New heading.");
+        assert_eq!(paragraphs[1].own_text(), "New body.");
+        assert_eq!(paragraphs[2].own_text(), "Keep this.");
     }
 
     #[test]
