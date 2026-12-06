@@ -1,15 +1,14 @@
 //! The minimal front-matter reader `ahwp paper anonymize --from` needs (#603).
 //!
 //! It reads only the author names, emails and ORCIDs from a Markdown manuscript's YAML front
-//! matter, using the `authors` keys of #599 (`name`, `name_en`, `email`, `orcid`). Every other
-//! key is ignored here. #599 (P2) owns the full front-matter schema and parser and should replace
-//! this module; keep it isolated so that swap touches nothing else.
+//! matter, using the `authors` keys of #599 (`name`, `name_en`, `email`, `orcid`). Other keys are
+//! ignored so the scan also accepts front matter without a complete manuscript.
 
 use anyhow::Context as _;
 
 /// Author identifiers found in the front matter, in document order, without duplicates.
 pub(crate) fn author_identifiers(markdown: &str) -> anyhow::Result<Vec<String>> {
-    let Some(yaml) = front_matter(markdown) else {
+    let Some((yaml, _)) = hwp_convert::paper::split_front_matter(markdown) else {
         anyhow::bail!(
             "원고 맨 앞에 YAML front matter(--- 로 시작하고 --- 로 끝나는 블록)가 없습니다. authors 목록을 넣거나 --names로 이름을 주세요"
         );
@@ -50,23 +49,6 @@ pub(crate) fn author_identifiers(markdown: &str) -> anyhow::Result<Vec<String>> 
         }
     }
     Ok(found)
-}
-
-/// The YAML between a leading `---` line and the next `---` or `...` line.
-fn front_matter(markdown: &str) -> Option<&str> {
-    let body = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
-    let rest = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))?;
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" || trimmed == "..." {
-            return Some(&rest[..offset]);
-        }
-        offset += line.len();
-    }
-    None
 }
 
 #[cfg(test)]

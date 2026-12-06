@@ -66,35 +66,40 @@ impl std::fmt::Display for PaperFrontMatterError {
 
 impl std::error::Error for PaperFrontMatterError {}
 
-/// Parse the front matter and return the unmodified Markdown following its closing delimiter.
-pub fn parse_manuscript(markdown: &str) -> Result<(PaperFrontMatter, &str), PaperFrontMatterError> {
-    let Some((opening, rest)) = markdown.split_once('\n') else {
-        return Err(PaperFrontMatterError::MissingDelimiters);
-    };
-    if opening.trim_end() != "---" {
-        return Err(PaperFrontMatterError::MissingDelimiters);
-    }
-
+/// Return the YAML front matter and the unmodified Markdown after its closing delimiter.
+pub fn split_front_matter(markdown: &str) -> Option<(&str, &str)> {
+    let body = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let rest = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))?;
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            let front: PaperFrontMatter = serde_yaml::from_str(&rest[..offset])
-                .map_err(PaperFrontMatterError::InvalidYaml)?;
-            if front.title.trim().is_empty() {
-                return Err(PaperFrontMatterError::EmptyTitle);
-            }
-            if front
-                .authors
-                .iter()
-                .any(|author| author.name.trim().is_empty())
-            {
-                return Err(PaperFrontMatterError::EmptyAuthorName);
-            }
-            return Ok((front, &rest[offset + line.len()..]));
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "---" || trimmed == "..." {
+            return Some((&rest[..offset], &rest[offset + line.len()..]));
         }
         offset += line.len();
     }
-    Err(PaperFrontMatterError::MissingDelimiters)
+    None
+}
+
+/// Parse the front matter and return the unmodified Markdown following its closing delimiter.
+pub fn parse_manuscript(markdown: &str) -> Result<(PaperFrontMatter, &str), PaperFrontMatterError> {
+    let (yaml, body) =
+        split_front_matter(markdown).ok_or(PaperFrontMatterError::MissingDelimiters)?;
+    let front: PaperFrontMatter =
+        serde_yaml::from_str(yaml).map_err(PaperFrontMatterError::InvalidYaml)?;
+    if front.title.trim().is_empty() {
+        return Err(PaperFrontMatterError::EmptyTitle);
+    }
+    if front
+        .authors
+        .iter()
+        .any(|author| author.name.trim().is_empty())
+    {
+        return Err(PaperFrontMatterError::EmptyAuthorName);
+    }
+    Ok((front, body))
 }
 
 #[cfg(test)]
