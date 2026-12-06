@@ -2549,6 +2549,7 @@ fn layout_document_pages(
             })
         {
             for &(page_index, bottom) in &switch_extent {
+                let bottom = bottom.min(body_bottom);
                 if let Some(p) = pages.get_mut(page_index)
                     && bottom > body_top
                 {
