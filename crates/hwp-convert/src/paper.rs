@@ -319,6 +319,36 @@ mod tests {
     }
 
     #[test]
+    fn palette_compatible_body_keeps_the_hyperlink_shape_id() {
+        let template = crate::from_markdown("Old body.");
+        let fragment = crate::from_markdown::from_markdown_blocks(
+            "[New link](https://example.invalid/)",
+            &Default::default(),
+        );
+        assert!(crate::merge::palette_compatible(
+            &template.header,
+            &fragment.header
+        ));
+        let expected_color = fragment.header.char_shapes[10].text_color;
+        let imported = replace_imported_body(&template, 0, 0..1, fragment).unwrap();
+        let hyperlink = imported
+            .hyperlink
+            .expect("the importer has a hyperlink shape");
+        assert_eq!(hyperlink.shape, hwp_model::CharShapeId(10));
+        assert_eq!(hyperlink.text_color, expected_color);
+        assert_eq!(
+            imported.document.header.char_shapes[10].text_color,
+            expected_color
+        );
+        assert!(
+            imported.document.sections[0].paragraphs[0]
+                .char_shape_runs
+                .iter()
+                .any(|(_, shape)| *shape == hyperlink.shape)
+        );
+    }
+
+    #[test]
     fn rejects_unknown_and_missing_keys() {
         for yaml in [
             "title_en: Only English",
