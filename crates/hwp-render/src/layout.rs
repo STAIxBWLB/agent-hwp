@@ -2156,6 +2156,27 @@ fn layout_document_pages(
                 prev_v_pos = seg.v_pos;
                 has_flow_in_current_band = true;
 
+                let baseline_y = if overflow {
+                    body_top + ascent
+                } else if equation_flow.active {
+                    shifted_top + ascent
+                } else if measured.grows {
+                    stored_top.max(content_bottom) + ascent
+                } else {
+                    // Keep the old arithmetic for unaffected documents, including saturation.
+                    let stored_baseline =
+                        body_top + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
+                    stored_baseline.max(content_bottom + ascent)
+                };
+                // Every saved line, drawn or empty, lowers the switched divider (#780).
+                if switched_columns {
+                    extend_switch_extent(
+                        &mut switch_extent,
+                        pages.len(),
+                        baseline_y - ascent + height,
+                    );
+                }
+
                 let line_start = seg.text_start;
                 let line_end = para
                     .line_segs
@@ -2201,18 +2222,6 @@ fn layout_document_pages(
                 let baseline_gap_pt = ascent;
                 let line_height_pt = height;
                 fit_cached_equations(&mut items, ascent, height - ascent);
-                let baseline_y = if overflow {
-                    body_top + ascent
-                } else if equation_flow.active {
-                    shifted_top + ascent
-                } else if measured.grows {
-                    stored_top.max(content_bottom) + ascent
-                } else {
-                    // Keep the old arithmetic for unaffected documents, including saturation.
-                    let stored_baseline =
-                        body_top + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
-                    stored_baseline.max(content_bottom + ascent)
-                };
                 equation_flow.active |= measured.grows;
                 if measured.grows {
                     equation_flow.shift += height - seg.line_height as f32 / 100.0;
@@ -2236,13 +2245,7 @@ fn layout_document_pages(
                     bg_slice_top = Some(baseline_y - baseline_gap_pt);
                     bg_slice_col_x = col_x;
                 }
-                if switched_columns {
-                    extend_switch_extent(
-                        &mut switch_extent,
-                        pages.len(),
-                        baseline_y - baseline_gap_pt + line_height_pt,
-                    );
-                }
+
                 let mut marker_advance = 0.0;
                 if i == 0 || (switched_columns && para_top.is_none()) {
                     anchor_band = col_band;

@@ -3762,3 +3762,37 @@ fn b22_divider_reaches_trailing_empty_lines() {
         "six empty lines lower the divider: {short} -> {long}"
     );
 }
+
+/// #780 (B22): a saved empty paragraph (one zero-length line seg) is a line too, so trailing
+/// saved blank lines lower the divider to the last one's v_pos + line height.
+#[test]
+fn b22_divider_reaches_trailing_saved_blank_lines() {
+    let mut doc = switched_with_divider(6);
+    let seg = |v_pos| LineSeg {
+        text_start: 0,
+        v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: 0,
+        seg_width: 20000,
+        flags: 0,
+    };
+    for (n, para) in doc.sections[0].paragraphs[1..].iter_mut().enumerate() {
+        if n >= 2 {
+            para.chars.clear();
+            para.char_shape_runs.truncate(1);
+        }
+        para.line_segs = vec![seg(n as i32 * 1600)];
+    }
+    let f = frames(&doc);
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "one divider: {found:?}");
+    let want = f.top + (4.0 * 1600.0 + 1000.0) / 100.0;
+    assert!(
+        (found[0].2 - want).abs() < 0.05,
+        "bottom {} vs the last saved blank line {want}",
+        found[0].2
+    );
+}
