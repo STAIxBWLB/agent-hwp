@@ -549,6 +549,14 @@ fn prepend_page_borders(
     page.items = items;
 }
 
+/// Records a switched-body line bottom on page `page` (#780): the extent keeps the lowest one.
+fn extend_switch_extent(extent: &mut Vec<(usize, f32)>, page: usize, bottom: f32) {
+    match extent.last_mut() {
+        Some((last, lowest)) if *last == page => *lowest = lowest.max(bottom),
+        _ => extent.push((page, bottom)),
+    }
+}
+
 /// Prepends vertical column dividers at the midpoint of each column gap.
 #[allow(clippy::too_many_arguments)]
 fn prepend_col_dividers(
@@ -1096,8 +1104,8 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         || !second.same_width
         || second.gap < 0
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
-        // widths, so it leaves the B22 flow alone (#777). It is not painted inside the switched
-        // body until Hancom's extent for it is measured.
+        // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
+        // body, with the extent measured in Hancom (see `extend_switch_extent`).
         || para.header.break_type & 0x04 == 0
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
@@ -1242,6 +1250,9 @@ fn layout_document_pages(
             .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
         store.switch_table_unfit = false;
         let mut switched_columns = false;
+        // #780: per page of the switched body, the bottom of its lowest laid-out line in either
+        // column, the measured extent of the switched divider.
+        let mut switch_extent: Vec<(usize, f32)> = Vec::new();
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
         // blank pages and columns.
@@ -1830,6 +1841,13 @@ fn layout_document_pages(
                         }
                         bg_slice_bottom =
                             (line.baseline + dy + line.descent(max_size)).max(grid_bottom);
+                        if switched_columns {
+                            extend_switch_extent(
+                                &mut switch_extent,
+                                pages.len(),
+                                line.baseline + dy + line.descent(max_size),
+                            );
+                        }
                     }
                     if page_budget_spent {
                         // The returned pages carry content whose provenance was recorded;
@@ -2209,6 +2227,13 @@ fn layout_document_pages(
                     bg_slice_top = Some(baseline_y - baseline_gap_pt);
                     bg_slice_col_x = col_x;
                 }
+                if switched_columns {
+                    extend_switch_extent(
+                        &mut switch_extent,
+                        pages.len(),
+                        baseline_y - baseline_gap_pt + line_height_pt,
+                    );
+                }
                 let mut marker_advance = 0.0;
                 if i == 0 || (switched_columns && para_top.is_none()) {
                     anchor_band = col_band;
@@ -2494,6 +2519,31 @@ fn layout_document_pages(
         if let Some(border) = &page_border {
             for p in &mut pages[section_first_page..] {
                 prepend_page_borders(p, border, warnings);
+            }
+        }
+
+        // #780: the measured switch paints its divider on every page of the switched body, at the
+        // gap midpoint, from the body top to the bottom of the lowest line in either column
+        // (B22). Only a text-only switched body is measured; objects keep the line unpainted.
+        if switched_columns
+            && let Some((index, _)) = column_switch
+            && let Some(divider) =
+                body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
+            && divider.is_visible()
+            && section.paragraphs[index..].iter().all(|para| {
+                para.controls
+                    .iter()
+                    .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
+            })
+        {
+            for &(page_index, bottom) in &switch_extent {
+                if let Some(p) = pages.get_mut(page_index)
+                    && bottom > body_top
+                {
+                    prepend_col_dividers(
+                        p, &divider, body_left, body_top, bottom, col_width, col_gap, 2, warnings,
+                    );
+                }
             }
         }
 

@@ -110,6 +110,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Split an over-height floating CELL table with one cacheless, top-aligned cell of single-line
   paragraphs without list markers across pages, retaining its note anchors
   ([#689](https://github.com/STAIxBWLB/agent-hwp/issues/689)).
+- The renderer paints the column divider of a one-to-two column switch at an explicit page
+  break: on every switched page, at the gap midpoint, from the body top to the lowest line in
+  either column, as Hancom draws it. A switched body holding objects, and a mid-page switch, stay
+  unpainted ([#780](https://github.com/STAIxBWLB/agent-hwp/issues/780)).
 
 ## [2.4.0]
 
