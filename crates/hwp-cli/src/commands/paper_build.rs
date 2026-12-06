@@ -120,52 +120,49 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             style.nested(paragraph)?;
         }
         let front_blocks = front_values(&front, request.variant, &mut report.omitted_blocks);
-        let range_end = body_range.start + imported;
-        for (index, section) in built.sections.iter_mut().enumerate() {
-            let mut seen = BTreeMap::new();
-            section.paragraphs.retain_mut(|paragraph| {
-                let at = seen.entry(None).or_insert(0);
-                let in_body =
-                    index == body_range.section && (body_range.start..range_end).contains(at);
-                *at += 1;
-                if in_body {
-                    return true;
+        let mut seen = BTreeMap::new();
+        let body = body_range.start..body_range.start + imported;
+        for (section_index, section) in built.sections.iter_mut().enumerate() {
+            let paragraphs = std::mem::take(&mut section.paragraphs);
+            for (index, mut paragraph) in paragraphs.into_iter().enumerate() {
+                if section_index != body_range.section || !body.contains(&index) {
+                    let matched = map.roles.iter().find(|(role, proposal)| {
+                        front_blocks.contains_key(role)
+                            && proposal.style.id == paragraph.style.0 as usize
+                    });
+                    if let Some((&role, _)) = matched {
+                        let value = &front_blocks[&role];
+                        let occurrence = seen.entry(role).or_insert(0);
+                        *occurrence += 1;
+                        anyhow::ensure!(
+                            paragraph.controls.is_empty() && paragraph.extras.is_empty(),
+                            "양식의 역할 문단에 보존할 개체가 있습니다: {}. 개체가 없는 역할 문단을 사용해 맵을 다시 만드세요",
+                            request.map.display()
+                        );
+                        if *occurrence > 1 || value.is_empty() {
+                            continue;
+                        }
+                        set_text(&mut paragraph, value);
+                        style.apply(&mut paragraph, role)?;
+                    }
                 }
-                let matched = map.roles.iter().find(|(role, proposal)| {
-                    front_blocks.contains_key(role)
-                        && proposal.style.id == paragraph.style.0 as usize
-                });
-                let Some((&role, _)) = matched else {
-                    return true;
-                };
-                let value = &front_blocks[&role];
-                let occurrence = seen.entry(Some(role)).or_default();
-                *occurrence += 1;
-                if (*occurrence > 1 || value.is_empty()) && paragraph.controls.is_empty() {
-                    return false;
-                }
-                if *occurrence == 1 && !value.is_empty() && paragraph.controls.is_empty() {
-                    set_text(paragraph, value);
-                }
-                true
-            });
+                section.paragraphs.push(paragraph);
+            }
+            anyhow::ensure!(
+                !section.paragraphs.is_empty(),
+                "역할 문단을 바꾸면 빈 구역이 됩니다. 구역에 일반 문단을 남기고 양식 맵을 다시 만드세요"
+            );
+            for paragraph in &mut section.paragraphs {
+                paragraph.header.chars_flags &= !0x80;
+            }
+            if let Some(last) = section.paragraphs.last_mut() {
+                last.header.chars_flags |= 0x80;
+            }
         }
         for (role, value) in &front_blocks {
-            if value.is_empty() {
-                continue;
+            if !value.is_empty() && !seen.contains_key(role) {
+                return Err(style.missing(*role));
             }
-            let Some(proposal) = map.roles.get(role) else {
-                return Err(style.missing(*role));
-            };
-            let mut matching = built
-                .sections
-                .iter_mut()
-                .flat_map(|s| &mut s.paragraphs)
-                .filter(|p| p.style.0 as usize == proposal.style.id && p.own_text() == *value);
-            let Some(paragraph) = matching.next() else {
-                return Err(style.missing(*role));
-            };
-            style.apply(paragraph, *role)?;
         }
         built.metadata.title = Some(front.title);
         built.metadata.author = (request.variant == PaperVariant::Final)
@@ -293,7 +290,7 @@ impl StyleApplier<'_> {
                         self.nested(paragraph)?;
                     }
                 }
-                Control::Generic(control) if matches!(&control.ctrl_id, b"ftnt" | b"enpt") => {
+                Control::Generic(control) if matches!(&control.ctrl_id, b"fn  " | b"en  ") => {
                     for paragraph in control
                         .paragraph_lists
                         .iter_mut()
