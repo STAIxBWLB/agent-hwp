@@ -153,8 +153,7 @@ pub fn replace_imported_body(
     carry_layout_controls(&samples[0], first)?;
     let count = blocks.len();
     let paragraphs = &mut output.sections[section].paragraphs;
-    paragraphs.splice(range, blocks);
-    crate::edit::fixup_last_para_flag(paragraphs);
+    crate::structure::splice_compiled_paragraphs(paragraphs, range, blocks);
     Ok((output, count))
 }
 

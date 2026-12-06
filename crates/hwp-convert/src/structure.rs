@@ -535,10 +535,19 @@ pub fn insert_paragraphs_at(
         return Err(SECTION_OWNER_INSERT_REFUSAL.into());
     }
     let at_idx = if before { idx } else { idx + 1 };
-    list.splice(at_idx..at_idx, paragraphs);
-    crate::edit::fixup_last_para_flag(list);
+    splice_compiled_paragraphs(list, at_idx..at_idx, paragraphs);
     crate::address::invalidate_ancestors(doc, at);
     Ok(())
+}
+
+/// Splice imported or compiled paragraphs into a validated range and repair native list flags.
+pub(crate) fn splice_compiled_paragraphs(
+    list: &mut Vec<Paragraph>,
+    range: std::ops::Range<usize>,
+    paragraphs: Vec<Paragraph>,
+) {
+    list.splice(range, paragraphs);
+    crate::edit::fixup_last_para_flag(list);
 }
 
 /// Deletes the paragraph at `at`. Keeps `delete_paragraph`'s two invariants for the one
