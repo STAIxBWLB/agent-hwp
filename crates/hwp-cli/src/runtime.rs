@@ -216,6 +216,24 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     json,
                 },
         } => commands::paper::run_inspect(&template, output.as_deref(), json, policy),
+        Cmd::Paper {
+            cmd:
+                PaperCmd::Anonymize {
+                    input,
+                    map,
+                    names,
+                    from,
+                    output,
+                    json,
+                },
+        } => commands::paper_anonymize::run(&commands::paper_anonymize::AnonymizeRequest {
+            input: &input,
+            map: map.as_deref(),
+            names: &names,
+            from: from.as_deref(),
+            output: output.as_deref(),
+            json,
+        }),
         Cmd::Info {
             file,
             json,
@@ -621,6 +639,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 mask_char: hwp_convert::redact::validate_mask_char(&mask_char)
                     .map_err(anyhow::Error::msg)?,
                 strict_accounts,
+                ..Default::default()
             };
             commands::redact::run(
                 &commands::redact::RedactRequest {

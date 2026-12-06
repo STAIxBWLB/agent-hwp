@@ -949,6 +949,7 @@ fn tool_redact(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult {
             arg_str_opt(args, "mask_char")?.unwrap_or("*"),
         )?,
         strict_accounts: arg_bool(args, "strict_accounts", true)?,
+        ..Default::default()
     };
     let dry_run = arg_bool(args, "dry_run", false)?;
     let value = crate::commands::redact::execute(&crate::commands::redact::RedactRequest {

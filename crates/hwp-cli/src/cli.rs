@@ -1026,6 +1026,31 @@ pub enum PaperCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Find or scrub author identity for blind review
+    ///
+    /// Report what identifies the authors (document summary, history, author/affiliation/acknowledgement/bio role paragraphs from a paper map, supplied names, emails and ORCIDs, captions it cannot edit, the preview and stored bytes, the file name). With -o, write a scrubbed copy, published only when its rescan is clean; the input is never changed. Exits 1 when findings remain
+    #[command(
+        after_help = "Examples:\n  ahwp paper anonymize paper.hwp --names Hong,hong@example.com\n  ahwp paper anonymize paper.hwp --map map.json --from paper.md -o review.hwp"
+    )]
+    Anonymize {
+        /// HWP/HWPX manuscript
+        input: PathBuf,
+        /// paper-map-v1 JSON naming the author, affiliation, acknowledgement and bio styles
+        #[arg(long)]
+        map: Option<PathBuf>,
+        /// Names, emails or ORCIDs to find, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        names: Vec<String>,
+        /// Markdown manuscript whose front matter lists the authors
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Write a scrubbed copy (never the input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Print the anonymize-report-v1 JSON on stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `ahwp skill` subcommand.

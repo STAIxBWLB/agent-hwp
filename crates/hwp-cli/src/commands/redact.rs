@@ -590,7 +590,7 @@ fn output_format_of(output: &Path) -> anyhow::Result<FileFormat> {
 }
 
 /// The preview image of the masked document, rendered at the writer's preview size.
-fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
+pub(crate) fn preview_image(doc: &hwp_model::Document) -> Option<Vec<u8>> {
     let font_dir =
         std::path::PathBuf::from(std::env::var("HWP_FONT_DIR").unwrap_or_else(|_| "fonts".into()));
     let options = hwp_render::RenderOptions {
@@ -669,7 +669,7 @@ fn is_only_metadata_part(path: &Path, format: FileFormat) -> anyhow::Result<bool
 }
 
 /// How many places of each kind can hold a person's name that this command cannot clear.
-type NameLocations = BTreeMap<&'static str, usize>;
+pub(crate) type NameLocations = BTreeMap<&'static str, usize>;
 
 /// Finds those places (#694). How Hancom stores them once cleared is not established, so they
 /// are refused rather than rewritten. Memos are counted in the stored sections as well as the
@@ -680,7 +680,7 @@ type NameLocations = BTreeMap<&'static str, usize>;
 /// No genuine file with HWPX history is available. An element in a history namespace counts
 /// whatever its prefix. So does a package part with `history` in its name, in case history is
 /// stored in another form; `BinData/` holds the user's own files and is skipped.
-fn name_locations(
+pub(crate) fn name_locations(
     source: &Path,
     doc: &hwp_model::Document,
     format: FileFormat,
@@ -822,6 +822,17 @@ fn stored_memo_fields(bytes: &[u8]) -> usize {
 /// it parses, so its own node limit comes too late.
 const MAX_XML_MARKUP: usize = 4_000_000;
 
+pub(crate) fn parse_bounded_hwpx_xml(
+    xml: &[u8],
+) -> anyhow::Result<resvg::usvg::roxmltree::Document<'_>> {
+    let markup = xml.iter().filter(|byte| b"<=".contains(byte)).count();
+    anyhow::ensure!(markup <= MAX_XML_MARKUP, "too much markup");
+    hwp_cli::certification::preflight_hwpx_xml("", xml, &mut 0)?;
+    Ok(resvg::usvg::roxmltree::Document::parse(
+        std::str::from_utf8(xml)?,
+    )?)
+}
+
 /// `(memo fields, change-tracking authors, history elements)` in one package XML part. The
 /// author name also matches Hancom's `trackchage` spelling of its change-tracking settings.
 /// History elements are matched by namespace. Hancom files declare
@@ -838,10 +849,7 @@ const MAX_XML_MARKUP: usize = 4_000_000;
 /// tag, comment, CDATA section and processing instruction at the same byte up to the first error
 /// in the strict one, so they see the same depth.
 fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
-    let markup = xml.iter().filter(|byte| b"<=".contains(byte)).count();
-    anyhow::ensure!(markup <= MAX_XML_MARKUP, "too much markup");
-    hwp_cli::certification::preflight_hwpx_xml("", xml, &mut 0)?;
-    let document = resvg::usvg::roxmltree::Document::parse(std::str::from_utf8(xml)?)?;
+    let document = parse_bounded_hwpx_xml(xml)?;
     let mut found = (0, 0, 0);
     for node in document.descendants() {
         let declaration = node
@@ -863,7 +871,7 @@ fn xml_name_locations(xml: &[u8]) -> anyhow::Result<(usize, usize, usize)> {
     Ok(found)
 }
 
-fn write_masked(
+pub(crate) fn write_masked(
     source: &Path,
     original: &hwp_model::Document,
     doc: &hwp_model::Document,
@@ -943,7 +951,7 @@ fn reject_stale_hwp_preview_image(source: &Path, staged: &Path) -> anyhow::Resul
 }
 
 /// Largest single stream or entry the final sweep inflates.
-const MAX_SWEEP_BYTES: u64 = hwp_cli::certification::MAX_INPUT_BYTES;
+pub(crate) const MAX_SWEEP_BYTES: u64 = hwp_cli::certification::MAX_INPUT_BYTES;
 
 /// How many masked original values survive anywhere in a staged output: every HWP5 stream (as
 /// stored and inflated), every HWPX package entry (inflated by the zip reader) and the raw file
@@ -982,7 +990,7 @@ fn decode_utf16le(raw: &[u8]) -> String {
 }
 
 /// The preview text of a written file, decoded as the readers do.
-fn read_preview(path: &Path, format: FileFormat) -> anyhow::Result<String> {
+pub(crate) fn read_preview(path: &Path, format: FileFormat) -> anyhow::Result<String> {
     Ok(match format {
         FileFormat::Hwp5 => {
             let mut container = hwp5::Hwp5Container::open(path)?;

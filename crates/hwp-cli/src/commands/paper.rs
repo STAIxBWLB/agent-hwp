@@ -26,7 +26,7 @@ impl std::fmt::Display for LegacyTemplateRefusal {
         write!(
             f,
             "논문 양식은 HWP 5.0(.hwp) 또는 HWPX(.hwpx)여야 합니다: {}은(는) 읽기 전용 {} 파일입니다. \
-             먼저 `ahwp convert {} -o <출력>.hwp`(또는 .hwpx)로 변환한 뒤 변환한 파일로 다시 실행하세요",
+             먼저 `ahwp convert \"{}\" -o <출력>.hwp`(또는 .hwpx)로 변환한 뒤 변환한 파일로 다시 실행하세요",
             self.template,
             self.format.label(),
             self.template
