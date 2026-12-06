@@ -2326,17 +2326,19 @@ fn q8_column_resolves_against_the_active_right_column_after_the_switch() {
 fn b22_switch_with_a_divider_keeps_its_flow_and_paints_no_divider() {
     let picture = || Control::Picture(front((PAGE, START), (COLUMN, START)));
     let mut doc = switched(120, picture);
-    for control in &mut doc.sections[0].paragraphs[1].controls {
-        if let Control::Generic(g) = control
-            && let Some(column) = &mut g.column_def
-        {
-            column.divider = Some(hwp_model::BorderLine {
-                line_type: 1,
-                width: 1,
-                color: 0,
-            });
-        }
-    }
+    let column = doc.sections[0].paragraphs[1]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Generic(g) => g.column_def.as_mut().filter(|c| c.count == 2),
+            _ => None,
+        })
+        .expect("setup: the switched paragraph holds the two-column ColumnDef");
+    column.divider = Some(hwp_model::BorderLine {
+        line_type: 1,
+        width: 1,
+        color: 0,
+    });
     let f = frames(&doc);
     let right = right_column_left(&doc);
     let img = images(&layout(&doc));

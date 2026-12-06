@@ -523,6 +523,7 @@ fn set_cell_by_label_partial_and_table_scope_are_deterministic() {
 
     let scoped_output = tmp("label_scope_out.hwpx");
     let scoped_result = hwp()
+        .env("HWP_LANG", "en")
         .arg("edit")
         .arg(&source)
         .arg("-o")
@@ -544,6 +545,12 @@ fn set_cell_by_label_partial_and_table_scope_are_deterministic() {
         String::from_utf8_lossy(&scoped_result.stderr)
     );
     assert!(cat(&scoped_output).contains("홍길동"));
+    // #785: the request preflight could not resolve counts toward the operation's status line.
+    let stderr = String::from_utf8_lossy(&scoped_result.stderr);
+    assert!(
+        stderr.contains("--set-cell-by-label: 1 applied, 1 unapplied"),
+        "{stderr}"
+    );
 }
 
 /// 픽스처 자체가 유효해야 한다(익명화 후에도 한컴 규격 충족).
