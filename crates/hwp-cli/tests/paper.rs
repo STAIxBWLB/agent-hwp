@@ -1666,6 +1666,15 @@ fn paper_build_refuses_full_width_images_without_publishing() {
 #[test]
 fn paper_build_refuses_writer_preservation_loss_before_publication() {
     let mut doc = sample_template();
+    let layout_style = hwp_model::StyleId(doc.header.styles.len() as u16);
+    let mut title = doc.sections[0].paragraphs[1].clone();
+    title.style = hwp_model::StyleId(0);
+    doc.header.styles.push(hwp_model::Style {
+        name: "Layout setup".into(),
+        ..doc.header.styles[0].clone()
+    });
+    doc.sections[0].paragraphs[0].style = layout_style;
+    doc.sections[0].paragraphs.insert(1, title);
     doc.header.fonts[0][0].type_info = Some(" extension=\"retained\"".into());
     let template = temp_path::TempPath::new("ahwp-paper-build", "loss-template.hwpx");
     hwpx::write_document(&doc, &template).unwrap();
