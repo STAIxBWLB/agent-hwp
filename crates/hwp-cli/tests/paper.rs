@@ -1662,3 +1662,36 @@ fn paper_build_refuses_full_width_images_without_publishing() {
     );
     assert!(!output.exists());
 }
+
+#[test]
+fn paper_build_refuses_writer_preservation_loss_before_publication() {
+    let mut doc = sample_template();
+    doc.header.fonts[0][0].type_info = Some(" extension=\"retained\"".into());
+    let template = temp_path::TempPath::new("ahwp-paper-build", "loss-template.hwpx");
+    hwpx::write_document(&doc, &template).unwrap();
+    let map = temp_path::TempPath::new("ahwp-paper-build", "loss-map.json");
+    parse_map(run_inspect(&template, Some(&map)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "loss.md");
+    std::fs::write(&manuscript, "---\ntitle: Sample\n---\nManuscript body.\n").unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "loss.hwp");
+    let existing = b"existing destination";
+    std::fs::write(&output, existing).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("font_type_info_unrepresentable"),
+        "{stderr}"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(std::fs::read(&output).unwrap(), existing);
+}

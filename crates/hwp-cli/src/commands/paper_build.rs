@@ -121,7 +121,11 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             contract: "paper-build-report-v1",
             variant: request.variant,
             roles_used: BTreeMap::new(),
-            roles_missing: map.missing.clone(),
+            roles_missing: PaperRole::ALL
+                .iter()
+                .copied()
+                .filter(|role| !map.roles.contains_key(role))
+                .collect(),
             omitted_blocks: Vec::new(),
             page_count: 0,
         };
@@ -242,13 +246,17 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             request.output,
             None,
             |staged| {
-                if template.meta.source_format == "hwp5" {
+                let write = if template.meta.source_format == "hwp5" {
                     convert::write_hwp_preserving_source(
                         snapshot, &template, &built, staged, true, true,
-                    )?;
+                    )?
                 } else {
-                    convert::write_hwp(&built, staged, true)?;
+                    convert::write_hwp(&built, staged, true)?
+                };
+                for warning in &write.warnings {
+                    policy.warning(ReportLabel::DocumentWrite, warning);
                 }
+                crate::commands::reject_preservation_loss("paper build", &write.preservation)?;
                 Ok(())
             },
             |staged, ()| {
