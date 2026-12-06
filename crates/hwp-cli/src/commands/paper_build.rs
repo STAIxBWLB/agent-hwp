@@ -8,7 +8,9 @@ use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::paper_map::{PaperMap, PaperRole};
 use hwp_cli::terminal_output::OutputPolicy;
-use hwp_convert::paper::{PaperFrontMatter, parse_manuscript, replace_imported_body};
+use hwp_convert::paper::{
+    PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
+};
 use hwp_model::{Control, DocHeader, HwpChar, Paragraph, StyleId};
 use serde::Serialize;
 
@@ -144,6 +146,17 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                         }
                         set_text(&mut paragraph, value);
                         style.apply(&mut paragraph, role)?;
+                        if role == PaperRole::Author && request.variant == PaperVariant::Final {
+                            for author in front.authors.iter().filter(|author| author.corresponding)
+                            {
+                                let contact = match &author.email {
+                                    Some(email) => format!("{}: {email}", author.name),
+                                    None => author.name.clone(),
+                                };
+                                append_correspondence_note(&mut paragraph, &contact);
+                            }
+                            style.nested(&mut paragraph)?;
+                        }
                     }
                 }
                 section.paragraphs.push(paragraph);

@@ -214,6 +214,32 @@ fn carry_layout_controls(
     Ok(())
 }
 
+/// Attach a corresponding-author note to the mapped author paragraph.
+pub fn append_correspondence_note(paragraph: &mut hwp_model::Paragraph, text: &str) {
+    use hwp_model::{HwpChar, Paragraph};
+    let mut note = Paragraph {
+        chars: text
+            .chars()
+            .map(HwpChar::Text)
+            .chain(std::iter::once(HwpChar::CharCtrl(13)))
+            .collect(),
+        ..Default::default()
+    };
+    note.header.chars_flags |= 0x80;
+    let (anchor, control) = crate::from_markdown::footnote_anchor(
+        "correspondence",
+        vec![note],
+        paragraph.controls.len() as u32,
+    );
+    let end = paragraph.chars.len().saturating_sub(usize::from(matches!(
+        paragraph.chars.last(),
+        Some(HwpChar::CharCtrl(13))
+    )));
+    paragraph.chars.insert(end, anchor);
+    paragraph.controls.push(control);
+    crate::field::relink_ctrl_index(paragraph);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
