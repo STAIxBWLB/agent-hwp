@@ -70,7 +70,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             request.map.display()
         )
     })?;
-    validate_role_styles(&map, request.map)?;
     let text = fs::read_to_string(request.manuscript).with_context(|| {
         format!(
             "원고를 읽을 수 없습니다: {}. 경로와 UTF-8 인코딩을 확인하세요",
@@ -82,6 +81,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             "원고의 YAML 머리말이 올바르지 않습니다: {error}. title과 허용된 키를 확인하세요"
         )
     })?;
+    let mut omitted_blocks = Vec::new();
+    let front_blocks = front_values(&front, request.variant, &mut omitted_blocks);
+    validate_role_styles(&map, request.map, &front_blocks)?;
     if hwp_convert::paper::requests_full_width_image(markdown) {
         return Err(FullWidthImage.into());
     }
@@ -127,7 +129,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 .copied()
                 .filter(|role| !map.roles.contains_key(role))
                 .collect(),
-            omitted_blocks: Vec::new(),
+            omitted_blocks,
             page_count: 0,
         };
         let mut style = StyleApplier {
@@ -150,7 +152,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             numbering.apply(paragraph, role);
             style.nested(paragraph)?;
         }
-        let front_blocks = front_values(&front, request.variant, &mut report.omitted_blocks);
         let mut seen = BTreeMap::new();
         let body = body_range.start..body_range.start + imported;
         for (section_index, section) in built.sections.iter_mut().enumerate() {
@@ -286,10 +287,16 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     Ok(())
 }
 
-fn validate_role_styles(map: &PaperMap, path: &Path) -> anyhow::Result<()> {
+fn validate_role_styles(
+    map: &PaperMap,
+    path: &Path,
+    front_blocks: &BTreeMap<PaperRole, String>,
+) -> anyhow::Result<()> {
     let mut seen = BTreeMap::new();
     for (&role, proposal) in &map.roles {
-        if let Some(previous) = seen.insert(proposal.style.id, role) {
+        if let Some(previous) = seen.insert(proposal.style.id, role)
+            && (front_blocks.contains_key(&previous) || front_blocks.contains_key(&role))
+        {
             let previous = serde_json::to_value(previous)?;
             let role = serde_json::to_value(role)?;
             anyhow::bail!(

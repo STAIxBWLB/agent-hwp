@@ -15,8 +15,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `ahwp paper build` fills a journal template from a Markdown manuscript and a reviewed
   paper map. It publishes a final HWP or a review copy that omits identifying front matter.
   `--report` lists mapped roles, variant omissions, and the layout page count.
-  The build checks that roles use distinct styles, retains inline underlining and script
-  attributes, and omits an empty biography section
+  The build rejects shared styles that make template role matching ambiguous, retains inline
+  underlining and script attributes, and omits an empty biography section
   ([#599](https://github.com/STAIxBWLB/agent-hwp/issues/599), [#791](https://github.com/STAIxBWLB/agent-hwp/issues/791)).
 - `ahwp paper anonymize` checks a manuscript for blind review: document summary, document
   history, author/affiliation/acknowledgement/bio paragraphs from a paper map, supplied names,

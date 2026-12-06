@@ -1899,3 +1899,23 @@ fn paper_build_final_without_bio_clears_the_bio_heading() {
         "the final output keeps an empty biography section"
     );
 }
+
+#[test]
+fn paper_build_accepts_shared_styles_for_body_roles() {
+    let (template, map, manuscript, output, mut reviewed) = journal_build_fixture(
+        "shared-captions",
+        "---\ntitle: Paper\n---\nManuscript body.\n",
+    );
+    reviewed.roles.insert(
+        PaperRole::CaptionTable,
+        reviewed.roles[&PaperRole::CaptionFigure].clone(),
+    );
+    std::fs::write(&map, serde_json::to_vec(&reviewed).unwrap()).unwrap();
+    let run = build_final_paper(&template, &map, &manuscript, &output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(output.exists());
+}
