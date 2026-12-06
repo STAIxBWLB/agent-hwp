@@ -18,12 +18,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   terminal a failure marker precedes the prefix. Exit code meanings do not change: general
   failures exit 1, usage errors exit 2, and `compare` keeps its diff(1) codes
   ([#567](https://github.com/STAIxBWLB/agent-hwp/issues/567)).
-- Some human messages move between streams. The Amazon Quick capability note from `skill export`
-  moves to stderr. `edit`'s published-file confirmation and an empty `slots` result move to
-  stdout, so `edit` exits 1 when stdout is closed, even after it publishes the file. Human `diff`
-  prints its image confirmation on stdout; with `--json` it stays on stderr.
-  Scripts that parse human `cat`, `compare`, `diff` or `styles` output should use `--json`
-  ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
+- Human file confirmations move from stderr to stdout: `new`, `compose`, `template`, `fill`,
+  `merge`, `split`, `redact`, `render`, file-output `convert` and `edit`. A command that confirms
+  a published file on stdout exits 1 when stdout is closed, after the file is published. An empty
+  `slots` result also moves to stdout, and the Amazon Quick capability note from `skill export`
+  moves to stderr. Human `diff` prints its image confirmation on stdout; with `--json` it stays
+  on stderr. Scripts that parse human `cat`, `compare`, `diff` or `styles` output should use
+  `--json` ([#626](https://github.com/STAIxBWLB/agent-hwp/issues/626)).
 
 **Added**
 
