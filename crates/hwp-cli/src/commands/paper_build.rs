@@ -29,6 +29,17 @@ pub(crate) struct Request<'a> {
     pub report: bool,
 }
 
+#[derive(Debug)]
+struct FullWidthImage;
+
+impl std::fmt::Display for FullWidthImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("그림의 {width=full} 속성은 아직 지원하지 않습니다 (see STAIxBWLB/agent-hwp#789). 속성을 빼고 다시 실행하세요")
+    }
+}
+
+impl std::error::Error for FullWidthImage {}
+
 #[derive(Serialize)]
 struct Report {
     contract: &'static str,
@@ -70,6 +81,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             "원고의 YAML 머리말이 올바르지 않습니다: {error}. title과 허용된 키를 확인하세요"
         )
     })?;
+    if hwp_convert::paper::requests_full_width_image(markdown) {
+        return Err(FullWidthImage.into());
+    }
     let body_range = map.sample_body.as_ref().context(
         "맵에 교체할 예시 본문 범위가 없습니다. 양식의 본문 역할과 연속 범위를 확인하고 ahwp paper inspect를 다시 실행하세요",
     )?;

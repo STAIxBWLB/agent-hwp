@@ -102,6 +102,18 @@ pub fn parse_manuscript(markdown: &str) -> Result<(PaperFrontMatter, &str), Pape
     Ok((front, body))
 }
 
+/// Whether a Markdown image has the paper builder's full-width suffix.
+pub fn requests_full_width_image(markdown: &str) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+
+    Parser::new_ext(markdown, Options::ENABLE_FOOTNOTES)
+        .into_offset_iter()
+        .any(|(event, span)| {
+            matches!(event, Event::End(TagEnd::Image))
+                && markdown[span.end..].starts_with("{width=full}")
+        })
+}
+
 /// Replace the sample body with a Markdown importer fragment while preserving the template's
 /// section, document metadata and layout setup at the opening paragraph.
 pub fn replace_imported_body(

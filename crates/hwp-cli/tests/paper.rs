@@ -1629,3 +1629,36 @@ fn paper_build_publishes_both_variants_on_the_journal_template() {
         }
     }
 }
+
+#[test]
+fn paper_build_refuses_full_width_images_without_publishing() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let map = temp_path::TempPath::new("ahwp-paper-build", "full-width-map.json");
+    parse_map(run_inspect(&template, Some(&map)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "full-width.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Sample\n---\n![Illustration](figure.png){width=full}\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "full-width.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("STAIxBWLB/agent-hwp#789") && stderr.contains("속성을 빼고"),
+        "{stderr}"
+    );
+    assert!(!output.exists());
+}
