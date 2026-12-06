@@ -292,11 +292,12 @@ fn validate_role_styles(
     path: &Path,
     front_blocks: &BTreeMap<PaperRole, String>,
 ) -> anyhow::Result<()> {
-    let matches_exemplar = |role| front_blocks.contains_key(role) || HEADINGS.contains(role);
+    let matches_exemplar =
+        |role: PaperRole| front_blocks.contains_key(&role) || HEADINGS.contains(&role);
     let mut seen = BTreeMap::new();
     for (&role, proposal) in &map.roles {
         if let Some(previous) = seen.insert(proposal.style.id, role)
-            && (matches_exemplar(&previous) || matches_exemplar(&role))
+            && (matches_exemplar(previous) || matches_exemplar(role))
         {
             let previous = serde_json::to_value(previous)?;
             let role = serde_json::to_value(role)?;
