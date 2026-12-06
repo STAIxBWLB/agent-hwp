@@ -1528,3 +1528,104 @@ fn paper_anonymize_finds_identifiers_in_package_entry_names() {
         "{report}"
     );
 }
+
+#[test]
+fn paper_build_publishes_both_variants_on_the_journal_template() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let manuscript = samples.join("journal-manuscript.md");
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../schemas/paper-build-report-v1.schema.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::validator_for(&schema).unwrap();
+    for variant in ["final", "review"] {
+        let output = temp_path::TempPath::new("ahwp-paper-build", &format!("{variant}.hwp"));
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["paper", "build", "--template"])
+            .arg(&template)
+            .arg("--map")
+            .arg(&*map_path)
+            .arg("--from")
+            .arg(&manuscript)
+            .args(["--variant", variant, "--report", "-o"])
+            .arg(&*output)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert!(schema.is_valid(&report), "{report}");
+        assert_eq!(report["variant"], variant);
+        for role in [
+            "heading1",
+            "heading2",
+            "heading3",
+            "heading4",
+            "body",
+            "table_text",
+            "footnote",
+        ] {
+            assert!(report["roles_used"][role].as_u64().is_some(), "{report}");
+        }
+        let (_, built) = parse_map(run_inspect(&output, None));
+        assert_eq!(built.sections.len(), map.sections.len());
+        for (actual, expected) in built.sections.iter().zip(&map.sections) {
+            assert_eq!(actual.page, expected.page);
+            assert!(
+                actual
+                    .columns
+                    .iter()
+                    .map(|column| &column.definition)
+                    .eq(expected.columns.iter().map(|column| &column.definition))
+            );
+        }
+
+        let styles = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .arg("styles")
+            .arg(&*output)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            styles.status.success(),
+            "{}",
+            String::from_utf8_lossy(&styles.stderr)
+        );
+        let styles: Value = serde_json::from_slice(&styles.stdout).unwrap();
+        let heading = map.roles[&PaperRole::Heading1].style.id;
+        assert!(
+            !styles["styles"][heading]["used_by"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        for text in [
+            "가상저자 윤새벽",
+            "Fictional Author Dawn Yun",
+            "모형과학원",
+            "dawn@example.invalid",
+            "0000-0002-1825-0097",
+            "합성 연구 기금의 가상 지원을 받았다.",
+            "가상저자는 모형 자료를 연구한다.",
+        ] {
+            let grep = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+                .args(["grep", text])
+                .arg(&*output)
+                .output()
+                .unwrap();
+            assert_eq!(
+                grep.status.code(),
+                Some(i32::from(variant == "review")),
+                "{variant} {text}: {}",
+                String::from_utf8_lossy(&grep.stderr)
+            );
+        }
+    }
+}
