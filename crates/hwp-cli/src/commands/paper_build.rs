@@ -1,0 +1,431 @@
+//! Build a manuscript inside an exact journal template.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::Context as _;
+use hwp_cli::i18n::{Lang, ReportLabel};
+use hwp_cli::paper_map::{PaperMap, PaperRole};
+use hwp_cli::terminal_output::OutputPolicy;
+use hwp_convert::paper::{PaperFrontMatter, parse_manuscript, replace_imported_body};
+use hwp_model::{Control, DocHeader, HwpChar, Paragraph, StyleId};
+use serde::Serialize;
+
+use crate::cli::PaperVariant;
+use crate::commands::{cat, convert, output, validate};
+
+pub(crate) struct Request<'a> {
+    pub template: &'a Path,
+    pub map: &'a Path,
+    pub manuscript: &'a Path,
+    pub output: &'a Path,
+    pub variant: PaperVariant,
+    pub bibliography: Option<&'a Path>,
+    pub report: bool,
+}
+
+#[derive(Serialize)]
+struct Report {
+    contract: &'static str,
+    variant: PaperVariant,
+    roles_used: BTreeMap<PaperRole, usize>,
+    roles_missing: Vec<PaperRole>,
+    omitted_blocks: Vec<&'static str>,
+    page_count: usize,
+}
+
+pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
+    if request.bibliography.is_some() {
+        anyhow::bail!("--bib는 아직 지원하지 않습니다 (#602). --bib 없이 다시 실행하세요");
+    }
+    output::reject_output_aliases(
+        request.output,
+        &[request.template, request.map, request.manuscript],
+    )?;
+    let map_bytes = fs::read(request.map).with_context(|| {
+        format!(
+            "맵을 읽을 수 없습니다: {}. 경로와 읽기 권한을 확인하세요",
+            request.map.display()
+        )
+    })?;
+    let map: PaperMap = serde_json::from_slice(&map_bytes).with_context(|| {
+        format!(
+            "paper-map-v1 맵을 읽을 수 없습니다: {}. ahwp paper inspect로 다시 만드세요",
+            request.map.display()
+        )
+    })?;
+    let text = fs::read_to_string(request.manuscript).with_context(|| {
+        format!(
+            "원고를 읽을 수 없습니다: {}. 경로와 UTF-8 인코딩을 확인하세요",
+            request.manuscript.display()
+        )
+    })?;
+    let (front, markdown) = parse_manuscript(&text).map_err(|error| {
+        anyhow::anyhow!(
+            "원고의 YAML 머리말이 올바르지 않습니다: {error}. title과 허용된 키를 확인하세요"
+        )
+    })?;
+    let body_range = map.sample_body.as_ref().context(
+        "맵에 교체할 예시 본문 범위가 없습니다. 양식의 본문 역할과 연속 범위를 확인하고 ahwp paper inspect를 다시 실행하세요",
+    )?;
+
+    let report = output::read_private_input_snapshot(request.template, |snapshot, _| {
+        map.verify_template(&fs::read(snapshot)?)?;
+        let template = cat::load_document(snapshot)?;
+        let (fragment, warnings) = hwp_convert::from_markdown::from_markdown_blocks_report(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: request.manuscript.parent(),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "원고 본문을 읽을 수 없습니다: {error}. 원고의 마크다운과 그림 경로를 확인하세요"
+            )
+        })?;
+        for warning in warnings {
+            policy.warning(ReportLabel::DocumentWrite, &warning);
+        }
+
+        let roles = body_roles(&fragment, &map);
+        let (mut built, imported) = replace_imported_body(
+            &template,
+            body_range.section,
+            body_range.start..body_range.end_exclusive,
+            fragment,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let mut report = Report {
+            contract: "paper-build-report-v1",
+            variant: request.variant,
+            roles_used: BTreeMap::new(),
+            roles_missing: map.missing.clone(),
+            omitted_blocks: Vec::new(),
+            page_count: 0,
+        };
+        let mut style = StyleApplier {
+            map: &map,
+            map_path: request.map,
+            header: &built.header,
+            used: &mut report.roles_used,
+        };
+        let section = &mut built.sections[body_range.section];
+        for (paragraph, role) in section.paragraphs[body_range.start..body_range.start + imported]
+            .iter_mut()
+            .zip(roles)
+        {
+            style.apply(paragraph, role)?;
+            style.nested(paragraph)?;
+        }
+        let front_blocks = front_values(&front, request.variant, &mut report.omitted_blocks);
+        let range_end = body_range.start + imported;
+        for (index, section) in built.sections.iter_mut().enumerate() {
+            let mut seen = BTreeMap::new();
+            section.paragraphs.retain_mut(|paragraph| {
+                let at = seen.entry(None).or_insert(0);
+                let in_body =
+                    index == body_range.section && (body_range.start..range_end).contains(at);
+                *at += 1;
+                if in_body {
+                    return true;
+                }
+                let matched = map.roles.iter().find(|(role, proposal)| {
+                    front_blocks.contains_key(role)
+                        && proposal.style.id == paragraph.style.0 as usize
+                });
+                let Some((&role, _)) = matched else {
+                    return true;
+                };
+                let value = &front_blocks[&role];
+                let occurrence = seen.entry(Some(role)).or_default();
+                *occurrence += 1;
+                if (*occurrence > 1 || value.is_empty()) && paragraph.controls.is_empty() {
+                    return false;
+                }
+                if *occurrence == 1 && !value.is_empty() && paragraph.controls.is_empty() {
+                    set_text(paragraph, value);
+                }
+                true
+            });
+        }
+        for (role, value) in &front_blocks {
+            if value.is_empty() {
+                continue;
+            }
+            let Some(proposal) = map.roles.get(role) else {
+                return Err(style.missing(*role));
+            };
+            let mut matching = built
+                .sections
+                .iter_mut()
+                .flat_map(|s| &mut s.paragraphs)
+                .filter(|p| p.style.0 as usize == proposal.style.id && p.own_text() == *value);
+            let Some(paragraph) = matching.next() else {
+                return Err(style.missing(*role));
+            };
+            style.apply(paragraph, *role)?;
+        }
+        built.metadata.title = Some(front.title);
+        built.metadata.author = (request.variant == PaperVariant::Final)
+            .then(|| {
+                front
+                    .authors
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|names| !names.is_empty());
+
+        output::write_validated(
+            request.output,
+            None,
+            |staged| {
+                if template.meta.source_format == "hwp5" {
+                    convert::write_hwp_preserving_source(
+                        snapshot, &template, &built, staged, true, true,
+                    )?;
+                } else {
+                    convert::write_hwp(&built, staged, true)?;
+                }
+                Ok(())
+            },
+            |staged, ()| {
+                let check = validate::validate_json(staged);
+                anyhow::ensure!(
+                    check["valid"] == true,
+                    "작성한 원고가 구조 검증을 통과하지 못했습니다. 양식 및 맵을 다시 확인하세요"
+                );
+                report.page_count =
+                    hwp_render::count_pages(&cat::load_document(staged)?, &Default::default());
+                Ok(())
+            },
+        )?;
+        Ok(report)
+    })?;
+    if request.report {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let message = match policy.language() {
+            Lang::En => "Built journal manuscript",
+            Lang::Ko => "학술지 원고 작성 완료",
+        };
+        policy.confirmation(&format!("{message}: {}", request.output.display()))?;
+    }
+    Ok(())
+}
+
+fn body_roles(fragment: &hwp_model::Document, map: &PaperMap) -> Vec<PaperRole> {
+    let mut after_heading = false;
+    fragment
+        .sections
+        .iter()
+        .flat_map(|s| &s.paragraphs)
+        .map(|paragraph| {
+            let heading = match paragraph.style.0 {
+                1 => Some(PaperRole::Heading1),
+                2 => Some(PaperRole::Heading2),
+                3 => Some(PaperRole::Heading3),
+                4 => Some(PaperRole::Heading4),
+                _ => None,
+            };
+            let role = heading.unwrap_or_else(|| {
+                if after_heading && map.roles.contains_key(&PaperRole::BodyFirst) {
+                    PaperRole::BodyFirst
+                } else {
+                    PaperRole::Body
+                }
+            });
+            after_heading = heading.is_some();
+            role
+        })
+        .collect()
+}
+
+struct StyleApplier<'a> {
+    map: &'a PaperMap,
+    map_path: &'a Path,
+    header: &'a DocHeader,
+    used: &'a mut BTreeMap<PaperRole, usize>,
+}
+
+impl StyleApplier<'_> {
+    fn missing(&self, role: PaperRole) -> anyhow::Error {
+        let name = serde_json::to_value(role).expect("serializable role");
+        anyhow::anyhow!(
+            "{} 역할의 문단 스타일 또는 예시 문단을 확인할 수 없습니다: {}. 양식과 맵의 해당 역할을 확인하세요",
+            name.as_str().unwrap_or_default(),
+            self.map_path.display()
+        )
+    }
+
+    fn apply(&mut self, paragraph: &mut Paragraph, role: PaperRole) -> anyhow::Result<()> {
+        let proposal = self
+            .map
+            .roles
+            .get(&role)
+            .ok_or_else(|| self.missing(role))?;
+        let id = u8::try_from(proposal.style.id).map_err(|_| self.missing(role))?;
+        let style = self
+            .header
+            .styles
+            .get(proposal.style.id)
+            .filter(|style| {
+                style.name == proposal.style.name && style.attr & 7 == 0 && !style.kind_unknown
+            })
+            .ok_or_else(|| self.missing(role))?;
+        paragraph.style = StyleId(u16::from(id));
+        paragraph.para_shape = style.para_shape;
+        paragraph.char_shape_runs = vec![(0, style.char_shape)];
+        paragraph.line_segs.clear();
+        *self.used.entry(role).or_default() += 1;
+        Ok(())
+    }
+
+    fn nested(&mut self, paragraph: &mut Paragraph) -> anyhow::Result<()> {
+        for control in &mut paragraph.controls {
+            match control {
+                Control::Table(table) => {
+                    for paragraph in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
+                        self.apply(paragraph, PaperRole::TableText)?;
+                        self.nested(paragraph)?;
+                    }
+                }
+                Control::Generic(control) if matches!(&control.ctrl_id, b"ftnt" | b"enpt") => {
+                    for paragraph in control
+                        .paragraph_lists
+                        .iter_mut()
+                        .flat_map(|list| &mut list.paragraphs)
+                    {
+                        self.apply(paragraph, PaperRole::Footnote)?;
+                        self.nested(paragraph)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn set_text(paragraph: &mut Paragraph, text: &str) {
+    paragraph.chars = text
+        .chars()
+        .map(|c| {
+            if c == '\n' {
+                HwpChar::CharCtrl(10)
+            } else {
+                HwpChar::Text(c)
+            }
+        })
+        .chain(std::iter::once(HwpChar::CharCtrl(13)))
+        .collect();
+    paragraph.line_segs.clear();
+}
+
+fn front_values(
+    front: &PaperFrontMatter,
+    variant: PaperVariant,
+    omitted: &mut Vec<&'static str>,
+) -> BTreeMap<PaperRole, String> {
+    use PaperRole::*;
+    let mut values = BTreeMap::from([
+        (Title, front.title.clone()),
+        (TitleEn, front.title_en.clone().unwrap_or_default()),
+        (Abstract, front.r#abstract.clone().unwrap_or_default()),
+        (AbstractEn, front.abstract_en.clone().unwrap_or_default()),
+        (Keywords, front.keywords.join(", ")),
+        (KeywordsEn, front.keywords_en.join(", ")),
+    ]);
+    let mut identity = [
+        (
+            Author,
+            front
+                .authors
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            AuthorEn,
+            front
+                .authors
+                .iter()
+                .filter_map(|a| a.name_en.as_deref())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            Affiliation,
+            front
+                .authors
+                .iter()
+                .filter_map(|a| a.affiliation.as_deref())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            AffiliationEn,
+            front
+                .authors
+                .iter()
+                .filter_map(|a| a.affiliation_en.as_deref())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            Acknowledgement,
+            front.acknowledgement.clone().unwrap_or_default(),
+        ),
+        (
+            Bio,
+            front
+                .bio
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+    ];
+    if variant == PaperVariant::Review {
+        for (key, present) in [
+            ("authors", !front.authors.is_empty()),
+            (
+                "affiliations",
+                !identity[2].1.is_empty() || !identity[3].1.is_empty(),
+            ),
+            ("acknowledgement", front.acknowledgement.is_some()),
+            ("orcid", front.authors.iter().any(|a| a.orcid.is_some())),
+            ("bio", !front.bio.is_empty()),
+            (
+                "corresponding_author_footnotes",
+                front.authors.iter().any(|a| a.corresponding),
+            ),
+            ("header", front.header.is_some()),
+        ] {
+            if present {
+                omitted.push(key);
+            }
+        }
+        for (_, text) in &mut identity {
+            text.clear();
+        }
+        values.insert(BioHeading, String::new());
+    } else {
+        let orcids = front
+            .authors
+            .iter()
+            .filter_map(|a| a.orcid.as_deref())
+            .collect::<Vec<_>>();
+        if !orcids.is_empty() {
+            identity[0]
+                .1
+                .push_str(&format!(" (ORCID: {})", orcids.join(", ")));
+        }
+    }
+    values.extend(identity);
+    values
+}

@@ -234,6 +234,29 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             output: output.as_deref(),
             json,
         }),
+        Cmd::Paper {
+            cmd:
+                PaperCmd::Build {
+                    template,
+                    map,
+                    from,
+                    output,
+                    variant,
+                    bib,
+                    report,
+                },
+        } => commands::paper_build::run(
+            commands::paper_build::Request {
+                template: &template,
+                map: &map,
+                manuscript: &from,
+                output: &output,
+                variant,
+                bibliography: bib.as_deref(),
+                report,
+            },
+            policy,
+        ),
         Cmd::Info {
             file,
             json,

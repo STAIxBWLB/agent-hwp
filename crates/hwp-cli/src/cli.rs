@@ -1026,6 +1026,35 @@ pub enum PaperCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Build a journal manuscript from Markdown
+    ///
+    /// Replace the sample body and populate the mapped journal styles.
+    #[command(
+        after_help = "Examples:\n  ahwp paper build --template journal.hwp --map map.json --from paper.md -o review.hwp --variant review"
+    )]
+    Build {
+        /// HWP or HWPX journal template
+        #[arg(long)]
+        template: PathBuf,
+        /// Reviewed paper-map-v1 JSON
+        #[arg(long)]
+        map: PathBuf,
+        /// Markdown manuscript with YAML front matter
+        #[arg(long)]
+        from: PathBuf,
+        /// Publish the built manuscript
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Build a review or final copy
+        #[arg(long, value_enum, default_value = "final")]
+        variant: PaperVariant,
+        /// Reserved for bibliography support (#602)
+        #[arg(long)]
+        bib: Option<PathBuf>,
+        /// Print the paper-build-report-v1 JSON on stdout
+        #[arg(long)]
+        report: bool,
+    },
     /// Find or scrub author identity for blind review
     ///
     /// Report what identifies the authors (document summary, history, author/affiliation/acknowledgement/bio role paragraphs from a paper map, supplied names, emails and ORCIDs, captions it cannot edit, the preview and stored bytes, the file name). With -o, write a scrubbed copy, published only when its rescan is clean; the input is never changed. Exits 1 when findings remain
@@ -1051,6 +1080,13 @@ pub enum PaperCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperVariant {
+    Review,
+    Final,
 }
 
 /// `ahwp skill` subcommand.
