@@ -113,13 +113,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         let roles = body_roles(&fragment, &map);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
-        let (mut built, imported) = replace_imported_body(
+        let imported_body = replace_imported_body(
             &template,
             body_range.section,
             body_range.start..body_range.end_exclusive,
             fragment,
         )
         .map_err(anyhow::Error::msg)?;
+        let mut built = imported_body.document;
+        let imported = imported_body.paragraph_count;
         let mut report = Report {
             contract: "paper-build-report-v1",
             variant: request.variant,
@@ -137,6 +139,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             map_path: request.map,
             template_header: &template.header,
             header: &mut built.header,
+            hyperlink: imported_body.hyperlink,
             used: &mut report.roles_used,
         };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
@@ -480,6 +483,7 @@ struct StyleApplier<'a> {
     map_path: &'a Path,
     template_header: &'a DocHeader,
     header: &'a mut DocHeader,
+    hyperlink: Option<hwp_convert::paper::ImportedHyperlink>,
     used: &'a mut BTreeMap<PaperRole, usize>,
 }
 
@@ -595,6 +599,11 @@ impl StyleApplier<'_> {
                     mapped.attr = (mapped.attr & !SCRIPT) | (imported.attr & SCRIPT);
                 }
                 mapped.strike |= imported.strike;
+            }
+            if let Some(link) = &self.hyperlink
+                && *id == link.shape
+            {
+                mapped.text_color = link.text_color;
             }
             *id = CharShapeId(shape_id(shapes, mapped)?);
         }
