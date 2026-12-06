@@ -1106,7 +1106,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
         // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
-        || para.header.break_type & 0x04 == 0
+        // #787 measured the switch in mid-page as well, for a text-only switched body only: a
+        // mid-page switch whose body holds any control keeps the fallback (#789).
+        || (para.header.break_type & 0x04 == 0 && !switched_body_is_text_only(&section.paragraphs[index..]))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
@@ -1138,6 +1140,16 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         return None;
     }
     Some((index, second.gap as f32 / 100.0))
+}
+
+/// Whether a switched body holds no control but its column definition: the one body measured
+/// for a mid-page switch (#787) and for the switched divider (#780).
+fn switched_body_is_text_only(body: &[Paragraph]) -> bool {
+    body.iter().all(|para| {
+        para.controls
+            .iter()
+            .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
+    })
 }
 
 /// Whether a control's own text, at any depth (text-box paragraphs, table cells), holds an
@@ -1253,6 +1265,15 @@ fn layout_document_pages(
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
         let mut switch_extent: Vec<(usize, f32)> = Vec::new();
+        // #787: the top of the switched region on its first page, where a mid-page switch starts
+        // both columns and the divider; every later page starts at the body top.
+        let mut switch_top: Option<(usize, f32)> = None;
+        // The y that a saved line's v_pos counts from: the body top, or the region top on the
+        // page of a mid-page switch (#787), whose saved lines are region-relative.
+        let band_origin_on = |switch_top: Option<(usize, f32)>, page: usize| match switch_top {
+            Some((first, top)) if first == page => top,
+            _ => body_top,
+        };
         // Flow state, not display items, proves that the current page/column has
         // been consumed. Empty lines and paragraphs must preserve explicit
         // blank pages and columns.
@@ -1334,7 +1355,7 @@ fn layout_document_pages(
                 && (!switched_columns || (para.line_segs.is_empty() && !explicit_page));
             if body_overflow && switched_columns && col_band == 0 {
                 col_band = 1;
-                content_bottom = body_top;
+                content_bottom = band_origin_on(switch_top, pages.len());
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
             } else if body_overflow {
@@ -1401,6 +1422,15 @@ fn layout_document_pages(
             if let Some((index, gap)) = column_switch
                 && para_index == index
             {
+                if paras_on_page > 0 {
+                    // #787: a mid-page switch opens the two-column region below the one-column
+                    // flow. Its saved lines count from the region top, so the v_pos reset at the
+                    // switch is not a column boundary.
+                    switch_top = Some((pages.len(), content_bottom));
+                    prev_v_pos = -1;
+                } else {
+                    switch_top = Some((pages.len(), body_top));
+                }
                 switched_columns = true;
                 col_count = 2;
                 col_gap = gap;
@@ -2059,7 +2089,8 @@ fn layout_document_pages(
                 };
                 let ascent = measured.ascent(seg);
                 let height = measured.height(seg);
-                let stored_top = body_top + seg.v_pos as f32 / 100.0;
+                let band_origin = band_origin_on(switch_top, pages.len());
+                let stored_top = band_origin + seg.v_pos as f32 / 100.0;
                 let suppressed = seg.v_pos < prev_v_pos && suppress_reset;
                 if suppressed {
                     equation_flow.shift = content_bottom + gap - stored_top;
@@ -2090,7 +2121,7 @@ fn layout_document_pages(
                     equation_flow = CachedEquationFlow::default();
                 } else if overflow {
                     equation_flow.active = true;
-                    equation_flow.shift = body_top - stored_top;
+                    equation_flow.shift = band_origin - stored_top;
                 }
                 if is_boundary && has_flow_in_current_band {
                     // Finish the current page/column background slice before
@@ -2147,17 +2178,19 @@ fn layout_document_pages(
                         // A column boundary advances within the current page.
                         col_band += 1;
                     }
-                    content_bottom = body_top;
+                    content_bottom = band_origin_on(switch_top, pages.len());
                     // The next line establishes the new slice top and insertion
                     // point on the current page.
                     bg_slice_top = None;
                     bg_slice_insert = page.items.len();
                 }
+                // A page boundary above moves the origin to the new page's body top.
+                let band_origin = band_origin_on(switch_top, pages.len());
                 prev_v_pos = seg.v_pos;
                 has_flow_in_current_band = true;
 
                 let baseline_y = if overflow {
-                    body_top + ascent
+                    band_origin + ascent
                 } else if equation_flow.active {
                     shifted_top + ascent
                 } else if measured.grows {
@@ -2165,7 +2198,7 @@ fn layout_document_pages(
                 } else {
                     // Keep the old arithmetic for unaffected documents, including saturation.
                     let stored_baseline =
-                        body_top + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
+                        band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     stored_baseline.max(content_bottom + ascent)
                 };
                 // Every saved line, drawn or empty, lowers the switched divider (#780).
@@ -2535,26 +2568,24 @@ fn layout_document_pages(
         }
 
         // #780: the measured switch paints its divider on every page of the switched body, at the
-        // gap midpoint, from the body top to the bottom of the lowest line in either column
-        // (B22). Only a text-only switched body is measured; objects keep the line unpainted.
+        // gap midpoint, from the body top (the region top on a mid-page switch's page, #787) to
+        // the bottom of the lowest line in either column (B22). Only a text-only switched body
+        // is measured; objects keep the line unpainted.
         if switched_columns
             && let Some((index, _)) = column_switch
             && let Some(divider) =
                 body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
             && divider.is_visible()
-            && section.paragraphs[index..].iter().all(|para| {
-                para.controls
-                    .iter()
-                    .all(|c| matches!(c, Control::Generic(g) if g.column_def.is_some()))
-            })
+            && switched_body_is_text_only(&section.paragraphs[index..])
         {
             for &(page_index, bottom) in &switch_extent {
                 let bottom = bottom.min(body_bottom);
+                let top = band_origin_on(switch_top, page_index);
                 if let Some(p) = pages.get_mut(page_index)
-                    && bottom > body_top
+                    && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, body_top, bottom, col_width, col_gap, 2, warnings,
+                        p, &divider, body_left, top, bottom, col_width, col_gap, 2, warnings,
                     );
                 }
             }
