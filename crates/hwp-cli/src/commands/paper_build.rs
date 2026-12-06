@@ -75,7 +75,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, _| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
-        let (fragment, warnings) = hwp_convert::from_markdown::from_markdown_blocks_report(
+        let (fragment, warnings) = hwp_convert::from_markdown::from_manuscript_blocks_report(
             markdown,
             &hwp_convert::MarkdownImportOptions {
                 base_dir: request.manuscript.parent(),
@@ -113,12 +113,14 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             header: &built.header,
             used: &mut report.roles_used,
         };
+        let mut numbering = HeadingNumbers::from_template(&template, &map);
         let section = &mut built.sections[body_range.section];
         for (paragraph, role) in section.paragraphs[body_range.start..body_range.start + imported]
             .iter_mut()
             .zip(roles)
         {
             style.apply(paragraph, role)?;
+            numbering.apply(paragraph, role);
             style.nested(paragraph)?;
         }
         let front_blocks = front_values(&front, request.variant, &mut report.omitted_blocks);
@@ -278,6 +280,85 @@ fn body_roles(fragment: &hwp_model::Document, map: &PaperMap) -> Vec<PaperRole> 
             role
         })
         .collect()
+}
+
+const HEADINGS: [PaperRole; 4] = [
+    PaperRole::Heading1,
+    PaperRole::Heading2,
+    PaperRole::Heading3,
+    PaperRole::Heading4,
+];
+
+struct HeadingNumbers {
+    counters: [usize; 4],
+    patterns: [Option<(char, usize, Option<char>)>; 4],
+}
+
+impl HeadingNumbers {
+    fn from_template(template: &hwp_model::Document, map: &PaperMap) -> Self {
+        let patterns = HEADINGS.map(|role| {
+            let proposal = map.roles.get(&role)?;
+            let shape = template.header.styles.get(proposal.style.id)?.para_shape.0;
+            if (template.header.para_shapes.get(usize::from(shape))?.attr1 >> 23) & 3 != 0 {
+                return None;
+            }
+            template
+                .sections
+                .iter()
+                .flat_map(|section| &section.paragraphs)
+                .filter(|paragraph| usize::from(paragraph.style.0) == proposal.style.id)
+                .find_map(|paragraph| heading_prefix(&paragraph.own_text()))
+        });
+        Self {
+            counters: [0; 4],
+            patterns,
+        }
+    }
+
+    fn apply(&mut self, paragraph: &mut Paragraph, role: PaperRole) {
+        let Some(level) = HEADINGS.iter().position(|heading| *heading == role) else {
+            return;
+        };
+        self.counters[level] += 1;
+        self.counters[level + 1..].fill(0);
+        let Some((separator, depth, suffix)) = self.patterns[level] else {
+            return;
+        };
+        if heading_prefix(&paragraph.own_text()).is_some() {
+            return;
+        }
+        let first = (level + 1).saturating_sub(depth);
+        let mut prefix = self.counters[first..=level]
+            .iter()
+            .map(|n| (*n).max(1).to_string())
+            .collect::<Vec<_>>()
+            .join(&separator.to_string());
+        prefix.extend(suffix);
+        prefix.push(' ');
+        let position = paragraph
+            .chars
+            .iter()
+            .position(|character| matches!(character, HwpChar::Text(_)))
+            .unwrap_or(0);
+        paragraph
+            .chars
+            .splice(position..position, prefix.chars().map(HwpChar::Text));
+    }
+}
+
+fn heading_prefix(text: &str) -> Option<(char, usize, Option<char>)> {
+    let (token, _) = text.trim_start().split_once(char::is_whitespace)?;
+    let suffix = token.chars().last().filter(|c| matches!(c, '.' | ')'));
+    let core = suffix.map_or(token, |last| token.strip_suffix(last).unwrap_or(token));
+    let separator = if core.contains('-') { '-' } else { '.' };
+    let mut depth = 0;
+    for component in core.split(separator) {
+        if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        depth += 1;
+    }
+    (depth > 1 || suffix.is_some()).then_some((separator, depth, suffix))
 }
 
 struct StyleApplier<'a> {

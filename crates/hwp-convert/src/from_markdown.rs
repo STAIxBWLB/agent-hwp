@@ -600,7 +600,7 @@ pub fn from_markdown(md: &str) -> Document {
 /// Variant that takes options. If `base_dir` is set, embeds relative-path images (`![](fig.png)`).
 /// Remote URLs, missing files, and unsupported formats keep only the alt text in the body after a warning (stderr).
 pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Infallible entry point — the sandbox violation still surfaces on stderr, but the
@@ -614,7 +614,7 @@ pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
 /// The block is grafted into the middle of a composed document, so injecting a section definition
 /// would split the document in two. Used by `hwp fill --set name=@part.md` (template + part filling).
 pub fn from_markdown_blocks(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Same policy as from_markdown_with — see there.
@@ -638,7 +638,7 @@ pub fn from_markdown_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -651,9 +651,22 @@ pub fn from_markdown_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None);
     match hard_error {
         Some(e) => Err(e),
+        None => Ok((doc, warnings)),
+    }
+}
+
+/// Import manuscript blocks without the default Markdown heading numbering.
+pub fn from_manuscript_blocks_report(
+    md: &str,
+    opts: &MarkdownImportOptions,
+) -> Result<(Document, Vec<String>), String> {
+    let (doc, warnings, hard_error) =
+        from_markdown_inner(md, opts, false, Some(HeadingNumbering::Unnumbered));
+    match hard_error {
+        Some(error) => Err(error),
         None => Ok((doc, warnings)),
     }
 }
@@ -666,6 +679,7 @@ fn from_markdown_inner(
     md: &str,
     opts: &MarkdownImportOptions,
     inject: bool,
+    heading_override: Option<HeadingNumbering>,
 ) -> (Document, Vec<String>, Option<String>) {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -684,9 +698,10 @@ fn from_markdown_inner(
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots.to_vec(),
         // The preset selects the heading number ladder; no preset keeps the section ladder.
-        heading_numbering: opts
-            .preset
-            .map_or(HeadingNumbering::Section, OfficialPreset::heading_numbering),
+        heading_numbering: heading_override.unwrap_or_else(|| {
+            opts.preset
+                .map_or(HeadingNumbering::Section, OfficialPreset::heading_numbering)
+        }),
         table_placement: opts.table_placement,
         ..Builder::default()
     };
