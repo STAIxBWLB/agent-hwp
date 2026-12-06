@@ -3739,3 +3739,26 @@ fn b22_divider_repeats_on_every_switched_page_within_the_body() {
         "the last page's divider stops at its own lowest line: {found:?}"
     );
 }
+
+/// #780 (B22): an empty paragraph is a line, so trailing empty paragraphs in the switched body
+/// lower the divider to their own bottom.
+#[test]
+fn b22_divider_reaches_trailing_empty_lines() {
+    let text_only = switched_with_divider(6);
+    let mut trailing = switched_with_divider(12);
+    for para in &mut trailing.sections[0].paragraphs[6..] {
+        para.chars.clear();
+        para.char_shape_runs.truncate(1);
+    }
+    let x = switched_divider_x(&text_only);
+    let bottom = |doc: &Document| {
+        let found = vertical_lines_at(&layout(doc), x);
+        assert_eq!(found.len(), 1, "one divider: {found:?}");
+        found[0].2
+    };
+    let (short, long) = (bottom(&text_only), bottom(&trailing));
+    assert!(
+        long > short + 20.0,
+        "six empty lines lower the divider: {short} -> {long}"
+    );
+}

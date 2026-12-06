@@ -1561,8 +1561,17 @@ fn layout_document_pages(
                     // Space-after is left out on purpose: nothing here establishes that an empty
                     // paragraph's gap moves a following anchor, and the raw-vs-half spacing unit
                     // question belongs to #415.
-                    content_bottom += geom.spacing_top
-                        + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0;
+                    let metrics = crate::lineseg::paragraph_metrics(doc, para);
+                    let line_top = content_bottom + geom.spacing_top;
+                    if switched_columns {
+                        // An empty paragraph is a line too: it lowers the switched divider (#780).
+                        extend_switch_extent(
+                            &mut switch_extent,
+                            pages.len(),
+                            line_top + metrics.height as f32 / 100.0,
+                        );
+                    }
+                    content_bottom = line_top + metrics.advance as f32 / 100.0;
                 } else {
                     let end = para.wchar_len();
                     let mut items = shape_range_flow(
