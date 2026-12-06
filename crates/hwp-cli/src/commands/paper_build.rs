@@ -132,6 +132,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         let mut style = StyleApplier {
             map: &map,
             map_path: request.map,
+            template_header: &template.header,
             header: &mut built.header,
             used: &mut report.roles_used,
         };
@@ -450,6 +451,7 @@ fn heading_prefix(text: &str) -> Option<(char, usize, Option<char>)> {
 struct StyleApplier<'a> {
     map: &'a PaperMap,
     map_path: &'a Path,
+    template_header: &'a DocHeader,
     header: &'a mut DocHeader,
     used: &'a mut BTreeMap<PaperRole, usize>,
 }
@@ -477,7 +479,7 @@ impl StyleApplier<'_> {
             .ok_or_else(|| self.missing(role))?;
         let id = u8::try_from(proposal.style.id).map_err(|_| self.missing(role))?;
         let style = self
-            .header
+            .template_header
             .styles
             .get(proposal.style.id)
             .filter(|style| {
@@ -485,12 +487,12 @@ impl StyleApplier<'_> {
                     && style.attr & 7 == 0
                     && !style.kind_unknown
                     && self
-                        .header
+                        .template_header
                         .para_shapes
                         .get(usize::from(style.para_shape.0))
                         .is_some()
                     && self
-                        .header
+                        .template_header
                         .char_shapes
                         .get(usize::from(style.char_shape.0))
                         .is_some()

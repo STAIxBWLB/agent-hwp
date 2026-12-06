@@ -1718,7 +1718,7 @@ fn paper_build_refuses_a_mapped_style_with_a_missing_paragraph_shape() {
         .position(|role| *role == PaperRole::Body)
         .unwrap();
     doc.header.styles[body].para_shape =
-        hwp_model::ParaShapeId((doc.header.para_shapes.len() + 5) as u16);
+        hwp_model::ParaShapeId((doc.header.para_shapes.len() + 100) as u16);
     let template = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape.hwpx");
     hwpx::write_document(&doc, &template).unwrap();
     let map_path = temp_path::TempPath::new("ahwp-paper-build", "invalid-shape-map.json");
