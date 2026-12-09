@@ -325,6 +325,7 @@ pub struct PaperLintMaterial {
     pub captions: Vec<PaperCaption>,
     pub page_count: Option<usize>,
     pub blind_review_issue: bool,
+    pub blind_review_unverified_preview: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -352,6 +353,19 @@ pub fn lint_paper_material(
     variant: VenueVariant,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
+    let blind_review_required = profile
+        .blind_review
+        .as_ref()
+        .is_some_and(|rule| rule.required_on.contains(&variant));
+    if blind_review_required && material.blind_review_unverified_preview {
+        findings.push(Finding {
+            rule_id: RULE_PAPER_BLIND_REVIEW,
+            severity: Severity::Warning,
+            line: 1,
+            col: 1,
+            message: "저자 식별 검사는 통과했지만 저장된 미리보기 이미지는 확인할 수 없습니다. `ahwp paper anonymize -o`로 익명화 사본을 다시 만들거나 한컴에서 미리보기 저장을 끄고 다시 저장하세요".to_owned(),
+        });
+    }
     let mut add = |rule_id: &'static str, message: String| {
         findings.push(Finding {
             rule_id,
@@ -391,12 +405,10 @@ pub fn lint_paper_material(
         }
     }
     if let Some(limit) = &profile.keyword_count {
-        let count = material
-            .keywords
-            .iter()
-            .filter(|item| !item.trim().is_empty())
-            .count();
-        if !within_limit(count, limit) {
+        let invalid_count = keyword_counts(profile, material, variant)
+            .into_iter()
+            .find(|count| !within_limit(*count, limit));
+        if let Some(count) = invalid_count {
             add(
                 RULE_PAPER_KEYWORD_COUNT,
                 format!("키워드 수 {count}가 프로필의 허용 범위를 벗어납니다"),
@@ -470,12 +482,7 @@ pub fn lint_paper_material(
             );
         }
     }
-    if profile
-        .blind_review
-        .as_ref()
-        .is_some_and(|rule| rule.required_on.contains(&variant))
-        && material.blind_review_issue
-    {
+    if blind_review_required && material.blind_review_issue {
         add(
             RULE_PAPER_BLIND_REVIEW,
             "익명 심사본에서 저자 식별 정보가 발견되었습니다".to_owned(),
@@ -504,6 +511,54 @@ pub fn lint_paper_material(
         }
     }
     findings
+}
+
+fn keyword_counts(
+    profile: &VenueProfile,
+    material: &PaperLintMaterial,
+    variant: VenueVariant,
+) -> Vec<usize> {
+    let required_keywords = profile
+        .required_blocks
+        .as_ref()
+        .map(|required| {
+            required
+                .all
+                .iter()
+                .chain(match variant {
+                    VenueVariant::Review => required.review.iter(),
+                    VenueVariant::Final => required.final_variant.iter(),
+                })
+                .map(String::as_str)
+                .filter(|block| matches!(*block, "keywords" | "keywords_en"))
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let mut counts = Vec::new();
+    if required_keywords.contains("keywords") {
+        counts.push(material.keywords.len());
+    }
+    if required_keywords.contains("keywords_en") {
+        counts.push(
+            material
+                .fields
+                .get("keywords_en")
+                .map_or(0, |value| split_keywords(value).len()),
+        );
+    }
+    if counts.is_empty() {
+        if material.keywords.is_empty() {
+            counts.push(
+                material
+                    .fields
+                    .get("keywords_en")
+                    .map_or(0, |value| split_keywords(value).len()),
+            );
+        } else {
+            counts.push(material.keywords.len());
+        }
+    }
+    counts
 }
 
 fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
@@ -2033,6 +2088,7 @@ mod tests {
             ],
             page_count: Some(2),
             blind_review_issue: false,
+            blind_review_unverified_preview: false,
         }
     }
 
@@ -2092,5 +2148,52 @@ mod tests {
                 "bad fixture for {rule}: {findings:?}"
             );
         }
+    }
+
+    #[test]
+    fn keyword_count_uses_the_required_english_keyword_list() {
+        let mut profile = venue_profile_for_rules();
+        profile.keyword_count = Some(CountLimit {
+            unit: CountUnit::Items,
+            min: Some(3),
+            max: Some(3),
+        });
+        profile.required_blocks.as_mut().unwrap().all = vec!["keywords_en".to_owned()];
+        let mut material = venue_material_for_rules();
+        material.keywords.clear();
+        material
+            .fields
+            .insert("keywords_en".to_owned(), "one, two, three".to_owned());
+
+        assert!(
+            lint_paper_material(&profile, &material, VenueVariant::Review)
+                .iter()
+                .all(|finding| finding.rule_id != RULE_PAPER_KEYWORD_COUNT),
+            "the required English keyword list satisfies the profile"
+        );
+
+        material
+            .fields
+            .insert("keywords_en".to_owned(), "one, two".to_owned());
+        let findings = lint_paper_material(&profile, &material, VenueVariant::Review);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.rule_id == RULE_PAPER_KEYWORD_COUNT)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn unverified_preview_is_advisory_when_blind_review_scan_finds_no_identity() {
+        let profile = venue_profile_for_rules();
+        let mut material = venue_material_for_rules();
+        material.blind_review_unverified_preview = true;
+        let findings = lint_paper_material(&profile, &material, VenueVariant::Review);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].rule_id, RULE_PAPER_BLIND_REVIEW);
+        assert_eq!(findings[0].severity, Severity::Warning);
+        assert!(findings[0].message.contains("미리보기 이미지"));
     }
 }

@@ -925,6 +925,40 @@ The author contributed to the work.
 }
 
 #[test]
+fn venue_profile_c_counts_english_keywords_for_markdown() {
+    let dir = test_dir("venue-profile-c-english-keywords");
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\ntitle: English title\nabstract_en: A short English abstract.\nkeywords_en: [one, two, three]\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let profile = repo("examples/venue-profiles/profile-c.json");
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/keyword-count"),
+        "the required English keyword list must satisfy profile-c: {report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn venue_markdown_references_use_body_section_and_build() {
     let dir = test_dir("venue-markdown-reference-contract");
     let profile = write_md(
@@ -1102,6 +1136,59 @@ fn venue_profile_and_map_errors_name_the_flag_and_recovery_step() {
     assert!(
         mismatch.contains("paper inspect") && mismatch.contains("--map"),
         "{mismatch}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_blind_review_reports_unverified_preview_as_advisory() {
+    let dir = test_dir("venue-blind-review-preview");
+    let (document, map) = new_venue_hwp(&dir, "clean", false);
+    {
+        let mut container = cfb::open_rw(&document).unwrap();
+        if !container.is_stream("/PrvImage") {
+            let mut preview = container.create_stream("/PrvImage").unwrap();
+            std::io::Write::write_all(&mut preview, b"synthetic preview").unwrap();
+        }
+    }
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "preview-fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+  "blind_review": {"required_on": ["review"]}
+}"#,
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--map"])
+        .arg(&map)
+        .args(["--variant", "review", "--strict", "--json"])
+        .arg(&document)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "an unverified preview is advisory when the identity scan is clean: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let preview = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["rule_id"] == "paper/blind-review")
+        .expect("preview finding is retained in the blind-review rule");
+    assert_eq!(preview["severity"], "warning");
+    assert!(
+        preview["message"]
+            .as_str()
+            .unwrap()
+            .contains("미리보기 이미지")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

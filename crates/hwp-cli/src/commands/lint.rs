@@ -6,6 +6,7 @@
 //! `schemas/lint-report-v1.schema.json` — additive-only thereafter). Lint is
 //! read-only — the input file is never modified, created or deleted.
 
+use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -494,25 +495,62 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
 }
 
 fn markdown_reference_lines(body: &str) -> Vec<String> {
-    let mut in_references = false;
+    let lines: Vec<_> = body.lines().collect();
+    let mut headings = Vec::new();
+    let mut current_heading: Option<(usize, String)> = None;
+    let mut code_ranges = Vec::new();
+    for (event, range) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                current_heading = Some((markdown_line_index(body, range.start), String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, heading)) = current_heading.as_mut() {
+                    heading.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if current_heading.is_some() => {
+                if let Some((_, heading)) = current_heading.as_mut() {
+                    heading.push(' ');
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((line, heading)) = current_heading.take() {
+                    headings.push((line, heading.trim().to_owned()));
+                }
+            }
+            Event::Start(Tag::CodeBlock(_)) => code_ranges.push(range),
+            _ => {}
+        }
+    }
+    let reference_heading = headings
+        .iter()
+        .find(|(_, heading)| heading.eq_ignore_ascii_case("references") || heading == "참고문헌");
+    let Some((reference_line, _)) = reference_heading else {
+        return Vec::new();
+    };
+    let reference_line = *reference_line;
+    let start_line = reference_line + 1;
+    let end_line = headings
+        .iter()
+        .map(|(line, _)| *line)
+        .find(|line| *line > reference_line)
+        .unwrap_or(lines.len());
+    let mut code_lines = BTreeSet::new();
+    for range in code_ranges {
+        let first = markdown_line_index(body, range.start);
+        let last = markdown_line_index(body, range.end.saturating_sub(1).max(range.start));
+        code_lines.extend(first..=last);
+    }
+
     let mut found = Vec::new();
     let mut current = String::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if let Some(heading) = trimmed.strip_prefix('#') {
-            let heading = heading.trim().to_ascii_lowercase();
-            if heading.contains("references") || heading.contains("참고문헌") {
-                in_references = true;
-                continue;
-            }
-            if in_references {
-                push_markdown_reference(&mut found, &mut current);
-                break;
-            }
-        }
-        if !in_references {
+    for (line_number, line) in lines.iter().enumerate().take(end_line).skip(start_line) {
+        if code_lines.contains(&line_number) {
+            push_markdown_reference(&mut found, &mut current);
             continue;
         }
+        let trimmed = line.trim();
         if trimmed.is_empty() {
             push_markdown_reference(&mut found, &mut current);
             continue;
@@ -572,27 +610,53 @@ fn reference_from_text(text: String, korean: bool, english_fields: bool) -> Pape
 }
 
 fn has_english_reference_text(text: &str) -> bool {
-    text.split_whitespace().any(|token| {
-        let token = token.trim_matches(|character: char| {
-            matches!(
-                character,
-                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '.' | '"' | '\''
-            )
-        });
-        let lowercase = token.to_ascii_lowercase();
-        if lowercase.starts_with("http://")
-            || lowercase.starts_with("https://")
-            || lowercase.starts_with("www.")
-            || lowercase.starts_with("doi:")
-            || lowercase == "doi"
-            || lowercase == "url"
-            || lowercase.contains("doi.org/")
-        {
-            return false;
-        }
-        token
-            .chars()
-            .any(|character| character.is_ascii_alphabetic())
+    let content = reference_text_after_year(text).unwrap_or(text);
+    const NON_FIELD_WORDS: &[&str] = &[
+        "a", "an", "the", "of", "for", "in", "on", "and", "with", "from", "to", "by", "at", "vol",
+        "vols", "no", "nos", "p", "pp", "ed", "eds", "et", "al", "doi", "url", "ibid", "op", "cit",
+        "cf", "j", "int", "acad", "sci", "res", "educ", "soc", "rev", "proc", "ann", "br", "med",
+        "chem", "phys", "biol", "comp", "stud", "comm", "univ", "dept", "iss", "issue", "suppl",
+        "ser", "fig", "tab", "chap", "ch",
+    ];
+    content
+        .split_whitespace()
+        .filter_map(|token| {
+            let token = token.trim_matches(|character: char| {
+                matches!(
+                    character,
+                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '.' | '"' | '\''
+                )
+            });
+            let lowercase = token.to_ascii_lowercase();
+            if lowercase.starts_with("http://")
+                || lowercase.starts_with("https://")
+                || lowercase.starts_with("www.")
+                || lowercase.starts_with("doi:")
+                || lowercase == "doi"
+                || lowercase == "url"
+                || lowercase.contains("doi.org/")
+            {
+                return None;
+            }
+            (token
+                .chars()
+                .all(|character| character.is_ascii_alphabetic())
+                && token.len() >= 3
+                && !NON_FIELD_WORDS.contains(&lowercase.as_str()))
+            .then_some(lowercase)
+        })
+        .take(2)
+        .count()
+        >= 2
+}
+
+fn reference_text_after_year(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    bytes.windows(4).enumerate().find_map(|(start, window)| {
+        (window.iter().all(u8::is_ascii_digit)
+            && matches!(window[0], b'1' | b'2')
+            && matches!(window[1], b'0' | b'9'))
+        .then(|| &text[start + 4..])
     })
 }
 
@@ -906,8 +970,9 @@ fn material_from_document(
         .as_ref()
         .is_some_and(|rule| rule.required_on.contains(&variant))
     {
-        material.blind_review_issue =
-            crate::commands::paper_anonymize::lint_blind_review_file(path, map)?;
+        let scan = crate::commands::paper_anonymize::lint_blind_review_file(path, map)?;
+        material.blind_review_issue = scan.identity_issue;
+        material.blind_review_unverified_preview = scan.unverified_preview;
     }
     Ok(material)
 }
@@ -1002,6 +1067,20 @@ mod tests {
         assert_eq!(korean_doi.language.as_deref(), Some("ko"));
         assert!(!korean_doi.english_fields);
 
+        let abbreviations = reference_from_text(
+            "한국어 논문 (2021). J. Educ. Res., Vol. 3, No. 2, pp. 1-10.".to_owned(),
+            false,
+            false,
+        );
+        assert!(!abbreviations.english_fields);
+
+        let translated_title = reference_from_text(
+            "한국어 논문 (2021). English translated title. Journal of Testing.".to_owned(),
+            false,
+            false,
+        );
+        assert!(translated_title.english_fields);
+
         let numeric_year = reference_from_text("[1] Lee (2020), Journal".to_owned(), false, false);
         assert!(numeric_year.numeric);
         assert!(!numeric_year.author_year);
@@ -1048,6 +1127,19 @@ mod tests {
             [
                 "[1] Lee (2020), Journal title continuation text",
                 "[2] Kim (2021), Another journal"
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_references_require_an_exact_heading_and_skip_code_blocks() {
+        assert_eq!(
+            markdown_reference_lines(
+                "#tag References\n\nNot a references section.\n\n# Cross-references\n\n[9] Not a reference section.\n\n# References\n\n[1] Lee (2020), Journal title\n\n```text\n[2] Fake (2021), Code reference\n# References\n```\n\n[3] Kim (2021), Another journal\n\n# Body\n\nNot a reference.\n"
+            ),
+            [
+                "[1] Lee (2020), Journal title",
+                "[3] Kim (2021), Another journal"
             ]
         );
     }

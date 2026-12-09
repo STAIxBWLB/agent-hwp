@@ -29,9 +29,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
 - `ahwp lint --venue` applies nine paper rules to Markdown manuscripts and built HWP/HWPX
   documents. Markdown captions follow paper-build labels and placement defaults or the optional map;
-  Markdown references come from the supported References heading; built-document references come
-  from the paper map. Adds the venue-profile-v1 schema and three source-dated examples
-  ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+  keyword counts follow the profile-required language list. An unverified saved preview image is a
+  warning, while identity findings remain errors. Markdown references come from the supported
+  References heading; built-document references come from the paper map. Adds the venue-profile-v1
+  schema and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

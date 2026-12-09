@@ -92,8 +92,11 @@ the optional `--map` supplies the same caption-placement overrides used by `pape
 table-top and figure-bottom defaults when omitted. Built `.hwp`/`.hwpx` inputs need the
 `paper-map-v1` file produced by `ahwp paper inspect`.
 `--variant review|final` selects variant-specific required blocks and blind-review checks (the
-default is `review`). Every paper-rule finding is an error, so `--strict` exits 1 when one is
-present. Page counts come from the renderer's layout pass and are estimates, not Hancom pagination.
+default is `review`). Paper-rule violations are errors; an unverified saved preview image is a
+warning because the lint scan cannot inspect its pixels. `--strict` exits 1 only when an error
+finding is present. Page counts come from the renderer's layout pass and are estimates, not Hancom pagination.
+Keyword counts use the language list required by the selected variant; if both lists are required,
+each must satisfy the profile range.
 The three bundled profiles include public source URLs and read dates for provenance; they are
 examples, not claims about current venue policy.
 
