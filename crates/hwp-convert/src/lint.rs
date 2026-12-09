@@ -893,15 +893,25 @@ impl Finding {
                 message_count(&self.message, "프로필 한도 "),
             )
         {
-            let detail = if self.message.contains("기본 Markdown 가져오기 레이아웃") {
-                "Build with the venue template and lint the built file to check its rendered layout."
+            let (basis, detail) = if self.message.contains("기본 Markdown 가져오기 레이아웃")
+            {
+                (
+                    "The default Markdown import layout estimate",
+                    "Build with the venue template and lint the built file to check its rendered layout.",
+                )
             } else if self.message.contains("현재 HWP/HWPX 문서 렌더링") {
-                "This is the renderer's estimate, not a Hancom parity claim; inspect pagination in Hancom."
+                (
+                    "The current HWP/HWPX rendered page estimate",
+                    "This is the renderer's estimate, not a Hancom parity claim; inspect pagination in Hancom.",
+                )
             } else {
-                "Inspect the input layout and verify pagination in Hancom."
+                (
+                    "The layout-pass page estimate",
+                    "Inspect the input layout and verify pagination in Hancom.",
+                )
             };
             return format!(
-                "The page estimate is {pages}, over the profile maximum of {max}. {detail}"
+                "{basis} is {pages} pages, over the profile maximum of {max}. {detail}"
             );
         }
         if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE {
@@ -1022,14 +1032,13 @@ fn reference_reasons_english(message: &str) -> Option<String> {
                 "Reference {index} is missing {}.",
                 missing.join(", ")
             ));
-        } else if let Some(counts) = detail.strip_prefix("총 ") {
+        } else {
+            let counts = detail.strip_prefix("총 ")?;
             let (actual, max) = counts.split_once("개가 최대 ")?;
             let max = max.strip_suffix("개를 초과")?;
             translated.push(format!(
                 "There are {actual} references, exceeding the configured maximum of {max}."
             ));
-        } else {
-            return None;
         }
     }
     (!translated.is_empty()).then(|| {
