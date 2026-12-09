@@ -290,6 +290,16 @@ fn candidate(
     })
 }
 
+/// Whether a table is treat-as-char (inline), read from the same source as
+/// [`table_float`]: the HWP5 object-common attr bit 0, else the HWPX placement.
+pub(crate) fn table_treat_as_char(table: &hwp_model::Table) -> bool {
+    let d = &table.common_data;
+    if d.len() < 32 {
+        return table.placement.as_ref().is_some_and(|p| p.treat_as_char);
+    }
+    d[0] & 1 != 0
+}
+
 /// The placement, offsets (vertical, horizontal) and outer margins of a floating table: the
 /// HWPX placement, or the HWP5 object-common payload (HWP 5.0 §4.3.9 table 69: attr @0, vertical
 /// offset @4, horizontal offset @8, outer margins @24).
@@ -557,6 +567,13 @@ pub(crate) fn b20_switch_object(control: &hwp_model::Control) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a floating picture takes the B20/B23 placement in a switched body: in front of or
+/// behind the text, placed from its paragraph (#789 probe P3: no flow room, as #730 L1).
+pub(crate) fn b20_switch_picture(control: &hwp_model::Control) -> bool {
+    matches!(control, hwp_model::Control::Picture(_))
+        && object_candidate(control, false, true).is_some_and(|c| left_column_measured(&c.pos))
 }
 
 /// Whether a native component tree holds a group (SC_CONTAINER, tag 0x56) at any depth.
