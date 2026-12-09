@@ -82,6 +82,7 @@ pub enum NameEvidence {
     EnglishName,
     NumberedName,
     NumberedEnglishName,
+    Reviewed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +253,9 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
                     NameEvidence::EnglishName => {
                         matches!(style.english_name.trim(), "Body" | "Footnote")
                     }
-                    NameEvidence::NumberedName | NameEvidence::NumberedEnglishName => false,
+                    NameEvidence::NumberedName
+                    | NameEvidence::NumberedEnglishName
+                    | NameEvidence::Reviewed => false,
                 };
                 candidates.entry(role).or_default().push(RoleProposal {
                     style: info.clone(),

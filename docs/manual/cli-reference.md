@@ -739,7 +739,7 @@ Replace the sample body and populate the mapped journal styles.
 | Argument/flag | Value | Default | Description |
 |---|---|---|---|
 | `--template` | `<file>` |  | HWP or HWPX journal template |
-| `--map` | `<map>` |  | Reviewed paper-map-v1 JSON |
+| `--map` | `<map>` |  | Reviewed paper-map-v1 JSON; person-set or confirmed roles use evidence=reviewed |
 | `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |

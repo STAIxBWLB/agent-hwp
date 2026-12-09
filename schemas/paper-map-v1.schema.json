@@ -168,7 +168,8 @@
             "name",
             "english_name",
             "numbered_name",
-            "numbered_english_name"
+            "numbered_english_name",
+            "reviewed"
           ]
         }
       }

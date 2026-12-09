@@ -132,6 +132,9 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
 - `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--report]`
   — 양식과 그 양식의 맵으로 원고를 작성합니다. 심사용 원고는 저자 식별 정보를 생략합니다.
   `--report`는 `paper-build-report-v1`을 출력합니다.
+  역할을 지정할 때는 이 맵의 `unmapped` 목록에서 스타일을 복사해 `roles` 객체에 넣고,
+  제안을 확인할 때는 해당 역할의 스타일을 유지합니다. 두 경우 모두 `confidence: high`, `evidence: reviewed`로 기록합니다.
+  누가 언제 확인했는지는 맵에 저장하지 않습니다.
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — 블라인드 심사 점검(`anonymize-report-v1`): 문서 정보, 문서 이력, 맵의 저자·소속·감사의 글·
   저자 소개 문단, 지정한 이름·이메일·ORCID, 자동으로 지울 수 없는 캡션, 미리보기 텍스트·이미지와 저장된 데이터,

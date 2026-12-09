@@ -681,7 +681,7 @@ ahwp paper inspect journal.hwp -o map.json
 | 인자/플래그 | 값 | 기본값 | 설명 |
 |---|---|---|---|
 | `--template` | `<file>` |  | 학술지 HWP/HWPX 양식 |
-| `--map` | `<map>` |  | 검토한 paper-map-v1 JSON |
+| `--map` | `<map>` |  | 검토한 paper-map-v1 JSON (사람이 지정하거나 확인한 역할은 evidence=reviewed) |
 | `--from` | `<md>` |  | YAML 머리말이 있는 마크다운 원고 |
 | `-o, --output` | `<out>` |  | 작성한 원고 저장 |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
