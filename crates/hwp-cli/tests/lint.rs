@@ -835,6 +835,89 @@ fn venue_markdown_source_passes_and_fails_each_paper_rule() {
 }
 
 #[test]
+fn venue_markdown_references_use_body_section_and_build() {
+    let dir = test_dir("venue-markdown-reference-contract");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
+  "reference_format": {"style": "numeric", "doi_required": true, "max_count": 1}
+}"#,
+    );
+    let references = "# References\n\n[1] Lee (2020), https://doi.org/10.1/a\n";
+    let ignored_front_matter = write_md(
+        &dir,
+        "ignored-front-matter.md",
+        &format!(
+            "---\ntitle: Fixture\nauthors: [{{name: 'Ada Lee'}}]\nreferences:\n  - {{language: en, title: One, doi: '10.1/a'}}\n  - {{language: en, title: Two, doi: '10.1/b'}}\n---\n\n{references}"
+        ),
+    );
+    let buildable = write_md(
+        &dir,
+        "buildable.md",
+        &format!("---\ntitle: Fixture\nauthors: [{{name: 'Ada Lee'}}]\n---\n\n{references}"),
+    );
+
+    for manuscript in [&ignored_front_matter, &buildable] {
+        let lint = hwp()
+            .args(["lint", "--venue"])
+            .arg(&profile)
+            .args(["--strict", "--json"])
+            .arg(manuscript)
+            .output()
+            .unwrap();
+        assert!(
+            lint.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&lint.stdout),
+            String::from_utf8_lossy(&lint.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&lint.stdout).unwrap();
+        assert!(lint_report_validator().is_valid(&report), "{report}");
+        assert!(
+            report["findings"].as_array().unwrap().is_empty(),
+            "{report}"
+        );
+    }
+
+    let template = repo("fixtures/samples/journal-template.hwp");
+    let map = dir.join("paper-map.json");
+    let inspect = hwp()
+        .args(["paper", "inspect"])
+        .arg(&template)
+        .args(["--json", "-o"])
+        .arg(&map)
+        .output()
+        .unwrap();
+    assert!(
+        inspect.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let output = dir.join("built.hwp");
+    let build = hwp()
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&map)
+        .arg("--from")
+        .arg(&buildable)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(output.is_file());
+}
+
+#[test]
 fn venue_hwp_source_passes_and_fails_each_paper_rule() {
     let dir = test_dir("venue-hwp-rule-matrix");
     let profile = write_md(

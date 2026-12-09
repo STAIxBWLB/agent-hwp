@@ -27,9 +27,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   images inherit the manuscript directory and image roots and are retained as uniquely named
   streams, closing the existing footnote-image containment bypass for MCP imports using `--root`
   ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
-- `ahwp lint --venue` applies nine paper rules to Markdown front matter and built HWP/HWPX
-  documents, with the venue-profile-v1 schema and three source-dated public examples
-  ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+- `ahwp lint --venue` applies nine paper rules to Markdown manuscripts and built HWP/HWPX
+  documents. Markdown references come from the supported References heading; built-document
+  references come from the paper map. Adds the venue-profile-v1 schema and three source-dated
+  examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

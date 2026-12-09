@@ -20,9 +20,6 @@ pub struct PaperFrontMatter {
     pub acknowledgement: Option<String>,
     #[serde(default)]
     pub bio: BTreeMap<String, String>,
-    /// Structured references are preserved for consumers that lint or format
-    /// bibliography data; the body importer does not render them by itself.
-    pub references: Option<serde_yaml::Value>,
     pub header: Option<PaperHeader>,
 }
 
@@ -300,15 +297,6 @@ mod tests {
         assert_eq!(front.title, "논문");
         assert!(front.authors[0].corresponding);
         assert_eq!(body, "# 본문\r\n");
-    }
-
-    #[test]
-    fn accepts_structured_references_in_manuscript_front_matter() {
-        let (front, _) = parse_manuscript(
-            "---\ntitle: Paper\nreferences:\n  - language: ko\n    title: 제목\n    title_en: Title\n---\n",
-        )
-        .unwrap();
-        assert!(front.references.is_some());
     }
 
     #[test]

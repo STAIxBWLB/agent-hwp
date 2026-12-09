@@ -100,9 +100,9 @@ ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
 ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper-map.json --variant review --strict
 ```
 
-For the reference rule, Markdown can provide structured entries in front matter under `references`
-with `language`, `doi`, `title_en`, `container_en`, `author_en` or `author_roman`; an ordinary
-`# References` list is also read for count, style and DOI checks.
+For the reference rule, Markdown entries are read from the body section headed `# References` or
+`# 참고문헌` and checked for count, style and DOI. Built documents use the reference paragraphs
+selected by their paper map.
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.

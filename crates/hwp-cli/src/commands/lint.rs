@@ -347,16 +347,12 @@ fn material_from_markdown(
                 material.fields.insert("bio".to_owned(), text);
             }
         }
-        material.references = yaml_references(front.get("references"));
     }
 
-    if material.references.is_empty() {
-        material.references.extend(
-            markdown_reference_lines(body)
-                .into_iter()
-                .map(|line| reference_from_text(line, false, false)),
-        );
-    }
+    material.references = markdown_reference_lines(body)
+        .into_iter()
+        .map(|line| reference_from_text(line, false, false))
+        .collect();
     if !material.references.is_empty() {
         material.fields.insert(
             "references".to_owned(),
@@ -445,11 +441,6 @@ fn markdown_layout_input(front: Option<&serde_yaml::Value>, body: &str) -> Strin
                     .map(str::to_owned),
             );
         }
-        blocks.extend(
-            yaml_references(front.get("references"))
-                .into_iter()
-                .map(|reference| reference.text),
-        );
     }
     if !body.trim().is_empty() {
         blocks.push(body.to_owned());
@@ -473,68 +464,6 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
             .map(str::to_owned)
             .collect(),
         _ => Vec::new(),
-    }
-}
-
-fn yaml_references(value: Option<&serde_yaml::Value>) -> Vec<PaperReference> {
-    let Some(serde_yaml::Value::Sequence(references)) = value else {
-        return Vec::new();
-    };
-    references
-        .iter()
-        .filter_map(|reference| match reference {
-            serde_yaml::Value::String(text) => {
-                Some(reference_from_text(text.clone(), false, false))
-            }
-            serde_yaml::Value::Mapping(fields) => {
-                let field = |name: &str| {
-                    fields
-                        .get(serde_yaml::Value::String(name.to_owned()))
-                        .and_then(serde_yaml::Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                };
-                let text = [
-                    "author",
-                    "author_en",
-                    "author_roman",
-                    "year",
-                    "title",
-                    "title_en",
-                    "container",
-                    "container_en",
-                    "doi",
-                ]
-                .into_iter()
-                .filter_map(&field)
-                .collect::<Vec<_>>()
-                .join(" ");
-                let language = field("language").map(str::to_ascii_lowercase);
-                let english_fields = ["title_en", "container_en", "author_en", "author_roman"]
-                    .iter()
-                    .any(|key| field(key).is_some());
-                let doi = field("doi").is_some();
-                Some(
-                    reference_from_text(text, language.as_deref() == Some("ko"), english_fields)
-                        .with_language(language, doi),
-                )
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-trait ReferenceLanguage {
-    fn with_language(self, language: Option<String>, doi: bool) -> Self;
-}
-
-impl ReferenceLanguage for PaperReference {
-    fn with_language(mut self, language: Option<String>, doi: bool) -> Self {
-        if language.is_some() {
-            self.language = language;
-        }
-        self.doi |= doi;
-        self
     }
 }
 
@@ -1054,7 +983,7 @@ mod tests {
     #[test]
     fn page_estimate_includes_manuscript_front_matter_fields() {
         let front: serde_yaml::Value = serde_yaml::from_str(
-            "title: Paper\nabstract: Korean abstract\nabstract_en: English abstract\nkeywords: [one, two]\nbio: {author: Biography}\n",
+            "title: Paper\nabstract: Korean abstract\nabstract_en: English abstract\nkeywords: [one, two]\nbio: {author: Biography}\nreferences: [{title: Ignored front-matter reference}]\n",
         )
         .unwrap();
         let layout = markdown_layout_input(Some(&front), "Body text");
@@ -1072,6 +1001,10 @@ mod tests {
                 "layout input omitted {text:?}: {layout}"
             );
         }
+        assert!(
+            !layout.contains("Ignored front-matter reference"),
+            "{layout}"
+        );
     }
 
     #[test]

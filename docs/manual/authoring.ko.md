@@ -91,9 +91,8 @@ ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
 ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper-map.json --variant review --strict
 ```
 
-참고문헌 규칙에서 Markdown은 front matter `references` 아래에 `language`, `doi`, `title_en`,
-`container_en`, `author_en`, `author_roman` 필드를 가진 구조화 항목을 둘 수 있다. 일반 `# References`
-목록에서도 개수·형식·DOI를 검사한다.
+참고문헌 규칙은 Markdown 본문의 `# References` 또는 `# 참고문헌` 제목 아래 항목을 읽어 개수·형식·DOI를
+검사한다. 작성된 문서는 paper-map이 지정한 참고문헌 문단을 사용한다.
 
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
