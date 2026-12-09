@@ -4353,3 +4353,69 @@ fn b22_mid_page_switch_note_wraps_within_its_column() {
         "the note stays in the left column: {note_runs:?} vs divider {divider}"
     );
 }
+
+/// #789 review (design row F2): a paragraph that mixes a B20 picture with an inline table keeps
+/// main's placement for both, which the switch does not measure, so it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_b20_and_an_inline_object_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    push_ctrl(
+        para,
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// #789 review: the footnote column follows the body layout's saved boundary flags first. A
+/// line flagged as a column start (bit 1) opens the right column even at a higher v_pos, so a
+/// footnote on it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_note_on_a_flagged_column_start_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 4800, 6400]);
+    doc.sections[0].paragraphs[6].line_segs[0].flags = 0x2;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[6],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "a right-column note keeps the fallback"
+    );
+}
+
+/// #789 review: a note anchored in the one-column part keeps the body width while a switched
+/// note takes the column width, a pair no probe measured, so it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_notes_on_both_sides_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[1],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
