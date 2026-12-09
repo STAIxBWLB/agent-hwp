@@ -193,13 +193,6 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
     let mut source = format!(
         "{abstract_ko}\n\n{abstract_en}\n\n{keywords}\n\n{reference}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
     );
-    if failing {
-        for _ in 0..160 {
-            source.push_str(
-                "\nThis paragraph adds enough material to exceed the layout estimate page limit.\n",
-            );
-        }
-    }
     let mut document = hwp_convert::from_markdown(&source);
     document.metadata.title = (!failing).then(|| "Fixture".to_owned());
     document.metadata.author = failing.then(|| "Ada Lee".to_owned());
@@ -789,7 +782,7 @@ fn venue_profile_strict_exits_on_paper_rule_then_passes_when_fixed() {
 }
 
 #[test]
-fn venue_markdown_source_passes_and_fails_each_paper_rule() {
+fn venue_markdown_source_passes_and_fails_each_source_paper_rule() {
     let dir = test_dir("venue-markdown-rule-matrix");
     image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
         .save(dir.join("figure.png"))
@@ -804,7 +797,6 @@ fn venue_markdown_source_passes_and_fails_each_paper_rule() {
   "abstract_length": {"unit": "characters", "max": 10},
   "abstract_en_words": {"unit": "words", "max": 2},
   "keyword_count": {"unit": "items", "min": 2, "max": 2},
-  "page_limit": 2,
   "required_blocks": {"all": ["title"]},
   "caption_language": "english",
   "caption_placement": {"figure": "bottom", "table": "top"},
@@ -812,15 +804,30 @@ fn venue_markdown_source_passes_and_fails_each_paper_rule() {
   "reference_format": {"style": "numeric", "doi_required": true, "korean_requires_english": true, "max_count": 2}
 }"#,
     );
-    let mut long_body = String::from("# Body\n\nAda Lee is the author.\n\n");
-    for _ in 0..160 {
-        long_body.push_str(
-            "This paragraph adds enough material to exceed the layout estimate page limit.\n\n",
-        );
-    }
-    let failing = format!(
-        "---\nauthors: [{{name: 'Ada Lee'}}]\nabstract: 이것은초록이너무깁니다\nabstract_en: one two three\nkeywords: [one, two, three]\n---\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\nTable: 표 캡션 {{#tbl:bad caption_en=\"English table caption\"}}\n\n![그림 설명](figure.png) {{#fig:bad}}\n\nFigure: ignored directive\n\n# References\n\n[1] English (2020), https://doi.org/10.1/a\n\n한국어 문헌 (2021), DOI 없음\n\n[3] Another English (2022), https://doi.org/10.1/c\n\n{long_body}"
-    );
+    let failing = r#"---
+authors: [{name: 'Ada Lee'}]
+abstract: 이것은초록이너무깁니다
+abstract_en: one two three
+keywords: [one, two, three]
+---
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+Table: 표 캡션 {#tbl:bad caption_en="English table caption"}
+
+![그림 설명](figure.png) {#fig:bad}
+
+Figure: ignored directive
+
+# References
+
+[1] English (2020), https://doi.org/10.1/a
+
+한국어 문헌 (2021), DOI 없음
+
+[3] Another English (2022), https://doi.org/10.1/c
+"#;
     let passing = r#"---
 title: Fixture
 authors: [{name: 'Ada Lee'}]
@@ -873,10 +880,11 @@ The author contributed to the work.
         .filter(|rule| rule.starts_with("paper/"))
         .collect();
     let expected: BTreeSet<_> = [
+        // The page-limit rule uses synthetic page counts in hwp-convert tests;
+        // asserting a renderer page count here would depend on CI system fonts.
         "paper/abstract-length",
         "paper/abstract-en-words",
         "paper/keyword-count",
-        "paper/page-limit",
         "paper/required-block",
         "paper/caption-language",
         "paper/caption-placement",
@@ -1194,7 +1202,7 @@ fn venue_blind_review_reports_unverified_preview_as_advisory() {
 }
 
 #[test]
-fn venue_hwp_source_passes_and_fails_each_paper_rule() {
+fn venue_hwp_source_passes_and_fails_each_source_paper_rule() {
     let dir = test_dir("venue-hwp-rule-matrix");
     let profile = write_md(
         &dir,
@@ -1206,7 +1214,6 @@ fn venue_hwp_source_passes_and_fails_each_paper_rule() {
   "abstract_length": {"unit": "characters", "max": 10},
   "abstract_en_words": {"unit": "words", "max": 2},
   "keyword_count": {"unit": "items", "min": 2, "max": 2},
-  "page_limit": 2,
   "required_blocks": {"all": ["title"]},
   "caption_language": "english",
   "caption_placement": {"figure": "bottom", "table": "top"},
@@ -1240,7 +1247,6 @@ fn venue_hwp_source_passes_and_fails_each_paper_rule() {
         "paper/abstract-length",
         "paper/abstract-en-words",
         "paper/keyword-count",
-        "paper/page-limit",
         "paper/required-block",
         "paper/caption-language",
         "paper/caption-placement",

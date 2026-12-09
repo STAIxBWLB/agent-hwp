@@ -1018,7 +1018,9 @@ fn collect_paragraphs<'a>(
                 }
                 Control::Generic(generic) => {
                     if let Some(caption) = &generic.caption {
-                        push_caption(captions, "figure", caption);
+                        if generic.equation.is_none() {
+                            push_caption(captions, "figure", caption);
+                        }
                         collect_paragraphs(&caption.paragraphs, output, captions);
                     }
                     for list in &generic.paragraph_lists {
@@ -1056,6 +1058,44 @@ fn push_caption(captions: &mut Vec<PaperCaption>, role: &str, caption: &Caption)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equation_caption_is_not_treated_as_a_figure_caption() {
+        use hwp_model::{CaptionDirection, CaptionSide, GenericControl};
+
+        let equation = GenericControl {
+            ctrl_id: *b"eqed",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: Some(Box::new(hwp_model::Equation::default())),
+            column_def: None,
+            caption: Some(Caption {
+                side: CaptionSide::Right,
+                direction: CaptionDirection::Horizontal,
+                gap: 0,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![Paragraph::default()],
+            }),
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let paragraph = Paragraph {
+            controls: vec![Control::Generic(equation)],
+            ..Paragraph::default()
+        };
+        let mut paragraphs = Vec::new();
+        let mut captions = Vec::new();
+
+        collect_paragraphs(&[paragraph], &mut paragraphs, &mut captions);
+
+        assert!(captions.is_empty());
+        assert_eq!(paragraphs.len(), 2, "caption text remains lintable");
+    }
 
     #[test]
     fn reference_classification_ignores_doi_urls_and_keeps_styles_exclusive() {

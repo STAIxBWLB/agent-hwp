@@ -808,6 +808,11 @@ impl Finding {
                 "Remove the typed marker so the list engine can supply its own."
             }
             STRUCT_ROMAN_HEADING_MESSAGE => "Use the full-width Roman numeral Ⅰ. for the heading.",
+            _ if self.rule_id == RULE_PAPER_BLIND_REVIEW
+                && self.message.contains("저자 식별 검사는 통과했지만") =>
+            {
+                "The identity scan passed, but the saved preview image could not be checked. Recreate the anonymous copy with `ahwp paper anonymize -o` or save it in Hancom with preview-image saving disabled."
+            }
             _ if self.rule_id == RULE_PAPER_ABSTRACT_LENGTH => {
                 "The Korean abstract length is outside the venue profile limit."
             }
@@ -2195,5 +2200,11 @@ mod tests {
         assert_eq!(findings[0].rule_id, RULE_PAPER_BLIND_REVIEW);
         assert_eq!(findings[0].severity, Severity::Warning);
         assert!(findings[0].message.contains("미리보기 이미지"));
+        assert!(
+            findings[0]
+                .english_message()
+                .contains("could not be checked")
+        );
+        assert!(!findings[0].english_message().contains("author-identifying"));
     }
 }
