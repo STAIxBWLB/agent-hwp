@@ -412,7 +412,7 @@ fn prepare_paper_markup(
     let mut lines = markdown.lines().map(str::to_owned).collect::<Vec<_>>();
     let line_starts = markdown_line_starts(markdown);
     let trailing_newline = markdown.ends_with('\n');
-    let mut labels = HashMap::<String, String>::new();
+    let mut labels = HashMap::<String, PaperLabel>::new();
     let mut code_lines = HashSet::new();
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
@@ -806,6 +806,11 @@ struct ImageLabelAttribute {
     caption: String,
 }
 
+struct PaperLabel {
+    display: String,
+    source_line: usize,
+}
+
 fn trailing_label_attribute<'a>(line: &'a str, kind: &str) -> Option<LabelAttribute<'a>> {
     let trimmed_end = line.trim_end();
     let end = trimmed_end.len();
@@ -840,16 +845,26 @@ fn is_label_char(c: char) -> bool {
 }
 
 fn insert_paper_label(
-    labels: &mut HashMap<String, String>,
+    labels: &mut HashMap<String, PaperLabel>,
     kind: &str,
     id: &str,
     display: String,
     line: usize,
 ) -> Result<(), String> {
     let label = format!("{kind}:{id}");
-    if labels.insert(label.clone(), display).is_some() {
-        return Err(format!("duplicate label {label} at source line {line}"));
+    if let Some(first) = labels.get(&label) {
+        return Err(format!(
+            "duplicate label {label} at source line {line}; first defined at source line {}. Rename one of the labels.",
+            first.source_line
+        ));
     }
+    labels.insert(
+        label,
+        PaperLabel {
+            display,
+            source_line: line,
+        },
+    );
     Ok(())
 }
 
@@ -971,7 +986,7 @@ fn format_caption_text(
 fn resolve_caption_references(
     caption: &mut Caption,
     source_line: usize,
-    labels: &HashMap<String, String>,
+    labels: &HashMap<String, PaperLabel>,
 ) -> Result<(), String> {
     for paragraph in &mut caption.paragraphs {
         let original = paragraph
@@ -1077,7 +1092,7 @@ fn replace_equation_number_marker(
 fn replace_paper_references(
     markdown: &str,
     source_lines: &[usize],
-    labels: &HashMap<String, String>,
+    labels: &HashMap<String, PaperLabel>,
 ) -> Result<String, String> {
     let line_starts = markdown_line_starts(markdown);
     let mut edits = Vec::<(Range<usize>, String)>::new();
@@ -1117,7 +1132,7 @@ fn replace_paper_references(
 fn replace_paper_references_in_text(
     text: &str,
     source_line: usize,
-    labels: &HashMap<String, String>,
+    labels: &HashMap<String, PaperLabel>,
     escape_markdown: bool,
 ) -> Result<String, String> {
     let mut output = String::with_capacity(text.len());
@@ -1158,13 +1173,13 @@ fn replace_paper_references_in_text(
             }
             let Some(display) = display else {
                 return Err(format!(
-                    "undefined reference @{key} at source line {source_line}"
+                    "undefined reference @{key} at source line {source_line}; define it with {{#{key}}} on a figure, table, equation or heading, or correct the reference"
                 ));
             };
             if escape_markdown {
-                output.push_str(&escape_markdown_literal(display));
+                output.push_str(&escape_markdown_literal(&display.display));
             } else {
-                output.push_str(display);
+                output.push_str(&display.display);
             }
             cursor = id_end;
             continue;

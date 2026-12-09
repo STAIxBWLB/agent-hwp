@@ -13,10 +13,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Added**
 
 - Paper builds write native figure and table captions, resolve `@fig:`, `@tbl:`, `@eq:` and `@sec:`
-  references with source-line errors for unknown labels, and put right-aligned equation numbers in
-  equation paragraphs. document-spec-v1 adds optional `caption`, `caption.caption_en`, and `id`
-  properties to table and image blocks; paper-map-v1 adds `caption_label`, `caption_placement`,
-  `caption_en_layout`, and `number_by_section`. These changes are additive so older v1 specs still
+  references with actionable source-line errors for unknown and duplicate labels, and put
+  right-aligned equation numbers in equation paragraphs. document-spec-v1 adds optional `caption`,
+  `caption.caption_en`, and `id` properties to table and image blocks; paper-map-v1 adds
+  `caption_label`, `caption_placement`, `caption_en_layout`, and `number_by_section`. These changes
+  are additive so older v1 specs still
   validate and build. Both schema hash checks moved because they detect schema edits, not freeze
   the v1 contract ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
 

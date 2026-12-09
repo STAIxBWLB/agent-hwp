@@ -1752,6 +1752,11 @@ fn paper_build_reports_undefined_reference_line_in_the_original_manuscript() {
     assert!(stderr.contains("fig:missing"), "{stderr}");
     assert!(stderr.contains("source line 8"), "{stderr}");
     assert!(
+        stderr.contains("define it with {#fig:missing} on a figure, table, equation or heading"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("correct the reference"), "{stderr}");
+    assert!(
         !output.exists(),
         "undefined references must stop publication"
     );

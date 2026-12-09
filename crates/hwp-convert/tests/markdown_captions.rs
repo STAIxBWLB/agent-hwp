@@ -239,6 +239,26 @@ fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
 }
 
 #[test]
+fn duplicate_paper_label_reports_first_definition_and_rename_action() {
+    let markdown = "# First {#sec:duplicate}\n\n# Second {#sec:duplicate}\n";
+    let labels = HashMap::new();
+    let placements = HashMap::new();
+    let error = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap_err();
+
+    assert!(
+        error.contains("duplicate label sec:duplicate at source line 3"),
+        "{error}"
+    );
+    assert!(error.contains("first defined at source line 1"), "{error}");
+    assert!(error.contains("Rename one of the labels"), "{error}");
+}
+
+#[test]
 fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
     let markdown = "> $$x = 1$$ {#eq:quoted}\n> quoted continuation\n\n- $$y = 2$$ {#eq:listed}\n- list continuation\n";
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
