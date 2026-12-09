@@ -337,11 +337,7 @@ pub const KO: &[(&str, &str, &str)] = &[
         "맵에 지정된 학술지 스타일로 예시 본문을 바꾸고 원고를 작성합니다.",
     ),
     ("build", "template", "학술지 HWP/HWPX 양식"),
-    (
-        "build",
-        "map",
-        "검토한 paper-map-v1 JSON (사람이 지정하거나 확인한 역할은 evidence=reviewed)",
-    ),
+    ("build", "map", "검토한 paper-map-v1 JSON"),
     ("build", "from", "YAML 머리말이 있는 마크다운 원고"),
     ("build", "output", "작성한 원고 저장"),
     ("build", "variant", "심사용 또는 최종 원고 선택"),

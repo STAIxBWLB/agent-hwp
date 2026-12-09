@@ -1037,7 +1037,7 @@ pub enum PaperCmd {
         /// HWP or HWPX journal template
         #[arg(long, value_name = "file")]
         template: PathBuf,
-        /// Reviewed paper-map-v1 JSON; person-set or confirmed roles use evidence=reviewed
+        /// Reviewed paper-map-v1 JSON
         #[arg(long, value_name = "map")]
         map: PathBuf,
         /// Markdown manuscript with YAML front matter

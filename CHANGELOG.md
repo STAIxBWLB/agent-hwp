@@ -10,6 +10,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- paper-map-v1 role evidence accepts `reviewed` for person-set or confirmed roles. Inspect does not
+  emit it, and the map stores no reviewer identity or date
+  ([#801](https://github.com/STAIxBWLB/agent-hwp/issues/801)).
+
 ## [2.5.0]
 
 **Compatibility**
