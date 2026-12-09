@@ -15,6 +15,34 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - paper-map-v1 role evidence accepts `reviewed` for person-set or confirmed roles. Inspect does not
   emit it, and the map stores no reviewer identity or date
   ([#801](https://github.com/STAIxBWLB/agent-hwp/issues/801)).
+- Paper builds write native figure and table captions, resolve `@fig:`, `@tbl:`, `@eq:` and `@sec:`
+  references with actionable source-line errors for unknown and duplicate labels, and put
+  right-aligned equation numbers in equation paragraphs. document-spec-v1 adds optional `caption`,
+  `caption.caption_en`, and `id` properties to table and image blocks; paper-map-v1 adds
+  `caption_label`, `caption_placement`, `caption_en_layout`, and `number_by_section`. These changes
+  are additive so older v1 specs still
+  validate and build. Both schema hash checks moved because they detect schema edits, not freeze
+  the v1 contract ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
+
+**Fixed**
+
+- Rendering lays out a mid-page one-to-two column switch whose switched body holds
+  treat-as-char tables, equations and pictures, in-front or behind floating objects, and
+  footnotes anchored in a left column, as measured in Hancom. Footnotes and floating objects
+  are taken only in paragraphs with saved lines that cross no page or column boundary.
+  `fixtures/samples/journal-template.hwp` now renders on 2 pages like Hancom, with its divider
+  drawn to the body bottom on the page that holds the footnote. Top-and-bottom floats,
+  right-column footnotes, the remaining footnote and floating-object cases, and page-break
+  switches with these objects keep the previous layout
+  ([#789](https://github.com/STAIxBWLB/agent-hwp/issues/789)).
+
+**Security**
+
+- serde_json moves to 1.0.157 for RUSTSEC-2026-0649 (deserializing `RawValue` from a map skips
+  JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the
+  stack) and RUSTSEC-2026-0659 (a `bool` map key can produce a non-UTF-8 error message). ahwp
+  parses JSON it does not author: `--ops` batches, specs, paper maps and MCP requests. serde,
+  serde_core and serde_derive move from the yanked 1.0.229 to 1.0.230.
 
 ## [2.5.0]
 
