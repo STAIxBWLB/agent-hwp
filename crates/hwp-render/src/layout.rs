@@ -1098,6 +1098,7 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         return None;
     };
     let (index, para, second) = definitions.next()?;
+    let mid_page = para.header.break_type & 0x04 == 0;
     if first.count != 1
         || second.count != 2
         || second.kind != 0
@@ -1109,7 +1110,7 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
         // #787 measured the switch in mid-page as well; any mid-page case its probes did not
         // cover keeps the fallback (`mid_page_switch_is_measured`, #789).
-        || (para.header.break_type & 0x04 == 0 && !mid_page_switch_is_measured(section, index))
+        || (mid_page && !mid_page_switch_is_measured(section, index))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
@@ -1120,6 +1121,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
                 para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
                         && !matches!(control, Control::Generic(g) if g.column_def.is_some())
+                        // #789: treat-as-char tables and equations and footnotes are
+                        // measured in a mid-page switched body only.
+                        && !(mid_page && mid_page_switch_object(control))
                         && !(crate::gso::b20_switch_object(control)
                             // Inline equations are not measured in a switched section, so a box
                             // whose text holds an unsized one keeps the fallback, where they are.
@@ -1160,7 +1164,7 @@ fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
         }
         Control::SectionDef(_) => false,
     };
-    switched_body_is_text_only(&section.paragraphs[index..])
+    switched_body_is_measured_mid_page(&section.paragraphs[index..])
         && section.paragraphs[..index]
             .iter()
             .all(|para| !para.controls.iter().any(draws_object))
@@ -1170,6 +1174,83 @@ fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
             .is_some_and(|prev| {
                 !prev.line_segs.is_empty() && !crate::shape::has_unsized_inline_equation(prev)
             })
+}
+
+/// Whether a control is one that only a mid-page switched body admits (#789, B22): a
+/// treat-as-char table or equation, which rides its saved line (probes T1, E1 and D1: the line
+/// grows by the object, the flow continues in column order, and an object that does not fit the
+/// column bottom moves with its line to the next column top), or a footnote, whose note Hancom
+/// sets under its anchor's column (`switched_footnotes_stay_left`).
+fn mid_page_switch_object(control: &Control) -> bool {
+    match control {
+        Control::Table(t) => {
+            crate::gso::table_treat_as_char(t)
+                && t.cells
+                    .iter()
+                    .all(|cell| footnote::collect_notes(&cell.paragraphs).is_empty())
+        }
+        Control::Generic(g) if g.ctrl_id == *b"fn  " => true,
+        // An HWP5 equation keeps its object-common header; an HWPX one, its placement.
+        Control::Generic(g) => {
+            g.ctrl_id == *b"eqed"
+                && g.equation.as_ref().is_some_and(|eq| {
+                    crate::gso::parse_gso_box(&g.data).map_or_else(
+                        || eq.placement.as_ref().is_some_and(|p| p.treat_as_char),
+                        |b| b.treat_as_char(),
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether every control in a mid-page switched body is one the #789 probes measured there: the
+/// column definition, treat-as-char pictures (P1), floating objects and pictures that take the
+/// B20/B23 placement (T3, P3: no flow room), and the `mid_page_switch_object` set. A
+/// top-and-bottom float (T2, D2, E2, P2, W1) moves the text below it, which the switched layout
+/// does not model, so it keeps the fallback. Inline equations must be sized, as in every
+/// switched section.
+fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
+    body.iter().all(|para| {
+        !crate::shape::has_unsized_inline_equation(para)
+            && para.controls.iter().all(|c| match c {
+                Control::Generic(g) if g.column_def.is_some() => true,
+                Control::Picture(pic) => pic.treat_as_char || crate::gso::b20_switch_picture(c),
+                _ => mid_page_switch_object(c) || crate::gso::b20_switch_object(c),
+            })
+    }) && switched_footnotes_stay_left(body)
+}
+
+/// Whether every footnote in a switched body is anchored on a saved line of a left column. The
+/// journal template probes (v0, v3) put a footnote's note under its anchor's column; the body
+/// renderer sets notes from the body left, which matches a left-column anchor only. Columns
+/// follow the saved lines: a v_pos at or above the line before opens the next column (B22).
+fn switched_footnotes_stay_left(body: &[Paragraph]) -> bool {
+    let notes = footnote::collect_notes(body);
+    let mut column = 0usize;
+    let mut previous: Option<i32> = None;
+    body.iter().all(|para| {
+        let anchors: Vec<u32> = footnote::para_notes(&notes, para)
+            .into_iter()
+            .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
+            .map(|(offset, _)| offset)
+            .collect();
+        let mut line_columns = Vec::with_capacity(para.line_segs.len());
+        for seg in &para.line_segs {
+            if previous.is_some_and(|v_pos| seg.v_pos <= v_pos) {
+                column += 1;
+            }
+            previous = Some(seg.v_pos);
+            line_columns.push((seg.text_start, column));
+        }
+        anchors.iter().all(|&offset| {
+            line_columns
+                .iter()
+                .rev()
+                .find(|&&(start, _)| start <= offset)
+                .is_some_and(|&(_, column)| column % 2 == 0)
+        })
+    })
 }
 
 /// Whether a switched body holds no control but its column definition: the one body measured
@@ -1298,6 +1379,9 @@ fn layout_document_pages(
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
         let mut switch_extent: Vec<(usize, f32)> = Vec::new();
+        // #789: the pages whose bottom holds a footnote area. The switched divider on such a page
+        // runs to the body bottom (journal template probes v0, v2 and v3 against v1).
+        let mut note_pages: Vec<usize> = Vec::new();
         // #787: the top of the switched region on its first page, where a mid-page switch starts
         // both columns and the divider; every later page starts at the body top.
         let mut switch_top: Option<(usize, f32)> = None;
@@ -1394,6 +1478,9 @@ fn layout_document_pages(
             } else if body_overflow {
                 flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
+                if !page_notes.is_empty() {
+                    note_pages.push(pages.len());
+                }
                 render_page_notes(
                     doc,
                     store,
@@ -1426,6 +1513,9 @@ fn layout_document_pages(
             if explicit_page && paras_on_page > 0 {
                 flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
+                if !page_notes.is_empty() {
+                    note_pages.push(pages.len());
+                }
                 render_page_notes(
                     doc,
                     store,
@@ -1866,6 +1956,9 @@ fn layout_document_pages(
                             page_notes.extend(para_foot_notes.drain(..split).map(|(_, note)| note));
                             flush_layers(&mut page, &mut layers, rec);
                             rec.content_end(&page);
+                            if !page_notes.is_empty() {
+                                note_pages.push(pages.len());
+                            }
                             render_page_notes(
                                 doc,
                                 store,
@@ -2198,6 +2291,9 @@ fn layout_document_pages(
                         col_band = 0;
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
+                        if !page_notes.is_empty() {
+                            note_pages.push(pages.len());
+                        }
                         render_page_notes(
                             doc,
                             store,
@@ -2494,6 +2590,9 @@ fn layout_document_pages(
         flush_layers(&mut page, &mut layers, rec);
         let final_footnote_height =
             page_notes_reservation_height(doc, store, &page, &page_notes, body_left, body_width);
+        if !page_notes.is_empty() {
+            note_pages.push(pages.len());
+        }
         render_page_notes(
             doc,
             store,
@@ -2619,17 +2718,23 @@ fn layout_document_pages(
 
         // #780: the measured switch paints its divider on every page of the switched body, at the
         // gap midpoint, from the body top (the region top on a mid-page switch's page, #787) to
-        // the bottom of the lowest line in either column (B22). Only a text-only switched body
-        // is measured; objects keep the line unpainted.
+        // the bottom of the lowest line in either column (B22). A page-break switch paints it over
+        // a text-only switched body only; a mid-page switch admits only the bodies #787 and #789
+        // measured, the journal template's objects among them (#780 probe c).
         if switched_columns
             && let Some((index, _)) = column_switch
             && let Some(divider) =
                 body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
             && divider.is_visible()
-            && switched_body_is_text_only(&section.paragraphs[index..])
+            && (switched_body_is_text_only(&section.paragraphs[index..])
+                || section.paragraphs[index].header.break_type & 0x04 == 0)
         {
             for &(page_index, bottom) in &switch_extent {
-                let bottom = bottom.min(body_bottom);
+                let bottom = if note_pages.contains(&page_index) {
+                    body_bottom
+                } else {
+                    bottom.min(body_bottom)
+                };
                 let top = band_origin_on(switch_top, page_index);
                 if let Some(p) = pages.get_mut(page_index)
                     && bottom > top
