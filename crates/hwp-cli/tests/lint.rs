@@ -830,7 +830,7 @@ The author contributed to the work.
     );
     assert!(lint_report_validator().is_valid(&report), "{report}");
 
-    let good_path = write_md(&dir, "good.md", &passing);
+    let good_path = write_md(&dir, "good.md", passing);
     let good = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
