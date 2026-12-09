@@ -32,7 +32,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   keyword counts follow the profile-required language list. An unverified saved preview image is a
   warning, while identity findings remain errors. Markdown page estimates use the default import
   layout and variant-emitted blocks; references include section subheadings under the supported
-  References heading. Built-document references come from the paper map. Adds the venue-profile-v1
+  References heading. Built-document references come from the paper map. Built bilingual captions
+  use the selected English translation, and required title/author blocks come from mapped visible
+  paragraphs rather than summary metadata; `--map` help includes Markdown caption placement, and
+  blind-review/reference errors name their causes and recovery steps. Adds the venue-profile-v1
   schema and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
@@ -75,10 +78,6 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the v1 contract ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
 
 **Fixed**
-
-- Venue lint checks the selected English translation for built bilingual captions and requires
-  title and author blocks from mapped document paragraphs rather than summary metadata. `ahwp lint
-  --help` also states that `--map` sets Markdown caption placement ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 - Rendering lays out a mid-page one-to-two column switch whose switched body holds
   treat-as-char tables, equations and pictures, in-front or behind floating objects, and

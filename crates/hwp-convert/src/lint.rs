@@ -504,28 +504,52 @@ pub fn lint_paper_material(
     if blind_review_required && material.blind_review_issue {
         add(
             RULE_PAPER_BLIND_REVIEW,
-            "익명 심사본에서 저자 식별 정보가 발견되었습니다".to_owned(),
+            "익명 심사 검사에서 식별 정보 또는 확인되지 않은 맵 역할을 찾았습니다. HWP/HWPX는 `ahwp paper anonymize <file> --map <map.json>`, Markdown은 `ahwp paper anonymize --from <file.md>`로 결과를 확인하고, 식별 정보를 지우거나 맵 역할을 검토한 뒤 다시 검사하세요".to_owned(),
         );
     }
     if let Some(format) = &profile.reference_format {
-        let mut invalid = format
-            .max_count
-            .is_some_and(|max| material.references.len() > max);
-        invalid |= material.references.iter().any(|reference| {
-            (format.doi_required == Some(true) && !reference.doi)
-                || (format.korean_requires_english == Some(true)
-                    && reference.language.as_deref() == Some("ko")
-                    && !reference.english_fields)
-                || match format.style.unwrap_or(ReferenceStyle::Any) {
-                    ReferenceStyle::Any => false,
-                    ReferenceStyle::Numeric => !reference.numeric,
-                    ReferenceStyle::AuthorYear => !reference.author_year,
+        let mut reasons = Vec::new();
+        let style = format.style.unwrap_or(ReferenceStyle::Any);
+        for (index, reference) in material.references.iter().enumerate() {
+            let mut conditions = Vec::new();
+            match style {
+                ReferenceStyle::Any => {}
+                ReferenceStyle::Numeric if !reference.numeric => {
+                    conditions.push("숫자 항목 번호 누락")
                 }
-        });
-        if invalid {
+                ReferenceStyle::AuthorYear if !reference.author_year => {
+                    conditions.push("저자-연도 표기 누락")
+                }
+                _ => {}
+            }
+            if format.doi_required == Some(true) && !reference.doi {
+                conditions.push("DOI 누락");
+            }
+            if format.korean_requires_english == Some(true)
+                && reference.language.as_deref() == Some("ko")
+                && !reference.english_fields
+            {
+                conditions.push("영문 서지 정보 누락");
+            }
+            if !conditions.is_empty() {
+                reasons.push(format!("{}번 항목: {}", index + 1, conditions.join(", ")));
+            }
+        }
+        if let Some(max) = format.max_count
+            && material.references.len() > max
+        {
+            reasons.push(format!(
+                "총 {}개가 최대 {max}개를 초과",
+                material.references.len()
+            ));
+        }
+        if !reasons.is_empty() {
             add(
                 RULE_PAPER_REFERENCE_FORMAT,
-                "참고문헌이 프로필의 서지 형식 조건을 충족하지 않습니다".to_owned(),
+                format!(
+                    "참고문헌 형식 오류: {}. `reference_format` 조건을 확인하고 해당 항목을 수정하세요",
+                    reasons.join("; ")
+                ),
             );
         }
     }
@@ -864,10 +888,10 @@ impl Finding {
                 "A figure or table caption is placed contrary to the venue profile."
             }
             _ if self.rule_id == RULE_PAPER_BLIND_REVIEW => {
-                "The review copy contains author-identifying information."
+                "The anonymize scan found identifying data or unresolved map roles. Inspect HWP/HWPX with `ahwp paper anonymize <file> --map <map.json>` or Markdown with `ahwp paper anonymize --from <file.md>`; remove identifying data or correct the map roles, then lint again."
             }
             _ if self.rule_id == RULE_PAPER_REFERENCE_FORMAT => {
-                "The references do not meet the venue profile format rules."
+                "One or more references fail the configured style, DOI, English metadata or count limit. Review `reference_format` in the venue profile, correct the references, and lint again."
             }
             _ => "See the rule information in the JSON report.",
         }
@@ -2270,5 +2294,72 @@ mod tests {
                 .contains("could not be checked")
         );
         assert!(!findings[0].english_message().contains("author-identifying"));
+    }
+
+    #[test]
+    fn blind_review_error_names_possible_cause_classes_and_recovery() {
+        let profile = venue_profile_for_rules();
+        let mut material = venue_material_for_rules();
+        material.blind_review_issue = true;
+
+        let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_BLIND_REVIEW)
+            .expect("blind-review issue produces a finding");
+        assert!(
+            finding
+                .message
+                .contains("식별 정보 또는 확인되지 않은 맵 역할")
+        );
+        assert!(finding.message.contains("ahwp paper anonymize"));
+        assert!(finding.message.contains("--map <map.json>"));
+        assert!(finding.message.contains("다시 검사하세요"));
+        assert!(finding.english_message().contains("unresolved map roles"));
+        assert!(finding.english_message().contains("lint again"));
+    }
+
+    #[test]
+    fn reference_format_error_names_each_failed_condition_and_recovery() {
+        let profile = venue_profile_for_rules();
+        let mut material = venue_material_for_rules();
+        material.references[0].numeric = false;
+        material.references[0].doi = false;
+        material.references[0].language = Some("ko".to_owned());
+        material.references[0].english_fields = false;
+        material.references.push(PaperReference {
+            text: "[2] Kim (2021), https://doi.org/10/second".to_owned(),
+            language: Some("en".to_owned()),
+            doi: true,
+            english_fields: true,
+            numeric: true,
+            author_year: true,
+        });
+        material.references.push(PaperReference {
+            text: "[3] Park (2022), https://doi.org/10/third".to_owned(),
+            language: Some("en".to_owned()),
+            doi: true,
+            english_fields: true,
+            numeric: true,
+            author_year: true,
+        });
+
+        let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_REFERENCE_FORMAT)
+            .expect("invalid reference conditions produce a finding");
+        for expected in [
+            "1번 항목",
+            "숫자 항목 번호 누락",
+            "DOI 누락",
+            "영문 서지 정보 누락",
+            "총 3개가 최대 2개를 초과",
+            "`reference_format`",
+            "해당 항목을 수정하세요",
+        ] {
+            assert!(finding.message.contains(expected), "{finding:?}");
+        }
+        assert!(finding.english_message().contains("DOI"));
+        assert!(finding.english_message().contains("reference_format"));
+        assert!(finding.english_message().contains("lint again"));
     }
 }
