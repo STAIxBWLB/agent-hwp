@@ -119,6 +119,38 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 셀·캡션·글상자는 글자 단위로 나눈다. 빈 줄보다 긴 단어는 단어 안에서
 나눈다. 사용 가능한 줄 캐시의 기존 줄바꿈은 유지한다.
 
+## Markdown으로 논문 만들기
+
+`ahwp paper build`는 YAML front matter가 있는 원고와 검토된 `paper-map-v1` 파일을 읽는다.
+지원하는 Markdown 부분 문법은 그림, 표, 수식과 라벨이 붙은 제목에 빌드 시점 번호를 부여한 뒤
+`@fig:`, `@tbl:`, `@eq:`, `@sec:` 참조를 표시할 번호 텍스트로 바꾼다.
+
+```sh
+ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
+```
+
+```markdown
+# Method {#sec:method}
+
+See @sec:method, @fig:architecture and @eq:energy.
+
+![Architecture](architecture.png){#fig:architecture caption_en="Architecture"}
+
+$$E = mc^2$$ {#eq:energy}
+
+| Item | Value |
+| --- | --- |
+| A | 1 |
+Table: Results {#tbl:results caption_en="Results"}
+```
+
+번호는 출력 문서에 텍스트로 기록한다. 캡션은 IR의 네이티브 캡션으로 저장하며, 기본 위치는 표 위,
+그림 아래다. paper map의 `caption_label`, `caption_placement`, `caption_en_layout` 설정으로
+라벨과 배치를 바꿀 수 있다. `number_by_section`을 켜면 최상위 제목마다 객체 번호를 다시 시작한다.
+수식 번호는 맨 앞 탭을 둔 별도 문단으로 만들고 맵의 수식 스타일을 사용한다. 정의하지 않은 참조가
+있으면 라벨과 원본 줄 번호를 출력하고 빌드를 중단한다. 네이티브 자동 번호와 `%xrf` 필드는 만들지
+않는다.
+
 ## JSON IR로 문서 재생성하기
 
 기존 문서를 편집하지 않고 처음부터 똑같이 신규 생성할 수 있다.

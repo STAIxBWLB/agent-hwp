@@ -70,6 +70,30 @@
     },
     "summary": {
       "$ref": "#/$defs/summary"
+    },
+    "caption_label": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "figure": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "table": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "equation": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "caption_placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "figure": { "enum": ["left", "right", "top", "bottom"] },
+        "table": { "enum": ["left", "right", "top", "bottom"] }
+      }
+    },
+    "caption_en_layout": {
+      "enum": ["same_line_brackets", "next_line"]
+    },
+    "number_by_section": {
+      "type": "boolean"
     }
   },
   "$defs": {

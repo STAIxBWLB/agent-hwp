@@ -1,18 +1,21 @@
 //! Build a manuscript inside an exact journal template.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
 use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
-use hwp_cli::paper_map::{PaperMap, PaperRole};
+use hwp_cli::paper_map::{
+    CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole, PaperMap, PaperRole,
+};
 use hwp_cli::terminal_output::OutputPolicy;
 use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
 use hwp_model::{
-    CharShapeId, Control, DocHeader, HwpChar, HwpUnit, ParaShapeId, Paragraph, StyleId,
+    CharShapeId, Control, DocHeader, HwpChar, HwpUnit, ParaShapeId, Paragraph, RawEntry, StyleId,
+    TabDef, TabItem,
 };
 use serde::Serialize;
 
@@ -81,6 +84,10 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             "원고의 YAML 머리말이 올바르지 않습니다: {error}. title과 허용된 키를 확인하세요"
         )
     })?;
+    let source_line_offset = text[..text.len() - markdown.len()]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
     let mut omitted_blocks = Vec::new();
     let front_blocks = front_values(&front, request.variant, &mut omitted_blocks);
     validate_role_styles(&map, request.map, &front_blocks)?;
@@ -94,11 +101,45 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
-        let (fragment, warnings) = hwp_convert::from_markdown::from_manuscript_blocks_report(
+        let mut caption_labels = HashMap::from([
+            ("figure".to_owned(), "<Fig. {n}>".to_owned()),
+            ("table".to_owned(), "<Table {n}>".to_owned()),
+            ("equation".to_owned(), "({n})".to_owned()),
+            ("section".to_owned(), "{n}".to_owned()),
+        ]);
+        for (role, label) in &map.caption_label {
+            caption_labels.insert(role.as_str().to_owned(), label.clone());
+        }
+        let caption_placements = map
+            .caption_placement
+            .iter()
+            .map(|(role, side)| {
+                let name = match role {
+                    PaperCaptionPlacementRole::Figure => "figure",
+                    PaperCaptionPlacementRole::Table => "table",
+                };
+                (name.to_owned(), side.model())
+            })
+            .collect::<HashMap<_, _>>();
+        let (fragment, warnings) = hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
             markdown,
             &hwp_convert::MarkdownImportOptions {
                 base_dir: request.manuscript.parent(),
                 ..Default::default()
+            },
+            &hwp_convert::from_markdown::PaperMarkupOptions {
+                caption_labels: &caption_labels,
+                caption_placements: &caption_placements,
+                caption_en_layout: match map.caption_en_layout {
+                    MapCaptionEnglishLayout::SameLineBrackets => {
+                        hwp_convert::from_markdown::CaptionEnglishLayout::SameLineBrackets
+                    }
+                    MapCaptionEnglishLayout::NextLine => {
+                        hwp_convert::from_markdown::CaptionEnglishLayout::NextLine
+                    }
+                },
+                number_by_section: map.number_by_section,
+                source_line_offset,
             },
         )
         .map_err(|error| {
@@ -140,6 +181,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             template_header: &template.header,
             header: &mut built.header,
             hyperlink: imported_body.hyperlink,
+            equation_tab_position: column_width,
             used: &mut report.roles_used,
         };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
@@ -322,6 +364,13 @@ fn body_roles(fragment: &hwp_model::Document, map: &PaperMap) -> Vec<PaperRole> 
         .iter()
         .flat_map(|s| &s.paragraphs)
         .map(|paragraph| {
+            if matches!(
+                paragraph.chars.first(),
+                Some(HwpChar::InlineCtrl { code, .. }) if *code == hwp_model::ctrl_char::TAB
+            ) {
+                after_heading = false;
+                return PaperRole::Equation;
+            }
             let heading = match paragraph.style.0 {
                 1 => Some(PaperRole::Heading1),
                 2 => Some(PaperRole::Heading2),
@@ -484,6 +533,7 @@ struct StyleApplier<'a> {
     template_header: &'a DocHeader,
     header: &'a mut DocHeader,
     hyperlink: Option<hwp_convert::paper::ImportedHyperlink>,
+    equation_tab_position: Option<i32>,
     used: &'a mut BTreeMap<PaperRole, usize>,
 }
 
@@ -529,7 +579,8 @@ impl StyleApplier<'_> {
                         .is_some()
             })
             .ok_or_else(|| self.missing(role))?;
-        let (para_shape, char_shape) = (style.para_shape, style.char_shape);
+        let (style_para_shape, char_shape) = (style.para_shape, style.char_shape);
+        let para_shape = self.paragraph_shape_for_role(role, style_para_shape)?;
         let source_shape = paragraph.para_shape;
         paragraph.style = StyleId(u16::from(id));
         paragraph.para_shape = para_shape;
@@ -542,6 +593,28 @@ impl StyleApplier<'_> {
         paragraph.line_segs.clear();
         *self.used.entry(role).or_default() += 1;
         Ok(())
+    }
+
+    fn paragraph_shape_for_role(
+        &mut self,
+        role: PaperRole,
+        style_para_shape: ParaShapeId,
+    ) -> anyhow::Result<ParaShapeId> {
+        if role != PaperRole::Equation {
+            return Ok(style_para_shape);
+        }
+        let mut shape = self
+            .template_header
+            .para_shapes
+            .get(usize::from(style_para_shape.0))
+            .context("매핑된 수식 문단 모양을 찾을 수 없습니다")?
+            .clone();
+        let position = self
+            .equation_tab_position
+            .filter(|position| *position > 0)
+            .context("수식 번호의 오른쪽 탭 위치를 계산할 본문 너비가 없습니다")?;
+        shape.tab_def_id = ensure_right_tab_stop(self.header, position)?;
+        Ok(ParaShapeId(shape_id(&mut self.header.para_shapes, shape)?))
     }
 
     fn retain_list_shape(
@@ -612,28 +685,164 @@ impl StyleApplier<'_> {
 
     fn nested(&mut self, paragraph: &mut Paragraph) -> anyhow::Result<()> {
         for control in &mut paragraph.controls {
-            match control {
-                Control::Table(table) => {
-                    for paragraph in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
-                        self.apply(paragraph, PaperRole::TableText, true)?;
-                        self.nested(paragraph)?;
-                    }
+            self.nested_control(control)?;
+        }
+        Ok(())
+    }
+
+    fn nested_control(&mut self, control: &mut Control) -> anyhow::Result<()> {
+        match control {
+            Control::Table(table) => {
+                if let Some(caption) = table.caption.as_mut() {
+                    self.caption_paragraphs(caption, PaperRole::CaptionTable)?;
                 }
-                Control::Generic(control) if matches!(&control.ctrl_id, b"fn  " | b"en  ") => {
-                    for paragraph in control
-                        .paragraph_lists
-                        .iter_mut()
-                        .flat_map(|list| &mut list.paragraphs)
-                    {
-                        self.apply(paragraph, PaperRole::Footnote, true)?;
-                        self.nested(paragraph)?;
-                    }
+                for paragraph in table.cells.iter_mut().flat_map(|cell| &mut cell.paragraphs) {
+                    self.apply(paragraph, PaperRole::TableText, true)?;
+                    self.nested(paragraph)?;
                 }
-                _ => {}
+            }
+            Control::Picture(picture) => {
+                if let Some(caption) = picture.caption.as_mut() {
+                    self.caption_paragraphs(caption, PaperRole::CaptionFigure)?;
+                }
+            }
+            Control::Generic(control) if matches!(&control.ctrl_id, b"fn  " | b"en  ") => {
+                for paragraph in control
+                    .paragraph_lists
+                    .iter_mut()
+                    .flat_map(|list| &mut list.paragraphs)
+                {
+                    self.apply(paragraph, PaperRole::Footnote, true)?;
+                    self.nested(paragraph)?;
+                }
+            }
+            Control::Generic(control) => {
+                if let Some(caption) = control.caption.as_mut() {
+                    self.caption_paragraphs(caption, PaperRole::CaptionFigure)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn caption_paragraphs(
+        &mut self,
+        caption: &mut hwp_model::Caption,
+        role: PaperRole,
+    ) -> anyhow::Result<()> {
+        if self.map.roles.contains_key(&role) {
+            for paragraph in &mut caption.paragraphs {
+                self.apply(paragraph, role, true)?;
+                self.nested(paragraph)?;
             }
         }
         Ok(())
     }
+}
+
+/// Return an explicit right-aligned tab stop at the mapped body/column width. The renderer uses
+/// explicit tab items for alignment; TAB_DEF's auto-right bit only controls the fallback grid.
+fn ensure_right_tab_stop(header: &mut DocHeader, position: i32) -> anyhow::Result<u16> {
+    synchronize_tab_tables(header)?;
+    if let Some(index) = header.tab_stops.iter().position(|definition| {
+        definition
+            .items
+            .iter()
+            .any(|item| item.pos == position && item.kind == 1)
+    }) {
+        return u16::try_from(index).context("수식 오른쪽 탭 정의가 너무 많습니다");
+    }
+
+    let index = u16::try_from(header.tab_stops.len()).context("문서 탭 정의가 너무 많습니다")?;
+    let definition = TabDef {
+        attr: 0,
+        items: vec![TabItem {
+            pos: position,
+            kind: 1,
+            fill: 0,
+        }],
+    };
+    header.tab_defs.push(encode_tab_definition(&definition)?);
+    header.tab_stops.push(definition);
+    Ok(index)
+}
+
+fn synchronize_tab_tables(header: &mut DocHeader) -> anyhow::Result<()> {
+    if header.tab_defs.is_empty() && header.tab_stops.is_empty() {
+        for attr in [0, 1, 2] {
+            let definition = TabDef {
+                attr,
+                items: Vec::new(),
+            };
+            header.tab_defs.push(encode_tab_definition(&definition)?);
+            header.tab_stops.push(definition);
+        }
+        return Ok(());
+    }
+    if header.tab_defs.is_empty() {
+        header.tab_defs = header
+            .tab_stops
+            .iter()
+            .map(encode_tab_definition)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+    } else if header.tab_stops.is_empty() {
+        header.tab_stops = header.tab_defs.iter().map(decode_tab_definition).collect();
+    }
+    while header.tab_defs.len() < header.tab_stops.len() {
+        header.tab_defs.push(encode_tab_definition(
+            &header.tab_stops[header.tab_defs.len()],
+        )?);
+    }
+    while header.tab_stops.len() < header.tab_defs.len() {
+        header.tab_stops.push(decode_tab_definition(
+            &header.tab_defs[header.tab_stops.len()],
+        ));
+    }
+    Ok(())
+}
+
+fn encode_tab_definition(definition: &TabDef) -> anyhow::Result<RawEntry> {
+    let count = u16::try_from(definition.items.len()).context("탭 위치가 너무 많습니다")?;
+    let mut data = Vec::with_capacity(8 + definition.items.len() * 8);
+    data.extend_from_slice(&definition.attr.to_le_bytes());
+    data.extend_from_slice(&count.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    for item in &definition.items {
+        data.extend_from_slice(&item.pos.to_le_bytes());
+        data.push(item.kind);
+        data.push(item.fill);
+        data.extend_from_slice(&0u16.to_le_bytes());
+    }
+    Ok(RawEntry {
+        data,
+        children: Vec::new(),
+    })
+}
+
+fn decode_tab_definition(raw: &RawEntry) -> TabDef {
+    let Some(bytes) = raw.data.get(..4) else {
+        return TabDef::default();
+    };
+    let attr = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let count = raw
+        .data
+        .get(4..6)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .unwrap_or(0);
+    let mut items = Vec::new();
+    for index in 0..usize::from(count) {
+        let start = 8 + index * 8;
+        let Some(item) = raw.data.get(start..start + 8) else {
+            break;
+        };
+        items.push(TabItem {
+            pos: i32::from_le_bytes([item[0], item[1], item[2], item[3]]),
+            kind: item[4],
+            fill: item[5],
+        });
+    }
+    TabDef { attr, items }
 }
 
 fn shape_id<T: PartialEq>(shapes: &mut Vec<T>, shape: T) -> anyhow::Result<u16> {

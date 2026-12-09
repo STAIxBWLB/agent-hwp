@@ -1,0 +1,208 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use hwp_convert::from_markdown::{
+    CaptionEnglishLayout, PaperMarkupOptions, from_paper_manuscript_blocks_report,
+};
+use hwp_model::{CaptionSide, Control, HwpChar, ctrl_char};
+
+struct TempImageDir(PathBuf);
+
+impl TempImageDir {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "agent-hwp-paper-caption-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).expect("create temporary image directory");
+        Self(path)
+    }
+
+    fn write_png(&self) {
+        let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]));
+        image.save(self.0.join("figure.png")).unwrap();
+    }
+}
+
+impl Drop for TempImageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn markup<'a>(
+    labels: &'a HashMap<String, String>,
+    placements: &'a HashMap<String, CaptionSide>,
+    number_by_section: bool,
+) -> PaperMarkupOptions<'a> {
+    PaperMarkupOptions {
+        caption_labels: labels,
+        caption_placements: placements,
+        caption_en_layout: CaptionEnglishLayout::NextLine,
+        number_by_section,
+        source_line_offset: 0,
+    }
+}
+
+fn caption_controls(
+    document: &hwp_model::Document,
+) -> (Vec<&hwp_model::Caption>, Vec<&hwp_model::Caption>) {
+    let mut figures = Vec::new();
+    let mut tables = Vec::new();
+    for control in document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+    {
+        match control {
+            Control::Picture(picture) => {
+                if let Some(caption) = &picture.caption {
+                    figures.push(caption);
+                }
+            }
+            Control::Table(table) => {
+                if let Some(caption) = &table.caption {
+                    tables.push(caption);
+                }
+            }
+            _ => {}
+        }
+    }
+    (figures, tables)
+}
+
+#[test]
+fn paper_labels_number_objects_and_replace_every_reference_with_native_captions() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "# Method {#sec:method}\n\nSee @sec:method, @fig:one, @fig:two, @fig:three, @tbl:first, @tbl:second, @eq:first, and @eq:second.\n\n![One](figure.png){#fig:one}\n\n![Two](figure.png){#fig:two}\n\n![Three](figure.png){#fig:three}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: First {#tbl:first}\n\n| Item | Value |\n| --- | --- |\n| B | 2 |\nTable: Second {#tbl:second}\n\n$$x = 1$$ {#eq:first}\n\n$$y = 2$$ {#eq:second}\n";
+    let labels = HashMap::from([
+        ("figure".to_owned(), "<Fig. {n}>".to_owned()),
+        ("table".to_owned(), "<Table {n}>".to_owned()),
+        ("equation".to_owned(), "({n})".to_owned()),
+        ("section".to_owned(), "§{n}".to_owned()),
+    ]);
+    let placements = HashMap::new();
+    let (document, warnings) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let text = document.plain_text();
+    for label in [
+        "§1",
+        "<Fig. 1>",
+        "<Fig. 2>",
+        "<Fig. 3>",
+        "<Table 1>",
+        "<Table 2>",
+        "(1)",
+        "(2)",
+    ] {
+        assert!(text.contains(label), "missing {label:?} in {text:?}");
+    }
+    assert!(!text.contains("@fig:") && !text.contains("@tbl:") && !text.contains("@eq:"));
+    assert!(!text.contains("@sec:"));
+
+    let (figures, tables) = caption_controls(&document);
+    assert_eq!(figures.len(), 3);
+    assert_eq!(tables.len(), 2);
+    assert!(
+        figures
+            .iter()
+            .all(|caption| caption.side == CaptionSide::Bottom)
+    );
+    assert!(
+        tables
+            .iter()
+            .all(|caption| caption.side == CaptionSide::Top)
+    );
+    assert!(figures.iter().enumerate().all(|(index, caption)| {
+        caption.paragraphs[0]
+            .own_text()
+            .contains(&format!("<Fig. {}>", index + 1))
+    }));
+    assert!(tables.iter().enumerate().all(|(index, caption)| {
+        caption.paragraphs[0]
+            .own_text()
+            .contains(&format!("<Table {}>", index + 1))
+    }));
+
+    let numbered = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .find(|paragraph| {
+            matches!(
+                paragraph.chars.first(),
+                Some(HwpChar::InlineCtrl {
+                    code: ctrl_char::TAB,
+                    ..
+                })
+            )
+        })
+        .expect("equation number paragraph");
+    assert!(matches!(
+        numbered.chars.first(),
+        Some(HwpChar::InlineCtrl {
+            code: ctrl_char::TAB,
+            ..
+        })
+    ));
+    assert_ne!(numbered.style.0, u16::MAX);
+    assert_eq!(numbered.own_text(), "\t(1)");
+}
+
+#[test]
+fn paper_map_overrides_caption_sides_and_section_numbering() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let labels = HashMap::from([("figure".to_owned(), "Fig. {n}".to_owned())]);
+    let placements = HashMap::from([
+        ("figure".to_owned(), CaptionSide::Top),
+        ("table".to_owned(), CaptionSide::Bottom),
+    ]);
+    let markdown = "# First {#sec:first}\n\n![One](figure.png){#fig:one}\n\n# Second {#sec:second}\n\n![Two](figure.png){#fig:two}\n";
+    let (document, _) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, true),
+    )
+    .unwrap();
+    let (figures, _) = caption_controls(&document);
+    assert_eq!(figures.len(), 2);
+    assert_eq!(figures[0].side, CaptionSide::Top);
+    assert_eq!(figures[1].side, CaptionSide::Top);
+    let text = document.plain_text();
+    assert!(text.contains("Fig. 1-1"), "{text:?}");
+    assert!(text.contains("Fig. 2-1"), "{text:?}");
+}
+
+#[test]
+fn undefined_paper_reference_reports_the_original_source_line() {
+    let labels = HashMap::new();
+    let placements = HashMap::new();
+    let error = from_paper_manuscript_blocks_report(
+        "First paragraph.\n\n@fig:missing\n",
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap_err();
+    assert!(error.contains("fig:missing"), "{error}");
+    assert!(error.contains("line 3"), "{error}");
+}

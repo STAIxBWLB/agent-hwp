@@ -130,6 +130,38 @@ or other scripts use glyph wrapping, as do cells, captions and text boxes.
 A word longer than an empty line still wraps within the word. Existing
 usable line caches retain their stored breaks.
 
+## Build a paper from Markdown
+
+`ahwp paper build` reads a manuscript with YAML front matter and a reviewed `paper-map-v1` file.
+The Markdown subset assigns build-time numbers to figures, tables, equations and labeled headings,
+then replaces `@fig:`, `@tbl:`, `@eq:` and `@sec:` references with the displayed label text.
+
+```sh
+ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
+```
+
+```markdown
+# Method {#sec:method}
+
+See @sec:method, @fig:architecture and @eq:energy.
+
+![Architecture](architecture.png){#fig:architecture caption_en="Architecture"}
+
+$$E = mc^2$$ {#eq:energy}
+
+| Item | Value |
+| --- | --- |
+| A | 1 |
+Table: Results {#tbl:results caption_en="Results"}
+```
+
+Numbers are text in the output. Captions are native IR captions (tables above and figures below by
+default); `caption_label`, `caption_placement`, and `caption_en_layout` in the paper map can change
+the labels and layout. `number_by_section` restarts object counters under each top-level heading.
+Equation numbers are separate paragraphs with a leading tab, using the mapped equation style. An
+undefined reference stops the build and reports the label and its source line. Native auto-numbering
+and `%xrf` fields are not emitted.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.
