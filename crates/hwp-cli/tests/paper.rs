@@ -198,6 +198,99 @@ fn paper_inspect_maps_journal_styles_and_binds_both_outputs() {
 }
 
 #[test]
+fn paper_inspect_takes_caption_labels_and_sides_from_template_samples() {
+    let mut document = sample_template();
+    let initial = paper_map::inspect(&document, "0".repeat(64));
+    let figure_style = initial.roles[&PaperRole::CaptionFigure].style.id as u16;
+    let table_style = initial.roles[&PaperRole::CaptionTable].style.id as u16;
+    document.sections[0].paragraphs[figure_style as usize]
+        .chars
+        .clear();
+    document.sections[0].paragraphs[table_style as usize]
+        .chars
+        .clear();
+    let caption_paragraph = |text: &str, style| Paragraph {
+        chars: text
+            .chars()
+            .map(HwpChar::Text)
+            .chain(std::iter::once(HwpChar::CharCtrl(13)))
+            .collect(),
+        style,
+        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+        ..Paragraph::default()
+    };
+    let figure_caption = hwp_model::Caption {
+        side: hwp_model::CaptionSide::Top,
+        direction: hwp_model::CaptionDirection::Horizontal,
+        gap: 0,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![caption_paragraph(
+            "<Figure 7> sample caption",
+            hwp_model::StyleId(figure_style),
+        )],
+    };
+    let table_caption = hwp_model::Caption {
+        side: hwp_model::CaptionSide::Bottom,
+        direction: hwp_model::CaptionDirection::Horizontal,
+        gap: 0,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![caption_paragraph(
+            "<Table 4> sample caption",
+            hwp_model::StyleId(table_style),
+        )],
+    };
+    let table_document = hwp_convert::from_markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+    let mut table = table_document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table.clone()),
+            _ => None,
+        })
+        .expect("synthetic markdown table");
+    table.caption = Some(table_caption);
+
+    let mut sample = Paragraph::default();
+    sample.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"gso ",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: Some(figure_caption),
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+    sample.controls.push(Control::Table(table));
+    document.sections[0].paragraphs.push(sample);
+
+    let map = paper_map::inspect(&document, "0".repeat(64));
+    assert_eq!(
+        map.caption_label[&paper_map::PaperCaptionRole::Figure],
+        "<Figure {n}>"
+    );
+    assert_eq!(
+        map.caption_label[&paper_map::PaperCaptionRole::Table],
+        "<Table {n}>"
+    );
+    assert_eq!(
+        map.caption_placement[&paper_map::PaperCaptionPlacementRole::Figure],
+        paper_map::PaperCaptionSide::Top
+    );
+    assert_eq!(
+        map.caption_placement[&paper_map::PaperCaptionPlacementRole::Table],
+        paper_map::PaperCaptionSide::Bottom
+    );
+}
+
+#[test]
 fn paper_inspect_maps_the_hancom_saved_journal_sample() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
@@ -1628,6 +1721,462 @@ fn paper_build_publishes_both_variants_on_the_journal_template() {
             );
         }
     }
+}
+
+#[test]
+fn paper_build_reports_undefined_reference_line_in_the_original_manuscript() {
+    let template = temp_path::TempPath::new("ahwp-paper-captions", "template.hwp");
+    hwp5::write::write_document(&sample_template(), &template, &Default::default()).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-paper-captions", "map.json");
+    assert!(run_inspect(&template, Some(&map_path)).status.success());
+    let manuscript = temp_path::TempPath::new("ahwp-paper-captions", "missing-ref.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Caption test\nauthors:\n  - name: Test Author\n---\nParagraph one.\n\n@fig:missing.\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-captions", "missing-ref.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("fig:missing"), "{stderr}");
+    assert!(stderr.contains("source line 8"), "{stderr}");
+    assert!(
+        stderr.contains("define it with {#fig:missing} on a figure, table, equation or heading"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("correct the reference"), "{stderr}");
+    assert!(
+        !output.exists(),
+        "undefined references must stop publication"
+    );
+}
+
+#[test]
+fn paper_build_keeps_tab_indented_code_in_the_body_role() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let map_path = temp_path::TempPath::new("ahwp-paper-captions", "tab-code-map.json");
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
+    map.roles.remove(&PaperRole::Equation);
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-captions", "tab-code.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Tab code\nauthors:\n  - name: Test Author\n---\n```make\n\tbuild:\n\t\techo ok\n```\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-captions", "tab-code.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .args(["--variant", "final", "-o"])
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let document = hwp5::read_document(&output).unwrap().document;
+    assert!(document.plain_text().contains("build:"));
+}
+
+#[test]
+fn native_captions_survive_hwp_hwpx_hwp_conversion() {
+    let directory = temp_path::TempPath::new("ahwp-paper-captions", "roundtrip-assets");
+    std::fs::create_dir(&*directory).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 128, 255, 255]))
+        .save(directory.join("figure.png"))
+        .unwrap();
+    let markdown = "![Figure caption](figure.png){#fig:one}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Table caption {#tbl:one}\n";
+    let labels = std::collections::HashMap::from([
+        ("figure".to_owned(), "<Fig. {n}>".to_owned()),
+        ("table".to_owned(), "<Table {n}>".to_owned()),
+    ]);
+    let placements = std::collections::HashMap::new();
+    let (document, warnings, equation_numbers) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&directory),
+                ..Default::default()
+            },
+            &hwp_convert::from_markdown::PaperMarkupOptions {
+                caption_labels: &labels,
+                caption_placements: &placements,
+                caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
+                number_by_section: false,
+                section_numbering: None,
+                source_line_offset: 0,
+            },
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+
+    let hwp = temp_path::TempPath::new("ahwp-paper-captions", "caption-source.hwp");
+    hwp5::write::write_document(&document, &hwp, &Default::default()).unwrap();
+    let read_hwp = hwp5::read_document(&hwp).unwrap().document;
+    let hwpx = temp_path::TempPath::new("ahwp-paper-captions", "caption-roundtrip.hwpx");
+    hwpx::write_document(&read_hwp, &hwpx).unwrap();
+    let read_hwpx = hwpx::read_document(&hwpx).unwrap().document;
+    let final_hwp = temp_path::TempPath::new("ahwp-paper-captions", "caption-final.hwp");
+    hwp5::write::write_document(&read_hwpx, &final_hwp, &Default::default()).unwrap();
+    let final_document = hwp5::read_document(&final_hwp).unwrap().document;
+
+    let mut picture_caption = None;
+    let mut table_caption = None;
+    for control in final_document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+    {
+        match control {
+            Control::Picture(picture) => picture_caption = picture.caption.as_ref(),
+            Control::Table(table) => table_caption = table.caption.as_ref(),
+            _ => {}
+        }
+    }
+    let picture_caption = picture_caption.expect("figure caption survives");
+    assert_eq!(picture_caption.side, hwp_model::CaptionSide::Bottom);
+    assert!(
+        picture_caption.paragraphs[0]
+            .own_text()
+            .contains("<Fig. 1> Figure caption")
+    );
+    let table_caption = table_caption.expect("table caption survives");
+    assert_eq!(table_caption.side, hwp_model::CaptionSide::Top);
+    assert!(
+        table_caption.paragraphs[0]
+            .own_text()
+            .contains("<Table 1> Table caption")
+    );
+}
+
+#[test]
+fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
+    use hwp_cli::paper_map::{
+        CaptionEnglishLayout, PaperCaptionPlacementRole, PaperCaptionRole, PaperCaptionSide,
+    };
+
+    let template = temp_path::TempPath::new("ahwp-paper-captions", "mapped-template.hwp");
+    let mut template_document = sample_template();
+    let title_sample = &mut template_document.sections[0].paragraphs[0];
+    let mut layout_sample = title_sample.clone();
+    let layout_style_id = u16::try_from(template_document.header.styles.len()).unwrap();
+    let layout_char_shape = title_sample
+        .char_shape_runs
+        .first()
+        .map(|(_, shape)| *shape)
+        .unwrap_or_default();
+    template_document.header.styles.push(hwp_model::Style {
+        name: "Template layout".into(),
+        para_shape: title_sample.para_shape,
+        char_shape: layout_char_shape,
+        ..Default::default()
+    });
+    layout_sample.style = hwp_model::StyleId(layout_style_id);
+    layout_sample.controls = std::mem::take(&mut title_sample.controls);
+    layout_sample.chars = title_sample
+        .chars
+        .iter()
+        .filter(|character| matches!(character, HwpChar::ExtCtrl { .. }))
+        .cloned()
+        .chain(std::iter::once(HwpChar::CharCtrl(13)))
+        .collect();
+    layout_sample.char_shape_runs = vec![(0, layout_char_shape)];
+    layout_sample.line_segs.clear();
+    title_sample
+        .chars
+        .retain(|character| !matches!(character, HwpChar::ExtCtrl { .. }));
+    title_sample.line_segs.clear();
+    template_document.sections[0]
+        .paragraphs
+        .insert(0, layout_sample);
+    hwp5::write::write_document(&template_document, &template, &Default::default()).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-paper-captions", "mapped-map.json");
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
+    map.caption_label
+        .insert(PaperCaptionRole::Figure, "[Figure {n}]".into());
+    map.caption_label
+        .insert(PaperCaptionRole::Table, "<Data {n}>".into());
+    map.caption_placement
+        .insert(PaperCaptionPlacementRole::Figure, PaperCaptionSide::Top);
+    map.caption_placement
+        .insert(PaperCaptionPlacementRole::Table, PaperCaptionSide::Bottom);
+    map.caption_en_layout = CaptionEnglishLayout::SameLineBrackets;
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let directory = temp_path::TempPath::new("ahwp-paper-captions", "mapped-assets");
+    std::fs::create_dir(&*directory).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(directory.join("figure.png"))
+        .unwrap();
+    let manuscript = directory.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Caption test\nauthors:\n  - name: Test Author\n---\n# Methods {#sec:methods}\n\n![Map figure](figure.png){#fig:map caption_en=\"Mapped figure\"}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Map table {#tbl:map caption_en=\"Mapped table\"}\n\n$$x = 1$$ {#eq:energy}\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-captions", "mapped-built.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let document = hwp5::read_document(&output).unwrap().document;
+    let mut figure_caption = None;
+    let mut table_caption = None;
+    for control in document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+    {
+        match control {
+            Control::Picture(picture) => figure_caption = picture.caption.as_ref(),
+            Control::Table(table) => table_caption = table.caption.as_ref(),
+            _ => {}
+        }
+    }
+    let figure_caption = figure_caption.expect("figure caption");
+    assert_eq!(figure_caption.side, hwp_model::CaptionSide::Top);
+    assert!(
+        figure_caption.paragraphs[0]
+            .own_text()
+            .contains("[Figure 1] Map figure [Mapped figure]")
+    );
+    let table_caption = table_caption.expect("table caption");
+    assert_eq!(table_caption.side, hwp_model::CaptionSide::Bottom);
+    assert!(
+        table_caption.paragraphs[0]
+            .own_text()
+            .contains("<Data 1> Map table [Mapped table]")
+    );
+
+    let (equation_index, equation) = document.sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find(|(_, paragraph)| {
+            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
+        })
+        .expect("numbered equation paragraph");
+    let paragraph_shape = &document.header.para_shapes[equation.para_shape.0 as usize];
+    let tab_definition = &document.header.tab_stops[paragraph_shape.tab_def_id as usize];
+    assert!(
+        tab_definition
+            .items
+            .iter()
+            .any(|item| item.kind == 1 && item.pos > 0),
+        "{tab_definition:?}"
+    );
+
+    let layout_path = temp_path::TempPath::new("ahwp-paper-captions", "equation-layout.json");
+    let raster = temp_path::TempPath::new("ahwp-paper-captions", "equation-render.png");
+    let rendered = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["render"])
+        .arg(&*output)
+        .arg("-o")
+        .arg(&*raster)
+        .arg("--layout-json")
+        .arg(&*layout_path)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let layout: Value = serde_json::from_slice(&std::fs::read(&layout_path).unwrap()).unwrap();
+    let id = hwp_convert::paragraph_id(
+        &hwp_convert::SegmentPath {
+            section: 0,
+            indices: vec![equation_index],
+        },
+        equation,
+    );
+    let pages = layout["pages"].as_array().unwrap();
+    let equation_row = pages
+        .iter()
+        .flat_map(|page| page["rows"].as_array().unwrap())
+        .find(|row| row["id"] == id)
+        .expect("equation paragraph layout row");
+    let box_x1 = equation_row["box"]["x1"].as_f64().expect("equation box");
+    let section = map
+        .sections
+        .iter()
+        .find(|section| section.section == 0)
+        .unwrap();
+    let page = section.page.unwrap();
+    let body_width = page.width.0 - page.margin_left.0 - page.margin_right.0 - page.gutter.0;
+    let column = section
+        .columns
+        .iter()
+        .rfind(|column| column.paragraph <= equation_index);
+    let expected_column_width = column.map_or(body_width, |column| {
+        let definition = &column.definition;
+        let count = i32::from(definition.count).max(1);
+        if definition.same_width {
+            (body_width - definition.gap * (count - 1)) / count
+        } else {
+            *definition.widths.iter().min().unwrap()
+        }
+    });
+    let expected_right_edge = (page.margin_left.0 + expected_column_width) as f64 / 100.0;
+    assert!(
+        (box_x1 - expected_right_edge).abs() < 1.0,
+        "equation number should land at the mapped column's right edge: x1={box_x1}, expected={expected_right_edge}, row={equation_row}"
+    );
+}
+
+#[test]
+fn paper_build_section_references_match_template_heading_numbers() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let source = samples.join("journal-manuscript.md");
+    let mut markdown = std::fs::read_to_string(source).unwrap();
+    markdown = markdown
+        .replace("# 관측 개요", "# 관측 개요 {#sec:introduction}")
+        .replace("## 관측 방법", "## 관측 방법 {#sec:method}");
+    markdown.push_str("\nSee @sec:introduction and @sec:method.\n");
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "section-refs.md");
+    std::fs::write(&manuscript, markdown).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "section-refs-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let output = temp_path::TempPath::new("ahwp-paper-build", "section-refs.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let document = hwp5::read_document(&output).unwrap().document;
+    let paragraphs = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .collect::<Vec<_>>();
+    let heading_text = |role, title: &str| {
+        paragraphs
+            .iter()
+            .find(|paragraph| {
+                paragraph.style.0 == map.roles[&role].style.id as u16
+                    && paragraph.own_text().contains(title)
+            })
+            .unwrap()
+            .own_text()
+    };
+    let reference_value = |heading: &str, title: &str| {
+        let first = heading.split_whitespace().next().unwrap_or_default();
+        if first.bytes().any(|byte| byte.is_ascii_digit()) {
+            first.to_owned()
+        } else {
+            title.to_owned()
+        }
+    };
+    let introduction = heading_text(PaperRole::Heading1, "관측 개요");
+    let method = heading_text(PaperRole::Heading2, "관측 방법");
+    let expected = format!(
+        "See {} and {}.",
+        reference_value(&introduction, "관측 개요"),
+        reference_value(&method, "관측 방법")
+    );
+    assert!(
+        paragraphs
+            .iter()
+            .any(|paragraph| paragraph.own_text().contains(&expected)),
+        "expected {expected:?} in {:?}",
+        paragraphs
+            .iter()
+            .map(|paragraph| paragraph.own_text())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn paper_build_keeps_tabbed_code_in_the_body_role() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Tabbed code\n---\n\n```makefile\n\tcompile:\n\t\tcc file.c\n```\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let document = hwp5::read_document(&output).unwrap().document;
+    let code = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .find(|paragraph| {
+            paragraph.own_text().contains("compile:") && paragraph.own_text().contains("cc file.c")
+        })
+        .expect("tabbed code paragraph");
+    assert_eq!(
+        code.style.0,
+        map.roles[&PaperRole::Body].style.id as u16,
+        "a TAB control from code must not select the equation role"
+    );
 }
 
 #[test]

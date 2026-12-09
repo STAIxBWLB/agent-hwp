@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::template_spec::sha256_hex;
-use hwp_model::{ColumnDef, Control, Document, Metadata, PageDef, Paragraph, Style};
+use hwp_model::{
+    Caption, CaptionSide as ModelCaptionSide, ColumnDef, Control, Document, HwpChar, Metadata,
+    PageDef, Paragraph, Style,
+};
 use serde::{Deserialize, Serialize};
 
 macro_rules! paper_roles {
@@ -160,6 +163,70 @@ pub enum PaperMapContract {
     V1,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperCaptionRole {
+    Figure,
+    Table,
+    Equation,
+    Section,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperCaptionPlacementRole {
+    Figure,
+    Table,
+}
+
+impl PaperCaptionRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Figure => "figure",
+            Self::Table => "table",
+            Self::Equation => "equation",
+            Self::Section => "section",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionEnglishLayout {
+    SameLineBrackets,
+    #[default]
+    NextLine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperCaptionSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl PaperCaptionSide {
+    pub const fn from_model(side: ModelCaptionSide) -> Self {
+        match side {
+            ModelCaptionSide::Left => Self::Left,
+            ModelCaptionSide::Right => Self::Right,
+            ModelCaptionSide::Top => Self::Top,
+            ModelCaptionSide::Bottom => Self::Bottom,
+        }
+    }
+
+    pub const fn model(self) -> ModelCaptionSide {
+        match self {
+            Self::Left => ModelCaptionSide::Left,
+            Self::Right => ModelCaptionSide::Right,
+            Self::Top => ModelCaptionSide::Top,
+            Self::Bottom => ModelCaptionSide::Bottom,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaperMap {
@@ -172,6 +239,14 @@ pub struct PaperMap {
     pub sample_body: Option<BodyRange>,
     pub header_footer_slots: Vec<FurnitureSlot>,
     pub summary: Metadata,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub caption_label: BTreeMap<PaperCaptionRole, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub caption_placement: BTreeMap<PaperCaptionPlacementRole, PaperCaptionSide>,
+    #[serde(default)]
+    pub caption_en_layout: CaptionEnglishLayout,
+    #[serde(default)]
+    pub number_by_section: bool,
 }
 
 impl PaperMap {
@@ -296,6 +371,8 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
         .collect();
     let sample_body = find_body(doc, &roles);
     let (sections, header_footer_slots) = inspect_sections(doc);
+    let caption_label = default_caption_labels(doc, &roles);
+    let caption_placement = default_caption_placements(doc, &roles);
     PaperMap {
         contract: PaperMapContract::V1,
         template_sha256,
@@ -306,7 +383,197 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
         sample_body,
         header_footer_slots,
         summary: doc.metadata.clone(),
+        caption_label,
+        caption_placement,
+        caption_en_layout: CaptionEnglishLayout::NextLine,
+        number_by_section: false,
     }
+}
+
+fn default_caption_labels(
+    document: &Document,
+    roles: &BTreeMap<PaperRole, RoleProposal>,
+) -> BTreeMap<PaperCaptionRole, String> {
+    let mut labels = BTreeMap::new();
+    for (caption_role, paper_role, fallback) in [
+        (
+            PaperCaptionRole::Figure,
+            PaperRole::CaptionFigure,
+            "<Fig. {n}>",
+        ),
+        (
+            PaperCaptionRole::Table,
+            PaperRole::CaptionTable,
+            "<Table {n}>",
+        ),
+        (
+            PaperCaptionRole::Equation,
+            PaperRole::CaptionEquation,
+            "({n})",
+        ),
+    ] {
+        let sample = roles
+            .get(&paper_role)
+            .and_then(|proposal| sample_text_for_style(document, proposal.style.id));
+        let label = sample
+            .as_deref()
+            .and_then(label_template_from_sample)
+            .unwrap_or_else(|| fallback.to_owned());
+        labels.insert(caption_role, label);
+    }
+    labels.insert(PaperCaptionRole::Section, "{n}".to_owned());
+    labels
+}
+
+fn default_caption_placements(
+    document: &Document,
+    roles: &BTreeMap<PaperRole, RoleProposal>,
+) -> BTreeMap<PaperCaptionPlacementRole, PaperCaptionSide> {
+    let figure = roles
+        .get(&PaperRole::CaptionFigure)
+        .and_then(|proposal| caption_side_for_style(document, proposal.style.id))
+        .map(PaperCaptionSide::from_model)
+        .unwrap_or(PaperCaptionSide::Bottom);
+    let table = roles
+        .get(&PaperRole::CaptionTable)
+        .and_then(|proposal| caption_side_for_style(document, proposal.style.id))
+        .map(PaperCaptionSide::from_model)
+        .unwrap_or(PaperCaptionSide::Top);
+    BTreeMap::from([
+        (PaperCaptionPlacementRole::Figure, figure),
+        (PaperCaptionPlacementRole::Table, table),
+    ])
+}
+
+fn caption_side_for_style(document: &Document, style_id: usize) -> Option<ModelCaptionSide> {
+    fn matching_caption_side(
+        caption: Option<&Caption>,
+        style_id: usize,
+    ) -> Option<ModelCaptionSide> {
+        caption
+            .filter(|caption| {
+                caption
+                    .paragraphs
+                    .iter()
+                    .any(|paragraph| paragraph.style.0 as usize == style_id)
+            })
+            .map(|caption| caption.side)
+    }
+
+    fn paragraph_side(paragraph: &Paragraph, style_id: usize) -> Option<ModelCaptionSide> {
+        for control in &paragraph.controls {
+            let side = match control {
+                Control::Table(table) => matching_caption_side(table.caption.as_ref(), style_id)
+                    .or_else(|| {
+                        table
+                            .cells
+                            .iter()
+                            .flat_map(|cell| &cell.paragraphs)
+                            .find_map(|child| paragraph_side(child, style_id))
+                    }),
+                Control::Picture(picture) => {
+                    matching_caption_side(picture.caption.as_ref(), style_id)
+                }
+                Control::Generic(generic) => {
+                    matching_caption_side(generic.caption.as_ref(), style_id).or_else(|| {
+                        generic
+                            .paragraph_lists
+                            .iter()
+                            .flat_map(|list| &list.paragraphs)
+                            .find_map(|child| paragraph_side(child, style_id))
+                    })
+                }
+                _ => None,
+            };
+            if side.is_some() {
+                return side;
+            }
+        }
+        None
+    }
+
+    document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .find_map(|paragraph| paragraph_side(paragraph, style_id))
+}
+
+fn label_template_from_sample(sample: &str) -> Option<String> {
+    let start = sample.find(|c: char| c.is_ascii_digit())?;
+    let end = sample[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|offset| start + offset)
+        .unwrap_or(sample.len());
+    let prefix = &sample[..start];
+    if prefix.trim().is_empty() {
+        return None;
+    }
+    let suffix = sample[end..]
+        .chars()
+        .take_while(|c| matches!(c, '>' | ')' | ']' | '.' | ':' | '、'))
+        .collect::<String>();
+    Some(format!("{prefix}{{n}}{suffix}"))
+}
+
+fn sample_text_for_style(document: &Document, style_id: usize) -> Option<String> {
+    fn paragraph_sample(paragraph: &Paragraph, style_id: usize) -> Option<String> {
+        if paragraph.style.0 as usize == style_id {
+            let text = paragraph
+                .chars
+                .iter()
+                .filter_map(|character| match character {
+                    HwpChar::Text(c) => Some(*c),
+                    _ => None,
+                })
+                .collect::<String>();
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+        for control in &paragraph.controls {
+            let captions: &[Caption] = match control {
+                Control::Table(table) => table.caption.as_slice(),
+                Control::Picture(picture) => picture.caption.as_slice(),
+                Control::Generic(generic) => generic.caption.as_slice(),
+                _ => &[],
+            };
+            for caption in captions {
+                for child in &caption.paragraphs {
+                    if let Some(text) = paragraph_sample(child, style_id) {
+                        return Some(text);
+                    }
+                }
+            }
+            match control {
+                Control::Table(table) => {
+                    for child in table.cells.iter().flat_map(|cell| &cell.paragraphs) {
+                        if let Some(text) = paragraph_sample(child, style_id) {
+                            return Some(text);
+                        }
+                    }
+                }
+                Control::Generic(generic) => {
+                    for child in generic
+                        .paragraph_lists
+                        .iter()
+                        .flat_map(|list| &list.paragraphs)
+                    {
+                        if let Some(text) = paragraph_sample(child, style_id) {
+                            return Some(text);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .find_map(|paragraph| paragraph_sample(paragraph, style_id))
 }
 
 fn identify(style: &Style) -> Option<(PaperRole, Confidence, NameEvidence)> {
@@ -447,4 +714,22 @@ fn inspect_sections(doc: &Document) -> (Vec<PaperSection>, Vec<FurnitureSlot>) {
         });
     }
     (sections, slots)
+}
+
+#[cfg(test)]
+mod caption_label_template_tests {
+    use super::label_template_from_sample;
+
+    #[test]
+    fn label_template_preserves_the_sample_separator() {
+        assert_eq!(label_template_from_sample("(1)"), Some("({n})".to_owned()));
+        assert_eq!(
+            label_template_from_sample("Fig. 1"),
+            Some("Fig. {n}".to_owned())
+        );
+        assert_eq!(
+            label_template_from_sample("<Figure 7>"),
+            Some("<Figure {n}>".to_owned())
+        );
+    }
 }

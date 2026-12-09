@@ -288,6 +288,10 @@ pub enum BlockSpec {
     Table {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width_mm: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<CaptionSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         columns: Vec<TableColumnSpec>,
         rows: Vec<TableRowSpec>,
     },
@@ -300,6 +304,10 @@ pub enum BlockSpec {
         alt: Option<String>,
         #[serde(default)]
         placement: ImagePlacement,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<CaptionSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     Chart {
         width_mm: f32,
@@ -323,6 +331,14 @@ pub enum BlockSpec {
     Break {
         kind: BreakKind,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionSpec {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_en: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1157,9 +1173,23 @@ impl Validator<'_> {
                 }
                 BlockSpec::Table {
                     width_mm,
+                    caption,
+                    id,
                     columns,
                     rows,
                 } => {
+                    if let Some(caption) = caption {
+                        self.validate_caption(caption, &format!("{block_path}.caption"));
+                    }
+                    if let Some(id) = id
+                        && (id.is_empty() || id.chars().count() > MAX_NAME_CHARS)
+                    {
+                        self.issue(
+                            "range",
+                            format!("{block_path}.id"),
+                            format!("id must contain 1..={MAX_NAME_CHARS} characters"),
+                        );
+                    }
                     self.validate_table(
                         *width_mm,
                         columns,
@@ -1174,8 +1204,22 @@ impl Validator<'_> {
                     width_mm,
                     height_mm,
                     alt,
+                    caption,
+                    id,
                     ..
                 } => {
+                    if let Some(caption) = caption {
+                        self.validate_caption(caption, &format!("{block_path}.caption"));
+                    }
+                    if let Some(id) = id
+                        && (id.is_empty() || id.chars().count() > MAX_NAME_CHARS)
+                    {
+                        self.issue(
+                            "range",
+                            format!("{block_path}.id"),
+                            format!("id must contain 1..={MAX_NAME_CHARS} characters"),
+                        );
+                    }
                     self.validate_positive_dimension(*width_mm, &format!("{block_path}.width_mm"));
                     if *width_mm > body_width_mm {
                         self.overflow(
@@ -1659,6 +1703,32 @@ impl Validator<'_> {
                 "invalid_dimension",
                 path,
                 "dimension must be finite and within 0.01..=2000 mm",
+            );
+        }
+    }
+
+    fn validate_caption(&mut self, caption: &CaptionSpec, path: &str) {
+        if caption.text.trim().is_empty() {
+            self.issue(
+                "required",
+                format!("{path}.text"),
+                "caption text must not be empty",
+            );
+        }
+        if caption.text.chars().count() > MAX_SHORT_TEXT_CHARS {
+            self.issue(
+                "range",
+                format!("{path}.text"),
+                format!("caption text exceeds {MAX_SHORT_TEXT_CHARS} characters"),
+            );
+        }
+        if let Some(english) = &caption.caption_en
+            && (english.trim().is_empty() || english.chars().count() > MAX_SHORT_TEXT_CHARS)
+        {
+            self.issue(
+                "range",
+                format!("{path}.caption_en"),
+                format!("English caption must contain 1..={MAX_SHORT_TEXT_CHARS} characters"),
             );
         }
     }
@@ -2163,14 +2233,26 @@ impl<'a> BlockCompiler<'a> {
             )?]),
             BlockSpec::Table {
                 width_mm,
+                caption,
                 columns,
                 rows,
-            } => Ok(vec![self.compile_table(*width_mm, columns, rows, path)?]),
+                ..
+            } => {
+                let mut paragraph = self.compile_table(*width_mm, columns, rows, path)?;
+                if let Some(caption) = caption
+                    && let Some(hwp_model::Control::Table(table)) = paragraph.controls.first_mut()
+                {
+                    table.caption =
+                        Some(document_spec_caption(caption, hwp_model::CaptionSide::Top));
+                }
+                Ok(vec![paragraph])
+            }
             BlockSpec::Image {
                 path: asset,
                 width_mm,
                 height_mm,
                 placement,
+                caption,
                 ..
             } => {
                 let mut paragraph = self.empty_paragraph();
@@ -2182,6 +2264,15 @@ impl<'a> BlockCompiler<'a> {
                     *placement == ImagePlacement::Inline,
                     path,
                 )?;
+                if let Some(caption) = caption
+                    && let Some(hwp_model::Control::Picture(picture)) =
+                        paragraph.controls.first_mut()
+                {
+                    picture.caption = Some(document_spec_caption(
+                        caption,
+                        hwp_model::CaptionSide::Bottom,
+                    ));
+                }
                 Ok(vec![paragraph])
             }
             BlockSpec::Chart {
@@ -3203,6 +3294,40 @@ fn generic_control(ctrl_id: [u8; 4], data: Vec<u8>) -> hwp_model::Control {
     })
 }
 
+fn document_spec_caption(
+    caption: &CaptionSpec,
+    side: hwp_model::CaptionSide,
+) -> hwp_model::Caption {
+    let mut paragraphs = vec![caption_text_paragraph(&caption.text)];
+    if let Some(english) = caption
+        .caption_en
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        paragraphs.push(caption_text_paragraph(english));
+    }
+    hwp_model::Caption {
+        side,
+        direction: hwp_model::CaptionDirection::Horizontal,
+        gap: 0,
+        width: None,
+        last_width: 0,
+        paragraphs,
+    }
+}
+
+fn caption_text_paragraph(text: &str) -> hwp_model::Paragraph {
+    hwp_model::Paragraph {
+        chars: text
+            .chars()
+            .map(hwp_model::HwpChar::Text)
+            .chain(std::iter::once(hwp_model::HwpChar::CharCtrl(13)))
+            .collect(),
+        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+        ..hwp_model::Paragraph::default()
+    }
+}
+
 fn append_control(
     paragraph: &mut hwp_model::Paragraph,
     code: u16,
@@ -3410,6 +3535,8 @@ mod tests {
     fn one_cell_table(text: &str) -> BlockSpec {
         BlockSpec::Table {
             width_mm: None,
+            caption: None,
+            id: None,
             columns: vec![TableColumnSpec { width_mm: 30.0 }],
             rows: vec![TableRowSpec {
                 cells: vec![TableCellSpec {
@@ -3419,6 +3546,115 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn legacy_v1_spec_without_caption_fields_still_validates_and_builds() {
+        let legacy = r#"{
+          "version":"1.0",
+          "sections":[{
+            "blocks":[
+              {
+                "type":"table",
+                "columns":[{"width_mm":30}],
+                "rows":[{"cells":[{"blocks":[
+                  {"type":"paragraph","runs":[{"type":"text","text":"Legacy table"}]}
+                ]}]}]
+              },
+              {"type":"image","path":"legacy.gif","width_mm":10,"placement":"inline"}
+            ]
+          }]
+        }"#;
+        let root = std::env::temp_dir().join(format!(
+            "hwp-document-spec-legacy-caption-fields-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("legacy.gif"), b"GIF89a\x01\x00\x01\x00").unwrap();
+        let value: serde_json::Value = serde_json::from_str(legacy).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../schemas/document-spec-v1.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(
+            validator.is_valid(&value),
+            "{:?}",
+            validator.iter_errors(&value).collect::<Vec<_>>()
+        );
+
+        let spec = parse_spec(legacy, SpecInputFormat::Json).expect("legacy v1 parses");
+        validate_spec(&spec, &root).expect("legacy v1 validates");
+        let compiled = compile_spec(&spec, &root, &root.join("legacy.hwpx"), true, false, &[])
+            .expect("legacy v1 builds without new caption fields");
+        assert_eq!(compiled.report.tables, 1);
+        assert_eq!(compiled.report.images, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn document_spec_table_and_image_blocks_compile_native_captions() {
+        let root =
+            std::env::temp_dir().join(format!("hwp-document-spec-caption-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("figure.gif"), b"GIF89a\x01\x00\x01\x00").unwrap();
+        let mut compiler =
+            BlockCompiler::over_document(existing_document(), BlockDefaults::COMPOSE, &root, &[]);
+        let table = BlockSpec::Table {
+            width_mm: None,
+            caption: Some(CaptionSpec {
+                text: "Table caption".into(),
+                caption_en: Some("English table caption".into()),
+            }),
+            id: Some("table-result".into()),
+            columns: vec![TableColumnSpec { width_mm: 30.0 }],
+            rows: vec![TableRowSpec {
+                cells: vec![TableCellSpec {
+                    col_span: 1,
+                    row_span: 1,
+                    blocks: vec![text_paragraph(None, "Cell")],
+                }],
+            }],
+        };
+        let paragraphs = compiler
+            .compile_block(&table, "$.sections[0].blocks[0]")
+            .unwrap();
+        let hwp_model::Control::Table(table) = &paragraphs[0].controls[0] else {
+            panic!("expected table control");
+        };
+        let caption = table.caption.as_ref().expect("native table caption");
+        assert_eq!(caption.side, hwp_model::CaptionSide::Top);
+        assert_eq!(caption.paragraphs[0].own_text(), "Table caption");
+        assert_eq!(caption.paragraphs[1].own_text(), "English table caption");
+
+        let image = BlockSpec::Image {
+            path: PathBuf::from("figure.gif"),
+            width_mm: 10.0,
+            height_mm: None,
+            alt: None,
+            placement: ImagePlacement::Inline,
+            caption: Some(CaptionSpec {
+                text: "Figure caption".into(),
+                caption_en: Some("English figure caption".into()),
+            }),
+            id: Some("figure-result".into()),
+        };
+        let paragraphs = compiler
+            .compile_block(&image, "$.sections[0].blocks[1]")
+            .unwrap();
+        let picture = paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Picture(picture) => Some(picture),
+                _ => None,
+            })
+            .expect("picture control");
+        let caption = picture.caption.as_ref().expect("native picture caption");
+        assert_eq!(caption.side, hwp_model::CaptionSide::Bottom);
+        assert_eq!(caption.paragraphs[0].own_text(), "Figure caption");
+        assert_eq!(caption.paragraphs[1].own_text(), "English figure caption");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3580,6 +3816,8 @@ mod tests {
 
         let empty_cell_table = BlockSpec::Table {
             width_mm: None,
+            caption: None,
+            id: None,
             columns: vec![TableColumnSpec { width_mm: 30.0 }],
             rows: vec![TableRowSpec {
                 cells: vec![TableCellSpec {
@@ -3600,6 +3838,8 @@ mod tests {
                     height_mm: Some(10.0),
                     alt: None,
                     placement: ImagePlacement::Inline,
+                    caption: None,
+                    id: None,
                 },
             ),
             (
@@ -3885,6 +4125,8 @@ sections:
         let mut spec = minimal_spec();
         spec.sections[0].blocks = vec![BlockSpec::Table {
             width_mm: None,
+            caption: None,
+            id: None,
             columns: vec![TableColumnSpec { width_mm: 1.0 }; 101],
             rows: vec![TableRowSpec { cells: Vec::new() }; 1001],
         }];
@@ -3902,6 +4144,8 @@ sections:
         let mut spec = minimal_spec();
         spec.sections[0].blocks = vec![BlockSpec::Table {
             width_mm: Some(50.0),
+            caption: None,
+            id: None,
             columns: vec![
                 TableColumnSpec { width_mm: 20.0 },
                 TableColumnSpec { width_mm: 20.0 },
@@ -3977,6 +4221,8 @@ sections:
             height_mm: None,
             alt: Some("설명".to_string()),
             placement: ImagePlacement::Inline,
+            caption: None,
+            id: None,
         }];
         let error = validate_spec(&block_spec, &root).expect_err("alt unsupported");
         assert!(
@@ -4029,6 +4275,8 @@ sections:
             height_mm: None,
             alt: None,
             placement: ImagePlacement::Inline,
+            caption: None,
+            id: None,
         }];
 
         let compiled = compile_spec(&spec, &root, &root.join("out.hwpx"), true, false, &[])
@@ -4063,6 +4311,8 @@ sections:
             height_mm: None,
             alt: None,
             placement: ImagePlacement::Inline,
+            caption: None,
+            id: None,
         }];
 
         // An asset below base_dir but outside the allowed roots is rejected.
@@ -4130,7 +4380,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "65e50381d96e60166f2d332d5838b861d1ee3dc64acb9ada3b16701f7d3e149e"
+            "81eb163795ee37a52961ff6e7f277c162dc14b28656a0e53d12d2ee09ef29374"
         );
     }
 }

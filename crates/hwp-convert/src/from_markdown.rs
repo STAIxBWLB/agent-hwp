@@ -11,13 +11,15 @@
 //! - lists: the exporter draws markers from `ParaShape.head_type()/head_level()/numbering_id`
 //!   and `numbering_levels`/`bullet_chars`, so we create those definitions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use hwp_model::{
-    BinRef, BinStream, BorderFill, BorderFillId, BorderLine, Cell, CharShape, CharShapeId, Control,
-    DocMeta, Document, FaceName, GenericControl, HwpChar, HwpUnit, LANG_COUNT, NumLevel, ParaShape,
-    ParaShapeId, Paragraph, ParagraphList, Picture, Section, Style, StyleId, Table, ctrl_char,
+    BinRef, BinStream, BorderFill, BorderFillId, BorderLine, Caption, CaptionDirection,
+    CaptionSide, Cell, CharShape, CharShapeId, Control, DocMeta, Document, FaceName,
+    GenericControl, HwpChar, HwpUnit, LANG_COUNT, NumLevel, ParaShape, ParaShapeId, Paragraph,
+    ParagraphList, Picture, Section, Style, StyleId, Table, ctrl_char,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -198,6 +200,1006 @@ pub struct MarkdownImportOptions<'a> {
     /// Table placement for every table the converter emits (#296). `None` keeps today's
     /// behaviour (inline in HWPX, the hwp5 writer's floating fallback in .hwp).
     pub table_placement: Option<TablePlacement>,
+}
+
+/// Caption label and placement settings used by the paper-build Markdown subset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionEnglishLayout {
+    /// Render the English caption in brackets after the Korean caption.
+    SameLineBrackets,
+    /// Render the English caption in a second native caption paragraph.
+    #[default]
+    NextLine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaperHeadingNumberingPattern {
+    pub separator: char,
+    pub depth: usize,
+    pub suffix: Option<char>,
+}
+
+/// Paper-build presentation settings. Keys in `caption_labels` and
+/// `caption_placements` are `figure`, `table`, `equation`, or `section`.
+pub struct PaperMarkupOptions<'a> {
+    pub caption_labels: &'a HashMap<String, String>,
+    pub caption_placements: &'a HashMap<String, CaptionSide>,
+    pub caption_en_layout: CaptionEnglishLayout,
+    pub number_by_section: bool,
+    /// Heading numbering copied from the paper template; `None` keeps the importer default.
+    pub section_numbering: Option<[Option<PaperHeadingNumberingPattern>; 4]>,
+    /// Number of source lines before this Markdown fragment, such as YAML front matter.
+    pub source_line_offset: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PaperMarkupPlan {
+    image_captions: VecDeque<Option<Caption>>,
+    table_captions: VecDeque<Option<Caption>>,
+}
+
+struct PreparedPaperMarkup {
+    markdown: String,
+    plan: PaperMarkupPlan,
+    equation_numbers: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+struct LabelAttribute<'a> {
+    start: usize,
+    end: usize,
+    id: &'a str,
+    english: Option<&'a str>,
+}
+
+struct ParsedImage {
+    line_index: usize,
+    attribute: Option<ImageLabelAttribute>,
+    remove_attribute: Option<(usize, Range<usize>)>,
+}
+
+struct ParsedHeading {
+    line_index: usize,
+    level: usize,
+    text: String,
+}
+
+fn markdown_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    options
+}
+
+fn markdown_line_starts(markdown: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(
+        markdown
+            .bytes()
+            .enumerate()
+            .filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
+    );
+    starts
+}
+
+fn line_index_for_offset(line_starts: &[usize], offset: usize) -> usize {
+    line_starts
+        .partition_point(|start| *start <= offset)
+        .saturating_sub(1)
+}
+
+fn add_markdown_range_lines(
+    marked_lines: &mut HashSet<usize>,
+    line_starts: &[usize],
+    line_count: usize,
+    range: &Range<usize>,
+) {
+    if line_count == 0 {
+        return;
+    }
+    let start = line_index_for_offset(line_starts, range.start);
+    let end = line_index_for_offset(line_starts, range.end.saturating_sub(1).max(range.start));
+    let last_line = end.min(line_count - 1);
+    if start <= last_line {
+        marked_lines.extend(start..=last_line);
+    }
+}
+
+fn markdown_delimiter_count(
+    line: &str,
+    line_start: usize,
+    delimiter: &str,
+    opaque_ranges: &[Range<usize>],
+) -> usize {
+    let mut count = 0;
+    let mut cursor = 0;
+    while let Some(offset) = line[cursor..].find(delimiter) {
+        let start = cursor + offset;
+        let end = start + delimiter.len();
+        let absolute_start = line_start + start;
+        let absolute_end = line_start + end;
+        if !opaque_ranges
+            .iter()
+            .any(|range| range.start < absolute_end && range.end > absolute_start)
+        {
+            count += 1;
+        }
+        cursor = end;
+    }
+    count
+}
+
+fn starts_display_math_block(line: &str) -> bool {
+    let mut content = line.trim_start();
+    loop {
+        if let Some(rest) = content.strip_prefix('>') {
+            content = rest.trim_start();
+            continue;
+        }
+        if let Some(rest) = content.strip_prefix(['-', '+', '*'])
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            content = rest.trim_start();
+            continue;
+        }
+        let digit_end = content.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_end > 0
+            && content
+                .as_bytes()
+                .get(digit_end)
+                .is_some_and(|byte| matches!(byte, b'.' | b')'))
+            && content[digit_end + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            content = content[digit_end + 1..].trim_start();
+            continue;
+        }
+        break;
+    }
+    content.starts_with("$$")
+}
+
+fn image_label_attribute_after_event(
+    markdown: &str,
+    event_range: &Range<usize>,
+    caption: &str,
+) -> Option<(ImageLabelAttribute, Range<usize>)> {
+    let line_end = markdown[event_range.end..]
+        .find('\n')
+        .map_or(markdown.len(), |offset| event_range.end + offset);
+    let suffix = &markdown[event_range.end..line_end];
+    let leading_whitespace = suffix.len() - suffix.trim_start().len();
+    let attribute_source = &suffix[leading_whitespace..];
+    if !attribute_source.starts_with("{#fig:") {
+        return None;
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    let attribute_end = attribute_source
+        .char_indices()
+        .find_map(|(index, character)| {
+            if character == '"' && !escaped {
+                quoted = !quoted;
+            }
+            let end = (character == '}' && !quoted).then_some(index + character.len_utf8());
+            escaped = character == '\\' && !escaped;
+            if character != '\\' {
+                escaped = false;
+            }
+            end
+        })?;
+    let attribute = trailing_label_attribute(&attribute_source[..attribute_end], "fig")?;
+    if attribute.start != 0 {
+        return None;
+    }
+    Some((
+        ImageLabelAttribute {
+            id: attribute.id.to_owned(),
+            english: attribute.english.map(str::to_owned),
+            caption: caption.to_owned(),
+        },
+        event_range.end + leading_whitespace..event_range.end + leading_whitespace + attribute.end,
+    ))
+}
+
+fn prepare_paper_markup(
+    markdown: &str,
+    options: &PaperMarkupOptions<'_>,
+) -> Result<PreparedPaperMarkup, String> {
+    let mut lines = markdown.lines().map(str::to_owned).collect::<Vec<_>>();
+    let line_starts = markdown_line_starts(markdown);
+    let trailing_newline = markdown.ends_with('\n');
+    let mut labels = HashMap::<String, PaperLabel>::new();
+    let mut code_lines = HashSet::new();
+    let mut note_definition_lines = HashSet::new();
+    let mut image_events = Vec::new();
+    let mut parsed_headings = Vec::<ParsedHeading>::new();
+    let mut paragraph_ranges = Vec::<Range<usize>>::new();
+    let mut table_ranges = Vec::new();
+    let mut opaque_ranges = Vec::new();
+    let mut pending_image: Option<(Range<usize>, String)> = None;
+    let mut pending_heading: Option<ParsedHeading> = None;
+    let mut pending_paragraph_start = None;
+    let mut in_note_definition = false;
+
+    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => {
+                in_note_definition = true;
+                add_markdown_range_lines(
+                    &mut note_definition_lines,
+                    &line_starts,
+                    lines.len(),
+                    &range,
+                );
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                add_markdown_range_lines(
+                    &mut note_definition_lines,
+                    &line_starts,
+                    lines.len(),
+                    &range,
+                );
+                in_note_definition = false;
+            }
+            Event::Start(Tag::Paragraph) => pending_paragraph_start = Some(range.start),
+            Event::End(TagEnd::Paragraph) => {
+                if let Some(start) = pending_paragraph_start.take() {
+                    paragraph_ranges.push(start..range.end);
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) if !in_note_definition => {
+                let level = match level {
+                    HeadingLevel::H1 => 0,
+                    HeadingLevel::H2 => 1,
+                    HeadingLevel::H3 => 2,
+                    HeadingLevel::H4 => 3,
+                    HeadingLevel::H5 => 4,
+                    HeadingLevel::H6 => 5,
+                };
+                pending_heading = Some(ParsedHeading {
+                    line_index: line_index_for_offset(&line_starts, range.start),
+                    level,
+                    text: String::new(),
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(heading) = pending_heading.take() {
+                    parsed_headings.push(heading);
+                }
+            }
+            Event::Start(Tag::CodeBlock(_)) | Event::End(TagEnd::CodeBlock) => {
+                add_markdown_range_lines(&mut code_lines, &line_starts, lines.len(), &range);
+            }
+            Event::Code(text) => {
+                opaque_ranges.push(range);
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&text);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&text);
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                opaque_ranges.push(range);
+            }
+            Event::Start(Tag::Table(_)) if !in_note_definition => table_ranges.push(range),
+            Event::Start(Tag::Image { .. }) if !in_note_definition => {
+                pending_image = Some((range, String::new()));
+            }
+            Event::Text(text) => {
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&text);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if pending_heading.is_some() => {
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push(' ');
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((range, alt)) = pending_image.take() {
+                    let line_index = line_index_for_offset(&line_starts, range.start);
+                    let (attribute, remove_attribute) =
+                        image_label_attribute_after_event(markdown, &range, &alt)
+                            .map(|(attribute, removal)| {
+                                let removal_line =
+                                    line_index_for_offset(&line_starts, removal.start);
+                                (Some(attribute), Some((removal_line, removal)))
+                            })
+                            .unwrap_or((None, None));
+                    image_events.push(ParsedImage {
+                        line_index,
+                        attribute,
+                        remove_attribute,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut paragraph_end_lines = HashMap::new();
+    for range in paragraph_ranges {
+        let start_line = line_index_for_offset(&line_starts, range.start);
+        let end_line =
+            line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
+        for line in start_line..=end_line {
+            paragraph_end_lines.insert(line, end_line);
+        }
+    }
+
+    let mut image_removals_by_line = HashMap::<usize, Vec<Range<usize>>>::new();
+    for image in &image_events {
+        if let Some((line_index, range)) = &image.remove_attribute {
+            let line_start = line_starts[*line_index];
+            image_removals_by_line
+                .entry(*line_index)
+                .or_default()
+                .push(range.start - line_start..range.end - line_start);
+        }
+    }
+    let mut headings = [0usize; 6];
+    let headings_by_line = parsed_headings
+        .into_iter()
+        .map(|heading| (heading.line_index, heading))
+        .collect::<HashMap<_, _>>();
+    let mut sections_at_line = vec![String::new(); lines.len()];
+    let mut current_section = String::new();
+
+    for (index, line) in lines.iter_mut().enumerate() {
+        if let Some(removals) = image_removals_by_line.get(&index) {
+            for range in removals.iter().rev() {
+                if range.end <= line.len() {
+                    line.replace_range(range.clone(), "");
+                }
+            }
+        }
+        sections_at_line[index] = current_section.clone();
+        if code_lines.contains(&index) || note_definition_lines.contains(&index) {
+            continue;
+        }
+        if let Some(heading) = headings_by_line.get(&index) {
+            let level = heading.level;
+            headings[level] += 1;
+            headings[level + 1..].fill(0);
+            current_section = headings[0].max(1).to_string();
+            if let Some(attribute) = trailing_label_attribute(line, "sec") {
+                let number = section_reference_number(options, &headings, heading);
+                let printed = format_label(options, "section", &number, &current_section);
+                insert_paper_label(
+                    &mut labels,
+                    "sec",
+                    attribute.id,
+                    printed,
+                    index + 1 + options.source_line_offset,
+                )?;
+                *line = line[..attribute.start].trim_end().to_owned();
+            }
+        }
+    }
+
+    let mut table_captions = VecDeque::new();
+    let mut table_caption_sources = VecDeque::new();
+    let mut removed_table_captions = HashSet::new();
+    let mut table_lines = HashSet::new();
+    for range in &table_ranges {
+        add_markdown_range_lines(&mut table_lines, &line_starts, lines.len(), range);
+    }
+    let mut table_numbers = HashMap::<String, usize>::new();
+    for range in &table_ranges {
+        let table_line = line_index_for_offset(&line_starts, range.start);
+        let last_table_line =
+            line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
+        let caption_line = if lines
+            .get(last_table_line)
+            .is_some_and(|line| line.trim_start().starts_with("Table:"))
+        {
+            last_table_line
+        } else {
+            let mut candidate = last_table_line + 1;
+            while lines
+                .get(candidate)
+                .is_some_and(|line| line.trim().is_empty())
+            {
+                candidate += 1;
+            }
+            candidate
+        };
+        let mut caption = None;
+        let mut caption_source_line = None;
+        if let Some(line) = lines.get(caption_line)
+            && let Some(rest) = line.trim().strip_prefix("Table:")
+            && let Some(attribute) = trailing_label_attribute(rest, "tbl")
+        {
+            let source_line = caption_line + 1 + options.source_line_offset;
+            caption_source_line = Some(source_line);
+            let text = rest[..attribute.start].trim();
+            let section = sections_at_line[table_line].clone();
+            let table_number =
+                next_object_number(&mut table_numbers, &section, options.number_by_section);
+            let number = display_object_number(options, "table", &table_number, &section);
+            let printed =
+                format_caption_text(&number, text, attribute.english, options.caption_en_layout);
+            caption = Some(make_native_caption(
+                &printed,
+                attribute.english,
+                *options
+                    .caption_placements
+                    .get("table")
+                    .unwrap_or(&CaptionSide::Top),
+                options.caption_en_layout,
+            ));
+            insert_paper_label(&mut labels, "tbl", attribute.id, number, source_line)?;
+            removed_table_captions.insert(caption_line);
+        }
+        table_captions.push_back(caption);
+        table_caption_sources.push_back(caption_source_line);
+    }
+
+    let mut image_captions = VecDeque::new();
+    let mut image_caption_sources = VecDeque::new();
+    let mut figure_numbers = HashMap::<String, usize>::new();
+    for image in image_events {
+        let Some(attribute) = image.attribute else {
+            image_captions.push_back(None);
+            image_caption_sources.push_back(None);
+            continue;
+        };
+        image_caption_sources.push_back(Some(image.line_index + 1 + options.source_line_offset));
+        let section = sections_at_line[image.line_index].clone();
+        let figure_number =
+            next_object_number(&mut figure_numbers, &section, options.number_by_section);
+        let display = display_object_number(options, "figure", &figure_number, &section);
+        let caption_text = format_caption_text(
+            &display,
+            &attribute.caption,
+            attribute.english.as_deref(),
+            options.caption_en_layout,
+        );
+        let side = *options
+            .caption_placements
+            .get("figure")
+            .unwrap_or(&CaptionSide::Bottom);
+        image_captions.push_back(Some(make_native_caption(
+            &caption_text,
+            attribute.english.as_deref(),
+            side,
+            options.caption_en_layout,
+        )));
+        insert_paper_label(
+            &mut labels,
+            "fig",
+            &attribute.id,
+            display,
+            image.line_index + 1 + options.source_line_offset,
+        )?;
+    }
+
+    let mut equation_numbers_by_section = HashMap::<String, usize>::new();
+    let mut equation_numbers = Vec::new();
+    let mut prepared_lines = Vec::with_capacity(lines.len() + 8);
+    let mut prepared_source_lines = Vec::with_capacity(lines.len() + 8);
+    let mut equation_markers = Vec::new();
+    let mut eq_open = false;
+    let mut eq_section = String::new();
+    let mut marker_index = 0usize;
+    for (line_index, mut line) in lines.into_iter().enumerate() {
+        if code_lines.contains(&line_index)
+            || note_definition_lines.contains(&line_index)
+            || removed_table_captions.contains(&line_index)
+        {
+            prepared_lines.push(if removed_table_captions.contains(&line_index) {
+                String::new()
+            } else {
+                line
+            });
+            prepared_source_lines.push(line_index + 1 + options.source_line_offset);
+            continue;
+        }
+
+        let section = sections_at_line[line_index].clone();
+        let display_math_count = if table_lines.contains(&line_index) {
+            0
+        } else {
+            markdown_delimiter_count(&line, line_starts[line_index], "$$", &opaque_ranges)
+        };
+        let mut equation_number_to_append = None;
+        if !eq_open && display_math_count > 0 && starts_display_math_block(&line) {
+            eq_section = section.clone();
+            if display_math_count >= 2 {
+                if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                    let number = next_object_number(
+                        &mut equation_numbers_by_section,
+                        &eq_section,
+                        options.number_by_section,
+                    );
+                    let display = display_object_number(options, "equation", &number, &eq_section);
+                    insert_paper_label(
+                        &mut labels,
+                        "eq",
+                        attribute.id,
+                        display.clone(),
+                        line_index + 1 + options.source_line_offset,
+                    )?;
+                    line.replace_range(attribute.start..attribute.end, "");
+                    equation_number_to_append = Some(display);
+                }
+            } else {
+                eq_open = true;
+            }
+        } else if eq_open && display_math_count > 0 {
+            eq_open = false;
+            if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                let number = next_object_number(
+                    &mut equation_numbers_by_section,
+                    &eq_section,
+                    options.number_by_section,
+                );
+                let display = display_object_number(options, "equation", &number, &eq_section);
+                insert_paper_label(
+                    &mut labels,
+                    "eq",
+                    attribute.id,
+                    display.clone(),
+                    line_index + 1 + options.source_line_offset,
+                )?;
+                line.replace_range(attribute.start..attribute.end, "");
+                equation_number_to_append = Some(display);
+            }
+        }
+        prepared_lines.push(line);
+        prepared_source_lines.push(line_index + 1 + options.source_line_offset);
+        if let Some(number) = equation_number_to_append {
+            let target_line = paragraph_end_lines
+                .get(&line_index)
+                .copied()
+                .unwrap_or(line_index);
+            let marker = equation_number_marker(&mut marker_index, markdown);
+            equation_markers.push((target_line, marker, number));
+        }
+    }
+    for (line_index, marker, number) in equation_markers {
+        let Some(line) = prepared_lines.get_mut(line_index) else {
+            return Err("equation number marker fell outside the prepared manuscript".to_owned());
+        };
+        line.push_str(&marker);
+        equation_numbers.push((marker, number));
+    }
+
+    let mut resolved = prepared_lines.join("\n");
+    if trailing_newline {
+        resolved.push('\n');
+    }
+    resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels)?;
+    for (caption, source_line) in image_captions.iter_mut().zip(image_caption_sources) {
+        if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
+            resolve_caption_references(caption, source_line, &labels)?;
+        }
+    }
+    for (caption, source_line) in table_captions.iter_mut().zip(table_caption_sources) {
+        if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
+            resolve_caption_references(caption, source_line, &labels)?;
+        }
+    }
+
+    Ok(PreparedPaperMarkup {
+        markdown: resolved,
+        plan: PaperMarkupPlan {
+            image_captions,
+            table_captions,
+        },
+        equation_numbers,
+    })
+}
+
+#[derive(Clone)]
+struct ImageLabelAttribute {
+    id: String,
+    english: Option<String>,
+    caption: String,
+}
+
+struct PaperLabel {
+    display: String,
+    source_line: usize,
+}
+
+fn trailing_label_attribute<'a>(line: &'a str, kind: &str) -> Option<LabelAttribute<'a>> {
+    let trimmed_end = line.trim_end();
+    let end = trimmed_end.len();
+    if !trimmed_end.ends_with('}') {
+        return None;
+    }
+    let start = trimmed_end.rfind("{#")?;
+    let content = &trimmed_end[start + 2..end - 1];
+    let prefix = format!("{kind}:");
+    let id = content.strip_prefix(&prefix)?.split_whitespace().next()?;
+    if id.is_empty() || !id.chars().all(is_label_char) {
+        return None;
+    }
+    let english = quoted_attribute(content, "caption_en");
+    Some(LabelAttribute {
+        start,
+        end,
+        id,
+        english,
+    })
+}
+
+fn quoted_attribute<'a>(content: &'a str, key: &str) -> Option<&'a str> {
+    let start = content.find(&format!("{key}=\""))? + key.len() + 2;
+    let rest = &content[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn is_label_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+}
+
+fn insert_paper_label(
+    labels: &mut HashMap<String, PaperLabel>,
+    kind: &str,
+    id: &str,
+    display: String,
+    line: usize,
+) -> Result<(), String> {
+    let label = format!("{kind}:{id}");
+    if let Some(first) = labels.get(&label) {
+        return Err(format!(
+            "duplicate label {label} at source line {line}; first defined at source line {}. Rename one of the labels.",
+            first.source_line
+        ));
+    }
+    labels.insert(
+        label,
+        PaperLabel {
+            display,
+            source_line: line,
+        },
+    );
+    Ok(())
+}
+
+fn format_label(
+    options: &PaperMarkupOptions<'_>,
+    kind: &str,
+    number: &str,
+    section: &str,
+) -> String {
+    options
+        .caption_labels
+        .get(kind)
+        .map(|template| {
+            template
+                .replace("{section}", section)
+                .replace("{n}", number)
+        })
+        .unwrap_or_else(|| number.to_owned())
+}
+
+fn section_reference_number(
+    options: &PaperMarkupOptions<'_>,
+    headings: &[usize; 6],
+    heading: &ParsedHeading,
+) -> String {
+    let heading_text = heading.text.trim();
+    let heading_text = trailing_label_attribute(heading_text, "sec")
+        .map_or(heading_text, |attribute| {
+            heading_text[..attribute.start].trim_end()
+        });
+    if let Some(number) = leading_heading_number(heading_text) {
+        return number.to_owned();
+    }
+    if let Some(patterns) = options.section_numbering {
+        if let Some(pattern) = patterns.get(heading.level).and_then(|pattern| *pattern) {
+            let first = (heading.level + 1).saturating_sub(pattern.depth);
+            let mut number = headings[first..=heading.level]
+                .iter()
+                .map(|count| (*count).max(1).to_string())
+                .collect::<Vec<_>>()
+                .join(&pattern.separator.to_string());
+            number.extend(pattern.suffix);
+            return number;
+        }
+        return heading_text.to_owned();
+    }
+    headings[..=heading.level]
+        .iter()
+        .map(|count| (*count).max(1).to_string())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn leading_heading_number(text: &str) -> Option<&str> {
+    let token = text.split_whitespace().next()?;
+    let suffix = token.chars().last().filter(|c| matches!(c, '.' | ')'));
+    let core = suffix.map_or(token, |last| token.strip_suffix(last).unwrap_or(token));
+    let separator = if core.contains('-') { '-' } else { '.' };
+    let mut depth = 0;
+    for component in core.split(separator) {
+        if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        depth += 1;
+    }
+    (depth > 1 || suffix.is_some()).then_some(token)
+}
+
+fn display_object_number(
+    options: &PaperMarkupOptions<'_>,
+    kind: &str,
+    number: &usize,
+    section: &str,
+) -> String {
+    let joined = if options.number_by_section && !section.is_empty() {
+        format!("{section}-{number}")
+    } else {
+        number.to_string()
+    };
+    format_label(options, kind, &joined, section)
+}
+
+fn next_object_number(
+    counters: &mut HashMap<String, usize>,
+    section: &str,
+    by_section: bool,
+) -> usize {
+    let key = if by_section {
+        section.to_owned()
+    } else {
+        String::new()
+    };
+    let count = counters.entry(key).or_default();
+    *count += 1;
+    *count
+}
+
+fn format_caption_text(
+    label: &str,
+    caption: &str,
+    english: Option<&str>,
+    layout: CaptionEnglishLayout,
+) -> String {
+    let mut text = label.to_owned();
+    if !caption.trim().is_empty() {
+        text.push(' ');
+        text.push_str(caption.trim());
+    }
+    if layout == CaptionEnglishLayout::SameLineBrackets
+        && let Some(english) = english.filter(|value| !value.trim().is_empty())
+    {
+        text.push_str(" [");
+        text.push_str(english.trim());
+        text.push(']');
+    }
+    text
+}
+
+fn resolve_caption_references(
+    caption: &mut Caption,
+    source_line: usize,
+    labels: &HashMap<String, PaperLabel>,
+) -> Result<(), String> {
+    for paragraph in &mut caption.paragraphs {
+        let original = paragraph
+            .chars
+            .iter()
+            .filter_map(|character| match character {
+                HwpChar::Text(character) => Some(*character),
+                _ => None,
+            })
+            .collect::<String>();
+        let resolved = replace_paper_references_in_text(&original, source_line, labels, false)?;
+        if resolved != original {
+            paragraph.chars = resolved
+                .chars()
+                .map(HwpChar::Text)
+                .chain(std::iter::once(HwpChar::CharCtrl(13)))
+                .collect();
+            paragraph.char_shape_runs = vec![(0, CharShapeId(0))];
+        }
+    }
+    Ok(())
+}
+
+fn make_native_caption(
+    first_line: &str,
+    english: Option<&str>,
+    side: CaptionSide,
+    layout: CaptionEnglishLayout,
+) -> Caption {
+    let mut paragraphs = vec![caption_paragraph(first_line)];
+    if layout == CaptionEnglishLayout::NextLine
+        && let Some(english) = english.filter(|value| !value.trim().is_empty())
+    {
+        paragraphs.push(caption_paragraph(english.trim()));
+    }
+    Caption {
+        side,
+        direction: CaptionDirection::Horizontal,
+        gap: 0,
+        width: None,
+        last_width: 0,
+        paragraphs,
+    }
+}
+
+fn caption_paragraph(text: &str) -> Paragraph {
+    Paragraph {
+        chars: text
+            .chars()
+            .map(HwpChar::Text)
+            .chain(std::iter::once(HwpChar::CharCtrl(13)))
+            .collect(),
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        ..Paragraph::default()
+    }
+}
+
+fn equation_number_marker(marker_index: &mut usize, markdown: &str) -> String {
+    *marker_index += 1;
+    loop {
+        let candidate = format!("AHWP_EQNUM_{:04}", *marker_index);
+        if !markdown.contains(&candidate) {
+            return candidate;
+        }
+        *marker_index += 1;
+    }
+}
+
+fn replace_equation_number_marker(
+    document: &mut Document,
+    marker: &str,
+    number: &str,
+) -> Option<usize> {
+    for (paragraph_index, paragraph) in document
+        .sections
+        .iter_mut()
+        .flat_map(|section| &mut section.paragraphs)
+        .enumerate()
+    {
+        let marker_chars = marker.chars().collect::<Vec<_>>();
+        let Some(start) = paragraph.chars.windows(marker_chars.len()).position(|window| {
+            window
+                .iter()
+                .zip(&marker_chars)
+                .all(|(character, expected)| matches!(character, HwpChar::Text(actual) if actual == expected))
+        }) else {
+            continue;
+        };
+        let replacement = std::iter::once(HwpChar::InlineCtrl {
+            code: ctrl_char::TAB,
+            payload: vec![0; 12],
+        })
+        .chain(number.chars().map(HwpChar::Text))
+        .collect::<Vec<_>>();
+        paragraph
+            .chars
+            .splice(start..start + marker_chars.len(), replacement);
+        return Some(paragraph_index);
+    }
+    None
+}
+
+fn replace_paper_references(
+    markdown: &str,
+    source_lines: &[usize],
+    labels: &HashMap<String, PaperLabel>,
+) -> Result<String, String> {
+    let line_starts = markdown_line_starts(markdown);
+    let mut edits = Vec::<(Range<usize>, String)>::new();
+    let mut in_code_block = false;
+    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
+            Event::End(TagEnd::CodeBlock) => in_code_block = false,
+            Event::Text(_) if !in_code_block => {
+                let line_index = line_index_for_offset(&line_starts, range.start);
+                let source_line = source_lines
+                    .get(line_index)
+                    .copied()
+                    .unwrap_or(line_index + 1);
+                let source = &markdown[range.clone()];
+                let replaced = replace_paper_references_in_text(source, source_line, labels, true)?;
+                if replaced != source {
+                    edits.push((range, replaced));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut output = String::with_capacity(markdown.len());
+    let mut cursor = 0usize;
+    for (range, replacement) in edits {
+        debug_assert!(cursor <= range.start, "text event ranges must not overlap");
+        output.push_str(&markdown[cursor..range.start]);
+        output.push_str(&replacement);
+        cursor = range.end;
+    }
+    output.push_str(&markdown[cursor..]);
+    Ok(output)
+}
+
+fn replace_paper_references_in_text(
+    text: &str,
+    source_line: usize,
+    labels: &HashMap<String, PaperLabel>,
+    escape_markdown: bool,
+) -> Result<String, String> {
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        if rest.starts_with('@') {
+            let Some(colon) = rest.find(':') else {
+                output.push('@');
+                cursor += 1;
+                continue;
+            };
+            let kind = &rest[1..colon];
+            if !matches!(kind, "fig" | "tbl" | "eq" | "sec") {
+                output.push('@');
+                cursor += 1;
+                continue;
+            }
+            let id_start = cursor + colon + 1;
+            let mut id_end = text[id_start..]
+                .char_indices()
+                .find_map(|(offset, c)| (!is_label_char(c)).then_some(id_start + offset))
+                .unwrap_or(text.len());
+            if id_end == id_start {
+                output.push('@');
+                cursor += 1;
+                continue;
+            }
+            let mut key = &text[cursor + 1..id_end];
+            let mut display = labels.get(key);
+            while display.is_none()
+                && id_end > id_start
+                && matches!(text.as_bytes()[id_end - 1], b'.' | b':' | b'-')
+            {
+                id_end -= 1;
+                key = &text[cursor + 1..id_end];
+                display = labels.get(key);
+            }
+            let Some(display) = display else {
+                return Err(format!(
+                    "undefined reference @{key} at source line {source_line}; define it with {{#{key}}} on a figure, table, equation or heading, or correct the reference"
+                ));
+            };
+            if escape_markdown {
+                output.push_str(&escape_markdown_literal(&display.display));
+            } else {
+                output.push_str(&display.display);
+            }
+            cursor = id_end;
+            continue;
+        }
+        let c = rest.chars().next().expect("non-empty suffix");
+        output.push(c);
+        cursor += c.len_utf8();
+    }
+    Ok(output)
+}
+
+fn escape_markdown_literal(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -600,7 +1602,7 @@ pub fn from_markdown(md: &str) -> Document {
 /// Variant that takes options. If `base_dir` is set, embeds relative-path images (`![](fig.png)`).
 /// Remote URLs, missing files, and unsupported formats keep only the alt text in the body after a warning (stderr).
 pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None, None);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Infallible entry point — the sandbox violation still surfaces on stderr, but the
@@ -614,7 +1616,7 @@ pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
 /// The block is grafted into the middle of a composed document, so injecting a section definition
 /// would split the document in two. Used by `hwp fill --set name=@part.md` (template + part filling).
 pub fn from_markdown_blocks(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None, None);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Same policy as from_markdown_with — see there.
@@ -638,7 +1640,7 @@ pub fn from_markdown_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None, None);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -651,7 +1653,7 @@ pub fn from_markdown_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None);
+    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None, None);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -664,11 +1666,39 @@ pub fn from_manuscript_blocks_report(
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
     let (doc, warnings, hard_error) =
-        from_markdown_inner(md, opts, false, Some(HeadingNumbering::Unnumbered));
+        from_markdown_inner(md, opts, false, Some(HeadingNumbering::Unnumbered), None);
     match hard_error {
         Some(error) => Err(error),
         None => Ok((doc, warnings)),
     }
+}
+
+/// Import a paper manuscript with build-time labels, references, and native captions.
+/// Equation labels are recognized before any math parser, so `{#eq:...}` remains stable
+/// when the equation dialect changes.
+pub fn from_paper_manuscript_blocks_report(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+) -> Result<(Document, Vec<String>, Vec<usize>), String> {
+    let prepared = prepare_paper_markup(md, markup)?;
+    let (mut document, warnings, hard_error) = from_markdown_inner(
+        &prepared.markdown,
+        opts,
+        false,
+        Some(HeadingNumbering::Unnumbered),
+        Some(prepared.plan),
+    );
+    if let Some(error) = hard_error {
+        return Err(error);
+    }
+    let mut equation_number_paragraphs = Vec::new();
+    for (marker, number) in prepared.equation_numbers {
+        if let Some(index) = replace_equation_number_marker(&mut document, &marker, &number) {
+            equation_number_paragraphs.push(index);
+        }
+    }
+    Ok((document, warnings, equation_number_paragraphs))
 }
 
 /// Returns the document and the import warnings, plus the first sandbox violation if any.
@@ -680,12 +1710,9 @@ fn from_markdown_inner(
     opts: &MarkdownImportOptions,
     inject: bool,
     heading_override: Option<HeadingNumbering>,
+    paper_markup: Option<PaperMarkupPlan>,
 ) -> (Document, Vec<String>, Option<String>) {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    // Parses strikethrough (`~~`) and footnotes (`[^N]`). Task lists (TASKLISTS) are excluded — no corresponding IR meaning.
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_FOOTNOTES);
+    let options = markdown_options();
     // The definition body is needed at reference time, so events are collected once and scanned twice.
     let events: Vec<Event> = Parser::new_ext(md, options).collect();
 
@@ -703,6 +1730,13 @@ fn from_markdown_inner(
                 .map_or(HeadingNumbering::Section, OfficialPreset::heading_numbering)
         }),
         table_placement: opts.table_placement,
+        image_captions: paper_markup
+            .as_ref()
+            .map(|plan| plan.image_captions.clone())
+            .unwrap_or_default(),
+        table_captions: paper_markup
+            .map(|plan| plan.table_captions)
+            .unwrap_or_default(),
         ..Builder::default()
     };
     for event in &events {
@@ -1030,6 +2064,8 @@ struct Builder {
     symbol_para_shapes: HashMap<char, u16>,
     // table collection state
     table: Option<TableBuilder>,
+    image_captions: VecDeque<Option<Caption>>,
+    table_captions: VecDeque<Option<Caption>>,
     // list state — per-level frame stack (nested); item paragraphs get the head para shape.
     list_stack: Vec<ListFrame>,
     rejected_list_depths: usize,
@@ -1084,6 +2120,7 @@ struct TableBuilder {
     rows: Vec<Vec<Paragraph>>,
     current_row: Vec<Paragraph>,
     in_head: bool,
+    caption: Option<Caption>,
 }
 
 impl Builder {
@@ -1503,6 +2540,7 @@ impl Builder {
     /// failure (remote/missing/unsupported) the alt text is kept after a warning.
     /// A sandbox violation (outside `roots`, #56) is a hard import error instead.
     fn start_image(&mut self, dest_url: &str) {
+        let caption = self.image_captions.pop_front().flatten();
         match self.load_image(dest_url) {
             Ok((data, name, w, h)) => {
                 let idx = self.controls.len() as u32;
@@ -1523,7 +2561,7 @@ impl Builder {
                     effect_flags: 0,
                     effects_raw: Vec::new(),
                     placement: None,
-                    caption: None,
+                    caption,
                     bin_ref: BinRef::ItemRef(name.clone()),
                     extras: Vec::new(),
                 }));
@@ -1814,7 +2852,10 @@ impl Builder {
             // ── GFM table ──
             Event::Start(Tag::Table(_)) => {
                 self.flush_paragraph();
-                self.table = Some(TableBuilder::default());
+                self.table = Some(TableBuilder {
+                    caption: self.table_captions.pop_front().flatten(),
+                    ..TableBuilder::default()
+                });
             }
             Event::Start(Tag::TableHead) => {
                 if let Some(tb) = &mut self.table {
@@ -2160,7 +3201,7 @@ fn table_paragraph(
         row_cell_counts: vec![cols as u16; rows],
         border_fill: BorderFillId(TABLE_BORDER_FILL),
         table_tail: Vec::new(),
-        caption: None,
+        caption: tb.caption,
         cells,
         extras: Vec::new(),
     };
