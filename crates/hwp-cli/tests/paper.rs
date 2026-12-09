@@ -2129,6 +2129,52 @@ fn paper_build_section_references_match_template_heading_numbers() {
 }
 
 #[test]
+fn paper_build_keeps_tabbed_code_in_the_body_role() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Tabbed code\n---\n\n```makefile\n\tcompile:\n\t\tcc file.c\n```\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-build", "tabbed-code.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let document = hwp5::read_document(&output).unwrap().document;
+    let code = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .find(|paragraph| {
+            paragraph.own_text().contains("compile:") && paragraph.own_text().contains("cc file.c")
+        })
+        .expect("tabbed code paragraph");
+    assert_eq!(
+        code.style.0,
+        map.roles[&PaperRole::Body].style.id as u16,
+        "a TAB control from code must not select the equation role"
+    );
+}
+
+#[test]
 fn paper_build_refuses_full_width_images_without_publishing() {
     let template =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");

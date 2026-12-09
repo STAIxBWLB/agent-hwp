@@ -193,7 +193,7 @@ fn paper_map_overrides_caption_sides_and_section_numbering() {
 
 #[test]
 fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
-    let markdown = "# Chapter {#sec:chapter}\n\n## Results {#sec:results}\n\nThird {#sec:setext}\n=====\n\nSee @sec:chapter, @sec:results, and @sec:setext.\n";
+    let markdown = "## Earlier {#sec:earlier}\n\n# Chapter {#sec:chapter}\n\n## Results {#sec:results}\n\nThird {#sec:setext}\n=====\n\nSee @sec:chapter, @sec:results, @sec:setext, and @sec:earlier.\n";
     let labels = HashMap::from([("section".to_owned(), "{n}".to_owned())]);
     let placements = HashMap::new();
     let mut options = markup(&labels, &placements, false);
@@ -220,7 +220,7 @@ fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(equation_numbers.is_empty());
     let text = document.plain_text();
-    assert!(text.contains("See 1, 1.1, and 2."), "{text:?}");
+    assert!(text.contains("See 1, 1.1, 2, and 1.1."), "{text:?}");
 
     options.section_numbering = Some([None; 4]);
     let (document, warnings, _) = from_paper_manuscript_blocks_report(
@@ -232,7 +232,7 @@ fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let text = document.plain_text();
     assert!(
-        text.contains("See Chapter, Results, and Third."),
+        text.contains("See Chapter, Results, Third, and Earlier."),
         "{text:?}"
     );
     assert!(!text.contains("1-1"), "{text:?}");
@@ -270,7 +270,68 @@ fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
                 ..
             }
         )));
+        assert!(
+            paragraph.own_text().ends_with(&format!("\t{expected}")),
+            "equation number should end the paragraph: {:?}",
+            paragraph.own_text()
+        );
     }
+}
+
+#[test]
+fn figure_events_keep_caption_queues_aligned_and_parse_each_same_line_label() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "`![inline code](missing-inline.png)`\n\n    ![indented code](missing-indented.png)\n\n<!-- ![comment](missing-comment.png) -->\n\n![Reference image][photo] ![First](figure.png){#fig:first} ![Second](figure.png){#fig:second}\n\n[photo]: figure.png\n\nSee @fig:first and @fig:second.\n";
+    let labels = HashMap::from([("figure".to_owned(), "<Fig. {n}>".to_owned())]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    let (figures, _) = caption_controls(&document);
+    assert_eq!(figures.len(), 2);
+    assert!(figures[0].paragraphs[0].own_text().contains("<Fig. 1>"));
+    assert!(figures[1].paragraphs[0].own_text().contains("<Fig. 2>"));
+    let text = document.plain_text();
+    assert!(text.contains("See <Fig. 1> and <Fig. 2>."), "{text:?}");
+    assert!(!text.contains("{#fig:first}") && !text.contains("{#fig:second}"));
+}
+
+#[test]
+fn resolved_html_like_labels_at_line_start_remain_manuscript_text() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "| Item | Value |\n| --- | --- |\n| A | 1 |\n\nTable: Result {#tbl:result}\n\n![Architecture](figure.png){#fig:arch}\n\nSee\n@tbl:result starts this continuation.\n\n- @fig:arch starts a list item.\n";
+    let labels = HashMap::from([
+        ("figure".to_owned(), "<Fig. {n}>".to_owned()),
+        ("table".to_owned(), "<Table {n}>".to_owned()),
+    ]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    let text = document.plain_text();
+    assert!(
+        text.contains("See <Table 1> starts this continuation."),
+        "{text:?}"
+    );
+    assert!(text.contains("<Fig. 1> starts a list item."), "{text:?}");
 }
 
 #[test]

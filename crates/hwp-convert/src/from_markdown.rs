@@ -373,7 +373,25 @@ fn image_label_attribute_after_event(
     let suffix = &markdown[event_range.end..line_end];
     let leading_whitespace = suffix.len() - suffix.trim_start().len();
     let attribute_source = &suffix[leading_whitespace..];
-    let attribute = trailing_label_attribute(attribute_source, "fig")?;
+    if !attribute_source.starts_with("{#fig:") {
+        return None;
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    let attribute_end = attribute_source
+        .char_indices()
+        .find_map(|(index, character)| {
+            if character == '"' && !escaped {
+                quoted = !quoted;
+            }
+            let end = (character == '}' && !quoted).then_some(index + character.len_utf8());
+            escaped = character == '\\' && !escaped;
+            if character != '\\' {
+                escaped = false;
+            }
+            end
+        })?;
+    let attribute = trailing_label_attribute(&attribute_source[..attribute_end], "fig")?;
     if attribute.start != 0 {
         return None;
     }
@@ -399,10 +417,12 @@ fn prepare_paper_markup(
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
     let mut parsed_headings = Vec::<ParsedHeading>::new();
+    let mut paragraph_ranges = Vec::<Range<usize>>::new();
     let mut table_ranges = Vec::new();
     let mut opaque_ranges = Vec::new();
     let mut pending_image: Option<(Range<usize>, String)> = None;
     let mut pending_heading: Option<ParsedHeading> = None;
+    let mut pending_paragraph_start = None;
     let mut in_note_definition = false;
 
     for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
@@ -424,6 +444,12 @@ fn prepare_paper_markup(
                     &range,
                 );
                 in_note_definition = false;
+            }
+            Event::Start(Tag::Paragraph) => pending_paragraph_start = Some(range.start),
+            Event::End(TagEnd::Paragraph) => {
+                if let Some(start) = pending_paragraph_start.take() {
+                    paragraph_ranges.push(start..range.end);
+                }
             }
             Event::Start(Tag::Heading { level, .. }) if !in_note_definition => {
                 let level = match level {
@@ -499,6 +525,16 @@ fn prepare_paper_markup(
         }
     }
 
+    let mut paragraph_end_lines = HashMap::new();
+    for range in paragraph_ranges {
+        let start_line = line_index_for_offset(&line_starts, range.start);
+        let end_line =
+            line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
+        for line in start_line..=end_line {
+            paragraph_end_lines.insert(line, end_line);
+        }
+    }
+
     let mut image_removals_by_line = HashMap::<usize, Vec<Range<usize>>>::new();
     for image in &image_events {
         if let Some((line_index, range)) = &image.remove_attribute {
@@ -533,9 +569,6 @@ fn prepare_paper_markup(
             let level = heading.level;
             headings[level] += 1;
             headings[level + 1..].fill(0);
-            for ancestor in &mut headings[..level] {
-                *ancestor = (*ancestor).max(1);
-            }
             current_section = headings[0].max(1).to_string();
             if let Some(attribute) = trailing_label_attribute(line, "sec") {
                 let number = section_reference_number(options, &headings, heading);
@@ -653,6 +686,7 @@ fn prepare_paper_markup(
     let mut equation_numbers = Vec::new();
     let mut prepared_lines = Vec::with_capacity(lines.len() + 8);
     let mut prepared_source_lines = Vec::with_capacity(lines.len() + 8);
+    let mut equation_markers = Vec::new();
     let mut eq_open = false;
     let mut eq_section = String::new();
     let mut marker_index = 0usize;
@@ -723,14 +757,20 @@ fn prepare_paper_markup(
         prepared_lines.push(line);
         prepared_source_lines.push(line_index + 1 + options.source_line_offset);
         if let Some(number) = equation_number_to_append {
-            append_equation_number_marker(
-                &mut prepared_lines,
-                &mut equation_numbers,
-                &mut marker_index,
-                number,
-                markdown,
-            );
+            let target_line = paragraph_end_lines
+                .get(&line_index)
+                .copied()
+                .unwrap_or(line_index);
+            let marker = equation_number_marker(&mut marker_index, markdown);
+            equation_markers.push((target_line, marker, number));
         }
+    }
+    for (line_index, marker, number) in equation_markers {
+        let Some(line) = prepared_lines.get_mut(line_index) else {
+            return Err("equation number marker fell outside the prepared manuscript".to_owned());
+        };
+        line.push_str(&marker);
+        equation_numbers.push((marker, number));
     }
 
     let mut resolved = prepared_lines.join("\n");
@@ -942,7 +982,7 @@ fn resolve_caption_references(
                 _ => None,
             })
             .collect::<String>();
-        let resolved = replace_paper_references_in_text(&original, source_line, labels)?;
+        let resolved = replace_paper_references_in_text(&original, source_line, labels, false)?;
         if resolved != original {
             paragraph.chars = resolved
                 .chars()
@@ -989,25 +1029,15 @@ fn caption_paragraph(text: &str) -> Paragraph {
     }
 }
 
-fn append_equation_number_marker(
-    lines: &mut [String],
-    numbers: &mut Vec<(String, String)>,
-    marker_index: &mut usize,
-    number: String,
-    markdown: &str,
-) {
+fn equation_number_marker(marker_index: &mut usize, markdown: &str) -> String {
     *marker_index += 1;
-    let marker = loop {
+    loop {
         let candidate = format!("AHWP_EQNUM_{:04}", *marker_index);
         if !markdown.contains(&candidate) {
-            break candidate;
+            return candidate;
         }
         *marker_index += 1;
-    };
-    if let Some(line) = lines.last_mut() {
-        line.push_str(&marker);
     }
-    numbers.push((marker, number));
 }
 
 fn replace_equation_number_marker(
@@ -1063,7 +1093,7 @@ fn replace_paper_references(
                     .copied()
                     .unwrap_or(line_index + 1);
                 let source = &markdown[range.clone()];
-                let replaced = replace_paper_references_in_text(source, source_line, labels)?;
+                let replaced = replace_paper_references_in_text(source, source_line, labels, true)?;
                 if replaced != source {
                     edits.push((range, replaced));
                 }
@@ -1088,6 +1118,7 @@ fn replace_paper_references_in_text(
     text: &str,
     source_line: usize,
     labels: &HashMap<String, String>,
+    escape_markdown: bool,
 ) -> Result<String, String> {
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -1130,7 +1161,11 @@ fn replace_paper_references_in_text(
                     "undefined reference @{key} at source line {source_line}"
                 ));
             };
-            output.push_str(display);
+            if escape_markdown {
+                output.push_str(&escape_markdown_literal(display));
+            } else {
+                output.push_str(display);
+            }
             cursor = id_end;
             continue;
         }
@@ -1139,6 +1174,17 @@ fn replace_paper_references_in_text(
         cursor += c.len_utf8();
     }
     Ok(output)
+}
+
+fn escape_markdown_literal(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 #[cfg(test)]
