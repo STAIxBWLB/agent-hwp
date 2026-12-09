@@ -21,6 +21,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   validate and build. Both schema hash checks moved because they detect schema edits, not freeze
   the v1 contract ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
 
+**Fixed**
+
+- Rendering lays out a mid-page one-to-two column switch whose switched body holds
+  treat-as-char tables, equations and pictures, in-front or behind floating objects, and
+  footnotes anchored in a left column, as measured in Hancom. Footnotes and floating objects
+  are taken only in paragraphs with saved lines that cross no page or column boundary.
+  `fixtures/samples/journal-template.hwp` now renders on 2 pages like Hancom, with its divider
+  drawn to the body bottom on the page that holds the footnote. Top-and-bottom floats,
+  right-column footnotes, the remaining footnote and floating-object cases, and page-break
+  switches with these objects keep the previous layout
+  ([#789](https://github.com/STAIxBWLB/agent-hwp/issues/789)).
+
 ## [2.5.0]
 
 **Compatibility**

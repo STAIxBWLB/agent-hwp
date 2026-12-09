@@ -3934,8 +3934,9 @@ fn b22_mid_page_switch_continues_at_the_body_top() {
     assert!((bottom - want).abs() < 0.05, "bottom {bottom} vs {want}");
 }
 
-/// #787 (ruling: objects move to #789): a mid-page switch whose body holds a picture keeps the
-/// current fallback, which paints no divider and pages at the v_pos resets.
+/// #787 and #789: a mid-page switch whose body holds a page-relative picture keeps the fallback,
+/// which paints no divider and pages at the v_pos resets: #789 measured pictures that are
+/// treat-as-char or placed from their paragraph only.
 #[test]
 fn b22_mid_page_switch_with_an_object_keeps_the_fallback() {
     let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
@@ -4037,4 +4038,550 @@ fn b22_mid_page_switch_cacheless_body_starts_at_the_region_top() {
         ((mid.2 - mid.1) - (page.2 - page.1)).abs() < 0.05,
         "the cacheless left column flows from the region top: {mid:?} vs page-break {page:?}"
     );
+}
+
+/// #789: the mid-page switch of `b22_mid_page_switch_opens_both_columns_at_the_region_top` with
+/// `control` anchored on paragraph `at` (index 4 is the left column's second line, index 7 the
+/// right column's first). Whether the measured switch took it: one page and one divider from
+/// the region top, where the fallback pages at the v_pos resets and paints no divider.
+fn mid_page_switch_takes(at: usize, code: u16, ctrl_id: [u8; 4], control: Control) -> bool {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(&mut doc.sections[0].paragraphs[at], code, ctrl_id, control);
+    let list = layout(&doc);
+    let found = vertical_lines_at(&list, switched_divider_x(&doc));
+    let region_top = one_column_bottom(&doc) + 11.36;
+    list.pages.len() == 1 && found.len() == 1 && (found[0].1 - region_top).abs() < 0.05
+}
+
+/// An inline (treat-as-char) equation, sized, in the HWPX form (no object-common header).
+fn inline_equation() -> Control {
+    let Control::Generic(mut g) = equation((PARA_V, START), (PARA_H, START), true) else {
+        unreachable!("equation builds a generic control")
+    };
+    let e = g.equation.as_mut().expect("an equation");
+    e.inline = true;
+    e.placement = Some(GsoPlacement {
+        treat_as_char: true,
+        ..Default::default()
+    });
+    Control::Generic(g)
+}
+
+/// A footnote holding one line of text.
+fn footnote() -> Control {
+    Control::Generic(list_control(
+        *b"fn  ",
+        vec![Paragraph {
+            chars: "NOTE".chars().map(HwpChar::Text).collect(),
+            ..Paragraph::default()
+        }],
+    ))
+}
+
+/// #789 probes T1, E1 and P1 (B22): a treat-as-char table, equation or picture in a mid-page
+/// switched body rides its saved line in the column order (Hancom drew each in the left column
+/// at the line's left edge, and the text after it moved down by the line's growth only), so the
+/// measured switch takes the body. Main fell back to one column.
+#[test]
+fn b22_mid_page_switch_takes_inline_objects() {
+    let mut pic = picture(GsoPlacement {
+        treat_as_char: true,
+        ..Default::default()
+    });
+    pic.treat_as_char = true;
+    for (what, ctrl_id, control) in [
+        ("table", *b"tbl ", Control::Table(table(2000))),
+        ("equation", *b"eqed", inline_equation()),
+        ("picture", *b"gso ", Control::Picture(pic)),
+    ] {
+        assert!(
+            mid_page_switch_takes(4, 11, ctrl_id, control),
+            "an inline {what} keeps the measured mid-page switch"
+        );
+    }
+}
+
+/// #789 probes T3 and P3 (B22): an in-front table or picture placed from its paragraph takes no
+/// flow room in a mid-page switched body (every line matched the text-only control C0), as
+/// after a page-break switch (#730 L1).
+#[test]
+fn b22_mid_page_switch_takes_b20_objects() {
+    let pic = front((PARA_V, START), (COLUMN, START));
+    assert!(mid_page_switch_takes(
+        4,
+        11,
+        *b"gso ",
+        Control::Picture(pic)
+    ));
+    let mut t = table(2000);
+    t.placement = Some(placement(
+        (PARA_V, START),
+        (COLUMN, START),
+        TextWrap::InFrontOfText,
+    ));
+    assert!(mid_page_switch_takes(4, 11, *b"tbl ", Control::Table(t)));
+}
+
+/// #789 probes T2, E2 and P2 (B22): a top-and-bottom float moves the switched text below its
+/// box, which the switched layout does not model, so it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_top_and_bottom_float_keeps_the_fallback() {
+    let wrap = |p: GsoPlacement| GsoPlacement {
+        text_wrap: TextWrap::TopAndBottom,
+        ..p
+    };
+    let p = wrap(placement(
+        (PARA_V, START),
+        (COLUMN, START),
+        TextWrap::Square,
+    ));
+    let mut t = table(2000);
+    t.placement = Some(p.clone());
+    let Control::Generic(mut eq) = equation((PARA_V, START), (COLUMN, START), true) else {
+        unreachable!("equation builds a generic control")
+    };
+    let e = eq.equation.as_mut().expect("an equation");
+    e.placement = Some(p.clone());
+    e.raw_attrs = Some("zOrder=\"0\" textWrap=\"TOP_AND_BOTTOM\"".to_string());
+    for (what, ctrl_id, control) in [
+        ("table", *b"tbl ", Control::Table(t)),
+        ("equation", *b"eqed", Control::Generic(eq)),
+        ("picture", *b"gso ", Control::Picture(picture(p.clone()))),
+    ] {
+        assert!(
+            !mid_page_switch_takes(4, 11, ctrl_id, control),
+            "a top-and-bottom {what} keeps the fallback"
+        );
+    }
+}
+
+/// #789 (B22, AC3): the inline objects are measured in a mid-page switched body only. A
+/// page-break switch whose body holds an inline table keeps the prior behavior, the one-column
+/// fallback that pages at the v_pos resets.
+#[test]
+fn b22_page_break_switch_with_an_inline_table_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[3].header.break_type |= 0x04;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        11,
+        *b"tbl ",
+        Control::Table(table(2000)),
+    );
+    let list = layout(&doc);
+    assert!(
+        list.pages.len() > 2,
+        "the fallback pages at the v_pos resets: {} pages",
+        list.pages.len()
+    );
+}
+
+/// #789 journal template probes v0-v3 (B22): Hancom sets a footnote's note under its anchor's
+/// column (footnote placement EACH_COLUMN), and on a page holding a note the switched divider
+/// runs to the body bottom (v0 and v2: 762.72, the body bottom; v1 without the note: the lowest
+/// line, 711.12). The body renderer sets notes from the body left, so a left-column anchor takes
+/// the switch with the divider to the body bottom, and a right-column anchor keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_footnote_follows_its_column() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let f = frames(&doc);
+    let list = layout(&doc);
+    let found = vertical_lines_at(&list, switched_divider_x(&doc));
+    assert_eq!(list.pages.len(), 1, "a left-column note takes the switch");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        (found[0].2 - f.bottom).abs() < 0.05,
+        "the divider runs to the body bottom on a page with a note: {found:?} vs {}",
+        f.bottom
+    );
+    assert!(
+        !mid_page_switch_takes(7, code, *b"fn  ", footnote()),
+        "a right-column note keeps the fallback"
+    );
+}
+
+/// The committed journal template (#789 AC2), read from `fixtures/samples`.
+fn journal_template() -> Document {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/samples/journal-template.hwp");
+    hwp5::read_document(&path)
+        .expect("the committed journal template reads")
+        .document
+}
+
+/// #789 AC2 (B22): the journal template's mid-page switched body holds an inline captioned
+/// table, an inline equation, an inline picture and a left-column footnote, all measured, so the
+/// measured switch takes it and the divider starts at the region top (Hancom 487.56): the last
+/// one-column line's saved v_pos + height + 1136 HWPUNIT, which no host font moves.
+#[test]
+fn b22_journal_template_takes_the_mid_page_switch() {
+    let doc = journal_template();
+    let list = layout(&doc);
+    let found = vertical_lines_at(&list, 297.64);
+    assert!(
+        found
+            .first()
+            .is_some_and(|&(page, top, _)| page == 0 && (top - 487.52).abs() < 0.05),
+        "the divider opens at the region top: {found:?}"
+    );
+}
+
+/// #789 AC2 under `HWP_GOLDEN=1` (page counts may depend on host fonts, REVIEW.md): Hancom lays
+/// the journal template out on 2 pages, the divider from 487.56 to the body bottom 762.72 on
+/// page 1 (it holds the footnote) and from the body top 107.76 to the lowest line 504.60 on page
+/// 2 (Hancom PDF vector paths; each end sits within one PDF grid step plus half the stroke).
+#[test]
+fn b22_journal_template_matches_hancom_pages_and_divider() {
+    if std::env::var_os("HWP_GOLDEN").is_none() {
+        return;
+    }
+    let doc = journal_template();
+    let list = layout(&doc);
+    assert_eq!(list.pages.len(), 2, "Hancom: 2 pages");
+    let found = vertical_lines_at(&list, 297.64);
+    let want = [(0, 487.56, 762.72), (1, 107.76, 504.60)];
+    assert_eq!(found.len(), want.len(), "{found:?}");
+    for (got, want) in found.iter().zip(want) {
+        assert_eq!(got.0, want.0, "{found:?}");
+        assert!(
+            (got.1 - want.1).abs() < 0.3 && (got.2 - want.2).abs() < 0.3,
+            "{got:?} vs Hancom {want:?}"
+        );
+    }
+}
+
+/// #789 review: the probes measured inline objects on Hancom's saved lines only, so a cacheless
+/// paragraph holding an inline table (a `paper build` preview) keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_cacheless_inline_table_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.line_segs.clear();
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// #789 review: cell text is laid out without equation measurement in a switched section, so an
+/// inline table whose cell holds an unsized inline equation keeps the fallback, as a B20
+/// object's text does.
+#[test]
+fn b22_mid_page_switch_with_an_unsized_equation_in_a_cell_keeps_the_fallback() {
+    let Control::Generic(mut eq) = equation((PAGE, START), (PAGE, START), false) else {
+        unreachable!("equation builds a generic control")
+    };
+    let e = eq.equation.as_mut().expect("an equation");
+    e.inline = true;
+    e.width = 0;
+    e.height = 0;
+    let mut t = table(2000);
+    let cell = &mut t.cells[0].paragraphs[0];
+    push_ctrl(cell, 11, *b"eqed", Control::Generic(eq));
+    assert!(!mid_page_switch_takes(4, 11, *b"tbl ", Control::Table(t)));
+}
+
+/// #789 review: a footnote inside a B20 object is not placed by its anchor's column, so an
+/// in-front table holding one keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_note_inside_a_b20_table_keeps_the_fallback() {
+    let mut t = table(2000);
+    t.placement = Some(placement(
+        (PARA_V, START),
+        (COLUMN, START),
+        TextWrap::InFrontOfText,
+    ));
+    push_ctrl(
+        &mut t.cells[0].paragraphs[0],
+        hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(!mid_page_switch_takes(7, 11, *b"tbl ", Control::Table(t)));
+}
+
+/// #789 probe v3 and review: a switched body's note sits under its column (EACH_COLUMN), so a
+/// long left-column note wraps within the left column and never crosses the divider. Glyph
+/// widths come from host fonts, so this runs under `HWP_GOLDEN=1` only (REVIEW.md).
+#[test]
+fn b22_mid_page_switch_note_wraps_within_its_column() {
+    if std::env::var_os("HWP_GOLDEN").is_none() {
+        return;
+    }
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let Control::Generic(mut note) = footnote() else {
+        unreachable!("footnote builds a generic control")
+    };
+    note.paragraph_lists[0].paragraphs[0].chars =
+        "note text ".repeat(40).chars().map(HwpChar::Text).collect();
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        Control::Generic(note),
+    );
+    let f = frames(&doc);
+    let divider = switched_divider_x(&doc);
+    let mut store = FontStore::new();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    assert_eq!(list.pages.len(), 1, "a left-column note takes the switch");
+    let region_bottom = one_column_bottom(&doc) + 11.36 + (4800.0 + 1000.0) / 100.0;
+    let note_runs: Vec<(f32, f32)> = list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { x, y, run } if *y > region_bottom && *y <= f.bottom => {
+                Some((*x, *x + run.width_pt))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!note_runs.is_empty(), "the note is drawn");
+    assert!(
+        note_runs.iter().all(|&(_, right)| right <= divider),
+        "the note stays in the left column: {note_runs:?} vs divider {divider}"
+    );
+}
+
+/// #789 review (design row F2): a paragraph that mixes a B20 picture with an inline table keeps
+/// main's placement for both, which the switch does not measure, so it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_b20_and_an_inline_object_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    push_ctrl(
+        para,
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// #789 review: the footnote column follows the body layout's saved boundary flags first. A
+/// line flagged as a column start (bit 1) opens the right column even at a higher v_pos, so a
+/// footnote on it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_note_on_a_flagged_column_start_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 4800, 6400]);
+    doc.sections[0].paragraphs[6].line_segs[0].flags = 0x2;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[6],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "a right-column note keeps the fallback"
+    );
+}
+
+/// #789 review: a note anchored in the one-column part keeps the body width while a switched
+/// note takes the column width, a pair no probe measured, so it keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_notes_on_both_sides_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[1],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// #789 review (AC3): only a switched body's own footnote was measured to lengthen the divider.
+/// A text-only #787 switch whose footnote is anchored in the one-column part keeps the divider
+/// at its lowest line.
+#[test]
+fn b22_mid_page_switch_with_a_prefix_note_keeps_the_line_extent() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[1],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let want = one_column_bottom(&doc) + 11.36 + (4800.0 + 1000.0) / 100.0;
+    assert!(
+        (found[0].2 - want).abs() < 0.05,
+        "the divider ends at the lowest line: {found:?} vs {want}"
+    );
+}
+
+/// #789 review: the body lays out a paragraph's objects from its first line's top, so an inline
+/// table anchored on a later saved line of the paragraph keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_an_inline_table_on_a_later_line_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars = "first line".chars().map(HwpChar::Text).collect();
+    let mut second = saved_line(2400, 20000);
+    second.text_start = 10;
+    para.line_segs.push(second);
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// Paragraph 4 of the mid-page switch with a second saved line after it: `v_pos` 0 (a reset,
+/// the right column top) or `flags` set on a higher v_pos.
+fn with_boundary_line(doc: &mut Document, v_pos: i32, flags: u32) {
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars = "first line".chars().map(HwpChar::Text).collect();
+    let mut second = saved_line(v_pos, 20000);
+    second.text_start = 10;
+    second.flags = flags;
+    para.line_segs.push(second);
+}
+
+/// Whether a mid-page switch lays out on the fallback: no switched divider.
+fn mid_page_switch_falls_back(doc: &Document) -> bool {
+    vertical_lines_at(&layout(doc), switched_divider_x(doc)).is_empty()
+}
+
+/// #789 narrow ruling (follow-up): a B20 object in a paragraph that crosses a saved column
+/// boundary keeps the fallback.
+#[test]
+fn b22_mid_page_switch_b20_in_a_boundary_crossing_paragraph_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 0, 0);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 narrow ruling (follow-up): footnote columns are tracked on saved lines only, so a
+/// switched body with a footnote and a cacheless paragraph keeps the fallback.
+#[test]
+fn b22_mid_page_switch_note_with_a_cacheless_paragraph_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[5].line_segs.clear();
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 narrow ruling (follow-up): a footnote in a paragraph whose saved lines cross a page
+/// start keeps the fallback (its note could belong to the later page).
+#[test]
+fn b22_mid_page_switch_note_in_a_page_crossing_paragraph_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 2400, 0x1);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: an inline object rides its paragraph's first line only while the paragraph's
+/// saved lines stay in one column; one whose later line starts a page keeps the fallback.
+#[test]
+fn b22_mid_page_switch_inline_table_in_a_page_crossing_paragraph_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 2400, 0x1);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars.insert(
+        0,
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        },
+    );
+    para.controls.push(Control::Table(table(2000)));
+    para.line_segs[1].text_start += 8;
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: the probes held one inline object per paragraph; two inline tables on one line
+/// keep the fallback.
+#[test]
+fn b22_mid_page_switch_with_two_inline_objects_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: a B20 object whose paragraph's first saved line starts a page keeps the
+/// fallback; the object would be queued before the body opens the new page.
+#[test]
+fn b22_mid_page_switch_b20_on_a_page_start_first_line_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4].line_segs[0].flags = 0x1;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: a footnote whose single-line paragraph starts a page keeps the fallback; the
+/// column tracker would otherwise class its anchor as left-column on the previous page.
+#[test]
+fn b22_mid_page_switch_note_on_a_page_start_first_line_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4].line_segs[0].flags = 0x1;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
 }

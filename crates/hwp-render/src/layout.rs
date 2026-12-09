@@ -1087,7 +1087,9 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 /// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
-/// switched section does not measure); every other control keeps the fallback.
+/// switched section does not measure). Since #789 a mid-page switched body may also hold the
+/// `mid_page_switch_object` set, and `mid_page_switch_is_measured` narrows its pictures; every
+/// other control keeps the fallback.
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1098,6 +1100,7 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         return None;
     };
     let (index, para, second) = definitions.next()?;
+    let mid_page = para.header.break_type & 0x04 == 0;
     if first.count != 1
         || second.count != 2
         || second.kind != 0
@@ -1107,9 +1110,10 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
         // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
-        // #787 measured the switch in mid-page as well; any mid-page case its probes did not
-        // cover keeps the fallback (`mid_page_switch_is_measured`, #789).
-        || (para.header.break_type & 0x04 == 0 && !mid_page_switch_is_measured(section, index))
+        // #787 measured the switch in mid-page as well, and #789 the objects in its body; any
+        // mid-page case their probes did not cover keeps the fallback
+        // (`mid_page_switch_is_measured`).
+        || (mid_page && !mid_page_switch_is_measured(section, index))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
             para.header.break_type & 0x08 != 0 || {
@@ -1120,6 +1124,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
                 para.controls.iter().any(|control| {
                     !matches!(control, Control::Picture(_))
                         && !matches!(control, Control::Generic(g) if g.column_def.is_some())
+                        // #789: treat-as-char tables and equations and footnotes are
+                        // measured in a mid-page switched body only.
+                        && !(mid_page && mid_page_switch_object(control))
                         && !(crate::gso::b20_switch_object(control)
                             // Inline equations are not measured in a switched section, so a box
                             // whose text holds an unsized one keeps the fallback, where they are.
@@ -1143,10 +1150,11 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     Some((index, second.gap as f32 / 100.0))
 }
 
-/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a text-only
-/// switched body, a one-column part above it that draws no object (an object ending below its
-/// host line would move the region, unmeasured, #789), and a paragraph before the switch with
-/// saved lines and no unsized inline equation, so the region opens 1136 HU below a saved line.
+/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a switched
+/// body of the controls #789 measured there (`switched_body_is_measured_mid_page`), a one-column
+/// part above it that draws no object (an object ending below its host line would move the
+/// region, unmeasured), and a paragraph before the switch with saved lines and no unsized inline
+/// equation, so the region opens 1136 HU below a saved line.
 fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
     let draws_object = |control: &Control| match control {
         Control::Table(_) | Control::Picture(_) => true,
@@ -1160,7 +1168,15 @@ fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
         }
         Control::SectionDef(_) => false,
     };
-    switched_body_is_text_only(&section.paragraphs[index..])
+    let has_footnote = |paras: &[Paragraph]| {
+        footnote::collect_notes(paras)
+            .iter()
+            .any(|note| note.kind == footnote::NoteKind::Foot)
+    };
+    switched_body_is_measured_mid_page(&section.paragraphs[index..])
+        // A switched page sets its notes at the column width (#789), which a note anchored in
+        // the one-column part above does not take; such a pair is unmeasured.
+        && !(has_footnote(&section.paragraphs[..index]) && has_footnote(&section.paragraphs[index..]))
         && section.paragraphs[..index]
             .iter()
             .all(|para| !para.controls.iter().any(draws_object))
@@ -1170,6 +1186,166 @@ fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
             .is_some_and(|prev| {
                 !prev.line_segs.is_empty() && !crate::shape::has_unsized_inline_equation(prev)
             })
+}
+
+/// Whether a control is one that only a mid-page switched body admits (#789, B22): a
+/// treat-as-char table or equation, which rides its saved line (probes T1, E1 and D1: the line
+/// grows by the object, the flow continues in column order, and an object that does not fit the
+/// column bottom moves with its line to the next column top), or a footnote, whose note Hancom
+/// sets under its anchor's column (`switched_footnotes_stay_left`).
+fn mid_page_switch_object(control: &Control) -> bool {
+    match control {
+        Control::Table(t) => {
+            // Cell text is laid out without equation measurement in a switched section, as in
+            // a B20 object's text (`holds_unsized_inline_equation`).
+            crate::gso::table_treat_as_char(t)
+                && t.cells
+                    .iter()
+                    .all(|cell| footnote::collect_notes(&cell.paragraphs).is_empty())
+                && !holds_unsized_inline_equation(control)
+        }
+        Control::Generic(g) if g.ctrl_id == *b"fn  " => true,
+        // An HWP5 equation keeps its object-common header; an HWPX one, its placement.
+        Control::Generic(g) => {
+            g.ctrl_id == *b"eqed"
+                && g.equation.as_ref().is_some_and(|eq| {
+                    crate::gso::parse_gso_box(&g.data).map_or_else(
+                        || eq.placement.as_ref().is_some_and(|p| p.treat_as_char),
+                        |b| b.treat_as_char(),
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Whether every control in a mid-page switched body is one the #789 probes measured there: the
+/// column definition, treat-as-char pictures (P1), floating objects and pictures that take the
+/// B20/B23 placement (T3, P3: no flow room), and the `mid_page_switch_object` set. A
+/// top-and-bottom float (T2, D2, E2, P2, W1) moves the text below it, which the switched layout
+/// does not model, so it keeps the fallback. Inline equations must be sized, as in every
+/// switched section.
+fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
+    let mut previous_v_pos: Option<i32> = None;
+    body.iter().all(|para| {
+        // A boundary at the first line too: notes and objects are queued before the body opens
+        // the new page or column there.
+        let first_is_boundary = para.line_segs.first().is_some_and(|seg| {
+            seg.flags & 0x3 != 0 || previous_v_pos.is_some_and(|v_pos| seg.v_pos <= v_pos)
+        });
+        if let Some(last) = para.line_segs.last() {
+            previous_v_pos = Some(last.v_pos);
+        }
+        // The probes measured inline objects and footnotes on Hancom's saved lines only; a
+        // cacheless paragraph holding one (a `paper build` preview) keeps the fallback.
+        let cached = !para.line_segs.is_empty();
+        // A paragraph whose saved lines stay in one column: no page/column start flag and no
+        // v_pos reset at or after its first line (the template's three-line footnote paragraph).
+        let stays = cached
+            && para
+                .line_segs
+                .windows(2)
+                .all(|pair| pair[1].flags & 0x3 == 0 && pair[1].v_pos > pair[0].v_pos);
+        // An inline object may open a column or page with its line (probe D1); a footnote or
+        // B20/B23 object may not, since it is queued before the body opens the new one.
+        let one_column = stays && !first_is_boundary;
+        // Design row F2: a paragraph mixing a B20/B23 object with another laid-out object
+        // keeps main's placement for all of them, which the switch does not measure.
+        let inline = |c: &Control| {
+            matches!(c, Control::Picture(pic) if pic.treat_as_char)
+                || (mid_page_switch_object(c)
+                    && !matches!(c, Control::Generic(g) if g.ctrl_id == *b"fn  "))
+        };
+        let b20 =
+            |c: &Control| crate::gso::b20_switch_picture(c) || crate::gso::b20_switch_object(c);
+        // The body lays out a paragraph's objects from its first line's top, so an inline
+        // object anchored on a later saved line is unmeasured there and keeps the fallback.
+        let first_line_end = para.line_segs.get(1).map_or(u32::MAX, |seg| seg.text_start);
+        let mut at = 0u32;
+        let anchored_late = para.chars.iter().any(|ch| {
+            let late = at >= first_line_end
+                && matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. }
+                    if para.controls.get(*i as usize).is_some_and(inline));
+            at += ch.wchar_width();
+            late
+        });
+        // The probes held one inline object per paragraph; several on one line are unmeasured.
+        !anchored_late
+            && para.controls.iter().filter(|c| inline(c)).count() <= 1
+            && !(para.controls.iter().any(b20) && para.controls.iter().any(inline))
+            && !crate::shape::has_unsized_inline_equation(para)
+            && para.controls.iter().all(|c| match c {
+                Control::Generic(g) if g.column_def.is_some() => true,
+                Control::Picture(pic) if pic.treat_as_char => stays,
+                // Owner ruling 2026-12-09 (#789, narrow): footnotes and B20 objects only in a
+                // paragraph with a saved line cache that crosses no page or column boundary.
+                Control::Picture(_) => one_column && crate::gso::b20_switch_picture(c),
+                Control::Generic(g) if g.ctrl_id == *b"fn  " => one_column,
+                _ if mid_page_switch_object(c) => stays,
+                // A B20 object's own footnotes are not placed by `switched_footnotes_stay_left`.
+                _ => one_column && crate::gso::b20_switch_object(c) && !control_holds_notes(c),
+            })
+    }) && switched_footnotes_stay_left(body)
+}
+
+/// Whether a control's own text (table cells, text-box paragraphs) holds a footnote or endnote.
+fn control_holds_notes(control: &Control) -> bool {
+    match control {
+        Control::Table(t) => t
+            .cells
+            .iter()
+            .any(|cell| !footnote::collect_notes(&cell.paragraphs).is_empty()),
+        Control::Generic(g) => g
+            .paragraph_lists
+            .iter()
+            .any(|list| !footnote::collect_notes(&list.paragraphs).is_empty()),
+        _ => false,
+    }
+}
+
+/// Whether every footnote in a switched body is anchored on a saved line of a left column. The
+/// journal template probes (v0, v3) put a footnote's note under its anchor's column; the body
+/// renderer sets notes from the body left, which matches a left-column anchor only. Columns
+/// follow the saved lines: a v_pos at or above the line before opens the next column (B22).
+fn switched_footnotes_stay_left(body: &[Paragraph]) -> bool {
+    let notes = footnote::collect_notes(body);
+    // The columns are known from saved lines only, so a body with a footnote and a cacheless
+    // paragraph (whose flow may open a column) keeps the fallback (#789, narrow).
+    if notes
+        .iter()
+        .any(|note| note.kind == footnote::NoteKind::Foot)
+        && body.iter().any(|para| para.line_segs.is_empty())
+    {
+        return false;
+    }
+    let mut column = 0usize;
+    let mut previous: Option<i32> = None;
+    body.iter().all(|para| {
+        let anchors: Vec<u32> = footnote::para_notes(&notes, para)
+            .into_iter()
+            .filter(|(_, note)| note.kind == footnote::NoteKind::Foot)
+            .map(|(offset, _)| offset)
+            .collect();
+        let mut line_columns = Vec::with_capacity(para.line_segs.len());
+        for seg in &para.line_segs {
+            // As the body layout decides it: the saved page/column start flags (bits 0/1)
+            // first, else a v_pos at or above the line before.
+            if seg.flags & 0x1 != 0 {
+                column = (column / 2 + 1) * 2;
+            } else if seg.flags & 0x2 != 0 || previous.is_some_and(|v_pos| seg.v_pos <= v_pos) {
+                column += 1;
+            }
+            previous = Some(seg.v_pos);
+            line_columns.push((seg.text_start, column));
+        }
+        anchors.iter().all(|&offset| {
+            line_columns
+                .iter()
+                .rev()
+                .find(|&&(start, _)| start <= offset)
+                .is_some_and(|&(_, column)| column % 2 == 0)
+        })
+    })
 }
 
 /// Whether a switched body holds no control but its column definition: the one body measured
@@ -1298,6 +1474,24 @@ fn layout_document_pages(
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
         let mut switch_extent: Vec<(usize, f32)> = Vec::new();
+        // #789: the pages whose bottom holds a footnote area. The switched divider on such a page
+        // runs to the body bottom (journal template probes v0, v2 and v3 against v1).
+        let mut note_pages: Vec<usize> = Vec::new();
+        // #789: a mid-page switched body's footnotes sit under their (left) column, at its
+        // width. A page-break switch keeps its notes at the body width (prior behavior).
+        let switch_has_notes = column_switch.is_some_and(|(index, _)| {
+            section.paragraphs[index].header.break_type & 0x04 == 0
+                && footnote::collect_notes(&section.paragraphs[index..])
+                    .iter()
+                    .any(|note| note.kind == footnote::NoteKind::Foot)
+        });
+        let notes_width = |switched: bool, col_width: f32| {
+            if switched && switch_has_notes {
+                col_width
+            } else {
+                body_width
+            }
+        };
         // #787: the top of the switched region on its first page, where a mid-page switch starts
         // both columns and the divider; every later page starts at the body top.
         let mut switch_top: Option<(usize, f32)> = None;
@@ -1394,12 +1588,16 @@ fn layout_document_pages(
             } else if body_overflow {
                 flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
+                if !page_notes.is_empty() {
+                    note_pages.push(pages.len());
+                }
                 render_page_notes(
                     doc,
                     store,
                     &mut page,
                     &page_notes,
                     body_left,
+                    notes_width(switched_columns, col_width),
                     body_width,
                     body_bottom,
                     warnings,
@@ -1426,12 +1624,16 @@ fn layout_document_pages(
             if explicit_page && paras_on_page > 0 {
                 flush_layers(&mut page, &mut layers, rec);
                 rec.content_end(&page);
+                if !page_notes.is_empty() {
+                    note_pages.push(pages.len());
+                }
                 render_page_notes(
                     doc,
                     store,
                     &mut page,
                     &page_notes,
                     body_left,
+                    notes_width(switched_columns, col_width),
                     body_width,
                     body_bottom,
                     warnings,
@@ -1866,12 +2068,16 @@ fn layout_document_pages(
                             page_notes.extend(para_foot_notes.drain(..split).map(|(_, note)| note));
                             flush_layers(&mut page, &mut layers, rec);
                             rec.content_end(&page);
+                            if !page_notes.is_empty() {
+                                note_pages.push(pages.len());
+                            }
                             render_page_notes(
                                 doc,
                                 store,
                                 &mut page,
                                 &page_notes,
                                 body_left,
+                                notes_width(switched_columns, col_width),
                                 body_width,
                                 body_bottom,
                                 warnings,
@@ -1983,6 +2189,8 @@ fn layout_document_pages(
                     body_bottom,
                     body_left,
                     body_width,
+                    notes_width: notes_width(switched_columns, col_width),
+                    note_pages: &mut note_pages,
                     page_dims: (w, h),
                     prev_v_pos: &mut prev_v_pos,
                     paras_on_page: &mut paras_on_page,
@@ -2198,12 +2406,16 @@ fn layout_document_pages(
                         col_band = 0;
                         flush_layers(&mut page, &mut layers, rec);
                         rec.content_end(&page);
+                        if !page_notes.is_empty() {
+                            note_pages.push(pages.len());
+                        }
                         render_page_notes(
                             doc,
                             store,
                             &mut page,
                             &page_notes,
                             body_left,
+                            notes_width(switched_columns, col_width),
                             body_width,
                             body_bottom,
                             warnings,
@@ -2433,6 +2645,8 @@ fn layout_document_pages(
                     body_bottom,
                     body_left,
                     body_width,
+                    notes_width: notes_width(switched_columns, col_width),
+                    note_pages: &mut note_pages,
                     page_dims: (w, h),
                     prev_v_pos: &mut prev_v_pos,
                     paras_on_page: &mut paras_on_page,
@@ -2492,14 +2706,24 @@ fn layout_document_pages(
         }
         // Rule B20: the section's last body page closes its layers before its notes.
         flush_layers(&mut page, &mut layers, rec);
-        let final_footnote_height =
-            page_notes_reservation_height(doc, store, &page, &page_notes, body_left, body_width);
+        let final_footnote_height = page_notes_reservation_height(
+            doc,
+            store,
+            &page,
+            &page_notes,
+            body_left,
+            notes_width(switched_columns, col_width),
+        );
+        if !page_notes.is_empty() {
+            note_pages.push(pages.len());
+        }
         render_page_notes(
             doc,
             store,
             &mut page,
             &page_notes,
             body_left,
+            notes_width(switched_columns, col_width),
             body_width,
             body_bottom,
             warnings,
@@ -2558,6 +2782,7 @@ fn layout_document_pages(
                     &mut page,
                     &pending_endnotes[next..end],
                     body_left,
+                    body_width,
                     body_width,
                     block_bottom,
                     warnings,
@@ -2619,17 +2844,25 @@ fn layout_document_pages(
 
         // #780: the measured switch paints its divider on every page of the switched body, at the
         // gap midpoint, from the body top (the region top on a mid-page switch's page, #787) to
-        // the bottom of the lowest line in either column (B22). Only a text-only switched body
-        // is measured; objects keep the line unpainted.
+        // the bottom of the lowest line in either column (B22). A page-break switch paints it over
+        // a text-only switched body only; a mid-page switch admits only the bodies #787 and #789
+        // measured, the journal template's objects among them (#780 probe c).
         if switched_columns
             && let Some((index, _)) = column_switch
             && let Some(divider) =
                 body_column_definition(&section.paragraphs[index]).and_then(|c| c.divider)
             && divider.is_visible()
-            && switched_body_is_text_only(&section.paragraphs[index..])
+            && (switched_body_is_text_only(&section.paragraphs[index..])
+                || section.paragraphs[index].header.break_type & 0x04 == 0)
         {
             for &(page_index, bottom) in &switch_extent {
-                let bottom = bottom.min(body_bottom);
+                // Only a switched body's own footnote was measured (#789 v0-v2); a note from the
+                // one-column part keeps the #780/#787 extent.
+                let bottom = if switch_has_notes && note_pages.contains(&page_index) {
+                    body_bottom
+                } else {
+                    bottom.min(body_bottom)
+                };
                 let top = band_origin_on(switch_top, page_index);
                 if let Some(p) = pages.get_mut(page_index)
                     && bottom > top
@@ -2855,6 +3088,11 @@ struct TableSplitCtx<'a, 's: 'a> {
     body_bottom: f32,
     body_left: f32,
     body_width: f32,
+    /// The width the page's notes take: a mid-page switched body's column width when it holds
+    /// a footnote (#789), else `body_width`.
+    notes_width: f32,
+    /// The pages whose bottom holds a footnote area (#789, the switched divider's extent).
+    note_pages: &'a mut Vec<usize>,
     page_dims: (f32, f32),
     prev_v_pos: &'a mut i32,
     paras_on_page: &'a mut usize,
@@ -2962,12 +3200,16 @@ impl TableSplitCtx<'_, '_> {
         }
         flush_layers(page, self.layers, rec);
         rec.content_end(page);
+        if !self.page_notes.is_empty() {
+            self.note_pages.push(self.pages.len());
+        }
         render_page_notes(
             doc,
             store,
             page,
             self.page_notes,
             self.body_left,
+            self.notes_width,
             self.body_width,
             self.body_bottom,
             warnings,
@@ -3439,7 +3681,7 @@ fn table_first_fragment_bottoms(
     minimum_fragment_height: f32,
 ) -> (f32, f32) {
     let reserve = |store: &mut FontStore, notes: &[&Note]| {
-        page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.body_width)
+        page_notes_reservation_height(doc, store, page, notes, ctx.body_left, ctx.notes_width)
     };
     let table_reserve = reserve(store, first_page_notes);
     // Do not make the fragment unplaceable on a fresh page. When the notes and
@@ -3458,7 +3700,9 @@ fn table_first_fragment_bottoms(
     )
 }
 
-/// Draw the footnote/endnote area at the page bottom (separator, numbers and content).
+/// Draw the footnote/endnote area at the page bottom (separator, numbers and content). The notes
+/// take `body_width` (a switched body's column width, #789); the separator keeps its length from
+/// `separator_base`, the page's body width.
 /// Move the block up so its bottom meets body_bottom.
 #[allow(clippy::too_many_arguments)]
 fn render_page_notes(
@@ -3468,6 +3712,7 @@ fn render_page_notes(
     notes: &[&Note],
     body_left: f32,
     body_width: f32,
+    separator_base: f32,
     body_bottom: f32,
     warnings: &mut RenderIssueAccumulator,
 ) {
@@ -3506,7 +3751,7 @@ fn render_page_notes(
     page.items.push(Item::Path {
         commands: vec![
             PathCmd::MoveTo(body_left, top - sep_gap),
-            PathCmd::LineTo(body_left + body_width * 0.34, top - sep_gap),
+            PathCmd::LineTo(body_left + separator_base * 0.34, top - sep_gap),
         ],
         fill: None,
         stroke: Some(Stroke::solid(0x0000_0000, 0.5)),
@@ -4395,6 +4640,7 @@ fn place_b23_crossing<'s>(
         CrossingKind::Split => {
             let mut pieces = Vec::new();
             let mut page_notes = Vec::new();
+            let mut note_pages = Vec::new();
             let (mut prev_v_pos, mut paras_on_page, mut col_band) = (-1, 0, 0);
             let mut has_flow = false;
             let mut layers = PageLayers::default();
@@ -4407,6 +4653,8 @@ fn place_b23_crossing<'s>(
                 body_bottom: plan.body_bottom,
                 body_left: ctx.body_left,
                 body_width: ctx.body_width,
+                notes_width: ctx.notes_width,
+                note_pages: &mut note_pages,
                 page_dims: ctx.page_dims,
                 prev_v_pos: &mut prev_v_pos,
                 paras_on_page: &mut paras_on_page,
@@ -4513,7 +4761,7 @@ fn flow_table_cell_anchor<'s>(
         page,
         ctx.page_notes,
         ctx.body_left,
-        ctx.body_width,
+        ctx.notes_width,
     );
     let bottom = (ctx.body_bottom - combined_page_note_reserve(earlier, 0.0)).max(ctx.body_top);
     (y + fit <= bottom).then_some(nested)
@@ -5969,7 +6217,7 @@ fn layout_table<'s>(
             page,
             final_page_notes,
             ctx.body_left,
-            ctx.body_width,
+            ctx.notes_width,
         );
         let final_line = if reserve > 0.0 {
             cell_edge_line_height(table, 0, true)
@@ -5998,7 +6246,7 @@ fn layout_table<'s>(
                 page,
                 ctx.page_notes,
                 ctx.body_left,
-                ctx.body_width,
+                ctx.notes_width,
             );
             let bottom = (ctx.body_bottom
                 - combined_page_note_reserve(earlier, final_note_reserve))
