@@ -1758,6 +1758,39 @@ fn paper_build_reports_undefined_reference_line_in_the_original_manuscript() {
 }
 
 #[test]
+fn paper_build_keeps_tab_indented_code_in_the_body_role() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let map_path = temp_path::TempPath::new("ahwp-paper-captions", "tab-code-map.json");
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
+    map.roles.remove(&PaperRole::Equation);
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-captions", "tab-code.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Tab code\nauthors:\n  - name: Test Author\n---\n```make\n\tbuild:\n\t\techo ok\n```\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-paper-captions", "tab-code.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .args(["--variant", "final", "-o"])
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let document = hwp5::read_document(&output).unwrap().document;
+    assert!(document.plain_text().contains("build:"));
+}
+
+#[test]
 fn native_captions_survive_hwp_hwpx_hwp_conversion() {
     let directory = temp_path::TempPath::new("ahwp-paper-captions", "roundtrip-assets");
     std::fs::create_dir(&*directory).unwrap();
@@ -1770,22 +1803,24 @@ fn native_captions_survive_hwp_hwpx_hwp_conversion() {
         ("table".to_owned(), "<Table {n}>".to_owned()),
     ]);
     let placements = std::collections::HashMap::new();
-    let (document, warnings) = hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
-        markdown,
-        &hwp_convert::MarkdownImportOptions {
-            base_dir: Some(&directory),
-            ..Default::default()
-        },
-        &hwp_convert::from_markdown::PaperMarkupOptions {
-            caption_labels: &labels,
-            caption_placements: &placements,
-            caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
-            number_by_section: false,
-            source_line_offset: 0,
-        },
-    )
-    .unwrap();
+    let (document, warnings, equation_numbers) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&directory),
+                ..Default::default()
+            },
+            &hwp_convert::from_markdown::PaperMarkupOptions {
+                caption_labels: &labels,
+                caption_placements: &placements,
+                caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
+                number_by_section: false,
+                source_line_offset: 0,
+            },
+        )
+        .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
 
     let hwp = temp_path::TempPath::new("ahwp-paper-captions", "caption-source.hwp");
     hwp5::write::write_document(&document, &hwp, &Default::default()).unwrap();

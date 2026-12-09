@@ -89,7 +89,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         ("section".to_owned(), "§{n}".to_owned()),
     ]);
     let placements = HashMap::new();
-    let (document, warnings) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
         markdown,
         &hwp_convert::MarkdownImportOptions {
             base_dir: Some(&images.0),
@@ -99,6 +99,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
     )
     .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 2);
 
     let text = document.plain_text();
     for label in [
@@ -175,7 +176,7 @@ fn paper_map_overrides_caption_sides_and_section_numbering() {
         ("table".to_owned(), CaptionSide::Bottom),
     ]);
     let markdown = "# First {#sec:first}\n\n![One](figure.png){#fig:one}\n\n# Second {#sec:second}\n\n![Two](figure.png){#fig:two}\n";
-    let (document, _) = from_paper_manuscript_blocks_report(
+    let (document, _, equation_numbers) = from_paper_manuscript_blocks_report(
         markdown,
         &hwp_convert::MarkdownImportOptions {
             base_dir: Some(&images.0),
@@ -184,6 +185,7 @@ fn paper_map_overrides_caption_sides_and_section_numbering() {
         &markup(&labels, &placements, true),
     )
     .unwrap();
+    assert!(equation_numbers.is_empty());
     let (figures, _) = caption_controls(&document);
     assert_eq!(figures.len(), 2);
     assert_eq!(figures[0].side, CaptionSide::Top);
@@ -212,7 +214,7 @@ fn email_addresses_and_csl_citations_pass_through_unchanged() {
     let labels = HashMap::new();
     let placements = HashMap::new();
     let manuscript = "Contact researcher@example.org. Cite [@key] and mention @key.\n";
-    let (document, warnings) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
         manuscript,
         &hwp_convert::MarkdownImportOptions::default(),
         &markup(&labels, &placements, false),
@@ -220,8 +222,79 @@ fn email_addresses_and_csl_citations_pass_through_unchanged() {
     .expect("email and non-crossref citations are not paper references");
 
     assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
     let text = document.plain_text();
     for literal in ["researcher@example.org", "[@key]", "@key"] {
         assert!(text.contains(literal), "{literal:?} changed in {text:?}");
     }
+}
+
+#[test]
+fn caption_queues_follow_parsed_images_and_tables() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "Footnote[^note].\n\n[^note]: ![Footnote image](figure.png)\n\n`![Inline code](figure.png){#fig:fake}`\n\n    ![Indented code](figure.png){#fig:also_fake}\n\n![Unlabeled](figure.png)\n\n![Reference figure][arch]{#fig:reference}\n\n[arch]: figure.png\n\n![Second](figure.png){#fig:second}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n> | Item | Value |\n> | --- | --- |\n> | A | 1 |\nTable: Quoted table {#tbl:quoted}\n";
+    let labels = HashMap::from([
+        ("figure".to_owned(), "Fig. {n}".to_owned()),
+        ("table".to_owned(), "Table {n}".to_owned()),
+    ]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .expect("only parser-recognized images and tables receive captions");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+
+    let text = document.plain_text();
+    assert!(text.contains("Fig. 1"), "{text:?}");
+    assert!(text.contains("Fig. 2"), "{text:?}");
+    assert!(text.contains("Table 1"), "{text:?}");
+    assert!(!text.contains("@fig:"), "{text:?}");
+    let (figures, tables) = caption_controls(&document);
+    assert_eq!(figures.len(), 2);
+    assert_eq!(tables.len(), 1);
+    assert!(
+        figures[0].paragraphs[0]
+            .own_text()
+            .contains("Fig. 1 Reference figure")
+    );
+    assert!(
+        figures[1].paragraphs[0]
+            .own_text()
+            .contains("Fig. 2 Second")
+    );
+    assert!(
+        tables[0].paragraphs[0]
+            .own_text()
+            .contains("Table 1 Quoted table")
+    );
+}
+
+#[test]
+fn paper_references_in_code_and_html_contexts_are_ignored() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "![Known](figure.png){#fig:known}\n\nNarrative @fig:known.\n\n    @fig:missing\n\n<!-- @fig:missing -->\n\n`` `@fig:missing` ``\n";
+    let labels = HashMap::from([("figure".to_owned(), "Fig. {n}".to_owned())]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .expect("references in code and HTML do not produce undefined-reference errors");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    let text = document.plain_text();
+    assert!(text.contains("Narrative Fig. 1."), "{text:?}");
+    assert!(text.contains("@fig:missing"), "{text:?}");
 }

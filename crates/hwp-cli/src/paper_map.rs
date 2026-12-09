@@ -505,15 +505,15 @@ fn label_template_from_sample(sample: &str) -> Option<String> {
         .find(|c: char| !c.is_ascii_digit())
         .map(|offset| start + offset)
         .unwrap_or(sample.len());
-    let prefix = sample[..start].trim_end();
-    if prefix.is_empty() {
+    let prefix = &sample[..start];
+    if prefix.trim().is_empty() {
         return None;
     }
     let suffix = sample[end..]
         .chars()
         .take_while(|c| matches!(c, '>' | ')' | ']' | '.' | ':' | '、'))
         .collect::<String>();
-    Some(format!("{prefix} {{n}}{suffix}"))
+    Some(format!("{prefix}{{n}}{suffix}"))
 }
 
 fn sample_text_for_style(document: &Document, style_id: usize) -> Option<String> {
@@ -714,4 +714,22 @@ fn inspect_sections(doc: &Document) -> (Vec<PaperSection>, Vec<FurnitureSlot>) {
         });
     }
     (sections, slots)
+}
+
+#[cfg(test)]
+mod caption_label_template_tests {
+    use super::label_template_from_sample;
+
+    #[test]
+    fn label_template_preserves_the_sample_separator() {
+        assert_eq!(label_template_from_sample("(1)"), Some("({n})".to_owned()));
+        assert_eq!(
+            label_template_from_sample("Fig. 1"),
+            Some("Fig. {n}".to_owned())
+        );
+        assert_eq!(
+            label_template_from_sample("<Figure 7>"),
+            Some("<Figure {n}>".to_owned())
+        );
+    }
 }

@@ -121,7 +121,8 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (name.to_owned(), side.model())
             })
             .collect::<HashMap<_, _>>();
-        let (fragment, warnings) = hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+        let (fragment, warnings, equation_number_paragraphs) =
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
             markdown,
             &hwp_convert::MarkdownImportOptions {
                 base_dir: request.manuscript.parent(),
@@ -151,7 +152,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             policy.warning(ReportLabel::DocumentWrite, &warning);
         }
 
-        let roles = body_roles(&fragment, &map);
+        let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
         let imported_body = replace_imported_body(
@@ -357,17 +358,19 @@ fn validate_role_styles(
     Ok(())
 }
 
-fn body_roles(fragment: &hwp_model::Document, map: &PaperMap) -> Vec<PaperRole> {
+fn body_roles(
+    fragment: &hwp_model::Document,
+    map: &PaperMap,
+    equation_number_paragraphs: &[usize],
+) -> Vec<PaperRole> {
     let mut after_heading = false;
     fragment
         .sections
         .iter()
         .flat_map(|s| &s.paragraphs)
-        .map(|paragraph| {
-            if matches!(
-                paragraph.chars.first(),
-                Some(HwpChar::InlineCtrl { code, .. }) if *code == hwp_model::ctrl_char::TAB
-            ) {
+        .enumerate()
+        .map(|(paragraph_index, paragraph)| {
+            if equation_number_paragraphs.contains(&paragraph_index) {
                 after_heading = false;
                 return PaperRole::Equation;
             }
