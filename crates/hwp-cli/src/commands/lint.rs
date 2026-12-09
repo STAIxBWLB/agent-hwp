@@ -685,10 +685,10 @@ fn markdown_captions(body: &str) -> Vec<PaperCaption> {
                 }
             }
             Event::End(TagEnd::Image) => {
-                if let Some((line, alt)) = current_image.take() {
-                    if !alt.trim().is_empty() {
-                        images.push((line, alt.trim().to_owned()));
-                    }
+                if let Some((line, alt)) = current_image.take()
+                    && !alt.trim().is_empty()
+                {
+                    images.push((line, alt.trim().to_owned()));
                 }
             }
             _ => {}
@@ -708,7 +708,7 @@ fn markdown_captions(body: &str) -> Vec<PaperCaption> {
             trimmed
                 .to_ascii_lowercase()
                 .starts_with(prefix)
-                .then(|| (prefix.len(), role))
+                .then_some((prefix.len(), role))
         });
         let Some((prefix_len, role)) = directive else {
             continue;
