@@ -759,9 +759,34 @@ fn venue_markdown_source_passes_and_fails_each_paper_rule() {
     let failing = format!(
         "---\nauthors: [{{name: 'Ada Lee'}}]\nabstract: 이것은초록이너무깁니다\nabstract_en: one two three\nkeywords: [one, two, three]\n---\n\nTable: 표 캡션 {{#tbl:bad}}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFigure: 그림 캡션\n\n![그림 설명](figure.png) {{#fig:bad}}\n\n# References\n\n[1] English (2020), https://doi.org/10.1/a\n\n한국어 문헌 (2021), DOI 없음\n\n[3] Another English (2022), https://doi.org/10.1/c\n\n{long_body}"
     );
-    let passing = format!(
-        "---\ntitle: Fixture\nauthors: [{{name: 'Ada Lee'}}]\nabstract: 초록\nabstract_en: one two\nkeywords: [one, two]\n---\n\nTable: English table caption {{#tbl:good}}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n![English figure alt](figure.png) {{#fig:good}}\n\nFigure: English figure caption\n\n# References\n\n[1] Lee (2020), https://doi.org/10.1/a\n\n[2] Kim (2021), https://doi.org/10.1/b\n\n# Body\n\nThe author contributed to the work.\n"
-    );
+    let passing = r#"---
+title: Fixture
+authors: [{name: 'Ada Lee'}]
+abstract: 초록
+abstract_en: one two
+keywords: [one, two]
+---
+
+Table: English table caption {#tbl:good}
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+![English figure alt](figure.png) {#fig:good}
+
+Figure: English figure caption
+
+# References
+
+[1] Lee (2020), https://doi.org/10.1/a
+
+[2] Kim (2021), https://doi.org/10.1/b
+
+# Body
+
+The author contributed to the work.
+"#;
 
     let bad_path = write_md(&dir, "bad.md", &failing);
     let bad = hwp()
