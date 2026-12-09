@@ -4419,3 +4419,25 @@ fn b22_mid_page_switch_with_notes_on_both_sides_keeps_the_fallback() {
         "no divider on the fallback"
     );
 }
+
+/// #789 review (AC3): only a switched body's own footnote was measured to lengthen the divider.
+/// A text-only #787 switch whose footnote is anchored in the one-column part keeps the divider
+/// at its lowest line.
+#[test]
+fn b22_mid_page_switch_with_a_prefix_note_keeps_the_line_extent() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[1],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    let found = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let want = one_column_bottom(&doc) + 11.36 + (4800.0 + 1000.0) / 100.0;
+    assert!(
+        (found[0].2 - want).abs() < 0.05,
+        "the divider ends at the lowest line: {found:?} vs {want}"
+    );
+}

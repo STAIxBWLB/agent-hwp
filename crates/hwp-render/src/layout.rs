@@ -2145,6 +2145,7 @@ fn layout_document_pages(
                     body_left,
                     body_width,
                     notes_width: notes_width(switched_columns, col_width),
+                    note_pages: &mut note_pages,
                     page_dims: (w, h),
                     prev_v_pos: &mut prev_v_pos,
                     paras_on_page: &mut paras_on_page,
@@ -2600,6 +2601,7 @@ fn layout_document_pages(
                     body_left,
                     body_width,
                     notes_width: notes_width(switched_columns, col_width),
+                    note_pages: &mut note_pages,
                     page_dims: (w, h),
                     prev_v_pos: &mut prev_v_pos,
                     paras_on_page: &mut paras_on_page,
@@ -2809,7 +2811,9 @@ fn layout_document_pages(
                 || section.paragraphs[index].header.break_type & 0x04 == 0)
         {
             for &(page_index, bottom) in &switch_extent {
-                let bottom = if note_pages.contains(&page_index) {
+                // Only a switched body's own footnote was measured (#789 v0-v2); a note from the
+                // one-column part keeps the #780/#787 extent.
+                let bottom = if switch_has_notes && note_pages.contains(&page_index) {
                     body_bottom
                 } else {
                     bottom.min(body_bottom)
@@ -3042,6 +3046,8 @@ struct TableSplitCtx<'a, 's: 'a> {
     /// The width the page's notes take: a mid-page switched body's column width when it holds
     /// a footnote (#789), else `body_width`.
     notes_width: f32,
+    /// The pages whose bottom holds a footnote area (#789, the switched divider's extent).
+    note_pages: &'a mut Vec<usize>,
     page_dims: (f32, f32),
     prev_v_pos: &'a mut i32,
     paras_on_page: &'a mut usize,
@@ -3149,6 +3155,9 @@ impl TableSplitCtx<'_, '_> {
         }
         flush_layers(page, self.layers, rec);
         rec.content_end(page);
+        if !self.page_notes.is_empty() {
+            self.note_pages.push(self.pages.len());
+        }
         render_page_notes(
             doc,
             store,
@@ -4586,6 +4595,7 @@ fn place_b23_crossing<'s>(
         CrossingKind::Split => {
             let mut pieces = Vec::new();
             let mut page_notes = Vec::new();
+            let mut note_pages = Vec::new();
             let (mut prev_v_pos, mut paras_on_page, mut col_band) = (-1, 0, 0);
             let mut has_flow = false;
             let mut layers = PageLayers::default();
@@ -4599,6 +4609,7 @@ fn place_b23_crossing<'s>(
                 body_left: ctx.body_left,
                 body_width: ctx.body_width,
                 notes_width: ctx.notes_width,
+                note_pages: &mut note_pages,
                 page_dims: ctx.page_dims,
                 prev_v_pos: &mut prev_v_pos,
                 paras_on_page: &mut paras_on_page,
