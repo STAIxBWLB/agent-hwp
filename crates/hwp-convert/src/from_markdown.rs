@@ -864,7 +864,7 @@ fn section_reference_number(
 }
 
 fn leading_heading_number(text: &str) -> Option<&str> {
-    let token = text.trim_start().split_whitespace().next()?;
+    let token = text.split_whitespace().next()?;
     let suffix = token.chars().last().filter(|c| matches!(c, '.' | ')'));
     let core = suffix.map_or(token, |last| token.strip_suffix(last).unwrap_or(token));
     let separator = if core.contains('-') { '-' } else { '.' };
@@ -990,7 +990,7 @@ fn caption_paragraph(text: &str) -> Paragraph {
 }
 
 fn append_equation_number_marker(
-    lines: &mut Vec<String>,
+    lines: &mut [String],
     numbers: &mut Vec<(String, String)>,
     marker_index: &mut usize,
     number: String,
