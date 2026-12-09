@@ -276,6 +276,15 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
     (binary, map_path)
 }
 
+fn venue_map_with_caption_sides(dir: &Path, stem: &str, figure: &str, table: &str) -> PathBuf {
+    let (_, map_path) = new_venue_hwp(dir, stem, false);
+    let mut map: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    map["caption_placement"] = serde_json::json!({"figure": figure, "table": table});
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    map_path
+}
+
 /// The published hwp-lint-report-v1 schema as a compiled validator (D-06).
 fn lint_report_validator() -> jsonschema::Validator {
     let schema: serde_json::Value =
@@ -810,7 +819,7 @@ fn venue_markdown_source_passes_and_fails_each_paper_rule() {
         );
     }
     let failing = format!(
-        "---\nauthors: [{{name: 'Ada Lee'}}]\nabstract: 이것은초록이너무깁니다\nabstract_en: one two three\nkeywords: [one, two, three]\n---\n\nTable: 표 캡션 {{#tbl:bad}}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nFigure: 그림 캡션\n\n![그림 설명](figure.png) {{#fig:bad}}\n\n# References\n\n[1] English (2020), https://doi.org/10.1/a\n\n한국어 문헌 (2021), DOI 없음\n\n[3] Another English (2022), https://doi.org/10.1/c\n\n{long_body}"
+        "---\nauthors: [{{name: 'Ada Lee'}}]\nabstract: 이것은초록이너무깁니다\nabstract_en: one two three\nkeywords: [one, two, three]\n---\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\nTable: 표 캡션 {{#tbl:bad caption_en=\"English table caption\"}}\n\n![그림 설명](figure.png) {{#fig:bad}}\n\nFigure: ignored directive\n\n# References\n\n[1] English (2020), https://doi.org/10.1/a\n\n한국어 문헌 (2021), DOI 없음\n\n[3] Another English (2022), https://doi.org/10.1/c\n\n{long_body}"
     );
     let passing = r#"---
 title: Fixture
@@ -820,15 +829,12 @@ abstract_en: one two
 keywords: [one, two]
 ---
 
-Table: English table caption {#tbl:good}
-
 | A | B |
 | --- | --- |
 | 1 | 2 |
+Table: 결과 {#tbl:good caption_en="English table caption"}
 
-![English figure alt](figure.png) {#fig:good}
-
-Figure: English figure caption
+![그림 설명](figure.png) {#fig:good caption_en="English figure caption"}
 
 # References
 
@@ -842,9 +848,12 @@ The author contributed to the work.
 "#;
 
     let bad_path = write_md(&dir, "bad.md", &failing);
+    let bad_map = venue_map_with_caption_sides(&dir, "bad-map", "top", "bottom");
     let bad = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
+        .args(["--map"])
+        .arg(&bad_map)
         .args(["--strict", "--json"])
         .arg(&bad_path)
         .output()
@@ -884,9 +893,12 @@ The author contributed to the work.
     assert!(lint_report_validator().is_valid(&report), "{report}");
 
     let good_path = write_md(&dir, "good.md", passing);
+    let good_map = venue_map_with_caption_sides(&dir, "good-map", "bottom", "top");
     let good = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
+        .args(["--map"])
+        .arg(&good_map)
         .args(["--strict", "--json"])
         .arg(&good_path)
         .output()
@@ -974,22 +986,6 @@ fn venue_markdown_references_use_body_section_and_build() {
         "{report}"
     );
 
-    let ignored_map = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .arg("--map")
-        .arg(&profile)
-        .arg(&buildable)
-        .output()
-        .unwrap();
-    assert!(!ignored_map.status.success());
-    let map_error = String::from_utf8_lossy(&ignored_map.stderr);
-    assert!(
-        map_error.contains("--map을 사용할 수 없습니다") && map_error.contains("--map을 빼고"),
-        "{}",
-        map_error
-    );
-
     let template = repo("fixtures/samples/journal-template.hwp");
     let map = dir.join("paper-map.json");
     let inspect = hwp()
@@ -1022,6 +1018,92 @@ fn venue_markdown_references_use_body_section_and_build() {
         String::from_utf8_lossy(&build.stderr)
     );
     assert!(output.is_file());
+}
+
+#[test]
+fn venue_profile_and_map_errors_name_the_flag_and_recovery_step() {
+    let dir = test_dir("venue-input-error-guidance");
+    let manuscript = write_md(&dir, "manuscript.md", "# Paper\n");
+    let missing_profile = dir.join("missing-venue.json");
+    let profile_error = hwp()
+        .args(["lint", "--venue"])
+        .arg(&missing_profile)
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!profile_error.status.success());
+    let profile_error = String::from_utf8_lossy(&profile_error.stderr);
+    assert!(
+        profile_error.contains("--venue") && profile_error.contains("venue-profile-v1 JSON"),
+        "{profile_error}"
+    );
+
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"}
+}"#,
+    );
+    let (document, map_path) = new_venue_hwp(&dir, "map-error", false);
+    let absent_map = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .arg(&document)
+        .output()
+        .unwrap();
+    assert!(!absent_map.status.success());
+    let absent_map = String::from_utf8_lossy(&absent_map.stderr);
+    assert!(
+        absent_map.contains("--map paper-map-v1.json") && absent_map.contains("ahwp paper inspect"),
+        "{absent_map}"
+    );
+
+    let missing_map = dir.join("missing-paper-map.json");
+    let map_error = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--map"])
+        .arg(&missing_map)
+        .arg(&document)
+        .output()
+        .unwrap();
+    assert!(!map_error.status.success());
+    let map_error = String::from_utf8_lossy(&map_error.stderr);
+    assert!(
+        map_error.contains("--map") && map_error.contains("paper-map-v1 JSON"),
+        "{map_error}"
+    );
+
+    let mut mismatched: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    let role = mismatched["roles"]
+        .as_object_mut()
+        .and_then(|roles| roles.values_mut().next())
+        .expect("synthetic map has at least one role");
+    role["style"]["id"] = serde_json::json!(u16::MAX);
+    let mismatched_path = write_md(
+        &dir,
+        "mismatched-map.json",
+        &serde_json::to_string(&mismatched).unwrap(),
+    );
+    let mismatch = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--map"])
+        .arg(&mismatched_path)
+        .arg(&document)
+        .output()
+        .unwrap();
+    assert!(!mismatch.status.success());
+    let mismatch = String::from_utf8_lossy(&mismatch.stderr);
+    assert!(
+        mismatch.contains("paper inspect") && mismatch.contains("--map"),
+        "{mismatch}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

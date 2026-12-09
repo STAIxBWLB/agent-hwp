@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use hwp_cli::i18n::{Lang, ReportLabel};
-use hwp_cli::paper_map::{PaperMap, PaperRole};
+use hwp_cli::paper_map::{PaperCaptionPlacementRole, PaperCaptionSide, PaperMap, PaperRole};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::lint::{
     Finding, LintProfile, PaperCaption, PaperLintMaterial, PaperReference, Severity, VenueProfile,
@@ -177,21 +177,18 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
     if let Some(venue_path) = venue_path {
         let venue = read_venue_profile(venue_path)?;
         let binary_input = input.document.is_some();
-        if !binary_input && map_path.is_some() {
-            anyhow::bail!(
-                "Markdown 입력에는 --map을 사용할 수 없습니다. --map을 빼고 참고문헌은 본문의 References/참고문헌 절에 작성하세요"
-            );
-        }
         let map = map_path.map(read_paper_map).transpose()?;
         if binary_input && map.is_none() {
-            anyhow::bail!(".hwp/.hwpx 입력에는 --map paper-map-v1.json이 필요합니다");
+            anyhow::bail!(
+                ".hwp/.hwpx venue lint에는 --map paper-map-v1.json이 필요합니다. 원본 양식에서 `ahwp paper inspect <template> --json -o <map.json>`를 실행한 뒤, 그 맵을 --map으로 지정하세요"
+            );
         }
         let material = if let Some(document) = &input.document {
             let map = map.as_ref().expect("binary lint requires a map");
             validate_map_for_document(map, document)?;
             material_from_document(file, document, map, &venue, variant)?
         } else {
-            material_from_markdown(file, &input.markdown, &venue, variant)?
+            material_from_markdown(file, &input.markdown, &venue, variant, map.as_ref())?
         };
         findings.extend(lint_paper_material(&venue, &material, variant));
     }
@@ -235,33 +232,57 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
 }
 
 fn read_venue_profile(path: &Path) -> anyhow::Result<VenueProfile> {
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(path).map_err(|error| {
+        anyhow::anyhow!(
+            "--venue 프로필 파일 {}을 읽을 수 없습니다: {error}. 읽을 수 있는 venue-profile-v1 JSON 파일을 --venue로 지정했는지 확인하세요",
+            path.display()
+        )
+    })?;
     let profile: VenueProfile = serde_json::from_slice(&bytes)
-        .map_err(|error| anyhow::anyhow!("venue-profile-v1 JSON을 읽을 수 없습니다: {error}"))?;
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "--venue 파일 {}이 유효한 venue-profile-v1 JSON이 아닙니다: {error}. schemas/venue-profile-v1.schema.json과 대조하세요",
+                path.display()
+            )
+        })?;
     profile.validate().map_err(anyhow::Error::msg)?;
     Ok(profile)
 }
 
 fn read_paper_map(path: &Path) -> anyhow::Result<PaperMap> {
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(path).map_err(|error| {
+        anyhow::anyhow!(
+            "--map 파일 {}을 읽을 수 없습니다: {error}. 읽을 수 있는 paper-map-v1 JSON 파일을 --map으로 지정했는지 확인하세요",
+            path.display()
+        )
+    })?;
     serde_json::from_slice(&bytes)
-        .map_err(|error| anyhow::anyhow!("paper-map-v1 JSON을 읽을 수 없습니다: {error}"))
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "--map 파일 {}이 유효한 paper-map-v1 JSON이 아닙니다: {error}. schemas/paper-map-v1.schema.json과 대조하세요",
+                path.display()
+            )
+        })
 }
 
 fn validate_map_for_document(map: &PaperMap, document: &Document) -> anyhow::Result<()> {
+    let remedy = "문서를 만든 양식에서 `ahwp paper inspect <template> --json -o <map.json>`를 실행하고, 일치하는 맵을 --map으로 다시 지정하세요";
     for (role, proposal) in &map.roles {
         let style = document
             .header
             .styles
             .get(proposal.style.id)
             .ok_or_else(|| {
-                anyhow::anyhow!("paper map role {role:?} points outside the document styles")
+                anyhow::anyhow!(
+                    "paper map의 {role:?} 역할이 문서 스타일 범위를 벗어납니다. {remedy}"
+                )
             })?;
-        anyhow::ensure!(
-            style.name == proposal.style.name,
-            "paper map role {role:?} does not match document style {}",
-            proposal.style.id
-        );
+        if style.name != proposal.style.name {
+            anyhow::bail!(
+                "paper map의 {role:?} 역할이 문서의 스타일 {}과 일치하지 않습니다. {remedy}",
+                proposal.style.id
+            );
+        }
     }
     Ok(())
 }
@@ -271,6 +292,7 @@ fn material_from_markdown(
     markdown: &str,
     venue: &VenueProfile,
     variant: VenueVariant,
+    map: Option<&PaperMap>,
 ) -> anyhow::Result<PaperLintMaterial> {
     let front = crate::commands::paper_front_matter::front_matter_value(markdown)?;
     if front
@@ -312,14 +334,13 @@ fn material_from_markdown(
                     .fields
                     .insert("authors".to_owned(), names.join(", "));
             }
-            let all_orcids_present = !authors.is_empty()
-                && authors.iter().all(|author| {
-                    author
-                        .get("orcid")
-                        .and_then(serde_yaml::Value::as_str)
-                        .is_some_and(|orcid| !orcid.trim().is_empty())
-                });
-            if all_orcids_present {
+            let has_orcid = authors.iter().any(|author| {
+                author
+                    .get("orcid")
+                    .and_then(serde_yaml::Value::as_str)
+                    .is_some_and(|orcid| !orcid.trim().is_empty())
+            });
+            if has_orcid {
                 let orcids = authors
                     .iter()
                     .filter_map(|author| author.get("orcid").and_then(serde_yaml::Value::as_str))
@@ -369,7 +390,7 @@ fn material_from_markdown(
                 .join("\n"),
         );
     }
-    material.captions = markdown_captions(body);
+    material.captions = markdown_captions(body, venue.caption_language.as_deref(), map);
     if let Some(page_limit) = venue.page_limit {
         let _ = page_limit;
         let options = hwp_convert::MarkdownImportOptions {
@@ -599,142 +620,179 @@ fn is_hangul(character: char) -> bool {
     matches!(character as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF)
 }
 
-fn markdown_captions(body: &str) -> Vec<PaperCaption> {
-    const UNKNOWN_PLACEMENT: &str = "unknown";
+fn markdown_captions(
+    body: &str,
+    caption_language: Option<&str>,
+    map: Option<&PaperMap>,
+) -> Vec<PaperCaption> {
     let lines: Vec<_> = body.lines().collect();
+    let mut table_ranges = Vec::new();
     let mut images = Vec::new();
-    let mut current_image: Option<(usize, String)> = None;
-    for (event, span) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+    let mut current_image: Option<(std::ops::Range<usize>, String)> = None;
+    for (event, range) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
-            Event::Start(Tag::Image { .. }) => {
-                let line = body[..span.start]
-                    .bytes()
-                    .filter(|byte| *byte == b'\n')
-                    .count();
-                current_image = Some((line, String::new()));
-            }
+            Event::Start(Tag::Table(_)) => table_ranges.push(range),
+            Event::Start(Tag::Image { .. }) => current_image = Some((range, String::new())),
             Event::Text(text) | Event::Code(text) => {
                 if let Some((_, alt)) = current_image.as_mut() {
                     alt.push_str(&text);
                 }
             }
             Event::End(TagEnd::Image) => {
-                if let Some((line, alt)) = current_image.take()
+                if let Some((image_range, alt)) = current_image.take()
                     && !alt.trim().is_empty()
+                    && let Some(english) = image_caption_english(body, &image_range)
                 {
-                    images.push((line, alt.trim().to_owned()));
+                    images.push((alt.trim().to_owned(), english));
                 }
             }
             _ => {}
         }
     }
 
-    let mut directives = Vec::new();
-    for (line, source) in lines.iter().enumerate() {
-        let trimmed = source.trim();
-        let directive = [
-            ("table:", "table"),
-            ("figure:", "figure"),
-            ("fig.:", "figure"),
-        ]
-        .into_iter()
-        .find_map(|(prefix, role)| {
-            trimmed
-                .to_ascii_lowercase()
-                .starts_with(prefix)
-                .then_some((prefix.len(), role))
-        });
-        let Some((prefix_len, role)) = directive else {
+    let mut captions = Vec::new();
+    for range in table_ranges {
+        if lines.is_empty() {
+            continue;
+        }
+        let last_table_line =
+            markdown_line_index(body, range.end.saturating_sub(1).max(range.start));
+        let caption_line = if lines
+            .get(last_table_line)
+            .is_some_and(|line| line.trim_start().starts_with("Table:"))
+        {
+            Some(last_table_line)
+        } else {
+            let mut candidate = last_table_line + 1;
+            while lines
+                .get(candidate)
+                .is_some_and(|line| line.trim().is_empty())
+            {
+                candidate += 1;
+            }
+            (candidate < lines.len()).then_some(candidate)
+        };
+        let Some(line) = caption_line.and_then(|line| lines.get(line)) else {
             continue;
         };
-        let text = trimmed[prefix_len..]
-            .split("{#")
-            .next()
-            .unwrap_or_default()
-            .trim();
-        if !text.is_empty() {
-            directives.push((line, role, text.to_owned(), false));
-        }
+        let Some(rest) = line.trim().strip_prefix("Table:") else {
+            continue;
+        };
+        let Some((attribute_start, english)) = trailing_caption_label(rest, "tbl") else {
+            continue;
+        };
+        let text = rest[..attribute_start].trim();
+        captions.push(PaperCaption {
+            role: "table".to_owned(),
+            text: caption_language_text(text, english, caption_language),
+            placement: markdown_caption_placement(map, PaperCaptionPlacementRole::Table).to_owned(),
+        });
     }
 
-    let mut captions = Vec::new();
-    for (image_line, alt) in &images {
+    for (alt, english) in images {
         captions.push(PaperCaption {
             role: "figure".to_owned(),
-            text: alt.clone(),
-            placement: UNKNOWN_PLACEMENT.to_owned(),
-        });
-        let adjacent = directives
-            .iter()
-            .enumerate()
-            .filter(|(_, (line, role, _, _))| {
-                *role == "figure" && blank_lines_only(&lines, *line, *image_line)
-            })
-            .min_by_key(|(_, (line, _, _, _))| line.abs_diff(*image_line));
-        if let Some((index, (caption_line, _, text, _))) = adjacent {
-            let placement = if caption_line < image_line {
-                "top"
-            } else if caption_line > image_line {
-                "bottom"
-            } else {
-                UNKNOWN_PLACEMENT
-            };
-            captions.push(PaperCaption {
-                role: "figure".to_owned(),
-                text: text.clone(),
-                placement: placement.to_owned(),
-            });
-            directives[index].3 = true;
-        }
-    }
-
-    for (caption_line, role, text, consumed) in &directives {
-        if *consumed {
-            continue;
-        }
-        let object_line = match *role {
-            "figure" => images
-                .iter()
-                .map(|(line, _)| *line)
-                .filter(|line| blank_lines_only(&lines, *caption_line, *line))
-                .min_by_key(|line| line.abs_diff(*caption_line)),
-            "table" => lines
-                .iter()
-                .enumerate()
-                .filter(|(_, line)| line.contains('|'))
-                .map(|(line, _)| line)
-                .filter(|line| blank_lines_only(&lines, *caption_line, *line))
-                .min_by_key(|line| line.abs_diff(*caption_line)),
-            _ => None,
-        };
-        let placement = object_line.map_or(UNKNOWN_PLACEMENT, |object_line| {
-            if *caption_line < object_line {
-                "top"
-            } else if *caption_line > object_line {
-                "bottom"
-            } else {
-                UNKNOWN_PLACEMENT
-            }
-        });
-        captions.push(PaperCaption {
-            role: (*role).to_owned(),
-            text: text.clone(),
-            placement: placement.to_owned(),
+            text: caption_language_text(&alt, english.as_deref(), caption_language),
+            placement: markdown_caption_placement(map, PaperCaptionPlacementRole::Figure)
+                .to_owned(),
         });
     }
     captions
 }
 
-fn blank_lines_only(lines: &[&str], left: usize, right: usize) -> bool {
-    let (start, end) = if left <= right {
-        (left, right)
-    } else {
-        (right, left)
+fn markdown_line_index(markdown: &str, offset: usize) -> usize {
+    markdown[..offset.min(markdown.len())]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+}
+
+fn image_caption_english(
+    markdown: &str,
+    image_range: &std::ops::Range<usize>,
+) -> Option<Option<String>> {
+    let line_end = markdown[image_range.end..]
+        .find('\n')
+        .map_or(markdown.len(), |offset| image_range.end + offset);
+    let suffix = &markdown[image_range.end..line_end];
+    let attribute_source = suffix.trim_start();
+    if !attribute_source.starts_with("{#fig:") {
+        return None;
+    }
+    let mut quoted = false;
+    let mut escaped = false;
+    let attribute_end = attribute_source
+        .char_indices()
+        .find_map(|(index, character)| {
+            if character == '"' && !escaped {
+                quoted = !quoted;
+            }
+            let end = (character == '}' && !quoted).then_some(index + character.len_utf8());
+            escaped = character == '\\' && !escaped;
+            if character != '\\' {
+                escaped = false;
+            }
+            end
+        })?;
+    let (_, english) = trailing_caption_label(&attribute_source[..attribute_end], "fig")?;
+    Some(english.map(str::to_owned))
+}
+
+fn trailing_caption_label<'a>(line: &'a str, kind: &str) -> Option<(usize, Option<&'a str>)> {
+    let trimmed_end = line.trim_end();
+    if !trimmed_end.ends_with('}') {
+        return None;
+    }
+    let start = trimmed_end.rfind("{#")?;
+    let content = &trimmed_end[start + 2..trimmed_end.len() - 1];
+    let prefix = format!("{kind}:");
+    let id = content.strip_prefix(&prefix)?.split_whitespace().next()?;
+    if id.is_empty()
+        || !id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+        })
+    {
+        return None;
+    }
+    let english = content.find("caption_en=\"").and_then(|start| {
+        content[start + "caption_en=\"".len()..]
+            .find('"')
+            .map(|end| &content[start + "caption_en=\"".len()..][..end])
+    });
+    Some((start, english))
+}
+
+fn caption_language_text<'a>(
+    text: &'a str,
+    english: Option<&'a str>,
+    language: Option<&str>,
+) -> String {
+    if language == Some("english")
+        && let Some(english) = english.map(str::trim).filter(|english| !english.is_empty())
+    {
+        return english.to_owned();
+    }
+    text.to_owned()
+}
+
+fn markdown_caption_placement(
+    map: Option<&PaperMap>,
+    role: PaperCaptionPlacementRole,
+) -> &'static str {
+    let default = match role {
+        PaperCaptionPlacementRole::Figure => PaperCaptionSide::Bottom,
+        PaperCaptionPlacementRole::Table => PaperCaptionSide::Top,
     };
-    end <= start + 1
-        || lines[start + 1..end]
-            .iter()
-            .all(|line| line.trim().is_empty())
+    match map
+        .and_then(|map| map.caption_placement.get(&role))
+        .copied()
+        .unwrap_or(default)
+    {
+        PaperCaptionSide::Left => "left",
+        PaperCaptionSide::Right => "right",
+        PaperCaptionSide::Top => "top",
+        PaperCaptionSide::Bottom => "bottom",
+    }
 }
 
 fn material_from_document(
@@ -958,6 +1016,30 @@ mod tests {
     }
 
     #[test]
+    fn markdown_orcid_requirement_matches_build_when_one_author_has_orcid() {
+        let venue: VenueProfile = serde_json::from_str(
+            r#"{
+                "contract": "venue-profile-v1",
+                "id": "orcid-fixture",
+                "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+                "required_blocks": {"all": ["orcid"]}
+            }"#,
+        )
+        .unwrap();
+        let markdown = "---\nauthors:\n  - name: Ada Lee\n    orcid: 0000-0002-1825-0097\n  - name: Grace Hopper\n---\n\nBody text.\n";
+        let material = material_from_markdown(
+            Path::new("manuscript.md"),
+            markdown,
+            &venue,
+            VenueVariant::Final,
+            None,
+        )
+        .unwrap();
+        assert!(material.fields.contains_key("orcid"));
+        assert!(lint_paper_material(&venue, &material, VenueVariant::Final).is_empty());
+    }
+
+    #[test]
     fn markdown_references_join_soft_wrapped_lines_and_split_entries() {
         assert_eq!(
             markdown_reference_lines(
@@ -971,25 +1053,23 @@ mod tests {
     }
 
     #[test]
-    fn markdown_captions_read_alt_text_and_source_order() {
-        let captions = markdown_captions(
-            "Table: Top caption {#tbl:top}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 3 | 4 |\nTable: Bottom caption\n\nFigure: Before image\n\n![alt text](figure.png){#fig:before}\n\n![Korean 그림 설명](other.png)\n",
-        );
+    fn markdown_captions_match_paper_build_labels_and_defaults() {
+        let source = "Table: ignored above-table caption {#tbl:ignored}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nTable: 결과 {#tbl:results caption_en=\"Results\"}\n\n![그림 설명](figure.png) {#fig:diagram caption_en=\"Diagram\"}\n\nFigure: ignored directive\n\n![unlabeled](other.png)\n";
+        let captions = markdown_captions(source, Some("english"), None);
+        assert_eq!(captions.len(), 2, "only captions that paper build emits");
         assert!(captions.iter().any(|caption| {
-            caption.role == "table" && caption.text == "Top caption" && caption.placement == "top"
+            caption.role == "table" && caption.text == "Results" && caption.placement == "top"
         }));
         assert!(captions.iter().any(|caption| {
-            caption.role == "table"
-                && caption.text == "Bottom caption"
-                && caption.placement == "bottom"
+            caption.role == "figure" && caption.text == "Diagram" && caption.placement == "bottom"
         }));
-        assert!(captions.iter().any(|caption| {
-            caption.role == "figure" && caption.text == "Before image" && caption.placement == "top"
+
+        let korean_captions = markdown_captions(source, Some("korean"), None);
+        assert!(korean_captions.iter().any(|caption| {
+            caption.role == "table" && caption.text == "결과" && caption.placement == "top"
         }));
-        assert!(captions.iter().any(|caption| {
-            caption.role == "figure"
-                && caption.text == "Korean 그림 설명"
-                && caption.placement == "unknown"
+        assert!(korean_captions.iter().any(|caption| {
+            caption.role == "figure" && caption.text == "그림 설명" && caption.placement == "bottom"
         }));
     }
 

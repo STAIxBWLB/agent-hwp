@@ -88,7 +88,9 @@ a warning. The command is advisory and exits 0 unless `--strict` is given.
 **Paper venue checks** Add `--venue <profile.json>` to apply a `venue-profile-v1` policy with nine
 paper rules for abstract and keyword limits, an estimated page cap, required blocks, caption
 language and placement, blind review and reference format. Markdown inputs use YAML front matter;
-built `.hwp`/`.hwpx` inputs also need the `paper-map-v1` file produced by `ahwp paper inspect`.
+the optional `--map` supplies the same caption-placement overrides used by `paper build`, with
+table-top and figure-bottom defaults when omitted. Built `.hwp`/`.hwpx` inputs need the
+`paper-map-v1` file produced by `ahwp paper inspect`.
 `--variant review|final` selects variant-specific required blocks and blind-review checks (the
 default is `review`). Every paper-rule finding is an error, so `--strict` exits 1 when one is
 present. Page counts come from the renderer's layout pass and are estimates, not Hancom pagination.
@@ -103,7 +105,10 @@ ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper
 For the reference rule, Markdown entries are read from the body section headed `# References` or
 `# 참고문헌` and checked for count, style and DOI. Built documents use the reference paragraphs
 selected by their paper map. Do not add a `references` front-matter key; both venue lint and paper
-build read Markdown references from that body section.
+build read Markdown references from that body section. Caption lint follows paper-build behavior:
+it reads labeled image alt text and a labeled `Table:` line after its table, and checks placement
+from the optional map or the build defaults. `caption_en="..."` supplies the English caption text
+for an English-caption profile.
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
