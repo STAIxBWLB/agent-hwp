@@ -94,7 +94,10 @@ table-top and figure-bottom defaults when omitted. Built `.hwp`/`.hwpx` inputs n
 `--variant review|final` selects variant-specific required blocks and blind-review checks (the
 default is `review`). Paper-rule violations are errors; an unverified saved preview image is a
 warning because the lint scan cannot inspect its pixels. `--strict` exits 1 only when an error
-finding is present. Page counts come from the renderer's layout pass and are estimates, not Hancom pagination.
+finding is present. Page counts are renderer estimates, not Hancom pagination. Markdown estimates use the default
+Markdown import layout and only the blocks emitted for the selected variant; they do not use the venue template.
+Built HWP/HWPX inputs use the current document's layout. When the page cap is decisive, build the venue copy and
+check its pagination in Hancom.
 Keyword counts use the language list required by the selected variant; if both lists are required,
 each must satisfy the profile range.
 The three bundled profiles include public source URLs and read dates for provenance; they are

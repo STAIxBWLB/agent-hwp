@@ -324,8 +324,15 @@ pub struct PaperLintMaterial {
     pub references: Vec<PaperReference>,
     pub captions: Vec<PaperCaption>,
     pub page_count: Option<usize>,
+    pub page_count_basis: Option<PageCountBasis>,
     pub blind_review_issue: bool,
     pub blind_review_unverified_preview: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageCountBasis {
+    MarkdownDefaultLayout,
+    BuiltDocument,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -418,12 +425,24 @@ pub fn lint_paper_material(
     if let Some(max_pages) = profile.page_limit
         && material.page_count.is_some_and(|pages| pages > max_pages)
     {
+        let pages = material.page_count.unwrap_or_default();
+        let (basis, next_step) = match material.page_count_basis {
+            Some(PageCountBasis::MarkdownDefaultLayout) => (
+                "기본 Markdown 가져오기 레이아웃 추정 페이지 수",
+                "venue template을 반영하지 않으므로, 템플릿으로 빌드한 결과물을 다시 검사해 실제 적용 쪽수를 확인하세요",
+            ),
+            Some(PageCountBasis::BuiltDocument) => (
+                "현재 HWP/HWPX 문서 렌더링 추정 페이지 수",
+                "이 값은 한컴 쪽수와 같다는 보장이 없습니다. 한컴에서 쪽수를 확인하세요",
+            ),
+            None => (
+                "레이아웃 패스 추정 페이지 수",
+                "입력 레이아웃과 한컴 쪽수를 확인하세요",
+            ),
+        };
         add(
             RULE_PAPER_PAGE_LIMIT,
-            format!(
-                "레이아웃 패스 추정 페이지 수 {}가 프로필의 한도 {max_pages}를 넘습니다",
-                material.page_count.unwrap_or_default()
-            ),
+            format!("{basis} {pages}가 프로필 한도 {max_pages}를 넘습니다. {next_step}"),
         );
     }
     if let Some(required) = &profile.required_blocks {
@@ -822,8 +841,18 @@ impl Finding {
             _ if self.rule_id == RULE_PAPER_KEYWORD_COUNT => {
                 "The keyword count is outside the venue profile limit."
             }
+            _ if self.rule_id == RULE_PAPER_PAGE_LIMIT
+                && self.message.contains("기본 Markdown 가져오기 레이아웃") =>
+            {
+                "The default Markdown import layout estimate exceeds the venue profile page limit. It does not model the venue template; build the manuscript with that template and lint the built file to check its rendered layout."
+            }
+            _ if self.rule_id == RULE_PAPER_PAGE_LIMIT
+                && self.message.contains("현재 HWP/HWPX 문서 렌더링") =>
+            {
+                "The current HWP/HWPX document's rendered page count exceeds the venue profile limit. This is the renderer's estimate, not a Hancom parity claim; inspect the document in Hancom to confirm its pagination."
+            }
             _ if self.rule_id == RULE_PAPER_PAGE_LIMIT => {
-                "The layout-pass page estimate exceeds the venue profile limit."
+                "The layout-pass page estimate exceeds the venue profile limit; inspect the input layout and verify pagination in Hancom."
             }
             _ if self.rule_id == RULE_PAPER_REQUIRED_BLOCK => {
                 "A block required by the venue profile is missing."
@@ -2092,6 +2121,7 @@ mod tests {
                 },
             ],
             page_count: Some(2),
+            page_count_basis: None,
             blind_review_issue: false,
             blind_review_unverified_preview: false,
         }
@@ -2153,6 +2183,40 @@ mod tests {
                 "bad fixture for {rule}: {findings:?}"
             );
         }
+    }
+
+    #[test]
+    fn markdown_page_limit_message_names_its_default_layout_and_next_step() {
+        let profile = venue_profile_for_rules();
+        let mut material = venue_material_for_rules();
+        material.page_count = Some(3);
+        material.page_count_basis = Some(PageCountBasis::MarkdownDefaultLayout);
+
+        let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_PAGE_LIMIT)
+            .expect("page count over the profile cap produces a finding");
+        assert!(finding.message.contains("기본 Markdown 가져오기 레이아웃"));
+        assert!(finding.message.contains("venue template"));
+        assert!(
+            finding
+                .english_message()
+                .contains("default Markdown import layout")
+        );
+        assert!(finding.english_message().contains("build the manuscript"));
+
+        material.page_count_basis = Some(PageCountBasis::BuiltDocument);
+        let built_finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_PAGE_LIMIT)
+            .expect("built document over the profile cap produces a finding");
+        assert!(built_finding.message.contains("현재 HWP/HWPX 문서 렌더링"));
+        assert!(built_finding.english_message().contains("current HWP/HWPX"));
+        assert!(
+            built_finding
+                .english_message()
+                .contains("inspect the document in Hancom")
+        );
     }
 
     #[test]

@@ -1084,6 +1084,31 @@ fn venue_profile_and_map_errors_name_the_flag_and_recovery_step() {
         "{profile_error}"
     );
 
+    let invalid_profile = write_md(
+        &dir,
+        "invalid-venue.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+  "abstract_en_words": {"unit": "characters", "max": 10}
+}"#,
+    );
+    let invalid = hwp()
+        .args(["lint", "--venue"])
+        .arg(&invalid_profile)
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    let invalid = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        invalid.contains(&invalid_profile.display().to_string())
+            && invalid.contains("abstract_en_words")
+            && invalid.contains("schemas/venue-profile-v1.schema.json"),
+        "{invalid}"
+    );
+
     let profile = write_md(
         &dir,
         "profile.json",

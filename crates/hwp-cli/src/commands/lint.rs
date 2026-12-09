@@ -14,11 +14,11 @@ use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::paper_map::{PaperCaptionPlacementRole, PaperCaptionSide, PaperMap, PaperRole};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::lint::{
-    Finding, LintProfile, PaperCaption, PaperLintMaterial, PaperReference, Severity, VenueProfile,
-    VenueVariant, lint_markdown, lint_paper_material,
+    Finding, LintProfile, PageCountBasis, PaperCaption, PaperLintMaterial, PaperReference,
+    Severity, VenueProfile, VenueVariant, lint_markdown, lint_paper_material,
 };
 use hwp_model::{Caption, Control, Document, Paragraph};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 
 /// stdin read cap, mirroring the MCP `MAX_READ_BYTES` convention.
@@ -246,7 +246,12 @@ fn read_venue_profile(path: &Path) -> anyhow::Result<VenueProfile> {
                 path.display()
             )
         })?;
-    profile.validate().map_err(anyhow::Error::msg)?;
+    profile.validate().map_err(|error| {
+        anyhow::anyhow!(
+            "--venue 파일 {}의 내용이 유효하지 않습니다: {error}. schemas/venue-profile-v1.schema.json에서 해당 항목을 확인하고 값을 수정하세요",
+            path.display()
+        )
+    })?;
     Ok(profile)
 }
 
@@ -392,15 +397,16 @@ fn material_from_markdown(
         );
     }
     material.captions = markdown_captions(body, venue.caption_language.as_deref(), map);
+    let estimate_markdown = markdown_layout_input(front.as_ref(), body, variant);
     if let Some(page_limit) = venue.page_limit {
         let _ = page_limit;
         let options = hwp_convert::MarkdownImportOptions {
             base_dir: path.parent(),
             ..Default::default()
         };
-        let estimate_markdown = markdown_layout_input(front.as_ref(), body);
         let document = hwp_convert::from_markdown_with(&estimate_markdown, &options);
         material.page_count = Some(hwp_render::count_pages(&document, &Default::default()));
+        material.page_count_basis = Some(PageCountBasis::MarkdownDefaultLayout);
     }
     if venue
         .blind_review
@@ -408,22 +414,22 @@ fn material_from_markdown(
         .is_some_and(|rule| rule.required_on.contains(&variant))
     {
         let names = crate::commands::paper_front_matter::author_identifiers_if_present(markdown)?;
-        material.blind_review_issue =
-            crate::commands::paper_anonymize::lint_blind_review_markdown(body, &names);
+        material.blind_review_issue = crate::commands::paper_anonymize::lint_blind_review_markdown(
+            &estimate_markdown,
+            &names,
+        );
     }
     Ok(material)
 }
 
-fn markdown_layout_input(front: Option<&serde_yaml::Value>, body: &str) -> String {
+fn markdown_layout_input(
+    front: Option<&serde_yaml::Value>,
+    body: &str,
+    variant: VenueVariant,
+) -> String {
     let mut blocks = Vec::new();
     if let Some(front) = front {
-        for key in [
-            "title",
-            "title_en",
-            "abstract",
-            "abstract_en",
-            "acknowledgement",
-        ] {
+        for key in ["title", "title_en", "abstract", "abstract_en"] {
             if let Some(text) = front
                 .get(key)
                 .and_then(serde_yaml::Value::as_str)
@@ -433,41 +439,70 @@ fn markdown_layout_input(front: Option<&serde_yaml::Value>, body: &str) -> Strin
                 blocks.push(text.to_owned());
             }
         }
-        if let Some(authors) = front
-            .get("authors")
-            .and_then(serde_yaml::Value::as_sequence)
-        {
-            for author in authors {
-                for key in [
-                    "name",
-                    "name_en",
-                    "affiliation",
-                    "affiliation_en",
-                    "email",
-                    "orcid",
-                ] {
-                    if let Some(text) = author
-                        .get(key)
-                        .and_then(serde_yaml::Value::as_str)
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
-                    {
-                        blocks.push(text.to_owned());
+        if variant == VenueVariant::Final {
+            if let Some(text) = front
+                .get("acknowledgement")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                blocks.push(text.to_owned());
+            }
+            if let Some(authors) = front
+                .get("authors")
+                .and_then(serde_yaml::Value::as_sequence)
+            {
+                for author in authors {
+                    for key in ["name", "name_en", "affiliation", "affiliation_en"] {
+                        if let Some(text) = author
+                            .get(key)
+                            .and_then(serde_yaml::Value::as_str)
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                        {
+                            blocks.push(text.to_owned());
+                        }
                     }
                 }
+                let orcids = authors
+                    .iter()
+                    .filter_map(|author| author.get("orcid").and_then(serde_yaml::Value::as_str))
+                    .map(str::trim)
+                    .filter(|orcid| !orcid.is_empty())
+                    .collect::<Vec<_>>();
+                if !orcids.is_empty() {
+                    blocks.push(format!("ORCID: {}", orcids.join(", ")));
+                }
+                let contacts =
+                    authors
+                        .iter()
+                        .filter(|author| {
+                            author
+                                .get("corresponding")
+                                .and_then(serde_yaml::Value::as_bool)
+                                .unwrap_or(false)
+                        })
+                        .filter_map(|author| {
+                            let name = author.get("name").and_then(serde_yaml::Value::as_str)?;
+                            let email = author.get("email").and_then(serde_yaml::Value::as_str);
+                            Some(email.map_or_else(
+                                || name.to_owned(),
+                                |email| format!("{name}: {email}"),
+                            ))
+                        })
+                        .collect::<Vec<_>>();
+                blocks.extend(contacts);
+            }
+            if let Some(bio) = front.get("bio").and_then(serde_yaml::Value::as_mapping) {
+                blocks.extend(bio.iter().filter_map(|(name, value)| {
+                    let name = name.as_str()?.trim();
+                    let value = value.as_str()?.trim();
+                    (!name.is_empty() && !value.is_empty()).then(|| format!("{name}: {value}"))
+                }));
             }
         }
         blocks.extend(yaml_strings(front.get("keywords")));
         blocks.extend(yaml_strings(front.get("keywords_en")));
-        if let Some(bio) = front.get("bio").and_then(serde_yaml::Value::as_mapping) {
-            blocks.extend(
-                bio.values()
-                    .filter_map(serde_yaml::Value::as_str)
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned),
-            );
-        }
     }
     if !body.trim().is_empty() {
         blocks.push(body.to_owned());
@@ -497,45 +532,57 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
 fn markdown_reference_lines(body: &str) -> Vec<String> {
     let lines: Vec<_> = body.lines().collect();
     let mut headings = Vec::new();
-    let mut current_heading: Option<(usize, String)> = None;
+    let mut current_heading: Option<(usize, u8, String)> = None;
     let mut code_ranges = Vec::new();
     for (event, range) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
-            Event::Start(Tag::Heading { .. }) => {
-                current_heading = Some((markdown_line_index(body, range.start), String::new()));
+            Event::Start(Tag::Heading { level, .. }) => {
+                current_heading = Some((
+                    markdown_line_index(body, range.start),
+                    heading_level_number(level),
+                    String::new(),
+                ));
             }
             Event::Text(text) => {
-                if let Some((_, heading)) = current_heading.as_mut() {
+                if let Some((_, _, heading)) = current_heading.as_mut() {
                     heading.push_str(&text);
                 }
             }
             Event::SoftBreak | Event::HardBreak if current_heading.is_some() => {
-                if let Some((_, heading)) = current_heading.as_mut() {
+                if let Some((_, _, heading)) = current_heading.as_mut() {
                     heading.push(' ');
                 }
             }
             Event::End(TagEnd::Heading(_)) => {
-                if let Some((line, heading)) = current_heading.take() {
-                    headings.push((line, heading.trim().to_owned()));
+                if let Some((line, level, heading)) = current_heading.take() {
+                    headings.push((line, level, heading.trim().to_owned()));
                 }
             }
             Event::Start(Tag::CodeBlock(_)) => code_ranges.push(range),
             _ => {}
         }
     }
-    let reference_heading = headings
-        .iter()
-        .find(|(_, heading)| heading.eq_ignore_ascii_case("references") || heading == "참고문헌");
-    let Some((reference_line, _)) = reference_heading else {
+    let reference_heading = headings.iter().find(|(_, _, heading)| {
+        heading.eq_ignore_ascii_case("references") || heading == "참고문헌"
+    });
+    let Some((reference_line, reference_level, _)) = reference_heading else {
         return Vec::new();
     };
     let reference_line = *reference_line;
+    let reference_level = *reference_level;
     let start_line = reference_line + 1;
     let end_line = headings
         .iter()
-        .map(|(line, _)| *line)
-        .find(|line| *line > reference_line)
+        .find(|(line, level, _)| *line > reference_line && *level <= reference_level)
+        .map(|(line, _, _)| *line)
         .unwrap_or(lines.len());
+    let subheading_lines: BTreeSet<_> = headings
+        .iter()
+        .filter(|(line, level, _)| {
+            *line >= start_line && *line < end_line && *level > reference_level
+        })
+        .map(|(line, _, _)| *line)
+        .collect();
     let mut code_lines = BTreeSet::new();
     for range in code_ranges {
         let first = markdown_line_index(body, range.start);
@@ -546,6 +593,10 @@ fn markdown_reference_lines(body: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut current = String::new();
     for (line_number, line) in lines.iter().enumerate().take(end_line).skip(start_line) {
+        if subheading_lines.contains(&line_number) {
+            push_markdown_reference(&mut found, &mut current);
+            continue;
+        }
         if code_lines.contains(&line_number) {
             push_markdown_reference(&mut found, &mut current);
             continue;
@@ -566,6 +617,17 @@ fn markdown_reference_lines(body: &str) -> Vec<String> {
     }
     push_markdown_reference(&mut found, &mut current);
     found
+}
+
+fn heading_level_number(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
 }
 
 fn push_markdown_reference(found: &mut Vec<String>, current: &mut String) {
@@ -964,6 +1026,7 @@ fn material_from_document(
     if let Some(page_limit) = venue.page_limit {
         let _ = page_limit;
         material.page_count = Some(hwp_render::count_pages(document, &Default::default()));
+        material.page_count_basis = Some(PageCountBasis::BuiltDocument);
     }
     if venue
         .blind_review
@@ -1186,6 +1249,16 @@ mod tests {
     }
 
     #[test]
+    fn markdown_references_include_subheadings_until_the_next_peer_heading() {
+        assert_eq!(
+            markdown_reference_lines(
+                "# References\n\n## 국내 문헌\n\n[1] 홍길동 (2020), 학술지\n\n## 해외 문헌\n\n[2] Lee (2021), Journal\n\n# Body\n\nNot a reference.\n"
+            ),
+            ["[1] 홍길동 (2020), 학술지", "[2] Lee (2021), Journal"]
+        );
+    }
+
+    #[test]
     fn markdown_captions_match_paper_build_labels_and_defaults() {
         let source = "Table: ignored above-table caption {#tbl:ignored}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nTable: 결과 {#tbl:results caption_en=\"Results\"}\n\n![그림 설명](figure.png) {#fig:diagram caption_en=\"Diagram\"}\n\nFigure: ignored directive\n\n![unlabeled](other.png)\n";
         let captions = markdown_captions(source, Some("english"), None);
@@ -1212,7 +1285,7 @@ mod tests {
             "title: Paper\nabstract: Korean abstract\nabstract_en: English abstract\nkeywords: [one, two]\nbio: {author: Biography}\nreferences: [{title: Ignored front-matter reference}]\n",
         )
         .unwrap();
-        let layout = markdown_layout_input(Some(&front), "Body text");
+        let layout = markdown_layout_input(Some(&front), "Body text", VenueVariant::Final);
         for text in [
             "Paper",
             "Korean abstract",
@@ -1231,6 +1304,70 @@ mod tests {
             !layout.contains("Ignored front-matter reference"),
             "{layout}"
         );
+    }
+
+    #[test]
+    fn markdown_page_estimate_uses_variant_emitted_front_matter() {
+        let front: serde_yaml::Value = serde_yaml::from_str(
+            "title: Paper\ntitle_en: English title\nabstract: Korean abstract\nabstract_en: English abstract\nacknowledgement: Acknowledgements\nkeywords: [one]\nkeywords_en: [two]\nauthors:\n  - name: Ada Lee\n    name_en: Ada\n    affiliation: Lab\n    affiliation_en: English Lab\n    email: ada@example.org\n    orcid: 0000-0002-1825-0097\n    corresponding: true\nbio: {Ada Lee: Biography}\n",
+        )
+        .unwrap();
+
+        let review = markdown_layout_input(Some(&front), "Body text", VenueVariant::Review);
+        assert!(review.contains("Paper"));
+        assert!(review.contains("Korean abstract"));
+        assert!(review.contains("English abstract"));
+        assert!(review.contains("one"));
+        assert!(review.contains("two"));
+        assert!(!review.contains("Ada Lee"), "{review}");
+        assert!(!review.contains("Acknowledgements"), "{review}");
+        assert!(!review.contains("Biography"), "{review}");
+
+        let final_layout = markdown_layout_input(Some(&front), "Body text", VenueVariant::Final);
+        for emitted in [
+            "Ada Lee",
+            "English Lab",
+            "ada@example.org",
+            "ORCID: 0000-0002-1825-0097",
+            "Acknowledgements",
+            "Biography",
+        ] {
+            assert!(final_layout.contains(emitted), "{final_layout}");
+        }
+    }
+
+    #[test]
+    fn markdown_blind_review_checks_emitted_front_matter_but_not_author_list() {
+        let venue: VenueProfile = serde_json::from_str(
+            r#"{
+                "contract": "venue-profile-v1",
+                "id": "blind-review-fixture",
+                "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+                "blind_review": {"required_on": ["review"]}
+            }"#,
+        )
+        .unwrap();
+        let exposed = "---\ntitle: 'A study by Ada Lee'\nauthors: [{name: Ada Lee}]\n---\n\nBody without an author name.\n";
+        let exposed_material = material_from_markdown(
+            Path::new("manuscript.md"),
+            exposed,
+            &venue,
+            VenueVariant::Review,
+            None,
+        )
+        .unwrap();
+        assert!(exposed_material.blind_review_issue);
+
+        let clean = "---\ntitle: A study\nauthors: [{name: Ada Lee}]\n---\n\nBody without an author name.\n";
+        let clean_material = material_from_markdown(
+            Path::new("manuscript.md"),
+            clean,
+            &venue,
+            VenueVariant::Review,
+            None,
+        )
+        .unwrap();
+        assert!(!clean_material.blind_review_issue);
     }
 
     #[test]

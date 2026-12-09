@@ -443,11 +443,13 @@ pub(crate) fn lint_blind_review_file(
     })
 }
 
-/// Markdown counterpart for pre-build linting. The caller supplies the author
-/// identifiers parsed by `paper_front_matter`; it scans manuscript body text
-/// through the same literal-match primitive as the binary anonymize scan.
-pub(crate) fn lint_blind_review_markdown(body: &str, names: &[String]) -> bool {
-    names.iter().any(|name| literal_match_count(body, name) > 0)
+/// Markdown counterpart for pre-build linting. The caller supplies author
+/// identifiers parsed by `paper_front_matter` and text emitted for the selected
+/// variant; it uses the same literal-match primitive as the binary scan.
+pub(crate) fn lint_blind_review_markdown(emitted_text: &str, names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| literal_match_count(emitted_text, name) > 0)
 }
 
 fn has_unverified_preview(
