@@ -827,6 +827,10 @@ Figure: ignored directive
 한국어 문헌 (2021), DOI 없음
 
 [3] Another English (2022), https://doi.org/10.1/c
+
+# Body
+
+Ada Lee is the author.
 "#;
     let passing = r#"---
 title: Fixture
