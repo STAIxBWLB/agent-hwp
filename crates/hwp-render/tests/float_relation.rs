@@ -4256,3 +4256,100 @@ fn b22_journal_template_matches_hancom_pages_and_divider() {
         );
     }
 }
+
+/// #789 review: the probes measured inline objects on Hancom's saved lines only, so a cacheless
+/// paragraph holding an inline table (a `paper build` preview) keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_cacheless_inline_table_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.line_segs.clear();
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}
+
+/// #789 review: cell text is laid out without equation measurement in a switched section, so an
+/// inline table whose cell holds an unsized inline equation keeps the fallback, as a B20
+/// object's text does.
+#[test]
+fn b22_mid_page_switch_with_an_unsized_equation_in_a_cell_keeps_the_fallback() {
+    let Control::Generic(mut eq) = equation((PAGE, START), (PAGE, START), false) else {
+        unreachable!("equation builds a generic control")
+    };
+    let e = eq.equation.as_mut().expect("an equation");
+    e.inline = true;
+    e.width = 0;
+    e.height = 0;
+    let mut t = table(2000);
+    let cell = &mut t.cells[0].paragraphs[0];
+    push_ctrl(cell, 11, *b"eqed", Control::Generic(eq));
+    assert!(!mid_page_switch_takes(4, 11, *b"tbl ", Control::Table(t)));
+}
+
+/// #789 review: a footnote inside a B20 object is not placed by its anchor's column, so an
+/// in-front table holding one keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_a_note_inside_a_b20_table_keeps_the_fallback() {
+    let mut t = table(2000);
+    t.placement = Some(placement(
+        (PARA_V, START),
+        (COLUMN, START),
+        TextWrap::InFrontOfText,
+    ));
+    push_ctrl(
+        &mut t.cells[0].paragraphs[0],
+        hwp_model::ctrl_char::FOOTNOTE_ENDNOTE,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(!mid_page_switch_takes(7, 11, *b"tbl ", Control::Table(t)));
+}
+
+/// #789 probe v3 and review: a switched body's note sits under its column (EACH_COLUMN), so a
+/// long left-column note wraps within the left column and never crosses the divider. Glyph
+/// widths come from host fonts, so this runs under `HWP_GOLDEN=1` only (REVIEW.md).
+#[test]
+fn b22_mid_page_switch_note_wraps_within_its_column() {
+    if std::env::var_os("HWP_GOLDEN").is_none() {
+        return;
+    }
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let Control::Generic(mut note) = footnote() else {
+        unreachable!("footnote builds a generic control")
+    };
+    note.paragraph_lists[0].paragraphs[0].chars =
+        "note text ".repeat(40).chars().map(HwpChar::Text).collect();
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        Control::Generic(note),
+    );
+    let f = frames(&doc);
+    let divider = switched_divider_x(&doc);
+    let mut store = FontStore::new();
+    let mut warns = RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    assert_eq!(list.pages.len(), 1, "a left-column note takes the switch");
+    let region_bottom = one_column_bottom(&doc) + 11.36 + (4800.0 + 1000.0) / 100.0;
+    let note_runs: Vec<(f32, f32)> = list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { x, y, run } if *y > region_bottom && *y <= f.bottom => {
+                Some((*x, *x + run.width_pt))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!note_runs.is_empty(), "the note is drawn");
+    assert!(
+        note_runs.iter().all(|&(_, right)| right <= divider),
+        "the note stays in the left column: {note_runs:?} vs divider {divider}"
+    );
+}
