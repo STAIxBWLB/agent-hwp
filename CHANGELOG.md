@@ -33,6 +33,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   switches with these objects keep the previous layout
   ([#789](https://github.com/STAIxBWLB/agent-hwp/issues/789)).
 
+**Security**
+
+- serde_json moves to 1.0.157 for RUSTSEC-2026-0649 (deserializing `RawValue` from a map skips
+  JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input can overflow the
+  stack) and RUSTSEC-2026-0659 (a `bool` map key can produce a non-UTF-8 error message). ahwp
+  parses JSON it does not author: `--ops` batches, specs, paper maps and MCP requests. serde,
+  serde_core and serde_derive move from the yanked 1.0.229 to 1.0.230.
+
 ## [2.5.0]
 
 **Compatibility**
