@@ -4522,3 +4522,35 @@ fn b22_mid_page_switch_note_in_a_page_crossing_paragraph_keeps_the_fallback() {
     );
     assert!(mid_page_switch_falls_back(&doc));
 }
+
+/// #789 review: an inline object rides its paragraph's first line only while the paragraph's
+/// saved lines stay in one column; one whose later line starts a page keeps the fallback.
+#[test]
+fn b22_mid_page_switch_inline_table_in_a_page_crossing_paragraph_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 2400, 0x1);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars.insert(
+        0,
+        HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        },
+    );
+    para.controls.push(Control::Table(table(2000)));
+    para.line_segs[1].text_start += 8;
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: the probes held one inline object per paragraph; two inline tables on one line
+/// keep the fallback.
+#[test]
+fn b22_mid_page_switch_with_two_inline_objects_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    assert!(mid_page_switch_falls_back(&doc));
+}

@@ -1257,17 +1257,19 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
             at += ch.wchar_width();
             late
         });
+        // The probes held one inline object per paragraph; several on one line are unmeasured.
         !anchored_late
+            && para.controls.iter().filter(|c| inline(c)).count() <= 1
             && !(para.controls.iter().any(b20) && para.controls.iter().any(inline))
             && !crate::shape::has_unsized_inline_equation(para)
             && para.controls.iter().all(|c| match c {
                 Control::Generic(g) if g.column_def.is_some() => true,
-                Control::Picture(pic) if pic.treat_as_char => cached,
+                Control::Picture(pic) if pic.treat_as_char => one_column,
                 // Owner ruling 2026-12-09 (#789, narrow): footnotes and B20 objects only in a
                 // paragraph with a saved line cache that crosses no page or column boundary.
                 Control::Picture(_) => one_column && crate::gso::b20_switch_picture(c),
                 Control::Generic(g) if g.ctrl_id == *b"fn  " => one_column,
-                _ if mid_page_switch_object(c) => cached,
+                _ if mid_page_switch_object(c) => one_column,
                 // A B20 object's own footnotes are not placed by `switched_footnotes_stay_left`.
                 _ => one_column && crate::gso::b20_switch_object(c) && !control_holds_notes(c),
             })
