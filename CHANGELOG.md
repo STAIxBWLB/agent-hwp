@@ -76,6 +76,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Venue lint checks the selected English translation for built bilingual captions and requires
+  title and author blocks from mapped document paragraphs rather than summary metadata. `ahwp lint
+  --help` also states that `--map` sets Markdown caption placement ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+
 - Rendering lays out a mid-page one-to-two column switch whose switched body holds
   treat-as-char tables, equations and pictures, in-front or behind floating objects, and
   footnotes anchored in a left column, as measured in Hancom. Footnotes and floating objects

@@ -718,7 +718,7 @@ pub enum Cmd {
         /// Venue rule profile (venue-profile-v1 JSON)
         #[arg(long, value_name = "profile.json")]
         venue: Option<PathBuf>,
-        /// paper-map-v1 JSON for built HWP/HWPX input; requires --venue
+        /// paper-map-v1 JSON for built HWP/HWPX input or Markdown caption placement; requires --venue
         #[arg(long, value_name = "map.json", requires = "venue")]
         map: Option<PathBuf>,
         /// Paper variant used by variant-specific rules (default: review)

@@ -587,7 +587,7 @@ Lint official-document notation and structure rules; advisory by default (always
 | `--json` |  |  | Print the hwp-lint-report-v1 JSON report |
 | `--strict` |  |  | Exit 1 when an error-severity finding exists (default: always exit 0) |
 | `--venue` | `<profile.json>` |  | Venue rule profile (venue-profile-v1 JSON) |
-| `--map` | `<map.json>` |  | paper-map-v1 JSON for built HWP/HWPX input; requires --venue |
+| `--map` | `<map.json>` |  | paper-map-v1 JSON for built HWP/HWPX input or Markdown caption placement; requires --venue |
 | `--variant` | `review` \| `final` | `review` | Paper variant used by variant-specific rules (default: review) |
 
 **Examples**

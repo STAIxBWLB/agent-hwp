@@ -545,7 +545,7 @@ ahwp redact report.hwpx -o redacted.hwpx
 | `--json` |  |  | hwp-lint-report-v1 JSON 리포트로 출력 |
 | `--strict` |  |  | 오류 심각도 지적이 있으면 종료 코드 1 (기본: 항상 종료 코드 0) |
 | `--venue` | `<profile.json>` |  | venue-profile-v1 JSON 규칙 프로필 |
-| `--map` | `<map.json>` |  | 작성된 HWP/HWPX 입력용 paper-map-v1 JSON (venue와 함께 사용) |
+| `--map` | `<map.json>` |  | 작성된 HWP/HWPX 입력 또는 Markdown 캡션 배치용 paper-map-v1 JSON (venue와 함께 사용) |
 | `--variant` | `review` \| `final` | `review` | 심사본 또는 최종본 규칙을 선택 (기본: review) [가능한 값: review, final] [기본값: review] |
 
 **예시**

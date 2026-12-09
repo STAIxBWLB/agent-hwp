@@ -929,17 +929,15 @@ fn material_from_document(
     variant: VenueVariant,
 ) -> anyhow::Result<PaperLintMaterial> {
     let mut material = PaperLintMaterial::default();
-    if let Some(title) = &document.metadata.title {
-        material.fields.insert("title".to_owned(), title.clone());
-    }
-    if let Some(authors) = &document.metadata.author {
-        material
-            .fields
-            .insert("authors".to_owned(), authors.clone());
-    }
+    // Required blocks reflect visible role-mapped paragraphs, not summary metadata.
     let mut paragraphs = Vec::new();
     for section in &document.sections {
-        collect_paragraphs(&section.paragraphs, &mut paragraphs, &mut material.captions);
+        collect_paragraphs(
+            &section.paragraphs,
+            &mut paragraphs,
+            &mut material.captions,
+            venue.caption_language.as_deref(),
+        );
     }
     let mut by_style = std::collections::HashMap::<u16, Vec<String>>::new();
     for paragraph in &paragraphs {
@@ -1059,6 +1057,7 @@ fn collect_paragraphs<'a>(
     paragraphs: &'a [Paragraph],
     output: &mut Vec<&'a Paragraph>,
     captions: &mut Vec<PaperCaption>,
+    caption_language: Option<&str>,
 ) {
     for paragraph in paragraphs {
         output.push(paragraph);
@@ -1066,28 +1065,28 @@ fn collect_paragraphs<'a>(
             match control {
                 Control::Table(table) => {
                     if let Some(caption) = &table.caption {
-                        push_caption(captions, "table", caption);
-                        collect_paragraphs(&caption.paragraphs, output, captions);
+                        push_caption(captions, "table", caption, caption_language);
+                        collect_paragraphs(&caption.paragraphs, output, captions, caption_language);
                     }
                     for cell in &table.cells {
-                        collect_paragraphs(&cell.paragraphs, output, captions);
+                        collect_paragraphs(&cell.paragraphs, output, captions, caption_language);
                     }
                 }
                 Control::Picture(picture) => {
                     if let Some(caption) = &picture.caption {
-                        push_caption(captions, "figure", caption);
-                        collect_paragraphs(&caption.paragraphs, output, captions);
+                        push_caption(captions, "figure", caption, caption_language);
+                        collect_paragraphs(&caption.paragraphs, output, captions, caption_language);
                     }
                 }
                 Control::Generic(generic) => {
                     if let Some(caption) = &generic.caption {
                         if generic.equation.is_none() {
-                            push_caption(captions, "figure", caption);
+                            push_caption(captions, "figure", caption, caption_language);
                         }
-                        collect_paragraphs(&caption.paragraphs, output, captions);
+                        collect_paragraphs(&caption.paragraphs, output, captions, caption_language);
                     }
                     for list in &generic.paragraph_lists {
-                        collect_paragraphs(&list.paragraphs, output, captions);
+                        collect_paragraphs(&list.paragraphs, output, captions, caption_language);
                     }
                 }
                 _ => {}
@@ -1096,13 +1095,18 @@ fn collect_paragraphs<'a>(
     }
 }
 
-fn push_caption(captions: &mut Vec<PaperCaption>, role: &str, caption: &Caption) {
-    let text = caption
+fn push_caption(
+    captions: &mut Vec<PaperCaption>,
+    role: &str,
+    caption: &Caption,
+    caption_language: Option<&str>,
+) {
+    let paragraphs = caption
         .paragraphs
         .iter()
         .map(Paragraph::own_text)
-        .collect::<Vec<_>>()
-        .join(" ");
+        .collect::<Vec<_>>();
+    let text = caption_text_for_language(&paragraphs, caption_language);
     let placement = match caption.side {
         hwp_model::CaptionSide::Left => "left",
         hwp_model::CaptionSide::Right => "right",
@@ -1116,6 +1120,49 @@ fn push_caption(captions: &mut Vec<PaperCaption>, role: &str, caption: &Caption)
             placement: placement.to_owned(),
         });
     }
+}
+
+fn caption_text_for_language(paragraphs: &[String], language: Option<&str>) -> String {
+    let joined = paragraphs.join(" ");
+    if language != Some("english") {
+        return joined;
+    }
+
+    for paragraph in paragraphs {
+        if let Some(english) = bracketed_english_caption(paragraph) {
+            return english;
+        }
+    }
+    if let Some(english) = paragraphs
+        .iter()
+        .skip(1)
+        .find(|paragraph| is_english_caption(paragraph))
+    {
+        return english.trim().to_owned();
+    }
+    if paragraphs
+        .first()
+        .is_some_and(|paragraph| is_english_caption(paragraph))
+    {
+        return paragraphs[0].trim().to_owned();
+    }
+    joined
+}
+
+fn bracketed_english_caption(text: &str) -> Option<String> {
+    let start = text.rfind('[')?;
+    let end = text[start + 1..].find(']')? + start + 1;
+    let candidate = text[start + 1..end].trim();
+    is_english_caption(candidate).then(|| candidate.to_owned())
+}
+
+fn is_english_caption(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && !text.chars().any(is_hangul)
+        && text
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
 }
 
 #[cfg(test)]
@@ -1155,10 +1202,106 @@ mod tests {
         let mut captions = Vec::new();
         let source = [paragraph];
 
-        collect_paragraphs(&source, &mut paragraphs, &mut captions);
+        collect_paragraphs(&source, &mut paragraphs, &mut captions, None);
 
         assert!(captions.is_empty());
         assert_eq!(paragraphs.len(), 2, "caption text remains lintable");
+    }
+
+    #[test]
+    fn built_caption_language_uses_the_english_translation() {
+        use hwp_model::{CaptionDirection, CaptionSide, Control};
+
+        let mut document = hwp_convert::from_markdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n");
+        let caption_paragraphs: Vec<Paragraph> = ["Table 1 결과", "Results"]
+            .into_iter()
+            .map(|text| hwp_convert::from_markdown(text).sections[0].paragraphs[0].clone())
+            .collect();
+        let mut found_table = false;
+        for paragraph in document
+            .sections
+            .iter_mut()
+            .flat_map(|section| &mut section.paragraphs)
+        {
+            for control in &mut paragraph.controls {
+                if let Control::Table(table) = control {
+                    table.caption = Some(Caption {
+                        side: CaptionSide::Top,
+                        direction: CaptionDirection::Horizontal,
+                        gap: 0,
+                        width: None,
+                        last_width: 0,
+                        paragraphs: caption_paragraphs.clone(),
+                    });
+                    found_table = true;
+                }
+            }
+        }
+        assert!(found_table, "synthetic Markdown yields a table control");
+
+        let map = hwp_cli::paper_map::inspect(&document, "fixture".to_owned());
+        let profile: VenueProfile = serde_json::from_str(
+            r#"{
+                "contract": "venue-profile-v1",
+                "id": "caption-english-fixture",
+                "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+                "caption_language": "english"
+            }"#,
+        )
+        .unwrap();
+        let material = material_from_document(
+            Path::new("built.hwpx"),
+            &document,
+            &map,
+            &profile,
+            VenueVariant::Review,
+        )
+        .unwrap();
+
+        assert_eq!(material.captions[0].text, "Results");
+        assert!(lint_paper_material(&profile, &material, VenueVariant::Review).is_empty());
+        assert_eq!(
+            caption_text_for_language(&["Figure 1 그림 [Diagram]".to_owned()], Some("english")),
+            "Diagram"
+        );
+    }
+
+    #[test]
+    fn required_blocks_ignore_summary_metadata_without_visible_roles() {
+        let mut document = Document::default();
+        document.metadata.title = Some("Summary-only title".to_owned());
+        document.metadata.author = Some("Summary-only author".to_owned());
+        let map = hwp_cli::paper_map::inspect(&document, "fixture".to_owned());
+        let profile: VenueProfile = serde_json::from_str(
+            r#"{
+                "contract": "venue-profile-v1",
+                "id": "visible-block-fixture",
+                "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+                "required_blocks": {"all": ["title", "authors"]}
+            }"#,
+        )
+        .unwrap();
+
+        let material = material_from_document(
+            Path::new("built.hwpx"),
+            &document,
+            &map,
+            &profile,
+            VenueVariant::Final,
+        )
+        .unwrap();
+        let findings = lint_paper_material(&profile, &material, VenueVariant::Final);
+
+        assert!(!material.fields.contains_key("title"));
+        assert!(!material.fields.contains_key("authors"));
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.rule_id == "paper/required-block")
+                .count(),
+            2,
+            "visible title and author blocks are both missing: {findings:?}"
+        );
     }
 
     #[test]
