@@ -10,6 +10,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Paper authoring adds optional `caption`, `caption.caption_en`, and `id` properties to
+  document-spec-v1 table and image blocks, plus `caption_label`, `caption_placement`,
+  `caption_en_layout`, and `number_by_section` to paper-map-v1. These are additive so older v1
+  specs still validate and build. Both schema hash checks moved because they detect schema edits,
+  not freeze the v1 contract ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
+
 ## [2.5.0]
 
 **Compatibility**

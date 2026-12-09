@@ -3549,6 +3549,50 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v1_spec_without_caption_fields_still_validates_and_builds() {
+        let legacy = r#"{
+          "version":"1.0",
+          "sections":[{
+            "blocks":[
+              {
+                "type":"table",
+                "columns":[{"width_mm":30}],
+                "rows":[{"cells":[{"blocks":[
+                  {"type":"paragraph","runs":[{"type":"text","text":"Legacy table"}]}
+                ]}]}]
+              },
+              {"type":"image","path":"legacy.gif","width_mm":10,"placement":"inline"}
+            ]
+          }]
+        }"#;
+        let root = std::env::temp_dir().join(format!(
+            "hwp-document-spec-legacy-caption-fields-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("legacy.gif"), b"GIF89a\x01\x00\x01\x00").unwrap();
+        let value: serde_json::Value = serde_json::from_str(legacy).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../schemas/document-spec-v1.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(
+            validator.is_valid(&value),
+            "{:?}",
+            validator.iter_errors(&value).collect::<Vec<_>>()
+        );
+
+        let spec = parse_spec(legacy, SpecInputFormat::Json).expect("legacy v1 parses");
+        validate_spec(&spec, &root).expect("legacy v1 validates");
+        let compiled = compile_spec(&spec, &root, &root.join("legacy.hwpx"), true, false, &[])
+            .expect("legacy v1 builds without new caption fields");
+        assert_eq!(compiled.report.tables, 1);
+        assert_eq!(compiled.report.images, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn document_spec_table_and_image_blocks_compile_native_captions() {
         let root =
             std::env::temp_dir().join(format!("hwp-document-spec-caption-{}", std::process::id()));

@@ -206,3 +206,22 @@ fn undefined_paper_reference_reports_the_original_source_line() {
     assert!(error.contains("fig:missing"), "{error}");
     assert!(error.contains("line 3"), "{error}");
 }
+
+#[test]
+fn email_addresses_and_csl_citations_pass_through_unchanged() {
+    let labels = HashMap::new();
+    let placements = HashMap::new();
+    let manuscript = "Contact researcher@example.org. Cite [@key] and mention @key.\n";
+    let (document, warnings) = from_paper_manuscript_blocks_report(
+        manuscript,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .expect("email and non-crossref citations are not paper references");
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = document.plain_text();
+    for literal in ["researcher@example.org", "[@key]", "@key"] {
+        assert!(text.contains(literal), "{literal:?} changed in {text:?}");
+    }
+}
