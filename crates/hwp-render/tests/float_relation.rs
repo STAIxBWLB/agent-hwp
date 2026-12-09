@@ -4441,3 +4441,21 @@ fn b22_mid_page_switch_with_a_prefix_note_keeps_the_line_extent() {
         "the divider ends at the lowest line: {found:?} vs {want}"
     );
 }
+
+/// #789 review: the body lays out a paragraph's objects from its first line's top, so an inline
+/// table anchored on a later saved line of the paragraph keeps the fallback.
+#[test]
+fn b22_mid_page_switch_with_an_inline_table_on_a_later_line_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars = "first line".chars().map(HwpChar::Text).collect();
+    let mut second = saved_line(2400, 20000);
+    second.text_start = 10;
+    para.line_segs.push(second);
+    push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
+    let list = layout(&doc);
+    assert!(
+        vertical_lines_at(&list, switched_divider_x(&doc)).is_empty(),
+        "no divider on the fallback"
+    );
+}

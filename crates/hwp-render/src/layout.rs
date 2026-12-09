@@ -1239,7 +1239,19 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
         };
         let b20 =
             |c: &Control| crate::gso::b20_switch_picture(c) || crate::gso::b20_switch_object(c);
-        !(para.controls.iter().any(b20) && para.controls.iter().any(inline))
+        // The body lays out a paragraph's objects from its first line's top, so an inline
+        // object anchored on a later saved line is unmeasured there and keeps the fallback.
+        let first_line_end = para.line_segs.get(1).map_or(u32::MAX, |seg| seg.text_start);
+        let mut at = 0u32;
+        let anchored_late = para.chars.iter().any(|ch| {
+            let late = at >= first_line_end
+                && matches!(ch, HwpChar::ExtCtrl { ctrl_index: Some(i), .. }
+                    if para.controls.get(*i as usize).is_some_and(inline));
+            at += ch.wchar_width();
+            late
+        });
+        !anchored_late
+            && !(para.controls.iter().any(b20) && para.controls.iter().any(inline))
             && !crate::shape::has_unsized_inline_equation(para)
             && para.controls.iter().all(|c| match c {
                 Control::Generic(g) if g.column_def.is_some() => true,
