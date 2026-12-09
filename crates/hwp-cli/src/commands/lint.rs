@@ -23,11 +23,10 @@ use serde_json::{Value, json};
 /// stdin read cap, mirroring the MCP `MAX_READ_BYTES` convention.
 const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
 
-/// D-02 note carried in every finding's `context` when the input reached the
-/// engine via markdown conversion from a binary .hwp/.hwpx. A fixed string,
-/// never content (T-02.3-04); it names the conversion path and the merged-cell
-/// HTML-block blind spot (RESEARCH Pitfall 3) so a conversion artifact is never
-/// mistaken for a source-document defect.
+/// D-02 note carried in conventional Markdown-lint findings when a binary
+/// .hwp/.hwpx input reached the engine through conversion. Paper findings are
+/// computed from the original IR and paper map, so they do not carry this note.
+/// This fixed string never includes document content (T-02.3-04).
 const VIA_CONVERSION_NOTE: &str =
     "markdown 변환 경유 입력입니다 — 병합 셀 표(HTML 블록) 안의 내용은 검사하지 않습니다";
 
@@ -37,7 +36,6 @@ struct LintInput {
     markdown: String,
     via_conversion: bool,
     document: Option<Document>,
-    format: Option<crate::format::FileFormat>,
 }
 
 pub(crate) struct LintRunOptions<'a> {
@@ -72,7 +70,6 @@ fn read_lint_input(path: &Path) -> anyhow::Result<LintInput> {
             markdown: read_bounded(std::io::stdin(), MAX_STDIN_BYTES)?,
             via_conversion: false,
             document: None,
-            format: None,
         });
     }
     let ext = path
@@ -87,20 +84,19 @@ fn read_lint_input(path: &Path) -> anyhow::Result<LintInput> {
             markdown,
             via_conversion: true,
             document: Some(doc),
-            format: Some(crate::format::detect(path)?),
         });
     }
     Ok(LintInput {
         markdown: std::fs::read_to_string(path)?,
         via_conversion: false,
         document: None,
-        format: None,
     })
 }
 
 /// Builds the hwp-lint-report-v1 JSON object for already-computed findings (D-06
 /// field set; the profile is echoed per D-04). When the input arrived via
-/// binary→markdown conversion, every finding carries the D-02 `context` note.
+/// binary→markdown conversion, conventional Markdown findings carry the D-02
+/// `context` note; paper-rule findings come from IR and the role map.
 fn report_json(
     file: &str,
     profile: LintProfile,
@@ -127,7 +123,7 @@ fn report_json(
                     "col": f.col,
                     "message": f.message,
                 });
-                if via_conversion {
+                if via_conversion && !f.rule_id.starts_with("paper/") {
                     finding["context"] = json!(VIA_CONVERSION_NOTE);
                 }
                 finding
@@ -180,12 +176,13 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
     let mut findings = lint_markdown(&input.markdown, profile);
     if let Some(venue_path) = venue_path {
         let venue = read_venue_profile(venue_path)?;
+        let binary_input = input.document.is_some();
+        if !binary_input && map_path.is_some() {
+            anyhow::bail!(
+                "Markdown 입력에는 --map을 사용할 수 없습니다. --map을 빼고 참고문헌은 본문의 References/참고문헌 절에 작성하세요"
+            );
+        }
         let map = map_path.map(read_paper_map).transpose()?;
-        let binary_input = input.format.is_some();
-        anyhow::ensure!(
-            binary_input == input.document.is_some(),
-            "lint input format could not be classified"
-        );
         if binary_input && map.is_none() {
             anyhow::bail!(".hwp/.hwpx 입력에는 --map paper-map-v1.json이 필요합니다");
         }
@@ -276,6 +273,14 @@ fn material_from_markdown(
     variant: VenueVariant,
 ) -> anyhow::Result<PaperLintMaterial> {
     let front = crate::commands::paper_front_matter::front_matter_value(markdown)?;
+    if front
+        .as_ref()
+        .is_some_and(|front| front.get("references").is_some())
+    {
+        anyhow::bail!(
+            "Markdown front matter의 references 필드는 지원되지 않습니다. 참고문헌을 본문의 References/참고문헌 절로 옮기세요"
+        );
+    }
     let body = hwp_convert::paper::split_front_matter(markdown)
         .map(|(_, body)| body)
         .unwrap_or(markdown);
@@ -857,7 +862,7 @@ fn put_field(material: &mut PaperLintMaterial, key: &str, value: &str) {
 }
 
 fn split_keyword_text(text: &str) -> Vec<String> {
-    text.split([',', ';', '·', '|'])
+    text.split([',', ';', '·', '|', '\n'])
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
@@ -942,6 +947,14 @@ mod tests {
         let numeric_year = reference_from_text("[1] Lee (2020), Journal".to_owned(), false, false);
         assert!(numeric_year.numeric);
         assert!(!numeric_year.author_year);
+    }
+
+    #[test]
+    fn keyword_text_splits_separate_paragraphs() {
+        assert_eq!(
+            split_keyword_text("language\nmodels"),
+            ["language", "models"]
+        );
     }
 
     #[test]

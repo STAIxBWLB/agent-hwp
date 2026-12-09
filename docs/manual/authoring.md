@@ -102,7 +102,8 @@ ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper
 
 For the reference rule, Markdown entries are read from the body section headed `# References` or
 `# 참고문헌` and checked for count, style and DOI. Built documents use the reference paragraphs
-selected by their paper map.
+selected by their paper map. Do not add a `references` front-matter key; both venue lint and paper
+build read Markdown references from that body section.
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.

@@ -7,19 +7,19 @@
   "required": ["contract", "id", "source"],
   "properties": {
     "contract": { "const": "venue-profile-v1" },
-    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
     "source": {
       "type": "object",
       "additionalProperties": false,
       "required": ["url", "read_date"],
       "properties": {
-        "url": { "type": "string", "format": "uri", "pattern": "^https?://" },
+        "url": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#\\s]+" },
         "read_date": { "type": "string", "format": "date" }
       }
     },
-    "abstract_length": { "$ref": "#/$defs/countLimit" },
-    "abstract_en_words": { "$ref": "#/$defs/countLimit" },
-    "keyword_count": { "$ref": "#/$defs/countLimit" },
+    "abstract_length": { "$ref": "#/$defs/abstractLengthLimit" },
+    "abstract_en_words": { "$ref": "#/$defs/abstractEnWordsLimit" },
+    "keyword_count": { "$ref": "#/$defs/keywordCountLimit" },
     "page_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
     "required_blocks": {
       "type": "object",
@@ -75,6 +75,24 @@
       "anyOf": [
         { "required": ["min"] },
         { "required": ["max"] }
+      ]
+    },
+    "abstractLengthLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "enum": ["characters", "words"] } } }
+      ]
+    },
+    "abstractEnWordsLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "const": "words" } } }
+      ]
+    },
+    "keywordCountLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "const": "items" } } }
       ]
     },
     "requiredBlockList": {

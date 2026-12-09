@@ -18,7 +18,7 @@
 //! line and character-based column, and an advisory Korean message only — never
 //! source-text excerpts (T-02.3-04).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -125,8 +125,28 @@ impl VenueProfile {
         if self.id.trim().is_empty() || self.id.chars().count() > 64 {
             return Err("venue profile id must contain 1..=64 characters".to_owned());
         }
-        if !(self.source.url.starts_with("https://") || self.source.url.starts_with("http://")) {
-            return Err("venue profile source.url must be an HTTP(S) URL".to_owned());
+        let url_without_scheme = self
+            .source
+            .url
+            .strip_prefix("https://")
+            .or_else(|| self.source.url.strip_prefix("http://"));
+        let authority = url_without_scheme
+            .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default())
+            .unwrap_or_default();
+        if authority.is_empty()
+            || authority
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+            || self
+                .source
+                .url
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(
+                "venue profile source.url must be an absolute HTTP(S) URL with a host and no whitespace; correct the URL"
+                    .to_owned(),
+            );
         }
         let date = self.source.read_date.as_bytes();
         if date.len() != 10
@@ -162,16 +182,31 @@ impl VenueProfile {
         if day == 0 || day > days_in_month {
             return Err("venue profile source.read_date must be a calendar date".to_owned());
         }
-        for limit in [
-            self.abstract_length.as_ref(),
-            self.abstract_en_words.as_ref(),
-            self.keyword_count.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for (name, limit) in [
+            ("abstract_length", self.abstract_length.as_ref()),
+            ("abstract_en_words", self.abstract_en_words.as_ref()),
+            ("keyword_count", self.keyword_count.as_ref()),
+        ] {
+            let Some(limit) = limit else { continue };
+            if limit.min.is_none() && limit.max.is_none() {
+                return Err(format!(
+                    "venue profile {name} needs min or max; set at least one bound"
+                ));
+            }
+            if limit.min.is_some_and(|min| min > 1_000_000) {
+                return Err(format!(
+                    "venue profile {name}.min exceeds 1000000; lower the bound"
+                ));
+            }
+            if limit.max.is_some_and(|max| max == 0 || max > 1_000_000) {
+                return Err(format!(
+                    "venue profile {name}.max must be between 1 and 1000000; adjust the bound"
+                ));
+            }
             if limit.min.zip(limit.max).is_some_and(|(min, max)| min > max) {
-                return Err("venue profile count limit has min greater than max".to_owned());
+                return Err(format!(
+                    "venue profile {name}.min exceeds max; raise max or lower min"
+                ));
             }
         }
         if self
@@ -197,8 +232,47 @@ impl VenueProfile {
         {
             return Err("venue profile keyword_count unit must be items".to_owned());
         }
-        if self.page_limit == Some(0) {
-            return Err("venue profile page_limit must be greater than zero".to_owned());
+        if self
+            .page_limit
+            .is_some_and(|page_limit| page_limit == 0 || page_limit > 1000)
+        {
+            return Err(
+                "venue profile page_limit must be between 1 and 1000; adjust the limit".to_owned(),
+            );
+        }
+        if let Some(required) = &self.required_blocks {
+            const ALLOWED: &[&str] = &[
+                "title",
+                "title_en",
+                "authors",
+                "abstract",
+                "abstract_en",
+                "keywords",
+                "keywords_en",
+                "acknowledgement",
+                "bio",
+                "orcid",
+                "references",
+            ];
+            for (name, blocks) in [
+                ("all", &required.all),
+                ("review", &required.review),
+                ("final", &required.final_variant),
+            ] {
+                let mut seen = BTreeSet::new();
+                for block in blocks {
+                    if !ALLOWED.contains(&block.as_str()) {
+                        return Err(format!(
+                            "venue profile required_blocks.{name} has unknown block {block:?}; use a published block name"
+                        ));
+                    }
+                    if !seen.insert(block) {
+                        return Err(format!(
+                            "venue profile required_blocks.{name} repeats {block:?}; remove the duplicate"
+                        ));
+                    }
+                }
+            }
         }
         if self
             .caption_language
@@ -214,6 +288,29 @@ impl VenueProfile {
                 .any(|side| !matches!(side, "top" | "bottom"))
         }) {
             return Err("venue profile caption placement must be top or bottom".to_owned());
+        }
+        if let Some(rule) = &self.blind_review {
+            let mut seen = Vec::new();
+            for variant in &rule.required_on {
+                if seen.contains(variant) {
+                    return Err(
+                        "venue profile blind_review.required_on repeats a variant; remove the duplicate"
+                            .to_owned(),
+                    );
+                }
+                seen.push(*variant);
+            }
+        }
+        if self
+            .reference_format
+            .as_ref()
+            .and_then(|format| format.max_count)
+            .is_some_and(|max_count| max_count == 0 || max_count > 10_000)
+        {
+            return Err(
+                "venue profile reference_format.max_count must be between 1 and 10000; adjust the limit"
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -418,7 +515,7 @@ fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
 }
 
 fn split_keywords(text: &str) -> Vec<&str> {
-    text.split([',', ';', '·', '|'])
+    text.split([',', ';', '·', '|', '\n'])
         .map(str::trim)
         .filter(|item| !item.is_empty())
         .collect()

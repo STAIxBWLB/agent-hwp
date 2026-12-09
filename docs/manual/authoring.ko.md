@@ -92,7 +92,8 @@ ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper
 ```
 
 참고문헌 규칙은 Markdown 본문의 `# References` 또는 `# 참고문헌` 제목 아래 항목을 읽어 개수·형식·DOI를
-검사한다. 작성된 문서는 paper-map이 지정한 참고문헌 문단을 사용한다.
+검사한다. 작성된 문서는 paper-map이 지정한 참고문헌 문단을 사용한다. front matter의 `references` 필드는
+지원하지 않으며, venue lint와 paper build 모두 본문 절에서 Markdown 참고문헌을 읽는다.
 
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
