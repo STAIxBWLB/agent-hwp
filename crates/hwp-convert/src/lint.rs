@@ -2376,7 +2376,7 @@ mod tests {
         let english = finding.english_message_with_context();
         assert!(english.contains("default Markdown import layout"));
         assert!(english.contains("3") && english.contains("maximum of 2"));
-        assert!(english.contains("build with the venue template"));
+        assert!(english.contains("Build with the venue template"));
 
         material.page_count_basis = Some(PageCountBasis::BuiltDocument);
         let built_finding = lint_paper_material(&profile, &material, VenueVariant::Review)
