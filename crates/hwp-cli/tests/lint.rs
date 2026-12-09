@@ -190,14 +190,16 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
     } else {
         "[1] Lee (2020), https://doi.org/10.1/a"
     };
+    let title = if failing { "" } else { "Fixture\n\n" };
     let source = format!(
-        "{abstract_ko}\n\n{abstract_en}\n\n{keywords}\n\n{reference}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+        "{title}{abstract_ko}\n\n{abstract_en}\n\n{keywords}\n\n{reference}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
     );
     let mut document = hwp_convert::from_markdown(&source);
     document.metadata.title = (!failing).then(|| "Fixture".to_owned());
     document.metadata.author = failing.then(|| "Ada Lee".to_owned());
 
     let labels = [
+        ("Title", if failing { "" } else { "Fixture" }),
         ("Abstract", abstract_ko),
         ("AbstractEn", abstract_en),
         ("Keywords", keywords),
@@ -225,13 +227,14 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
         }
     }
 
-    let caption_text = if failing {
-        "표 캡션"
+    let caption_paragraphs = if failing {
+        vec![hwp_convert::from_markdown("표 캡션").sections[0].paragraphs[0].clone()]
     } else {
-        "English table caption"
+        ["Table 1 결과", "English table caption"]
+            .into_iter()
+            .map(|text| hwp_convert::from_markdown(text).sections[0].paragraphs[0].clone())
+            .collect()
     };
-    let caption_doc = hwp_convert::from_markdown(caption_text);
-    let caption_paragraph = caption_doc.sections[0].paragraphs[0].clone();
     let mut found_table = false;
     for paragraph in document
         .sections
@@ -250,7 +253,7 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
                     gap: 0,
                     width: None,
                     last_width: 0,
-                    paragraphs: vec![caption_paragraph.clone()],
+                    paragraphs: caption_paragraphs.clone(),
                 });
                 found_table = true;
             }
