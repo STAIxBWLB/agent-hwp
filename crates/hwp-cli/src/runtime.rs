@@ -705,12 +705,30 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             profile,
             json,
             strict,
+            venue,
+            map,
+            variant,
         } => {
             let profile = match profile {
                 hwp_cli::cli::LintProfileArg::Gongmun => hwp_convert::lint::LintProfile::Gongmun,
                 hwp_cli::cli::LintProfileArg::Report => hwp_convert::lint::LintProfile::Report,
             };
-            commands::lint::run(&file, profile, json, strict, policy)
+            let variant = match variant {
+                hwp_cli::cli::PaperVariant::Review => hwp_convert::lint::VenueVariant::Review,
+                hwp_cli::cli::PaperVariant::Final => hwp_convert::lint::VenueVariant::Final,
+            };
+            commands::lint::run_with_venue(
+                &file,
+                commands::lint::LintRunOptions {
+                    profile,
+                    json,
+                    strict,
+                    venue_path: venue.as_deref(),
+                    map_path: map.as_deref(),
+                    variant,
+                    output: policy,
+                },
+            )
         }
         Cmd::Certify {
             input,

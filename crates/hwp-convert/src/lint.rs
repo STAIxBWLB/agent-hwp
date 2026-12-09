@@ -18,11 +18,418 @@
 //! line and character-based column, and an advisory Korean message only — never
 //! source-text excerpts (T-02.3-04).
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
+use serde::Deserialize;
+
+/// Versioned venue policy data loaded by `ahwp lint --venue`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VenueProfile {
+    pub contract: String,
+    pub id: String,
+    pub source: VenueSource,
+    pub abstract_length: Option<CountLimit>,
+    pub abstract_en_words: Option<CountLimit>,
+    pub keyword_count: Option<CountLimit>,
+    pub page_limit: Option<usize>,
+    pub required_blocks: Option<RequiredBlocks>,
+    pub caption_language: Option<String>,
+    pub caption_placement: Option<CaptionPlacement>,
+    pub blind_review: Option<BlindReviewRule>,
+    pub reference_format: Option<ReferenceFormat>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VenueSource {
+    pub url: String,
+    pub read_date: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CountUnit {
+    Characters,
+    Words,
+    Items,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CountLimit {
+    pub unit: CountUnit,
+    pub min: Option<usize>,
+    pub max: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequiredBlocks {
+    #[serde(default)]
+    pub all: Vec<String>,
+    #[serde(default)]
+    pub review: Vec<String>,
+    #[serde(default)]
+    #[serde(rename = "final")]
+    pub final_variant: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionPlacement {
+    pub figure: Option<String>,
+    pub table: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VenueVariant {
+    Review,
+    Final,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlindReviewRule {
+    pub required_on: Vec<VenueVariant>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceStyle {
+    Any,
+    Numeric,
+    AuthorYear,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceFormat {
+    pub style: Option<ReferenceStyle>,
+    pub doi_required: Option<bool>,
+    pub korean_requires_english: Option<bool>,
+    pub max_count: Option<usize>,
+}
+
+impl VenueProfile {
+    /// Validate invariants that are not expressed by serde's structural checks.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.contract != "venue-profile-v1" {
+            return Err("venue profile contract must be venue-profile-v1".to_owned());
+        }
+        if self.id.trim().is_empty() || self.id.chars().count() > 64 {
+            return Err("venue profile id must contain 1..=64 characters".to_owned());
+        }
+        if !(self.source.url.starts_with("https://") || self.source.url.starts_with("http://")) {
+            return Err("venue profile source.url must be an HTTP(S) URL".to_owned());
+        }
+        let date = self.source.read_date.as_bytes();
+        if date.len() != 10
+            || date[4] != b'-'
+            || date[7] != b'-'
+            || !date
+                .iter()
+                .enumerate()
+                .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+        {
+            return Err("venue profile source.read_date must use YYYY-MM-DD".to_owned());
+        }
+        let year = self.source.read_date[0..4]
+            .parse::<u32>()
+            .map_err(|_| "venue profile source.read_date must use YYYY-MM-DD")?;
+        let month = self.source.read_date[5..7]
+            .parse::<u32>()
+            .map_err(|_| "venue profile source.read_date must use YYYY-MM-DD")?;
+        let day = self.source.read_date[8..10]
+            .parse::<u32>()
+            .map_err(|_| "venue profile source.read_date must use YYYY-MM-DD")?;
+        let days_in_month = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if year.is_multiple_of(4)
+                && (!year.is_multiple_of(100) || year.is_multiple_of(400)) =>
+            {
+                29
+            }
+            2 => 28,
+            _ => 0,
+        };
+        if day == 0 || day > days_in_month {
+            return Err("venue profile source.read_date must be a calendar date".to_owned());
+        }
+        for limit in [
+            self.abstract_length.as_ref(),
+            self.abstract_en_words.as_ref(),
+            self.keyword_count.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if limit.min.zip(limit.max).is_some_and(|(min, max)| min > max) {
+                return Err("venue profile count limit has min greater than max".to_owned());
+            }
+        }
+        if self
+            .abstract_length
+            .as_ref()
+            .is_some_and(|limit| limit.unit == CountUnit::Items)
+        {
+            return Err(
+                "venue profile abstract_length unit must be characters or words".to_owned(),
+            );
+        }
+        if self
+            .abstract_en_words
+            .as_ref()
+            .is_some_and(|limit| limit.unit != CountUnit::Words)
+        {
+            return Err("venue profile abstract_en_words unit must be words".to_owned());
+        }
+        if self
+            .keyword_count
+            .as_ref()
+            .is_some_and(|limit| limit.unit != CountUnit::Items)
+        {
+            return Err("venue profile keyword_count unit must be items".to_owned());
+        }
+        if self.page_limit == Some(0) {
+            return Err("venue profile page_limit must be greater than zero".to_owned());
+        }
+        if self
+            .caption_language
+            .as_deref()
+            .is_some_and(|language| !matches!(language, "english" | "korean"))
+        {
+            return Err("venue profile caption_language must be english or korean".to_owned());
+        }
+        if self.caption_placement.as_ref().is_some_and(|placement| {
+            [placement.figure.as_deref(), placement.table.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|side| !matches!(side, "top" | "bottom"))
+        }) {
+            return Err("venue profile caption placement must be top or bottom".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Extracted manuscript facts shared by Markdown and mapped HWP/HWPX lint paths.
+#[derive(Clone, Debug, Default)]
+pub struct PaperLintMaterial {
+    pub fields: BTreeMap<String, String>,
+    pub keywords: Vec<String>,
+    pub references: Vec<PaperReference>,
+    pub captions: Vec<PaperCaption>,
+    pub page_count: Option<usize>,
+    pub blind_review_issue: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PaperReference {
+    pub text: String,
+    pub language: Option<String>,
+    pub doi: bool,
+    pub english_fields: bool,
+    pub numeric: bool,
+    pub author_year: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaperCaption {
+    pub role: String,
+    pub text: String,
+    pub placement: String,
+}
+
+/// Apply the profile's paper rules to normalized manuscript facts. This stays
+/// independent of the HWP/HWPX readers so both source paths share one rule table.
+pub fn lint_paper_material(
+    profile: &VenueProfile,
+    material: &PaperLintMaterial,
+    variant: VenueVariant,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut add = |rule_id: &'static str, message: String| {
+        findings.push(Finding {
+            rule_id,
+            severity: severity_of(rule_id),
+            line: 1,
+            col: 1,
+            message,
+        });
+    };
+
+    if let Some(limit) = &profile.abstract_length {
+        let text = material
+            .fields
+            .get("abstract")
+            .map(String::as_str)
+            .unwrap_or("");
+        let count = count_text(text, limit.unit, None);
+        if !within_limit(count, limit) {
+            add(
+                RULE_PAPER_ABSTRACT_LENGTH,
+                format!("국문 초록 길이 {count}가 프로필의 허용 범위를 벗어납니다"),
+            );
+        }
+    }
+    if let Some(limit) = &profile.abstract_en_words {
+        let text = material
+            .fields
+            .get("abstract_en")
+            .map(String::as_str)
+            .unwrap_or("");
+        let count = text.split_whitespace().count();
+        if !within_limit(count, limit) {
+            add(
+                RULE_PAPER_ABSTRACT_EN_WORDS,
+                format!("영문 초록 단어 수 {count}가 프로필의 허용 범위를 벗어납니다"),
+            );
+        }
+    }
+    if let Some(limit) = &profile.keyword_count {
+        let count = material
+            .keywords
+            .iter()
+            .filter(|item| !item.trim().is_empty())
+            .count();
+        if !within_limit(count, limit) {
+            add(
+                RULE_PAPER_KEYWORD_COUNT,
+                format!("키워드 수 {count}가 프로필의 허용 범위를 벗어납니다"),
+            );
+        }
+    }
+    if let Some(max_pages) = profile.page_limit
+        && material.page_count.is_some_and(|pages| pages > max_pages)
+    {
+        add(
+            RULE_PAPER_PAGE_LIMIT,
+            format!(
+                "레이아웃 패스 추정 페이지 수 {}가 프로필의 한도 {max_pages}를 넘습니다",
+                material.page_count.unwrap_or_default()
+            ),
+        );
+    }
+    if let Some(required) = &profile.required_blocks {
+        let mut blocks = required.all.clone();
+        blocks.extend(match variant {
+            VenueVariant::Review => required.review.clone(),
+            VenueVariant::Final => required.final_variant.clone(),
+        });
+        blocks.sort();
+        blocks.dedup();
+        for block in blocks {
+            let present = if block == "references" {
+                !material.references.is_empty()
+            } else {
+                material
+                    .fields
+                    .get(&block)
+                    .is_some_and(|value| !value.trim().is_empty())
+            };
+            if !present {
+                add(
+                    RULE_PAPER_REQUIRED_BLOCK,
+                    format!("필수 블록 '{block}'이 없습니다"),
+                );
+            }
+        }
+    }
+    if let Some(language) = profile.caption_language.as_deref() {
+        let mismatch = material.captions.iter().any(|caption| match language {
+            "english" => contains_hangul(&caption.text),
+            "korean" => !contains_hangul(&caption.text),
+            _ => false,
+        });
+        if mismatch {
+            add(
+                RULE_PAPER_CAPTION_LANGUAGE,
+                format!("캡션이 프로필에서 요구하는 {language} 언어가 아닙니다"),
+            );
+        }
+    }
+    if let Some(placement) = &profile.caption_placement {
+        let mismatch = material.captions.iter().any(|caption| {
+            let expected = match caption.role.as_str() {
+                "figure" => placement.figure.as_deref(),
+                "table" => placement.table.as_deref(),
+                _ => None,
+            };
+            expected.is_some_and(|expected| !caption.placement.eq_ignore_ascii_case(expected))
+        });
+        if mismatch {
+            add(
+                RULE_PAPER_CAPTION_PLACEMENT,
+                "그림 또는 표 캡션 위치가 프로필과 다릅니다".to_owned(),
+            );
+        }
+    }
+    if profile
+        .blind_review
+        .as_ref()
+        .is_some_and(|rule| rule.required_on.contains(&variant))
+        && material.blind_review_issue
+    {
+        add(
+            RULE_PAPER_BLIND_REVIEW,
+            "익명 심사본에서 저자 식별 정보가 발견되었습니다".to_owned(),
+        );
+    }
+    if let Some(format) = &profile.reference_format {
+        let mut invalid = format
+            .max_count
+            .is_some_and(|max| material.references.len() > max);
+        invalid |= material.references.iter().any(|reference| {
+            (format.doi_required == Some(true) && !reference.doi)
+                || (format.korean_requires_english == Some(true)
+                    && reference.language.as_deref() == Some("ko")
+                    && !reference.english_fields)
+                || match format.style.unwrap_or(ReferenceStyle::Any) {
+                    ReferenceStyle::Any => false,
+                    ReferenceStyle::Numeric => !reference.numeric,
+                    ReferenceStyle::AuthorYear => !reference.author_year,
+                }
+        });
+        if invalid {
+            add(
+                RULE_PAPER_REFERENCE_FORMAT,
+                "참고문헌이 프로필의 서지 형식 조건을 충족하지 않습니다".to_owned(),
+            );
+        }
+    }
+    findings
+}
+
+fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
+    match unit {
+        CountUnit::Characters => text.chars().count(),
+        CountUnit::Words => text.split_whitespace().count(),
+        CountUnit::Items => item_count.unwrap_or_else(|| split_keywords(text).len()),
+    }
+}
+
+fn split_keywords(text: &str) -> Vec<&str> {
+    text.split([',', ';', '·', '|'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn within_limit(count: usize, limit: &CountLimit) -> bool {
+    limit.min.is_none_or(|min| count >= min) && limit.max.is_none_or(|max| count <= max)
+}
+
+fn contains_hangul(text: &str) -> bool {
+    text.chars()
+        .any(|character| matches!(character as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF))
+}
 
 /// A lint profile (D-03). Both variants run the same rule table in v1 (D-04).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -83,12 +490,31 @@ const RULE_NOTATION_PUNCTUATION: &str = "notation-punctuation";
 const RULE_AI_STYLE_MARKS: &str = "ai-style-marks";
 const RULE_STRUCT_ITEM_MARK: &str = "struct-item-mark";
 const RULE_STRUCT_ROMAN_HEADING: &str = "struct-roman-heading";
+const RULE_PAPER_ABSTRACT_LENGTH: &str = "paper/abstract-length";
+const RULE_PAPER_ABSTRACT_EN_WORDS: &str = "paper/abstract-en-words";
+const RULE_PAPER_KEYWORD_COUNT: &str = "paper/keyword-count";
+const RULE_PAPER_PAGE_LIMIT: &str = "paper/page-limit";
+const RULE_PAPER_REQUIRED_BLOCK: &str = "paper/required-block";
+const RULE_PAPER_CAPTION_LANGUAGE: &str = "paper/caption-language";
+const RULE_PAPER_CAPTION_PLACEMENT: &str = "paper/caption-placement";
+const RULE_PAPER_BLIND_REVIEW: &str = "paper/blind-review";
+const RULE_PAPER_REFERENCE_FORMAT: &str = "paper/reference-format";
 
 /// D-05 severity split: exactly the two structure rules are error-severity;
 /// every notation rule and ai-style-marks is a warning.
 fn severity_of(rule_id: &str) -> Severity {
     match rule_id {
-        RULE_STRUCT_ITEM_MARK | RULE_STRUCT_ROMAN_HEADING => Severity::Error,
+        RULE_STRUCT_ITEM_MARK
+        | RULE_STRUCT_ROMAN_HEADING
+        | RULE_PAPER_ABSTRACT_LENGTH
+        | RULE_PAPER_ABSTRACT_EN_WORDS
+        | RULE_PAPER_KEYWORD_COUNT
+        | RULE_PAPER_PAGE_LIMIT
+        | RULE_PAPER_REQUIRED_BLOCK
+        | RULE_PAPER_CAPTION_LANGUAGE
+        | RULE_PAPER_CAPTION_PLACEMENT
+        | RULE_PAPER_BLIND_REVIEW
+        | RULE_PAPER_REFERENCE_FORMAT => Severity::Error,
         _ => Severity::Warning,
     }
 }
@@ -228,6 +654,33 @@ impl Finding {
                 "Remove the typed marker so the list engine can supply its own."
             }
             STRUCT_ROMAN_HEADING_MESSAGE => "Use the full-width Roman numeral Ⅰ. for the heading.",
+            _ if self.rule_id == RULE_PAPER_ABSTRACT_LENGTH => {
+                "The Korean abstract length is outside the venue profile limit."
+            }
+            _ if self.rule_id == RULE_PAPER_ABSTRACT_EN_WORDS => {
+                "The English abstract word count is outside the venue profile limit."
+            }
+            _ if self.rule_id == RULE_PAPER_KEYWORD_COUNT => {
+                "The keyword count is outside the venue profile limit."
+            }
+            _ if self.rule_id == RULE_PAPER_PAGE_LIMIT => {
+                "The layout-pass page estimate exceeds the venue profile limit."
+            }
+            _ if self.rule_id == RULE_PAPER_REQUIRED_BLOCK => {
+                "A block required by the venue profile is missing."
+            }
+            _ if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE => {
+                "A caption does not use the language required by the venue profile."
+            }
+            _ if self.rule_id == RULE_PAPER_CAPTION_PLACEMENT => {
+                "A figure or table caption is placed contrary to the venue profile."
+            }
+            _ if self.rule_id == RULE_PAPER_BLIND_REVIEW => {
+                "The review copy contains author-identifying information."
+            }
+            _ if self.rule_id == RULE_PAPER_REFERENCE_FORMAT => {
+                "The references do not meet the venue profile format rules."
+            }
             _ => "See the rule information in the JSON report.",
         }
     }
@@ -1403,5 +1856,142 @@ mod tests {
             "unterminated reading fires"
         );
         assert_eq!(money("금99,000원\n"), 1, "missing reading fires");
+    }
+
+    fn venue_profile_for_rules() -> VenueProfile {
+        VenueProfile {
+            contract: "venue-profile-v1".to_owned(),
+            id: "fixture".to_owned(),
+            source: VenueSource {
+                url: "https://example.org/rules".to_owned(),
+                read_date: "2026-12-09".to_owned(),
+            },
+            abstract_length: Some(CountLimit {
+                unit: CountUnit::Characters,
+                min: Some(2),
+                max: Some(20),
+            }),
+            abstract_en_words: Some(CountLimit {
+                unit: CountUnit::Words,
+                min: None,
+                max: Some(3),
+            }),
+            keyword_count: Some(CountLimit {
+                unit: CountUnit::Items,
+                min: Some(2),
+                max: Some(2),
+            }),
+            page_limit: Some(2),
+            required_blocks: Some(RequiredBlocks {
+                all: vec!["title".to_owned()],
+                review: Vec::new(),
+                final_variant: Vec::new(),
+            }),
+            caption_language: Some("english".to_owned()),
+            caption_placement: Some(CaptionPlacement {
+                figure: Some("bottom".to_owned()),
+                table: Some("top".to_owned()),
+            }),
+            blind_review: Some(BlindReviewRule {
+                required_on: vec![VenueVariant::Review],
+            }),
+            reference_format: Some(ReferenceFormat {
+                style: Some(ReferenceStyle::Numeric),
+                doi_required: Some(true),
+                korean_requires_english: Some(true),
+                max_count: Some(2),
+            }),
+        }
+    }
+
+    fn venue_material_for_rules() -> PaperLintMaterial {
+        PaperLintMaterial {
+            fields: BTreeMap::from([
+                ("title".to_owned(), "A title".to_owned()),
+                ("abstract".to_owned(), "초록 문장".to_owned()),
+                ("abstract_en".to_owned(), "one two three".to_owned()),
+            ]),
+            keywords: vec!["alpha".to_owned(), "beta".to_owned()],
+            references: vec![PaperReference {
+                text: "[1] Lee (2020), https://doi.org/10/example".to_owned(),
+                language: Some("en".to_owned()),
+                doi: true,
+                english_fields: true,
+                numeric: true,
+                author_year: true,
+            }],
+            captions: vec![
+                PaperCaption {
+                    role: "figure".to_owned(),
+                    text: "English figure caption".to_owned(),
+                    placement: "bottom".to_owned(),
+                },
+                PaperCaption {
+                    role: "table".to_owned(),
+                    text: "English table caption".to_owned(),
+                    placement: "top".to_owned(),
+                },
+            ],
+            page_count: Some(2),
+            blind_review_issue: false,
+        }
+    }
+
+    #[test]
+    fn venue_paper_rules_each_have_passing_and_failing_material() {
+        let profile = venue_profile_for_rules();
+        let good = venue_material_for_rules();
+        assert!(
+            lint_paper_material(&profile, &good, VenueVariant::Review).is_empty(),
+            "valid material must pass all configured paper rules"
+        );
+
+        type RuleFixture = (&'static str, fn(&mut PaperLintMaterial));
+        let cases: [RuleFixture; 9] = [
+            (RULE_PAPER_ABSTRACT_LENGTH, |material| {
+                material
+                    .fields
+                    .insert("abstract".to_owned(), "too long abstract text".to_owned());
+            }),
+            (RULE_PAPER_ABSTRACT_EN_WORDS, |material| {
+                material
+                    .fields
+                    .insert("abstract_en".to_owned(), "one two three four".to_owned());
+            }),
+            (RULE_PAPER_KEYWORD_COUNT, |material| {
+                material.keywords.push("gamma".to_owned())
+            }),
+            (RULE_PAPER_PAGE_LIMIT, |material| {
+                material.page_count = Some(3)
+            }),
+            (RULE_PAPER_REQUIRED_BLOCK, |material| {
+                material.fields.insert("title".to_owned(), String::new());
+            }),
+            (RULE_PAPER_CAPTION_LANGUAGE, |material| {
+                material.captions[0].text = "그림 설명".to_owned()
+            }),
+            (RULE_PAPER_CAPTION_PLACEMENT, |material| {
+                material.captions[0].placement = "top".to_owned()
+            }),
+            (RULE_PAPER_BLIND_REVIEW, |material| {
+                material.blind_review_issue = true
+            }),
+            (RULE_PAPER_REFERENCE_FORMAT, |material| {
+                material.references[0].numeric = false
+            }),
+        ];
+        for (rule, break_fixture) in cases {
+            let mut bad = good.clone();
+            break_fixture(&mut bad);
+            let findings = lint_paper_material(&profile, &bad, VenueVariant::Review);
+            assert_eq!(
+                findings
+                    .iter()
+                    .map(|finding| finding.rule_id)
+                    .collect::<Vec<_>>(),
+                [rule],
+                "bad fixture for {rule}: {findings:?}"
+            );
+        }
     }
 }

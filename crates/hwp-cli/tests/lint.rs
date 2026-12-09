@@ -521,3 +521,164 @@ fn binary_input_via_markdown() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn venue_examples_validate_against_schema_and_profile_contract() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/venue-profile-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let directory = repo("examples/venue-profiles");
+    let mut examples: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    examples.sort();
+    assert_eq!(examples.len(), 3, "exactly three generic profiles ship");
+    for example in examples {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&example).unwrap()).unwrap();
+        assert!(validator.is_valid(&value), "{}: {value}", example.display());
+        let profile: hwp_convert::lint::VenueProfile = serde_json::from_value(value).unwrap();
+        profile.validate().unwrap();
+        assert!(profile.source.url.starts_with("https://"));
+        assert_eq!(profile.source.read_date.len(), 10);
+    }
+}
+
+#[test]
+fn venue_profile_strict_exits_on_paper_rule_then_passes_when_fixed() {
+    let dir = test_dir("venue-strict");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
+  "abstract_en_words": {"unit": "words", "max": 2}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "paper.md",
+        "---\ntitle: Fixture\nabstract_en: one two three\n---\n\n# Body\n",
+    );
+    let failing = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert_eq!(failing.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&failing.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| { finding["rule_id"] == "paper/abstract-en-words" })
+    );
+
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Fixture\nabstract_en: one two\n---\n\n# Body\n",
+    )
+    .unwrap();
+    let passing = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(
+        passing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&passing.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&passing.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_lint_reads_built_hwpx_roles_from_a_paper_map() {
+    use hwp_cli::paper_map::{
+        Confidence, NameEvidence, PaperRole, PaperStyle, RoleProposal, StyleKind,
+    };
+
+    let dir = test_dir("venue-built-hwpx");
+    let mut document = hwp_convert::from_markdown("Too many words here\n");
+    document.header.styles[0].name = "Abstract".to_owned();
+    for paragraph in &mut document.sections[0].paragraphs {
+        paragraph.style = hwp_model::StyleId(0);
+    }
+    let binary = dir.join("paper.hwpx");
+    hwpx::write_document(&document, &binary).unwrap();
+
+    let mut map = hwp_cli::paper_map::inspect(&document, "fixture-template".to_owned());
+    map.roles.insert(
+        PaperRole::Abstract,
+        RoleProposal {
+            style: PaperStyle {
+                id: 0,
+                name: "Abstract".to_owned(),
+                english_name: String::new(),
+                kind: StyleKind::Paragraph,
+                body_paragraphs: 1,
+            },
+            confidence: Confidence::High,
+            evidence: NameEvidence::Name,
+        },
+    );
+    let map_path = dir.join("map.json");
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let profile_path = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
+  "abstract_length": {"unit": "characters", "max": 3}
+}"#,
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(profile_path)
+        .args(["--map"])
+        .arg(map_path)
+        .args(["--strict", "--json"])
+        .arg(binary)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| { finding["rule_id"] == "paper/abstract-length" })
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -416,6 +416,20 @@ fn scan_file(
     Ok(scanned)
 }
 
+/// Reuse the existing anonymize scan as the blind-review lint predicate.
+pub(crate) fn lint_blind_review_file(path: &Path, map: &PaperMap) -> anyhow::Result<bool> {
+    let format = detect(path)?;
+    let (findings, unresolved) = scan_file(path, path, format, Some(map), &[], false)?;
+    Ok(!findings.is_empty() || !unresolved.is_empty())
+}
+
+/// Markdown counterpart for pre-build linting. The caller supplies the author
+/// identifiers parsed by `paper_front_matter`; it scans manuscript body text
+/// through the same literal-match primitive as the binary anonymize scan.
+pub(crate) fn lint_blind_review_markdown(body: &str, names: &[String]) -> bool {
+    names.iter().any(|name| literal_match_count(body, name) > 0)
+}
+
 fn has_unverified_preview(
     path: &Path,
     format: FileFormat,
@@ -496,7 +510,7 @@ fn scan(
         let hits: Vec<(usize, usize)> = names
             .iter()
             .enumerate()
-            .map(|(i, name)| (i, text.matches(name.as_str()).count()))
+            .map(|(i, name)| (i, literal_match_count(&text, name)))
             .filter(|(_, n)| *n > 0)
             .collect();
         for (i, _) in &hits {
@@ -563,6 +577,14 @@ fn scan(
     }
     findings.extend(file_name_findings(shown, names));
     Ok((findings, unresolved))
+}
+
+fn literal_match_count(text: &str, value: &str) -> usize {
+    if value.is_empty() {
+        0
+    } else {
+        text.matches(value).count()
+    }
 }
 
 fn file_name_findings(path: &Path, names: &[String]) -> Vec<Value> {

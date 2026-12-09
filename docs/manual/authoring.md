@@ -85,6 +85,25 @@ belong as `□ ○` or as nested lists), and two structural rules for statutory 
 Roman-numeral headings. Only the two structural rules are error severity; every notation finding is
 a warning. The command is advisory and exits 0 unless `--strict` is given.
 
+**Paper venue checks** Add `--venue <profile.json>` to apply a `venue-profile-v1` policy with nine
+paper rules for abstract and keyword limits, an estimated page cap, required blocks, caption
+language and placement, blind review and reference format. Markdown inputs use YAML front matter;
+built `.hwp`/`.hwpx` inputs also need the `paper-map-v1` file produced by `ahwp paper inspect`.
+`--variant review|final` selects variant-specific required blocks and blind-review checks (the
+default is `review`). Every paper-rule finding is an error, so `--strict` exits 1 when one is
+present. Page counts come from the renderer's layout pass and are estimates, not Hancom pagination.
+The three bundled profiles include public source URLs and read dates for provenance; they are
+examples, not claims about current venue policy.
+
+```sh
+ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
+ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper-map.json --variant review --strict
+```
+
+For the reference rule, Markdown can provide structured entries in front matter under `references`
+with `language`, `doi`, `title_en`, `container_en`, `author_en` or `author_roman`; an ordinary
+`# References` list is also read for count, style and DOI checks.
+
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
 

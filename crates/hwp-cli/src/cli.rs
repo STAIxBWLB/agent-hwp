@@ -700,7 +700,9 @@ pub enum Cmd {
     /// (always exit 0) - --strict exits 1 only when an error-severity finding exists.
     /// This diverges from `compare`, which follows the diff(1) convention (1 means
     /// differences were found)
-    #[command(after_help = "Examples:\n  ahwp lint report.hwp --strict")]
+    #[command(
+        after_help = "Examples:\n  ahwp lint report.hwp --strict\n  ahwp lint paper.md --venue profile.json --strict"
+    )]
     Lint {
         /// Target .md/.hwp/.hwpx file ("-" reads stdin as markdown)
         file: PathBuf,
@@ -713,6 +715,15 @@ pub enum Cmd {
         /// Exit 1 when an error-severity finding exists (default: always exit 0)
         #[arg(long)]
         strict: bool,
+        /// Venue rule profile (venue-profile-v1 JSON)
+        #[arg(long, value_name = "profile.json")]
+        venue: Option<PathBuf>,
+        /// paper-map-v1 JSON for built HWP/HWPX input; requires --venue
+        #[arg(long, value_name = "map.json", requires = "venue")]
+        map: Option<PathBuf>,
+        /// Paper variant used by variant-specific rules (default: review)
+        #[arg(long, value_enum, default_value = "review", requires = "venue")]
+        variant: PaperVariant,
     },
 
     /// Certify a document against a policy

@@ -586,11 +586,15 @@ Lint official-document notation and structure rules; advisory by default (always
 | `--profile` | `gongmun` \| `report` | `gongmun` | Lint profile: gongmun (default) or report; both run the same rule table in v1 |
 | `--json` |  |  | Print the hwp-lint-report-v1 JSON report |
 | `--strict` |  |  | Exit 1 when an error-severity finding exists (default: always exit 0) |
+| `--venue` | `<profile.json>` |  | Venue rule profile (venue-profile-v1 JSON) |
+| `--map` | `<map.json>` |  | paper-map-v1 JSON for built HWP/HWPX input; requires --venue |
+| `--variant` | `review` \| `final` | `review` | Paper variant used by variant-specific rules (default: review) |
 
 **Examples**
 
 ```sh
 ahwp lint report.hwp --strict
+ahwp lint paper.md --venue profile.json --strict
 ```
 
 ## `ahwp certify`

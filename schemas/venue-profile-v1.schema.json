@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/venue-profile-v1.schema.json",
+  "title": "ahwp venue profile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "id", "source"],
+  "properties": {
+    "contract": { "const": "venue-profile-v1" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "read_date"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "pattern": "^https?://" },
+        "read_date": { "type": "string", "format": "date" }
+      }
+    },
+    "abstract_length": { "$ref": "#/$defs/countLimit" },
+    "abstract_en_words": { "$ref": "#/$defs/countLimit" },
+    "keyword_count": { "$ref": "#/$defs/countLimit" },
+    "page_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+    "required_blocks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "all": { "$ref": "#/$defs/requiredBlockList" },
+        "review": { "$ref": "#/$defs/requiredBlockList" },
+        "final": { "$ref": "#/$defs/requiredBlockList" }
+      }
+    },
+    "caption_language": { "enum": ["english", "korean"] },
+    "caption_placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "figure": { "enum": ["top", "bottom"] },
+        "table": { "enum": ["top", "bottom"] }
+      }
+    },
+    "blind_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_on"],
+      "properties": {
+        "required_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["review", "final"] }
+        }
+      }
+    },
+    "reference_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["any", "numeric", "author_year"] },
+        "doi_required": { "type": "boolean" },
+        "korean_requires_english": { "type": "boolean" },
+        "max_count": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      }
+    }
+  },
+  "$defs": {
+    "countLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit"],
+      "properties": {
+        "unit": { "enum": ["characters", "words", "items"] },
+        "min": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "max": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      },
+      "anyOf": [
+        { "required": ["min"] },
+        { "required": ["max"] }
+      ]
+    },
+    "requiredBlockList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "title", "title_en", "authors", "abstract", "abstract_en",
+          "keywords", "keywords_en", "acknowledgement", "bio", "orcid",
+          "references"
+        ]
+      }
+    }
+  }
+}

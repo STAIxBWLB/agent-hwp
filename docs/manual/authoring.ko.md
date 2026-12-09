@@ -78,6 +78,23 @@ v0.10.0부터 `--preset`과 문서 틀 플래그는 거부되지 않고 템플�
 규칙 2개뿐이고 표기법 지적은 모두 경고다. 이 명령은 권고 성격이라 `--strict`를 주지 않으면 항상 0으로
 종료한다.
 
+**학술지 프로필 검사** `--venue <profile.json>`을 추가하면 `venue-profile-v1` 프로필의 초록·키워드
+수 제한, 페이지 상한 추정, 필수 블록, 캡션 언어·위치, 익명 심사, 참고문헌 형식 등 9개 논문 규칙을
+검사한다. Markdown은 YAML front matter를 사용한다. 작성된 `.hwp`/`.hwpx` 입력에는 `ahwp paper inspect`로
+만든 `paper-map-v1` 파일도 필요하다. `--variant review|final`은 변형별 필수 블록과 익명 심사 규칙을
+선택한다(기본값 `review`). 논문 규칙 위반은 모두 오류 등급이므로, `--strict`와 함께 쓰면 위반 시 1로
+종료한다. 페이지 수는 렌더러의 레이아웃 패스 추정치이며 한컴 쪽수와 같다는 보장은 없다. 세 가지 예제
+프로필에는 출처 URL과 확인 날짜가 들어 있으며, 현재 학술지 규정을 보증하는 자료는 아니다.
+
+```sh
+ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
+ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper-map.json --variant review --strict
+```
+
+참고문헌 규칙에서 Markdown은 front matter `references` 아래에 `language`, `doi`, `title_en`,
+`container_en`, `author_en`, `author_roman` 필드를 가진 구조화 항목을 둘 수 있다. 일반 `# References`
+목록에서도 개수·형식·DOI를 검사한다.
+
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
 
