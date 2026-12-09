@@ -35,6 +35,7 @@ getrandom = { workspace = true }
 # Structured-corpus PDF validation inflates FlateDecode streams; already used by hwp-render.
 flate2 = { workspace = true }
 regex = { workspace = true }
+pulldown-cmark = { workspace = true }
 tiny-skia = { workspace = true }
 image = { workspace = true }
 quick-xml = { workspace = true }

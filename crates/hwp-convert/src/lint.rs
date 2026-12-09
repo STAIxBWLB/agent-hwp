@@ -362,7 +362,9 @@ pub fn lint_paper_material(
                 "table" => placement.table.as_deref(),
                 _ => None,
             };
-            expected.is_some_and(|expected| !caption.placement.eq_ignore_ascii_case(expected))
+            expected.is_some_and(|expected| {
+                caption.placement != "unknown" && !caption.placement.eq_ignore_ascii_case(expected)
+            })
         });
         if mismatch {
             add(

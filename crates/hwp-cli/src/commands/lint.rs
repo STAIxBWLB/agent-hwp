@@ -17,6 +17,7 @@ use hwp_convert::lint::{
     VenueVariant, lint_markdown, lint_paper_material,
 };
 use hwp_model::{Caption, Control, Document, Paragraph};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 
 /// stdin read cap, mirroring the MCP `MAX_READ_BYTES` convention.
@@ -374,7 +375,8 @@ fn material_from_markdown(
             base_dir: path.parent(),
             ..Default::default()
         };
-        let document = hwp_convert::from_markdown_with(body, &options);
+        let estimate_markdown = markdown_layout_input(front.as_ref(), body);
+        let document = hwp_convert::from_markdown_with(&estimate_markdown, &options);
         material.page_count = Some(hwp_render::count_pages(&document, &Default::default()));
     }
     if venue
@@ -387,6 +389,72 @@ fn material_from_markdown(
             crate::commands::paper_anonymize::lint_blind_review_markdown(body, &names);
     }
     Ok(material)
+}
+
+fn markdown_layout_input(front: Option<&serde_yaml::Value>, body: &str) -> String {
+    let mut blocks = Vec::new();
+    if let Some(front) = front {
+        for key in [
+            "title",
+            "title_en",
+            "abstract",
+            "abstract_en",
+            "acknowledgement",
+        ] {
+            if let Some(text) = front
+                .get(key)
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            {
+                blocks.push(text.to_owned());
+            }
+        }
+        if let Some(authors) = front
+            .get("authors")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            for author in authors {
+                for key in [
+                    "name",
+                    "name_en",
+                    "affiliation",
+                    "affiliation_en",
+                    "email",
+                    "orcid",
+                ] {
+                    if let Some(text) = author
+                        .get(key)
+                        .and_then(serde_yaml::Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        blocks.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        blocks.extend(yaml_strings(front.get("keywords")));
+        blocks.extend(yaml_strings(front.get("keywords_en")));
+        if let Some(bio) = front.get("bio").and_then(serde_yaml::Value::as_mapping) {
+            blocks.extend(
+                bio.values()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        blocks.extend(
+            yaml_references(front.get("references"))
+                .into_iter()
+                .map(|reference| reference.text),
+        );
+    }
+    if !body.trim().is_empty() {
+        blocks.push(body.to_owned());
+    }
+    blocks.join("\n\n")
 }
 
 fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
@@ -473,6 +541,7 @@ impl ReferenceLanguage for PaperReference {
 fn markdown_reference_lines(body: &str) -> Vec<String> {
     let mut in_references = false;
     let mut found = Vec::new();
+    let mut current = String::new();
     for line in body.lines() {
         let trimmed = line.trim();
         if let Some(heading) = trimmed.strip_prefix('#') {
@@ -482,20 +551,51 @@ fn markdown_reference_lines(body: &str) -> Vec<String> {
                 continue;
             }
             if in_references {
+                push_markdown_reference(&mut found, &mut current);
                 break;
             }
         }
-        if in_references && !trimmed.is_empty() {
-            found.push(trimmed.trim_start_matches(['-', '*', ' ']).to_owned());
+        if !in_references {
+            continue;
+        }
+        if trimmed.is_empty() {
+            push_markdown_reference(&mut found, &mut current);
+            continue;
+        }
+        let (is_list_item, text) = strip_unordered_reference_marker(trimmed);
+        if (is_list_item || numeric_reference(text)) && !current.is_empty() {
+            push_markdown_reference(&mut found, &mut current);
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(text);
+    }
+    push_markdown_reference(&mut found, &mut current);
+    found
+}
+
+fn push_markdown_reference(found: &mut Vec<String>, current: &mut String) {
+    let text = current.trim();
+    if !text.is_empty() {
+        found.push(text.to_owned());
+    }
+    current.clear();
+}
+
+fn strip_unordered_reference_marker(line: &str) -> (bool, &str) {
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return (true, rest.trim_start());
         }
     }
-    found
+    (false, line)
 }
 
 fn reference_from_text(text: String, korean: bool, english_fields: bool) -> PaperReference {
     let trimmed = text.trim();
     let numeric = numeric_reference(trimmed);
-    let author_year = has_year(trimmed);
+    let author_year = !numeric && has_year(trimmed);
     let language = if korean || trimmed.chars().any(is_hangul) {
         Some("ko".to_owned())
     } else if trimmed.is_empty() {
@@ -504,10 +604,7 @@ fn reference_from_text(text: String, korean: bool, english_fields: bool) -> Pape
         Some("en".to_owned())
     };
     let english_fields = english_fields
-        || (language.as_deref() == Some("ko")
-            && trimmed
-                .chars()
-                .any(|character| character.is_ascii_alphabetic()));
+        || (language.as_deref() == Some("ko") && has_english_reference_text(trimmed));
     PaperReference {
         doi: trimmed.to_ascii_lowercase().contains("doi.org/")
             || trimmed.to_ascii_lowercase().contains("doi:"),
@@ -517,6 +614,31 @@ fn reference_from_text(text: String, korean: bool, english_fields: bool) -> Pape
         numeric,
         author_year,
     }
+}
+
+fn has_english_reference_text(text: &str) -> bool {
+    text.split_whitespace().any(|token| {
+        let token = token.trim_matches(|character: char| {
+            matches!(
+                character,
+                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '.' | '"' | '\''
+            )
+        });
+        let lowercase = token.to_ascii_lowercase();
+        if lowercase.starts_with("http://")
+            || lowercase.starts_with("https://")
+            || lowercase.starts_with("www.")
+            || lowercase.starts_with("doi:")
+            || lowercase == "doi"
+            || lowercase == "url"
+            || lowercase.contains("doi.org/")
+        {
+            return false;
+        }
+        token
+            .chars()
+            .any(|character| character.is_ascii_alphabetic())
+    })
 }
 
 fn numeric_reference(text: &str) -> bool {
@@ -544,40 +666,141 @@ fn is_hangul(character: char) -> bool {
 }
 
 fn markdown_captions(body: &str) -> Vec<PaperCaption> {
-    let mut captions = Vec::new();
-    for line in body.lines() {
-        if line.contains("{#fig:")
-            && let Some(start) = line.find("![")
-        {
-            let content = &line[start + 2..];
-            if let Some(end) = content.find("](") {
-                let text = content[..end].trim();
-                if !text.is_empty() {
-                    captions.push(PaperCaption {
-                        role: "figure".to_owned(),
-                        text: text.to_owned(),
-                        placement: "bottom".to_owned(),
-                    });
+    const UNKNOWN_PLACEMENT: &str = "unknown";
+    let lines: Vec<_> = body.lines().collect();
+    let mut images = Vec::new();
+    let mut current_image: Option<(usize, String)> = None;
+    for (event, span) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Image { .. }) => {
+                let line = body[..span.start]
+                    .bytes()
+                    .filter(|byte| *byte == b'\n')
+                    .count();
+                current_image = Some((line, String::new()));
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, alt)) = current_image.as_mut() {
+                    alt.push_str(&text);
                 }
             }
-        }
-        let trimmed = line.trim();
-        if trimmed.to_ascii_lowercase().starts_with("table:") && trimmed.contains("{#tbl:") {
-            let text = trimmed[6..]
-                .split("{#tbl:")
-                .next()
-                .unwrap_or_default()
-                .trim();
-            if !text.is_empty() {
-                captions.push(PaperCaption {
-                    role: "table".to_owned(),
-                    text: text.to_owned(),
-                    placement: "top".to_owned(),
-                });
+            Event::End(TagEnd::Image) => {
+                if let Some((line, alt)) = current_image.take() {
+                    if !alt.trim().is_empty() {
+                        images.push((line, alt.trim().to_owned()));
+                    }
+                }
             }
+            _ => {}
         }
     }
+
+    let mut directives = Vec::new();
+    for (line, source) in lines.iter().enumerate() {
+        let trimmed = source.trim();
+        let directive = [
+            ("table:", "table"),
+            ("figure:", "figure"),
+            ("fig.:", "figure"),
+        ]
+        .into_iter()
+        .find_map(|(prefix, role)| {
+            trimmed
+                .to_ascii_lowercase()
+                .starts_with(prefix)
+                .then(|| (prefix.len(), role))
+        });
+        let Some((prefix_len, role)) = directive else {
+            continue;
+        };
+        let text = trimmed[prefix_len..]
+            .split("{#")
+            .next()
+            .unwrap_or_default()
+            .trim();
+        if !text.is_empty() {
+            directives.push((line, role, text.to_owned(), false));
+        }
+    }
+
+    let mut captions = Vec::new();
+    for (image_line, alt) in &images {
+        captions.push(PaperCaption {
+            role: "figure".to_owned(),
+            text: alt.clone(),
+            placement: UNKNOWN_PLACEMENT.to_owned(),
+        });
+        let adjacent = directives
+            .iter()
+            .enumerate()
+            .filter(|(_, (line, role, _, _))| {
+                *role == "figure" && blank_lines_only(&lines, *line, *image_line)
+            })
+            .min_by_key(|(_, (line, _, _, _))| line.abs_diff(*image_line));
+        if let Some((index, (caption_line, _, text, _))) = adjacent {
+            let placement = if caption_line < image_line {
+                "top"
+            } else if caption_line > image_line {
+                "bottom"
+            } else {
+                UNKNOWN_PLACEMENT
+            };
+            captions.push(PaperCaption {
+                role: "figure".to_owned(),
+                text: text.clone(),
+                placement: placement.to_owned(),
+            });
+            directives[index].3 = true;
+        }
+    }
+
+    for (caption_line, role, text, consumed) in &directives {
+        if *consumed {
+            continue;
+        }
+        let object_line = match *role {
+            "figure" => images
+                .iter()
+                .map(|(line, _)| *line)
+                .filter(|line| blank_lines_only(&lines, *caption_line, *line))
+                .min_by_key(|line| line.abs_diff(*caption_line)),
+            "table" => lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.contains('|'))
+                .map(|(line, _)| line)
+                .filter(|line| blank_lines_only(&lines, *caption_line, *line))
+                .min_by_key(|line| line.abs_diff(*caption_line)),
+            _ => None,
+        };
+        let placement = object_line.map_or(UNKNOWN_PLACEMENT, |object_line| {
+            if *caption_line < object_line {
+                "top"
+            } else if *caption_line > object_line {
+                "bottom"
+            } else {
+                UNKNOWN_PLACEMENT
+            }
+        });
+        captions.push(PaperCaption {
+            role: (*role).to_owned(),
+            text: text.clone(),
+            placement: placement.to_owned(),
+        });
+    }
     captions
+}
+
+fn blank_lines_only(lines: &[&str], left: usize, right: usize) -> bool {
+    let (start, end) = if left <= right {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    end <= start + 1
+        || lines[start + 1..end]
+            .iter()
+            .all(|line| line.trim().is_empty())
 }
 
 fn material_from_document(
@@ -776,6 +999,80 @@ fn push_caption(captions: &mut Vec<PaperCaption>, role: &str, caption: &Caption)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_classification_ignores_doi_urls_and_keeps_styles_exclusive() {
+        let korean_doi = reference_from_text(
+            "한국어 논문 https://doi.org/10.1234/ABC".to_owned(),
+            false,
+            false,
+        );
+        assert_eq!(korean_doi.language.as_deref(), Some("ko"));
+        assert!(!korean_doi.english_fields);
+
+        let numeric_year = reference_from_text("[1] Lee (2020), Journal".to_owned(), false, false);
+        assert!(numeric_year.numeric);
+        assert!(!numeric_year.author_year);
+    }
+
+    #[test]
+    fn markdown_references_join_soft_wrapped_lines_and_split_entries() {
+        assert_eq!(
+            markdown_reference_lines(
+                "# References\n\n- [1] Lee (2020), Journal title\n  continuation text\n- [2] Kim (2021), Another journal\n"
+            ),
+            [
+                "[1] Lee (2020), Journal title continuation text",
+                "[2] Kim (2021), Another journal"
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_captions_read_alt_text_and_source_order() {
+        let captions = markdown_captions(
+            "Table: Top caption {#tbl:top}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 3 | 4 |\nTable: Bottom caption\n\nFigure: Before image\n\n![alt text](figure.png){#fig:before}\n\n![Korean 그림 설명](other.png)\n",
+        );
+        assert!(captions.iter().any(|caption| {
+            caption.role == "table" && caption.text == "Top caption" && caption.placement == "top"
+        }));
+        assert!(captions.iter().any(|caption| {
+            caption.role == "table"
+                && caption.text == "Bottom caption"
+                && caption.placement == "bottom"
+        }));
+        assert!(captions.iter().any(|caption| {
+            caption.role == "figure" && caption.text == "Before image" && caption.placement == "top"
+        }));
+        assert!(captions.iter().any(|caption| {
+            caption.role == "figure"
+                && caption.text == "Korean 그림 설명"
+                && caption.placement == "unknown"
+        }));
+    }
+
+    #[test]
+    fn page_estimate_includes_manuscript_front_matter_fields() {
+        let front: serde_yaml::Value = serde_yaml::from_str(
+            "title: Paper\nabstract: Korean abstract\nabstract_en: English abstract\nkeywords: [one, two]\nbio: {author: Biography}\n",
+        )
+        .unwrap();
+        let layout = markdown_layout_input(Some(&front), "Body text");
+        for text in [
+            "Paper",
+            "Korean abstract",
+            "English abstract",
+            "one",
+            "two",
+            "Biography",
+            "Body text",
+        ] {
+            assert!(
+                layout.contains(text),
+                "layout input omitted {text:?}: {layout}"
+            );
+        }
+    }
 
     #[test]
     fn bounded_read_accepts_input_within_the_cap() {
