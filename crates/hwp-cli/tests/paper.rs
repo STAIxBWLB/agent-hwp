@@ -1815,6 +1815,7 @@ fn native_captions_survive_hwp_hwpx_hwp_conversion() {
                 caption_placements: &placements,
                 caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
                 number_by_section: false,
+                section_numbering: None,
                 source_line_offset: 0,
             },
         )
@@ -1979,7 +1980,9 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
         .paragraphs
         .iter()
         .enumerate()
-        .find(|(_, paragraph)| paragraph.own_text() == "\t(1)")
+        .find(|(_, paragraph)| {
+            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
+        })
         .expect("numbered equation paragraph");
     let paragraph_shape = &document.header.para_shapes[equation.para_shape.0 as usize];
     let tab_definition = &document.header.tab_stops[paragraph_shape.tab_def_id as usize];
@@ -2046,6 +2049,82 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
     assert!(
         (box_x1 - expected_right_edge).abs() < 1.0,
         "equation number should land at the mapped column's right edge: x1={box_x1}, expected={expected_right_edge}, row={equation_row}"
+    );
+}
+
+#[test]
+fn paper_build_section_references_match_template_heading_numbers() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples");
+    let template = samples.join("journal-template.hwp");
+    let source = samples.join("journal-manuscript.md");
+    let mut markdown = std::fs::read_to_string(source).unwrap();
+    markdown = markdown
+        .replace("# 관측 개요", "# 관측 개요 {#sec:introduction}")
+        .replace("## 관측 방법", "## 관측 방법 {#sec:method}");
+    markdown.push_str("\nSee @sec:introduction and @sec:method.\n");
+
+    let manuscript = temp_path::TempPath::new("ahwp-paper-build", "section-refs.md");
+    std::fs::write(&manuscript, markdown).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-paper-build", "section-refs-map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let output = temp_path::TempPath::new("ahwp-paper-build", "section-refs.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let document = hwp5::read_document(&output).unwrap().document;
+    let paragraphs = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .collect::<Vec<_>>();
+    let heading_text = |role, title: &str| {
+        paragraphs
+            .iter()
+            .find(|paragraph| {
+                paragraph.style.0 == map.roles[&role].style.id as u16
+                    && paragraph.own_text().contains(title)
+            })
+            .unwrap()
+            .own_text()
+    };
+    let reference_value = |heading: &str, title: &str| {
+        let first = heading.split_whitespace().next().unwrap_or_default();
+        if first.bytes().any(|byte| byte.is_ascii_digit()) {
+            first.to_owned()
+        } else {
+            title.to_owned()
+        }
+    };
+    let introduction = heading_text(PaperRole::Heading1, "관측 개요");
+    let method = heading_text(PaperRole::Heading2, "관측 방법");
+    let expected = format!(
+        "See {} and {}.",
+        reference_value(&introduction, "관측 개요"),
+        reference_value(&method, "관측 방법")
+    );
+    assert!(
+        paragraphs
+            .iter()
+            .any(|paragraph| paragraph.own_text().contains(&expected)),
+        "expected {expected:?} in {:?}",
+        paragraphs
+            .iter()
+            .map(|paragraph| paragraph.own_text())
+            .collect::<Vec<_>>()
     );
 }
 

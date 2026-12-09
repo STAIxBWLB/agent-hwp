@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hwp_convert::from_markdown::{
-    CaptionEnglishLayout, PaperMarkupOptions, from_paper_manuscript_blocks_report,
+    CaptionEnglishLayout, PaperHeadingNumberingPattern, PaperMarkupOptions,
+    from_paper_manuscript_blocks_report,
 };
 use hwp_model::{CaptionSide, Control, HwpChar, ctrl_char};
 
@@ -45,6 +46,7 @@ fn markup<'a>(
         caption_placements: placements,
         caption_en_layout: CaptionEnglishLayout::NextLine,
         number_by_section,
+        section_numbering: None,
         source_line_offset: 0,
     }
 }
@@ -81,7 +83,7 @@ fn caption_controls(
 fn paper_labels_number_objects_and_replace_every_reference_with_native_captions() {
     let images = TempImageDir::new();
     images.write_png();
-    let markdown = "# Method {#sec:method}\n\nSee @sec:method, @fig:one, @fig:two, @fig:three, @tbl:first, @tbl:second, @eq:first, and @eq:second.\n\n![One](figure.png){#fig:one}\n\n![Two](figure.png){#fig:two}\n\n![Three](figure.png){#fig:three}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: First {#tbl:first}\n\n| Item | Value |\n| --- | --- |\n| B | 2 |\nTable: Second {#tbl:second}\n\n$$x = 1$$ {#eq:first}\n\n$$y = 2$$ {#eq:second}\n";
+    let markdown = "# Method {#sec:method}\n\nSee @sec:method, @fig:one, @fig:two, @fig:three, @tbl:first, @tbl:second, @eq:first, and @eq:second.\n\n![One](figure.png){#fig:one}\n\n![Two](figure.png){#fig:two}\n\n![Three](figure.png){#fig:three}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\n\nTable: First {#tbl:first}\n\n| Item | Value |\n| --- | --- |\n| B | 2 |\nTable: Second {#tbl:second}\n\n$$x = 1$$ {#eq:first}\n\n$$y = 2$$ {#eq:second}\n";
     let labels = HashMap::from([
         ("figure".to_owned(), "<Fig. {n}>".to_owned()),
         ("table".to_owned(), "<Table {n}>".to_owned()),
@@ -146,24 +148,18 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         .iter()
         .flat_map(|section| &section.paragraphs)
         .find(|paragraph| {
-            matches!(
-                paragraph.chars.first(),
-                Some(HwpChar::InlineCtrl {
-                    code: ctrl_char::TAB,
-                    ..
-                })
-            )
+            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
         })
         .expect("equation number paragraph");
-    assert!(matches!(
-        numbered.chars.first(),
-        Some(HwpChar::InlineCtrl {
+    assert!(numbered.chars.iter().any(|character| matches!(
+        character,
+        HwpChar::InlineCtrl {
             code: ctrl_char::TAB,
             ..
-        })
-    ));
+        }
+    )));
     assert_ne!(numbered.style.0, u16::MAX);
-    assert_eq!(numbered.own_text(), "\t(1)");
+    assert_eq!(numbered.own_text(), "$$x = 1$$ \t(1)");
 }
 
 #[test]
@@ -193,6 +189,88 @@ fn paper_map_overrides_caption_sides_and_section_numbering() {
     let text = document.plain_text();
     assert!(text.contains("Fig. 1-1"), "{text:?}");
     assert!(text.contains("Fig. 2-1"), "{text:?}");
+}
+
+#[test]
+fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
+    let markdown = "# Chapter {#sec:chapter}\n\n## Results {#sec:results}\n\nThird {#sec:setext}\n=====\n\nSee @sec:chapter, @sec:results, and @sec:setext.\n";
+    let labels = HashMap::from([("section".to_owned(), "{n}".to_owned())]);
+    let placements = HashMap::new();
+    let mut options = markup(&labels, &placements, false);
+    options.section_numbering = Some([
+        Some(PaperHeadingNumberingPattern {
+            separator: '.',
+            depth: 1,
+            suffix: None,
+        }),
+        Some(PaperHeadingNumberingPattern {
+            separator: '.',
+            depth: 2,
+            suffix: None,
+        }),
+        None,
+        None,
+    ]);
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &options,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    let text = document.plain_text();
+    assert!(text.contains("See 1, 1.1, and 2."), "{text:?}");
+
+    options.section_numbering = Some([None; 4]);
+    let (document, warnings, _) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &options,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = document.plain_text();
+    assert!(
+        text.contains("See Chapter, Results, and Third."),
+        "{text:?}"
+    );
+    assert!(!text.contains("1-1"), "{text:?}");
+}
+
+#[test]
+fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
+    let markdown = "> $$x = 1$$ {#eq:quoted}\n> quoted continuation\n\n- $$y = 2$$ {#eq:listed}\n- list continuation\n";
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_paragraphs) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_paragraphs.len(), 2);
+    for (index, expected) in equation_paragraphs.iter().zip(["(1)", "(2)"]) {
+        let paragraph = &document.sections[0].paragraphs[*index];
+        assert!(
+            paragraph.own_text().contains("$$"),
+            "{:?}",
+            paragraph.own_text()
+        );
+        assert!(
+            paragraph.own_text().contains(expected),
+            "{:?}",
+            paragraph.own_text()
+        );
+        assert!(paragraph.chars.iter().any(|character| matches!(
+            character,
+            HwpChar::InlineCtrl {
+                code: ctrl_char::TAB,
+                ..
+            }
+        )));
+    }
 }
 
 #[test]

@@ -101,6 +101,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
+        let mut numbering = HeadingNumbers::from_template(&template, &map);
         let mut caption_labels = HashMap::from([
             ("figure".to_owned(), "<Fig. {n}>".to_owned()),
             ("table".to_owned(), "<Table {n}>".to_owned()),
@@ -140,6 +141,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                     }
                 },
                 number_by_section: map.number_by_section,
+                section_numbering: Some(numbering.paper_patterns()),
                 source_line_offset,
             },
         )
@@ -185,7 +187,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             equation_tab_position: column_width,
             used: &mut report.roles_used,
         };
-        let mut numbering = HeadingNumbers::from_template(&template, &map);
         let section = &mut built.sections[body_range.section];
         for (paragraph, role) in section.paragraphs[body_range.start..body_range.start + imported]
             .iter_mut()
@@ -512,6 +513,20 @@ impl HeadingNumbers {
         paragraph
             .chars
             .splice(position..position, prefix.chars().map(HwpChar::Text));
+    }
+
+    fn paper_patterns(
+        &self,
+    ) -> [Option<hwp_convert::from_markdown::PaperHeadingNumberingPattern>; 4] {
+        self.patterns.map(|pattern| {
+            pattern.map(|(separator, depth, suffix)| {
+                hwp_convert::from_markdown::PaperHeadingNumberingPattern {
+                    separator,
+                    depth,
+                    suffix,
+                }
+            })
+        })
     }
 }
 

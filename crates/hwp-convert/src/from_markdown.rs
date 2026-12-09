@@ -212,6 +212,13 @@ pub enum CaptionEnglishLayout {
     NextLine,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaperHeadingNumberingPattern {
+    pub separator: char,
+    pub depth: usize,
+    pub suffix: Option<char>,
+}
+
 /// Paper-build presentation settings. Keys in `caption_labels` and
 /// `caption_placements` are `figure`, `table`, `equation`, or `section`.
 pub struct PaperMarkupOptions<'a> {
@@ -219,6 +226,8 @@ pub struct PaperMarkupOptions<'a> {
     pub caption_placements: &'a HashMap<String, CaptionSide>,
     pub caption_en_layout: CaptionEnglishLayout,
     pub number_by_section: bool,
+    /// Heading numbering copied from the paper template; `None` keeps the importer default.
+    pub section_numbering: Option<[Option<PaperHeadingNumberingPattern>; 4]>,
     /// Number of source lines before this Markdown fragment, such as YAML front matter.
     pub source_line_offset: usize,
 }
@@ -247,6 +256,12 @@ struct ParsedImage {
     line_index: usize,
     attribute: Option<ImageLabelAttribute>,
     remove_attribute: Option<(usize, Range<usize>)>,
+}
+
+struct ParsedHeading {
+    line_index: usize,
+    level: usize,
+    text: String,
 }
 
 fn markdown_options() -> Options {
@@ -317,8 +332,32 @@ fn markdown_delimiter_count(
 
 fn starts_display_math_block(line: &str) -> bool {
     let mut content = line.trim_start();
-    while let Some(rest) = content.strip_prefix('>') {
-        content = rest.trim_start();
+    loop {
+        if let Some(rest) = content.strip_prefix('>') {
+            content = rest.trim_start();
+            continue;
+        }
+        if let Some(rest) = content.strip_prefix(['-', '+', '*'])
+            && rest.chars().next().is_some_and(char::is_whitespace)
+        {
+            content = rest.trim_start();
+            continue;
+        }
+        let digit_end = content.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_end > 0
+            && content
+                .as_bytes()
+                .get(digit_end)
+                .is_some_and(|byte| matches!(byte, b'.' | b')'))
+            && content[digit_end + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            content = content[digit_end + 1..].trim_start();
+            continue;
+        }
+        break;
     }
     content.starts_with("$$")
 }
@@ -359,9 +398,11 @@ fn prepare_paper_markup(
     let mut code_lines = HashSet::new();
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
+    let mut parsed_headings = Vec::<ParsedHeading>::new();
     let mut table_ranges = Vec::new();
     let mut opaque_ranges = Vec::new();
     let mut pending_image: Option<(Range<usize>, String)> = None;
+    let mut pending_heading: Option<ParsedHeading> = None;
     let mut in_note_definition = false;
 
     for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
@@ -384,11 +425,34 @@ fn prepare_paper_markup(
                 );
                 in_note_definition = false;
             }
+            Event::Start(Tag::Heading { level, .. }) if !in_note_definition => {
+                let level = match level {
+                    HeadingLevel::H1 => 0,
+                    HeadingLevel::H2 => 1,
+                    HeadingLevel::H3 => 2,
+                    HeadingLevel::H4 => 3,
+                    HeadingLevel::H5 => 4,
+                    HeadingLevel::H6 => 5,
+                };
+                pending_heading = Some(ParsedHeading {
+                    line_index: line_index_for_offset(&line_starts, range.start),
+                    level,
+                    text: String::new(),
+                });
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(heading) = pending_heading.take() {
+                    parsed_headings.push(heading);
+                }
+            }
             Event::Start(Tag::CodeBlock(_)) | Event::End(TagEnd::CodeBlock) => {
                 add_markdown_range_lines(&mut code_lines, &line_starts, lines.len(), &range);
             }
             Event::Code(text) => {
                 opaque_ranges.push(range);
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&text);
+                }
                 if let Some((_, alt)) = &mut pending_image {
                     alt.push_str(&text);
                 }
@@ -400,9 +464,17 @@ fn prepare_paper_markup(
             Event::Start(Tag::Image { .. }) if !in_note_definition => {
                 pending_image = Some((range, String::new()));
             }
-            Event::Text(text) if pending_image.is_some() => {
+            Event::Text(text) => {
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&text);
+                }
                 if let Some((_, alt)) = &mut pending_image {
                     alt.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak if pending_heading.is_some() => {
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push(' ');
                 }
             }
             Event::End(TagEnd::Image) => {
@@ -438,6 +510,10 @@ fn prepare_paper_markup(
         }
     }
     let mut headings = [0usize; 6];
+    let headings_by_line = parsed_headings
+        .into_iter()
+        .map(|heading| (heading.line_index, heading))
+        .collect::<HashMap<_, _>>();
     let mut sections_at_line = vec![String::new(); lines.len()];
     let mut current_section = String::new();
 
@@ -449,30 +525,20 @@ fn prepare_paper_markup(
                 }
             }
         }
-        let trimmed = line.trim_start();
         sections_at_line[index] = current_section.clone();
         if code_lines.contains(&index) || note_definition_lines.contains(&index) {
             continue;
         }
-        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&hashes)
-            && trimmed
-                .as_bytes()
-                .get(hashes)
-                .is_some_and(u8::is_ascii_whitespace)
-        {
-            headings[hashes - 1] += 1;
-            headings[hashes..].fill(0);
-            for ancestor in &mut headings[..hashes - 1] {
+        if let Some(heading) = headings_by_line.get(&index) {
+            let level = heading.level;
+            headings[level] += 1;
+            headings[level + 1..].fill(0);
+            for ancestor in &mut headings[..level] {
                 *ancestor = (*ancestor).max(1);
             }
-            let number = headings[..hashes]
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join("-");
             current_section = headings[0].max(1).to_string();
             if let Some(attribute) = trailing_label_attribute(line, "sec") {
+                let number = section_reference_number(options, &headings, heading);
                 let printed = format_label(options, "section", &number, &current_section);
                 insert_paper_label(
                     &mut labels,
@@ -504,7 +570,14 @@ fn prepare_paper_markup(
         {
             last_table_line
         } else {
-            last_table_line + 1
+            let mut candidate = last_table_line + 1;
+            while lines
+                .get(candidate)
+                .is_some_and(|line| line.trim().is_empty())
+            {
+                candidate += 1;
+            }
+            candidate
         };
         let mut caption = None;
         let mut caption_source_line = None;
@@ -652,12 +725,10 @@ fn prepare_paper_markup(
         if let Some(number) = equation_number_to_append {
             append_equation_number_marker(
                 &mut prepared_lines,
-                &mut prepared_source_lines,
                 &mut equation_numbers,
                 &mut marker_index,
                 number,
                 markdown,
-                line_index + 1 + options.source_line_offset,
             );
         }
     }
@@ -757,6 +828,54 @@ fn format_label(
                 .replace("{n}", number)
         })
         .unwrap_or_else(|| number.to_owned())
+}
+
+fn section_reference_number(
+    options: &PaperMarkupOptions<'_>,
+    headings: &[usize; 6],
+    heading: &ParsedHeading,
+) -> String {
+    let heading_text = heading.text.trim();
+    let heading_text = trailing_label_attribute(heading_text, "sec")
+        .map_or(heading_text, |attribute| {
+            heading_text[..attribute.start].trim_end()
+        });
+    if let Some(number) = leading_heading_number(heading_text) {
+        return number.to_owned();
+    }
+    if let Some(patterns) = options.section_numbering {
+        if let Some(pattern) = patterns.get(heading.level).and_then(|pattern| *pattern) {
+            let first = (heading.level + 1).saturating_sub(pattern.depth);
+            let mut number = headings[first..=heading.level]
+                .iter()
+                .map(|count| (*count).max(1).to_string())
+                .collect::<Vec<_>>()
+                .join(&pattern.separator.to_string());
+            number.extend(pattern.suffix);
+            return number;
+        }
+        return heading_text.to_owned();
+    }
+    headings[..=heading.level]
+        .iter()
+        .map(|count| (*count).max(1).to_string())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn leading_heading_number(text: &str) -> Option<&str> {
+    let token = text.trim_start().split_whitespace().next()?;
+    let suffix = token.chars().last().filter(|c| matches!(c, '.' | ')'));
+    let core = suffix.map_or(token, |last| token.strip_suffix(last).unwrap_or(token));
+    let separator = if core.contains('-') { '-' } else { '.' };
+    let mut depth = 0;
+    for component in core.split(separator) {
+        if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        depth += 1;
+    }
+    (depth > 1 || suffix.is_some()).then_some(token)
 }
 
 fn display_object_number(
@@ -872,12 +991,10 @@ fn caption_paragraph(text: &str) -> Paragraph {
 
 fn append_equation_number_marker(
     lines: &mut Vec<String>,
-    source_lines: &mut Vec<usize>,
     numbers: &mut Vec<(String, String)>,
     marker_index: &mut usize,
     number: String,
     markdown: &str,
-    source_line: usize,
 ) {
     *marker_index += 1;
     let marker = loop {
@@ -887,12 +1004,9 @@ fn append_equation_number_marker(
         }
         *marker_index += 1;
     };
-    lines.push(String::new());
-    source_lines.push(source_line);
-    lines.push(marker.clone());
-    source_lines.push(source_line);
-    lines.push(String::new());
-    source_lines.push(source_line);
+    if let Some(line) = lines.last_mut() {
+        line.push_str(&marker);
+    }
     numbers.push((marker, number));
 }
 
@@ -907,25 +1021,24 @@ fn replace_equation_number_marker(
         .flat_map(|section| &mut section.paragraphs)
         .enumerate()
     {
-        let text = paragraph
-            .chars
-            .iter()
-            .filter_map(|character| match character {
-                HwpChar::Text(c) => Some(*c),
-                _ => None,
-            })
-            .collect::<String>();
-        if text != marker {
+        let marker_chars = marker.chars().collect::<Vec<_>>();
+        let Some(start) = paragraph.chars.windows(marker_chars.len()).position(|window| {
+            window
+                .iter()
+                .zip(&marker_chars)
+                .all(|(character, expected)| matches!(character, HwpChar::Text(actual) if actual == expected))
+        }) else {
             continue;
-        }
-        paragraph.chars = std::iter::once(HwpChar::InlineCtrl {
+        };
+        let replacement = std::iter::once(HwpChar::InlineCtrl {
             code: ctrl_char::TAB,
             payload: vec![0; 12],
         })
         .chain(number.chars().map(HwpChar::Text))
-        .chain(std::iter::once(HwpChar::CharCtrl(13)))
-        .collect();
-        paragraph.char_shape_runs = vec![(0, CharShapeId(0))];
+        .collect::<Vec<_>>();
+        paragraph
+            .chars
+            .splice(start..start + marker_chars.len(), replacement);
         return Some(paragraph_index);
     }
     None
