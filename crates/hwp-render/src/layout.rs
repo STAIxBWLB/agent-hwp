@@ -1226,17 +1226,29 @@ fn mid_page_switch_object(control: &Control) -> bool {
 /// does not model, so it keeps the fallback. Inline equations must be sized, as in every
 /// switched section.
 fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
+    let mut previous_v_pos: Option<i32> = None;
     body.iter().all(|para| {
+        // A boundary at the first line too: notes and objects are queued before the body opens
+        // the new page or column there.
+        let first_is_boundary = para.line_segs.first().is_some_and(|seg| {
+            seg.flags & 0x3 != 0 || previous_v_pos.is_some_and(|v_pos| seg.v_pos <= v_pos)
+        });
+        if let Some(last) = para.line_segs.last() {
+            previous_v_pos = Some(last.v_pos);
+        }
         // The probes measured inline objects and footnotes on Hancom's saved lines only; a
         // cacheless paragraph holding one (a `paper build` preview) keeps the fallback.
         let cached = !para.line_segs.is_empty();
         // A paragraph whose saved lines stay in one column: no page/column start flag and no
-        // v_pos reset after its first line (the template's three-line footnote paragraph).
-        let one_column = cached
+        // v_pos reset at or after its first line (the template's three-line footnote paragraph).
+        let stays = cached
             && para
                 .line_segs
                 .windows(2)
                 .all(|pair| pair[1].flags & 0x3 == 0 && pair[1].v_pos > pair[0].v_pos);
+        // An inline object may open a column or page with its line (probe D1); a footnote or
+        // B20/B23 object may not, since it is queued before the body opens the new one.
+        let one_column = stays && !first_is_boundary;
         // Design row F2: a paragraph mixing a B20/B23 object with another laid-out object
         // keeps main's placement for all of them, which the switch does not measure.
         let inline = |c: &Control| {
@@ -1264,12 +1276,12 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
             && !crate::shape::has_unsized_inline_equation(para)
             && para.controls.iter().all(|c| match c {
                 Control::Generic(g) if g.column_def.is_some() => true,
-                Control::Picture(pic) if pic.treat_as_char => one_column,
+                Control::Picture(pic) if pic.treat_as_char => stays,
                 // Owner ruling 2026-12-09 (#789, narrow): footnotes and B20 objects only in a
                 // paragraph with a saved line cache that crosses no page or column boundary.
                 Control::Picture(_) => one_column && crate::gso::b20_switch_picture(c),
                 Control::Generic(g) if g.ctrl_id == *b"fn  " => one_column,
-                _ if mid_page_switch_object(c) => one_column,
+                _ if mid_page_switch_object(c) => stays,
                 // A B20 object's own footnotes are not placed by `switched_footnotes_stay_left`.
                 _ => one_column && crate::gso::b20_switch_object(c) && !control_holds_notes(c),
             })

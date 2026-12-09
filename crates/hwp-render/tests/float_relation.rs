@@ -4554,3 +4554,34 @@ fn b22_mid_page_switch_with_two_inline_objects_keeps_the_fallback() {
     push_ctrl(para, 11, *b"tbl ", Control::Table(table(2000)));
     assert!(mid_page_switch_falls_back(&doc));
 }
+
+/// #789 review: a B20 object whose paragraph's first saved line starts a page keeps the
+/// fallback; the object would be queued before the body opens the new page.
+#[test]
+fn b22_mid_page_switch_b20_on_a_page_start_first_line_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4].line_segs[0].flags = 0x1;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 review: a footnote whose single-line paragraph starts a page keeps the fallback; the
+/// column tracker would otherwise class its anchor as left-column on the previous page.
+#[test]
+fn b22_mid_page_switch_note_on_a_page_start_first_line_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4].line_segs[0].flags = 0x1;
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
