@@ -393,7 +393,9 @@ pub fn lint_paper_material(
         if !within_limit(count, limit) {
             add(
                 RULE_PAPER_ABSTRACT_LENGTH,
-                format!("국문 초록 길이 {count}가 프로필의 허용 범위를 벗어납니다"),
+                format!(
+                    "국문 초록 길이 {count}가 프로필 허용 범위를 벗어납니다. 초록을 허용 범위에 맞게 수정하거나 `abstract_length` 설정을 확인한 뒤 다시 검사하세요"
+                ),
             );
         }
     }
@@ -407,7 +409,9 @@ pub fn lint_paper_material(
         if !within_limit(count, limit) {
             add(
                 RULE_PAPER_ABSTRACT_EN_WORDS,
-                format!("영문 초록 단어 수 {count}가 프로필의 허용 범위를 벗어납니다"),
+                format!(
+                    "영문 초록 단어 수 {count}가 프로필 허용 범위를 벗어납니다. 초록을 허용 범위에 맞게 수정하거나 `abstract_en_words` 설정을 확인한 뒤 다시 검사하세요"
+                ),
             );
         }
     }
@@ -418,7 +422,9 @@ pub fn lint_paper_material(
         if let Some(count) = invalid_count {
             add(
                 RULE_PAPER_KEYWORD_COUNT,
-                format!("키워드 수 {count}가 프로필의 허용 범위를 벗어납니다"),
+                format!(
+                    "키워드 수 {count}가 프로필 허용 범위를 벗어납니다. 키워드 수를 조정하거나 `keyword_count` 설정을 확인한 뒤 다시 검사하세요"
+                ),
             );
         }
     }
@@ -465,7 +471,9 @@ pub fn lint_paper_material(
             if !present {
                 add(
                     RULE_PAPER_REQUIRED_BLOCK,
-                    format!("필수 블록 '{block}'이 없습니다"),
+                    format!(
+                        "필수 블록 '{block}'이 없습니다. 해당 변형에서 출력되도록 원고를 수정하거나 venue profile의 `required_blocks` 변형 설정을 확인하세요. HWP/HWPX는 `--map`에서 해당 문단 역할을 지정한 뒤 다시 검사하세요"
+                    ),
                 );
             }
         }
@@ -479,25 +487,44 @@ pub fn lint_paper_material(
         if mismatch {
             add(
                 RULE_PAPER_CAPTION_LANGUAGE,
-                format!("캡션이 프로필에서 요구하는 {language} 언어가 아닙니다"),
+                format!(
+                    "캡션이 프로필에서 요구하는 {language} 언어가 아닙니다. 캡션을 해당 언어로 바꾸거나 `caption_language` 설정을 확인한 뒤 다시 검사하세요"
+                ),
             );
         }
     }
     if let Some(placement) = &profile.caption_placement {
-        let mismatch = material.captions.iter().any(|caption| {
-            let expected = match caption.role.as_str() {
-                "figure" => placement.figure.as_deref(),
-                "table" => placement.table.as_deref(),
-                _ => None,
-            };
-            expected.is_some_and(|expected| {
-                caption.placement != "unknown" && !caption.placement.eq_ignore_ascii_case(expected)
+        let mismatches = material
+            .captions
+            .iter()
+            .filter_map(|caption| {
+                let expected = match caption.role.as_str() {
+                    "figure" => placement.figure.as_deref(),
+                    "table" => placement.table.as_deref(),
+                    _ => None,
+                };
+                expected
+                    .filter(|expected| {
+                        caption.placement != "unknown"
+                            && !caption.placement.eq_ignore_ascii_case(expected)
+                    })
+                    .map(|expected| {
+                        let role = if caption.role == "figure" {
+                            "그림"
+                        } else {
+                            "표"
+                        };
+                        format!("{role} 캡션은 {expected} 위치")
+                    })
             })
-        });
-        if mismatch {
+            .collect::<BTreeSet<_>>();
+        if !mismatches.is_empty() {
             add(
                 RULE_PAPER_CAPTION_PLACEMENT,
-                "그림 또는 표 캡션 위치가 프로필과 다릅니다".to_owned(),
+                format!(
+                    "캡션 배치가 프로필 설정과 다릅니다: {}. 논문 맵의 `caption_placement`를 프로필에 맞게 수정한 뒤 다시 검사하세요",
+                    mismatches.into_iter().collect::<Vec<_>>().join(", ")
+                ),
             );
         }
     }
@@ -821,6 +848,71 @@ const STRUCT_ROMAN_HEADING_MESSAGE: &str =
     "머리글 로마 숫자는 ASCII `I.` 대신 전각 `Ⅰ.`(U+2160)을 사용합니다 — 공문서 마크다운 계약";
 
 impl Finding {
+    /// English text report presentation with the details carried by the Korean finding.
+    pub fn english_message_with_context(&self) -> String {
+        if self.rule_id == RULE_PAPER_REQUIRED_BLOCK
+            && let Some(block) = self
+                .message
+                .strip_prefix("필수 블록 '")
+                .and_then(|message| message.split_once("'이 없습니다."))
+                .map(|(block, _)| block)
+        {
+            return format!(
+                "Required block '{block}' is missing. Add it to the output for this variant or adjust the profile's variant-specific `required_blocks`; for built HWP/HWPX, map the visible paragraph with `--map`, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_REFERENCE_FORMAT
+            && let Some(reasons) = reference_reasons_english(&self.message)
+        {
+            return reasons;
+        }
+        if self.rule_id == RULE_PAPER_ABSTRACT_LENGTH
+            && let Some(count) = message_count(&self.message, "국문 초록 길이 ")
+        {
+            return format!(
+                "The Korean abstract count is {count}, outside the profile limit. Adjust the abstract to the allowed range or review `abstract_length`, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_ABSTRACT_EN_WORDS
+            && let Some(count) = message_count(&self.message, "영문 초록 단어 수 ")
+        {
+            return format!(
+                "The English abstract has {count} words, outside the profile limit. Adjust the abstract to the allowed range or review `abstract_en_words`, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_KEYWORD_COUNT
+            && let Some(count) = message_count(&self.message, "키워드 수 ")
+        {
+            return format!(
+                "The required keyword list has {count} items, outside the profile limit. Adjust the keywords or review `keyword_count`, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_PAGE_LIMIT
+            && let (Some(pages), Some(max)) = (
+                message_count(&self.message, "추정 페이지 수 "),
+                message_count(&self.message, "프로필 한도 "),
+            )
+        {
+            let detail = if self.message.contains("기본 Markdown 가져오기 레이아웃") {
+                "Build with the venue template and lint the built file to check its rendered layout."
+            } else if self.message.contains("현재 HWP/HWPX 문서 렌더링") {
+                "This is the renderer's estimate, not a Hancom parity claim; inspect pagination in Hancom."
+            } else {
+                "Inspect the input layout and verify pagination in Hancom."
+            };
+            return format!(
+                "The page estimate is {pages}, over the profile maximum of {max}. {detail}"
+            );
+        }
+        if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE {
+            return "A caption does not use the language required by the venue profile. Translate the caption or review `caption_language`, then lint again.".to_owned();
+        }
+        if self.rule_id == RULE_PAPER_CAPTION_PLACEMENT {
+            return "A figure or table caption is placed contrary to the venue profile. Update `caption_placement` in the paper map to match the profile, then lint again.".to_owned();
+        }
+        self.english_message().to_owned()
+    }
+
     /// English presentation of the established finding. The stable JSON report
     /// continues to serialize the original message.
     pub fn english_message(&self) -> &'static str {
@@ -896,6 +988,56 @@ impl Finding {
             _ => "See the rule information in the JSON report.",
         }
     }
+}
+
+fn message_count(message: &str, prefix: &str) -> Option<usize> {
+    message
+        .get(message.find(prefix)? + prefix.len()..)?
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn reference_reasons_english(message: &str) -> Option<String> {
+    let details = message
+        .strip_prefix("참고문헌 형식 오류: ")?
+        .split_once(". `reference_format`")?
+        .0;
+    let mut translated = Vec::new();
+    for detail in details.split("; ") {
+        if let Some((index, conditions)) = detail.split_once("번 항목: ") {
+            let index = index.parse::<usize>().ok()?;
+            let missing = conditions
+                .split(", ")
+                .map(|condition| match condition {
+                    "숫자 항목 번호 누락" => Some("a numeric list number"),
+                    "저자-연도 표기 누락" => Some("author-year notation"),
+                    "DOI 누락" => Some("a DOI"),
+                    "영문 서지 정보 누락" => Some("English bibliographic fields"),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            translated.push(format!(
+                "Reference {index} is missing {}.",
+                missing.join(", ")
+            ));
+        } else if let Some(counts) = detail.strip_prefix("총 ") {
+            let (actual, max) = counts.split_once("개가 최대 ")?;
+            let max = max.strip_suffix("개를 초과")?;
+            translated.push(format!(
+                "There are {actual} references, exceeding the configured maximum of {max}."
+            ));
+        } else {
+            return None;
+        }
+    }
+    (!translated.is_empty()).then(|| {
+        format!(
+            "{} Review `reference_format` in the venue profile, correct the listed entries, and lint again.",
+            translated.join(" ")
+        )
+    })
 }
 
 /// One linted text block: a paragraph or heading at structural depth 0, with
@@ -2222,12 +2364,10 @@ mod tests {
             .expect("page count over the profile cap produces a finding");
         assert!(finding.message.contains("기본 Markdown 가져오기 레이아웃"));
         assert!(finding.message.contains("venue template"));
-        assert!(
-            finding
-                .english_message()
-                .contains("default Markdown import layout")
-        );
-        assert!(finding.english_message().contains("build the manuscript"));
+        let english = finding.english_message_with_context();
+        assert!(english.contains("default Markdown import layout"));
+        assert!(english.contains("3") && english.contains("maximum of 2"));
+        assert!(english.contains("build with the venue template"));
 
         material.page_count_basis = Some(PageCountBasis::BuiltDocument);
         let built_finding = lint_paper_material(&profile, &material, VenueVariant::Review)
@@ -2235,12 +2375,10 @@ mod tests {
             .find(|finding| finding.rule_id == RULE_PAPER_PAGE_LIMIT)
             .expect("built document over the profile cap produces a finding");
         assert!(built_finding.message.contains("현재 HWP/HWPX 문서 렌더링"));
-        assert!(built_finding.english_message().contains("current HWP/HWPX"));
-        assert!(
-            built_finding
-                .english_message()
-                .contains("inspect the document in Hancom")
-        );
+        let english = built_finding.english_message_with_context();
+        assert!(english.contains("3") && english.contains("maximum of 2"));
+        assert!(english.contains("current HWP/HWPX"));
+        assert!(english.contains("inspect pagination in Hancom"));
     }
 
     #[test]
@@ -2358,8 +2496,53 @@ mod tests {
         ] {
             assert!(finding.message.contains(expected), "{finding:?}");
         }
-        assert!(finding.english_message().contains("DOI"));
-        assert!(finding.english_message().contains("reference_format"));
-        assert!(finding.english_message().contains("lint again"));
+        let english = finding.english_message_with_context();
+        for expected in [
+            "Reference 1",
+            "a numeric list number",
+            "a DOI",
+            "English bibliographic fields",
+            "There are 3 references",
+            "maximum of 2",
+            "reference_format",
+            "lint again",
+        ] {
+            assert!(english.contains(expected), "{english}");
+        }
+    }
+
+    #[test]
+    fn english_paper_diagnostics_keep_the_block_name_and_measured_counts() {
+        let mut profile = venue_profile_for_rules();
+        profile.required_blocks.as_mut().unwrap().all = vec!["authors".to_owned()];
+        let mut material = venue_material_for_rules();
+        material
+            .fields
+            .insert("abstract".to_owned(), "a".repeat(21));
+        material
+            .fields
+            .insert("abstract_en".to_owned(), "one two three four".to_owned());
+        material.keywords.push("gamma".to_owned());
+        material.page_count = Some(3);
+        material.references[0].numeric = false;
+
+        let findings = lint_paper_material(&profile, &material, VenueVariant::Review);
+        let english = findings
+            .iter()
+            .map(|finding| finding.english_message_with_context())
+            .collect::<Vec<_>>();
+        for expected in [
+            "Required block 'authors' is missing",
+            "Korean abstract count is 21",
+            "English abstract has 4 words",
+            "keyword list has 3 items",
+            "page estimate is 3",
+            "maximum of 2",
+        ] {
+            assert!(
+                english.iter().any(|message| message.contains(expected)),
+                "missing {expected:?} in {english:?}"
+            );
+        }
     }
 }

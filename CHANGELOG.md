@@ -35,8 +35,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   References heading. Built-document references come from the paper map. Built bilingual captions
   use the selected English translation, and required title/author blocks come from mapped visible
   paragraphs rather than summary metadata; `--map` help includes Markdown caption placement, and
-  blind-review/reference errors name their causes and recovery steps. Adds the venue-profile-v1
-  schema and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+  blind-review/reference errors name their causes and recovery steps. English diagnostics retain
+  missing block names, measured counts and failed reference conditions; required-block checks follow
+  the fields emitted for each variant. Adds the venue-profile-v1 schema and three source-dated
+  examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

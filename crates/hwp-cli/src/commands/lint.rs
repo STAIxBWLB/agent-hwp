@@ -212,8 +212,8 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
                     Severity::Warning => Marker::Warn,
                 };
                 let message = match output.language() {
-                    Lang::En => finding.english_message(),
-                    Lang::Ko => &finding.message,
+                    Lang::En => finding.english_message_with_context(),
+                    Lang::Ko => finding.message.clone(),
                 };
                 (
                     marker,
@@ -319,40 +319,58 @@ fn material_from_markdown(
             ("title_en", "title_en"),
             ("abstract", "abstract"),
             ("abstract_en", "abstract_en"),
-            ("acknowledgement", "acknowledgement"),
         ] {
             if let Some(text) = front.get(yaml_key).and_then(serde_yaml::Value::as_str) {
                 material.fields.insert(key.to_owned(), text.to_owned());
             }
         }
-        if let Some(authors) = front
-            .get("authors")
-            .and_then(serde_yaml::Value::as_sequence)
-        {
-            let names: Vec<_> = authors
-                .iter()
-                .filter_map(|author| author.get("name").and_then(serde_yaml::Value::as_str))
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .collect();
-            if !names.is_empty() {
+        if variant == VenueVariant::Final {
+            if let Some(acknowledgement) = front
+                .get("acknowledgement")
+                .and_then(serde_yaml::Value::as_str)
+            {
                 material
                     .fields
-                    .insert("authors".to_owned(), names.join(", "));
+                    .insert("acknowledgement".to_owned(), acknowledgement.to_owned());
             }
-            let has_orcid = authors.iter().any(|author| {
-                author
-                    .get("orcid")
-                    .and_then(serde_yaml::Value::as_str)
-                    .is_some_and(|orcid| !orcid.trim().is_empty())
-            });
-            if has_orcid {
+            if let Some(authors) = front
+                .get("authors")
+                .and_then(serde_yaml::Value::as_sequence)
+            {
+                let names: Vec<_> = authors
+                    .iter()
+                    .filter_map(|author| author.get("name").and_then(serde_yaml::Value::as_str))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                if !names.is_empty() {
+                    material
+                        .fields
+                        .insert("authors".to_owned(), names.join(", "));
+                }
                 let orcids = authors
                     .iter()
                     .filter_map(|author| author.get("orcid").and_then(serde_yaml::Value::as_str))
+                    .map(str::trim)
+                    .filter(|orcid| !orcid.is_empty())
+                    .collect::<Vec<_>>();
+                if !orcids.is_empty() {
+                    material
+                        .fields
+                        .insert("orcid".to_owned(), orcids.join(", "));
+                }
+            }
+            if let Some(bio) = front.get("bio").and_then(serde_yaml::Value::as_mapping) {
+                let text = bio
+                    .values()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
-                    .join(", ");
-                material.fields.insert("orcid".to_owned(), orcids);
+                    .join(" ");
+                if !text.is_empty() {
+                    material.fields.insert("bio".to_owned(), text);
+                }
             }
         }
         material.keywords = yaml_strings(front.get("keywords"));
@@ -366,18 +384,6 @@ fn material_from_markdown(
             material
                 .fields
                 .insert("keywords_en".to_owned(), keywords_en.join(", "));
-        }
-        if let Some(bio) = front.get("bio").and_then(serde_yaml::Value::as_mapping) {
-            let text = bio
-                .values()
-                .filter_map(serde_yaml::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            if !text.is_empty() {
-                material.fields.insert("bio".to_owned(), text);
-            }
         }
     }
 
@@ -1511,6 +1517,56 @@ mod tests {
         )
         .unwrap();
         assert!(!clean_material.blind_review_issue);
+    }
+
+    #[test]
+    fn markdown_required_blocks_follow_review_and_final_emitted_fields() {
+        let venue: VenueProfile = serde_json::from_str(
+            r#"{
+                "contract": "venue-profile-v1",
+                "id": "variant-required-block-fixture",
+                "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+                "required_blocks": {"all": ["authors", "acknowledgement", "bio"]}
+            }"#,
+        )
+        .unwrap();
+        let markdown = "---\ntitle: A study\nauthors: [{name: Ada Lee}]\nacknowledgement: Thanks\nbio: {Ada Lee: Biography}\n---\n\nBody.\n";
+
+        let review = material_from_markdown(
+            Path::new("manuscript.md"),
+            markdown,
+            &venue,
+            VenueVariant::Review,
+            None,
+        )
+        .unwrap();
+        assert!(!review.fields.contains_key("authors"));
+        assert!(!review.fields.contains_key("acknowledgement"));
+        assert!(!review.fields.contains_key("bio"));
+        assert_eq!(
+            lint_paper_material(&venue, &review, VenueVariant::Review)
+                .iter()
+                .filter(|finding| finding.rule_id == "paper/required-block")
+                .count(),
+            3,
+            "review lint must not count front-matter blocks removed by paper build"
+        );
+
+        let final_material = material_from_markdown(
+            Path::new("manuscript.md"),
+            markdown,
+            &venue,
+            VenueVariant::Final,
+            None,
+        )
+        .unwrap();
+        for field in ["authors", "acknowledgement", "bio"] {
+            assert!(final_material.fields.contains_key(field), "{field}");
+        }
+        assert!(
+            lint_paper_material(&venue, &final_material, VenueVariant::Final).is_empty(),
+            "final lint should match the blocks paper build emits"
+        );
     }
 
     #[test]
