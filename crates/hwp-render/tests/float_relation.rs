@@ -4459,3 +4459,66 @@ fn b22_mid_page_switch_with_an_inline_table_on_a_later_line_keeps_the_fallback()
         "no divider on the fallback"
     );
 }
+
+/// Paragraph 4 of the mid-page switch with a second saved line after it: `v_pos` 0 (a reset,
+/// the right column top) or `flags` set on a higher v_pos.
+fn with_boundary_line(doc: &mut Document, v_pos: i32, flags: u32) {
+    let para = &mut doc.sections[0].paragraphs[4];
+    para.chars = "first line".chars().map(HwpChar::Text).collect();
+    let mut second = saved_line(v_pos, 20000);
+    second.text_start = 10;
+    second.flags = flags;
+    para.line_segs.push(second);
+}
+
+/// Whether a mid-page switch lays out on the fallback: no switched divider.
+fn mid_page_switch_falls_back(doc: &Document) -> bool {
+    vertical_lines_at(&layout(doc), switched_divider_x(doc)).is_empty()
+}
+
+/// #789 narrow ruling (follow-up): a B20 object in a paragraph that crosses a saved column
+/// boundary keeps the fallback.
+#[test]
+fn b22_mid_page_switch_b20_in_a_boundary_crossing_paragraph_keeps_the_fallback() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 0, 0);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        11,
+        *b"gso ",
+        Control::Picture(front((PARA_V, START), (COLUMN, START))),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 narrow ruling (follow-up): footnote columns are tracked on saved lines only, so a
+/// switched body with a footnote and a cacheless paragraph keeps the fallback.
+#[test]
+fn b22_mid_page_switch_note_with_a_cacheless_paragraph_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[5].line_segs.clear();
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}
+
+/// #789 narrow ruling (follow-up): a footnote in a paragraph whose saved lines cross a page
+/// start keeps the fallback (its note could belong to the later page).
+#[test]
+fn b22_mid_page_switch_note_in_a_page_crossing_paragraph_keeps_the_fallback() {
+    let code = hwp_model::ctrl_char::FOOTNOTE_ENDNOTE;
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    with_boundary_line(&mut doc, 2400, 0x1);
+    push_ctrl(
+        &mut doc.sections[0].paragraphs[4],
+        code,
+        *b"fn  ",
+        footnote(),
+    );
+    assert!(mid_page_switch_falls_back(&doc));
+}

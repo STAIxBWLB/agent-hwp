@@ -1230,6 +1230,13 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
         // The probes measured inline objects and footnotes on Hancom's saved lines only; a
         // cacheless paragraph holding one (a `paper build` preview) keeps the fallback.
         let cached = !para.line_segs.is_empty();
+        // A paragraph whose saved lines stay in one column: no page/column start flag and no
+        // v_pos reset after its first line (the template's three-line footnote paragraph).
+        let one_column = cached
+            && para
+                .line_segs
+                .windows(2)
+                .all(|pair| pair[1].flags & 0x3 == 0 && pair[1].v_pos > pair[0].v_pos);
         // Design row F2: a paragraph mixing a B20/B23 object with another laid-out object
         // keeps main's placement for all of them, which the switch does not measure.
         let inline = |c: &Control| {
@@ -1256,10 +1263,13 @@ fn switched_body_is_measured_mid_page(body: &[Paragraph]) -> bool {
             && para.controls.iter().all(|c| match c {
                 Control::Generic(g) if g.column_def.is_some() => true,
                 Control::Picture(pic) if pic.treat_as_char => cached,
-                Control::Picture(_) => crate::gso::b20_switch_picture(c),
+                // Owner ruling 2026-12-09 (#789, narrow): footnotes and B20 objects only in a
+                // paragraph with a saved line cache that crosses no page or column boundary.
+                Control::Picture(_) => one_column && crate::gso::b20_switch_picture(c),
+                Control::Generic(g) if g.ctrl_id == *b"fn  " => one_column,
                 _ if mid_page_switch_object(c) => cached,
                 // A B20 object's own footnotes are not placed by `switched_footnotes_stay_left`.
-                _ => crate::gso::b20_switch_object(c) && !control_holds_notes(c),
+                _ => one_column && crate::gso::b20_switch_object(c) && !control_holds_notes(c),
             })
     }) && switched_footnotes_stay_left(body)
 }
@@ -1285,6 +1295,15 @@ fn control_holds_notes(control: &Control) -> bool {
 /// follow the saved lines: a v_pos at or above the line before opens the next column (B22).
 fn switched_footnotes_stay_left(body: &[Paragraph]) -> bool {
     let notes = footnote::collect_notes(body);
+    // The columns are known from saved lines only, so a body with a footnote and a cacheless
+    // paragraph (whose flow may open a column) keeps the fallback (#789, narrow).
+    if notes
+        .iter()
+        .any(|note| note.kind == footnote::NoteKind::Foot)
+        && body.iter().any(|para| para.line_segs.is_empty())
+    {
+        return false;
+    }
     let mut column = 0usize;
     let mut previous: Option<i32> = None;
     body.iter().all(|para| {
