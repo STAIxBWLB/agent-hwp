@@ -1090,8 +1090,9 @@ mod tests {
         };
         let mut paragraphs = Vec::new();
         let mut captions = Vec::new();
+        let source = [paragraph];
 
-        collect_paragraphs(&[paragraph], &mut paragraphs, &mut captions);
+        collect_paragraphs(&source, &mut paragraphs, &mut captions);
 
         assert!(captions.is_empty());
         assert_eq!(paragraphs.len(), 2, "caption text remains lintable");

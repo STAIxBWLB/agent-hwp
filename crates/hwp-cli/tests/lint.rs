@@ -190,7 +190,7 @@ fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
     } else {
         "[1] Lee (2020), https://doi.org/10.1/a"
     };
-    let mut source = format!(
+    let source = format!(
         "{abstract_ko}\n\n{abstract_en}\n\n{keywords}\n\n{reference}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
     );
     let mut document = hwp_convert::from_markdown(&source);
@@ -854,7 +854,7 @@ Table: 결과 {#tbl:good caption_en="English table caption"}
 The author contributed to the work.
 "#;
 
-    let bad_path = write_md(&dir, "bad.md", &failing);
+    let bad_path = write_md(&dir, "bad.md", failing);
     let bad_map = venue_map_with_caption_sides(&dir, "bad-map", "top", "bottom");
     let bad = hwp()
         .args(["lint", "--venue"])
