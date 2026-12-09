@@ -1087,7 +1087,9 @@ fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
 /// The switched body may hold pictures and, since #726 and #730, text boxes, shapes, equations
 /// and floating tables that take the B20/B23 placement (`gso::b20_switch_object`, in a paragraph
 /// that design row F2 does not drop, and whose text holds no unsized inline equation, which a
-/// switched section does not measure); every other control keeps the fallback.
+/// switched section does not measure). Since #789 a mid-page switched body may also hold the
+/// `mid_page_switch_object` set, and `mid_page_switch_is_measured` narrows its pictures; every
+/// other control keeps the fallback.
 fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     let mut definitions = section
         .paragraphs
@@ -1108,8 +1110,9 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
         // A divider is its own COLDEF / colPr attribute and changes neither the gap nor the column
         // widths, so it leaves the B22 flow alone (#777). #780 paints it in a text-only switched
         // body, with the extent measured in Hancom (see `extend_switch_extent`).
-        // #787 measured the switch in mid-page as well; any mid-page case its probes did not
-        // cover keeps the fallback (`mid_page_switch_is_measured`, #789).
+        // #787 measured the switch in mid-page as well, and #789 the objects in its body; any
+        // mid-page case their probes did not cover keeps the fallback
+        // (`mid_page_switch_is_measured`).
         || (mid_page && !mid_page_switch_is_measured(section, index))
         || definitions.next().is_some()
         || section.paragraphs[index..].iter().any(|para| {
@@ -1147,10 +1150,11 @@ fn measured_two_column_switch(section: &Section) -> Option<(usize, f32)> {
     Some((index, second.gap as f32 / 100.0))
 }
 
-/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a text-only
-/// switched body, a one-column part above it that draws no object (an object ending below its
-/// host line would move the region, unmeasured, #789), and a paragraph before the switch with
-/// saved lines and no unsized inline equation, so the region opens 1136 HU below a saved line.
+/// Whether a mid-page switch at paragraph `index` is the measured one (#787, B22): a switched
+/// body of the controls #789 measured there (`switched_body_is_measured_mid_page`), a one-column
+/// part above it that draws no object (an object ending below its host line would move the
+/// region, unmeasured), and a paragraph before the switch with saved lines and no unsized inline
+/// equation, so the region opens 1136 HU below a saved line.
 fn mid_page_switch_is_measured(section: &Section, index: usize) -> bool {
     let draws_object = |control: &Control| match control {
         Control::Table(_) | Control::Picture(_) => true,
