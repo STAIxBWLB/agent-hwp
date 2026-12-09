@@ -749,10 +749,10 @@ impl StyleApplier<'_> {
 fn ensure_right_tab_stop(header: &mut DocHeader, position: i32) -> anyhow::Result<u16> {
     synchronize_tab_tables(header)?;
     if let Some(index) = header.tab_stops.iter().position(|definition| {
-        definition
-            .items
-            .iter()
-            .any(|item| item.pos == position && item.kind == 1)
+        definition.items.len() == 1
+            && definition.items[0].pos == position
+            && definition.items[0].kind == 1
+            && definition.items[0].fill == 0
     }) {
         return u16::try_from(index).context("수식 오른쪽 탭 정의가 너무 많습니다");
     }
@@ -979,4 +979,46 @@ fn front_values(
     }
     values.extend(identity);
     values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_right_tab_stop;
+    use hwp_model::{DocHeader, TabDef, TabItem};
+
+    #[test]
+    fn right_equation_tab_does_not_reuse_a_leader_or_multi_stop_definition() {
+        let mut header = DocHeader {
+            tab_stops: vec![TabDef {
+                attr: 0,
+                items: vec![
+                    TabItem {
+                        pos: 100,
+                        kind: 0,
+                        fill: 0,
+                    },
+                    TabItem {
+                        pos: 200,
+                        kind: 1,
+                        fill: 1,
+                    },
+                ],
+            }],
+            ..DocHeader::default()
+        };
+
+        let id = ensure_right_tab_stop(&mut header, 200).unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(header.tab_stops.len(), 2);
+        assert_eq!(
+            header.tab_stops[1].items,
+            [TabItem {
+                pos: 200,
+                kind: 1,
+                fill: 0,
+            }]
+        );
+        assert_eq!(ensure_right_tab_stop(&mut header, 200).unwrap(), id);
+        assert_eq!(header.tab_stops.len(), 2);
+    }
 }

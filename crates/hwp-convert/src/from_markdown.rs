@@ -291,6 +291,38 @@ fn add_markdown_range_lines(
     }
 }
 
+fn markdown_delimiter_count(
+    line: &str,
+    line_start: usize,
+    delimiter: &str,
+    opaque_ranges: &[Range<usize>],
+) -> usize {
+    let mut count = 0;
+    let mut cursor = 0;
+    while let Some(offset) = line[cursor..].find(delimiter) {
+        let start = cursor + offset;
+        let end = start + delimiter.len();
+        let absolute_start = line_start + start;
+        let absolute_end = line_start + end;
+        if !opaque_ranges
+            .iter()
+            .any(|range| range.start < absolute_end && range.end > absolute_start)
+        {
+            count += 1;
+        }
+        cursor = end;
+    }
+    count
+}
+
+fn starts_display_math_block(line: &str) -> bool {
+    let mut content = line.trim_start();
+    while let Some(rest) = content.strip_prefix('>') {
+        content = rest.trim_start();
+    }
+    content.starts_with("$$")
+}
+
 fn image_label_attribute_after_event(
     markdown: &str,
     event_range: &Range<usize>,
@@ -328,6 +360,7 @@ fn prepare_paper_markup(
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
     let mut table_ranges = Vec::new();
+    let mut opaque_ranges = Vec::new();
     let mut pending_image: Option<(Range<usize>, String)> = None;
     let mut in_note_definition = false;
 
@@ -354,11 +387,20 @@ fn prepare_paper_markup(
             Event::Start(Tag::CodeBlock(_)) | Event::End(TagEnd::CodeBlock) => {
                 add_markdown_range_lines(&mut code_lines, &line_starts, lines.len(), &range);
             }
+            Event::Code(text) => {
+                opaque_ranges.push(range);
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&text);
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                opaque_ranges.push(range);
+            }
             Event::Start(Tag::Table(_)) if !in_note_definition => table_ranges.push(range),
             Event::Start(Tag::Image { .. }) if !in_note_definition => {
                 pending_image = Some((range, String::new()));
             }
-            Event::Text(text) | Event::Code(text) if pending_image.is_some() => {
+            Event::Text(text) if pending_image.is_some() => {
                 if let Some((_, alt)) = &mut pending_image {
                     alt.push_str(&text);
                 }
@@ -445,9 +487,14 @@ fn prepare_paper_markup(
     }
 
     let mut table_captions = VecDeque::new();
+    let mut table_caption_sources = VecDeque::new();
     let mut removed_table_captions = HashSet::new();
+    let mut table_lines = HashSet::new();
+    for range in &table_ranges {
+        add_markdown_range_lines(&mut table_lines, &line_starts, lines.len(), range);
+    }
     let mut table_numbers = HashMap::<String, usize>::new();
-    for range in table_ranges {
+    for range in &table_ranges {
         let table_line = line_index_for_offset(&line_starts, range.start);
         let last_table_line =
             line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
@@ -460,11 +507,13 @@ fn prepare_paper_markup(
             last_table_line + 1
         };
         let mut caption = None;
+        let mut caption_source_line = None;
         if let Some(line) = lines.get(caption_line)
             && let Some(rest) = line.trim().strip_prefix("Table:")
             && let Some(attribute) = trailing_label_attribute(rest, "tbl")
         {
             let source_line = caption_line + 1 + options.source_line_offset;
+            caption_source_line = Some(source_line);
             let text = rest[..attribute.start].trim();
             let section = sections_at_line[table_line].clone();
             let table_number =
@@ -485,15 +534,19 @@ fn prepare_paper_markup(
             removed_table_captions.insert(caption_line);
         }
         table_captions.push_back(caption);
+        table_caption_sources.push_back(caption_source_line);
     }
 
     let mut image_captions = VecDeque::new();
+    let mut image_caption_sources = VecDeque::new();
     let mut figure_numbers = HashMap::<String, usize>::new();
     for image in image_events {
         let Some(attribute) = image.attribute else {
             image_captions.push_back(None);
+            image_caption_sources.push_back(None);
             continue;
         };
+        image_caption_sources.push_back(Some(image.line_index + 1 + options.source_line_offset));
         let section = sections_at_line[image.line_index].clone();
         let figure_number =
             next_object_number(&mut figure_numbers, &section, options.number_by_section);
@@ -528,8 +581,6 @@ fn prepare_paper_markup(
     let mut prepared_lines = Vec::with_capacity(lines.len() + 8);
     let mut prepared_source_lines = Vec::with_capacity(lines.len() + 8);
     let mut eq_open = false;
-    let mut eq_label_line: Option<usize> = None;
-    let mut eq_number = 0usize;
     let mut eq_section = String::new();
     let mut marker_index = 0usize;
     for (line_index, mut line) in lines.into_iter().enumerate() {
@@ -547,19 +598,22 @@ fn prepare_paper_markup(
         }
 
         let section = sections_at_line[line_index].clone();
-        let display_math_count = line.matches("$$").count();
+        let display_math_count = if table_lines.contains(&line_index) {
+            0
+        } else {
+            markdown_delimiter_count(&line, line_starts[line_index], "$$", &opaque_ranges)
+        };
         let mut equation_number_to_append = None;
-        if !eq_open && display_math_count > 0 {
-            eq_number = next_object_number(
-                &mut equation_numbers_by_section,
-                &section,
-                options.number_by_section,
-            );
+        if !eq_open && display_math_count > 0 && starts_display_math_block(&line) {
             eq_section = section.clone();
             if display_math_count >= 2 {
                 if let Some(attribute) = trailing_label_attribute(&line, "eq") {
-                    let display =
-                        display_object_number(options, "equation", &eq_number, &eq_section);
+                    let number = next_object_number(
+                        &mut equation_numbers_by_section,
+                        &eq_section,
+                        options.number_by_section,
+                    );
+                    let display = display_object_number(options, "equation", &number, &eq_section);
                     insert_paper_label(
                         &mut labels,
                         "eq",
@@ -572,12 +626,16 @@ fn prepare_paper_markup(
                 }
             } else {
                 eq_open = true;
-                eq_label_line = Some(line_index);
             }
         } else if eq_open && display_math_count > 0 {
             eq_open = false;
             if let Some(attribute) = trailing_label_attribute(&line, "eq") {
-                let display = display_object_number(options, "equation", &eq_number, &eq_section);
+                let number = next_object_number(
+                    &mut equation_numbers_by_section,
+                    &eq_section,
+                    options.number_by_section,
+                );
+                let display = display_object_number(options, "equation", &number, &eq_section);
                 insert_paper_label(
                     &mut labels,
                     "eq",
@@ -588,11 +646,6 @@ fn prepare_paper_markup(
                 line.replace_range(attribute.start..attribute.end, "");
                 equation_number_to_append = Some(display);
             }
-            eq_label_line = None;
-        } else if !eq_open && line.trim_start().starts_with("$$") {
-            // A one-line display equation may have opening and closing delimiters even if the
-            // delimiter count is obscured by escaped source; the normal path above handles it.
-            let _ = eq_label_line.take();
         }
         prepared_lines.push(line);
         prepared_source_lines.push(line_index + 1 + options.source_line_offset);
@@ -614,6 +667,16 @@ fn prepare_paper_markup(
         resolved.push('\n');
     }
     resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels)?;
+    for (caption, source_line) in image_captions.iter_mut().zip(image_caption_sources) {
+        if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
+            resolve_caption_references(caption, source_line, &labels)?;
+        }
+    }
+    for (caption, source_line) in table_captions.iter_mut().zip(table_caption_sources) {
+        if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
+            resolve_caption_references(caption, source_line, &labels)?;
+        }
+    }
 
     Ok(PreparedPaperMarkup {
         markdown: resolved,
@@ -744,6 +807,33 @@ fn format_caption_text(
         text.push(']');
     }
     text
+}
+
+fn resolve_caption_references(
+    caption: &mut Caption,
+    source_line: usize,
+    labels: &HashMap<String, String>,
+) -> Result<(), String> {
+    for paragraph in &mut caption.paragraphs {
+        let original = paragraph
+            .chars
+            .iter()
+            .filter_map(|character| match character {
+                HwpChar::Text(character) => Some(*character),
+                _ => None,
+            })
+            .collect::<String>();
+        let resolved = replace_paper_references_in_text(&original, source_line, labels)?;
+        if resolved != original {
+            paragraph.chars = resolved
+                .chars()
+                .map(HwpChar::Text)
+                .chain(std::iter::once(HwpChar::CharCtrl(13)))
+                .collect();
+            paragraph.char_shape_runs = vec![(0, CharShapeId(0))];
+        }
+    }
+    Ok(())
 }
 
 fn make_native_caption(
@@ -914,7 +1004,10 @@ fn replace_paper_references_in_text(
             }
             let mut key = &text[cursor + 1..id_end];
             let mut display = labels.get(key);
-            while display.is_none() && id_end > id_start && text.as_bytes()[id_end - 1] == b'.' {
+            while display.is_none()
+                && id_end > id_start
+                && matches!(text.as_bytes()[id_end - 1], b'.' | b':' | b'-')
+            {
                 id_end -= 1;
                 key = &text[cursor + 1..id_end];
                 display = labels.get(key);

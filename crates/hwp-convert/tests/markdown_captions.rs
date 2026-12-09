@@ -280,7 +280,7 @@ fn caption_queues_follow_parsed_images_and_tables() {
 fn paper_references_in_code_and_html_contexts_are_ignored() {
     let images = TempImageDir::new();
     images.write_png();
-    let markdown = "![Known](figure.png){#fig:known}\n\nNarrative @fig:known.\n\n    @fig:missing\n\n<!-- @fig:missing -->\n\n`` `@fig:missing` ``\n";
+    let markdown = "![Known](figure.png){#fig:known}\n\nNarrative @fig:known: then @fig:known-.\n\n    @fig:missing\n\n<!-- @fig:missing -->\n\n`` `@fig:missing` ``\n";
     let labels = HashMap::from([("figure".to_owned(), "Fig. {n}".to_owned())]);
     let placements = HashMap::new();
     let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
@@ -295,6 +295,75 @@ fn paper_references_in_code_and_html_contexts_are_ignored() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(equation_numbers.is_empty());
     let text = document.plain_text();
-    assert!(text.contains("Narrative Fig. 1."), "{text:?}");
+    assert!(text.contains("Narrative Fig. 1: then Fig. 1-."), "{text:?}");
     assert!(text.contains("@fig:missing"), "{text:?}");
+}
+
+#[test]
+fn caption_references_resolve_after_all_labels_are_known() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "# Scope {#sec:scope}\n\n![See @tbl:later](figure.png){#fig:first}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: See @fig:first and @sec:scope {#tbl:later}\n";
+    let labels = HashMap::from([
+        ("figure".to_owned(), "Fig. {n}".to_owned()),
+        ("table".to_owned(), "Table {n}".to_owned()),
+        ("section".to_owned(), "§{n}".to_owned()),
+    ]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    let (figures, tables) = caption_controls(&document);
+    assert!(figures[0].paragraphs[0].own_text().contains("See Table 1"));
+    assert!(
+        tables[0].paragraphs[0]
+            .own_text()
+            .contains("See Fig. 1 and §1")
+    );
+}
+
+#[test]
+fn undefined_reference_in_caption_reports_its_source_line() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let labels = HashMap::from([("figure".to_owned(), "Fig. {n}".to_owned())]);
+    let placements = HashMap::new();
+    let error = from_paper_manuscript_blocks_report(
+        "![See @fig:missing](figure.png){#fig:known}\n",
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup(&labels, &placements, false),
+    )
+    .unwrap_err();
+    assert!(error.contains("fig:missing"), "{error}");
+    assert!(error.contains("line 1"), "{error}");
+}
+
+#[test]
+fn unlabeled_math_and_math_lookalikes_do_not_consume_equation_numbers() {
+    let markdown = "`$$fake$$` {#eq:fake}\n\n| Formula |\n| --- |\n| $$table$$ {#eq:table} |\n\n$$unlabeled$$\n\n$$labeled$$ {#eq:real}\n\nSee @eq:real.\n";
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 1);
+    let text = document.plain_text();
+    assert!(text.contains("(1)"), "{text:?}");
+    assert!(text.contains("See (1)."), "{text:?}");
+    assert!(!text.contains("(2)"), "{text:?}");
 }
