@@ -25,7 +25,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   markers, and writes cited entries with the map's reference styles. CLI options select the Korean
   entry form, Korean-first ordering, `et al.` cutoff, DOI links and English-only output. Unused keys
   are reported and omitted; numeric markers retain first-citation numbering when the reference
-  list is sorted ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
+  list is sorted. Generated entries replace mapped reference exemplars, and empty cited entries fail
+  with their key ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 **Fixed**
 

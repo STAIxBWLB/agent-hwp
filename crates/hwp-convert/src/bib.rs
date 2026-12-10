@@ -153,6 +153,10 @@ pub enum BibliographyError {
     )]
     InvalidEntry { key: String, detail: String },
     #[error(
+        "bibliography entry `{key}` has no renderable reference text. Add an author, title, date, or other reference field and retry"
+    )]
+    EmptyReference { key: String },
+    #[error(
         "bibliography formatting failed: {detail}. Correct the bibliography metadata or style options and retry"
     )]
     Formatting { detail: String },
@@ -900,6 +904,11 @@ pub fn render_references(
             let number =
                 (options.style == CitationStyle::Numeric).then(|| numbers[record.key.as_str()]);
             let mut text = render_reference_entry(record, options)?;
+            if text.trim().is_empty() {
+                return Err(BibliographyError::EmptyReference {
+                    key: record.key.clone(),
+                });
+            }
             if options.style == CitationStyle::Numeric {
                 if record.is_korean() && !options.english_only {
                     text.push_str(" (in Korean)");

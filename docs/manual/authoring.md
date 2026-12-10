@@ -183,7 +183,8 @@ may contain ASCII letters, digits, `_`, `-`, `:` and internal dots, but may not 
 bibliography keys are rejected when the source is loaded. A generated list needs the map's
 `reference_heading` and `reference` roles.
 Undefined keys and missing English metadata stop the build with the key and source line or field;
-uncited entries are reported and omitted.
+uncited entries are reported and omitted. Generated references replace the map's template exemplars.
+A cited entry with no renderable reference text fails with its key.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md --bib refs.bib --citation-style author-year --korean-rule korean-and-english -o paper.hwp

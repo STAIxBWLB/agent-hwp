@@ -459,6 +459,104 @@ fn paper_build_keeps_authorless_years_and_math_in_generated_references_literal()
 }
 
 #[test]
+fn paper_build_replaces_template_reference_exemplars_when_bibliography_is_written() {
+    let prefix = "ahwp-paper-bibliography-replaces-exemplars";
+    let (template, map_path) = paper_build_template_and_map(prefix);
+    let mut map: PaperMap = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    let mut template_document = hwp5::read_document(&template).unwrap().document;
+    let heading_style = map.roles[&PaperRole::ReferenceHeading].style.id;
+    let reference_style = map.roles[&PaperRole::Reference].style.id;
+    for paragraph in &mut template_document.sections[0].paragraphs {
+        let text = match paragraph.style.0 as usize {
+            style if style == heading_style => Some("TEMPLATE REFERENCE HEADING"),
+            style if style == reference_style => Some("TEMPLATE REFERENCE ENTRY"),
+            _ => None,
+        };
+        if let Some(text) = text {
+            paragraph.chars = text.chars().map(HwpChar::Text).collect();
+            paragraph.line_segs.clear();
+        }
+    }
+    let template_with_references = temp_path::TempPath::new(prefix, "template-with-references.hwp");
+    hwp5::write::write_document(
+        &template_document,
+        &template_with_references,
+        &Default::default(),
+    )
+    .unwrap();
+    map.template_sha256 = sha256_hex(&std::fs::read(&template_with_references).unwrap());
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let bibliography = temp_path::TempPath::new(prefix, "references.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{new, author={Adams, Amy}, title={Generated Reference}, year={2024}}\n",
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Replace reference samples\n---\nSee [@new].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_paper_with_bibliography(
+        &template_with_references,
+        &map_path,
+        &manuscript,
+        &bibliography,
+        &output,
+        &[],
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let text = hwp5::read_document(&output).unwrap().document.plain_text();
+    assert!(text.contains("Generated Reference"), "{text}");
+    assert!(!text.contains("TEMPLATE REFERENCE ENTRY"), "{text}");
+    assert_eq!(
+        text.matches("TEMPLATE REFERENCE HEADING").count(),
+        1,
+        "the generated list reuses the mapped heading text, but the old exemplar heading must be removed: {text}"
+    );
+}
+
+#[test]
+fn paper_build_rejects_an_empty_author_year_reference_without_shifting_roles() {
+    let prefix = "ahwp-paper-bibliography-empty-reference";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.json");
+    std::fs::write(
+        &bibliography,
+        r#"[{"id":"empty-entry","type":"article-journal"}]"#,
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Empty reference\n---\nBody remains a body paragraph.\n\nSee [@empty-entry].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_paper_with_bibliography(
+        &template,
+        &map,
+        &manuscript,
+        &bibliography,
+        &output,
+        &["--citation-style", "author-year"],
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("empty-entry"), "{stderr}");
+    assert!(stderr.contains("renderable"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
 fn paper_build_without_bibliography_ignores_reference_role_style_collisions() {
     let prefix = "ahwp-paper-reference-style-collision";
     let (template, map_path) = paper_build_template_and_map(prefix);

@@ -1,6 +1,6 @@
 //! Build a manuscript inside an exact journal template.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -320,9 +320,23 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         }
         let mut seen = BTreeMap::new();
         let body = body_range.start..body_range.start + imported;
+        let reference_styles = map
+            .roles
+            .iter()
+            .filter(|(role, _)| {
+                generated_reference_paragraphs > 0
+                    && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
+            })
+            .map(|(_, proposal)| proposal.style.id)
+            .collect::<BTreeSet<_>>();
         for (section_index, section) in built.sections.iter_mut().enumerate() {
             let paragraphs = std::mem::take(&mut section.paragraphs);
             for (index, mut paragraph) in paragraphs.into_iter().enumerate() {
+                let is_generated_body =
+                    section_index == body_range.section && body.contains(&index);
+                if !is_generated_body && reference_styles.contains(&(paragraph.style.0 as usize)) {
+                    continue;
+                }
                 if section_index != body_range.section || !body.contains(&index) {
                     let matched = map.roles.iter().find(|(role, proposal)| {
                         front_blocks.contains_key(role)
