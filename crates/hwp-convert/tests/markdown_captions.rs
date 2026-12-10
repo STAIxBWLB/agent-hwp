@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hwp_convert::from_markdown::{
     CaptionEnglishLayout, PaperHeadingNumberingPattern, PaperMarkupOptions,
@@ -10,12 +10,11 @@ use hwp_model::{CaptionSide, Control, HwpChar, ctrl_char};
 
 struct TempImageDir(PathBuf);
 
+static NEXT_TEMP_IMAGE_DIR: AtomicU64 = AtomicU64::new(0);
+
 impl TempImageDir {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after Unix epoch")
-            .as_nanos();
+        let nonce = NEXT_TEMP_IMAGE_DIR.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "agent-hwp-paper-caption-{}-{nonce}",
             std::process::id()
