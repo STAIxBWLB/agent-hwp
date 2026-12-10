@@ -197,6 +197,9 @@ Korean entries use the BibTeX fields `language={ko}`, `title_en`, `container_en`
 complete translated Korean entry after English entries while retaining citation-order numbers. With
 `--english-only`, each cited Korean entry needs the English fields required by its metadata.
 
+In BibTeX sidecars, separate multiple names with `and` and keep commas inside names such as
+`Adams, Amy`; CSL-JSON sidecars use name arrays.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.

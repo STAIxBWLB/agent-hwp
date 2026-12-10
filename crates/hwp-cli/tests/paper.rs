@@ -420,6 +420,26 @@ fn paper_build_accepts_csl_json_bibliography_input() {
 }
 
 #[test]
+fn paper_build_without_bibliography_ignores_reference_role_style_collisions() {
+    let prefix = "ahwp-paper-reference-style-collision";
+    let (template, map_path) = paper_build_template_and_map(prefix);
+    let mut map: PaperMap = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    let body_style = map.roles[&PaperRole::Body].clone();
+    map.roles.insert(PaperRole::Reference, body_style);
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(&manuscript, "---\ntitle: Simple paper\n---\nBody text.\n").unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_final_paper(&template, &map_path, &manuscript, &output);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn paper_build_reports_undefined_bibliography_key_and_source_line() {
     let prefix = "ahwp-paper-bibliography-undefined";
     let (template, map) = paper_build_template_and_map(prefix);

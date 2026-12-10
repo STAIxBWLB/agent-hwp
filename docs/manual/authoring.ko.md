@@ -184,6 +184,9 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 영어 항목 뒤로 옮기면서 인용 번호는 최초 인용 순서로 유지한다. `--english-only`를 쓰면 인용된 각 한국어
 자료에 필요한 영문 메타데이터가 있어야 한다.
 
+BibTeX sidecar에서 여러 이름은 `and`로 구분하고 `Adams, Amy`처럼 이름 안의 쉼표는 유지한다. CSL-JSON
+sidecar는 이름 배열을 사용한다.
+
 ## JSON IR로 문서 재생성하기
 
 기존 문서를 편집하지 않고 처음부터 똑같이 신규 생성할 수 있다.

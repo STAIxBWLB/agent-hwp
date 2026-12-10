@@ -36,6 +36,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   equation. Recognized Hancom equation words stay literal in LaTeX expressions even next to
   punctuation or digits. Composite scripted expressions also keep their intended base
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- Bibliography builds now leave fenced and indented code blocks unchanged, parse BibTeX sidecar name
+  lists without splitting family/given commas, apply `--et-al-after` to author-year citations, and
+  validate reference-role style collisions only when generated references use those roles
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]
 

@@ -148,7 +148,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     };
     let mut omitted_blocks = Vec::new();
     let front_blocks = front_values(&front, request.variant, &mut omitted_blocks);
-    validate_role_styles(&map, request.map, &front_blocks)?;
+    validate_role_styles(
+        &map,
+        request.map,
+        &front_blocks,
+        generated_reference_paragraphs > 0,
+    )?;
     if hwp_convert::paper::requests_full_width_image(markdown) {
         return Err(FullWidthImage.into());
     }
@@ -453,11 +458,13 @@ fn validate_role_styles(
     map: &PaperMap,
     path: &Path,
     front_blocks: &BTreeMap<PaperRole, String>,
+    validate_reference_roles: bool,
 ) -> anyhow::Result<()> {
     let matches_exemplar = |role: PaperRole| {
         front_blocks.contains_key(&role)
             || HEADINGS.contains(&role)
-            || matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
+            || (validate_reference_roles
+                && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference))
     };
     let mut seen = BTreeMap::new();
     for (&role, proposal) in &map.roles {
@@ -1203,7 +1210,10 @@ fn front_values(
 
 #[cfg(test)]
 mod tests {
-    use super::{body_roles, ensure_right_tab_stop};
+    use super::{body_roles, ensure_right_tab_stop, validate_role_styles};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
     use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
@@ -1279,6 +1289,34 @@ mod tests {
                 .count(),
             1,
             "inline equations keep their surrounding body role"
+        );
+    }
+
+    #[test]
+    fn reference_role_style_collisions_are_checked_only_when_references_are_generated() {
+        let document = hwp_convert::from_markdown("Body");
+        let mut map = hwp_cli::paper_map::inspect(&document, String::new());
+        let proposal = hwp_cli::paper_map::RoleProposal {
+            style: hwp_cli::paper_map::PaperStyle {
+                id: 0,
+                name: "Body".into(),
+                english_name: "Body".into(),
+                kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                body_paragraphs: 1,
+            },
+            confidence: hwp_cli::paper_map::Confidence::High,
+            evidence: hwp_cli::paper_map::NameEvidence::Name,
+        };
+        map.roles.insert(PaperRole::Body, proposal.clone());
+        map.roles.insert(PaperRole::Reference, proposal);
+
+        assert!(
+            validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), false)
+                .is_ok()
+        );
+        assert!(
+            validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), true)
+                .is_err()
         );
     }
 }

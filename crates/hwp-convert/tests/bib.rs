@@ -184,4 +184,23 @@ fn et_al_cutoff_and_doi_output_follow_options() {
         "{}",
         references[0].text
     );
+
+    let author_year_options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        et_al_after: 1,
+        ..BibliographyOptions::default()
+    };
+    for source in ["[@en]", "@en"] {
+        let citation = resolve_citations(source, &entries, &author_year_options, 0).unwrap();
+        assert!(
+            citation.markdown.contains("et al."),
+            "{}",
+            citation.markdown
+        );
+        assert!(
+            !citation.markdown.contains("Baker"),
+            "{}",
+            citation.markdown
+        );
+    }
 }

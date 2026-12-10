@@ -13,7 +13,7 @@ use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, CitePurpose, Entry,
     types::{Date, EntryType, FormatString, MaybeTyped, Person, Publisher, QualifiedUrl},
 };
-use pulldown_cmark::{Event, Options, Parser};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use thiserror::Error;
 
 const EN_LOCALE: &str = r#"<locale xmlns="http://purl.org/net/xbiblio/csl" version="1.0" xml:lang="en-US">
@@ -286,15 +286,17 @@ fn bib_string(entry: &BibLatexEntry, field: &str) -> Option<String> {
 }
 
 fn bib_names(entry: &BibLatexEntry, field: &str) -> Vec<String> {
-    if let Ok(names) = entry.get_as::<Vec<String>>(field) {
-        return names
-            .into_iter()
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty())
-            .collect();
-    }
-    bib_string(entry, field)
-        .map(|name| vec![name])
+    entry
+        .get_as::<Vec<biblatex::Person>>(field)
+        .ok()
+        .map(|people| {
+            people
+                .into_iter()
+                .map(|person| person.to_string())
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -547,9 +549,19 @@ pub fn resolve_citations_with_math(
     let mut edits = Vec::new();
     let mut used = Vec::new();
     let mut used_set = BTreeSet::new();
+    let mut in_code_block = false;
     for (event, range) in Parser::new_ext(markdown, parser_options).into_offset_iter() {
-        if !matches!(event, Event::Text(_)) {
-            continue;
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code_block = true;
+                continue;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                continue;
+            }
+            Event::Text(_) if !in_code_block => {}
+            _ => continue,
         }
         let range = citation_event_range(markdown, range);
         let source = &markdown[range.clone()];
@@ -1047,7 +1059,9 @@ fn style_xml(options: &BibliographyOptions, korean_entry: bool) -> String {
     let author_bibliography = format!(
         "<names variable=\"author\"><name name-as-sort-order=\"all\" sort-separator=\", \" delimiter=\", \" initialize-with=\". \" {name_options}/><substitute><names variable=\"editor\"/></substitute></names>"
     );
-    let author_citation = "<names variable=\"author\"><name form=\"short\"/><substitute><names variable=\"editor\"/></substitute></names>";
+    let author_citation = format!(
+        "<names variable=\"author\"><name form=\"short\" {name_options}/><substitute><names variable=\"editor\"/></substitute></names>"
+    );
     let title = if !korean_entry {
         "<text variable=\"title\"/>".to_owned()
     } else {
@@ -1198,6 +1212,59 @@ mod tests {
         assert!(result.markdown.contains("@fig:chart"));
         assert!(result.markdown.contains("\\[1, 2\\]"));
         assert_eq!(result.used_keys, ["ko", "en"]);
+    }
+
+    #[test]
+    fn citations_skip_fenced_and_indented_code_blocks() {
+        let bibliography = entries();
+        let source = "```text\n[@missing]\n```\n\n    @missing\n";
+        let result =
+            resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(result.markdown, source);
+        assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn bibtex_sidecar_names_use_and_delimited_name_lists() {
+        let entries = parse_bibliography(
+            r#"@article{ko,
+  author={홍길동 and 김철수}, title={한글 제목}, title_en={Korean Title},
+  language={ko}, year={2024},
+  author_roman={Hong, Gil-dong and Kim, Cheol-su},
+  author_en={Adams, Amy and Baker, Bob}
+}"#,
+            BibliographyFormat::BibTeX,
+        )
+        .unwrap();
+        assert_eq!(
+            entries["ko"].author_roman,
+            ["Gil-dong Hong", "Cheol-su Kim"]
+        );
+        assert_eq!(entries["ko"].author_en, ["Amy Adams", "Bob Baker"]);
+
+        let options = BibliographyOptions {
+            korean_rule: KoreanReferenceRule::RomanizedAuthor,
+            ..BibliographyOptions::default()
+        };
+        let references = render_references(&entries, &["ko".into()], &options).unwrap();
+        assert!(references[0].text.contains("Gil-dong Hong [홍길동]"));
+        assert!(references[0].text.contains("Cheol-su Kim [김철수]"));
+
+        let translated_options = BibliographyOptions {
+            korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+            ..BibliographyOptions::default()
+        };
+        let translated = render_references(&entries, &["ko".into()], &translated_options).unwrap();
+        assert!(
+            translated[0].text.contains("Amy Adams"),
+            "{}",
+            translated[0].text
+        );
+        assert!(
+            translated[0].text.contains("Bob Baker"),
+            "{}",
+            translated[0].text
+        );
     }
 
     #[test]
