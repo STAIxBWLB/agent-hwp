@@ -1270,7 +1270,7 @@ mod tests {
                 evidence: hwp_cli::paper_map::NameEvidence::Name,
             },
         );
-        let roles = body_roles(&document, &map, &[]);
+        let roles = body_roles(&document, &map, &[], 0).unwrap();
         assert!(roles.contains(&PaperRole::Equation), "{roles:?}");
         assert_eq!(
             roles
