@@ -293,6 +293,141 @@ fn latex_math_imports_native_equations_and_keeps_paper_equation_labels_independe
 }
 
 #[test]
+fn consecutive_labeled_display_equations_keep_their_own_numbers() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "$$a$$ {#eq:first}\n$$b$$ {#eq:second}\n\nSee @eq:first and @eq:second.\n";
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 2);
+    for (index, (expected_script, expected_number)) in
+        equation_numbers.iter().zip([("a", "(1)"), ("b", "(2)")])
+    {
+        let paragraph = &document.sections[0].paragraphs[*index];
+        assert!(paragraph.controls.iter().any(|control| matches!(
+            control,
+            Control::Generic(generic)
+                if generic.equation.as_ref().is_some_and(|equation| {
+                    !equation.inline && equation.script == expected_script
+                })
+        )));
+        assert!(
+            paragraph
+                .own_text()
+                .ends_with(&format!("\t{expected_number}")),
+            "{:?}",
+            paragraph.own_text()
+        );
+    }
+    assert!(document.plain_text().contains("See (1) and (2)."));
+}
+
+#[test]
+fn ordinary_markdown_keeps_dollar_currency_literal() {
+    let markdown = "Budget range: US$5-$10.\n";
+    let (document, warnings) = hwp_convert::from_markdown::from_markdown_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+    )
+    .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(document.plain_text().contains("US$5-$10"));
+    assert!(
+        !document
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .any(|p| {
+                p.controls.iter().any(|control| {
+                    matches!(
+                        control,
+                        Control::Generic(generic) if generic.equation.is_some()
+                    )
+                })
+            })
+    );
+}
+
+#[test]
+fn math_in_image_alt_stays_text_and_heading_numbers_precede_math() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "## $x^2$ Heading\n\n![Plot of $y^2$](figure.png)\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&images.0),
+                math_mode: hwp_convert::MathMode::Latex,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(conversions.len(), 1);
+    assert_eq!(conversions[0].source_latex, "x^2");
+    let equations = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        equations.len(),
+        1,
+        "image alt math must not emit an equation"
+    );
+    assert_eq!(equations[0].script, "x^{2}");
+
+    let heading = document.sections[0]
+        .paragraphs
+        .iter()
+        .find(|paragraph| {
+            paragraph.controls.iter().any(|control| {
+                matches!(
+                    control,
+                    Control::Generic(generic)
+                        if generic.equation.as_ref().is_some_and(|equation| equation.inline)
+                )
+            })
+        })
+        .expect("math heading paragraph");
+    let equation_position = heading
+        .chars
+        .iter()
+        .position(|character| {
+            matches!(
+                character,
+                HwpChar::ExtCtrl { ctrl_id, .. } if *ctrl_id == *b"eqed"
+            )
+        })
+        .expect("equation control marker");
+    let text_before_equation = heading.chars[..equation_position]
+        .iter()
+        .filter_map(|character| match character {
+            HwpChar::Text(character) => Some(*character),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(
+        text_before_equation.starts_with("1-1. "),
+        "{text_before_equation:?}"
+    );
+}
+
+#[test]
 fn malformed_labeled_display_math_cannot_steal_a_previous_equation_number() {
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();

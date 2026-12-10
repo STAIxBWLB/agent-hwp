@@ -184,10 +184,7 @@ fn render_token(token: &MathToken, output: &mut String) {
                 output.push(' ');
             }
         }
-        MathToken::Text(text) if is_hwp_script_reserved_word(text) => {
-            append_literal(output, text);
-        }
-        MathToken::Text(text) => output.push_str(text),
+        MathToken::Text(text) => append_text_with_reserved_words(output, text),
         MathToken::Command(command) => append_word(output, command),
         MathToken::Group(inner) => append_group(output, inner),
         MathToken::Fraction {
@@ -283,6 +280,43 @@ fn append_literal(output: &mut String, text: &str) {
     output.push('"');
 }
 
+fn append_text_with_reserved_words(output: &mut String, text: &str) {
+    let chars = text.char_indices().collect::<Vec<_>>();
+    let mut position = 0;
+    while position < chars.len() {
+        let (start, character) = chars[position];
+        if !character.is_ascii_alphabetic() {
+            output.push(character);
+            position += 1;
+            continue;
+        }
+
+        position += 1;
+        while position < chars.len() {
+            let (_, next) = chars[position];
+            let underscore_word = next == '_'
+                && chars
+                    .get(position + 1)
+                    .is_some_and(|(_, after)| after.is_ascii_alphabetic());
+            if next.is_ascii_alphabetic() || underscore_word {
+                position += if underscore_word { 2 } else { 1 };
+            } else {
+                break;
+            }
+        }
+
+        let end = chars
+            .get(position)
+            .map_or(text.len(), |(offset, _)| *offset);
+        let word = &text[start..end];
+        if is_hwp_script_reserved_word(word) {
+            append_literal(output, word);
+        } else {
+            output.push_str(word);
+        }
+    }
+}
+
 fn is_composite_script_base(token: &MathToken) -> bool {
     matches!(
         token,
@@ -310,6 +344,7 @@ fn is_hwp_script_reserved_word(text: &str) -> bool {
         "bmatrix",
         "dmatrix",
         "cases",
+        "eqalign",
         "sum",
         "int",
         "oint",
@@ -374,6 +409,14 @@ fn is_hwp_script_reserved_word(text: &str) -> bool {
         "bold",
         "italic",
         "roman",
+        "of",
+        "lbrace",
+        "rbrace",
+        "vec",
+        "hat",
+        "bar",
+        "tilde",
+        "rmbold",
     ];
     WORDS.iter().any(|word| text.eq_ignore_ascii_case(word))
 }
@@ -992,6 +1035,12 @@ mod tests {
             (r"\hat{x}^2", "{hat {x}}^{2}"),
             (r"\mathrm{x}^2", "{rm {x} it}^{2}"),
             (r"V_{in} + R_{to}", "V_{\"in\"} + R_{\"to\"}"),
+            ("P(in)", "P(\"in\")"),
+            ("2pi", "2\"pi\""),
+            ("a+over", "a+\"over\""),
+            ("bar", "\"bar\""),
+            ("rmbold", "\"rmbold\""),
+            ("EQALIGN", "\"EQALIGN\""),
         ] {
             assert_eq!(convert(latex), expected, "{latex}");
         }

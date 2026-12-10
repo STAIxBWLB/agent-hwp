@@ -18,8 +18,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
-- LaTeX equation labels now require a parsed display-math block, composite scripted expressions
-  keep their intended base, and text matching Hancom equation keywords stays literal ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- Paper equation labels now attach to their own display blocks, non-math Markdown imports preserve
+  dollar-delimited text, image-alt math does not become an equation, and recognized Hancom equation
+  words stay literal in LaTeX expressions even next to punctuation or digits. Composite scripted
+  expressions also keep their intended base ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 
 ## [2.6.0]
 

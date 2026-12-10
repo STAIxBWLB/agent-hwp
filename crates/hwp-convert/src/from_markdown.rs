@@ -208,6 +208,7 @@ pub struct MarkdownImportOptions<'a> {
     /// behaviour (inline in HWPX, the hwp5 writer's floating fallback in .hwp).
     pub table_placement: Option<TablePlacement>,
     /// Dialect used for `$..$` and `$$..$$` math events. Existing callers keep HWP script by default.
+    /// Dialect for math-enabled imports; ordinary Markdown imports keep dollar signs as text.
     pub math_mode: MathMode,
 }
 
@@ -274,12 +275,14 @@ struct ParsedHeading {
     text: String,
 }
 
-fn markdown_options() -> Options {
+fn markdown_options(enable_math: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_FOOTNOTES);
-    options.insert(Options::ENABLE_MATH);
+    if enable_math {
+        options.insert(Options::ENABLE_MATH);
+    }
     options
 }
 
@@ -428,16 +431,14 @@ fn prepare_paper_markup(
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
     let mut parsed_headings = Vec::<ParsedHeading>::new();
-    let mut paragraph_ranges = Vec::<Range<usize>>::new();
     let mut table_ranges = Vec::new();
     let mut opaque_ranges = Vec::new();
     let mut pending_image: Option<(Range<usize>, String)> = None;
     let mut pending_heading: Option<ParsedHeading> = None;
-    let mut pending_paragraph_start = None;
     let mut in_note_definition = false;
     let mut display_math_ranges = Vec::new();
 
-    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) => {
                 in_note_definition = true;
@@ -456,12 +457,6 @@ fn prepare_paper_markup(
                     &range,
                 );
                 in_note_definition = false;
-            }
-            Event::Start(Tag::Paragraph) => pending_paragraph_start = Some(range.start),
-            Event::End(TagEnd::Paragraph) => {
-                if let Some(start) = pending_paragraph_start.take() {
-                    paragraph_ranges.push(start..range.end);
-                }
             }
             Event::Start(Tag::Heading { level, .. }) if !in_note_definition => {
                 let level = match level {
@@ -535,16 +530,6 @@ fn prepare_paper_markup(
                 }
             }
             _ => {}
-        }
-    }
-
-    let mut paragraph_end_lines = HashMap::new();
-    for range in paragraph_ranges {
-        let start_line = line_index_for_offset(&line_starts, range.start);
-        let end_line =
-            line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
-        for line in start_line..=end_line {
-            paragraph_end_lines.insert(line, end_line);
         }
     }
 
@@ -790,12 +775,8 @@ fn prepare_paper_markup(
         prepared_lines.push(line);
         prepared_source_lines.push(line_index + 1 + options.source_line_offset);
         if let Some(number) = equation_number_to_append {
-            let target_line = paragraph_end_lines
-                .get(&line_index)
-                .copied()
-                .unwrap_or(line_index);
             let marker = equation_number_marker(&mut marker_index, markdown);
-            equation_markers.push((target_line, marker, number));
+            equation_markers.push((line_index, marker, number));
         }
     }
     for (line_index, marker, number) in equation_markers {
@@ -1270,7 +1251,7 @@ fn replace_paper_references(
     let line_starts = markdown_line_starts(markdown);
     let mut edits = Vec::<(Range<usize>, String)>::new();
     let mut in_code_block = false;
-    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
@@ -1775,7 +1756,7 @@ pub fn from_markdown(md: &str) -> Document {
 /// Variant that takes options. If `base_dir` is set, embeds relative-path images (`![](fig.png)`).
 /// Remote URLs, missing files, and unsupported formats keep only the alt text in the body after a warning (stderr).
 pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Infallible entry point — the sandbox violation still surfaces on stderr, but the
@@ -1789,7 +1770,7 @@ pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
 /// The block is grafted into the middle of a composed document, so injecting a section definition
 /// would split the document in two. Used by `hwp fill --set name=@part.md` (template + part filling).
 pub fn from_markdown_blocks(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Same policy as from_markdown_with — see there.
@@ -1813,8 +1794,11 @@ pub fn from_markdown_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, _) = from_markdown_report_with_math(md, opts)?;
-    Ok((doc, warnings))
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
+    match hard_error {
+        Some(error) => Err(error),
+        None => Ok((doc, warnings)),
+    }
 }
 
 /// Like [`from_markdown_report`], with the original LaTeX and emitted HWP script for review.
@@ -1822,7 +1806,8 @@ pub fn from_markdown_report_with_math(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>, Vec<MathConversion>), String> {
-    let (doc, warnings, hard_error, conversions) = from_markdown_inner(md, opts, true, None, None);
+    let (doc, warnings, hard_error, conversions) =
+        from_markdown_inner(md, opts, true, None, None, true);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings, conversions)),
@@ -1835,7 +1820,7 @@ pub fn from_markdown_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -1847,8 +1832,14 @@ pub fn from_manuscript_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error, _) =
-        from_markdown_inner(md, opts, false, Some(HeadingNumbering::Unnumbered), None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(
+        md,
+        opts,
+        false,
+        Some(HeadingNumbering::Unnumbered),
+        None,
+        false,
+    );
     match hard_error {
         Some(error) => Err(error),
         None => Ok((doc, warnings)),
@@ -1883,6 +1874,7 @@ pub fn from_paper_manuscript_blocks_report_with_math(
         false,
         Some(HeadingNumbering::Unnumbered),
         Some(prepared.plan),
+        true,
     );
     if let Some(error) = hard_error {
         return Err(error);
@@ -1955,8 +1947,9 @@ fn from_markdown_inner(
     inject: bool,
     heading_override: Option<HeadingNumbering>,
     paper_markup: Option<PaperMarkupPlan>,
+    enable_math: bool,
 ) -> (Document, Vec<String>, Option<String>, Vec<MathConversion>) {
-    let options = markdown_options();
+    let options = markdown_options(enable_math);
     // Math conversion happens before note extraction and body traversal so equations in footnotes
     // follow the same dialect and the report preserves their original source.
     let line_starts = markdown_line_starts(md);
@@ -1965,9 +1958,22 @@ fn from_markdown_inner(
         .map_or(0, |plan| plan.source_line_offset);
     let mut math_conversions = Vec::new();
     let mut math_error = None;
+    let mut in_image_alt = false;
     let events: Vec<Event> = Parser::new_ext(md, options)
         .into_offset_iter()
         .map(|(event, range)| match event {
+            event @ Event::Start(Tag::Image { .. }) => {
+                in_image_alt = true;
+                event
+            }
+            event @ Event::End(TagEnd::Image) => {
+                in_image_alt = false;
+                event
+            }
+            Event::InlineMath(source) if in_image_alt => Event::Text(format!("${source}$").into()),
+            Event::DisplayMath(source) if in_image_alt => {
+                Event::Text(format!("$${source}$$").into())
+            }
             Event::InlineMath(source) => {
                 let source_line =
                     line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
@@ -3094,8 +3100,26 @@ impl Builder {
                 self.push_text(&t);
                 self.in_code = false;
             }
-            Event::InlineMath(script) => self.push_equation(&script, true),
-            Event::DisplayMath(script) => self.push_equation(&script, false),
+            Event::InlineMath(script) => {
+                if self.heading.is_some()
+                    && let Some(number) = self.pending_heading_num.take()
+                {
+                    self.push_text(&number);
+                }
+                if !self.in_image_suppress {
+                    self.push_equation(&script, true);
+                }
+            }
+            Event::DisplayMath(script) => {
+                if self.heading.is_some()
+                    && let Some(number) = self.pending_heading_num.take()
+                {
+                    self.push_text(&number);
+                }
+                if !self.in_image_suppress {
+                    self.push_equation(&script, false);
+                }
+            }
             // ── Image (`![alt](path)`) → inline Picture + BinStream (local paths only) ──
             Event::Start(Tag::Image { dest_url, .. }) => self.start_image(&dest_url),
             Event::End(TagEnd::Image) => self.in_image_suppress = false,
