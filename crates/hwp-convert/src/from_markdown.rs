@@ -1878,17 +1878,15 @@ pub fn from_manuscript_blocks_report(
     }
 }
 
-/// Import a paper manuscript with build-time labels, references, and native captions.
+/// Import paper markup with math disabled, preserving dollar-delimited text as Markdown text.
 /// Equation labels are recognized before any math parser, so `{#eq:...}` remains stable
-/// when the equation dialect changes.
+/// when callers opt into an equation dialect with [`from_paper_manuscript_blocks_report_with_math`].
 pub fn from_paper_manuscript_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<(Document, Vec<String>, Vec<usize>), String> {
-    let (document, warnings, equation_number_paragraphs, _) =
-        from_paper_manuscript_blocks_report_with_math(md, opts, markup)?;
-    Ok((document, warnings, equation_number_paragraphs))
+    from_paper_manuscript_blocks_report_without_math(md, opts, markup)
 }
 
 /// Import paper markup without enabling Markdown math events. Dollar-delimited text stays literal.

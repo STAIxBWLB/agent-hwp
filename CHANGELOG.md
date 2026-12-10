@@ -15,8 +15,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`
   keeps dollar-delimited text literal without `--math`; `--math hwp` enables Hancom equation script
   input, while `--math latex` converts the supported LaTeX subset. Paper build also keeps math
-  literal without `--math` and reports conversions when a math dialect is selected. Display
-  equations stay anchored in paragraph flow and do not split headings or list items. Direct
+  literal without `--math` and records LaTeX conversions only when `--math latex` is selected. The
+  public paper block-report API also keeps math disabled by default. Display equations stay anchored
+  in paragraph flow and do not split headings or list items. Direct
   Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).

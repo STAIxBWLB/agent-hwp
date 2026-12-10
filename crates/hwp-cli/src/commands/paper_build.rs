@@ -410,21 +410,6 @@ fn body_roles(
         .flat_map(|s| &s.paragraphs)
         .enumerate()
         .map(|(paragraph_index, paragraph)| {
-            if equation_number_paragraphs.contains(&paragraph_index) {
-                after_heading = false;
-                return PaperRole::Equation;
-            }
-            let block_equation = paragraph.controls.iter().any(|control| {
-                matches!(
-                    control,
-                    Control::Generic(generic)
-                        if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
-                )
-            });
-            if block_equation {
-                after_heading = false;
-                return PaperRole::Equation;
-            }
             let heading = match paragraph.style.0 {
                 1 => Some(PaperRole::Heading1),
                 2 => Some(PaperRole::Heading2),
@@ -432,14 +417,41 @@ fn body_roles(
                 4 => Some(PaperRole::Heading4),
                 _ => None,
             };
-            let role = heading.unwrap_or_else(|| {
-                if after_heading && map.roles.contains_key(&PaperRole::BodyFirst) {
-                    PaperRole::BodyFirst
+            if let Some(heading) = heading {
+                after_heading = true;
+                return heading;
+            }
+            if equation_number_paragraphs.contains(&paragraph_index) {
+                after_heading = false;
+                return PaperRole::Equation;
+            }
+            let standalone_block_equation = paragraph.controls.len() == 1
+                && paragraph.own_text().trim().is_empty()
+                && matches!(
+                    paragraph.controls.first(),
+                    Some(Control::Generic(generic))
+                        if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
+                )
+                && fragment
+                    .header
+                    .para_shapes
+                    .get(usize::from(paragraph.para_shape.0))
+                    .is_some_and(|shape| shape.head_type() == 0);
+            if standalone_block_equation {
+                after_heading = false;
+                // The equation style is optional in the paper map; use body style when absent.
+                return if map.roles.contains_key(&PaperRole::Equation) {
+                    PaperRole::Equation
                 } else {
                     PaperRole::Body
-                }
-            });
-            after_heading = heading.is_some();
+                };
+            }
+            let role = if after_heading && map.roles.contains_key(&PaperRole::BodyFirst) {
+                PaperRole::BodyFirst
+            } else {
+                PaperRole::Body
+            };
+            after_heading = false;
             role
         })
         .collect()
@@ -1100,7 +1112,21 @@ mod tests {
             )
             .unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        let map = hwp_cli::paper_map::inspect(&document, String::new());
+        let mut map = hwp_cli::paper_map::inspect(&document, String::new());
+        map.roles.insert(
+            PaperRole::Equation,
+            hwp_cli::paper_map::RoleProposal {
+                style: hwp_cli::paper_map::PaperStyle {
+                    id: 0,
+                    name: "equation".into(),
+                    english_name: "Equation".into(),
+                    kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                    body_paragraphs: 1,
+                },
+                confidence: hwp_cli::paper_map::Confidence::High,
+                evidence: hwp_cli::paper_map::NameEvidence::Name,
+            },
+        );
         let roles = body_roles(&document, &map, &[]);
         assert!(roles.contains(&PaperRole::Equation), "{roles:?}");
         assert_eq!(

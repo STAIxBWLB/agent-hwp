@@ -170,7 +170,7 @@ specified. Use `--math latex` to convert the supported LaTeX subset, or `--math 
 delimited content is already Hancom equation script.
 The supported subset includes fractions, roots, scripts, Greek letters, common operators,
 accents, matrices, cases and aligned equations. Unsupported commands fail with the command and
-source line. When a math dialect is selected, `paper build --report` records each converted
+source line. When `--math latex` is selected, `paper build --report` records each converted
 expression and emitted HWP script. Display equations use anchored placement; equations in a heading
 or list item stay in that paragraph. Math source in figure alt text remains literal caption text in
 both math modes; it is not emitted as a native equation.

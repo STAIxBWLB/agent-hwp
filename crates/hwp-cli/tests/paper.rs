@@ -255,6 +255,45 @@ fn paper_build_preserves_math_source_in_figure_caption_with_and_without_math() {
 }
 
 #[test]
+fn paper_build_keeps_heading_and_body_roles_for_display_math() {
+    let prefix = "ahwp-paper-math-roles";
+    let (template, map_path) = paper_build_template_and_map(prefix);
+    let (_, mut map) = parse_map(run_inspect(&template, None));
+    map.roles.remove(&PaperRole::Equation);
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Equation roles\nauthors:\n  - name: Test Author\n---\n## Energy $$E=mc^2$$\n\nOrdinary body text.\n\n1. Solve $$y=2$$ for y\n\n$$z=3$$\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&*manuscript)
+        .args(["--math", "latex", "--report", "--variant", "final", "-o"])
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let roles_used = report["roles_used"].as_object().unwrap();
+    assert_eq!(roles_used["heading2"], 1);
+    assert!(roles_used["body"].as_u64().unwrap() >= 2, "{roles_used:?}");
+    assert!(
+        !roles_used.contains_key("equation"),
+        "unmapped block equations and display math within headings or list items use body roles: {roles_used:?}"
+    );
+}
+
+#[test]
 fn paper_build_resolves_cross_reference_inside_math_source_without_math() {
     let prefix = "ahwp-paper-reference-math";
     let (template, map) = paper_build_template_and_map(prefix);
@@ -2073,6 +2112,47 @@ fn native_captions_survive_hwp_hwpx_hwp_conversion() {
         table_caption.paragraphs[0]
             .own_text()
             .contains("<Table 1> Table caption")
+    );
+}
+
+#[test]
+fn paper_manuscript_block_report_keeps_math_disabled_by_default() {
+    let markdown = "Dollar $x^2$ stays literal.\n\n$$y^2$$\n";
+    let labels = std::collections::HashMap::new();
+    let placements = std::collections::HashMap::new();
+    let (document, warnings, equation_numbers) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+            markdown,
+            &hwp_convert::MarkdownImportOptions::default(),
+            &hwp_convert::from_markdown::PaperMarkupOptions {
+                caption_labels: &labels,
+                caption_placements: &placements,
+                caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
+                number_by_section: false,
+                section_numbering: None,
+                source_line_offset: 0,
+            },
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+    assert!(
+        document
+            .plain_text()
+            .contains("Dollar $x^2$ stays literal.")
+    );
+    assert!(document.plain_text().contains("$$y^2$$"));
+    assert!(
+        !document
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .any(
+                |control| matches!(control, Control::Generic(generic) if generic.equation.is_some())
+            ),
+        "math-off block reports must not emit equations"
     );
 }
 

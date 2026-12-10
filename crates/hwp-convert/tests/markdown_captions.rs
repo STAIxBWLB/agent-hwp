@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hwp_convert::from_markdown::{
     CaptionEnglishLayout, PaperHeadingNumberingPattern, PaperMarkupOptions,
-    from_paper_manuscript_blocks_report,
+    from_paper_manuscript_blocks_report, from_paper_manuscript_blocks_report_with_math,
 };
 use hwp_model::{CaptionSide, Control, HwpChar, ctrl_char};
 
@@ -90,7 +90,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         ("section".to_owned(), "§{n}".to_owned()),
     ]);
     let placements = HashMap::new();
-    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions {
             base_dir: Some(&images.0),
@@ -296,7 +296,7 @@ fn consecutive_labeled_display_equations_keep_their_own_numbers() {
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
     let markdown = "$$a$$ {#eq:first}\n$$b$$ {#eq:second}\n\nSee @eq:first and @eq:second.\n";
-    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions::default(),
         &markup(&labels, &placements, false),
@@ -495,7 +495,7 @@ fn malformed_labeled_display_math_cannot_steal_a_previous_equation_number() {
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
     let markdown = "$$a$$\n\n$$\n\n$$ {#eq:split}\n";
-    let error = hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+    let error = hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions::default(),
         &markup(&labels, &placements, false),
@@ -619,12 +619,13 @@ fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
     let markdown = "> $$x = 1$$ {#eq:quoted}\n> quoted continuation\n\n- $$y = 2$$ {#eq:listed}\n- list continuation\n";
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
-    let (document, warnings, equation_paragraphs) = from_paper_manuscript_blocks_report(
-        markdown,
-        &hwp_convert::MarkdownImportOptions::default(),
-        &markup(&labels, &placements, false),
-    )
-    .unwrap();
+    let (document, warnings, equation_paragraphs, _) =
+        from_paper_manuscript_blocks_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions::default(),
+            &markup(&labels, &placements, false),
+        )
+        .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(equation_paragraphs.len(), 2);
     for (index, expected) in equation_paragraphs.iter().zip(["(1)", "(2)"]) {
@@ -873,7 +874,7 @@ fn unlabeled_math_and_math_lookalikes_do_not_consume_equation_numbers() {
     let markdown = "`$$fake$$` {#eq:fake}\n\n| Formula |\n| --- |\n| $$table$$ {#eq:table} |\n\n$$unlabeled$$\n\n$$labeled$$ {#eq:real}\n\nSee @eq:real.\n";
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
-    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions::default(),
         &markup(&labels, &placements, false),
