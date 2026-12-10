@@ -1,6 +1,6 @@
 //! Build a manuscript inside an exact journal template.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -10,10 +10,6 @@ use hwp_cli::paper_map::{
     CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole, PaperMap, PaperRole,
 };
 use hwp_cli::terminal_output::OutputPolicy;
-use hwp_convert::bib::{
-    BibliographyFormat, BibliographyOptions, FormattedReference, parse_bibliography,
-    references_markdown, render_references, resolve_citations_with_math,
-};
 use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
@@ -34,7 +30,6 @@ pub(crate) struct Request<'a> {
     pub variant: PaperVariant,
     pub math_mode: Option<hwp_convert::MathMode>,
     pub bibliography: Option<&'a Path>,
-    pub bibliography_options: BibliographyOptions,
     pub report: bool,
 }
 
@@ -57,8 +52,6 @@ struct Report {
     roles_missing: Vec<PaperRole>,
     omitted_blocks: Vec<&'static str>,
     math_conversions: Vec<MathConversionReport>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    unused_bibliography_keys: Vec<String>,
     page_count: usize,
 }
 
@@ -71,11 +64,13 @@ struct MathConversionReport {
 }
 
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
-    let mut input_paths = vec![request.template, request.map, request.manuscript];
-    if let Some(bibliography) = request.bibliography {
-        input_paths.push(bibliography);
+    if request.bibliography.is_some() {
+        anyhow::bail!("--bib는 아직 지원하지 않습니다 (#602). --bib 없이 다시 실행하세요");
     }
-    output::reject_output_aliases(request.output, &input_paths)?;
+    output::reject_output_aliases(
+        request.output,
+        &[request.template, request.map, request.manuscript],
+    )?;
     let map_bytes = fs::read(request.map).with_context(|| {
         format!(
             "맵을 읽을 수 없습니다: {}. 경로와 읽기 권한을 확인하세요",
@@ -103,57 +98,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         .bytes()
         .filter(|byte| *byte == b'\n')
         .count();
-    let bibliography_entries = request
-        .bibliography
-        .map(|path| {
-            let input = fs::read_to_string(path).with_context(|| {
-                format!(
-                    "참고문헌을 읽을 수 없습니다: {}. BibTeX 또는 UTF-8 CSL-JSON 파일 경로를 확인하세요",
-                    path.display()
-                )
-            })?;
-            let format = bibliography_format(path)?;
-            parse_bibliography(&input, format).map_err(anyhow::Error::from)
-        })
-        .transpose()?;
-    let (markdown_with_citations, generated_references, unused_bibliography_keys) = if let Some(
-        entries,
-    ) =
-        &bibliography_entries
-    {
-        let resolved = resolve_citations_with_math(
-            markdown,
-            entries,
-            &request.bibliography_options,
-            source_line_offset,
-            request.math_mode.is_some(),
-        )?;
-        let references =
-            render_references(entries, &resolved.used_keys, &request.bibliography_options)?;
-        if !references.is_empty() {
-            anyhow::ensure!(
-                map.roles.contains_key(&PaperRole::ReferenceHeading)
-                    && map.roles.contains_key(&PaperRole::Reference),
-                "--bib로 인용을 넣으려면 paper map에 reference_heading과 reference 역할이 필요합니다. 양식에서 참고문헌 제목과 항목 스타일을 확인한 뒤 ahwp paper inspect를 다시 실행하세요"
-            );
-        }
-        (resolved.markdown, references, resolved.unused_keys)
-    } else {
-        (markdown.to_owned(), Vec::new(), Vec::new())
-    };
-    let generated_reference_paragraphs = if generated_references.is_empty() {
-        0
-    } else {
-        generated_references.len() + 1
-    };
     let mut omitted_blocks = Vec::new();
     let front_blocks = front_values(&front, request.variant, &mut omitted_blocks);
-    validate_role_styles(
-        &map,
-        request.map,
-        &front_blocks,
-        generated_reference_paragraphs > 0,
-    )?;
+    validate_role_styles(&map, request.map, &front_blocks)?;
     if hwp_convert::paper::requests_full_width_image(markdown) {
         return Err(FullWidthImage.into());
     }
@@ -164,24 +111,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
-        let literal_dollar_marker = if generated_references.is_empty() {
-            None
-        } else {
-            Some(select_reference_dollar_marker(
-                &markdown_with_citations,
-                &generated_references,
-            )?)
-        };
-        let markdown_for_import = if let Some(marker) = literal_dollar_marker {
-            append_generated_references(
-                &markdown_with_citations,
-                &generated_references,
-                reference_heading_text(&template, &map),
-                marker,
-            )
-        } else {
-            markdown_with_citations.clone()
-        };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
         let mut caption_labels = HashMap::from([
             ("figure".to_owned(), "<Fig. {n}>".to_owned()),
@@ -225,13 +154,13 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         let imported = if let Some(math_mode) = request.math_mode {
             import_options.math_mode = math_mode;
             hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-                &markdown_for_import,
+                markdown,
                 &import_options,
                 &markup,
             )
         } else {
             hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
-                &markdown_for_import,
+                markdown,
                 &import_options,
                 &markup,
             )
@@ -239,7 +168,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (document, warnings, equation_numbers, Vec::new())
             })
         };
-        let (mut fragment, warnings, equation_number_paragraphs, math_conversions) = imported
+        let (fragment, warnings, equation_number_paragraphs, math_conversions) = imported
         .map_err(|error| {
             if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
                 anyhow::anyhow!(
@@ -255,15 +184,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             policy.warning(ReportLabel::DocumentWrite, &warning);
         }
 
-        let roles = body_roles(
-            &fragment,
-            &map,
-            &equation_number_paragraphs,
-            generated_reference_paragraphs,
-        )?;
-        if let Some(marker) = literal_dollar_marker {
-            restore_reference_dollar_markers(&mut fragment, &roles, marker);
-        }
+        let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
         let imported_body = replace_imported_body(
@@ -294,7 +215,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                     inline: conversion.inline,
                 })
                 .collect(),
-            unused_bibliography_keys: unused_bibliography_keys.clone(),
             page_count: 0,
         };
         let mut style = StyleApplier {
@@ -320,23 +240,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         }
         let mut seen = BTreeMap::new();
         let body = body_range.start..body_range.start + imported;
-        let reference_styles = map
-            .roles
-            .iter()
-            .filter(|(role, _)| {
-                generated_reference_paragraphs > 0
-                    && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
-            })
-            .map(|(_, proposal)| proposal.style.id)
-            .collect::<BTreeSet<_>>();
         for (section_index, section) in built.sections.iter_mut().enumerate() {
             let paragraphs = std::mem::take(&mut section.paragraphs);
             for (index, mut paragraph) in paragraphs.into_iter().enumerate() {
-                let is_generated_body =
-                    section_index == body_range.section && body.contains(&index);
-                if !is_generated_body && reference_styles.contains(&(paragraph.style.0 as usize)) {
-                    continue;
-                }
                 if section_index != body_range.section || !body.contains(&index) {
                     let matched = map.roles.iter().find(|(role, proposal)| {
                         front_blocks.contains_key(role)
@@ -455,19 +361,6 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         )?;
         Ok(report)
     })?;
-    if !report.unused_bibliography_keys.is_empty() {
-        let message = match policy.language() {
-            Lang::En => format!(
-                "Unused bibliography entries were not written: {}",
-                report.unused_bibliography_keys.join(", ")
-            ),
-            Lang::Ko => format!(
-                "인용하지 않은 참고문헌 항목은 쓰지 않았습니다: {}",
-                report.unused_bibliography_keys.join(", ")
-            ),
-        };
-        policy.warning(ReportLabel::DocumentWrite, &message);
-    }
     if request.report {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -484,21 +377,11 @@ fn validate_role_styles(
     map: &PaperMap,
     path: &Path,
     front_blocks: &BTreeMap<PaperRole, String>,
-    validate_reference_roles: bool,
 ) -> anyhow::Result<()> {
-    let matches_exemplar = |role: PaperRole| {
-        front_blocks.contains_key(&role)
-            || HEADINGS.contains(&role)
-            || (validate_reference_roles
-                && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference))
-    };
+    let matches_exemplar =
+        |role: PaperRole| front_blocks.contains_key(&role) || HEADINGS.contains(&role);
     let mut seen = BTreeMap::new();
     for (&role, proposal) in &map.roles {
-        if !validate_reference_roles
-            && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
-        {
-            continue;
-        }
         if let Some(previous) = seen.insert(proposal.style.id, role)
             && (matches_exemplar(previous) || matches_exemplar(role))
         {
@@ -519,10 +402,9 @@ fn body_roles(
     fragment: &hwp_model::Document,
     map: &PaperMap,
     equation_number_paragraphs: &[usize],
-    generated_reference_paragraphs: usize,
-) -> anyhow::Result<Vec<PaperRole>> {
+) -> Vec<PaperRole> {
     let mut after_heading = false;
-    let mut roles = fragment
+    fragment
         .sections
         .iter()
         .flat_map(|s| &s.paragraphs)
@@ -572,109 +454,7 @@ fn body_roles(
             after_heading = false;
             role
         })
-        .collect::<Vec<_>>();
-    if generated_reference_paragraphs > 0 {
-        anyhow::ensure!(
-            roles.len() >= generated_reference_paragraphs,
-            "참고문헌 문단이 마크다운 변환에서 누락되었습니다. 원고의 참고문헌 항목을 확인하고 다시 실행하세요"
-        );
-        let heading = roles.len() - generated_reference_paragraphs;
-        roles[heading] = PaperRole::ReferenceHeading;
-        roles[heading + 1..].fill(PaperRole::Reference);
-    }
-    Ok(roles)
-}
-
-fn bibliography_format(path: &Path) -> anyhow::Result<BibliographyFormat> {
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("bib") => Ok(BibliographyFormat::BibTeX),
-        Some("json" | "csljson" | "csl-json") => Ok(BibliographyFormat::CslJson),
-        _ => anyhow::bail!(
-            "지원하지 않는 참고문헌 파일 형식입니다: {}. `.bib` BibTeX 또는 `.json` CSL-JSON 파일을 지정하세요",
-            path.display()
-        ),
-    }
-}
-
-fn reference_heading_text(template: &hwp_model::Document, map: &PaperMap) -> String {
-    map.roles
-        .get(&PaperRole::ReferenceHeading)
-        .and_then(|proposal| {
-            template
-                .sections
-                .iter()
-                .flat_map(|section| &section.paragraphs)
-                .find(|paragraph| paragraph.style.0 as usize == proposal.style.id)
-                .map(|paragraph| paragraph.own_text().trim().to_owned())
-        })
-        .filter(|heading| !heading.is_empty())
-        .unwrap_or_else(|| "References".to_owned())
-}
-
-fn append_generated_references(
-    markdown: &str,
-    references: &[FormattedReference],
-    heading: String,
-    literal_dollar_marker: char,
-) -> String {
-    let mut result = markdown.trim_end().to_owned();
-    if !result.is_empty() {
-        result.push_str("\n\n");
-    }
-    let heading = heading.trim().trim_start_matches('#').trim();
-    result.push_str("# ");
-    result.push_str(if heading.is_empty() {
-        "References"
-    } else {
-        heading
-    });
-    result.push_str("\n\n");
-    result.push_str(&references_markdown(references, literal_dollar_marker));
-    result.push('\n');
-    result
-}
-
-fn select_reference_dollar_marker(
-    markdown: &str,
-    references: &[FormattedReference],
-) -> anyhow::Result<char> {
-    (0xE000..=0xF8FF)
-        .filter_map(char::from_u32)
-        .find(|marker| {
-            !markdown.contains(*marker)
-                && references
-                    .iter()
-                    .all(|reference| !reference.text.contains(*marker))
-        })
-        .context(
-            "참고문헌에 달러 기호를 보존할 표식 문자가 없습니다. 원고나 참고문헌에서 BMP 사용자 영역 문자를 줄인 뒤 다시 실행하세요",
-        )
-}
-
-fn restore_reference_dollar_markers(
-    document: &mut hwp_model::Document,
-    roles: &[PaperRole],
-    marker: char,
-) {
-    for (paragraph, role) in document
-        .sections
-        .iter_mut()
-        .flat_map(|section| &mut section.paragraphs)
-        .zip(roles)
-    {
-        if *role == PaperRole::Reference {
-            for character in &mut paragraph.chars {
-                if *character == HwpChar::Text(marker) {
-                    *character = HwpChar::Text('$');
-                }
-            }
-        }
-    }
+        .collect()
 }
 
 fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i32> {
@@ -1280,10 +1060,7 @@ fn front_values(
 
 #[cfg(test)]
 mod tests {
-    use super::{body_roles, ensure_right_tab_stop, validate_role_styles};
-    use std::collections::BTreeMap;
-    use std::path::Path;
-
+    use super::{body_roles, ensure_right_tab_stop};
     use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
@@ -1350,7 +1127,7 @@ mod tests {
                 evidence: hwp_cli::paper_map::NameEvidence::Name,
             },
         );
-        let roles = body_roles(&document, &map, &[], 0).unwrap();
+        let roles = body_roles(&document, &map, &[]);
         assert!(roles.contains(&PaperRole::Equation), "{roles:?}");
         assert_eq!(
             roles
@@ -1359,61 +1136,6 @@ mod tests {
                 .count(),
             1,
             "inline equations keep their surrounding body role"
-        );
-    }
-
-    #[test]
-    fn reference_role_style_collisions_are_checked_only_when_references_are_generated() {
-        let document = hwp_convert::from_markdown("Body");
-        let mut map = hwp_cli::paper_map::inspect(&document, String::new());
-        let proposal = hwp_cli::paper_map::RoleProposal {
-            style: hwp_cli::paper_map::PaperStyle {
-                id: 0,
-                name: "Body".into(),
-                english_name: "Body".into(),
-                kind: hwp_cli::paper_map::StyleKind::Paragraph,
-                body_paragraphs: 1,
-            },
-            confidence: hwp_cli::paper_map::Confidence::High,
-            evidence: hwp_cli::paper_map::NameEvidence::Name,
-        };
-        map.roles.insert(PaperRole::Body, proposal.clone());
-        map.roles.insert(PaperRole::Reference, proposal.clone());
-
-        assert!(
-            validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), false)
-                .is_ok()
-        );
-        assert!(
-            validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), true)
-                .is_err()
-        );
-
-        let mut heading_map = map.clone();
-        heading_map.roles.clear();
-        heading_map
-            .roles
-            .insert(PaperRole::Heading1, proposal.clone());
-        heading_map
-            .roles
-            .insert(PaperRole::ReferenceHeading, proposal);
-        assert!(
-            validate_role_styles(
-                &heading_map,
-                Path::new("paper-map.json"),
-                &BTreeMap::new(),
-                false,
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_role_styles(
-                &heading_map,
-                Path::new("paper-map.json"),
-                &BTreeMap::new(),
-                true,
-            )
-            .is_err()
         );
     }
 }

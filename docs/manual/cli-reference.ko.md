@@ -687,20 +687,13 @@ ahwp paper inspect journal.hwp -o map.json
 | `--math` | `latex` \| `hwp` |  | 원고 수식 문법 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp) [가능한 값: latex, hwp] |
 | `-o, --output` | `<out>` |  | 작성한 원고 저장 |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
-| `--bib` | `<bib>` |  | BibTeX 또는 CSL-JSON 참고문헌 파일 |
-| `--citation-style` | `numeric` \| `author-year` |  | 인용과 참고문헌 형식 (기본: numeric) [가능한 값: numeric, author-year] |
-| `--korean-rule` | `translation-next-line` \| `korean-and-english` \| `english-then-korean` \| `romanized-author` \| `translated-at-end` |  | 한국어 참고문헌의 번역 표기 방식 [가능한 값: translation-next-line, korean-and-english, english-then-korean, romanized-author, translated-at-end] |
-| `--korean-first` | `true` \| `false` |  | 한국어 참고문헌을 다른 언어보다 먼저 정렬 (기본: 저자-연도 형식에서 사용) [가능한 값: true, false] |
-| `--et-al-after` | `<count>` |  | et al. 앞에 표시할 저자 수 (기본: 6) |
-| `--doi` |  |  | 참고문헌에 DOI 링크 포함 |
-| `--english-only` |  |  | 한국어 자료를 영문 메타데이터로 표시하고 한국어 표기 생략 |
+| `--bib` | `<bib>` |  | 참고문헌 지원 예약 옵션 (#602) |
 | `--report` |  |  | paper-build-report-v1 JSON을 표준 출력에 표시 |
 
 **예시**
 
 ```sh
 ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
-ahwp paper build --template t.hwp --map m.json --from p.md --bib refs.bib --citation-style author-year -o f.hwp
 ```
 
 ## `ahwp paper anonymize`

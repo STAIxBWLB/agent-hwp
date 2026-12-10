@@ -745,20 +745,13 @@ Replace the sample body and populate the mapped journal styles.
 | `--math` | `latex` \| `hwp` |  | Math syntax in manuscript equations; without this flag dollar-delimited text stays literal |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
-| `--bib` | `<bib>` |  | BibTeX (.bib) or CSL-JSON (.json) bibliography |
-| `--citation-style` | `numeric` \| `author-year` |  | Citation and bibliography style (default: numeric) |
-| `--korean-rule` | `translation-next-line` \| `korean-and-english` \| `english-then-korean` \| `romanized-author` \| `translated-at-end` |  | Layout for Korean bibliography entries |
-| `--korean-first` | `true` \| `false` |  | Sort Korean references before other languages (default: true for author-year) |
-| `--et-al-after` | `<count>` |  | Number of authors to show before et al. (default: 6) |
-| `--doi` |  |  | Include DOI links in formatted references |
-| `--english-only` |  |  | Render Korean references from their English metadata and omit the Korean-language suffix |
+| `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |
 | `--report` |  |  | Print the paper-build-report-v1 JSON on stdout |
 
 **Examples**
 
 ```sh
 ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
-ahwp paper build --template t.hwp --map m.json --from p.md --bib refs.bib --citation-style author-year -o f.hwp
 ```
 
 ## `ahwp paper anonymize`

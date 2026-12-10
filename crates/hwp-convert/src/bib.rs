@@ -1,4 +1,4 @@
-//! Bibliography parsing and paper-build citation resolution.
+//! Bibliography parsing, formatting, and Markdown citation resolution.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -124,28 +124,26 @@ pub struct ResolvedBibliography {
 
 #[derive(Debug, Error)]
 pub enum BibliographyError {
-    #[error("BibTeX could not be parsed: {detail}. Correct the BibTeX syntax in `--bib` and retry")]
+    #[error("BibTeX could not be parsed: {detail}. Correct the BibTeX syntax and retry")]
     BibTeXParse { detail: String },
-    #[error(
-        "CSL-JSON could not be parsed: {detail}. Provide a CSL-JSON object or array in `--bib` and retry"
-    )]
+    #[error("CSL-JSON could not be parsed: {detail}. Provide a CSL-JSON object or array and retry")]
     CslJsonParse { detail: String },
     #[error(
         "bibliography entry `{key}` has no usable `id` or citation key. Add a unique `id` and retry"
     )]
     MissingId { key: String },
     #[error(
-        "bibliography citation key `{key}` contains unsupported characters or punctuation placement. Use ASCII letters, digits, `_`, `-`, `:`, and internal `.` only, then retry"
+        "bibliography citation key `{key}` is empty, ends with a period, or contains unsupported characters. Use a nonempty key without whitespace, `]`, or `;`; non-ASCII characters and ASCII letters, digits, `_`, `-`, `:`, `.`, `/`, `#`, `%`, `+`, `?`, or `&` are supported, then retry"
     )]
     UnsupportedCitationKey { key: String },
     #[error("bibliography contains duplicate citation key `{key}`. Rename one entry and retry")]
     DuplicateKey { key: String },
     #[error(
-        "citation key `{key}` is undefined at source line {line}. Add `{key}` to `--bib` or correct the citation"
+        "citation key `{key}` is undefined at source line {line}. Add `{key}` to the bibliography or correct the citation"
     )]
     UndefinedKey { key: String, line: usize },
     #[error(
-        "bibliography entry `{key}` is missing required field `{field}` for this Korean reference rule. Add the field or choose another `--korean-rule`"
+        "bibliography entry `{key}` is missing required field `{field}` for this Korean reference rule. Add the field or select another Korean reference rule"
     )]
     MissingEnglishField { key: String, field: &'static str },
     #[error(
@@ -160,7 +158,7 @@ pub enum BibliographyError {
         "bibliography formatting failed: {detail}. Correct the bibliography metadata or style options and retry"
     )]
     Formatting { detail: String },
-    #[error("`--et-al-after` must be at least 1. Choose a positive author count")]
+    #[error("et_al_after must be at least 1. Choose a positive author count")]
     InvalidEtAlAfter,
 }
 
@@ -252,7 +250,19 @@ fn insert_unique(
 }
 
 fn validate_citation_key(key: &str) -> Result<(), BibliographyError> {
-    if key.is_empty() || key.ends_with('.') || !key.bytes().all(is_key_byte) {
+    if key.is_empty()
+        || key.ends_with('.')
+        || !key.chars().all(|character| {
+            character.is_alphanumeric()
+                || (!character.is_ascii()
+                    && !character.is_whitespace()
+                    && !matches!(character, ']' | ';'))
+                || matches!(
+                    character,
+                    '_' | '-' | ':' | '.' | '/' | '#' | '%' | '+' | '?' | '&'
+                )
+        })
+    {
         return Err(BibliographyError::UnsupportedCitationKey {
             key: key.to_owned(),
         });
@@ -270,15 +280,27 @@ fn from_biblatex_entry(raw: &BibLatexEntry, engine_entry: Entry) -> Bibliography
         .iter()
         .map(|person| person_name(person))
         .collect();
-    let author_sort = author_people
-        .first()
-        .map(|person| person.name.to_lowercase());
+    let author_sort = (!author_people.is_empty()).then(|| {
+        author_people
+            .iter()
+            .map(|person| person_sort_key(person))
+            .collect::<Vec<_>>()
+            .join("\0")
+    });
     let container_title = engine_entry
         .parents()
         .first()
         .and_then(Entry::title)
         .map(|title| title.value.to_string());
     let language = bib_string(raw, "language").or_else(|| bib_string(raw, "langid"));
+    let author_en = bib_names(raw, "author_en");
+    let author_en_sort = (!author_en.is_empty()).then(|| {
+        author_en
+            .iter()
+            .map(|name| author_sort_key(name))
+            .collect::<Vec<_>>()
+            .join("\0")
+    });
     BibliographyEntry {
         key: raw.key.clone(),
         language,
@@ -294,8 +316,8 @@ fn from_biblatex_entry(raw: &BibLatexEntry, engine_entry: Entry) -> Bibliography
         container_en: bib_string(raw, "container_en"),
         authors,
         author_sort,
-        author_en: bib_names(raw, "author_en"),
-        author_en_sort: bib_string(raw, "author_en").as_deref().map(author_sort_key),
+        author_en,
+        author_en_sort,
         author_roman: bib_names(raw, "author_roman"),
         engine_entry,
     }
@@ -477,23 +499,50 @@ fn csl_names(item: &CslJsonItem, field: &str) -> Vec<String> {
 }
 
 fn csl_name_sort_key(item: &CslJsonItem, field: &str) -> Option<String> {
-    let Some(CslJsonValue::Names(names)) = item.0.get(field) else {
+    let names = csl_persons(item, field);
+    if names.is_empty() {
         return None;
-    };
-    names.first().map(|name| match name {
-        CslJsonName::Literal(value) => value.literal.to_lowercase(),
-        CslJsonName::Item(value) => value.family.to_lowercase(),
-    })
+    }
+    Some(
+        names
+            .iter()
+            .map(person_sort_key)
+            .collect::<Vec<_>>()
+            .join("\0"),
+    )
 }
 
 fn author_sort_key(value: &str) -> String {
-    let first = value.split(" and ").next().unwrap_or(value).trim();
-    first
-        .split_once(',')
-        .map(|(family, _)| family.trim())
-        .or_else(|| first.split_whitespace().last())
-        .unwrap_or(first)
-        .to_lowercase()
+    value
+        .split(" and ")
+        .map(|name| {
+            let name = name.trim();
+            let (family, given) = if let Some((family, given)) = name.split_once(',') {
+                (family.trim(), given.trim())
+            } else if let Some((given, family)) = name.rsplit_once(char::is_whitespace) {
+                (family.trim(), given.trim())
+            } else {
+                (name, "")
+            };
+            format!("{} {}", family.to_lowercase(), given.to_lowercase())
+        })
+        .collect::<Vec<_>>()
+        .join("\0")
+}
+
+fn person_sort_key(person: &Person) -> String {
+    [
+        person.name.as_str(),
+        person.prefix.as_deref().unwrap_or_default(),
+        person.given_name.as_deref().unwrap_or_default(),
+        person.suffix.as_deref().unwrap_or_default(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+    .map(str::to_lowercase)
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
@@ -799,6 +848,9 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)
             return None;
         }
         let key = &text[key_start..cursor];
+        if validate_citation_key(key).is_err() {
+            return None;
+        }
         if is_paper_reference_prefix(key) {
             return None;
         }
@@ -834,6 +886,9 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
         return None;
     }
     let key = &text[start + 1..end];
+    if validate_citation_key(key).is_err() {
+        return None;
+    }
     if is_paper_reference_prefix(key) {
         return None;
     }
@@ -841,7 +896,12 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
 }
 
 fn is_key_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.')
+    byte.is_ascii_alphanumeric()
+        || byte >= 0x80
+        || matches!(
+            byte,
+            b'_' | b'-' | b':' | b'.' | b'/' | b'#' | b'%' | b'+' | b'?' | b'&'
+        )
 }
 
 fn is_paper_reference_prefix(key: &str) -> bool {
@@ -1307,21 +1367,66 @@ mod tests {
     }
 
     #[test]
-    fn citation_key_constraints_are_enforced_while_loading() {
-        let bibtex = "@misc{smith/2024, title={A title}, year={2024}}";
-        assert!(matches!(
-            parse_bibliography(bibtex, BibliographyFormat::BibTeX),
-            Err(BibliographyError::UnsupportedCitationKey { key }) if key == "smith/2024"
-        ));
+    fn pandoc_citation_keys_with_slashes_and_unicode_resolve_in_both_formats() {
+        let bibtex = r#"@misc{smith/2024, title={A title}, year={2024}}
+@misc{김2024, title={Korean title}, year={2024}}"#;
+        let from_bibtex = parse_bibliography(bibtex, BibliographyFormat::BibTeX);
+        assert!(
+            from_bibtex.is_ok(),
+            "BibTeX keys with slash and Unicode should load: {:?}",
+            from_bibtex.as_ref().err()
+        );
+        let bibtex_result = resolve_citations(
+            "[@smith/2024; @김2024]",
+            from_bibtex.as_ref().unwrap(),
+            &BibliographyOptions::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(bibtex_result.used_keys, ["smith/2024", "김2024"]);
+        assert_eq!(bibtex_result.markdown, "\\[1, 2\\]");
+        let bibtex_narrative = resolve_citations(
+            "@smith/2024 and @김2024",
+            from_bibtex.as_ref().unwrap(),
+            &BibliographyOptions::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(bibtex_narrative.used_keys, ["smith/2024", "김2024"]);
 
-        for key in ["홍길동2024", "ending-dot."] {
-            let csl_json =
-                format!(r#"[{{"id":"{key}","type":"article-journal","title":"A title"}}]"#);
-            assert!(matches!(
-                parse_bibliography(&csl_json, BibliographyFormat::CslJson),
-                Err(BibliographyError::UnsupportedCitationKey { .. })
-            ));
-        }
+        let csl_json = r#"[
+          {"id":"smith/2024","type":"article-journal","title":"A title","issued":{"date-parts":[[2024]]}},
+          {"id":"김2024","type":"article-journal","title":"Korean title","issued":{"date-parts":[[2024]]}}
+        ]"#;
+        let from_csl_json = parse_bibliography(csl_json, BibliographyFormat::CslJson);
+        assert!(
+            from_csl_json.is_ok(),
+            "CSL-JSON IDs with slash and Unicode should load: {:?}",
+            from_csl_json.as_ref().err()
+        );
+        let csl_result = resolve_citations(
+            "[@smith/2024; @김2024]",
+            from_csl_json.as_ref().unwrap(),
+            &BibliographyOptions::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(csl_result.used_keys, ["smith/2024", "김2024"]);
+        assert_eq!(csl_result.markdown, "\\[1, 2\\]");
+        let csl_narrative = resolve_citations(
+            "@smith/2024 and @김2024",
+            from_csl_json.as_ref().unwrap(),
+            &BibliographyOptions::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(csl_narrative.used_keys, ["smith/2024", "김2024"]);
+
+        let trailing_dot = r#"[{"id":"ending-dot.","type":"article-journal","title":"A title"}]"#;
+        assert!(matches!(
+            parse_bibliography(trailing_dot, BibliographyFormat::CslJson),
+            Err(BibliographyError::UnsupportedCitationKey { .. })
+        ));
     }
 
     #[test]
@@ -1379,8 +1484,13 @@ mod tests {
     fn citations_skip_code_emails_and_paper_cross_reference_prefixes() {
         let bibliography = entries();
         let source = "Mail me at author@example.org. `[@missing]` and @fig:chart; see [@ko; @en].";
-        let result =
-            resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
+        let result = resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0);
+        assert!(
+            result.is_ok(),
+            "citation-like text in code spans must not be resolved: {:?}",
+            result.as_ref().err()
+        );
+        let result = result.unwrap();
         assert!(result.markdown.contains("author@example.org"));
         assert!(result.markdown.contains("`[@missing]`"));
         assert!(result.markdown.contains("@fig:chart"));
@@ -1392,8 +1502,13 @@ mod tests {
     fn citations_skip_fenced_and_indented_code_blocks() {
         let bibliography = entries();
         let source = "```text\n[@missing]\n```\n\n    @missing\n";
-        let result =
-            resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
+        let result = resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0);
+        assert!(
+            result.is_ok(),
+            "citation-like text in code blocks must not be resolved: {:?}",
+            result.as_ref().err()
+        );
+        let result = result.unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
     }
@@ -1402,8 +1517,13 @@ mod tests {
     fn citations_preserve_backslash_escaped_forms() {
         let bibliography = entries();
         let source = r"Literal \@missing and \[@missing].";
-        let result =
-            resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
+        let result = resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0);
+        assert!(
+            result.is_ok(),
+            "escaped citation syntax must stay literal: {:?}",
+            result.as_ref().err()
+        );
+        let result = result.unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
     }
@@ -1440,8 +1560,13 @@ mod tests {
   author_en={Adams, Amy and Baker, Bob}
 }"#,
             BibliographyFormat::BibTeX,
-        )
-        .unwrap();
+        );
+        assert!(
+            entries.is_ok(),
+            "BibTeX sidecar names separated by `and` should parse: {:?}",
+            entries.as_ref().err()
+        );
+        let entries = entries.unwrap();
         assert_eq!(
             entries["ko"].author_roman,
             ["Gil-dong Hong", "Cheol-su Kim"]
@@ -1470,6 +1595,94 @@ mod tests {
             translated[0].text.contains("Bob Baker"),
             "{}",
             translated[0].text
+        );
+    }
+
+    #[test]
+    fn bibtex_sidecar_names_split_uncommaed_and_delimited_people() {
+        let entries = parse_bibliography(
+            r#"@article{ko,
+  author={홍길동 and 김철수}, title={한글 제목}, title_en={Korean Title},
+  language={ko}, year={2024},
+  author_roman={Hong Gil-dong and Kim Cheol-su},
+  author_en={Amy Adams and Bob Baker}
+}"#,
+            BibliographyFormat::BibTeX,
+        );
+        assert!(
+            entries.is_ok(),
+            "BibTeX sidecar names without commas should parse: {:?}",
+            entries.as_ref().err()
+        );
+        let entries = entries.unwrap();
+        assert_eq!(
+            entries["ko"].author_roman,
+            ["Hong Gil-dong", "Kim Cheol-su"]
+        );
+        assert_eq!(entries["ko"].author_en, ["Amy Adams", "Bob Baker"]);
+
+        let romanized = BibliographyOptions {
+            korean_rule: KoreanReferenceRule::RomanizedAuthor,
+            ..BibliographyOptions::default()
+        };
+        let references = render_references(&entries, &["ko".into()], &romanized).unwrap();
+        assert!(references[0].text.contains("Hong Gil-dong [홍길동]"));
+        assert!(references[0].text.contains("Kim Cheol-su [김철수]"));
+    }
+
+    #[test]
+    fn author_year_sort_uses_given_and_secondary_author_names_before_year() {
+        let csl_json = r#"[
+          {"id":"amy-baker-2024","type":"article-journal","title":"Amy and Baker","author":[{"family":"Adams","given":"Amy"},{"family":"Baker","given":"Bob"}],"issued":{"date-parts":[[2024]]}},
+          {"id":"amy-young-2020","type":"article-journal","title":"Amy and Young","author":[{"family":"Adams","given":"Amy"},{"family":"Young","given":"Zoe"}],"issued":{"date-parts":[[2020]]}},
+          {"id":"bob-adams-2019","type":"article-journal","title":"Bob Adams","author":[{"family":"Adams","given":"Bob"}],"issued":{"date-parts":[[2019]]}}
+        ]"#;
+        let entries = parse_bibliography(csl_json, BibliographyFormat::CslJson).unwrap();
+        let options = BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            ..BibliographyOptions::default()
+        };
+        let references = render_references(
+            &entries,
+            &[
+                "amy-baker-2024".into(),
+                "amy-young-2020".into(),
+                "bob-adams-2019".into(),
+            ],
+            &options,
+        )
+        .unwrap();
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.key.as_str())
+                .collect::<Vec<_>>(),
+            ["amy-baker-2024", "amy-young-2020", "bob-adams-2019"]
+        );
+
+        let bibtex = r#"@article{amy-baker-2024,
+  author={Adams, Amy and Baker, Bob}, title={Amy and Baker}, year={2024}}
+@article{amy-young-2020,
+  author={Adams, Amy and Young, Zoe}, title={Amy and Young}, year={2020}}
+@article{bob-adams-2019,
+  author={Adams, Bob}, title={Bob Adams}, year={2019}}"#;
+        let entries = parse_bibliography(bibtex, BibliographyFormat::BibTeX).unwrap();
+        let references = render_references(
+            &entries,
+            &[
+                "amy-baker-2024".into(),
+                "amy-young-2020".into(),
+                "bob-adams-2019".into(),
+            ],
+            &options,
+        )
+        .unwrap();
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.key.as_str())
+                .collect::<Vec<_>>(),
+            ["amy-baker-2024", "amy-young-2020", "bob-adams-2019"]
         );
     }
 
@@ -1617,5 +1830,33 @@ mod tests {
             "narrative citation was parenthesized: {}",
             narrative.markdown
         );
+    }
+
+    #[test]
+    fn author_year_citations_apply_the_et_al_cutoff() {
+        let csl_json = r#"[{"id":"many-authors","type":"article-journal","title":"A title","author":[{"family":"Adams","given":"Amy"},{"family":"Baker","given":"Bob"},{"family":"Clark","given":"Casey"}],"issued":{"date-parts":[[2024]]}}]"#;
+        let bibliography = parse_bibliography(csl_json, BibliographyFormat::CslJson).unwrap();
+        let options = BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            et_al_after: 2,
+            ..BibliographyOptions::default()
+        };
+        for source in ["See [@many-authors].", "Adams et al. cite @many-authors."] {
+            let result = resolve_citations(source, &bibliography, &options, 0).unwrap();
+            assert!(result.markdown.contains("et al."), "{}", result.markdown);
+            assert!(result.markdown.contains("Adams"), "{}", result.markdown);
+            assert!(result.markdown.contains("Baker"), "{}", result.markdown);
+            assert!(!result.markdown.contains("Clark"), "{}", result.markdown);
+        }
+    }
+
+    #[test]
+    fn author_year_reference_year_is_escaped_from_markdown_list_syntax() {
+        let references = [FormattedReference {
+            key: "anonymous-2024".into(),
+            number: None,
+            text: "2024. A title".into(),
+        }];
+        assert_eq!(references_markdown(&references, '$'), "2024\\. A title");
     }
 }

@@ -162,34 +162,6 @@ Table: Results {#tbl:results caption_en="Results"}
 블록 수식은 문단 흐름에 고정되며, 제목이나 목록 안의 수식은 해당 문단에 유지된다. 그림 대체 텍스트 안의
 수식 원문은 두 모드 모두 캡션에 문자 그대로 남고 네이티브 수식으로 변환되지 않는다.
 
-`--bib refs.bib` 또는 `--bib refs.json`을 지정하면 Pandoc 형식 인용을 해석하고 맵에 지정된 참고문헌
-절을 생성한다. `.bib`는 BibTeX, `.json`은 CSL-JSON으로 읽는다. 인용 형식은 `[@key]`,
-`[@first; @second]`, 서술형 `@key`다. 숫자는 최초 인용 순서대로 매기며, 저자-연도 형식은 저자와 연도
-순으로 정렬하고 기본적으로 한국어 자료를 먼저 둔다. 인용 키에는 ASCII 영문자와 숫자, `_`, `-`, `:`와
-키 중간의 `.`를 사용할 수 있지만 마침표로 끝낼 수 없다. 이 외 키는 파일을 읽을 때 거부한다. 생성하려면 맵에
-`reference_heading`과 `reference` 역할이 있어야 한다. 정의하지 않은 키와 필요한 영문 메타데이터가 빠진
-경우 키와 원본 줄 또는 필드명을 표시하고 빌드를 중단한다. 인용하지 않은 항목은 보고만 하고 쓰지 않는다.
-생성한 참고문헌은 맵으로 지정된 양식의 예시 문단을 대체한다. 표시할 참고문헌 내용이 없는 인용 항목은 키를
-표시하고 빌드를 중단한다.
-
-```sh
-ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md --bib refs.bib --citation-style author-year --korean-rule korean-and-english -o paper.hwp
-```
-
-형식 옵션은 다음과 같다.
-
-- `--citation-style numeric|author-year`
-- `--korean-rule translation-next-line|korean-and-english|english-then-korean|romanized-author|translated-at-end`
-- `--korean-first true|false`, `--et-al-after <count>`, `--doi`, `--english-only`
-
-한국어 항목에는 BibTeX의 `language={ko}`, `title_en`, `container_en`, `author_en`, `author_roman`
-필드 또는 같은 이름의 CSL-JSON 속성을 사용할 수 있다. `translated-at-end`는 번역한 한국어 항목 전체를
-영어 항목 뒤로 옮기면서 인용 번호는 최초 인용 순서로 유지한다. `--english-only`를 쓰면 인용된 각 한국어
-자료에 필요한 영문 메타데이터가 있어야 한다.
-
-BibTeX sidecar에서 여러 이름은 `and`로 구분하고 `Adams, Amy`처럼 이름 안의 쉼표는 유지한다. CSL-JSON
-sidecar는 이름 배열을 사용한다.
-
 ## JSON IR로 문서 재생성하기
 
 기존 문서를 편집하지 않고 처음부터 똑같이 신규 생성할 수 있다.

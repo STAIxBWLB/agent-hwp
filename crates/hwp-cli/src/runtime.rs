@@ -244,68 +244,21 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     variant,
                     math,
                     bib,
-                    citation_style,
-                    korean_rule,
-                    korean_first,
-                    et_al_after,
-                    doi,
-                    english_only,
                     report,
                 },
-        } => {
-            let mut bibliography_options = hwp_convert::bib::BibliographyOptions::default();
-            if let Some(style) = citation_style {
-                bibliography_options.style = match style {
-                    hwp_cli::cli::PaperCitationStyleArg::Numeric => {
-                        hwp_convert::bib::CitationStyle::Numeric
-                    }
-                    hwp_cli::cli::PaperCitationStyleArg::AuthorYear => {
-                        hwp_convert::bib::CitationStyle::AuthorYear
-                    }
-                };
-            }
-            if let Some(rule) = korean_rule {
-                bibliography_options.korean_rule = match rule {
-                    hwp_cli::cli::KoreanReferenceRuleArg::TranslationNextLine => {
-                        hwp_convert::bib::KoreanReferenceRule::TranslationNextLine
-                    }
-                    hwp_cli::cli::KoreanReferenceRuleArg::KoreanAndEnglish => {
-                        hwp_convert::bib::KoreanReferenceRule::KoreanAndEnglish
-                    }
-                    hwp_cli::cli::KoreanReferenceRuleArg::EnglishThenKorean => {
-                        hwp_convert::bib::KoreanReferenceRule::EnglishThenKorean
-                    }
-                    hwp_cli::cli::KoreanReferenceRuleArg::RomanizedAuthor => {
-                        hwp_convert::bib::KoreanReferenceRule::RomanizedAuthor
-                    }
-                    hwp_cli::cli::KoreanReferenceRuleArg::TranslatedAtEnd => {
-                        hwp_convert::bib::KoreanReferenceRule::TranslatedAtEnd
-                    }
-                };
-            }
-            if let Some(korean_first) = korean_first {
-                bibliography_options.korean_first = korean_first;
-            }
-            if let Some(et_al_after) = et_al_after {
-                bibliography_options.et_al_after = et_al_after;
-            }
-            bibliography_options.doi = doi;
-            bibliography_options.english_only = english_only;
-            commands::paper_build::run(
-                commands::paper_build::Request {
-                    template: &template,
-                    map: &map,
-                    manuscript: &from,
-                    output: &output,
-                    variant,
-                    math_mode: math.map(hwp_cli::cli::MathDialectArg::canonical),
-                    bibliography: bib.as_deref(),
-                    bibliography_options,
-                    report,
-                },
-                policy,
-            )
-        }
+        } => commands::paper_build::run(
+            commands::paper_build::Request {
+                template: &template,
+                map: &map,
+                manuscript: &from,
+                output: &output,
+                variant,
+                math_mode: math.map(hwp_cli::cli::MathDialectArg::canonical),
+                bibliography: bib.as_deref(),
+                report,
+            },
+            policy,
+        ),
         Cmd::Info {
             file,
             json,

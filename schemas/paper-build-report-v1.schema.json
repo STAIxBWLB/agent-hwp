@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hwp-cli.staix.net/schemas/paper-build-report-v1.schema.json",
   "title": "ahwp paper build report v1",
-  "description": "Role usage, omissions, unused bibliography keys and the page count of a published manuscript.",
+  "description": "Role usage, omissions and the page count of a published manuscript.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -74,12 +74,6 @@
           "inline": { "type": "boolean" }
         }
       }
-    },
-    "unused_bibliography_keys": {
-      "type": "array",
-      "description": "Uncited bibliography keys that were reported and omitted from the generated reference list.",
-      "uniqueItems": true,
-      "items": { "type": "string", "minLength": 1 }
     },
     "page_count": {
       "type": "integer",

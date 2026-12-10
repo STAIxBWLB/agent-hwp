@@ -21,12 +21,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
-- `ahwp paper build --bib` resolves BibTeX and CSL-JSON citations, formats numeric or author-year
-  markers, and writes cited entries with the map's reference styles. CLI options select the Korean
-  entry form, Korean-first ordering, `et al.` cutoff, DOI links and English-only output. Unused keys
-  are reported and omitted; numeric markers retain first-citation numbering when the reference
-  list is sorted. Generated entries replace mapped reference exemplars, and empty cited entries fail
-  with their key ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
+- `hwp-convert` exposes BibTeX and CSL-JSON parsing, Pandoc citation resolution, and numeric or
+  author-year reference formatting, including Korean bilingual rules
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 **Fixed**
 
@@ -37,12 +34,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   equation. Recognized Hancom equation words stay literal in LaTeX expressions even next to
   punctuation or digits. Composite scripted expressions also keep their intended base
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
-- Bibliography builds now leave fenced and indented code blocks unchanged, parse BibTeX sidecar name
-  lists without splitting family/given commas, apply `--et-al-after` to author-year citations, and
-  validate reference-role style collisions only when generated references use those roles. Escaped
-  citations stay literal, author-year entries sort by year after author, and generated references
-  preserve Markdown list and math delimiters as text. Unsupported citation-key characters and
-  malformed CSL-JSON date-parts now fail with a controlled error
+- Bibliography parsing accepts supported Unicode and slash-containing keys, parses BibTeX sidecar
+  name lists, and returns controlled errors for malformed CSL-JSON dates. Citation resolution leaves
+  code and escaped citation-like text unchanged and applies author-year name cutoffs. Author-year
+  sorting compares complete author names before year; Markdown reference text escapes list markers
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]
