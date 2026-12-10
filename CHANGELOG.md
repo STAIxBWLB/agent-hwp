@@ -12,9 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
-- Markdown import now recognizes `$...$` and `$$...$$` as native equation controls. `new --from`
-  keeps Hancom equation script as its default math syntax, while paper build defaults to LaTeX and
-  reports each source/script conversion ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`
+  keeps dollar-delimited text literal without `--math`; `--math hwp` enables Hancom equation script
+  input, while `--math latex` converts the supported LaTeX subset. Paper build defaults to LaTeX
+  and reports each source/script conversion ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 
 **Fixed**
 

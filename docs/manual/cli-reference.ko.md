@@ -225,7 +225,7 @@ ahwp render report.hwp -o report.pdf
 |---|---|---|---|
 | `-o, --output` | `<output>` |  | 출력 HWP/HWPX 경로 |
 | `--from` | `<from>` |  | 입력 markdown/JSON 파일 (생략 시 빈 문서) |
-| `--math` | `latex` \| `hwp` | `hwp` | Markdown 수식 문법 (기본: 기존 입력 동작을 유지하는 hwp) [가능한 값: latex, hwp] [기본값: hwp] |
+| `--math` | `latex` \| `hwp` |  | Markdown 수식 파싱 켜기 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp) [가능한 값: latex, hwp] |
 | `--template` | `<template>` |  | 내장 문서 템플릿을 영문 슬러그 또는 한국어 별칭으로 사용 (--list-templates 참고). 자체 프로필과, 템플릿의 {{슬롯}}을 기본값으로 갖는 네이티브 두문/결문 프레임을 함께 가져온다. --from과는 함께 쓸 수 없고, --preset과 프레임 플래그는 그 기본값을 하나씩 덮어쓴다 |
 | `--list-templates` |  |  | 내장 문서 템플릿(슬러그·한국어 별칭)을 모두 나열하고 종료; -o 불필요 |
 | `--set-meta` | `<set-meta>` |  | 메타데이터 설정 "키=값" (키: title\|author\|subject\|keywords, 반복 가능) |

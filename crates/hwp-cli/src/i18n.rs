@@ -622,7 +622,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     (
         "new",
         "math",
-        "Markdown 수식 문법 (기본: 기존 입력 동작을 유지하는 hwp)",
+        "Markdown 수식 파싱 켜기 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp)",
     ),
     (
         "new",

@@ -207,8 +207,8 @@ pub struct MarkdownImportOptions<'a> {
     /// Table placement for every table the converter emits (#296). `None` keeps today's
     /// behaviour (inline in HWPX, the hwp5 writer's floating fallback in .hwp).
     pub table_placement: Option<TablePlacement>,
-    /// Dialect used for `$..$` and `$$..$$` math events. Existing callers keep HWP script by default.
-    /// Dialect for math-enabled imports; ordinary Markdown imports keep dollar signs as text.
+    /// Dialect for math-enabled Markdown import entry points. Ordinary imports keep dollar signs
+    /// as text because they do not enable math events.
     pub math_mode: MathMode,
 }
 

@@ -153,9 +153,10 @@ Table: Results {#tbl:results caption_en="Results"}
 정의하지 않은 참조가 있으면 라벨과 원본 줄 번호를 출력하고 빌드를 중단한다. 네이티브 자동 번호와
 `%xrf` 필드는 만들지 않는다.
 
-논문 빌드의 수식은 기본으로 LaTeX를 사용하며, Hancom 수식 스크립트 입력에는 `--math hwp`를 지정한다.
-`ahwp new --from`은 이제 `$...$`와 `$$...$$`를 네이티브 수식 개체로 가져오며, 기본 수식 문법은
-Hancom 스크립트다. `--math latex`로 LaTeX를 선택할 수 있다. 지원 부분 문법에는 분수, 루트,
+논문 빌드는 LaTeX 수식을 기본으로 사용하며, Hancom 수식 스크립트 입력에는 `--math hwp`를 지정한다.
+`ahwp new --from`은 `--math latex` 또는 `--math hwp`를 지정하지 않으면 달러 구분 텍스트를 그대로 둔다.
+지원되는 LaTeX 부분 문법을 변환하려면 `--math latex`를, 구분자 안의 내용이 이미 Hancom 수식 스크립트일
+때는 `--math hwp`를 지정한다. 지원 부분 문법에는 분수, 루트,
 위·아래 첨자, 그리스 문자, 기본 연산자,
 악센트, 행렬, cases, 정렬 수식이 포함된다. 지원하지 않는 명령은 명령명과 원본 줄 번호를 표시하고
 실패한다. `paper build --report`에는 원본 LaTeX 수식과 변환된 HWP 스크립트가 기록된다.

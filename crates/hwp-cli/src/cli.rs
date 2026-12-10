@@ -340,9 +340,9 @@ pub enum Cmd {
         /// Input markdown or JSON file (empty document when omitted)
         #[arg(long)]
         from: Option<PathBuf>,
-        /// Math syntax in Markdown equations (default: hwp to preserve existing --from behavior)
-        #[arg(long, value_enum, default_value = "hwp")]
-        math: MathDialectArg,
+        /// Enable math parsing in Markdown (`latex` or `hwp`); without this flag dollar-delimited text stays literal
+        #[arg(long, value_enum)]
+        math: Option<MathDialectArg>,
         /// Use an embedded document template by English slug or Korean alias (see
         /// --list-templates). Brings its own profile and native 두문/결문 frames, whose values
         /// default to the template's own {{slots}}. Mutually exclusive with --from; --preset and

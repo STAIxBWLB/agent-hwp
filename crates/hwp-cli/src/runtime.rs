@@ -535,18 +535,8 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 font_dirs: font_dir,
                 ..options
             };
-            let math_mode = math.canonical();
-            if math_mode == hwp_convert::MathMode::HwpScript {
-                match embedded {
-                    Some(text) => {
-                        commands::new::run_embedded(&output, text, &set_meta, &options, policy)
-                    }
-                    None => {
-                        commands::new::run(&output, from.as_deref(), &set_meta, &options, policy)
-                    }
-                }
-            } else {
-                match embedded {
+            match math.map(hwp_cli::cli::MathDialectArg::canonical) {
+                Some(math_mode) => match embedded {
                     Some(text) => commands::new::run_embedded_with_math_mode(
                         &output, text, &set_meta, &options, math_mode, policy,
                     ),
@@ -558,7 +548,15 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                         math_mode,
                         policy,
                     ),
-                }
+                },
+                None => match embedded {
+                    Some(text) => {
+                        commands::new::run_embedded(&output, text, &set_meta, &options, policy)
+                    }
+                    None => {
+                        commands::new::run(&output, from.as_deref(), &set_meta, &options, policy)
+                    }
+                },
             }
         }
         Cmd::Compose {

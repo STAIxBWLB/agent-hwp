@@ -84,6 +84,30 @@ fn new_latex_flag_writes_native_inline_and_block_equations_to_both_formats() {
 }
 
 #[test]
+fn new_without_math_flag_preserves_currency_dollars_as_literal_text() {
+    let scratch = Scratch::new();
+    let markdown = scratch.path("currency.md");
+    let output = scratch.path("currency.hwpx");
+    std::fs::write(&markdown, "The fee is US$5-$10.\n").unwrap();
+
+    let result = ahwp()
+        .args(["new", "--from"])
+        .arg(&markdown)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "new --from without --math failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let document = hwpx::read_document(&output).unwrap().document;
+    assert!(document.plain_text().contains("US$5-$10."));
+    assert!(equations(&output).is_empty());
+}
+
+#[test]
 fn new_latex_flag_fails_with_unsupported_command_and_source_line() {
     let scratch = Scratch::new();
     let markdown = scratch.path("unsupported.md");
@@ -252,7 +276,7 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
 }
 
 #[test]
-fn new_keeps_hwp_script_as_its_default_dialect() {
+fn new_hwp_flag_keeps_hancom_equation_script() {
     let scratch = Scratch::new();
     let markdown = scratch.path("hwp-script.md");
     std::fs::write(&markdown, "$a over b$").unwrap();
@@ -260,7 +284,7 @@ fn new_keeps_hwp_script_as_its_default_dialect() {
     let result = ahwp()
         .args(["new", "--from"])
         .arg(&markdown)
-        .args(["-o"])
+        .args(["--math", "hwp", "-o"])
         .arg(&output)
         .output()
         .unwrap();

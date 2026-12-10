@@ -553,6 +553,7 @@ impl Parser {
                 }
                 _ => {
                     let start = self.index;
+                    let text_line = self.line();
                     while let Some(next) = self.peek() {
                         if next.is_whitespace()
                             || matches!(next, '\\' | '{' | '}' | '[' | ']' | '^' | '_' | '&')
@@ -564,9 +565,16 @@ impl Parser {
                     if self.index == start {
                         self.index += 1;
                     }
-                    tokens.push(MathToken::Text(
-                        self.chars[start..self.index].iter().collect(),
-                    ));
+                    let text = self.chars[start..self.index].iter().collect::<String>();
+                    if let Some(character) = text.chars().find(|ch| matches!(ch, '#' | '"')) {
+                        let remedy = match character {
+                            '#' => "escape a literal hash as \\#",
+                            '"' => "remove the quote or rewrite it with supported LaTeX notation",
+                            _ => unreachable!(),
+                        };
+                        return Err(self.syntax_at(&character.to_string(), text_line, remedy));
+                    }
+                    tokens.push(MathToken::Text(text));
                 }
             }
         }
@@ -686,7 +694,7 @@ impl Parser {
                     rows.push(std::mem::take(&mut row));
                 }
                 Stop::Environment => {
-                    if !(rows.is_empty() && row.len() == 1 && row[0].is_empty()) {
+                    if !(row.len() == 1 && row[0].is_empty()) {
                         rows.push(row);
                     }
                     break;
@@ -1022,6 +1030,9 @@ mod tests {
                 r"\begin{aligned}x&=1\\y&=2\end{aligned}",
                 "EQALIGN{x &=1 # y &=2}",
             ),
+            (r"\begin{aligned}x&=1\\\end{aligned}", "EQALIGN{x &=1}"),
+            (r"\begin{cases}x&x>0\\\end{cases}", "cases{x & x>0}"),
+            (r"\begin{matrix}a\\\end{matrix}", "matrix{a}"),
         ] {
             assert_eq!(convert(latex), expected, "{latex}");
         }
@@ -1101,6 +1112,28 @@ mod tests {
         assert_eq!(error.source_line, 9);
         assert!(error.to_string().contains("\\unknown"));
         assert!(error.to_string().contains("source line 9"));
+    }
+
+    #[test]
+    fn raw_hancom_control_characters_are_rejected_with_a_remedy_and_source_line() {
+        let hash_error = parse_latex_math("x +\n# y", 4).unwrap_err();
+        assert_eq!(hash_error.command, "#");
+        assert_eq!(hash_error.source_line, 5);
+        assert!(
+            hash_error
+                .to_string()
+                .contains("escape a literal hash as \\#")
+        );
+
+        let quote_error = parse_latex_math("x + \"quoted\"", 7).unwrap_err();
+        assert_eq!(quote_error.command, "\"");
+        assert_eq!(quote_error.source_line, 7);
+        assert!(
+            quote_error
+                .to_string()
+                .contains("rewrite it with supported LaTeX notation")
+        );
+        assert!(parse_latex_math(r"x + \#", 1).is_ok());
     }
 
     #[test]

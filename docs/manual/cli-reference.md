@@ -241,7 +241,7 @@ Create a new document
 |---|---|---|---|
 | `-o, --output` | `<output>` |  | Output HWP/HWPX path (not required with --list-templates) |
 | `--from` | `<from>` |  | Input markdown or JSON file (empty document when omitted) |
-| `--math` | `latex` \| `hwp` | `hwp` | Math syntax in Markdown equations (default: hwp to preserve existing --from behavior) |
+| `--math` | `latex` \| `hwp` |  | Enable math parsing in Markdown (`latex` or `hwp`); without this flag dollar-delimited text stays literal |
 | `--template` | `<template>` |  | Use an embedded document template by English slug or Korean alias (see --list-templates). Brings its own profile and native 두문/결문 frames, whose values default to the template's own {{slots}}. Mutually exclusive with --from; --preset and the frame flags override one template default each |
 | `--list-templates` |  |  | List all embedded document templates (slug and Korean alias) and exit; needs no -o |
 | `--set-meta` | `<set-meta>` |  | Set metadata "key=value" (keys: title\|author\|subject\|keywords; repeatable) |
