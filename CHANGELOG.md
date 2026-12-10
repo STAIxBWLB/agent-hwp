@@ -16,8 +16,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - ahwp 2.5.0 refuses every paper map that 2.6.0 `paper inspect` writes, because it rejects
   unknown paper-map fields and values: the map always carries `caption_en_layout` and
-  `number_by_section`, and may carry `caption_label`, `caption_placement` and
-  `evidence: reviewed`. Run the inspect, build and anonymize steps of one manuscript on the
+  `number_by_section`. A map a person edits may also add `caption_label`, `caption_placement`
+  or `evidence: reviewed`, which 2.5.0 refuses as well. Run the inspect, build and anonymize steps of one manuscript on the
   same version. Maps written by 2.5.0 load unchanged in 2.6.0
   ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600),
   [#801](https://github.com/STAIxBWLB/agent-hwp/issues/801)).
