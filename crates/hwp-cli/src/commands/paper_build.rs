@@ -157,7 +157,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             },
         )
         .map_err(|error| {
-            if error.contains("LaTeX") {
+            if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
                 anyhow::anyhow!(
                     "원고 수식 변환 실패: {error}. 지원하는 LaTeX 수식 부분 문법으로 고치거나 `--math hwp`를 지정하세요. 자세한 문법: docs/manual/authoring.md"
                 )

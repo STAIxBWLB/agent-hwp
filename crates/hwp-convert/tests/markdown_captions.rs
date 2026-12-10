@@ -293,6 +293,26 @@ fn latex_math_imports_native_equations_and_keeps_paper_equation_labels_independe
 }
 
 #[test]
+fn malformed_labeled_display_math_cannot_steal_a_previous_equation_number() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "$$a$$\n\n$$\n\n$$ {#eq:split}\n";
+    let error = hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap_err();
+
+    assert!(error.contains("eq:split"), "{error}");
+    assert!(error.contains("source line 5"), "{error}");
+    assert!(
+        error.contains("complete parsed `$$...$$` display block"),
+        "{error}"
+    );
+}
+
+#[test]
 fn display_math_keeps_markdown_table_cell_boundaries() {
     let markdown = "| left | right |\n| --- | --- |\n| a | b $$x$$ c |\n| $$y$$ | tail |\n";
     let (document, warnings, conversions) =

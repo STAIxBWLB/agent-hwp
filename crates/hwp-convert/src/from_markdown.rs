@@ -25,6 +25,12 @@ use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::frames::FrameFields;
 use crate::math_latex::{MathConversion, MathMode, parse_latex_math, render_hwp_script};
+
+pub const LATEX_MATH_ERROR_PREFIX: &str = "LaTeX math conversion failed:";
+
+pub fn is_latex_math_conversion_error(error: &str) -> bool {
+    error.starts_with(LATEX_MATH_ERROR_PREFIX)
+}
 use crate::official::{self, HeadingNumbering, OfficialPreset, PageMarginOverrides};
 
 /// Number of base para shapes (indexes 0~4) created by default_header. List para shapes are
@@ -429,6 +435,7 @@ fn prepare_paper_markup(
     let mut pending_heading: Option<ParsedHeading> = None;
     let mut pending_paragraph_start = None;
     let mut in_note_definition = false;
+    let mut display_math_ranges = Vec::new();
 
     for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
         match event {
@@ -488,6 +495,7 @@ fn prepare_paper_markup(
                     alt.push_str(&text);
                 }
             }
+            Event::DisplayMath(_) => display_math_ranges.push(range),
             Event::Html(_) | Event::InlineHtml(_) => {
                 opaque_ranges.push(range);
             }
@@ -720,6 +728,16 @@ fn prepare_paper_markup(
             eq_section = section.clone();
             if display_math_count >= 2 {
                 if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                    let source_line = line_index + 1 + options.source_line_offset;
+                    require_parsed_display_math_label(
+                        &display_math_ranges,
+                        &line_starts,
+                        line_index,
+                        &line,
+                        attribute.start,
+                        attribute.id,
+                        source_line,
+                    )?;
                     let number = next_object_number(
                         &mut equation_numbers_by_section,
                         &eq_section,
@@ -731,7 +749,7 @@ fn prepare_paper_markup(
                         "eq",
                         attribute.id,
                         display.clone(),
-                        line_index + 1 + options.source_line_offset,
+                        source_line,
                     )?;
                     line.replace_range(attribute.start..attribute.end, "");
                     equation_number_to_append = Some(display);
@@ -742,6 +760,16 @@ fn prepare_paper_markup(
         } else if eq_open && display_math_count > 0 {
             eq_open = false;
             if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                let source_line = line_index + 1 + options.source_line_offset;
+                require_parsed_display_math_label(
+                    &display_math_ranges,
+                    &line_starts,
+                    line_index,
+                    &line,
+                    attribute.start,
+                    attribute.id,
+                    source_line,
+                )?;
                 let number = next_object_number(
                     &mut equation_numbers_by_section,
                     &eq_section,
@@ -753,7 +781,7 @@ fn prepare_paper_markup(
                     "eq",
                     attribute.id,
                     display.clone(),
-                    line_index + 1 + options.source_line_offset,
+                    source_line,
                 )?;
                 line.replace_range(attribute.start..attribute.end, "");
                 equation_number_to_append = Some(display);
@@ -1061,6 +1089,33 @@ fn equation_number_marker(marker_index: &mut usize, markdown: &str) -> String {
     }
 }
 
+fn require_parsed_display_math_label(
+    display_math_ranges: &[Range<usize>],
+    line_starts: &[usize],
+    line_index: usize,
+    line: &str,
+    attribute_start: usize,
+    label: &str,
+    source_line: usize,
+) -> Result<(), String> {
+    let close_offset = line
+        .get(..attribute_start)
+        .and_then(|before_label| before_label.rfind("$$"))
+        .map(|delimiter| line_starts[line_index] + delimiter);
+    let is_parsed_display_math = close_offset.is_some_and(|close_offset| {
+        display_math_ranges
+            .iter()
+            .any(|range| range.start <= close_offset && range.end >= close_offset)
+    });
+    if is_parsed_display_math {
+        Ok(())
+    } else {
+        Err(format!(
+            "equation label eq:{label} at source line {source_line} does not follow a complete parsed `$$...$$` display block. Put the label after a complete display equation"
+        ))
+    }
+}
+
 fn replace_equation_number_marker(
     document: &mut Document,
     marker: &str,
@@ -1115,8 +1170,11 @@ fn replace_equation_number_marker(
                 })
         })
         .enumerate()
-        .take_while(|(order, _)| *order <= marker_order)
         .filter_map(|(order, (section_index, paragraph_index, paragraph))| {
+            let is_adjacent = order == marker_order || order.checked_add(1) == Some(marker_order);
+            if !is_adjacent {
+                return None;
+            }
             let is_block_equation = paragraph.controls.iter().any(|control| {
                 matches!(control, Control::Generic(generic)
                     if generic.equation.as_ref().is_some_and(|equation| !equation.inline))
@@ -1863,9 +1921,27 @@ fn convert_math_source(
             hwp_script
         }
         Err(error) => {
-            hard_error.get_or_insert_with(|| error.to_string());
+            hard_error.get_or_insert_with(|| format!("{LATEX_MATH_ERROR_PREFIX} {error}"));
             String::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod math_error_tests {
+    use super::{LATEX_MATH_ERROR_PREFIX, is_latex_math_conversion_error};
+
+    #[test]
+    fn latex_remedy_classification_uses_the_dedicated_error_prefix() {
+        assert!(is_latex_math_conversion_error(
+            "LaTeX math conversion failed: unsupported LaTeX command \\unknown at source line 3"
+        ));
+        assert!(!is_latex_math_conversion_error(
+            "image path /tmp/LaTeX/plot.png is outside the manuscript directory"
+        ));
+        assert!(!is_latex_math_conversion_error(
+            LATEX_MATH_ERROR_PREFIX.trim_end_matches(':')
+        ));
     }
 }
 

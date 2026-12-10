@@ -16,6 +16,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   keeps Hancom equation script as its default math syntax, while paper build defaults to LaTeX and
   reports each source/script conversion ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 
+**Fixed**
+
+- LaTeX equation labels now require a parsed display-math block, composite scripted expressions
+  keep their intended base, and text matching Hancom equation keywords stays literal ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+
 ## [2.6.0]
 
 **Compatibility**

@@ -155,6 +155,22 @@ fn render_tokens(tokens: &[MathToken]) -> String {
                 continue;
             }
         }
+        if is_composite_script_base(&tokens[index]) {
+            let script_count = tokens[index + 1..]
+                .iter()
+                .take_while(|token| matches!(token, MathToken::Script { .. }))
+                .count();
+            if script_count > 0 {
+                let mut base = String::new();
+                render_token(&tokens[index], &mut base);
+                append_group_text(&mut output, &base);
+                for script in &tokens[index + 1..index + 1 + script_count] {
+                    render_token(script, &mut output);
+                }
+                index += script_count + 1;
+                continue;
+            }
+        }
         render_token(&tokens[index], &mut output);
         index += 1;
     }
@@ -167,6 +183,9 @@ fn render_token(token: &MathToken, output: &mut String) {
             if !output.chars().last().is_some_and(char::is_whitespace) {
                 output.push(' ');
             }
+        }
+        MathToken::Text(text) if is_hwp_script_reserved_word(text) => {
+            append_literal(output, text);
         }
         MathToken::Text(text) => output.push_str(text),
         MathToken::Command(command) => append_word(output, command),
@@ -210,9 +229,7 @@ fn render_token(token: &MathToken, output: &mut String) {
             append_word(output, "it");
         }
         MathToken::Literal(value) => {
-            output.push('"');
-            output.push_str(value);
-            output.push('"');
+            append_literal(output, value);
         }
         MathToken::Delimiter { command, value } => {
             append_word(output, command);
@@ -251,9 +268,114 @@ fn append_word(output: &mut String, word: &str) {
 }
 
 fn append_group(output: &mut String, tokens: &[MathToken]) {
+    append_group_text(output, &render_tokens(tokens));
+}
+
+fn append_group_text(output: &mut String, text: &str) {
     output.push('{');
-    output.push_str(&render_tokens(tokens));
+    output.push_str(text.trim());
     output.push('}');
+}
+
+fn append_literal(output: &mut String, text: &str) {
+    output.push('"');
+    output.push_str(text);
+    output.push('"');
+}
+
+fn is_composite_script_base(token: &MathToken) -> bool {
+    matches!(
+        token,
+        MathToken::Fraction { .. }
+            | MathToken::Root { .. }
+            | MathToken::Accent { .. }
+            | MathToken::Style { .. }
+            | MathToken::TextStyle { .. }
+            | MathToken::Matrix { .. }
+            | MathToken::Cases(_)
+            | MathToken::Aligned(_)
+    )
+}
+
+fn is_hwp_script_reserved_word(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "over",
+        "atop",
+        "sqrt",
+        "root",
+        "left",
+        "right",
+        "matrix",
+        "pmatrix",
+        "bmatrix",
+        "dmatrix",
+        "cases",
+        "sum",
+        "int",
+        "oint",
+        "dint",
+        "tint",
+        "prod",
+        "union",
+        "inter",
+        "lim",
+        "from",
+        "to",
+        "times",
+        "div",
+        "cdot",
+        "dot",
+        "pm",
+        "mp",
+        "inf",
+        "infinity",
+        "partial",
+        "nabla",
+        "leq",
+        "geq",
+        "neq",
+        "approx",
+        "rightarrow",
+        "leftarrow",
+        "in",
+        "notin",
+        "cdots",
+        "degree",
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "iota",
+        "kappa",
+        "lambda",
+        "mu",
+        "nu",
+        "xi",
+        "pi",
+        "rho",
+        "sigma",
+        "tau",
+        "phi",
+        "chi",
+        "psi",
+        "omega",
+        "varepsilon",
+        "vartheta",
+        "varpi",
+        "varsigma",
+        "varphi",
+        "prod_u",
+        "rm",
+        "it",
+        "bold",
+        "italic",
+        "roman",
+    ];
+    WORDS.iter().any(|word| text.eq_ignore_ascii_case(word))
 }
 
 fn append_rows(output: &mut String, rows: &[Vec<Vec<MathToken>>], aligned: bool) {
@@ -857,6 +979,19 @@ mod tests {
                 r"\begin{aligned}x&=1\\y&=2\end{aligned}",
                 "EQALIGN{x &=1 # y &=2}",
             ),
+        ] {
+            assert_eq!(convert(latex), expected, "{latex}");
+        }
+    }
+
+    #[test]
+    fn composite_bases_are_grouped_before_scripts_and_keyword_text_is_quoted() {
+        for (latex, expected) in [
+            (r"\frac{a}{b}^2", "{{a} over {b}}^{2}"),
+            (r"\sqrt{x}^2", "{sqrt {x}}^{2}"),
+            (r"\hat{x}^2", "{hat {x}}^{2}"),
+            (r"\mathrm{x}^2", "{rm {x} it}^{2}"),
+            (r"V_{in} + R_{to}", "V_{\"in\"} + R_{\"to\"}"),
         ] {
             assert_eq!(convert(latex), expected, "{latex}");
         }
