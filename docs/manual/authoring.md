@@ -175,6 +175,28 @@ expression and emitted HWP script. Display equations use anchored placement; equ
 or list item stay in that paragraph. Math source in figure alt text remains literal caption text in
 both math modes; it is not emitted as a native equation.
 
+Add `--bib refs.bib` or `--bib refs.json` to resolve Pandoc-style citations and generate the mapped
+reference section. `.bib` selects BibTeX; `.json` selects CSL-JSON. The accepted citation forms are
+`[@key]`, `[@first; @second]` and narrative `@key`. Citation numbers follow first-citation order;
+author-year references sort by author, with Korean entries first by default. A generated list needs
+the map's `reference_heading` and `reference` roles. Undefined keys and missing English metadata
+stop the build with the key and source line or field; uncited entries are reported and omitted.
+
+```sh
+ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md --bib refs.bib --citation-style author-year --korean-rule korean-and-english -o paper.hwp
+```
+
+The style flags are:
+
+- `--citation-style numeric|author-year`
+- `--korean-rule translation-next-line|korean-and-english|english-then-korean|romanized-author|translated-at-end`
+- `--korean-first true|false`, `--et-al-after <count>`, `--doi` and `--english-only`
+
+Korean entries use the BibTeX fields `language={ko}`, `title_en`, `container_en`, `author_en` and
+`author_roman`, or the same names as CSL-JSON properties. The translated-at-end form sorts the
+complete translated Korean entry after English entries while retaining citation-order numbers. With
+`--english-only`, each cited Korean entry needs the English fields required by its metadata.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.

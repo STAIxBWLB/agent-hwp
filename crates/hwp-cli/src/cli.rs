@@ -1034,7 +1034,7 @@ pub enum PaperCmd {
     /// Replace the sample body and populate the mapped journal styles.
     #[command(
         override_usage = "ahwp paper build --template <t> --map <m> --from <md> -o <out> [options]",
-        after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp"
+        after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp\n  ahwp paper build --template t.hwp --map m.json --from p.md --bib refs.bib --citation-style author-year -o f.hwp"
     )]
     Build {
         /// HWP or HWPX journal template
@@ -1055,9 +1055,27 @@ pub enum PaperCmd {
         /// Build a review or final copy
         #[arg(long, value_enum, default_value = "final")]
         variant: PaperVariant,
-        /// Reserved for bibliography support (#602)
+        /// BibTeX (.bib) or CSL-JSON (.json) bibliography
         #[arg(long)]
         bib: Option<PathBuf>,
+        /// Citation and bibliography style (default: numeric)
+        #[arg(long, value_enum, requires = "bib")]
+        citation_style: Option<PaperCitationStyleArg>,
+        /// Layout for Korean bibliography entries
+        #[arg(long, value_enum, requires = "bib")]
+        korean_rule: Option<KoreanReferenceRuleArg>,
+        /// Sort Korean references before other languages (default: true for author-year)
+        #[arg(long, value_parser = clap::value_parser!(bool), requires = "bib")]
+        korean_first: Option<bool>,
+        /// Number of authors to show before et al. (default: 6)
+        #[arg(long, value_name = "count", requires = "bib")]
+        et_al_after: Option<usize>,
+        /// Include DOI links in formatted references
+        #[arg(long, requires = "bib")]
+        doi: bool,
+        /// Render Korean references from their English metadata and omit the Korean-language suffix
+        #[arg(long, requires = "bib")]
+        english_only: bool,
         /// Print the paper-build-report-v1 JSON on stdout
         #[arg(long)]
         report: bool,
@@ -1187,6 +1205,23 @@ pub enum TablePlacementArg {
 pub enum MathDialectArg {
     Latex,
     Hwp,
+}
+
+/// Citation family used by paper-build bibliography formatting.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PaperCitationStyleArg {
+    Numeric,
+    AuthorYear,
+}
+
+/// Bilingual rendering for Korean bibliography entries.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KoreanReferenceRuleArg {
+    TranslationNextLine,
+    KoreanAndEnglish,
+    EnglishThenKorean,
+    RomanizedAuthor,
+    TranslatedAtEnd,
 }
 
 impl MathDialectArg {

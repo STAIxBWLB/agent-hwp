@@ -21,6 +21,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- `ahwp paper build --bib` resolves BibTeX and CSL-JSON citations, formats numeric or author-year
+  markers, and writes cited entries with the map's reference styles. CLI options select the Korean
+  entry form, Korean-first ordering, `et al.` cutoff, DOI links and English-only output. Unused keys
+  are reported and omitted; numeric markers retain first-citation numbering when the reference
+  list is sorted ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 **Fixed**
 

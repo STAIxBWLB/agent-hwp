@@ -317,6 +317,168 @@ fn paper_build_resolves_cross_reference_inside_math_source_without_math() {
 }
 
 #[test]
+fn paper_build_resolves_bibliography_and_keeps_numeric_order_in_step_after_reordering() {
+    let prefix = "ahwp-paper-bibliography-order";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.bib");
+    std::fs::write(
+        &bibliography,
+        r#"@article{first, author={Adams, Amy}, title={First Title}, journal={Journal}, year={2021}}
+@article{second, author={Baker, Bob}, title={Second Title}, journal={Journal}, year={2022}}
+@article{unused, author={Unused, Author}, title={Unused Title}, journal={Journal}, year={2020}}
+"#,
+    )
+    .unwrap();
+
+    let builds = [
+        (
+            "first-order",
+            "See [@first], then [@second].",
+            "First Title",
+            "Second Title",
+        ),
+        (
+            "reordered",
+            "See [@second], then [@first].",
+            "Second Title",
+            "First Title",
+        ),
+    ];
+    for (tag, body, first_reference, second_reference) in builds {
+        let manuscript = temp_path::TempPath::new(prefix, &format!("{tag}.md"));
+        std::fs::write(
+            &manuscript,
+            format!("---\ntitle: Citation test\nauthors:\n  - name: Test Author\n---\n{body}\n"),
+        )
+        .unwrap();
+        let output = temp_path::TempPath::new(prefix, &format!("{tag}.hwp"));
+        let run = build_paper_with_bibliography(
+            &template,
+            &map,
+            &manuscript,
+            &bibliography,
+            &output,
+            &["--report"],
+        );
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["roles_used"]["reference_heading"], 1);
+        assert_eq!(report["roles_used"]["reference"], 2);
+        assert_eq!(
+            report["unused_bibliography_keys"],
+            serde_json::json!(["unused"])
+        );
+
+        let text = hwp5::read_document(&output).unwrap().document.plain_text();
+        assert!(text.contains("See [1], then [2]."), "{text}");
+        let first = text.find(first_reference).unwrap();
+        let second = text.find(second_reference).unwrap();
+        assert!(
+            first < second,
+            "reference order does not match citation order: {text}"
+        );
+        assert!(text.contains("[1]"), "{text}");
+        assert!(text.contains("[2]"), "{text}");
+        assert!(
+            !text.contains("Unused Title"),
+            "uncited references must be omitted: {text}"
+        );
+    }
+}
+
+#[test]
+fn paper_build_accepts_csl_json_bibliography_input() {
+    let prefix = "ahwp-paper-bibliography-csl-json";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.json");
+    std::fs::write(
+        &bibliography,
+        r#"[{"id":"csl-key","type":"article-journal","title":"CSL JSON Title","author":[{"family":"Lee","given":"Min"}],"container-title":"CSL Journal","issued":{"date-parts":[[2025]]}}]"#,
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: CSL-JSON citation\n---\nSee [@csl-key].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run =
+        build_paper_with_bibliography(&template, &map, &manuscript, &bibliography, &output, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let text = hwp5::read_document(&output).unwrap().document.plain_text();
+    assert!(text.contains("See [1]."), "{text}");
+    assert!(text.contains("CSL JSON Title"), "{text}");
+}
+
+#[test]
+fn paper_build_reports_undefined_bibliography_key_and_source_line() {
+    let prefix = "ahwp-paper-bibliography-undefined";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{known, author={Adams, Amy}, title={Known}, year={2024}}\n",
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Missing citation\nauthors:\n  - name: Test Author\n---\nFirst paragraph.\n\nSee [@missing].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run =
+        build_paper_with_bibliography(&template, &map, &manuscript, &bibliography, &output, &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("missing"), "{stderr}");
+    assert!(stderr.contains("source line 8"), "{stderr}");
+    assert!(stderr.contains("--bib"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn paper_build_names_required_english_metadata_field_and_entry_key() {
+    let prefix = "ahwp-paper-bibliography-missing-en";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{kor, author={홍길동}, title={한국어 제목}, title_en={Korean Title}, journal={학술지}, language={ko}, year={2024}}\n",
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Korean citation\n---\nSee [@kor].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_paper_with_bibliography(
+        &template,
+        &map,
+        &manuscript,
+        &bibliography,
+        &output,
+        &["--korean-rule", "translated-at-end"],
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("kor"), "{stderr}");
+    assert!(stderr.contains("container_en"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
 fn paper_inspect_maps_journal_styles_and_binds_both_outputs() {
     let input = temp_path::TempPath::new("ahwp-paper", "journal.hwp");
     let output = temp_path::TempPath::new("ahwp-paper", "map.json");
@@ -2668,6 +2830,30 @@ fn build_paper_with_math(
         command.args(["--variant", "final"]);
     }
     command.arg("-o").arg(output).output().unwrap()
+}
+
+fn build_paper_with_bibliography(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    bibliography: &Path,
+    output: &Path,
+    extra_args: &[&str],
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(manuscript)
+        .arg("--bib")
+        .arg(bibliography)
+        .args(extra_args)
+        .args(["--variant", "final", "-o"])
+        .arg(output)
+        .output()
+        .unwrap()
 }
 
 #[test]

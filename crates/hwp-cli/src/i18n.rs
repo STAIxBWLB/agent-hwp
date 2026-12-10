@@ -346,7 +346,29 @@ pub const KO: &[(&str, &str, &str)] = &[
     ),
     ("build", "output", "작성한 원고 저장"),
     ("build", "variant", "심사용 또는 최종 원고 선택"),
-    ("build", "bib", "참고문헌 지원 예약 옵션 (#602)"),
+    ("build", "bib", "BibTeX 또는 CSL-JSON 참고문헌 파일"),
+    (
+        "build",
+        "citation_style",
+        "인용과 참고문헌 형식 (기본: numeric)",
+    ),
+    ("build", "korean_rule", "한국어 참고문헌의 번역 표기 방식"),
+    (
+        "build",
+        "korean_first",
+        "한국어 참고문헌을 다른 언어보다 먼저 정렬 (기본: 저자-연도 형식에서 사용)",
+    ),
+    (
+        "build",
+        "et_al_after",
+        "et al. 앞에 표시할 저자 수 (기본: 6)",
+    ),
+    ("build", "doi", "참고문헌에 DOI 링크 포함"),
+    (
+        "build",
+        "english_only",
+        "한국어 자료를 영문 메타데이터로 표시하고 한국어 표기 생략",
+    ),
     (
         "build",
         "report",
