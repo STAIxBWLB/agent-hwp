@@ -36,9 +36,9 @@
 # binary, which AgentCore rejects. Override only to test another architecture.
 ARG HWP_PLATFORM=linux/arm64
 
-ARG HWP_VERSION=v2.4.0
+ARG HWP_VERSION=v2.6.0
 ARG HWP_TARGET=aarch64-unknown-linux-gnu
-ARG HWP_SHA256=abe75bd0914b48d02b1636f227a301b6a74f31d98d3ead6545829a24f5845a98
+ARG HWP_SHA256=54a1c9a707d103745a47ea9fc7c602cbf4aec1e3f6b083b4b77ab42dc795f58e
 
 # Fetch stage. ADD downloads over the builder's own network stack, so no curl and
 # no CA bundle are ever installed; keeping it in a discarded stage also keeps the
