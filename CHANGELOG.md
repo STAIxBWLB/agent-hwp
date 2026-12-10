@@ -27,6 +27,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Bibliography rendering now rejects used keys missing from parsed entries, citation scanning
+  respects event-local escaped brackets and backslash parity, and malformed CSL-JSON `issued`
+  values return a controlled error ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - Paper equation labels now attach to their own display blocks, non-math Markdown imports preserve
   dollar-delimited text, paper pre-passes follow the selected math mode, and figure captions retain
   math source from image alt text with or without `--math`. References inside dollar-delimited text

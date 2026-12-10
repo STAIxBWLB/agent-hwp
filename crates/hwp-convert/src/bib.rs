@@ -143,6 +143,10 @@ pub enum BibliographyError {
     )]
     UndefinedKey { key: String, line: usize },
     #[error(
+        "used bibliography key `{key}` is missing from the parsed entries. Add the entry or correct the key, then retry"
+    )]
+    UnknownUsedKey { key: String },
+    #[error(
         "bibliography entry `{key}` is missing required field `{field}` for this Korean reference rule. Add the field or select another Korean reference rule"
     )]
     MissingEnglishField { key: String, field: &'static str },
@@ -576,8 +580,14 @@ fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
 }
 
 fn csl_date(item: &CslJsonItem, field: &str, key: &str) -> Result<Option<Date>, BibliographyError> {
-    let Some(CslJsonValue::Date(date)) = item.0.get(field) else {
+    let Some(value) = item.0.get(field) else {
         return Ok(None);
+    };
+    let CslJsonValue::Date(date) = value else {
+        return Err(BibliographyError::InvalidEntry {
+            key: key.to_owned(),
+            detail: format!("CSL-JSON field `{field}` must be a date object"),
+        });
     };
     let fixed = checked_fixed_csl_date(key, field, date)?;
     let date = fixed.start;
@@ -754,7 +764,7 @@ fn citation_event_range(markdown: &str, event_range: Range<usize>) -> Range<usiz
         && event_range.end < bytes.len()
         && bytes[event_range.start - 1] == b'['
         && bytes[event_range.end] == b']'
-        && (event_range.start < 2 || bytes[event_range.start - 2] != b'\\')
+        && !is_backslash_escaped(markdown, event_range.start - 1)
     {
         event_range.start - 1..event_range.end + 1
     } else {
@@ -771,11 +781,23 @@ fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
     (offset.min(bytes.len()) - start) % 2 == 1
 }
 
-fn is_inside_escaped_bracket(markdown: &str, offset: usize) -> bool {
-    let Some(open) = markdown[..offset.min(markdown.len())].rfind('[') else {
+fn is_inside_escaped_bracket(markdown: &str, event_start: usize, offset: usize) -> bool {
+    let end = offset.min(markdown.len());
+    let bytes = markdown.as_bytes();
+    // Pulldown-cmark's Text range for an escaped link can start just after its opening `\[`.
+    // Include that opener, but never scan preceding text events or paragraphs.
+    let start = if event_start > 0
+        && bytes.get(event_start - 1) == Some(&b'[')
+        && is_backslash_escaped(markdown, event_start - 1)
+    {
+        event_start - 1
+    } else {
+        event_start
+    };
+    let Some(open) = markdown[start..end].rfind('[').map(|index| start + index) else {
         return false;
     };
-    let close = markdown[..offset.min(markdown.len())].rfind(']');
+    let close = markdown[start..end].rfind(']').map(|index| start + index);
     close.is_none_or(|close| open > close) && is_backslash_escaped(markdown, open)
 }
 
@@ -816,7 +838,7 @@ fn citation_tokens(
         }
         if bytes[index] == b'@'
             && !is_backslash_escaped(markdown, source_start + index)
-            && !is_inside_escaped_bracket(markdown, source_start + index)
+            && !is_inside_escaped_bracket(markdown, source_start, source_start + index)
             && let Some((end, key)) = parse_narrative_citation(text, index)
         {
             found.push((index..end, vec![key], true));
@@ -936,8 +958,12 @@ pub fn render_references(
         .collect::<BTreeMap<_, _>>();
     let mut ordered = used_keys
         .iter()
-        .filter_map(|key| entries.get(key))
-        .collect::<Vec<_>>();
+        .map(|key| {
+            entries
+                .get(key)
+                .ok_or_else(|| BibliographyError::UnknownUsedKey { key: key.clone() })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let translate_to_end = options.korean_rule == KoreanReferenceRule::TranslatedAtEnd;
     if options.style == CitationStyle::AuthorYear || translate_to_end {
         ordered.sort_by(|left, right| {
@@ -1457,6 +1483,16 @@ mod tests {
                 "date-parts {date_parts} did not return a controlled error"
             );
         }
+
+        let json = r#"[{"id":"malformed-issued","type":"article-journal","title":"A title","issued":"not-a-date"}]"#;
+        assert!(
+            matches!(
+                parse_bibliography(json, BibliographyFormat::CslJson),
+                Err(BibliographyError::InvalidEntry { key, detail })
+                    if key == "malformed-issued" && detail.contains("issued")
+            ),
+            "a present `issued` value with the wrong type must return a controlled error"
+        );
     }
 
     #[test]
@@ -1526,6 +1562,29 @@ mod tests {
         let result = result.unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn escaped_bracket_in_prior_paragraph_does_not_suppress_later_citation() {
+        let source = "\\[literal bracket\n\nSee @en.";
+        let result =
+            resolve_citations(source, &entries(), &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(result.used_keys, ["en"]);
+        assert!(
+            result
+                .markdown
+                .contains("\\[literal bracket\n\nSee Adams, Amy [1]."),
+            "the escaped bracket and later narrative citation should both survive: {}",
+            result.markdown
+        );
+    }
+
+    #[test]
+    fn bracketed_citations_handle_even_backslashes_before_the_opening_bracket() {
+        let result =
+            resolve_citations(r"\\[@en]", &entries(), &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(result.used_keys, ["en"]);
+        assert_eq!(result.markdown, r"\\\[1\]");
     }
 
     #[test]
@@ -1709,6 +1768,25 @@ mod tests {
         assert!(
             matches!(error, BibliographyError::UndefinedKey { key, line: 6 } if key == "missing")
         );
+    }
+
+    #[test]
+    fn render_references_rejects_used_keys_missing_from_entries() {
+        let bibliography = entries();
+        for used_keys in [
+            &["missing".to_owned()][..],
+            &["en".to_owned(), "missing".to_owned()][..],
+        ] {
+            let result =
+                render_references(&bibliography, used_keys, &BibliographyOptions::default());
+            assert!(
+                result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.to_string().contains("missing")),
+                "used key absent from entries must return a controlled error: {result:?}"
+            );
+        }
     }
 
     #[test]
