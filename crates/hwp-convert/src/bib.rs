@@ -436,16 +436,14 @@ fn csl_names(item: &CslJsonItem, field: &str) -> Vec<String> {
     };
     names
         .iter()
-        .filter_map(|name| match name {
-            CslJsonName::Literal(value) => Some(value.literal.trim().to_owned()),
+        .map(|name| match name {
+            CslJsonName::Literal(value) => value.literal.trim().to_owned(),
             CslJsonName::Item(value) => {
                 let given = value.given.as_deref().unwrap_or_default();
                 let particle = value.non_dropping_particle.as_deref().unwrap_or_default();
-                Some(
-                    format!("{given} {particle} {}", value.family)
-                        .trim()
-                        .to_owned(),
-                )
+                format!("{given} {particle} {}", value.family)
+                    .trim()
+                    .to_owned()
             }
         })
         .filter(|name| !name.is_empty())
@@ -478,16 +476,16 @@ fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
     };
     names
         .iter()
-        .filter_map(|name| match name {
-            CslJsonName::Literal(value) => Some(Person {
+        .map(|name| match name {
+            CslJsonName::Literal(value) => Person {
                 name: value.literal.clone(),
                 given_name: None,
                 prefix: None,
                 suffix: None,
                 comma_suffix: false,
                 alias: None,
-            }),
-            CslJsonName::Item(value) => Some(Person {
+            },
+            CslJsonName::Item(value) => Person {
                 name: value.family.clone(),
                 given_name: value.given.clone(),
                 prefix: value
@@ -497,7 +495,7 @@ fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
                 suffix: value.suffix.clone(),
                 comma_suffix: value.comma_suffix.unwrap_or_default(),
                 alias: None,
-            }),
+            },
         })
         .collect()
 }
@@ -977,10 +975,10 @@ fn adapted_entry(
     Ok(entry)
 }
 
-fn required_english<'a>(
+fn required_english(
     record: &BibliographyEntry,
     field: &'static str,
-    value: Option<&'a str>,
+    value: Option<&str>,
 ) -> Result<String, BibliographyError> {
     value
         .filter(|value| !value.trim().is_empty())
