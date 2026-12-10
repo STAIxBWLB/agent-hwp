@@ -8,7 +8,7 @@ mod hwp3_support;
 use std::path::Path;
 use std::process::Command;
 
-use hwp_cli::paper_map::{self, Confidence, PaperMap, PaperRole};
+use hwp_cli::paper_map::{self, Confidence, NameEvidence, PaperMap, PaperRole};
 use hwp_cli::template_spec::sha256_hex;
 use hwp_model::{ColumnDef, Control, Document, GenericControl, HwpChar, Paragraph, ParagraphList};
 use serde_json::Value;
@@ -195,6 +195,52 @@ fn paper_inspect_maps_journal_styles_and_binds_both_outputs() {
             .unwrap()
             .is_valid(&invalid)
     );
+}
+
+#[test]
+fn paper_map_reviewed_evidence_is_validated_without_changing_inspect_output() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let inspected = run_inspect(&template, None);
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let inspected_json: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    let inspected_map: PaperMap = serde_json::from_value(inspected_json.clone()).unwrap();
+    assert!(
+        inspected_map
+            .roles
+            .values()
+            .all(|role| role.evidence != NameEvidence::Reviewed)
+    );
+    assert!(!inspected_json.to_string().contains("reviewed"));
+
+    let mut reviewed_value = inspected_json.clone();
+    reviewed_value["roles"]["body"]["evidence"] = Value::String("reviewed".to_owned());
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../schemas/paper-map-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(
+        validator.is_valid(&reviewed_value),
+        "{:?}",
+        validator.iter_errors(&reviewed_value).collect::<Vec<_>>()
+    );
+    let reviewed_map: PaperMap = serde_json::from_value(reviewed_value.clone()).unwrap();
+    assert_eq!(
+        reviewed_map.roles[&PaperRole::Body].confidence,
+        Confidence::High
+    );
+    assert_eq!(
+        reviewed_map.roles[&PaperRole::Body].evidence,
+        NameEvidence::Reviewed
+    );
+
+    let mut unknown_value = reviewed_value;
+    unknown_value["roles"]["body"]["evidence"] = Value::String("made_up".to_owned());
+    assert!(!validator.is_valid(&unknown_value));
+    assert!(serde_json::from_value::<PaperMap>(unknown_value).is_err());
 }
 
 #[test]
@@ -747,6 +793,33 @@ fn anonymize_inputs(tag: &str) -> (temp_path::TempPath, temp_path::TempPath) {
         String::from_utf8_lossy(&inspected.stderr)
     );
     (input, map)
+}
+
+#[test]
+fn paper_anonymize_accepts_a_person_reviewed_map_role() {
+    let (input, map) = anonymize_inputs("reviewed-evidence");
+    let mut map_json: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+    map_json["roles"]["author"]["confidence"] = Value::String("high".to_owned());
+    map_json["roles"]["author"]["evidence"] = Value::String("reviewed".to_owned());
+    std::fs::write(&map, serde_json::to_vec_pretty(&map_json).unwrap()).unwrap();
+
+    let output = run_anonymize(&[
+        input.as_os_str(),
+        "--map".as_ref(),
+        map.as_os_str(),
+        "--names".as_ref(),
+        ANON_NAMES.as_ref(),
+        "--json".as_ref(),
+    ]);
+    let report = report_of(&output);
+    assert_report_schema(&report);
+    assert_eq!(output.status.code(), Some(1), "{report:#}");
+    assert_eq!(report["unresolved_roles"], serde_json::json!([]));
+    assert!(
+        kinds(&report)
+            .iter()
+            .any(|kind| kind == "role_paragraph:author")
+    );
 }
 
 fn report_of(output: &std::process::Output) -> Value {
@@ -2354,6 +2427,47 @@ fn build_final_paper(
         .arg(output)
         .output()
         .unwrap()
+}
+
+#[test]
+fn paper_build_treats_reviewed_evidence_like_name_evidence() {
+    let (template, map_path, manuscript, name_output, mut name_map) = journal_build_fixture(
+        "reviewed-evidence",
+        "---\ntitle: Paper\n---\nA reviewed role map should build this text.\n",
+    );
+    name_map.roles.get_mut(&PaperRole::Body).unwrap().evidence = NameEvidence::Name;
+    std::fs::write(&map_path, serde_json::to_vec_pretty(&name_map).unwrap()).unwrap();
+    let name_run = build_final_paper(&template, &map_path, &manuscript, &name_output);
+    assert!(
+        name_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&name_run.stderr)
+    );
+
+    let mut reviewed_map = name_map;
+    reviewed_map
+        .roles
+        .get_mut(&PaperRole::Body)
+        .unwrap()
+        .evidence = NameEvidence::Reviewed;
+    let reviewed_path = temp_path::TempPath::new("ahwp-paper-followups", "reviewed-map.json");
+    std::fs::write(
+        &reviewed_path,
+        serde_json::to_vec_pretty(&reviewed_map).unwrap(),
+    )
+    .unwrap();
+    let reviewed_output = temp_path::TempPath::new("ahwp-paper-followups", "reviewed.hwp");
+    let reviewed_run = build_final_paper(&template, &reviewed_path, &manuscript, &reviewed_output);
+    assert!(
+        reviewed_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reviewed_run.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&reviewed_output).unwrap(),
+        std::fs::read(&name_output).unwrap(),
+        "reviewed evidence must leave the generated document unchanged"
+    );
 }
 
 #[test]

@@ -12,6 +12,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- paper-map-v1 role evidence accepts `reviewed` for person-set or confirmed roles. Inspect does not
+  emit it, and the map stores no reviewer identity or date
+  ([#801](https://github.com/STAIxBWLB/agent-hwp/issues/801)).
 - Paper builds write native figure and table captions, resolve `@fig:`, `@tbl:`, `@eq:` and `@sec:`
   references with actionable source-line errors for unknown and duplicate labels, and put
   right-aligned equation numbers in equation paragraphs. document-spec-v1 adds optional `caption`,

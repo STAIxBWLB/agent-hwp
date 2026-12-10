@@ -140,6 +140,9 @@ syntax (used by `fill`, `slots` and the template tools).
 - `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--report]`
   — build from a template and its exact paper map. Review omits identifying front matter.
   `--report` prints `paper-build-report-v1`.
+  To set a role, copy its style from this map's `unmapped` list into the `roles` object; to confirm a
+  proposal, keep that role's style. In either case use `confidence: high` and `evidence: reviewed`.
+  The map does not record who reviewed it or when.
 - `ahwp paper anonymize {file} [--map {paper-map.json}] [--names {a,b}] [--from {paper.md}] [-o {review.hwp}] [--json]`
   — blind-review check (`anonymize-report-v1`): summary, history, mapped author/affiliation/
   acknowledgement/bio paragraphs, supplied names, emails and ORCIDs, captions it cannot edit, the
