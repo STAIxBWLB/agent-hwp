@@ -2839,9 +2839,12 @@ impl Builder {
 
     /// Adds a native equation control to the current paragraph.
     fn push_equation(&mut self, script: &str, inline: bool) {
-        // A table cell is collected from its paragraph list. Keeping display math in the current
-        // paragraph preserves its cell boundary and avoids turning one cell into several columns.
-        let block_paragraph = !inline && self.table.is_none();
+        // A top-level display equation gets its own paragraph. Inside a table cell, heading, or
+        // list item, keep it with the surrounding content so it cannot split the enclosing block.
+        let block_paragraph = !inline
+            && self.table.is_none()
+            && self.heading.is_none()
+            && !self.list_stack.iter().any(|frame| frame.item_open);
         if block_paragraph {
             self.flush_paragraph();
         }
@@ -2865,6 +2868,13 @@ impl Builder {
                 width: 0,
                 height: 0,
                 inline,
+                placement: (!inline).then_some(hwp_model::GsoPlacement {
+                    treat_as_char: true,
+                    flow_with_text: true,
+                    vert_rel_to: 2,
+                    horz_rel_to: 3,
+                    ..Default::default()
+                }),
                 ..Equation::authored()
             })),
             column_def: None,

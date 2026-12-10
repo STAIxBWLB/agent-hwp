@@ -428,6 +428,70 @@ fn math_in_image_alt_stays_text_and_heading_numbers_precede_math() {
 }
 
 #[test]
+fn display_math_stays_anchored_without_splitting_headings_or_list_items() {
+    let markdown = "# Heading before $$x = 1$$ after\n\n1. Solve $$y = 2$$ for y\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                math_mode: hwp_convert::MathMode::HwpScript,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        conversions.is_empty(),
+        "HWP script mode does not convert scripts"
+    );
+    let equation_paragraphs = document.sections[0]
+        .paragraphs
+        .iter()
+        .filter_map(|paragraph| {
+            paragraph.controls.iter().find_map(|control| match control {
+                Control::Generic(generic) => generic
+                    .equation
+                    .as_deref()
+                    .map(|equation| (paragraph, equation)),
+                _ => None,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(equation_paragraphs.len(), 2);
+
+    for (paragraph, equation, before, after) in [
+        (
+            equation_paragraphs[0].0,
+            equation_paragraphs[0].1,
+            "Heading before",
+            "after",
+        ),
+        (
+            equation_paragraphs[1].0,
+            equation_paragraphs[1].1,
+            "Solve",
+            "for y",
+        ),
+    ] {
+        let text = paragraph.own_text();
+        assert!(text.contains(before), "{text:?}");
+        assert!(text.contains(after), "{text:?}");
+        assert!(
+            !equation.inline,
+            "display syntax should remain marked as block"
+        );
+        assert!(
+            equation
+                .placement
+                .as_ref()
+                .is_some_and(|placement| placement.treat_as_char),
+            "display equations must be anchored: {equation:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_labeled_display_math_cannot_steal_a_previous_equation_number() {
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();

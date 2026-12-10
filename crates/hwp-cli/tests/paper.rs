@@ -2064,7 +2064,11 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
                 && paragraph.controls.iter().any(|control| {
                     matches!(control, Control::Generic(generic)
                     if generic.equation.as_ref().is_some_and(|equation| {
-                        !equation.inline && equation.script == "x = 1"
+                        equation.script == "x = 1"
+                            && equation
+                                .placement
+                                .as_ref()
+                                .is_some_and(|placement| placement.treat_as_char)
                     }))
                 })
         })

@@ -44,17 +44,22 @@ fn equations(path: &Path) -> Vec<(String, bool)> {
         .flat_map(|section| &section.paragraphs)
         .flat_map(|paragraph| &paragraph.controls)
         .filter_map(|control| match control {
-            hwp_model::Control::Generic(generic) => generic
-                .equation
-                .as_deref()
-                .map(|equation| (equation.script.clone(), equation.inline)),
+            hwp_model::Control::Generic(generic) => generic.equation.as_deref().map(|equation| {
+                (
+                    equation.script.clone(),
+                    equation
+                        .placement
+                        .as_ref()
+                        .is_some_and(|placement| placement.treat_as_char),
+                )
+            }),
             _ => None,
         })
         .collect()
 }
 
 #[test]
-fn new_latex_flag_writes_native_inline_and_block_equations_to_both_formats() {
+fn new_latex_flag_writes_inline_and_block_equations_anchored_in_both_formats() {
     let scratch = Scratch::new();
     let markdown = scratch.path("equations.md");
     std::fs::write(&markdown, "Inline $x^2$.\n\n$$\\frac{a}{b}$$\n").unwrap();
@@ -77,7 +82,7 @@ fn new_latex_flag_writes_native_inline_and_block_equations_to_both_formats() {
             equations(&output),
             [
                 ("x^{2}".to_owned(), true),
-                ("{a} over {b}".to_owned(), false)
+                ("{a} over {b}".to_owned(), true)
             ]
         );
     }
@@ -253,7 +258,7 @@ fn paper_build_keeps_math_literal_without_flag_and_reports_explicit_latex_conver
         "{rendered:?}"
     );
     assert!(
-        rendered.contains(&("{a} over {b}".to_owned(), false)),
+        rendered.contains(&("{a} over {b}".to_owned(), true)),
         "{rendered:?}"
     );
 
@@ -288,7 +293,7 @@ fn paper_build_keeps_math_literal_without_flag_and_reports_explicit_latex_conver
         "{hwp_equations:?}"
     );
     assert!(
-        hwp_equations.contains(&(r"\frac{a}{b}".to_owned(), false)),
+        hwp_equations.contains(&(r"\frac{a}{b}".to_owned(), true)),
         "{hwp_equations:?}"
     );
 
