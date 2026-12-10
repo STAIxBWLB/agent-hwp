@@ -159,6 +159,14 @@ pub enum BibliographyError {
     )]
     MissingEnglishField { key: String, field: &'static str },
     #[error(
+        "bibliography entry `{key}` has {found} `author_roman` names for {expected} Korean authors. Provide exactly one romanized name per author and retry"
+    )]
+    InvalidRomanizedAuthorCount {
+        key: String,
+        expected: usize,
+        found: usize,
+    },
+    #[error(
         "bibliography entry `{key}` cannot be converted: {detail}. Correct its CSL-JSON metadata and retry"
     )]
     InvalidEntry { key: String, detail: String },
@@ -290,17 +298,41 @@ fn validate_raw_csl_dates(root: &serde_json::Value) -> Result<(), BibliographyEr
 }
 
 fn validate_raw_csl_date(raw: &str) -> Result<(), String> {
-    let mut parts = raw.split('-');
-    let year = parts.next().unwrap_or_default();
-    if year.is_empty() || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+    let (start, end) = raw
+        .split_once('/')
+        .map_or((raw, None), |(start, end)| (start, Some(end)));
+    validate_raw_csl_date_endpoint(start)?;
+    if let Some(end) = end {
+        validate_raw_csl_date_endpoint(end)?;
+    }
+    Ok(())
+}
+
+fn validate_raw_csl_date_endpoint(raw: &str) -> Result<(), String> {
+    let year_len = raw.bytes().take_while(u8::is_ascii_digit).count();
+    if year_len == 0 {
         return Ok(());
     }
-    if let Some(month) = parts.next().and_then(|part| part.parse::<u32>().ok())
+    let mut rest = &raw[year_len..];
+    if !rest.starts_with('-') {
+        return Ok(());
+    }
+
+    rest = &rest[1..];
+    let month_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if let Ok(month) = rest[..month_len].parse::<u8>()
         && !(1..=12).contains(&month)
     {
         return Err("month must be between 1 and 12".to_owned());
     }
-    if let Some(day) = parts.next().and_then(|part| part.parse::<u32>().ok())
+    rest = &rest[month_len..];
+    if !rest.starts_with('-') {
+        return Ok(());
+    }
+
+    rest = &rest[1..];
+    let day_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if let Ok(day) = rest[..day_len].parse::<u8>()
         && !(1..=31).contains(&day)
     {
         return Err("day must be between 1 and 31".to_owned());
@@ -792,7 +824,7 @@ pub fn resolve_citations_with_math(
                     CitationStyle::Numeric => {
                         let number = used.iter().position(|used_key| used_key == key).unwrap() + 1;
                         rendered.push(if narrative {
-                            format_numeric_narrative(entry, number, options)
+                            format_numeric_narrative(entry, number, options)?
                         } else {
                             number.to_string()
                         });
@@ -865,18 +897,34 @@ fn format_numeric_narrative(
     entry: &BibliographyEntry,
     number: usize,
     options: &BibliographyOptions,
-) -> String {
-    let author = entry
-        .authors
-        .first()
-        .cloned()
-        .unwrap_or_else(|| entry.title.clone());
-    let author = if entry.authors.len() > options.et_al_after {
+) -> Result<String, BibliographyError> {
+    let authors = citation_author_names(entry, options)?;
+    let author = if let Some(author) = authors.first() {
+        author.clone()
+    } else if entry.is_korean() && options.english_only {
+        required_english(entry, "title_en", entry.title_en.as_deref())?
+    } else {
+        entry.title.clone()
+    };
+    let author = if authors.len() > options.et_al_after {
         format!("{author} et al.")
     } else {
         author
     };
-    format!("{author} \\[{number}\\]")
+    Ok(format!("{author} \\[{number}\\]"))
+}
+
+fn citation_author_names(
+    record: &BibliographyEntry,
+    options: &BibliographyOptions,
+) -> Result<Vec<String>, BibliographyError> {
+    if record.is_korean() && options.english_only && !record.authors.is_empty() {
+        let author_en = (!record.author_en.is_empty()).then(|| record.author_en.join(" and "));
+        required_english(record, "author_en", author_en.as_deref())?;
+        Ok(record.author_en.clone())
+    } else {
+        Ok(record.authors.clone())
+    }
 }
 
 fn citation_tokens(
@@ -1010,6 +1058,12 @@ pub fn render_references(
     if options.et_al_after == 0 {
         return Err(BibliographyError::InvalidEtAlAfter);
     }
+    let mut seen_keys = BTreeSet::new();
+    let used_keys = used_keys
+        .iter()
+        .filter(|key| seen_keys.insert(key.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
     let numbers = used_keys
         .iter()
         .enumerate()
@@ -1208,10 +1262,11 @@ fn adapted_entry(
         }
         KoreanReferenceRule::RomanizedAuthor => {
             if !record.authors.is_empty() {
-                if record.author_roman.len() < record.authors.len() {
-                    return Err(BibliographyError::MissingEnglishField {
+                if record.author_roman.len() != record.authors.len() {
+                    return Err(BibliographyError::InvalidRomanizedAuthorCount {
                         key: record.key.clone(),
-                        field: "author_roman",
+                        expected: record.authors.len(),
+                        found: record.author_roman.len(),
                     });
                 }
                 let pairs = record
@@ -1274,7 +1329,11 @@ fn format_author_year_citation(
     options: &BibliographyOptions,
     narrative: bool,
 ) -> Result<String, BibliographyError> {
-    let entry = record.engine_entry.clone();
+    let mut entry = record.engine_entry.clone();
+    if record.is_korean() && options.english_only && !record.authors.is_empty() {
+        let author_names = citation_author_names(record, options)?;
+        entry.set_authors(split_author_names(&author_names.join(" and ")));
+    }
     let style_xml = style_xml(options, false);
     let (style, locales) = parse_style(&style_xml)?;
     let item = if narrative {
@@ -1556,7 +1615,13 @@ mod tests {
 
     #[test]
     fn malformed_raw_csl_dates_return_errors_without_panicking() {
-        for raw in ["2024-00", "2024-01-00"] {
+        for raw in [
+            "2024-00",
+            "2024-01-00",
+            "2024-00~",
+            "2024-01-00~",
+            "2024-01-01/2024-00-01",
+        ] {
             let json = format!(
                 r#"[{{"id":"malformed-raw-date","type":"article-journal","title":"A title","issued":{{"raw":"{raw}"}}}}]"#
             );
@@ -1963,6 +2028,31 @@ mod tests {
     }
 
     #[test]
+    fn render_references_deduplicates_used_keys_before_numbering() {
+        let bibliography = entries();
+        let references = render_references(
+            &bibliography,
+            &["ko".into(), "en".into(), "ko".into()],
+            &BibliographyOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.key.as_str())
+                .collect::<Vec<_>>(),
+            ["ko", "en"]
+        );
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.number)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(2)]
+        );
+    }
+
+    #[test]
     fn numeric_form_five_sorts_translated_korean_last_without_renumbering() {
         let bib = entries();
         let options = BibliographyOptions {
@@ -2053,6 +2143,34 @@ mod tests {
     }
 
     #[test]
+    fn romanized_author_rule_rejects_extra_romanized_names() {
+        let bibliography = parse_bibliography(
+            r#"@article{ko,
+  author={홍길동}, title={한국어 제목}, title_en={Korean Title},
+  journal={한국 학술지}, container_en={Korean Journal}, language={ko}, year={2024},
+  author_roman={Hong Gil-dong and Kim Cheol-su}
+}
+"#,
+            BibliographyFormat::BibTeX,
+        )
+        .unwrap();
+        let options = BibliographyOptions {
+            korean_rule: KoreanReferenceRule::RomanizedAuthor,
+            ..BibliographyOptions::default()
+        };
+        let result = render_references(&bibliography, &["ko".into()], &options);
+        assert!(
+            result.is_err(),
+            "extra romanized names must not become authors: {result:?}"
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("ko") && error.contains("author_roman"),
+            "the refusal must name the key and sidecar: {error}"
+        );
+    }
+
+    #[test]
     fn author_year_citations_and_references_are_rendered() {
         let bib = entries();
         let options = BibliographyOptions {
@@ -2081,6 +2199,60 @@ mod tests {
             "narrative citation was parenthesized: {}",
             narrative.markdown
         );
+    }
+
+    #[test]
+    fn english_only_uses_author_en_in_numeric_narrative_citations() {
+        let bibliography = entries();
+        let options = BibliographyOptions {
+            english_only: true,
+            ..BibliographyOptions::default()
+        };
+        let result = resolve_citations("Prior work by @ko.", &bibliography, &options, 0).unwrap();
+        assert!(result.markdown.contains("Hong Gil-dong"), "{}", result.markdown);
+        assert!(!result.markdown.contains("홍길동"), "{}", result.markdown);
+    }
+
+    #[test]
+    fn english_only_uses_author_en_in_both_author_year_citation_forms() {
+        let bibliography = entries();
+        let options = BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            english_only: true,
+            ..BibliographyOptions::default()
+        };
+        for source in ["Prior work by @ko.", "Prior work [@ko]."] {
+            let result = resolve_citations(source, &bibliography, &options, 0).unwrap();
+            assert!(
+                result.markdown.contains("Hong Gil-dong"),
+                "{source}: {}",
+                result.markdown
+            );
+            assert!(
+                !result.markdown.contains("홍길동"),
+                "{source}: {}",
+                result.markdown
+            );
+        }
+    }
+
+    #[test]
+    fn english_only_body_citations_require_author_en() {
+        let json = r#"[{"id":"ko","type":"article-journal","title":"한국어 제목","author":[{"literal":"홍길동"}],"issued":{"date-parts":[[2024]]},"language":"ko","title_en":"Korean Title"}]"#;
+        let bibliography = parse_bibliography(json, BibliographyFormat::CslJson).unwrap();
+        for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+            let options = BibliographyOptions {
+                style,
+                english_only: true,
+                ..BibliographyOptions::default()
+            };
+            let error = resolve_citations("As @ko reports.", &bibliography, &options, 0)
+                .unwrap_err();
+            assert!(
+                matches!(&error, BibliographyError::MissingEnglishField { key, field: "author_en" } if key == "ko"),
+                "{style:?}: {error}"
+            );
+        }
     }
 
     #[test]
