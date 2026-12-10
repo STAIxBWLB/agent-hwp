@@ -694,7 +694,7 @@ impl Parser {
                     rows.push(std::mem::take(&mut row));
                 }
                 Stop::Environment => {
-                    if !(row.len() == 1 && row[0].is_empty()) {
+                    if !is_empty_single_cell_row(&row) {
                         rows.push(row);
                     }
                     break;
@@ -930,6 +930,13 @@ impl Parser {
     }
 }
 
+fn is_empty_single_cell_row(row: &[Vec<MathToken>]) -> bool {
+    row.len() == 1
+        && row[0].iter().all(
+            |token| matches!(token, MathToken::Text(text) if text.chars().all(char::is_whitespace)),
+        )
+}
+
 fn greek_command(command: &str) -> Option<&'static str> {
     Some(match command {
         "alpha" => "alpha",
@@ -1033,6 +1040,22 @@ mod tests {
             (r"\begin{aligned}x&=1\\\end{aligned}", "EQALIGN{x &=1}"),
             (r"\begin{cases}x&x>0\\\end{cases}", "cases{x & x>0}"),
             (r"\begin{matrix}a\\\end{matrix}", "matrix{a}"),
+        ] {
+            assert_eq!(convert(latex), expected, "{latex}");
+        }
+    }
+
+    #[test]
+    fn trailing_row_break_ignores_whitespace_before_environment_end() {
+        for (latex, expected) in [
+            (r"\begin{aligned}x&=1\\  \end{aligned}", "EQALIGN{x &=1}"),
+            (r"\begin{cases}x&x>0\\  \end{cases}", "cases{x & x>0}"),
+            (r"\begin{matrix}a\\  \end{matrix}", "matrix{a}"),
+            (
+                r"\begin{matrix}a\\
+\end{matrix}",
+                "matrix{a}",
+            ),
         ] {
             assert_eq!(convert(latex), expected, "{latex}");
         }
