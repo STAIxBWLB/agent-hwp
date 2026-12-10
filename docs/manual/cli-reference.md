@@ -742,7 +742,7 @@ Replace the sample body and populate the mapped journal styles.
 | `--template` | `<file>` |  | HWP or HWPX journal template |
 | `--map` | `<map>` |  | Reviewed paper-map-v1 JSON |
 | `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
-| `--math` | `latex` \| `hwp` | `latex` | Math syntax in manuscript equations (default: latex) |
+| `--math` | `latex` \| `hwp` |  | Math syntax in manuscript equations; without this flag dollar-delimited text stays literal |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
 | `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |

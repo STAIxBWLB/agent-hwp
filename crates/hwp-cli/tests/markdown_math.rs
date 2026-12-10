@@ -137,7 +137,7 @@ $x + \unknown$
 }
 
 #[test]
-fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
+fn paper_build_keeps_math_literal_without_flag_and_reports_explicit_latex_conversions() {
     let scratch = Scratch::new();
     let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/samples/journal-template.hwp");
@@ -166,7 +166,7 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
         "\n\n## Math\n\nInline $x^2$.\n\n$$\\frac{a}{b}$$ {#eq:energy}\n\nSee @eq:energy.\n",
     );
     std::fs::write(&manuscript, &text).unwrap();
-    let output = scratch.path("paper.hwp");
+    let output = scratch.path("paper-literal.hwp");
     let result = ahwp()
         .args(["paper", "build", "--template"])
         .arg(&template)
@@ -185,6 +185,53 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
         String::from_utf8_lossy(&result.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(report["math_conversions"].as_array().unwrap().is_empty());
+    let literal_document = hwp5::read_document(&output).unwrap().document;
+    let literal_text = literal_document.plain_text();
+    assert!(literal_text.contains("$x^2$"), "{literal_text:?}");
+    assert!(
+        literal_text.contains(r"$$\frac{a}{b}$$"),
+        "{literal_text:?}"
+    );
+    assert!(literal_text.contains("See (1)."), "{literal_text:?}");
+    assert!(equations(&output).is_empty());
+
+    let report_schema_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schemas/paper-build-report-v1.schema.json");
+    let report_schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(report_schema_path).unwrap()).unwrap();
+    let required = report_schema["required"].as_array().unwrap();
+    assert!(!required.iter().any(|field| field == "math_conversions"));
+    let mut report_without_conversions = report.clone();
+    report_without_conversions
+        .as_object_mut()
+        .unwrap()
+        .remove("math_conversions");
+    assert!(
+        jsonschema::validator_for(&report_schema)
+            .unwrap()
+            .is_valid(&report_without_conversions)
+    );
+
+    let latex_output = scratch.path("paper-latex.hwp");
+    let latex_result = ahwp()
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .args(["--map"])
+        .arg(&map)
+        .args(["--from"])
+        .arg(&manuscript)
+        .args(["--math", "latex", "-o"])
+        .arg(&latex_output)
+        .arg("--report")
+        .output()
+        .unwrap();
+    assert!(
+        latex_result.status.success(),
+        "paper build --math latex failed: {}",
+        String::from_utf8_lossy(&latex_result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&latex_result.stdout).unwrap();
     let conversions = report["math_conversions"].as_array().unwrap();
     assert_eq!(conversions.len(), 2, "{report}");
     assert_eq!(conversions[0]["source_latex"], "x^2");
@@ -200,7 +247,7 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
             >= 1,
         "block math should use the map's equation role: {report}"
     );
-    let rendered = equations(&output);
+    let rendered = equations(&latex_output);
     assert!(
         rendered.contains(&("x^{2}".to_owned(), true)),
         "{rendered:?}"

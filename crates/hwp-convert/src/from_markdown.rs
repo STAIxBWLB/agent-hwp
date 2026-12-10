@@ -1101,6 +1101,7 @@ fn replace_equation_number_marker(
     document: &mut Document,
     marker: &str,
     number: &str,
+    require_native_equation: bool,
 ) -> Result<usize, String> {
     let marker_chars = marker.chars().collect::<Vec<_>>();
     let paragraphs = document
@@ -1176,6 +1177,9 @@ fn replace_equation_number_marker(
             ))
         })
         .last();
+    let target = target.or_else(|| {
+        (!require_native_equation).then_some((marker_section, marker_paragraph, marker_order))
+    });
     let Some((target_section, target_paragraph, target_order)) = target else {
         return Err(format!(
             "numbered display equation at marker {marker} did not produce a native block equation. Put the labeled formula in a `$$...$$` display block"
@@ -1859,6 +1863,17 @@ pub fn from_paper_manuscript_blocks_report(
     Ok((document, warnings, equation_number_paragraphs))
 }
 
+/// Import paper markup without enabling Markdown math events. Dollar-delimited text stays literal.
+pub fn from_paper_manuscript_blocks_report_without_math(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+) -> Result<(Document, Vec<String>, Vec<usize>), String> {
+    let (document, warnings, equation_number_paragraphs, _) =
+        from_paper_manuscript_blocks_report_inner(md, opts, markup, false)?;
+    Ok((document, warnings, equation_number_paragraphs))
+}
+
 pub type PaperManuscriptMathReport = (Document, Vec<String>, Vec<usize>, Vec<MathConversion>);
 
 /// Paper-manuscript importer with line-aware source and converted HWP scripts for review.
@@ -1867,6 +1882,15 @@ pub fn from_paper_manuscript_blocks_report_with_math(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<PaperManuscriptMathReport, String> {
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, true)
+}
+
+fn from_paper_manuscript_blocks_report_inner(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+    enable_math: bool,
+) -> Result<PaperManuscriptMathReport, String> {
     let prepared = prepare_paper_markup(md, markup)?;
     let (mut document, warnings, hard_error, conversions) = from_markdown_inner(
         &prepared.markdown,
@@ -1874,7 +1898,7 @@ pub fn from_paper_manuscript_blocks_report_with_math(
         false,
         Some(HeadingNumbering::Unnumbered),
         Some(prepared.plan),
-        true,
+        enable_math,
     );
     if let Some(error) = hard_error {
         return Err(error);
@@ -1885,6 +1909,7 @@ pub fn from_paper_manuscript_blocks_report_with_math(
             &mut document,
             &marker,
             &number,
+            enable_math,
         )?);
     }
     Ok((document, warnings, equation_number_paragraphs, conversions))

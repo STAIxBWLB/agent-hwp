@@ -28,7 +28,7 @@ pub(crate) struct Request<'a> {
     pub manuscript: &'a Path,
     pub output: &'a Path,
     pub variant: PaperVariant,
-    pub math_mode: hwp_convert::MathMode,
+    pub math_mode: Option<hwp_convert::MathMode>,
     pub bibliography: Option<&'a Path>,
     pub report: bool,
 }
@@ -132,30 +132,43 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (name.to_owned(), side.model())
             })
             .collect::<HashMap<_, _>>();
-        let (fragment, warnings, equation_number_paragraphs, math_conversions) =
+        let mut import_options = hwp_convert::MarkdownImportOptions {
+            base_dir: request.manuscript.parent(),
+            ..Default::default()
+        };
+        let markup = hwp_convert::from_markdown::PaperMarkupOptions {
+            caption_labels: &caption_labels,
+            caption_placements: &caption_placements,
+            caption_en_layout: match map.caption_en_layout {
+                MapCaptionEnglishLayout::SameLineBrackets => {
+                    hwp_convert::from_markdown::CaptionEnglishLayout::SameLineBrackets
+                }
+                MapCaptionEnglishLayout::NextLine => {
+                    hwp_convert::from_markdown::CaptionEnglishLayout::NextLine
+                }
+            },
+            number_by_section: map.number_by_section,
+            section_numbering: Some(numbering.paper_patterns()),
+            source_line_offset,
+        };
+        let imported = if let Some(math_mode) = request.math_mode {
+            import_options.math_mode = math_mode;
             hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-            markdown,
-            &hwp_convert::MarkdownImportOptions {
-                base_dir: request.manuscript.parent(),
-                math_mode: request.math_mode,
-                ..Default::default()
-            },
-            &hwp_convert::from_markdown::PaperMarkupOptions {
-                caption_labels: &caption_labels,
-                caption_placements: &caption_placements,
-                caption_en_layout: match map.caption_en_layout {
-                    MapCaptionEnglishLayout::SameLineBrackets => {
-                        hwp_convert::from_markdown::CaptionEnglishLayout::SameLineBrackets
-                    }
-                    MapCaptionEnglishLayout::NextLine => {
-                        hwp_convert::from_markdown::CaptionEnglishLayout::NextLine
-                    }
-                },
-                number_by_section: map.number_by_section,
-                section_numbering: Some(numbering.paper_patterns()),
-                source_line_offset,
-            },
-        )
+                markdown,
+                &import_options,
+                &markup,
+            )
+        } else {
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
+                markdown,
+                &import_options,
+                &markup,
+            )
+            .map(|(document, warnings, equation_numbers)| {
+                (document, warnings, equation_numbers, Vec::new())
+            })
+        };
+        let (fragment, warnings, equation_number_paragraphs, math_conversions) = imported
         .map_err(|error| {
             if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
                 anyhow::anyhow!(

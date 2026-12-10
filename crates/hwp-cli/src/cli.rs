@@ -1046,9 +1046,9 @@ pub enum PaperCmd {
         /// Markdown manuscript with YAML front matter
         #[arg(long, value_name = "md")]
         from: PathBuf,
-        /// Math syntax in manuscript equations (default: latex)
-        #[arg(long, value_enum, default_value = "latex")]
-        math: MathDialectArg,
+        /// Math syntax in manuscript equations; without this flag dollar-delimited text stays literal
+        #[arg(long, value_enum)]
+        math: Option<MathDialectArg>,
         /// Publish the built manuscript
         #[arg(short, long, value_name = "out")]
         output: PathBuf,

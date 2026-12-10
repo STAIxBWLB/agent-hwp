@@ -2014,6 +2014,7 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
         .arg(&*map_path)
         .arg("--from")
         .arg(&manuscript)
+        .args(["--math", "latex"])
         .arg("-o")
         .arg(&*output)
         .output()

@@ -253,7 +253,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 manuscript: &from,
                 output: &output,
                 variant,
-                math_mode: math.canonical(),
+                math_mode: math.map(hwp_cli::cli::MathDialectArg::canonical),
                 bibliography: bib.as_deref(),
                 report,
             },

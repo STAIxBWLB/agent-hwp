@@ -334,6 +334,11 @@ fn is_composite_script_base(token: &MathToken) -> bool {
 fn is_hwp_script_reserved_word(text: &str) -> bool {
     const WORDS: &[&str] = &[
         "over",
+        "sup",
+        "sub",
+        "box",
+        "under",
+        "not",
         "atop",
         "sqrt",
         "root",
@@ -488,7 +493,11 @@ impl Parser {
                     self.index += 1;
                     return Ok((tokens, Stop::Bracket));
                 }
-                '}' | ']' => {
+                ']' => {
+                    self.index += 1;
+                    tokens.push(MathToken::Text("]".to_owned()));
+                }
+                '}' => {
                     return Err(self.syntax("math", "unexpected closing delimiter"));
                 }
                 '&' => match stop_at {
@@ -1003,6 +1012,9 @@ mod tests {
             (r"\mathrm{d}x", "rm {d} it x"),
             (r"\mathbf{x}", "rmbold {x} it"),
             (r"\text{when x > 0}", "rm \"when x > 0\" it"),
+            ("[0,1]", "[0,1]"),
+            ("(0,1]", "(0,1]"),
+            ("x_{[i]}", "x_{[i]}"),
             (r"\left(x\right)", "left ( x right )"),
             (r"a\cdot b", "a cdot b"),
             (r"a\times b", "a times b"),
@@ -1021,6 +1033,7 @@ mod tests {
                 r"\begin{matrix}a&b\\c&d\end{matrix}",
                 "matrix{a & b # c & d}",
             ),
+            (r"\begin{matrix}[a]\end{matrix}", "matrix{[a]}"),
             (
                 r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
                 "pmatrix{a & b # c & d}",
@@ -1072,6 +1085,11 @@ mod tests {
             ("P(in)", "P(\"in\")"),
             ("2pi", "2\"pi\""),
             ("a+over", "a+\"over\""),
+            (r"T_{sub}", "T_{\"sub\"}"),
+            ("sup", "\"sup\""),
+            ("box", "\"box\""),
+            ("under", "\"under\""),
+            ("not", "\"not\""),
             ("bar", "\"bar\""),
             ("rmbold", "\"rmbold\""),
             ("EQALIGN", "\"EQALIGN\""),

@@ -684,7 +684,7 @@ ahwp paper inspect journal.hwp -o map.json
 | `--template` | `<file>` |  | 학술지 HWP/HWPX 양식 |
 | `--map` | `<map>` |  | 검토한 paper-map-v1 JSON |
 | `--from` | `<md>` |  | YAML 머리말이 있는 마크다운 원고 |
-| `--math` | `latex` \| `hwp` | `latex` | 원고 수식 문법 (기본: latex) [가능한 값: latex, hwp] [기본값: latex] |
+| `--math` | `latex` \| `hwp` |  | 원고 수식 문법 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp) [가능한 값: latex, hwp] |
 | `-o, --output` | `<out>` |  | 작성한 원고 저장 |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
 | `--bib` | `<bib>` |  | 참고문헌 지원 예약 옵션 (#602) |
