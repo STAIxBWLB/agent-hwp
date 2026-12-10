@@ -242,6 +242,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                     from,
                     output,
                     variant,
+                    math,
                     bib,
                     report,
                 },
@@ -252,6 +253,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 manuscript: &from,
                 output: &output,
                 variant,
+                math_mode: math.map(hwp_cli::cli::MathDialectArg::canonical),
                 bibliography: bib.as_deref(),
                 report,
             },
@@ -472,6 +474,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
         Cmd::New {
             output,
             from,
+            math,
             template,
             list_templates,
             set_meta,
@@ -532,11 +535,28 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 font_dirs: font_dir,
                 ..options
             };
-            match embedded {
-                Some(text) => {
-                    commands::new::run_embedded(&output, text, &set_meta, &options, policy)
-                }
-                None => commands::new::run(&output, from.as_deref(), &set_meta, &options, policy),
+            match math.map(hwp_cli::cli::MathDialectArg::canonical) {
+                Some(math_mode) => match embedded {
+                    Some(text) => commands::new::run_embedded_with_math_mode(
+                        &output, text, &set_meta, &options, math_mode, policy,
+                    ),
+                    None => commands::new::run_with_math_mode(
+                        &output,
+                        from.as_deref(),
+                        &set_meta,
+                        &options,
+                        math_mode,
+                        policy,
+                    ),
+                },
+                None => match embedded {
+                    Some(text) => {
+                        commands::new::run_embedded(&output, text, &set_meta, &options, policy)
+                    }
+                    None => {
+                        commands::new::run(&output, from.as_deref(), &set_meta, &options, policy)
+                    }
+                },
             }
         }
         Cmd::Compose {

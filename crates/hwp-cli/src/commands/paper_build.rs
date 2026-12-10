@@ -28,6 +28,7 @@ pub(crate) struct Request<'a> {
     pub manuscript: &'a Path,
     pub output: &'a Path,
     pub variant: PaperVariant,
+    pub math_mode: Option<hwp_convert::MathMode>,
     pub bibliography: Option<&'a Path>,
     pub report: bool,
 }
@@ -50,7 +51,16 @@ struct Report {
     roles_used: BTreeMap<PaperRole, usize>,
     roles_missing: Vec<PaperRole>,
     omitted_blocks: Vec<&'static str>,
+    math_conversions: Vec<MathConversionReport>,
     page_count: usize,
+}
+
+#[derive(Serialize)]
+struct MathConversionReport {
+    source_latex: String,
+    hwp_script: String,
+    source_line: usize,
+    inline: bool,
 }
 
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
@@ -122,33 +132,53 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (name.to_owned(), side.model())
             })
             .collect::<HashMap<_, _>>();
-        let (fragment, warnings, equation_number_paragraphs) =
-            hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
-            markdown,
-            &hwp_convert::MarkdownImportOptions {
-                base_dir: request.manuscript.parent(),
-                ..Default::default()
+        let mut import_options = hwp_convert::MarkdownImportOptions {
+            base_dir: request.manuscript.parent(),
+            ..Default::default()
+        };
+        let markup = hwp_convert::from_markdown::PaperMarkupOptions {
+            caption_labels: &caption_labels,
+            caption_placements: &caption_placements,
+            caption_en_layout: match map.caption_en_layout {
+                MapCaptionEnglishLayout::SameLineBrackets => {
+                    hwp_convert::from_markdown::CaptionEnglishLayout::SameLineBrackets
+                }
+                MapCaptionEnglishLayout::NextLine => {
+                    hwp_convert::from_markdown::CaptionEnglishLayout::NextLine
+                }
             },
-            &hwp_convert::from_markdown::PaperMarkupOptions {
-                caption_labels: &caption_labels,
-                caption_placements: &caption_placements,
-                caption_en_layout: match map.caption_en_layout {
-                    MapCaptionEnglishLayout::SameLineBrackets => {
-                        hwp_convert::from_markdown::CaptionEnglishLayout::SameLineBrackets
-                    }
-                    MapCaptionEnglishLayout::NextLine => {
-                        hwp_convert::from_markdown::CaptionEnglishLayout::NextLine
-                    }
-                },
-                number_by_section: map.number_by_section,
-                section_numbering: Some(numbering.paper_patterns()),
-                source_line_offset,
-            },
-        )
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "원고 본문을 읽을 수 없습니다: {error}. 원고의 마크다운과 그림 경로를 확인하세요"
+            number_by_section: map.number_by_section,
+            section_numbering: Some(numbering.paper_patterns()),
+            source_line_offset,
+        };
+        let imported = if let Some(math_mode) = request.math_mode {
+            import_options.math_mode = math_mode;
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
+                markdown,
+                &import_options,
+                &markup,
             )
+        } else {
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
+                markdown,
+                &import_options,
+                &markup,
+            )
+            .map(|(document, warnings, equation_numbers)| {
+                (document, warnings, equation_numbers, Vec::new())
+            })
+        };
+        let (fragment, warnings, equation_number_paragraphs, math_conversions) = imported
+        .map_err(|error| {
+            if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
+                anyhow::anyhow!(
+                    "원고 수식 변환 실패: {error}. 지원하는 LaTeX 수식 부분 문법으로 고치거나 `--math hwp`를 지정하세요. 자세한 문법: docs/manual/authoring.md"
+                )
+            } else {
+                anyhow::anyhow!(
+                    "원고 본문을 읽을 수 없습니다: {error}. 원고의 마크다운과 그림 경로를 확인하세요"
+                )
+            }
         })?;
         for warning in warnings {
             policy.warning(ReportLabel::DocumentWrite, &warning);
@@ -176,6 +206,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 .filter(|role| !map.roles.contains_key(role))
                 .collect(),
             omitted_blocks,
+            math_conversions: math_conversions
+                .into_iter()
+                .map(|conversion| MathConversionReport {
+                    source_latex: conversion.source_latex,
+                    hwp_script: conversion.hwp_script,
+                    source_line: conversion.source_line,
+                    inline: conversion.inline,
+                })
+                .collect(),
             page_count: 0,
         };
         let mut style = StyleApplier {
@@ -371,10 +410,6 @@ fn body_roles(
         .flat_map(|s| &s.paragraphs)
         .enumerate()
         .map(|(paragraph_index, paragraph)| {
-            if equation_number_paragraphs.contains(&paragraph_index) {
-                after_heading = false;
-                return PaperRole::Equation;
-            }
             let heading = match paragraph.style.0 {
                 1 => Some(PaperRole::Heading1),
                 2 => Some(PaperRole::Heading2),
@@ -382,14 +417,41 @@ fn body_roles(
                 4 => Some(PaperRole::Heading4),
                 _ => None,
             };
-            let role = heading.unwrap_or_else(|| {
-                if after_heading && map.roles.contains_key(&PaperRole::BodyFirst) {
-                    PaperRole::BodyFirst
+            if let Some(heading) = heading {
+                after_heading = true;
+                return heading;
+            }
+            if equation_number_paragraphs.contains(&paragraph_index) {
+                after_heading = false;
+                return PaperRole::Equation;
+            }
+            let standalone_block_equation = paragraph.controls.len() == 1
+                && paragraph.own_text().trim().is_empty()
+                && matches!(
+                    paragraph.controls.first(),
+                    Some(Control::Generic(generic))
+                        if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
+                )
+                && fragment
+                    .header
+                    .para_shapes
+                    .get(usize::from(paragraph.para_shape.0))
+                    .is_some_and(|shape| shape.head_type() == 0);
+            if standalone_block_equation {
+                after_heading = false;
+                // The equation style is optional in the paper map; use body style when absent.
+                return if map.roles.contains_key(&PaperRole::Equation) {
+                    PaperRole::Equation
                 } else {
                     PaperRole::Body
-                }
-            });
-            after_heading = heading.is_some();
+                };
+            }
+            let role = if after_heading && map.roles.contains_key(&PaperRole::BodyFirst) {
+                PaperRole::BodyFirst
+            } else {
+                PaperRole::Body
+            };
+            after_heading = false;
             role
         })
         .collect()
@@ -998,7 +1060,8 @@ fn front_values(
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_right_tab_stop;
+    use super::{body_roles, ensure_right_tab_stop};
+    use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
     #[test]
@@ -1035,5 +1098,44 @@ mod tests {
         );
         assert_eq!(ensure_right_tab_stop(&mut header, 200).unwrap(), id);
         assert_eq!(header.tab_stops.len(), 2);
+    }
+
+    #[test]
+    fn block_equations_receive_the_mapped_equation_role() {
+        let (document, warnings, _conversions) =
+            hwp_convert::from_markdown::from_markdown_report_with_math(
+                "Inline $x^2$.\n\n$$y^2$$\n",
+                &hwp_convert::MarkdownImportOptions {
+                    math_mode: hwp_convert::MathMode::Latex,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut map = hwp_cli::paper_map::inspect(&document, String::new());
+        map.roles.insert(
+            PaperRole::Equation,
+            hwp_cli::paper_map::RoleProposal {
+                style: hwp_cli::paper_map::PaperStyle {
+                    id: 0,
+                    name: "equation".into(),
+                    english_name: "Equation".into(),
+                    kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                    body_paragraphs: 1,
+                },
+                confidence: hwp_cli::paper_map::Confidence::High,
+                evidence: hwp_cli::paper_map::NameEvidence::Name,
+            },
+        );
+        let roles = body_roles(&document, &map, &[]);
+        assert!(roles.contains(&PaperRole::Equation), "{roles:?}");
+        assert_eq!(
+            roles
+                .iter()
+                .filter(|role| **role == PaperRole::Equation)
+                .count(),
+            1,
+            "inline equations keep their surrounding body role"
+        );
     }
 }

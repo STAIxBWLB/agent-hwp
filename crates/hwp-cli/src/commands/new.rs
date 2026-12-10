@@ -246,6 +246,28 @@ pub fn run(
     options: &NewOptions,
     policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
+    run_with_optional_math_mode(output, from, set_meta, options, None, policy)
+}
+
+pub fn run_with_math_mode(
+    output: &Path,
+    from: Option<&Path>,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: hwp_convert::MathMode,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
+) -> anyhow::Result<()> {
+    run_with_optional_math_mode(output, from, set_meta, options, Some(math_mode), policy)
+}
+
+fn run_with_optional_math_mode(
+    output: &Path,
+    from: Option<&Path>,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: Option<hwp_convert::MathMode>,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
+) -> anyhow::Result<()> {
     let owned;
     let input = match from {
         Some(src) => {
@@ -266,7 +288,7 @@ pub fn run(
         }
         None => NewInput::Empty,
     };
-    finish(output, input, set_meta, options, policy)
+    finish_with_optional_math_mode(output, input, set_meta, options, math_mode, policy)
 }
 
 /// Same as [`run`] but sources markdown text from an embedded `--template` skeleton
@@ -280,7 +302,29 @@ pub fn run_embedded(
     options: &NewOptions,
     policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
-    finish(
+    run_embedded_with_optional_math_mode(output, text, set_meta, options, None, policy)
+}
+
+pub fn run_embedded_with_math_mode(
+    output: &Path,
+    text: &str,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: hwp_convert::MathMode,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
+) -> anyhow::Result<()> {
+    run_embedded_with_optional_math_mode(output, text, set_meta, options, Some(math_mode), policy)
+}
+
+fn run_embedded_with_optional_math_mode(
+    output: &Path,
+    text: &str,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: Option<hwp_convert::MathMode>,
+    policy: &hwp_cli::terminal_output::OutputPolicy,
+) -> anyhow::Result<()> {
+    finish_with_optional_math_mode(
         output,
         NewInput::Markdown {
             text,
@@ -289,6 +333,7 @@ pub fn run_embedded(
         },
         set_meta,
         options,
+        math_mode,
         policy,
     )
 }
@@ -326,14 +371,18 @@ pub fn resolve_template(name: &str, from_given: bool) -> anyhow::Result<&'static
         })
 }
 
-fn finish(
+fn finish_with_optional_math_mode(
     output: &Path,
     input: NewInput<'_>,
     set_meta: &[String],
     options: &NewOptions,
+    math_mode: Option<hwp_convert::MathMode>,
     policy: &hwp_cli::terminal_output::OutputPolicy,
 ) -> anyhow::Result<()> {
-    let report = execute(output, input, set_meta, options)?;
+    let report = match math_mode {
+        Some(math_mode) => execute_with_math_mode(output, input, set_meta, options, math_mode)?,
+        None => execute_with_optional_math_mode(output, input, set_meta, options, None)?,
+    };
     use hwp_cli::i18n::ReportLabel as Label;
     for warning in &report.warnings {
         policy.warning(Label::DocumentWrite, warning);
@@ -349,6 +398,26 @@ pub fn execute(
     input: NewInput<'_>,
     set_meta: &[String],
     options: &NewOptions,
+) -> anyhow::Result<NewReport> {
+    execute_with_optional_math_mode(output, input, set_meta, options, None)
+}
+
+pub fn execute_with_math_mode(
+    output: &Path,
+    input: NewInput<'_>,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: hwp_convert::MathMode,
+) -> anyhow::Result<NewReport> {
+    execute_with_optional_math_mode(output, input, set_meta, options, Some(math_mode))
+}
+
+fn execute_with_optional_math_mode(
+    output: &Path,
+    input: NewInput<'_>,
+    set_meta: &[String],
+    options: &NewOptions,
+    math_mode: Option<hwp_convert::MathMode>,
 ) -> anyhow::Result<NewReport> {
     let ext = output
         .extension()
@@ -371,6 +440,11 @@ pub fn execute(
         NewInput::Json(_) => InputKind::Json,
         _ => InputKind::Markdown,
     };
+    if math_mode == Some(hwp_convert::MathMode::Latex) && matches!(input_kind, InputKind::Json) {
+        anyhow::bail!(
+            "--math latex는 Markdown 입력 전용입니다. Markdown 원고를 --from으로 지정하거나 --math hwp를 사용하세요"
+        );
+    }
     let mut doc = match input {
         NewInput::Json(text) => {
             if preset.is_some() || options.margins != hwp_convert::PageMarginOverrides::default() {
@@ -397,18 +471,32 @@ pub fn execute(
             base_dir,
             roots,
         } => {
-            let (doc, warnings) = hwp_convert::from_markdown_report(
-                text,
-                &hwp_convert::MarkdownImportOptions {
-                    base_dir,
-                    roots,
-                    preset,
-                    page_margins: options.margins,
-                    frames: Some(&options.frames),
-                    table_placement: options.table_placement,
-                },
-            )
-            .map_err(|e| anyhow::anyhow!("markdown 가져오기 실패: {e}"))?;
+            let import_options = hwp_convert::MarkdownImportOptions {
+                base_dir,
+                roots,
+                preset,
+                page_margins: options.margins,
+                frames: Some(&options.frames),
+                table_placement: options.table_placement,
+                math_mode: math_mode.unwrap_or(hwp_convert::MathMode::HwpScript),
+            };
+            let imported = if math_mode.is_some() {
+                hwp_convert::from_markdown::from_markdown_report_with_math(text, &import_options)
+                    .map(|(doc, warnings, _conversions)| (doc, warnings))
+            } else {
+                hwp_convert::from_markdown::from_markdown_report(text, &import_options)
+            };
+            let (doc, warnings) = imported.map_err(|error| {
+                if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
+                    anyhow::anyhow!(
+                        "markdown 가져오기 실패: {error}. 지원하는 LaTeX 수식 부분 문법으로 고치거나 `--math hwp`를 지정하세요. 자세한 문법: docs/manual/authoring.md"
+                    )
+                } else {
+                    anyhow::anyhow!(
+                        "markdown 가져오기 실패: {error}. 원고 파일과 그림 경로를 확인하세요"
+                    )
+                }
+            })?;
             import_warnings = warnings;
             doc
         }
@@ -421,6 +509,7 @@ pub fn execute(
                 page_margins: options.margins,
                 frames: Some(&options.frames),
                 table_placement: options.table_placement,
+                math_mode: math_mode.unwrap_or(hwp_convert::MathMode::HwpScript),
             },
         ),
     };

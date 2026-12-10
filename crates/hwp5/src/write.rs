@@ -5182,7 +5182,7 @@ fn synthesized_equation_common(equation: &hwp_model::Equation, instance_id: u32)
     let default = default_equation_placement(equation);
     let placement = equation.placement.as_ref().unwrap_or(&default);
     let flags = placement.synth_attr() | 0x0400_0000;
-    data.write_u32((flags & !1) | u32::from(equation.inline));
+    data.write_u32(flags);
     data.write_i32(equation.y);
     data.write_i32(equation.x);
     data.write_i32(equation.width.max(0));
@@ -5682,6 +5682,26 @@ mod tests {
             expected.extend_from_slice(&[0; 6]); // Split flag and empty description.
             assert_eq!(super::synthesized_equation_common(&equation, id), expected);
         }
+    }
+
+    #[test]
+    fn synthesized_display_equation_uses_its_explicit_anchored_placement() {
+        let equation = hwp_model::Equation {
+            inline: false,
+            placement: Some(hwp_model::GsoPlacement {
+                treat_as_char: true,
+                flow_with_text: true,
+                vert_rel_to: 2,
+                horz_rel_to: 3,
+                ..Default::default()
+            }),
+            ..hwp_model::Equation::authored()
+        };
+        let common = super::synthesized_equation_common(&equation, 0x3000_0010);
+        let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
+
+        assert_ne!(attr & 1, 0, "display math must be treated as a character");
+        assert_ne!(attr & (1 << 13), 0, "display math must flow with text");
     }
 
     use super::*;

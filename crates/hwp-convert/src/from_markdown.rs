@@ -17,13 +17,20 @@ use std::path::{Path, PathBuf};
 
 use hwp_model::{
     BinRef, BinStream, BorderFill, BorderFillId, BorderLine, Caption, CaptionDirection,
-    CaptionSide, Cell, CharShape, CharShapeId, Control, DocMeta, Document, FaceName,
+    CaptionSide, Cell, CharShape, CharShapeId, Control, DocMeta, Document, Equation, FaceName,
     GenericControl, HwpChar, HwpUnit, LANG_COUNT, NumLevel, ParaShape, ParaShapeId, Paragraph,
     ParagraphList, Picture, Section, Style, StyleId, Table, ctrl_char,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::frames::FrameFields;
+use crate::math_latex::{MathConversion, MathMode, parse_latex_math, render_hwp_script};
+
+pub const LATEX_MATH_ERROR_PREFIX: &str = "LaTeX math conversion failed:";
+
+pub fn is_latex_math_conversion_error(error: &str) -> bool {
+    error.starts_with(LATEX_MATH_ERROR_PREFIX)
+}
 use crate::official::{self, HeadingNumbering, OfficialPreset, PageMarginOverrides};
 
 /// Number of base para shapes (indexes 0~4) created by default_header. List para shapes are
@@ -200,6 +207,9 @@ pub struct MarkdownImportOptions<'a> {
     /// Table placement for every table the converter emits (#296). `None` keeps today's
     /// behaviour (inline in HWPX, the hwp5 writer's floating fallback in .hwp).
     pub table_placement: Option<TablePlacement>,
+    /// Dialect for math-enabled Markdown import entry points. Ordinary imports keep dollar signs
+    /// as text because they do not enable math events.
+    pub math_mode: MathMode,
 }
 
 /// Caption label and placement settings used by the paper-build Markdown subset.
@@ -236,6 +246,7 @@ pub struct PaperMarkupOptions<'a> {
 struct PaperMarkupPlan {
     image_captions: VecDeque<Option<Caption>>,
     table_captions: VecDeque<Option<Caption>>,
+    source_line_offset: usize,
 }
 
 struct PreparedPaperMarkup {
@@ -264,11 +275,14 @@ struct ParsedHeading {
     text: String,
 }
 
-fn markdown_options() -> Options {
+fn markdown_options(enable_math: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_FOOTNOTES);
+    if enable_math {
+        options.insert(Options::ENABLE_MATH);
+    }
     options
 }
 
@@ -408,6 +422,7 @@ fn image_label_attribute_after_event(
 fn prepare_paper_markup(
     markdown: &str,
     options: &PaperMarkupOptions<'_>,
+    enable_math: bool,
 ) -> Result<PreparedPaperMarkup, String> {
     let mut lines = markdown.lines().map(str::to_owned).collect::<Vec<_>>();
     let line_starts = markdown_line_starts(markdown);
@@ -417,15 +432,16 @@ fn prepare_paper_markup(
     let mut note_definition_lines = HashSet::new();
     let mut image_events = Vec::new();
     let mut parsed_headings = Vec::<ParsedHeading>::new();
-    let mut paragraph_ranges = Vec::<Range<usize>>::new();
     let mut table_ranges = Vec::new();
     let mut opaque_ranges = Vec::new();
     let mut pending_image: Option<(Range<usize>, String)> = None;
     let mut pending_heading: Option<ParsedHeading> = None;
-    let mut pending_paragraph_start = None;
     let mut in_note_definition = false;
+    let mut display_math_ranges = Vec::new();
 
-    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(markdown, markdown_options(enable_math)).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) => {
                 in_note_definition = true;
@@ -444,12 +460,6 @@ fn prepare_paper_markup(
                     &range,
                 );
                 in_note_definition = false;
-            }
-            Event::Start(Tag::Paragraph) => pending_paragraph_start = Some(range.start),
-            Event::End(TagEnd::Paragraph) => {
-                if let Some(start) = pending_paragraph_start.take() {
-                    paragraph_ranges.push(start..range.end);
-                }
             }
             Event::Start(Tag::Heading { level, .. }) if !in_note_definition => {
                 let level = match level {
@@ -481,6 +491,25 @@ fn prepare_paper_markup(
                 }
                 if let Some((_, alt)) = &mut pending_image {
                     alt.push_str(&text);
+                }
+            }
+            Event::InlineMath(source) => {
+                let source = format!("${source}$");
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&source);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&source);
+                }
+            }
+            Event::DisplayMath(source) => {
+                display_math_ranges.push(range);
+                let source = format!("$${source}$$");
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&source);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&source);
                 }
             }
             Event::Html(_) | Event::InlineHtml(_) => {
@@ -522,16 +551,6 @@ fn prepare_paper_markup(
                 }
             }
             _ => {}
-        }
-    }
-
-    let mut paragraph_end_lines = HashMap::new();
-    for range in paragraph_ranges {
-        let start_line = line_index_for_offset(&line_starts, range.start);
-        let end_line =
-            line_index_for_offset(&line_starts, range.end.saturating_sub(1).max(range.start));
-        for line in start_line..=end_line {
-            paragraph_end_lines.insert(line, end_line);
         }
     }
 
@@ -715,6 +734,18 @@ fn prepare_paper_markup(
             eq_section = section.clone();
             if display_math_count >= 2 {
                 if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                    let source_line = line_index + 1 + options.source_line_offset;
+                    if enable_math {
+                        require_parsed_display_math_label(
+                            &display_math_ranges,
+                            &line_starts,
+                            line_index,
+                            &line,
+                            attribute.start,
+                            attribute.id,
+                            source_line,
+                        )?;
+                    }
                     let number = next_object_number(
                         &mut equation_numbers_by_section,
                         &eq_section,
@@ -726,7 +757,7 @@ fn prepare_paper_markup(
                         "eq",
                         attribute.id,
                         display.clone(),
-                        line_index + 1 + options.source_line_offset,
+                        source_line,
                     )?;
                     line.replace_range(attribute.start..attribute.end, "");
                     equation_number_to_append = Some(display);
@@ -737,6 +768,18 @@ fn prepare_paper_markup(
         } else if eq_open && display_math_count > 0 {
             eq_open = false;
             if let Some(attribute) = trailing_label_attribute(&line, "eq") {
+                let source_line = line_index + 1 + options.source_line_offset;
+                if enable_math {
+                    require_parsed_display_math_label(
+                        &display_math_ranges,
+                        &line_starts,
+                        line_index,
+                        &line,
+                        attribute.start,
+                        attribute.id,
+                        source_line,
+                    )?;
+                }
                 let number = next_object_number(
                     &mut equation_numbers_by_section,
                     &eq_section,
@@ -748,7 +791,7 @@ fn prepare_paper_markup(
                     "eq",
                     attribute.id,
                     display.clone(),
-                    line_index + 1 + options.source_line_offset,
+                    source_line,
                 )?;
                 line.replace_range(attribute.start..attribute.end, "");
                 equation_number_to_append = Some(display);
@@ -757,12 +800,8 @@ fn prepare_paper_markup(
         prepared_lines.push(line);
         prepared_source_lines.push(line_index + 1 + options.source_line_offset);
         if let Some(number) = equation_number_to_append {
-            let target_line = paragraph_end_lines
-                .get(&line_index)
-                .copied()
-                .unwrap_or(line_index);
             let marker = equation_number_marker(&mut marker_index, markdown);
-            equation_markers.push((target_line, marker, number));
+            equation_markers.push((line_index, marker, number));
         }
     }
     for (line_index, marker, number) in equation_markers {
@@ -777,7 +816,7 @@ fn prepare_paper_markup(
     if trailing_newline {
         resolved.push('\n');
     }
-    resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels)?;
+    resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels, enable_math)?;
     for (caption, source_line) in image_captions.iter_mut().zip(image_caption_sources) {
         if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
             resolve_caption_references(caption, source_line, &labels)?;
@@ -794,6 +833,7 @@ fn prepare_paper_markup(
         plan: PaperMarkupPlan {
             image_captions,
             table_captions,
+            source_line_offset: options.source_line_offset,
         },
         equation_numbers,
     })
@@ -1055,49 +1095,195 @@ fn equation_number_marker(marker_index: &mut usize, markdown: &str) -> String {
     }
 }
 
+fn require_parsed_display_math_label(
+    display_math_ranges: &[Range<usize>],
+    line_starts: &[usize],
+    line_index: usize,
+    line: &str,
+    attribute_start: usize,
+    label: &str,
+    source_line: usize,
+) -> Result<(), String> {
+    let close_offset = line
+        .get(..attribute_start)
+        .and_then(|before_label| before_label.rfind("$$"))
+        .map(|delimiter| line_starts[line_index] + delimiter);
+    let is_parsed_display_math = close_offset.is_some_and(|close_offset| {
+        display_math_ranges
+            .iter()
+            .any(|range| range.start <= close_offset && range.end >= close_offset)
+    });
+    if is_parsed_display_math {
+        Ok(())
+    } else {
+        Err(format!(
+            "equation label eq:{label} at source line {source_line} does not follow a complete parsed `$$...$$` display block. Put the label after a complete display equation"
+        ))
+    }
+}
+
 fn replace_equation_number_marker(
     document: &mut Document,
     marker: &str,
     number: &str,
-) -> Option<usize> {
-    for (paragraph_index, paragraph) in document
+    require_native_equation: bool,
+) -> Result<usize, String> {
+    let marker_chars = marker.chars().collect::<Vec<_>>();
+    let paragraphs = document
         .sections
-        .iter_mut()
-        .flat_map(|section| &mut section.paragraphs)
+        .iter()
         .enumerate()
-    {
-        let marker_chars = marker.chars().collect::<Vec<_>>();
-        let Some(start) = paragraph.chars.windows(marker_chars.len()).position(|window| {
-            window
+        .flat_map(|(section_index, section)| {
+            section
+                .paragraphs
                 .iter()
-                .zip(&marker_chars)
-                .all(|(character, expected)| matches!(character, HwpChar::Text(actual) if actual == expected))
-        }) else {
-            continue;
-        };
-        let replacement = std::iter::once(HwpChar::InlineCtrl {
-            code: ctrl_char::TAB,
-            payload: vec![0; 12],
+                .enumerate()
+                .map(move |(paragraph_index, paragraph)| {
+                    (section_index, paragraph_index, paragraph)
+                })
+        });
+    let marker_location =
+        paragraphs
+            .enumerate()
+            .find_map(|(order, (section_index, paragraph_index, paragraph))| {
+                paragraph
+                    .chars
+                    .windows(marker_chars.len())
+                    .position(|window| {
+                        window.iter().zip(&marker_chars).all(|(character, expected)| {
+                        matches!(character, HwpChar::Text(actual) if actual == expected)
+                    })
+                    })
+                    .map(|start| (section_index, paragraph_index, start, order))
+            });
+    let Some((marker_section, marker_paragraph, marker_start, marker_order)) = marker_location
+    else {
+        return Err(format!(
+            "internal paper-build equation number marker {marker} was not found. Re-run the build; if it repeats, report the manuscript equation block"
+        ));
+    };
+
+    let target = document
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section_index, section)| {
+            section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .map(move |(paragraph_index, paragraph)| {
+                    (section_index, paragraph_index, paragraph)
+                })
         })
-        .chain(number.chars().map(HwpChar::Text))
-        .collect::<Vec<_>>();
+        .enumerate()
+        .filter_map(|(order, (section_index, paragraph_index, paragraph))| {
+            let is_adjacent = order == marker_order || order.checked_add(1) == Some(marker_order);
+            if !is_adjacent {
+                return None;
+            }
+            let is_block_equation = paragraph.controls.iter().any(|control| {
+                matches!(control, Control::Generic(generic)
+                    if generic.equation.as_ref().is_some_and(|equation| !equation.inline))
+            });
+            let already_numbered = paragraph.chars.iter().any(|character| {
+                matches!(
+                    character,
+                    HwpChar::InlineCtrl {
+                        code: ctrl_char::TAB,
+                        ..
+                    }
+                )
+            });
+            (is_block_equation && !already_numbered).then_some((
+                section_index,
+                paragraph_index,
+                order,
+            ))
+        })
+        .last();
+    let target = target.or_else(|| {
+        (!require_native_equation).then_some((marker_section, marker_paragraph, marker_order))
+    });
+    let Some((target_section, target_paragraph, target_order)) = target else {
+        return Err(format!(
+            "numbered display equation at marker {marker} did not produce a native block equation. Put the labeled formula in a `$$...$$` display block"
+        ));
+    };
+
+    let replacement = std::iter::once(HwpChar::InlineCtrl {
+        code: ctrl_char::TAB,
+        payload: vec![0; 12],
+    })
+    .chain(number.chars().map(HwpChar::Text))
+    .collect::<Vec<_>>();
+    if target_order == marker_order {
+        let paragraph = &mut document.sections[target_section].paragraphs[target_paragraph];
         paragraph
             .chars
-            .splice(start..start + marker_chars.len(), replacement);
-        return Some(paragraph_index);
+            .splice(marker_start..marker_start + marker_chars.len(), replacement);
+        return Ok(paragraph_order_index(
+            document,
+            target_section,
+            target_paragraph,
+        ));
     }
-    None
+
+    let marker_block = &mut document.sections[marker_section].paragraphs[marker_paragraph];
+    marker_block
+        .chars
+        .splice(marker_start..marker_start + marker_chars.len(), []);
+    let marker_is_empty = marker_block.controls.is_empty()
+        && marker_block.extras.is_empty()
+        && marker_block.chars.iter().all(|character| match character {
+            HwpChar::CharCtrl(13) => true,
+            HwpChar::Text(character) => character.is_whitespace(),
+            _ => false,
+        });
+    if marker_is_empty {
+        document.sections[marker_section]
+            .paragraphs
+            .remove(marker_paragraph);
+    }
+
+    let paragraph = &mut document.sections[target_section].paragraphs[target_paragraph];
+    let position = paragraph
+        .chars
+        .iter()
+        .rposition(|character| matches!(character, HwpChar::CharCtrl(13)))
+        .unwrap_or(paragraph.chars.len());
+    paragraph.chars.splice(position..position, replacement);
+    Ok(paragraph_order_index(
+        document,
+        target_section,
+        target_paragraph,
+    ))
+}
+
+fn paragraph_order_index(
+    document: &Document,
+    section_index: usize,
+    paragraph_index: usize,
+) -> usize {
+    document.sections[..section_index]
+        .iter()
+        .map(|section| section.paragraphs.len())
+        .sum::<usize>()
+        + paragraph_index
 }
 
 fn replace_paper_references(
     markdown: &str,
     source_lines: &[usize],
     labels: &HashMap<String, PaperLabel>,
+    enable_math: bool,
 ) -> Result<String, String> {
     let line_starts = markdown_line_starts(markdown);
     let mut edits = Vec::<(Range<usize>, String)>::new();
     let mut in_code_block = false;
-    for (event, range) in Parser::new_ext(markdown, markdown_options()).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(markdown, markdown_options(enable_math)).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
@@ -1602,7 +1788,7 @@ pub fn from_markdown(md: &str) -> Document {
 /// Variant that takes options. If `base_dir` is set, embeds relative-path images (`![](fig.png)`).
 /// Remote URLs, missing files, and unsupported formats keep only the alt text in the body after a warning (stderr).
 pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Infallible entry point — the sandbox violation still surfaces on stderr, but the
@@ -1616,7 +1802,7 @@ pub fn from_markdown_with(md: &str, opts: &MarkdownImportOptions) -> Document {
 /// The block is grafted into the middle of a composed document, so injecting a section definition
 /// would split the document in two. Used by `hwp fill --set name=@part.md` (template + part filling).
 pub fn from_markdown_blocks(md: &str, opts: &MarkdownImportOptions) -> Document {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
     print_warnings(&warnings);
     if let Some(e) = hard_error {
         // Same policy as from_markdown_with — see there.
@@ -1640,10 +1826,23 @@ pub fn from_markdown_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, true, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, true, None, None, false);
+    match hard_error {
+        Some(error) => Err(error),
+        None => Ok((doc, warnings)),
+    }
+}
+
+/// Like [`from_markdown_report`], with the original LaTeX and emitted HWP script for review.
+pub fn from_markdown_report_with_math(
+    md: &str,
+    opts: &MarkdownImportOptions,
+) -> Result<(Document, Vec<String>, Vec<MathConversion>), String> {
+    let (doc, warnings, hard_error, conversions) =
+        from_markdown_inner(md, opts, true, None, None, true);
     match hard_error {
         Some(e) => Err(e),
-        None => Ok((doc, warnings)),
+        None => Ok((doc, warnings, conversions)),
     }
 }
 
@@ -1653,7 +1852,7 @@ pub fn from_markdown_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) = from_markdown_inner(md, opts, false, None, None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(md, opts, false, None, None, false);
     match hard_error {
         Some(e) => Err(e),
         None => Ok((doc, warnings)),
@@ -1665,40 +1864,128 @@ pub fn from_manuscript_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
 ) -> Result<(Document, Vec<String>), String> {
-    let (doc, warnings, hard_error) =
-        from_markdown_inner(md, opts, false, Some(HeadingNumbering::Unnumbered), None);
+    let (doc, warnings, hard_error, _) = from_markdown_inner(
+        md,
+        opts,
+        false,
+        Some(HeadingNumbering::Unnumbered),
+        None,
+        false,
+    );
     match hard_error {
         Some(error) => Err(error),
         None => Ok((doc, warnings)),
     }
 }
 
-/// Import a paper manuscript with build-time labels, references, and native captions.
+/// Import paper markup with math disabled, preserving dollar-delimited text as Markdown text.
 /// Equation labels are recognized before any math parser, so `{#eq:...}` remains stable
-/// when the equation dialect changes.
+/// when callers opt into an equation dialect with [`from_paper_manuscript_blocks_report_with_math`].
 pub fn from_paper_manuscript_blocks_report(
     md: &str,
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<(Document, Vec<String>, Vec<usize>), String> {
-    let prepared = prepare_paper_markup(md, markup)?;
-    let (mut document, warnings, hard_error) = from_markdown_inner(
+    from_paper_manuscript_blocks_report_without_math(md, opts, markup)
+}
+
+/// Import paper markup without enabling Markdown math events. Dollar-delimited text stays literal.
+pub fn from_paper_manuscript_blocks_report_without_math(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+) -> Result<(Document, Vec<String>, Vec<usize>), String> {
+    let (document, warnings, equation_number_paragraphs, _) =
+        from_paper_manuscript_blocks_report_inner(md, opts, markup, false)?;
+    Ok((document, warnings, equation_number_paragraphs))
+}
+
+pub type PaperManuscriptMathReport = (Document, Vec<String>, Vec<usize>, Vec<MathConversion>);
+
+/// Paper-manuscript importer with line-aware source and converted HWP scripts for review.
+pub fn from_paper_manuscript_blocks_report_with_math(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+) -> Result<PaperManuscriptMathReport, String> {
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, true)
+}
+
+fn from_paper_manuscript_blocks_report_inner(
+    md: &str,
+    opts: &MarkdownImportOptions,
+    markup: &PaperMarkupOptions<'_>,
+    enable_math: bool,
+) -> Result<PaperManuscriptMathReport, String> {
+    let prepared = prepare_paper_markup(md, markup, enable_math)?;
+    let (mut document, warnings, hard_error, conversions) = from_markdown_inner(
         &prepared.markdown,
         opts,
         false,
         Some(HeadingNumbering::Unnumbered),
         Some(prepared.plan),
+        enable_math,
     );
     if let Some(error) = hard_error {
         return Err(error);
     }
     let mut equation_number_paragraphs = Vec::new();
     for (marker, number) in prepared.equation_numbers {
-        if let Some(index) = replace_equation_number_marker(&mut document, &marker, &number) {
-            equation_number_paragraphs.push(index);
+        equation_number_paragraphs.push(replace_equation_number_marker(
+            &mut document,
+            &marker,
+            &number,
+            enable_math,
+        )?);
+    }
+    Ok((document, warnings, equation_number_paragraphs, conversions))
+}
+
+fn convert_math_source(
+    source: &str,
+    source_line: usize,
+    inline: bool,
+    mode: MathMode,
+    conversions: &mut Vec<MathConversion>,
+    hard_error: &mut Option<String>,
+) -> String {
+    if mode == MathMode::HwpScript {
+        return source.to_owned();
+    }
+    match parse_latex_math(source, source_line) {
+        Ok(tokens) => {
+            let hwp_script = render_hwp_script(&tokens);
+            conversions.push(MathConversion {
+                source_latex: source.to_owned(),
+                hwp_script: hwp_script.clone(),
+                source_line,
+                inline,
+            });
+            hwp_script
+        }
+        Err(error) => {
+            hard_error.get_or_insert_with(|| format!("{LATEX_MATH_ERROR_PREFIX} {error}"));
+            String::new()
         }
     }
-    Ok((document, warnings, equation_number_paragraphs))
+}
+
+#[cfg(test)]
+mod math_error_tests {
+    use super::{LATEX_MATH_ERROR_PREFIX, is_latex_math_conversion_error};
+
+    #[test]
+    fn latex_remedy_classification_uses_the_dedicated_error_prefix() {
+        assert!(is_latex_math_conversion_error(
+            "LaTeX math conversion failed: unsupported LaTeX command \\unknown at source line 3"
+        ));
+        assert!(!is_latex_math_conversion_error(
+            "image path /tmp/LaTeX/plot.png is outside the manuscript directory"
+        ));
+        assert!(!is_latex_math_conversion_error(
+            LATEX_MATH_ERROR_PREFIX.trim_end_matches(':')
+        ));
+    }
 }
 
 /// Returns the document and the import warnings, plus the first sandbox violation if any.
@@ -1711,10 +1998,64 @@ fn from_markdown_inner(
     inject: bool,
     heading_override: Option<HeadingNumbering>,
     paper_markup: Option<PaperMarkupPlan>,
-) -> (Document, Vec<String>, Option<String>) {
-    let options = markdown_options();
-    // The definition body is needed at reference time, so events are collected once and scanned twice.
-    let events: Vec<Event> = Parser::new_ext(md, options).collect();
+    enable_math: bool,
+) -> (Document, Vec<String>, Option<String>, Vec<MathConversion>) {
+    let options = markdown_options(enable_math);
+    // Math conversion happens before note extraction and body traversal so equations in footnotes
+    // follow the same dialect and the report preserves their original source.
+    let line_starts = markdown_line_starts(md);
+    let line_offset = paper_markup
+        .as_ref()
+        .map_or(0, |plan| plan.source_line_offset);
+    let mut math_conversions = Vec::new();
+    let mut math_error = None;
+    let mut in_image_alt = false;
+    let events: Vec<Event> = Parser::new_ext(md, options)
+        .into_offset_iter()
+        .map(|(event, range)| match event {
+            event @ Event::Start(Tag::Image { .. }) => {
+                in_image_alt = true;
+                event
+            }
+            event @ Event::End(TagEnd::Image) => {
+                in_image_alt = false;
+                event
+            }
+            Event::InlineMath(source) if in_image_alt => Event::Text(format!("${source}$").into()),
+            Event::DisplayMath(source) if in_image_alt => {
+                Event::Text(format!("$${source}$$").into())
+            }
+            Event::InlineMath(source) => {
+                let source_line =
+                    line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
+                let source_latex = source.to_string();
+                let script = convert_math_source(
+                    &source_latex,
+                    source_line,
+                    true,
+                    opts.math_mode,
+                    &mut math_conversions,
+                    &mut math_error,
+                );
+                Event::InlineMath(script.into())
+            }
+            Event::DisplayMath(source) => {
+                let source_line =
+                    line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
+                let source_latex = source.to_string();
+                let script = convert_math_source(
+                    &source_latex,
+                    source_line,
+                    false,
+                    opts.math_mode,
+                    &mut math_conversions,
+                    &mut math_error,
+                );
+                Event::DisplayMath(script.into())
+            }
+            other => other,
+        })
+        .collect();
 
     // 1) Pre-render footnote/endnote definition bodies (reused by references).
     let note_bodies = collect_note_bodies(&events);
@@ -1722,6 +2063,7 @@ fn from_markdown_inner(
     // 2) Body processing.
     let mut b = Builder {
         note_bodies,
+        hard_error: math_error,
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots.to_vec(),
         // The preset selects the heading number ladder; no preset keeps the section ladder.
@@ -1817,6 +2159,7 @@ fn from_markdown_inner(
         },
         b.warnings,
         b.hard_error,
+        math_conversions,
     )
 }
 
@@ -2520,6 +2863,58 @@ impl Builder {
         idx
     }
 
+    /// Adds a native equation control to the current paragraph.
+    fn push_equation(&mut self, script: &str, inline: bool) {
+        // A top-level display equation gets its own paragraph. Inside a table cell, heading, or
+        // list item, keep it with the surrounding content so it cannot split the enclosing block.
+        let block_paragraph = !inline
+            && self.table.is_none()
+            && self.heading.is_none()
+            && !self.list_stack.iter().any(|frame| frame.item_open);
+        if block_paragraph {
+            self.flush_paragraph();
+        }
+        let index = self.controls.len() as u32;
+        let ctrl_id = *b"eqed";
+        self.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::OBJECT,
+            ctrl_id,
+            payload: crate::field::rev_payload(&ctrl_id),
+            ctrl_index: Some(index),
+        });
+        self.controls.push(Control::Generic(GenericControl {
+            ctrl_id,
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: Some(Box::new(Equation {
+                script: script.to_owned(),
+                width: 0,
+                height: 0,
+                inline,
+                placement: (!inline).then_some(hwp_model::GsoPlacement {
+                    treat_as_char: true,
+                    flow_with_text: true,
+                    vert_rel_to: 2,
+                    horz_rel_to: 3,
+                    ..Default::default()
+                }),
+                ..Equation::authored()
+            })),
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+        self.wchar_pos += 8;
+        if block_paragraph {
+            self.flush_paragraph();
+        }
+    }
+
     /// Plants a footnote/endnote reference in the current paragraph — FOOTNOTE_ENDNOTE ExtCtrl
     /// (anchor) + fn/en GenericControl (body paragraph list). The exporter reads this structure to emit `[^N]`.
     fn push_footnote(&mut self, label: &str) {
@@ -2765,6 +3160,26 @@ impl Builder {
                 self.in_code = true;
                 self.push_text(&t);
                 self.in_code = false;
+            }
+            Event::InlineMath(script) => {
+                if self.heading.is_some()
+                    && let Some(number) = self.pending_heading_num.take()
+                {
+                    self.push_text(&number);
+                }
+                if !self.in_image_suppress {
+                    self.push_equation(&script, true);
+                }
+            }
+            Event::DisplayMath(script) => {
+                if self.heading.is_some()
+                    && let Some(number) = self.pending_heading_num.take()
+                {
+                    self.push_text(&number);
+                }
+                if !self.in_image_suppress {
+                    self.push_equation(&script, false);
+                }
             }
             // ── Image (`![alt](path)`) → inline Picture + BinStream (local paths only) ──
             Event::Start(Tag::Image { dest_url, .. }) => self.start_image(&dest_url),

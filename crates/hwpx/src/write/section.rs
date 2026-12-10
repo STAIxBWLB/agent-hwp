@@ -1572,8 +1572,16 @@ fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
 /// Reconstruct equation attributes from the IR when there is no original HWPX
 /// start tag. Source EQEDIT values feed the same attributes as native HWPX values.
 fn generated_equation_attrs(g: &GenericControl, eq: &Equation) -> String {
-    // The paired inline equation fixtures use this XML wrapping value.
-    let wrap = if eq.inline {
+    let treat_as_char = parse_gso_header(&g.data)
+        .map(|header| header.0 & 1 != 0)
+        .or_else(|| {
+            eq.placement
+                .as_ref()
+                .map(|placement| placement.treat_as_char)
+        })
+        .unwrap_or(eq.inline);
+    // The paired treat-as-character equation fixtures use this XML wrapping value.
+    let wrap = if treat_as_char {
         "TOP_AND_BOTTOM"
     } else {
         "IN_FRONT_OF_TEXT"
@@ -1605,15 +1613,26 @@ fn generated_equation_attrs(g: &GenericControl, eq: &Equation) -> String {
 
 fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
     // For hwp5 origin restore placement from the gso common header (same path as pictures and tables),
-    // otherwise synthesize from IR inline/offsets.
+    // otherwise synthesize from explicit IR placement or the legacy inline default.
     let pos_xml = match parse_gso_header(&g.data) {
         Some((attr, voff, hoff, _, _, _)) => gso_pos_xml(attr, voff, hoff),
         None => {
-            let (treat, flow, overlap) = if eq.inline { (1, 1, 0) } else { (0, 0, 1) };
-            format!(
-                r##"<hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="{overlap}" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/>"##,
-                pos_offset(eq.y),
-                pos_offset(eq.x),
+            let default_placement = hwp_model::GsoPlacement {
+                treat_as_char: eq.inline,
+                flow_with_text: eq.inline,
+                vert_rel_to: 2,
+                horz_rel_to: 3,
+                vert_offset: eq.y,
+                horz_offset: eq.x,
+                width: eq.width.max(0),
+                height: eq.height.max(0),
+                ..Default::default()
+            };
+            let placement = eq.placement.as_ref().unwrap_or(&default_placement);
+            gso_pos_xml(
+                placement.synth_attr(),
+                placement.vert_offset,
+                placement.horz_offset,
             )
         }
     };

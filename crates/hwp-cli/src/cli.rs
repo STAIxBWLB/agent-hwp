@@ -340,6 +340,9 @@ pub enum Cmd {
         /// Input markdown or JSON file (empty document when omitted)
         #[arg(long)]
         from: Option<PathBuf>,
+        /// Enable math parsing in Markdown (`latex` or `hwp`); without this flag dollar-delimited text stays literal
+        #[arg(long, value_enum)]
+        math: Option<MathDialectArg>,
         /// Use an embedded document template by English slug or Korean alias (see
         /// --list-templates). Brings its own profile and native 두문/결문 frames, whose values
         /// default to the template's own {{slots}}. Mutually exclusive with --from; --preset and
@@ -1043,6 +1046,9 @@ pub enum PaperCmd {
         /// Markdown manuscript with YAML front matter
         #[arg(long, value_name = "md")]
         from: PathBuf,
+        /// Math syntax in manuscript equations; without this flag dollar-delimited text stays literal
+        #[arg(long, value_enum)]
+        math: Option<MathDialectArg>,
         /// Publish the built manuscript
         #[arg(short, long, value_name = "out")]
         output: PathBuf,
@@ -1174,6 +1180,22 @@ pub enum TablePlacementArg {
     // keyed by (command, argument), so a variant doc comment would leak English into KO help.
     Inline,
     Floating,
+}
+
+/// Math syntax accepted inside Markdown `$...$` and `$$...$$` events.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MathDialectArg {
+    Latex,
+    Hwp,
+}
+
+impl MathDialectArg {
+    pub const fn canonical(self) -> hwp_convert::MathMode {
+        match self {
+            Self::Latex => hwp_convert::MathMode::Latex,
+            Self::Hwp => hwp_convert::MathMode::HwpScript,
+        }
+    }
 }
 
 impl TablePlacementArg {

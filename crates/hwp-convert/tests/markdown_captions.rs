@@ -1,21 +1,20 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hwp_convert::from_markdown::{
     CaptionEnglishLayout, PaperHeadingNumberingPattern, PaperMarkupOptions,
-    from_paper_manuscript_blocks_report,
+    from_paper_manuscript_blocks_report, from_paper_manuscript_blocks_report_with_math,
 };
 use hwp_model::{CaptionSide, Control, HwpChar, ctrl_char};
 
 struct TempImageDir(PathBuf);
 
+static NEXT_TEMP_IMAGE_DIR: AtomicU64 = AtomicU64::new(0);
+
 impl TempImageDir {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after Unix epoch")
-            .as_nanos();
+        let nonce = NEXT_TEMP_IMAGE_DIR.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "agent-hwp-paper-caption-{}-{nonce}",
             std::process::id()
@@ -91,7 +90,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         ("section".to_owned(), "§{n}".to_owned()),
     ]);
     let placements = HashMap::new();
-    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions {
             base_dir: Some(&images.0),
@@ -148,7 +147,12 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         .iter()
         .flat_map(|section| &section.paragraphs)
         .find(|paragraph| {
-            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
+            paragraph.own_text().contains("(1)")
+                && paragraph.controls.iter().any(|control| matches!(
+                    control,
+                    Control::Generic(generic)
+                        if generic.equation.as_ref().is_some_and(|equation| equation.script == "x = 1" && !equation.inline)
+                ))
         })
         .expect("equation number paragraph");
     assert!(numbered.chars.iter().any(|character| matches!(
@@ -159,7 +163,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         }
     )));
     assert_ne!(numbered.style.0, u16::MAX);
-    assert_eq!(numbered.own_text(), "$$x = 1$$ \t(1)");
+    assert_eq!(numbered.own_text(), "\t(1)");
 }
 
 #[test]
@@ -239,6 +243,358 @@ fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
 }
 
 #[test]
+fn latex_math_imports_native_equations_and_keeps_paper_equation_labels_independent() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "Inline $x^2$.\n\n$$\\frac{a}{b}$$ {#eq:energy}\n\nSee @eq:energy.\n";
+    let (document, warnings, equation_numbers, conversions) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                math_mode: hwp_convert::MathMode::Latex,
+                ..Default::default()
+            },
+            &markup(&labels, &placements, false),
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 1);
+    assert_eq!(conversions.len(), 2);
+    assert_eq!(conversions[0].source_latex, "x^2");
+    assert!(conversions[0].inline);
+    assert_eq!(conversions[1].source_latex, r"\frac{a}{b}");
+    assert!(!conversions[1].inline);
+    let equations = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(equations.len(), 2);
+    assert_eq!(equations[0].script, "x^{2}");
+    assert!(equations[0].inline);
+    assert_eq!(equations[1].script, "{a} over {b}");
+    assert!(!equations[1].inline);
+    let text = document.plain_text();
+    assert!(text.contains("(1)"), "{text:?}");
+    assert!(!text.contains("@eq:energy"), "{text:?}");
+    assert!(
+        document.sections[0].paragraphs[equation_numbers[0] + 1]
+            .own_text()
+            .contains("See (1)"),
+        "the equation marker must not leave a whitespace-only paragraph"
+    );
+}
+
+#[test]
+fn consecutive_labeled_display_equations_keep_their_own_numbers() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "$$a$$ {#eq:first}\n$$b$$ {#eq:second}\n\nSee @eq:first and @eq:second.\n";
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 2);
+    for (index, (expected_script, expected_number)) in
+        equation_numbers.iter().zip([("a", "(1)"), ("b", "(2)")])
+    {
+        let paragraph = &document.sections[0].paragraphs[*index];
+        assert!(paragraph.controls.iter().any(|control| matches!(
+            control,
+            Control::Generic(generic)
+                if generic.equation.as_ref().is_some_and(|equation| {
+                    !equation.inline && equation.script == expected_script
+                })
+        )));
+        assert!(
+            paragraph
+                .own_text()
+                .ends_with(&format!("\t{expected_number}")),
+            "{:?}",
+            paragraph.own_text()
+        );
+    }
+    assert!(document.plain_text().contains("See (1) and (2)."));
+}
+
+#[test]
+fn ordinary_markdown_keeps_dollar_currency_literal() {
+    let markdown = "Budget range: US$5-$10.\n";
+    let (document, warnings) = hwp_convert::from_markdown::from_markdown_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+    )
+    .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(document.plain_text().contains("US$5-$10"));
+    assert!(
+        !document
+            .sections
+            .iter()
+            .flat_map(|s| &s.paragraphs)
+            .any(|p| {
+                p.controls.iter().any(|control| {
+                    matches!(
+                        control,
+                        Control::Generic(generic) if generic.equation.is_some()
+                    )
+                })
+            })
+    );
+}
+
+#[test]
+fn math_in_image_alt_stays_text_and_heading_numbers_precede_math() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "## $x^2$ Heading\n\n![Plot of $y^2$](figure.png)\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&images.0),
+                math_mode: hwp_convert::MathMode::Latex,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(conversions.len(), 1);
+    assert_eq!(conversions[0].source_latex, "x^2");
+    let equations = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        equations.len(),
+        1,
+        "image alt math must not emit an equation"
+    );
+    assert_eq!(equations[0].script, "x^{2}");
+
+    let heading = document.sections[0]
+        .paragraphs
+        .iter()
+        .find(|paragraph| {
+            paragraph.controls.iter().any(|control| {
+                matches!(
+                    control,
+                    Control::Generic(generic)
+                        if generic.equation.as_ref().is_some_and(|equation| equation.inline)
+                )
+            })
+        })
+        .expect("math heading paragraph");
+    let equation_position = heading
+        .chars
+        .iter()
+        .position(|character| {
+            matches!(
+                character,
+                HwpChar::ExtCtrl { ctrl_id, .. } if *ctrl_id == *b"eqed"
+            )
+        })
+        .expect("equation control marker");
+    let text_before_equation = heading.chars[..equation_position]
+        .iter()
+        .filter_map(|character| match character {
+            HwpChar::Text(character) => Some(*character),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(
+        text_before_equation.starts_with("1-1. "),
+        "{text_before_equation:?}"
+    );
+}
+
+#[test]
+fn display_math_stays_anchored_without_splitting_headings_or_list_items() {
+    let markdown = "# Heading before $$x = 1$$ after\n\n1. Solve $$y = 2$$ for y\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                math_mode: hwp_convert::MathMode::HwpScript,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        conversions.is_empty(),
+        "HWP script mode does not convert scripts"
+    );
+    let equation_paragraphs = document.sections[0]
+        .paragraphs
+        .iter()
+        .filter_map(|paragraph| {
+            paragraph.controls.iter().find_map(|control| match control {
+                Control::Generic(generic) => generic
+                    .equation
+                    .as_deref()
+                    .map(|equation| (paragraph, equation)),
+                _ => None,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(equation_paragraphs.len(), 2);
+
+    for (paragraph, equation, before, after) in [
+        (
+            equation_paragraphs[0].0,
+            equation_paragraphs[0].1,
+            "Heading before",
+            "after",
+        ),
+        (
+            equation_paragraphs[1].0,
+            equation_paragraphs[1].1,
+            "Solve",
+            "for y",
+        ),
+    ] {
+        let text = paragraph.own_text();
+        assert!(text.contains(before), "{text:?}");
+        assert!(text.contains(after), "{text:?}");
+        assert!(
+            !equation.inline,
+            "display syntax should remain marked as block"
+        );
+        assert!(
+            equation
+                .placement
+                .as_ref()
+                .is_some_and(|placement| placement.treat_as_char),
+            "display equations must be anchored: {equation:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_labeled_display_math_cannot_steal_a_previous_equation_number() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "$$a$$\n\n$$\n\n$$ {#eq:split}\n";
+    let error = hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
+        markdown,
+        &hwp_convert::MarkdownImportOptions::default(),
+        &markup(&labels, &placements, false),
+    )
+    .unwrap_err();
+
+    assert!(error.contains("eq:split"), "{error}");
+    assert!(error.contains("source line 5"), "{error}");
+    assert!(
+        error.contains("complete parsed `$$...$$` display block"),
+        "{error}"
+    );
+}
+
+#[test]
+fn display_math_keeps_markdown_table_cell_boundaries() {
+    let markdown = "| left | right |\n| --- | --- |\n| a | b $$x$$ c |\n| $$y$$ | tail |\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions::default(),
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        conversions.is_empty(),
+        "HWP script mode does not convert scripts"
+    );
+
+    let table = document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("Markdown table");
+    assert_eq!(table.rows, 3);
+    assert_eq!(table.cols, 2);
+    assert_eq!(table.row_cell_counts, [2, 2, 2]);
+    assert_eq!(table.cells.len(), 6);
+    assert!(table.cells.iter().all(|cell| cell.paragraphs.len() == 1));
+
+    for (row, column, expected_script) in [(1, 1, "x"), (2, 0, "y")] {
+        let cell = table
+            .cells
+            .iter()
+            .find(|cell| cell.row == row && cell.col == column)
+            .expect("equation cell");
+        assert!(cell.paragraphs[0].controls.iter().any(|control| matches!(
+            control,
+            Control::Generic(generic)
+                if generic.equation.as_ref().is_some_and(|equation| {
+                    !equation.inline && equation.script == expected_script
+                })
+        )));
+    }
+}
+
+#[test]
+fn latex_math_reports_unsupported_command_at_original_source_line() {
+    let error = hwp_convert::from_markdown::from_markdown_report_with_math(
+        r#"# Title
+
+$x + \unknown$
+"#,
+        &hwp_convert::MarkdownImportOptions {
+            math_mode: hwp_convert::MathMode::Latex,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains(r"\unknown"), "{error}");
+    assert!(error.contains("source line 3"), "{error}");
+}
+
+#[test]
+fn hwp_math_mode_keeps_the_hancom_script_source_unchanged() {
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            "$a over b$",
+            &hwp_convert::MarkdownImportOptions::default(),
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(conversions.is_empty());
+    let equation = document.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .expect("native equation control");
+    assert_eq!(equation.script, "a over b");
+}
+
+#[test]
 fn duplicate_paper_label_reports_first_definition_and_rename_action() {
     let markdown = "# First {#sec:duplicate}\n\n# Second {#sec:duplicate}\n";
     let labels = HashMap::new();
@@ -263,20 +619,25 @@ fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
     let markdown = "> $$x = 1$$ {#eq:quoted}\n> quoted continuation\n\n- $$y = 2$$ {#eq:listed}\n- list continuation\n";
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
-    let (document, warnings, equation_paragraphs) = from_paper_manuscript_blocks_report(
-        markdown,
-        &hwp_convert::MarkdownImportOptions::default(),
-        &markup(&labels, &placements, false),
-    )
-    .unwrap();
+    let (document, warnings, equation_paragraphs, _) =
+        from_paper_manuscript_blocks_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions::default(),
+            &markup(&labels, &placements, false),
+        )
+        .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(equation_paragraphs.len(), 2);
     for (index, expected) in equation_paragraphs.iter().zip(["(1)", "(2)"]) {
         let paragraph = &document.sections[0].paragraphs[*index];
         assert!(
-            paragraph.own_text().contains("$$"),
+            paragraph.controls.iter().any(|control| matches!(
+                control,
+                Control::Generic(generic)
+                    if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
+            )),
             "{:?}",
-            paragraph.own_text()
+            paragraph.controls
         );
         assert!(
             paragraph.own_text().contains(expected),
@@ -513,7 +874,7 @@ fn unlabeled_math_and_math_lookalikes_do_not_consume_equation_numbers() {
     let markdown = "`$$fake$$` {#eq:fake}\n\n| Formula |\n| --- |\n| $$table$$ {#eq:table} |\n\n$$unlabeled$$\n\n$$labeled$$ {#eq:real}\n\nSee @eq:real.\n";
     let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
     let placements = HashMap::new();
-    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+    let (document, warnings, equation_numbers, _) = from_paper_manuscript_blocks_report_with_math(
         markdown,
         &hwp_convert::MarkdownImportOptions::default(),
         &markup(&labels, &placements, false),

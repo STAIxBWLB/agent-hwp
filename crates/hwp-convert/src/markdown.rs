@@ -2448,7 +2448,7 @@ mod tests {
     /// Equations emit inline `$..$` or block `$$..$$`.
     #[test]
     fn 수식_인라인_블록() {
-        let mk = |script: &str, inline: bool| {
+        let mk = |script: &str, inline: bool, anchored_display: bool| {
             Control::Generic(GenericControl {
                 ctrl_id: *b"eqed",
                 data: vec![],
@@ -2461,6 +2461,13 @@ mod tests {
                     width: 0,
                     height: 0,
                     inline,
+                    placement: anchored_display.then_some(hwp_model::GsoPlacement {
+                        treat_as_char: true,
+                        flow_with_text: true,
+                        vert_rel_to: 2,
+                        horz_rel_to: 3,
+                        ..Default::default()
+                    }),
                     x: 0,
                     y: 0,
                     ..Equation::default()
@@ -2483,11 +2490,11 @@ mod tests {
         // Use the index after the first paragraph's injected section-definition control.
         let i0 = p0.controls.len() as u32;
         p0.chars.push(anchor(i0));
-        p0.controls.push(mk("a+b", true));
+        p0.controls.push(mk("a+b", true, false));
         // Add a paragraph containing only a block equation.
         doc.sections[0].paragraphs.push(Paragraph {
             chars: vec![anchor(0)],
-            controls: vec![mk("x^2", false)],
+            controls: vec![mk("x^2", false, true)],
             ..Paragraph::default()
         });
 

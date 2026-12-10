@@ -165,6 +165,16 @@ Equation numbers are appended to the equation paragraph after its closing delimi
 right-aligned tab, using the mapped equation style. An undefined reference stops the build and
 reports the label and its source line. Native auto-numbering and `%xrf` fields are not emitted.
 
+Both paper build and `ahwp new --from` keep dollar-delimited text literal unless `--math` is
+specified. Use `--math latex` to convert the supported LaTeX subset, or `--math hwp` when the
+delimited content is already Hancom equation script.
+The supported subset includes fractions, roots, scripts, Greek letters, common operators,
+accents, matrices, cases and aligned equations. Unsupported commands fail with the command and
+source line. When `--math latex` is selected, `paper build --report` records each converted
+expression and emitted HWP script. Display equations use anchored placement; equations in a heading
+or list item stay in that paragraph. Math source in figure alt text remains literal caption text in
+both math modes; it is not emitted as a native equation.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.
