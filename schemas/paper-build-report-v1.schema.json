@@ -55,6 +55,26 @@
         ]
       }
     },
+    "math_conversions": {
+      "type": "array",
+      "description": "Original LaTeX and emitted Hancom equation scripts for manuscript math events.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_latex",
+          "hwp_script",
+          "source_line",
+          "inline"
+        ],
+        "properties": {
+          "source_latex": { "type": "string" },
+          "hwp_script": { "type": "string" },
+          "source_line": { "type": "integer", "minimum": 1 },
+          "inline": { "type": "boolean" }
+        }
+      }
+    },
     "page_count": {
       "type": "integer",
       "minimum": 0

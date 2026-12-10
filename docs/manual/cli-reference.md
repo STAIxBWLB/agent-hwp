@@ -241,6 +241,7 @@ Create a new document
 |---|---|---|---|
 | `-o, --output` | `<output>` |  | Output HWP/HWPX path (not required with --list-templates) |
 | `--from` | `<from>` |  | Input markdown or JSON file (empty document when omitted) |
+| `--math` | `latex` \| `hwp` | `hwp` | Math syntax in Markdown equations (default: hwp to preserve existing --from behavior) |
 | `--template` | `<template>` |  | Use an embedded document template by English slug or Korean alias (see --list-templates). Brings its own profile and native 두문/결문 frames, whose values default to the template's own {{slots}}. Mutually exclusive with --from; --preset and the frame flags override one template default each |
 | `--list-templates` |  |  | List all embedded document templates (slug and Korean alias) and exit; needs no -o |
 | `--set-meta` | `<set-meta>` |  | Set metadata "key=value" (keys: title\|author\|subject\|keywords; repeatable) |
@@ -741,6 +742,7 @@ Replace the sample body and populate the mapped journal styles.
 | `--template` | `<file>` |  | HWP or HWPX journal template |
 | `--map` | `<map>` |  | Reviewed paper-map-v1 JSON |
 | `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
+| `--math` | `latex` \| `hwp` | `latex` | Math syntax in manuscript equations (default: latex) |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
 | `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |

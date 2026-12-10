@@ -148,7 +148,12 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         .iter()
         .flat_map(|section| &section.paragraphs)
         .find(|paragraph| {
-            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
+            paragraph.own_text().contains("(1)")
+                && paragraph.controls.iter().any(|control| matches!(
+                    control,
+                    Control::Generic(generic)
+                        if generic.equation.as_ref().is_some_and(|equation| equation.script == "x = 1" && !equation.inline)
+                ))
         })
         .expect("equation number paragraph");
     assert!(numbered.chars.iter().any(|character| matches!(
@@ -159,7 +164,7 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
         }
     )));
     assert_ne!(numbered.style.0, u16::MAX);
-    assert_eq!(numbered.own_text(), "$$x = 1$$ \t(1)");
+    assert_eq!(numbered.own_text(), "\t(1)");
 }
 
 #[test]
@@ -239,6 +244,87 @@ fn section_references_follow_template_numbering_for_atx_and_setext_headings() {
 }
 
 #[test]
+fn latex_math_imports_native_equations_and_keeps_paper_equation_labels_independent() {
+    let labels = HashMap::from([("equation".to_owned(), "({n})".to_owned())]);
+    let placements = HashMap::new();
+    let markdown = "Inline $x^2$.\n\n$$\\frac{a}{b}$$ {#eq:energy}\n\nSee @eq:energy.\n";
+    let (document, warnings, equation_numbers, conversions) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions {
+                math_mode: hwp_convert::MathMode::Latex,
+                ..Default::default()
+            },
+            &markup(&labels, &placements, false),
+        )
+        .unwrap();
+
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(equation_numbers.len(), 1);
+    assert_eq!(conversions.len(), 2);
+    assert_eq!(conversions[0].source_latex, "x^2");
+    assert!(conversions[0].inline);
+    assert_eq!(conversions[1].source_latex, r"\frac{a}{b}");
+    assert!(!conversions[1].inline);
+    let equations = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(equations.len(), 2);
+    assert_eq!(equations[0].script, "x^{2}");
+    assert!(equations[0].inline);
+    assert_eq!(equations[1].script, "{a} over {b}");
+    assert!(!equations[1].inline);
+    let text = document.plain_text();
+    assert!(text.contains("(1)"), "{text:?}");
+    assert!(!text.contains("@eq:energy"), "{text:?}");
+}
+
+#[test]
+fn latex_math_reports_unsupported_command_at_original_source_line() {
+    let error = hwp_convert::from_markdown::from_markdown_report_with_math(
+        r#"# Title
+
+$x + \unknown$
+"#,
+        &hwp_convert::MarkdownImportOptions {
+            math_mode: hwp_convert::MathMode::Latex,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains(r"\unknown"), "{error}");
+    assert!(error.contains("source line 3"), "{error}");
+}
+
+#[test]
+fn hwp_math_mode_keeps_the_hancom_script_source_unchanged() {
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            "$a over b$",
+            &hwp_convert::MarkdownImportOptions::default(),
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(conversions.is_empty());
+    let equation = document.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::Generic(generic) => generic.equation.as_deref(),
+            _ => None,
+        })
+        .expect("native equation control");
+    assert_eq!(equation.script, "a over b");
+}
+
+#[test]
 fn duplicate_paper_label_reports_first_definition_and_rename_action() {
     let markdown = "# First {#sec:duplicate}\n\n# Second {#sec:duplicate}\n";
     let labels = HashMap::new();
@@ -274,9 +360,13 @@ fn equation_numbers_stay_in_their_quote_and_list_paragraphs() {
     for (index, expected) in equation_paragraphs.iter().zip(["(1)", "(2)"]) {
         let paragraph = &document.sections[0].paragraphs[*index];
         assert!(
-            paragraph.own_text().contains("$$"),
+            paragraph.controls.iter().any(|control| matches!(
+                control,
+                Control::Generic(generic)
+                    if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
+            )),
             "{:?}",
-            paragraph.own_text()
+            paragraph.controls
         );
         assert!(
             paragraph.own_text().contains(expected),

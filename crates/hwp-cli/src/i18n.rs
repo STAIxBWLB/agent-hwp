@@ -339,6 +339,7 @@ pub const KO: &[(&str, &str, &str)] = &[
     ("build", "template", "학술지 HWP/HWPX 양식"),
     ("build", "map", "검토한 paper-map-v1 JSON"),
     ("build", "from", "YAML 머리말이 있는 마크다운 원고"),
+    ("build", "math", "원고 수식 문법 (기본: latex)"),
     ("build", "output", "작성한 원고 저장"),
     ("build", "variant", "심사용 또는 최종 원고 선택"),
     ("build", "bib", "참고문헌 지원 예약 옵션 (#602)"),
@@ -618,6 +619,11 @@ pub const KO: &[(&str, &str, &str)] = &[
     ("new", "", "새 문서 생성"),
     ("new", "output", "출력 HWP/HWPX 경로"),
     ("new", "from", "입력 markdown/JSON 파일 (생략 시 빈 문서)"),
+    (
+        "new",
+        "math",
+        "Markdown 수식 문법 (기본: 기존 입력 동작을 유지하는 hwp)",
+    ),
     (
         "new",
         "template",

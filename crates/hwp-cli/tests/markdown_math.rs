@@ -1,0 +1,242 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "agent-hwp-markdown-math-{}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ahwp() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+}
+
+fn equations(path: &Path) -> Vec<(String, bool)> {
+    let document = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("hwp") => hwp5::read_document(path).unwrap().document,
+        Some("hwpx") => hwpx::read_document(path).unwrap().document,
+        extension => panic!("unexpected output extension: {extension:?}"),
+    };
+    document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            hwp_model::Control::Generic(generic) => generic
+                .equation
+                .as_deref()
+                .map(|equation| (equation.script.clone(), equation.inline)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn new_latex_flag_writes_native_inline_and_block_equations_to_both_formats() {
+    let scratch = Scratch::new();
+    let markdown = scratch.path("equations.md");
+    std::fs::write(&markdown, "Inline $x^2$.\n\n$$\\frac{a}{b}$$\n").unwrap();
+
+    for extension in ["hwp", "hwpx"] {
+        let output = scratch.path(&format!("equations.{extension}"));
+        let result = ahwp()
+            .args(["new", "--from"])
+            .arg(&markdown)
+            .args(["--math", "latex", "-o"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "new --math latex failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            equations(&output),
+            [
+                ("x^{2}".to_owned(), true),
+                ("{a} over {b}".to_owned(), false)
+            ]
+        );
+    }
+}
+
+#[test]
+fn new_latex_flag_fails_with_unsupported_command_and_source_line() {
+    let scratch = Scratch::new();
+    let markdown = scratch.path("unsupported.md");
+    let output = scratch.path("unsupported.hwpx");
+    std::fs::write(
+        &markdown,
+        r#"# Title
+
+$x + \unknown$
+"#,
+    )
+    .unwrap();
+    let result = ahwp()
+        .args(["new", "--from"])
+        .arg(&markdown)
+        .args(["--math", "latex", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains(r"\unknown"), "{error}");
+    assert!(error.contains("source line 3"), "{error}");
+    assert!(!output.exists(), "failed imports must not publish a file");
+}
+
+#[test]
+fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
+    let scratch = Scratch::new();
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/samples/journal-template.hwp");
+    let inspect = ahwp()
+        .args(["paper", "inspect"])
+        .arg(&template)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        inspect.status.success(),
+        "paper inspect failed: {}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let map = scratch.path("map.json");
+    std::fs::write(&map, inspect.stdout).unwrap();
+
+    let sample = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/samples/journal-manuscript.md"),
+    )
+    .unwrap();
+    let manuscript = scratch.path("manuscript.md");
+    let mut text = sample;
+    text.push_str(
+        "\n\n## Math\n\nInline $x^2$.\n\n$$\\frac{a}{b}$$ {#eq:energy}\n\nSee @eq:energy.\n",
+    );
+    std::fs::write(&manuscript, text).unwrap();
+    let output = scratch.path("paper.hwp");
+    let result = ahwp()
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .args(["--map"])
+        .arg(&map)
+        .args(["--from"])
+        .arg(&manuscript)
+        .args(["-o"])
+        .arg(&output)
+        .arg("--report")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "paper build failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let conversions = report["math_conversions"].as_array().unwrap();
+    assert_eq!(conversions.len(), 2, "{report}");
+    assert_eq!(conversions[0]["source_latex"], "x^2");
+    assert_eq!(conversions[0]["hwp_script"], "x^{2}");
+    assert!(conversions[0]["inline"].as_bool().unwrap());
+    assert_eq!(conversions[1]["source_latex"], r"\frac{a}{b}");
+    assert_eq!(conversions[1]["hwp_script"], "{a} over {b}");
+    assert!(!conversions[1]["inline"].as_bool().unwrap());
+    assert!(
+        report["roles_used"]["equation"]
+            .as_u64()
+            .unwrap_or_default()
+            >= 1,
+        "block math should use the map's equation role: {report}"
+    );
+    let rendered = equations(&output);
+    assert!(
+        rendered.contains(&("x^{2}".to_owned(), true)),
+        "{rendered:?}"
+    );
+    assert!(
+        rendered.contains(&("{a} over {b}".to_owned(), false)),
+        "{rendered:?}"
+    );
+
+    let hwp_output = scratch.path("paper-hwp-math.hwp");
+    let hwp_result = ahwp()
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .args(["--map"])
+        .arg(&map)
+        .args(["--from"])
+        .arg(&manuscript)
+        .args(["--math", "hwp", "-o"])
+        .arg(&hwp_output)
+        .arg("--report")
+        .output()
+        .unwrap();
+    assert!(
+        hwp_result.status.success(),
+        "paper build --math hwp failed: {}",
+        String::from_utf8_lossy(&hwp_result.stderr)
+    );
+    let hwp_report: serde_json::Value = serde_json::from_slice(&hwp_result.stdout).unwrap();
+    assert!(
+        hwp_report["math_conversions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let hwp_equations = equations(&hwp_output);
+    assert!(
+        hwp_equations.contains(&("x^2".to_owned(), true)),
+        "{hwp_equations:?}"
+    );
+    assert!(
+        hwp_equations.contains(&(r"\frac{a}{b}".to_owned(), false)),
+        "{hwp_equations:?}"
+    );
+}
+
+#[test]
+fn new_keeps_hwp_script_as_its_default_dialect() {
+    let scratch = Scratch::new();
+    let markdown = scratch.path("hwp-script.md");
+    std::fs::write(&markdown, "$a over b$").unwrap();
+    let output = scratch.path("hwp-script.hwpx");
+    let result = ahwp()
+        .args(["new", "--from"])
+        .arg(&markdown)
+        .args(["-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(equations(&output), [("a over b".to_owned(), true)]);
+}

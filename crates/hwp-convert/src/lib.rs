@@ -20,6 +20,7 @@ pub mod html;
 pub mod image;
 pub mod lint;
 pub mod markdown;
+pub mod math_latex;
 pub mod merge;
 mod object_id_alloc;
 pub mod odt;
@@ -36,6 +37,8 @@ pub mod styles;
 pub mod svg;
 
 use hwp_model::Document;
+
+pub use math_latex::{MathConversion, MathMode};
 
 pub use address::{Address, Granularity, ResolveError, ResolvedTarget, TargetKind, resolve};
 pub use bookmark::{

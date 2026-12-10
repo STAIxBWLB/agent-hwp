@@ -2059,7 +2059,13 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
         .iter()
         .enumerate()
         .find(|(_, paragraph)| {
-            paragraph.own_text().contains("$$x = 1$$") && paragraph.own_text().contains("(1)")
+            paragraph.own_text().contains("(1)")
+                && paragraph.controls.iter().any(|control| {
+                    matches!(control, Control::Generic(generic)
+                    if generic.equation.as_ref().is_some_and(|equation| {
+                        !equation.inline && equation.script == "x = 1"
+                    }))
+                })
         })
         .expect("numbered equation paragraph");
     let paragraph_shape = &document.header.para_shapes[equation.para_shape.0 as usize];

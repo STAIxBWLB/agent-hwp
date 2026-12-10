@@ -28,6 +28,7 @@ pub(crate) struct Request<'a> {
     pub manuscript: &'a Path,
     pub output: &'a Path,
     pub variant: PaperVariant,
+    pub math_mode: hwp_convert::MathMode,
     pub bibliography: Option<&'a Path>,
     pub report: bool,
 }
@@ -50,7 +51,16 @@ struct Report {
     roles_used: BTreeMap<PaperRole, usize>,
     roles_missing: Vec<PaperRole>,
     omitted_blocks: Vec<&'static str>,
+    math_conversions: Vec<MathConversionReport>,
     page_count: usize,
+}
+
+#[derive(Serialize)]
+struct MathConversionReport {
+    source_latex: String,
+    hwp_script: String,
+    source_line: usize,
+    inline: bool,
 }
 
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
@@ -122,11 +132,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (name.to_owned(), side.model())
             })
             .collect::<HashMap<_, _>>();
-        let (fragment, warnings, equation_number_paragraphs) =
-            hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
+        let (fragment, warnings, equation_number_paragraphs, math_conversions) =
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
             markdown,
             &hwp_convert::MarkdownImportOptions {
                 base_dir: request.manuscript.parent(),
+                math_mode: request.math_mode,
                 ..Default::default()
             },
             &hwp_convert::from_markdown::PaperMarkupOptions {
@@ -176,6 +187,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 .filter(|role| !map.roles.contains_key(role))
                 .collect(),
             omitted_blocks,
+            math_conversions: math_conversions
+                .into_iter()
+                .map(|conversion| MathConversionReport {
+                    source_latex: conversion.source_latex,
+                    hwp_script: conversion.hwp_script,
+                    source_line: conversion.source_line,
+                    inline: conversion.inline,
+                })
+                .collect(),
             page_count: 0,
         };
         let mut style = StyleApplier {
@@ -372,6 +392,17 @@ fn body_roles(
         .enumerate()
         .map(|(paragraph_index, paragraph)| {
             if equation_number_paragraphs.contains(&paragraph_index) {
+                after_heading = false;
+                return PaperRole::Equation;
+            }
+            let block_equation = paragraph.controls.iter().any(|control| {
+                matches!(
+                    control,
+                    Control::Generic(generic)
+                        if generic.equation.as_ref().is_some_and(|equation| !equation.inline)
+                )
+            });
+            if block_equation {
                 after_heading = false;
                 return PaperRole::Equation;
             }
@@ -998,7 +1029,8 @@ fn front_values(
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_right_tab_stop;
+    use super::{body_roles, ensure_right_tab_stop};
+    use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
     #[test]
@@ -1035,5 +1067,30 @@ mod tests {
         );
         assert_eq!(ensure_right_tab_stop(&mut header, 200).unwrap(), id);
         assert_eq!(header.tab_stops.len(), 2);
+    }
+
+    #[test]
+    fn block_equations_receive_the_mapped_equation_role() {
+        let (document, warnings, _conversions) =
+            hwp_convert::from_markdown::from_markdown_report_with_math(
+                "Inline $x^2$.\n\n$$y^2$$\n",
+                &hwp_convert::MarkdownImportOptions {
+                    math_mode: hwp_convert::MathMode::Latex,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let map = hwp_cli::paper_map::inspect(&document, String::new());
+        let roles = body_roles(&document, &map, &[]);
+        assert!(roles.contains(&PaperRole::Equation), "{roles:?}");
+        assert_eq!(
+            roles
+                .iter()
+                .filter(|role| **role == PaperRole::Equation)
+                .count(),
+            1,
+            "inline equations keep their surrounding body role"
+        );
     }
 }

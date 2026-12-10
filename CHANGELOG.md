@@ -10,6 +10,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Markdown import converts the documented LaTeX math subset to native equation controls. `new`
+  keeps HWP script as its default; paper build defaults to LaTeX and reports each source/script
+  conversion ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+
 ## [2.6.0]
 
 **Compatibility**

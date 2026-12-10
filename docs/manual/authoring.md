@@ -165,6 +165,13 @@ Equation numbers are appended to the equation paragraph after its closing delimi
 right-aligned tab, using the mapped equation style. An undefined reference stops the build and
 reports the label and its source line. Native auto-numbering and `%xrf` fields are not emitted.
 
+Paper-build equations use LaTeX by default; pass `--math hwp` for Hancom equation-script input.
+`ahwp new --from` keeps its existing HWP-script default, and `--math latex` opts into LaTeX there.
+The supported subset includes fractions, roots, scripts, Greek letters, common operators,
+accents, matrices, cases and aligned equations. Unsupported commands fail with the command and
+source line. `paper build --report` records each original LaTeX expression and its emitted HWP
+script.
+
 ## Regenerate a document from the JSON IR
 
 A document can be recreated from scratch rather than edited in place.
