@@ -7,7 +7,10 @@ use std::str::FromStr;
 use biblatex::{Bibliography as BibLatexBibliography, Entry as BibLatexEntry};
 use hayagriva::citationberg::{
     IndependentStyle, LocaleFile,
-    json::{Item as CslJsonItem, NameValue as CslJsonName, Value as CslJsonValue},
+    json::{
+        DateValue as CslJsonDateValue, Item as CslJsonItem, NameValue as CslJsonName,
+        Value as CslJsonValue,
+    },
 };
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, CitePurpose, Entry,
@@ -131,6 +134,10 @@ pub enum BibliographyError {
         "bibliography entry `{key}` has no usable `id` or citation key. Add a unique `id` and retry"
     )]
     MissingId { key: String },
+    #[error(
+        "bibliography citation key `{key}` contains unsupported characters or punctuation placement. Use ASCII letters, digits, `_`, `-`, `:`, and internal `.` only, then retry"
+    )]
+    UnsupportedCitationKey { key: String },
     #[error("bibliography contains duplicate citation key `{key}`. Rename one entry and retry")]
     DuplicateKey { key: String },
     #[error(
@@ -172,6 +179,9 @@ pub fn parse_bibliography(
                     detail: error.to_string(),
                 }
             })?;
+            for raw in parsed.iter() {
+                validate_citation_key(&raw.key)?;
+            }
             let library = hayagriva::io::from_biblatex(&parsed).map_err(|errors| {
                 BibliographyError::BibTeXParse {
                     detail: errors
@@ -217,6 +227,7 @@ pub fn parse_bibliography(
                 if key.trim().is_empty() {
                     return Err(BibliographyError::MissingId { key });
                 }
+                validate_citation_key(&key)?;
                 let record = from_csl_json_item(&key, item)?;
                 insert_unique(&mut entries, record)?;
             }
@@ -233,6 +244,15 @@ fn insert_unique(
         return Err(BibliographyError::DuplicateKey { key: record.key });
     }
     entries.insert(record.key.clone(), record);
+    Ok(())
+}
+
+fn validate_citation_key(key: &str) -> Result<(), BibliographyError> {
+    if key.is_empty() || key.ends_with('.') || !key.bytes().all(is_key_byte) {
+        return Err(BibliographyError::UnsupportedCitationKey {
+            key: key.to_owned(),
+        });
+    }
     Ok(())
 }
 
@@ -380,7 +400,7 @@ fn csl_entry_to_hayagriva(key: &str, item: &CslJsonItem) -> Result<Entry, Biblio
     if !editors.is_empty() {
         entry.set_editors(editors);
     }
-    if let Some(date) = csl_date(item, "issued") {
+    if let Some(date) = csl_date(item, "issued", key)? {
         entry.set_date(date);
     }
     if let Some(doi) = csl_string(item, "DOI") {
@@ -502,19 +522,62 @@ fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
         .collect()
 }
 
-fn csl_date(item: &CslJsonItem, field: &str) -> Option<Date> {
+fn csl_date(item: &CslJsonItem, field: &str, key: &str) -> Result<Option<Date>, BibliographyError> {
     let Some(CslJsonValue::Date(date)) = item.0.get(field) else {
-        return None;
+        return Ok(None);
     };
-    let fixed = hayagriva::citationberg::json::FixedDateRange::try_from(date.clone()).ok()?;
+    let fixed = checked_fixed_csl_date(key, field, date)?;
     let date = fixed.start;
-    Some(Date {
+    Ok(Some(Date {
         year: i32::from(date.year),
         month: date.month.map(|month| month.saturating_sub(1)),
         day: date.day.map(|day| day.saturating_sub(1)),
         approximate: date.circa,
         season: date.season,
+    }))
+}
+
+fn checked_fixed_csl_date(
+    key: &str,
+    field: &str,
+    date: &CslJsonDateValue,
+) -> Result<hayagriva::citationberg::json::FixedDateRange, BibliographyError> {
+    let validation = validate_csl_date_parts(date).and_then(|()| {
+        hayagriva::citationberg::json::FixedDateRange::try_from(date.clone())
+            .map_err(|_| "date-parts must contain one date or a two-date range".to_owned())
+    });
+    validation.map_err(|detail| BibliographyError::InvalidEntry {
+        key: key.to_owned(),
+        detail: format!("CSL-JSON field `{field}` is invalid: {detail}"),
     })
+}
+
+fn validate_csl_date_parts(date: &CslJsonDateValue) -> Result<(), String> {
+    if let CslJsonDateValue::DateParts { date_parts, .. } = date {
+        if date_parts.0.is_empty() || date_parts.0.len() > 2 {
+            return Err("expected one date or a two-date range".to_owned());
+        }
+        for part in &date_parts.0 {
+            validate_csl_date_part(part)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_csl_date_part(part: &hayagriva::citationberg::json::VecDate) -> Result<(), String> {
+    if part.0.is_empty() {
+        return Err("date range component has no year".to_owned());
+    }
+    if part.0.len() > 3 {
+        return Err("date parts may contain only year, month, and day".to_owned());
+    }
+    if part.0.get(1).is_some_and(|month| !(1..=12).contains(month)) {
+        return Err("month must be between 1 and 12".to_owned());
+    }
+    if part.0.get(2).is_some_and(|day| !(1..=31).contains(day)) {
+        return Err("day must be between 1 and 31".to_owned());
+    }
+    Ok(())
 }
 
 fn person_name(person: &Person) -> String {
@@ -1232,6 +1295,54 @@ mod tests {
         assert_eq!(parsed["x"].title, "A title");
         assert_eq!(parsed["x"].title_en.as_deref(), Some("English title"));
         assert!(parsed["x"].is_korean());
+    }
+
+    #[test]
+    fn citation_key_constraints_are_enforced_while_loading() {
+        let bibtex = "@misc{smith/2024, title={A title}, year={2024}}";
+        assert!(matches!(
+            parse_bibliography(bibtex, BibliographyFormat::BibTeX),
+            Err(BibliographyError::UnsupportedCitationKey { key }) if key == "smith/2024"
+        ));
+
+        for key in ["홍길동2024", "ending-dot."] {
+            let csl_json =
+                format!(r#"[{{"id":"{key}","type":"article-journal","title":"A title"}}]"#);
+            assert!(matches!(
+                parse_bibliography(&csl_json, BibliographyFormat::CslJson),
+                Err(BibliographyError::UnsupportedCitationKey { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn malformed_csl_date_parts_return_errors_without_panicking() {
+        for date_parts in [
+            "[[]]",
+            "[[2024],[]]",
+            "[[2024,-32768,1]]",
+            "[[2024,0,0]]",
+            "[[2024,1,1,4]]",
+            "[[],[2025]]",
+        ] {
+            let json = format!(
+                r#"[{{"id":"malformed-date","type":"article-journal","title":"A title","issued":{{"date-parts":{date_parts}}}}}]"#
+            );
+            let parsed =
+                std::panic::catch_unwind(|| parse_bibliography(&json, BibliographyFormat::CslJson));
+            assert!(
+                parsed.is_ok(),
+                "date-parts {date_parts} panicked instead of returning an error"
+            );
+            assert!(
+                matches!(
+                    parsed.unwrap(),
+                    Err(BibliographyError::InvalidEntry { key, detail })
+                        if key == "malformed-date" && detail.contains("issued")
+                ),
+                "date-parts {date_parts} did not return a controlled error"
+            );
+        }
     }
 
     #[test]

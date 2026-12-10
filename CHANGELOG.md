@@ -40,7 +40,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   lists without splitting family/given commas, apply `--et-al-after` to author-year citations, and
   validate reference-role style collisions only when generated references use those roles. Escaped
   citations stay literal, author-year entries sort by year after author, and generated references
-  preserve Markdown list and math delimiters as text
+  preserve Markdown list and math delimiters as text. Unsupported citation-key characters and
+  malformed CSL-JSON date-parts now fail with a controlled error
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

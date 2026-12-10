@@ -165,9 +165,10 @@ Table: Results {#tbl:results caption_en="Results"}
 `--bib refs.bib` 또는 `--bib refs.json`을 지정하면 Pandoc 형식 인용을 해석하고 맵에 지정된 참고문헌
 절을 생성한다. `.bib`는 BibTeX, `.json`은 CSL-JSON으로 읽는다. 인용 형식은 `[@key]`,
 `[@first; @second]`, 서술형 `@key`다. 숫자는 최초 인용 순서대로 매기며, 저자-연도 형식은 저자와 연도
-순으로 정렬하고 기본적으로 한국어 자료를 먼저 둔다. 생성하려면 맵에 `reference_heading`과 `reference`
-역할이 있어야 한다. 정의하지 않은 키와 필요한 영문 메타데이터가 빠진 경우 키와 원본 줄 또는 필드명을 표시하고
-빌드를 중단한다. 인용하지 않은 항목은 보고만 하고 쓰지 않는다.
+순으로 정렬하고 기본적으로 한국어 자료를 먼저 둔다. 인용 키에는 ASCII 영문자와 숫자, `_`, `-`, `:`와
+키 중간의 `.`를 사용할 수 있지만 마침표로 끝낼 수 없다. 이 외 키는 파일을 읽을 때 거부한다. 생성하려면 맵에
+`reference_heading`과 `reference` 역할이 있어야 한다. 정의하지 않은 키와 필요한 영문 메타데이터가 빠진
+경우 키와 원본 줄 또는 필드명을 표시하고 빌드를 중단한다. 인용하지 않은 항목은 보고만 하고 쓰지 않는다.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md --bib refs.bib --citation-style author-year --korean-rule korean-and-english -o paper.hwp
