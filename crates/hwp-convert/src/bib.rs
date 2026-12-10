@@ -133,9 +133,17 @@ pub enum BibliographyError {
     )]
     MissingId { key: String },
     #[error(
-        "bibliography citation key `{key}` is empty, ends with a period, or contains unsupported characters. Use a nonempty key without whitespace, `]`, or `;`; non-ASCII characters and ASCII letters, digits, `_`, `-`, `:`, `.`, `/`, `#`, `%`, `+`, `?`, or `&` are supported, then retry"
+        "bibliography citation key `{key}` is empty, ends with a period, or contains unsupported characters. Use a nonempty key without whitespace, `]`, or `;`; non-ASCII characters and ASCII letters, digits, `_`, `-`, `:`, `.`, `/`, `#`, `%`, `+`, `?`, `&`, or `~` are supported, then retry"
     )]
     UnsupportedCitationKey { key: String },
+    #[error(
+        "bibliography citation key `{key}` contains Markdown delimiter `{character}` ({reason}). Rename the key and retry"
+    )]
+    UnsafeMarkdownKey {
+        key: String,
+        character: char,
+        reason: &'static str,
+    },
     #[error("bibliography contains duplicate citation key `{key}`. Rename one entry and retry")]
     DuplicateKey { key: String },
     #[error(
@@ -214,6 +222,7 @@ pub fn parse_bibliography(
                 serde_json::from_str(input).map_err(|error| BibliographyError::CslJsonParse {
                     detail: error.to_string(),
                 })?;
+            validate_raw_csl_dates(&root)?;
             let values = match root {
                 serde_json::Value::Array(items) => items,
                 serde_json::Value::Object(_) => vec![root],
@@ -242,6 +251,63 @@ pub fn parse_bibliography(
     Ok(entries)
 }
 
+fn validate_raw_csl_dates(root: &serde_json::Value) -> Result<(), BibliographyError> {
+    const DATE_FIELDS: &[&str] = &[
+        "accessed",
+        "available-date",
+        "collection-date",
+        "event-date",
+        "issued",
+        "original-date",
+        "submitted",
+        "updated",
+    ];
+    let values: &[serde_json::Value] = match root {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(_) => std::slice::from_ref(root),
+        _ => return Ok(()),
+    };
+    for item in values {
+        let key = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        for field in DATE_FIELDS {
+            let Some(raw) = item
+                .get(*field)
+                .and_then(|value| value.get("raw"))
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            validate_raw_csl_date(raw).map_err(|detail| BibliographyError::InvalidEntry {
+                key: key.to_owned(),
+                detail: format!("CSL-JSON field `{field}` is invalid: {detail}"),
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_raw_csl_date(raw: &str) -> Result<(), String> {
+    let mut parts = raw.split('-');
+    let year = parts.next().unwrap_or_default();
+    if year.is_empty() || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(());
+    }
+    if let Some(month) = parts.next().and_then(|part| part.parse::<u32>().ok())
+        && !(1..=12).contains(&month)
+    {
+        return Err("month must be between 1 and 12".to_owned());
+    }
+    if let Some(day) = parts.next().and_then(|part| part.parse::<u32>().ok())
+        && !(1..=31).contains(&day)
+    {
+        return Err("day must be between 1 and 31".to_owned());
+    }
+    Ok(())
+}
+
 fn insert_unique(
     entries: &mut BTreeMap<String, BibliographyEntry>,
     record: BibliographyEntry,
@@ -254,6 +320,20 @@ fn insert_unique(
 }
 
 fn validate_citation_key(key: &str) -> Result<(), BibliographyError> {
+    if let Some(character) = key
+        .chars()
+        .find(|character| matches!(character, '$' | '<' | '>'))
+    {
+        let reason = match character {
+            '$' => "the importer reads `$` as math",
+            _ => "the importer reads `<` and `>` as inline HTML",
+        };
+        return Err(BibliographyError::UnsafeMarkdownKey {
+            key: key.to_owned(),
+            character,
+            reason,
+        });
+    }
     if key.is_empty()
         || key.ends_with('.')
         || !key.chars().all(|character| {
@@ -263,7 +343,7 @@ fn validate_citation_key(key: &str) -> Result<(), BibliographyError> {
                     && !matches!(character, ']' | ';'))
                 || matches!(
                     character,
-                    '_' | '-' | ':' | '.' | '/' | '#' | '%' | '+' | '?' | '&'
+                    '_' | '-' | ':' | '.' | '/' | '#' | '%' | '+' | '?' | '&' | '~'
                 )
         })
     {
@@ -781,26 +861,6 @@ fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
     (offset.min(bytes.len()) - start) % 2 == 1
 }
 
-fn is_inside_escaped_bracket(markdown: &str, event_start: usize, offset: usize) -> bool {
-    let end = offset.min(markdown.len());
-    let bytes = markdown.as_bytes();
-    // Pulldown-cmark's Text range for an escaped link can start just after its opening `\[`.
-    // Include that opener, but never scan preceding text events or paragraphs.
-    let start = if event_start > 0
-        && bytes.get(event_start - 1) == Some(&b'[')
-        && is_backslash_escaped(markdown, event_start - 1)
-    {
-        event_start - 1
-    } else {
-        event_start
-    };
-    let Some(open) = markdown[start..end].rfind('[').map(|index| start + index) else {
-        return false;
-    };
-    let close = markdown[start..end].rfind(']').map(|index| start + index);
-    close.is_none_or(|close| open > close) && is_backslash_escaped(markdown, open)
-}
-
 fn format_numeric_narrative(
     entry: &BibliographyEntry,
     number: usize,
@@ -816,7 +876,7 @@ fn format_numeric_narrative(
     } else {
         author
     };
-    format!("{author} [{number}]")
+    format!("{author} \\[{number}\\]")
 }
 
 fn citation_tokens(
@@ -838,7 +898,6 @@ fn citation_tokens(
         }
         if bytes[index] == b'@'
             && !is_backslash_escaped(markdown, source_start + index)
-            && !is_inside_escaped_bracket(markdown, source_start, source_start + index)
             && let Some((end, key)) = parse_narrative_citation(text, index)
         {
             found.push((index..end, vec![key], true));
@@ -891,7 +950,7 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
     let previous = text[..start].chars().next_back();
     if previous.is_some_and(|character| {
-        character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-')
+        character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
     }) {
         return None;
     }
@@ -922,7 +981,7 @@ fn is_key_byte(byte: u8) -> bool {
         || byte >= 0x80
         || matches!(
             byte,
-            b'_' | b'-' | b':' | b'.' | b'/' | b'#' | b'%' | b'+' | b'?' | b'&'
+            b'_' | b'-' | b':' | b'.' | b'/' | b'#' | b'%' | b'+' | b'?' | b'&' | b'~'
         )
 }
 
@@ -1496,6 +1555,29 @@ mod tests {
     }
 
     #[test]
+    fn malformed_raw_csl_dates_return_errors_without_panicking() {
+        for raw in ["2024-00", "2024-01-00"] {
+            let json = format!(
+                r#"[{{"id":"malformed-raw-date","type":"article-journal","title":"A title","issued":{{"raw":"{raw}"}}}}]"#
+            );
+            let parsed =
+                std::panic::catch_unwind(|| parse_bibliography(&json, BibliographyFormat::CslJson));
+            assert!(
+                parsed.is_ok(),
+                "raw date {raw} panicked before controlled validation"
+            );
+            assert!(
+                matches!(
+                    parsed.unwrap(),
+                    Err(BibliographyError::InvalidEntry { key, detail })
+                        if key == "malformed-raw-date" && detail.contains("issued")
+                ),
+                "raw date {raw} did not return a controlled issued-date error"
+            );
+        }
+    }
+
+    #[test]
     fn csl_json_bilingual_sidecars_render_through_the_adapter() {
         let json = r#"[{"id":"ko","type":"article-journal","title":"한국어 제목","title-short":"Real short title","container-title":"한국 저널","author":[{"literal":"홍길동"}],"issued":{"date-parts":[[2024]]},"language":"ko","title_en":"Korean Title","container_en":"Korean Journal","author_en":[{"literal":"Hong Gil-dong"}]}]"#;
         let entries = parse_bibliography(json, BibliographyFormat::CslJson).unwrap();
@@ -1550,18 +1632,109 @@ mod tests {
     }
 
     #[test]
-    fn citations_preserve_backslash_escaped_forms() {
+    fn backslash_escaped_at_signs_remain_literal() {
         let bibliography = entries();
-        let source = r"Literal \@missing and \[@missing].";
+        let source = r"Literal \@missing.";
         let result = resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0);
         assert!(
             result.is_ok(),
-            "escaped citation syntax must stay literal: {:?}",
+            "an escaped at sign must stay literal: {:?}",
             result.as_ref().err()
         );
         let result = result.unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn escaped_opening_brackets_keep_inner_narrative_citations() {
+        let source = r"Literal \[@en] and \[literal @en], but \@en stays literal.";
+        let result = resolve_citations(source, &entries(), &BibliographyOptions::default(), 0)
+            .expect("escaped opening brackets still allow narrative citations");
+        assert_eq!(result.used_keys, ["en"]);
+        assert!(
+            result.markdown.contains(r"\[Adams, Amy \[1\]]"),
+            "citation in an escaped bracket pair was not rendered: {}",
+            result.markdown
+        );
+        assert!(
+            result.markdown.contains(r"\[literal Adams, Amy \[1\]]"),
+            "citation after escaped bracket text was not rendered: {}",
+            result.markdown
+        );
+        assert!(result.markdown.contains(r"\@en stays literal"));
+    }
+
+    #[test]
+    fn numeric_narrative_markers_are_escaped_before_link_reference_definitions() {
+        let source = "@en.\n\n[1]: https://example.com";
+        let result = resolve_citations(source, &entries(), &BibliographyOptions::default(), 0)
+            .expect("narrative citation should resolve");
+        assert_eq!(
+            result.markdown,
+            "Adams, Amy \\[1\\].\n\n[1]: https://example.com"
+        );
+        let has_link = Parser::new_ext(&result.markdown, Options::all())
+            .any(|event| matches!(event, Event::Start(Tag::Link { .. })));
+        assert!(
+            !has_link,
+            "the numeric marker became a link: {}",
+            result.markdown
+        );
+    }
+
+    #[test]
+    fn pandoc_tilde_keys_parse_and_resolve() {
+        let json = r#"[{"id":"key~2024","type":"article-journal","title":"A title"}]"#;
+        let parsed = parse_bibliography(json, BibliographyFormat::CslJson);
+        assert!(
+            parsed.is_ok(),
+            "pandoc citation keys may contain `~`: {:?}",
+            parsed.as_ref().err()
+        );
+        let entries = parsed.unwrap();
+        let result = resolve_citations("[@key~2024]", &entries, &BibliographyOptions::default(), 0);
+        assert!(
+            result.is_ok(),
+            "citation token keys may contain `~`: {:?}",
+            result.as_ref().err()
+        );
+        assert_eq!(result.unwrap().used_keys, ["key~2024"]);
+    }
+
+    #[test]
+    fn markdown_delimiters_in_bibliography_keys_return_rename_errors() {
+        for key in ["price$2024", "tag<2024", "tag>2024"] {
+            let csl_json =
+                format!(r#"[{{"id":"{key}","type":"article-journal","title":"A title"}}]"#);
+            for (format, input) in [
+                (BibliographyFormat::CslJson, csl_json.as_str()),
+                (
+                    BibliographyFormat::BibTeX,
+                    match key {
+                        "price$2024" => "@article{price$2024, title={A title}, year={2024}}",
+                        "tag<2024" => "@article{tag<2024, title={A title}, year={2024}}",
+                        _ => "@article{tag>2024, title={A title}, year={2024}}",
+                    },
+                ),
+            ] {
+                let parsed = parse_bibliography(input, format);
+                let error = parsed.unwrap_err();
+                let message = error.to_string();
+                assert!(
+                    matches!(error, BibliographyError::UnsafeMarkdownKey { key: ref found, .. } if found == key),
+                    "key {key:?} returned the wrong error: {message}"
+                );
+                assert!(
+                    message.contains(key),
+                    "error does not name {key:?}: {message}"
+                );
+                assert!(
+                    message.to_ascii_lowercase().contains("rename"),
+                    "error has no next step: {message}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1573,7 +1746,7 @@ mod tests {
         assert!(
             result
                 .markdown
-                .contains("\\[literal bracket\n\nSee Adams, Amy [1]."),
+                .contains("\\[literal bracket\n\nSee Adams, Amy \\[1\\]."),
             "the escaped bracket and later narrative citation should both survive: {}",
             result.markdown
         );
@@ -1750,7 +1923,7 @@ mod tests {
         let result =
             resolve_citations("See @en.", &entries(), &BibliographyOptions::default(), 0).unwrap();
         assert!(
-            result.markdown.contains("Adams, Amy [1]."),
+            result.markdown.contains("Adams, Amy \\[1\\]."),
             "{}",
             result.markdown
         );

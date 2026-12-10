@@ -27,9 +27,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
-- Bibliography rendering now rejects used keys missing from parsed entries, citation scanning
-  respects event-local escaped brackets and backslash parity, and malformed CSL-JSON `issued`
-  values return a controlled error ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
+- Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
+  follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as
+  narrative citations. Numeric narrative markers escape their brackets so link-reference
+  definitions cannot turn them into links. CSL-JSON raw dates are checked before date parsing,
+  preventing invalid month and day values from panicking
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - Paper equation labels now attach to their own display blocks, non-math Markdown imports preserve
   dollar-delimited text, paper pre-passes follow the selected math mode, and figure captions retain
   math source from image alt text with or without `--math`. References inside dollar-delimited text
@@ -37,10 +40,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   equation. Recognized Hancom equation words stay literal in LaTeX expressions even next to
   punctuation or digits. Composite scripted expressions also keep their intended base
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
-- Bibliography parsing accepts supported Unicode and slash-containing keys, parses BibTeX sidecar
-  name lists, and returns controlled errors for malformed CSL-JSON dates. Citation resolution leaves
-  code and escaped citation-like text unchanged and applies author-year name cutoffs. Author-year
-  sorting compares complete author names before year; Markdown reference text escapes list markers
+- Bibliography parsing accepts Unicode, slash-containing, and tilde-containing keys; it gives a
+  key-specific rename error for `$`, `<`, and `>` because Markdown reads them as math or inline
+  HTML. It parses BibTeX sidecar name lists, applies author-year name cutoffs, compares complete
+  author names before year, and escapes Markdown reference markers
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]
