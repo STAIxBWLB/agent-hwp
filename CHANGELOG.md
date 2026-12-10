@@ -10,6 +10,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.6.0]
+
+**Compatibility**
+
+- ahwp 2.5.0 refuses every paper map that 2.6.0 `paper inspect` writes, because it rejects
+  unknown paper-map fields and values: the map always carries `caption_en_layout` and
+  `number_by_section`. A map a person edits may also add `caption_label`, `caption_placement`
+  or `evidence: reviewed`, which 2.5.0 refuses as well. Run the inspect, build and anonymize steps of one manuscript on the
+  same version. Maps written by 2.5.0 load unchanged in 2.6.0
+  ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600),
+  [#801](https://github.com/STAIxBWLB/agent-hwp/issues/801)).
+- Documents with a mid-page one-to-two column switch whose switched body holds tables, equations,
+  pictures, floating objects or footnotes can render with different object positions and page
+  counts than in 2.5.0 ([#789](https://github.com/STAIxBWLB/agent-hwp/issues/789)).
+
 **Added**
 
 - paper-map-v1 role evidence accepts `reviewed` for person-set or confirmed roles. Inspect does not
