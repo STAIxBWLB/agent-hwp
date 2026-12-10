@@ -420,6 +420,45 @@ fn paper_build_accepts_csl_json_bibliography_input() {
 }
 
 #[test]
+fn paper_build_keeps_authorless_years_and_math_in_generated_references_literal() {
+    let prefix = "ahwp-paper-bibliography-authorless";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let bibliography = temp_path::TempPath::new(prefix, "references.json");
+    std::fs::write(
+        &bibliography,
+        r#"[
+  {"id":"newer","type":"article-journal","title":"Newer $x$ source","issued":{"date-parts":[[2024]]}},
+  {"id":"older","type":"article-journal","title":"Older source","issued":{"date-parts":[[2020]]}}
+]"#,
+    )
+    .unwrap();
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Authorless sources\n---\nSee [@newer; @older].\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_paper_with_bibliography(
+        &template,
+        &map,
+        &manuscript,
+        &bibliography,
+        &output,
+        &["--citation-style", "author-year", "--math", "latex"],
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let text = hwp5::read_document(&output).unwrap().document.plain_text();
+    assert!(text.contains("2020. Older source"), "{text:?}");
+    assert!(text.contains("2024. Newer $x$ source"), "{text:?}");
+}
+
+#[test]
 fn paper_build_without_bibliography_ignores_reference_role_style_collisions() {
     let prefix = "ahwp-paper-reference-style-collision";
     let (template, map_path) = paper_build_template_and_map(prefix);

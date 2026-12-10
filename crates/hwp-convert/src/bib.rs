@@ -565,7 +565,7 @@ pub fn resolve_citations_with_math(
         }
         let range = citation_event_range(markdown, range);
         let source = &markdown[range.clone()];
-        for (local_range, keys, narrative) in citation_tokens(source) {
+        for (local_range, keys, narrative) in citation_tokens(source, range.start, markdown) {
             let line = source_line(
                 markdown,
                 range.start + local_range.start,
@@ -646,6 +646,23 @@ fn citation_event_range(markdown: &str, event_range: Range<usize>) -> Range<usiz
     }
 }
 
+fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
+    let bytes = markdown.as_bytes();
+    let mut start = offset.min(bytes.len());
+    while start > 0 && bytes[start - 1] == b'\\' {
+        start -= 1;
+    }
+    (offset.min(bytes.len()) - start) % 2 == 1
+}
+
+fn is_inside_escaped_bracket(markdown: &str, offset: usize) -> bool {
+    let Some(open) = markdown[..offset.min(markdown.len())].rfind('[') else {
+        return false;
+    };
+    let close = markdown[..offset.min(markdown.len())].rfind(']');
+    close.is_none_or(|close| open > close) && is_backslash_escaped(markdown, open)
+}
+
 fn format_numeric_narrative(
     entry: &BibliographyEntry,
     number: usize,
@@ -664,12 +681,17 @@ fn format_numeric_narrative(
     format!("{author} [{number}]")
 }
 
-fn citation_tokens(text: &str) -> Vec<(Range<usize>, Vec<String>, bool)> {
+fn citation_tokens(
+    text: &str,
+    source_start: usize,
+    markdown: &str,
+) -> Vec<(Range<usize>, Vec<String>, bool)> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'['
+            && !is_backslash_escaped(markdown, source_start + index)
             && let Some((end, keys)) = parse_citation_group(text, index)
         {
             found.push((index..end, keys, false));
@@ -677,6 +699,8 @@ fn citation_tokens(text: &str) -> Vec<(Range<usize>, Vec<String>, bool)> {
             continue;
         }
         if bytes[index] == b'@'
+            && !is_backslash_escaped(markdown, source_start + index)
+            && !is_inside_escaped_bracket(markdown, source_start + index)
             && let Some((end, key)) = parse_narrative_citation(text, index)
         {
             found.push((index..end, vec![key], true));
@@ -796,6 +820,13 @@ pub fn render_references(
                 .cmp(&right_bucket)
                 .then_with(|| {
                     sort_author(left, translate_to_end).cmp(&sort_author(right, translate_to_end))
+                })
+                .then_with(|| {
+                    let left_year = (options.style == CitationStyle::AuthorYear)
+                        .then(|| left.engine_entry.date_any().map(|date| date.year));
+                    let right_year = (options.style == CitationStyle::AuthorYear)
+                        .then(|| right.engine_entry.date_any().map(|date| date.year));
+                    left_year.cmp(&right_year)
                 })
                 .then_with(|| left.key.cmp(&right.key))
         });
@@ -1120,23 +1151,46 @@ fn parse_style(
 }
 
 /// Convert formatted references to plain Markdown lines for the mapped reference role.
-pub fn references_markdown(references: &[FormattedReference]) -> String {
+pub fn references_markdown(
+    references: &[FormattedReference],
+    literal_dollar_marker: char,
+) -> String {
     references
         .iter()
         .map(|reference| {
-            let escaped = escape_markdown(&reference.text);
+            let escaped = escape_markdown(&reference.text, literal_dollar_marker);
             escaped.replace('\n', "  \n")
         })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-fn escape_markdown(value: &str) -> String {
+fn escape_markdown(value: &str, literal_dollar_marker: char) -> String {
     let mut out = String::with_capacity(value.len());
     for character in value.chars() {
+        if character == '$' {
+            // A backslash and a character reference are both interpreted before math parsing.
+            // Use an unused private-use character and restore it after import instead.
+            out.push(literal_dollar_marker);
+            continue;
+        }
         if matches!(
             character,
-            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#'
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | '#'
+                | '&'
+                | '+'
+                | '-'
+                | '.'
+                | ')'
+                | '|'
+                | '~'
         ) {
             out.push('\\');
         }
@@ -1222,6 +1276,38 @@ mod tests {
             resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn citations_preserve_backslash_escaped_forms() {
+        let bibliography = entries();
+        let source = r"Literal \@missing and \[@missing].";
+        let result =
+            resolve_citations(source, &bibliography, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(result.markdown, source);
+        assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn author_year_sort_uses_year_before_key_for_the_same_author() {
+        let json = r#"[
+          {"id":"a-2024","type":"article-journal","title":"Newer","author":[{"family":"Adams","given":"Amy"}],"issued":{"date-parts":[[2024]]}},
+          {"id":"z-2020","type":"article-journal","title":"Older","author":[{"family":"Adams","given":"Amy"}],"issued":{"date-parts":[[2020]]}}
+        ]"#;
+        let entries = parse_bibliography(json, BibliographyFormat::CslJson).unwrap();
+        let options = BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            ..BibliographyOptions::default()
+        };
+        let references =
+            render_references(&entries, &["a-2024".into(), "z-2020".into()], &options).unwrap();
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.key.as_str())
+                .collect::<Vec<_>>(),
+            ["z-2020", "a-2024"]
+        );
     }
 
     #[test]

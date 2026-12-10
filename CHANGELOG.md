@@ -38,7 +38,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 - Bibliography builds now leave fenced and indented code blocks unchanged, parse BibTeX sidecar name
   lists without splitting family/given commas, apply `--et-al-after` to author-year citations, and
-  validate reference-role style collisions only when generated references use those roles
+  validate reference-role style collisions only when generated references use those roles. Escaped
+  citations stay literal, author-year entries sort by year after author, and generated references
+  preserve Markdown list and math delimiters as text
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

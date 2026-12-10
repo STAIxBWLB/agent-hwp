@@ -164,14 +164,23 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
-        let markdown_for_import = if generated_references.is_empty() {
-            markdown_with_citations.clone()
+        let literal_dollar_marker = if generated_references.is_empty() {
+            None
         } else {
+            Some(select_reference_dollar_marker(
+                &markdown_with_citations,
+                &generated_references,
+            )?)
+        };
+        let markdown_for_import = if let Some(marker) = literal_dollar_marker {
             append_generated_references(
                 &markdown_with_citations,
                 &generated_references,
                 reference_heading_text(&template, &map),
+                marker,
             )
+        } else {
+            markdown_with_citations.clone()
         };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
         let mut caption_labels = HashMap::from([
@@ -230,7 +239,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 (document, warnings, equation_numbers, Vec::new())
             })
         };
-        let (fragment, warnings, equation_number_paragraphs, math_conversions) = imported
+        let (mut fragment, warnings, equation_number_paragraphs, math_conversions) = imported
         .map_err(|error| {
             if hwp_convert::from_markdown::is_latex_math_conversion_error(&error) {
                 anyhow::anyhow!(
@@ -252,6 +261,9 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             &equation_number_paragraphs,
             generated_reference_paragraphs,
         )?;
+        if let Some(marker) = literal_dollar_marker {
+            restore_reference_dollar_markers(&mut fragment, &roles, marker);
+        }
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
         let imported_body = replace_imported_body(
@@ -468,6 +480,11 @@ fn validate_role_styles(
     };
     let mut seen = BTreeMap::new();
     for (&role, proposal) in &map.roles {
+        if !validate_reference_roles
+            && matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
+        {
+            continue;
+        }
         if let Some(previous) = seen.insert(proposal.style.id, role)
             && (matches_exemplar(previous) || matches_exemplar(role))
         {
@@ -589,6 +606,7 @@ fn append_generated_references(
     markdown: &str,
     references: &[FormattedReference],
     heading: String,
+    literal_dollar_marker: char,
 ) -> String {
     let mut result = markdown.trim_end().to_owned();
     if !result.is_empty() {
@@ -602,9 +620,47 @@ fn append_generated_references(
         heading
     });
     result.push_str("\n\n");
-    result.push_str(&references_markdown(references));
+    result.push_str(&references_markdown(references, literal_dollar_marker));
     result.push('\n');
     result
+}
+
+fn select_reference_dollar_marker(
+    markdown: &str,
+    references: &[FormattedReference],
+) -> anyhow::Result<char> {
+    (0xE000..=0xF8FF)
+        .filter_map(char::from_u32)
+        .find(|marker| {
+            !markdown.contains(*marker)
+                && references
+                    .iter()
+                    .all(|reference| !reference.text.contains(*marker))
+        })
+        .context(
+            "참고문헌에 달러 기호를 보존할 표식 문자가 없습니다. 원고나 참고문헌에서 BMP 사용자 영역 문자를 줄인 뒤 다시 실행하세요",
+        )
+}
+
+fn restore_reference_dollar_markers(
+    document: &mut hwp_model::Document,
+    roles: &[PaperRole],
+    marker: char,
+) {
+    for (paragraph, role) in document
+        .sections
+        .iter_mut()
+        .flat_map(|section| &mut section.paragraphs)
+        .zip(roles)
+    {
+        if *role == PaperRole::Reference {
+            for character in &mut paragraph.chars {
+                if *character == HwpChar::Text(marker) {
+                    *character = HwpChar::Text('$');
+                }
+            }
+        }
+    }
 }
 
 fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i32> {
@@ -1308,7 +1364,7 @@ mod tests {
             evidence: hwp_cli::paper_map::NameEvidence::Name,
         };
         map.roles.insert(PaperRole::Body, proposal.clone());
-        map.roles.insert(PaperRole::Reference, proposal);
+        map.roles.insert(PaperRole::Reference, proposal.clone());
 
         assert!(
             validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), false)
@@ -1317,6 +1373,33 @@ mod tests {
         assert!(
             validate_role_styles(&map, Path::new("paper-map.json"), &BTreeMap::new(), true)
                 .is_err()
+        );
+
+        let mut heading_map = map.clone();
+        heading_map.roles.clear();
+        heading_map
+            .roles
+            .insert(PaperRole::Heading1, proposal.clone());
+        heading_map
+            .roles
+            .insert(PaperRole::ReferenceHeading, proposal);
+        assert!(
+            validate_role_styles(
+                &heading_map,
+                Path::new("paper-map.json"),
+                &BTreeMap::new(),
+                false,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_role_styles(
+                &heading_map,
+                Path::new("paper-map.json"),
+                &BTreeMap::new(),
+                true,
+            )
+            .is_err()
         );
     }
 }

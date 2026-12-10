@@ -178,9 +178,10 @@ both math modes; it is not emitted as a native equation.
 Add `--bib refs.bib` or `--bib refs.json` to resolve Pandoc-style citations and generate the mapped
 reference section. `.bib` selects BibTeX; `.json` selects CSL-JSON. The accepted citation forms are
 `[@key]`, `[@first; @second]` and narrative `@key`. Citation numbers follow first-citation order;
-author-year references sort by author, with Korean entries first by default. A generated list needs
-the map's `reference_heading` and `reference` roles. Undefined keys and missing English metadata
-stop the build with the key and source line or field; uncited entries are reported and omitted.
+author-year references sort by author and then year, with Korean entries first by default. A
+generated list needs the map's `reference_heading` and `reference` roles. Undefined keys and missing
+English metadata stop the build with the key and source line or field; uncited entries are reported
+and omitted.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md --bib refs.bib --citation-style author-year --korean-rule korean-and-english -o paper.hwp
