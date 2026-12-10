@@ -157,9 +157,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             },
         )
         .map_err(|error| {
-            anyhow::anyhow!(
-                "원고 본문을 읽을 수 없습니다: {error}. 원고의 마크다운과 그림 경로를 확인하세요"
-            )
+            if error.contains("LaTeX") {
+                anyhow::anyhow!(
+                    "원고 수식 변환 실패: {error}. 지원하는 LaTeX 수식 부분 문법으로 고치거나 `--math hwp`를 지정하세요. 자세한 문법: docs/manual/authoring.md"
+                )
+            } else {
+                anyhow::anyhow!(
+                    "원고 본문을 읽을 수 없습니다: {error}. 원고의 마크다운과 그림 경로를 확인하세요"
+                )
+            }
         })?;
         for warning in warnings {
             policy.warning(ReportLabel::DocumentWrite, &warning);

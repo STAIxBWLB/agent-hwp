@@ -107,6 +107,8 @@ $x + \unknown$
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(error.contains(r"\unknown"), "{error}");
     assert!(error.contains("source line 3"), "{error}");
+    assert!(error.contains("--math hwp"), "{error}");
+    assert!(error.contains("docs/manual/authoring.md"), "{error}");
     assert!(!output.exists(), "failed imports must not publish a file");
 }
 
@@ -139,7 +141,7 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
     text.push_str(
         "\n\n## Math\n\nInline $x^2$.\n\n$$\\frac{a}{b}$$ {#eq:energy}\n\nSee @eq:energy.\n",
     );
-    std::fs::write(&manuscript, text).unwrap();
+    std::fs::write(&manuscript, &text).unwrap();
     let output = scratch.path("paper.hwp");
     let result = ahwp()
         .args(["paper", "build", "--template"])
@@ -217,6 +219,35 @@ fn paper_build_defaults_to_latex_and_reports_source_and_emitted_script() {
     assert!(
         hwp_equations.contains(&(r"\frac{a}{b}".to_owned(), false)),
         "{hwp_equations:?}"
+    );
+
+    let unsupported_manuscript = scratch.path("unsupported-paper.md");
+    std::fs::write(
+        &unsupported_manuscript,
+        format!("{text}\n\n$x + \\unknown$\n"),
+    )
+    .unwrap();
+    let unsupported_output = scratch.path("unsupported-paper.hwp");
+    let unsupported = ahwp()
+        .args(["paper", "build", "--template"])
+        .arg(&template)
+        .args(["--map"])
+        .arg(&map)
+        .args(["--from"])
+        .arg(&unsupported_manuscript)
+        .args(["--math", "latex", "-o"])
+        .arg(&unsupported_output)
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    let error = String::from_utf8_lossy(&unsupported.stderr);
+    assert!(error.contains(r"\unknown"), "{error}");
+    assert!(error.contains("source line"), "{error}");
+    assert!(error.contains("--math hwp"), "{error}");
+    assert!(error.contains("docs/manual/authoring.md"), "{error}");
+    assert!(
+        !unsupported_output.exists(),
+        "a rejected manuscript must not be published"
     );
 }
 

@@ -284,6 +284,58 @@ fn latex_math_imports_native_equations_and_keeps_paper_equation_labels_independe
     let text = document.plain_text();
     assert!(text.contains("(1)"), "{text:?}");
     assert!(!text.contains("@eq:energy"), "{text:?}");
+    assert!(
+        document.sections[0].paragraphs[equation_numbers[0] + 1]
+            .own_text()
+            .contains("See (1)"),
+        "the equation marker must not leave a whitespace-only paragraph"
+    );
+}
+
+#[test]
+fn display_math_keeps_markdown_table_cell_boundaries() {
+    let markdown = "| left | right |\n| --- | --- |\n| a | b $$x$$ c |\n| $$y$$ | tail |\n";
+    let (document, warnings, conversions) =
+        hwp_convert::from_markdown::from_markdown_report_with_math(
+            markdown,
+            &hwp_convert::MarkdownImportOptions::default(),
+        )
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        conversions.is_empty(),
+        "HWP script mode does not convert scripts"
+    );
+
+    let table = document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("Markdown table");
+    assert_eq!(table.rows, 3);
+    assert_eq!(table.cols, 2);
+    assert_eq!(table.row_cell_counts, [2, 2, 2]);
+    assert_eq!(table.cells.len(), 6);
+    assert!(table.cells.iter().all(|cell| cell.paragraphs.len() == 1));
+
+    for (row, column, expected_script) in [(1, 1, "x"), (2, 0, "y")] {
+        let cell = table
+            .cells
+            .iter()
+            .find(|cell| cell.row == row && cell.col == column)
+            .expect("equation cell");
+        assert!(cell.paragraphs[0].controls.iter().any(|control| matches!(
+            control,
+            Control::Generic(generic)
+                if generic.equation.as_ref().is_some_and(|equation| {
+                    !equation.inline && equation.script == expected_script
+                })
+        )));
+    }
 }
 
 #[test]

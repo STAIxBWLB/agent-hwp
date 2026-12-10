@@ -1167,10 +1167,11 @@ fn replace_equation_number_marker(
         .splice(marker_start..marker_start + marker_chars.len(), []);
     let marker_is_empty = marker_block.controls.is_empty()
         && marker_block.extras.is_empty()
-        && marker_block
-            .chars
-            .iter()
-            .all(|character| matches!(character, HwpChar::CharCtrl(13)));
+        && marker_block.chars.iter().all(|character| match character {
+            HwpChar::CharCtrl(13) => true,
+            HwpChar::Text(character) => character.is_whitespace(),
+            _ => false,
+        });
     if marker_is_empty {
         document.sections[marker_section]
             .paragraphs
@@ -2729,10 +2730,12 @@ impl Builder {
         idx
     }
 
-    /// Plants a footnote/endnote reference in the current paragraph — FOOTNOTE_ENDNOTE ExtCtrl
-    /// (anchor) + fn/en GenericControl (body paragraph list). The exporter reads this structure to emit `[^N]`.
+    /// Adds a native equation control to the current paragraph.
     fn push_equation(&mut self, script: &str, inline: bool) {
-        if !inline {
+        // A table cell is collected from its paragraph list. Keeping display math in the current
+        // paragraph preserves its cell boundary and avoids turning one cell into several columns.
+        let block_paragraph = !inline && self.table.is_none();
+        if block_paragraph {
             self.flush_paragraph();
         }
         let index = self.controls.len() as u32;
@@ -2764,11 +2767,13 @@ impl Builder {
             container_box: None,
         }));
         self.wchar_pos += 8;
-        if !inline {
+        if block_paragraph {
             self.flush_paragraph();
         }
     }
 
+    /// Plants a footnote/endnote reference in the current paragraph — FOOTNOTE_ENDNOTE ExtCtrl
+    /// (anchor) + fn/en GenericControl (body paragraph list). The exporter reads this structure to emit `[^N]`.
     fn push_footnote(&mut self, label: &str) {
         let body = self
             .note_bodies

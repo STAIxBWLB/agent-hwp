@@ -555,6 +555,16 @@ impl Parser {
     }
 
     fn argument(&mut self, command: &str) -> Result<Vec<MathToken>, MathLatexError> {
+        if self.depth >= MAX_MATH_NESTING {
+            return Err(self.syntax(command, "nesting exceeds the supported depth"));
+        }
+        self.depth += 1;
+        let result = self.argument_inner(command);
+        self.depth -= 1;
+        result
+    }
+
+    fn argument_inner(&mut self, command: &str) -> Result<Vec<MathToken>, MathLatexError> {
         self.skip_whitespace();
         if self.peek() == Some('{') {
             self.index += 1;
@@ -936,6 +946,13 @@ mod tests {
         let source = format!("{}x{}", "{".repeat(nesting), "}".repeat(nesting));
         assert!(
             parse_latex_math(&source, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("nesting exceeds the supported depth")
+        );
+        let accent_chain = format!(r#"{}x"#, r#"\hat"#.repeat(nesting));
+        assert!(
+            parse_latex_math(&accent_chain, 1)
                 .unwrap_err()
                 .to_string()
                 .contains("nesting exceeds the supported depth")

@@ -469,7 +469,17 @@ pub fn execute_with_math_mode(
                         math_mode,
                     },
                 )
-                .map_err(|e| anyhow::anyhow!("markdown 가져오기 실패: {e}"))?;
+                .map_err(|error| {
+                    if error.contains("LaTeX") {
+                        anyhow::anyhow!(
+                            "markdown 가져오기 실패: {error}. 지원하는 LaTeX 수식 부분 문법으로 고치거나 `--math hwp`를 지정하세요. 자세한 문법: docs/manual/authoring.md"
+                        )
+                    } else {
+                        anyhow::anyhow!(
+                            "markdown 가져오기 실패: {error}. 원고 파일과 그림 경로를 확인하세요"
+                        )
+                    }
+                })?;
             import_warnings = warnings;
             doc
         }
