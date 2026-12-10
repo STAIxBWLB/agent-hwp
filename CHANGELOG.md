@@ -16,15 +16,20 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   keeps dollar-delimited text literal without `--math`; `--math hwp` enables Hancom equation script
   input, while `--math latex` converts the supported LaTeX subset. Paper build also keeps math
   literal without `--math` and reports conversions when a math dialect is selected. Display
-  equations stay anchored in paragraph flow and do not split headings or list items
+  equations stay anchored in paragraph flow and do not split headings or list items. Direct
+  Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
+  the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 
 **Fixed**
 
 - Paper equation labels now attach to their own display blocks, non-math Markdown imports preserve
-  dollar-delimited text, image-alt math does not become an equation, and recognized Hancom equation
-  words stay literal in LaTeX expressions even next to punctuation or digits. Composite scripted
-  expressions also keep their intended base ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+  dollar-delimited text, paper pre-passes follow the selected math mode, and figure captions retain
+  math source from image alt text with or without `--math`. References inside dollar-delimited text
+  resolve when math is disabled. Image-alt math remains caption text instead of becoming a native
+  equation. Recognized Hancom equation words stay literal in LaTeX expressions even next to
+  punctuation or digits. Composite scripted expressions also keep their intended base
+  ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 
 ## [2.6.0]
 

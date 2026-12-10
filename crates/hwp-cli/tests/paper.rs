@@ -142,6 +142,141 @@ fn parse_map(output: std::process::Output) -> (Value, PaperMap) {
     (value, map)
 }
 
+fn paper_build_template_and_map(prefix: &str) -> (temp_path::TempPath, temp_path::TempPath) {
+    let template = temp_path::TempPath::new(prefix, "template.hwp");
+    let mut template_document = sample_template();
+    let title_sample = &mut template_document.sections[0].paragraphs[0];
+    let mut layout_sample = title_sample.clone();
+    let layout_style_id = u16::try_from(template_document.header.styles.len()).unwrap();
+    let layout_char_shape = title_sample
+        .char_shape_runs
+        .first()
+        .map(|(_, shape)| *shape)
+        .unwrap_or_default();
+    template_document.header.styles.push(hwp_model::Style {
+        name: "Template layout".into(),
+        para_shape: title_sample.para_shape,
+        char_shape: layout_char_shape,
+        ..Default::default()
+    });
+    layout_sample.style = hwp_model::StyleId(layout_style_id);
+    layout_sample.controls = std::mem::take(&mut title_sample.controls);
+    layout_sample.chars = title_sample
+        .chars
+        .iter()
+        .filter(|character| matches!(character, HwpChar::ExtCtrl { .. }))
+        .cloned()
+        .chain(std::iter::once(HwpChar::CharCtrl(13)))
+        .collect();
+    layout_sample.char_shape_runs = vec![(0, layout_char_shape)];
+    layout_sample.line_segs.clear();
+    title_sample
+        .chars
+        .retain(|character| !matches!(character, HwpChar::ExtCtrl { .. }));
+    title_sample.line_segs.clear();
+    template_document.sections[0]
+        .paragraphs
+        .insert(0, layout_sample);
+    hwp5::write::write_document(&template_document, &template, &Default::default()).unwrap();
+    let map_path = temp_path::TempPath::new(prefix, "map.json");
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
+    map.caption_label
+        .insert(paper_map::PaperCaptionRole::Figure, "[Figure {n}]".into());
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    (template, map_path)
+}
+
+fn paper_figure_caption_text(path: &Path) -> String {
+    let document = hwp5::read_document(path).unwrap().document;
+    document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => picture.caption.as_ref().map(|caption| {
+                caption
+                    .paragraphs
+                    .iter()
+                    .map(|paragraph| paragraph.own_text())
+                    .collect::<Vec<_>>()
+                    .join("")
+            }),
+            _ => None,
+        })
+        .expect("figure caption")
+}
+
+fn write_paper_build_figure(directory: &Path) -> std::path::PathBuf {
+    std::fs::create_dir(directory).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(directory.join("figure.png"))
+        .unwrap();
+    directory.join("manuscript.md")
+}
+
+#[test]
+fn paper_build_preserves_math_source_in_figure_caption_with_and_without_math() {
+    let prefix = "ahwp-paper-caption-math";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let directory = temp_path::TempPath::new(prefix, "assets");
+    let manuscript = write_paper_build_figure(&directory);
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Caption test\nauthors:\n  - name: Test Author\n---\n![Distribution of $x$ values](figure.png){#fig:distribution}\n",
+    )
+    .unwrap();
+
+    let captions = [
+        ("without --math", false, "literal.hwp"),
+        ("with --math latex", true, "latex.hwp"),
+    ]
+    .into_iter()
+    .map(|(mode, enable_latex, output_name)| {
+        let output = temp_path::TempPath::new(prefix, output_name);
+        let math_mode = enable_latex.then_some("latex");
+        let run = build_paper_with_math(&template, &map, &manuscript, &output, math_mode, false);
+        assert!(
+            run.status.success(),
+            "{mode}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let caption = paper_figure_caption_text(&output);
+        (mode, output, caption)
+    })
+    .collect::<Vec<_>>();
+
+    for (mode, _output, caption) in captions {
+        assert!(
+            caption.contains("Distribution of $x$ values"),
+            "{mode}: {caption}"
+        );
+    }
+}
+
+#[test]
+fn paper_build_resolves_cross_reference_inside_math_source_without_math() {
+    let prefix = "ahwp-paper-reference-math";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let directory = temp_path::TempPath::new(prefix, "assets");
+    let manuscript = write_paper_build_figure(&directory);
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Reference test\nauthors:\n  - name: Test Author\n---\n![Distribution](figure.png){#fig:distribution}\n\nSee $@fig:distribution$.\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run = build_paper_with_math(&template, &map, &manuscript, &output, None, false);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let text = hwp5::read_document(&output).unwrap().document.plain_text();
+    assert!(text.contains("See $[Figure 1]$."), "{text}");
+}
+
 #[test]
 fn paper_inspect_maps_journal_styles_and_binds_both_outputs() {
     let input = temp_path::TempPath::new("ahwp-paper", "journal.hwp");
@@ -2427,17 +2562,32 @@ fn build_final_paper(
     manuscript: &Path,
     output: &Path,
 ) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+    build_paper_with_math(template, map, manuscript, output, None, true)
+}
+
+fn build_paper_with_math(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    output: &Path,
+    math_mode: Option<&str>,
+    final_variant: bool,
+) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    command
         .args(["paper", "build", "--template"])
         .arg(template)
         .arg("--map")
         .arg(map)
         .arg("--from")
-        .arg(manuscript)
-        .args(["--variant", "final", "-o"])
-        .arg(output)
-        .output()
-        .unwrap()
+        .arg(manuscript);
+    if let Some(math_mode) = math_mode {
+        command.args(["--math", math_mode]);
+    }
+    if final_variant {
+        command.args(["--variant", "final"]);
+    }
+    command.arg("-o").arg(output).output().unwrap()
 }
 
 #[test]

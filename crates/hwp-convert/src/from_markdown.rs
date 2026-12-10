@@ -422,6 +422,7 @@ fn image_label_attribute_after_event(
 fn prepare_paper_markup(
     markdown: &str,
     options: &PaperMarkupOptions<'_>,
+    enable_math: bool,
 ) -> Result<PreparedPaperMarkup, String> {
     let mut lines = markdown.lines().map(str::to_owned).collect::<Vec<_>>();
     let line_starts = markdown_line_starts(markdown);
@@ -438,7 +439,9 @@ fn prepare_paper_markup(
     let mut in_note_definition = false;
     let mut display_math_ranges = Vec::new();
 
-    for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(markdown, markdown_options(enable_math)).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) => {
                 in_note_definition = true;
@@ -490,7 +493,25 @@ fn prepare_paper_markup(
                     alt.push_str(&text);
                 }
             }
-            Event::DisplayMath(_) => display_math_ranges.push(range),
+            Event::InlineMath(source) => {
+                let source = format!("${source}$");
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&source);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&source);
+                }
+            }
+            Event::DisplayMath(source) => {
+                display_math_ranges.push(range);
+                let source = format!("$${source}$$");
+                if let Some(heading) = &mut pending_heading {
+                    heading.text.push_str(&source);
+                }
+                if let Some((_, alt)) = &mut pending_image {
+                    alt.push_str(&source);
+                }
+            }
             Event::Html(_) | Event::InlineHtml(_) => {
                 opaque_ranges.push(range);
             }
@@ -714,15 +735,17 @@ fn prepare_paper_markup(
             if display_math_count >= 2 {
                 if let Some(attribute) = trailing_label_attribute(&line, "eq") {
                     let source_line = line_index + 1 + options.source_line_offset;
-                    require_parsed_display_math_label(
-                        &display_math_ranges,
-                        &line_starts,
-                        line_index,
-                        &line,
-                        attribute.start,
-                        attribute.id,
-                        source_line,
-                    )?;
+                    if enable_math {
+                        require_parsed_display_math_label(
+                            &display_math_ranges,
+                            &line_starts,
+                            line_index,
+                            &line,
+                            attribute.start,
+                            attribute.id,
+                            source_line,
+                        )?;
+                    }
                     let number = next_object_number(
                         &mut equation_numbers_by_section,
                         &eq_section,
@@ -746,15 +769,17 @@ fn prepare_paper_markup(
             eq_open = false;
             if let Some(attribute) = trailing_label_attribute(&line, "eq") {
                 let source_line = line_index + 1 + options.source_line_offset;
-                require_parsed_display_math_label(
-                    &display_math_ranges,
-                    &line_starts,
-                    line_index,
-                    &line,
-                    attribute.start,
-                    attribute.id,
-                    source_line,
-                )?;
+                if enable_math {
+                    require_parsed_display_math_label(
+                        &display_math_ranges,
+                        &line_starts,
+                        line_index,
+                        &line,
+                        attribute.start,
+                        attribute.id,
+                        source_line,
+                    )?;
+                }
                 let number = next_object_number(
                     &mut equation_numbers_by_section,
                     &eq_section,
@@ -791,7 +816,7 @@ fn prepare_paper_markup(
     if trailing_newline {
         resolved.push('\n');
     }
-    resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels)?;
+    resolved = replace_paper_references(&resolved, &prepared_source_lines, &labels, enable_math)?;
     for (caption, source_line) in image_captions.iter_mut().zip(image_caption_sources) {
         if let (Some(caption), Some(source_line)) = (caption.as_mut(), source_line) {
             resolve_caption_references(caption, source_line, &labels)?;
@@ -1251,11 +1276,14 @@ fn replace_paper_references(
     markdown: &str,
     source_lines: &[usize],
     labels: &HashMap<String, PaperLabel>,
+    enable_math: bool,
 ) -> Result<String, String> {
     let line_starts = markdown_line_starts(markdown);
     let mut edits = Vec::<(Range<usize>, String)>::new();
     let mut in_code_block = false;
-    for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
+    for (event, range) in
+        Parser::new_ext(markdown, markdown_options(enable_math)).into_offset_iter()
+    {
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code_block = true,
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
@@ -1891,7 +1919,7 @@ fn from_paper_manuscript_blocks_report_inner(
     markup: &PaperMarkupOptions<'_>,
     enable_math: bool,
 ) -> Result<PaperManuscriptMathReport, String> {
-    let prepared = prepare_paper_markup(md, markup)?;
+    let prepared = prepare_paper_markup(md, markup, enable_math)?;
     let (mut document, warnings, hard_error, conversions) = from_markdown_inner(
         &prepared.markdown,
         opts,
