@@ -1180,11 +1180,6 @@ pub const KO: &[(&str, &str, &str)] = &[
     ("lint", "venue", "venue-profile-v1 JSON 규칙 프로필"),
     (
         "lint",
-        "map",
-        "작성된 HWP/HWPX 입력 또는 Markdown 캡션 배치용 paper-map-v1 JSON (venue와 함께 사용)",
-    ),
-    (
-        "lint",
         "variant",
         "심사본 또는 최종본 규칙을 선택 (기본: review)",
     ),

@@ -85,36 +85,24 @@ belong as `□ ○` or as nested lists), and two structural rules for statutory 
 Roman-numeral headings. Only the two structural rules are error severity; every notation finding is
 a warning. The command is advisory and exits 0 unless `--strict` is given.
 
-**Paper venue checks** Add `--venue <profile.json>` to apply a `venue-profile-v1` policy with nine
-paper rules for abstract and keyword limits, an estimated page cap, required blocks, caption
-language and placement, blind review and reference format. Markdown inputs use YAML front matter;
-the optional `--map` supplies the same caption-placement overrides used by `paper build`, with
-table-top and figure-bottom defaults when omitted. Built `.hwp`/`.hwpx` inputs need the
-`paper-map-v1` file produced by `ahwp paper inspect`.
-`--variant review|final` selects variant-specific required blocks and blind-review checks (the
-default is `review`). Paper-rule violations are errors; an unverified saved preview image is a
-warning because the lint scan cannot inspect its pixels. `--strict` exits 1 only when an error
-finding is present. Page counts are renderer estimates, not Hancom pagination. Markdown estimates use the default
-Markdown import layout and only the blocks emitted for the selected variant; they do not use the venue template.
-Built HWP/HWPX inputs use the current document's layout. When the page cap is decisive, build the venue copy and
-check its pagination in Hancom.
-Keyword counts use the language list required by the selected variant; if both lists are required,
-each must satisfy the profile range.
-The three bundled profiles include public source URLs and read dates for provenance; they are
-examples, not claims about current venue policy.
+**Paper venue checks** Add `--venue <profile.json>` to apply the six Markdown rules in
+`venue-profile-v1`: Korean abstract length, English abstract word count, required-language keyword
+count, required blocks, caption language and blind review. The input is Markdown with YAML front
+matter; built `.hwp` and `.hwpx` files are not accepted with `--venue`. `--variant review|final`
+selects variant-specific required blocks and blind-review checks (the default is `review`). Keyword
+count checks `keywords` or `keywords_en` when the selected variant requires that list; if both are
+required, both must satisfy the profile range. A required `references` block is present when the
+body has entries under `# References` or `# 참고문헌`; this command does not check reference style,
+DOI or count. English caption profiles use `caption_en="..."` when it is present on a labeled
+caption. Paper-rule violations are errors, and `--strict` exits 1 when an error is present. Other
+venue-profile properties remain schema data and do not produce findings in this command. The three
+bundled profiles include public source URLs and read dates; they are examples, not claims about
+current venue policy.
 
 ```sh
 ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
-ahwp lint review.hwpx --venue examples/venue-profiles/profile-c.json --map paper-map.json --variant review --strict
+ahwp lint paper.md --venue examples/venue-profiles/profile-c.json --variant review --strict
 ```
-
-For the reference rule, Markdown entries are read from the body section headed `# References` or
-`# 참고문헌` and checked for count, style and DOI. Built documents use the reference paragraphs
-selected by their paper map. Do not add a `references` front-matter key; both venue lint and paper
-build read Markdown references from that body section. Caption lint follows paper-build behavior:
-it reads labeled image alt text and a labeled `Table:` line after its table, and checks placement
-from the optional map or the build defaults. `caption_en="..."` supplies the English caption text
-for an English-caption profile.
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.

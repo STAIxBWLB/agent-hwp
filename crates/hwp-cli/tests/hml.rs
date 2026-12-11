@@ -123,6 +123,24 @@ fn cat_reads_hml_paragraphs_tables_and_entities() {
 }
 
 #[test]
+fn plain_lint_reads_hml_content_through_the_legacy_reader() {
+    let input = tmp("lint-hml-content.hwp");
+    let hml = synthetic_hml().replace("첫 문단 A&amp;B", "시행: 2020.7.8");
+    std::fs::write(&input, hml).unwrap();
+    let out = run(&["lint".as_ref(), input.as_os_str(), "--json".as_ref()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report.get("error").is_none(), "{report}");
+    let date = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["rule_id"] == "notation-date")
+        .expect("legacy HML text reaches lint after conversion");
+    assert!(date.get("context").is_some(), "{date}");
+}
+
+#[test]
 fn json_ir_carries_meta_metadata_spans_and_bindata() {
     let input = write_hml("ir.hml");
     let out = run(&[

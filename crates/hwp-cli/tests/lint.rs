@@ -169,118 +169,6 @@ fn new_hwpx(md: &Path, out: &Path) {
     );
 }
 
-/// Synthesizes an HWP and its reviewed role map with both passing and violating paper content.
-fn new_venue_hwp(dir: &Path, stem: &str, failing: bool) -> (PathBuf, PathBuf) {
-    use hwp_cli::paper_map::inspect;
-    use hwp_model::{Caption, CaptionDirection, CaptionSide, Control, StyleId};
-
-    let abstract_ko = if failing {
-        "이것은초록이너무깁니다"
-    } else {
-        "초록"
-    };
-    let abstract_en = if failing { "one two three" } else { "one two" };
-    let keywords = if failing {
-        "one, two, three"
-    } else {
-        "one, two"
-    };
-    let reference = if failing {
-        "한국어 문헌 (2021), DOI 없음"
-    } else {
-        "[1] Lee (2020), https://doi.org/10.1/a"
-    };
-    let title = if failing { "" } else { "Fixture\n\n" };
-    let source = format!(
-        "{title}{abstract_ko}\n\n{abstract_en}\n\n{keywords}\n\n{reference}\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
-    );
-    let mut document = hwp_convert::from_markdown(&source);
-    document.metadata.title = (!failing).then(|| "Fixture".to_owned());
-    document.metadata.author = failing.then(|| "Ada Lee".to_owned());
-
-    let labels = [
-        ("Title", if failing { "" } else { "Fixture" }),
-        ("Abstract", abstract_ko),
-        ("AbstractEn", abstract_en),
-        ("Keywords", keywords),
-        ("Reference", reference),
-    ];
-    let base_style = document.header.styles.first().cloned().unwrap_or_default();
-    for (name, text) in labels {
-        let style_id = document.header.styles.len();
-        let mut style = base_style.clone();
-        style.name = name.to_owned();
-        style.english_name.clear();
-        style.attr &= !7;
-        style.kind_unknown = false;
-        document.header.styles.push(style);
-        if !text.is_empty() {
-            for paragraph in document
-                .sections
-                .iter_mut()
-                .flat_map(|section| &mut section.paragraphs)
-            {
-                if paragraph.own_text() == text {
-                    paragraph.style = StyleId(style_id as u16);
-                }
-            }
-        }
-    }
-
-    let caption_paragraphs = if failing {
-        vec![hwp_convert::from_markdown("표 캡션").sections[0].paragraphs[0].clone()]
-    } else {
-        ["Table 1 결과", "English table caption"]
-            .into_iter()
-            .map(|text| hwp_convert::from_markdown(text).sections[0].paragraphs[0].clone())
-            .collect()
-    };
-    let mut found_table = false;
-    for paragraph in document
-        .sections
-        .iter_mut()
-        .flat_map(|section| &mut section.paragraphs)
-    {
-        for control in &mut paragraph.controls {
-            if let Control::Table(table) = control {
-                table.caption = Some(Caption {
-                    side: if failing {
-                        CaptionSide::Bottom
-                    } else {
-                        CaptionSide::Top
-                    },
-                    direction: CaptionDirection::Horizontal,
-                    gap: 0,
-                    width: None,
-                    last_width: 0,
-                    paragraphs: caption_paragraphs.clone(),
-                });
-                found_table = true;
-            }
-        }
-    }
-    assert!(
-        found_table,
-        "synthetic manuscript contains its table object"
-    );
-
-    let map = inspect(&document, "fixture-template".to_owned());
-    let binary = dir.join(format!("{stem}.hwp"));
-    hwp5::write_document(&document, &binary, &hwp5::WriteOptions::default()).unwrap();
-    let map_path = dir.join(format!("{stem}-map.json"));
-    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
-    (binary, map_path)
-}
-
-fn venue_map_with_caption_sides(dir: &Path, stem: &str, figure: &str, table: &str) -> PathBuf {
-    let (_, map_path) = new_venue_hwp(dir, stem, false);
-    let mut map: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
-    map["caption_placement"] = serde_json::json!({"figure": figure, "table": table});
-    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
-    map_path
-}
-
 /// The published hwp-lint-report-v1 schema as a compiled validator (D-06).
 fn lint_report_validator() -> jsonschema::Validator {
     let schema: serde_json::Value =
@@ -862,12 +750,9 @@ The author contributed to the work.
 "#;
 
     let bad_path = write_md(&dir, "bad.md", failing);
-    let bad_map = venue_map_with_caption_sides(&dir, "bad-map", "top", "bottom");
     let bad = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
-        .args(["--map"])
-        .arg(&bad_map)
         .args(["--strict", "--json"])
         .arg(&bad_path)
         .output()
@@ -887,16 +772,12 @@ The author contributed to the work.
         .filter(|rule| rule.starts_with("paper/"))
         .collect();
     let expected: BTreeSet<_> = [
-        // The page-limit rule uses synthetic page counts in hwp-convert tests;
-        // asserting a renderer page count here would depend on CI system fonts.
         "paper/abstract-length",
         "paper/abstract-en-words",
         "paper/keyword-count",
         "paper/required-block",
         "paper/caption-language",
-        "paper/caption-placement",
         "paper/blind-review",
-        "paper/reference-format",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -905,15 +786,16 @@ The author contributed to the work.
         found, expected,
         "Markdown source extraction missed rules: {report}"
     );
-    assert!(lint_report_validator().is_valid(&report), "{report}");
+    let validator = lint_report_validator();
+    assert!(
+        validator.is_valid(&report),
+        "venue report rejected by schema: {report}"
+    );
 
     let good_path = write_md(&dir, "good.md", passing);
-    let good_map = venue_map_with_caption_sides(&dir, "good-map", "bottom", "top");
     let good = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
-        .args(["--map"])
-        .arg(&good_map)
         .args(["--strict", "--json"])
         .arg(&good_path)
         .output()
@@ -935,6 +817,47 @@ The author contributed to the work.
                 .unwrap_or_default()
                 .starts_with("paper/")),
         "valid Markdown paper must pass every venue rule: {report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lint_report_schema_accepts_nested_venue_rule_ids() {
+    let dir = test_dir("nested-venue-rule-id-schema");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "abstract_length": {"unit": "characters", "max": 1}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\nabstract: More than one character\n---\n\nBody text.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
+    report["findings"][0]["rule_id"] = serde_json::json!("paper/abstract/length");
+    assert!(
+        lint_report_validator().is_valid(&report),
+        "lint-report-v1 must accept nested venue rule ids: {report}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -970,108 +893,129 @@ fn venue_profile_c_counts_english_keywords_for_markdown() {
             .all(|finding| finding["rule_id"] != "paper/keyword-count"),
         "the required English keyword list must satisfy profile-c: {report}"
     );
+
+    let over_limit = write_md(
+        &dir,
+        "over-limit.md",
+        "---\ntitle: English title\nabstract_en: A short English abstract.\nkeywords_en: [one, two, three, four, five, six, seven]\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&over_limit)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["rule_id"] == "paper/keyword-count")
+        .expect("profile-c counts over-limit English keywords");
+    assert!(
+        finding["message"]
+            .as_str()
+            .unwrap()
+            .contains("키워드 수 7개"),
+        "{finding}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn venue_markdown_references_use_body_section_and_build() {
-    let dir = test_dir("venue-markdown-reference-contract");
+fn venue_required_references_come_from_the_markdown_body() {
+    let dir = test_dir("venue-required-references");
     let profile = write_md(
         &dir,
         "profile.json",
         r#"{
   "contract": "venue-profile-v1",
   "id": "fixture",
-  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
-  "reference_format": {"style": "numeric", "doi_required": true, "max_count": 1}
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "required_blocks": {"all": ["references"]}
 }"#,
     );
-    let references = "# References\n\n[1] Lee (2020), https://doi.org/10.1/a\n";
-    let unsupported_front_matter = write_md(
+    let front_matter_only = write_md(
         &dir,
-        "ignored-front-matter.md",
-        &format!(
-            "---\ntitle: Fixture\nauthors: [{{name: 'Ada Lee'}}]\nreferences:\n  - {{language: en, title: One, doi: '10.1/a'}}\n  - {{language: en, title: Two, doi: '10.1/b'}}\n---\n\n{references}"
-        ),
+        "front-matter-only.md",
+        "---\nreferences: [{title: Unsupported front matter entry}]\n---\n\nBody text.\n",
     );
-    let buildable = write_md(
-        &dir,
-        "buildable.md",
-        &format!("---\ntitle: Fixture\nauthors: [{{name: 'Ada Lee'}}]\n---\n\n{references}"),
-    );
-
-    let unsupported = hwp()
+    let missing = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
         .args(["--strict", "--json"])
-        .arg(&unsupported_front_matter)
+        .arg(&front_matter_only)
         .output()
         .unwrap();
-    assert!(!unsupported.status.success());
-    let unsupported_error = String::from_utf8_lossy(&unsupported.stderr);
-    assert!(
-        unsupported_error.contains("references 필드") && unsupported_error.contains("옮기세요"),
+    assert_eq!(
+        missing.status.code(),
+        Some(1),
         "{}",
-        unsupported_error
+        String::from_utf8_lossy(&missing.stderr)
     );
+    let report = serde_json::from_slice::<serde_json::Value>(&missing.stdout);
+    assert!(
+        report.is_ok(),
+        "front matter references are ignored and reported as a missing body block: {}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let report = report.unwrap();
+    assert!(
+        report.get("error").is_none(),
+        "front matter metadata must not be parsed as a reference list: {report}"
+    );
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["rule_id"] == "paper/required-block"
+                    && finding["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("references")
+            }),
+        "{report}"
+    );
+    assert!(lint_report_validator().is_valid(&report), "{report}");
 
-    let lint = hwp()
+    let body_section = write_md(
+        &dir,
+        "body-section.md",
+        "---\ntitle: Fixture\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let valid = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
         .args(["--strict", "--json"])
-        .arg(&buildable)
+        .arg(&body_section)
         .output()
         .unwrap();
     assert!(
-        lint.status.success(),
+        valid.status.success(),
         "stdout={} stderr={}",
-        String::from_utf8_lossy(&lint.stdout),
-        String::from_utf8_lossy(&lint.stderr)
+        String::from_utf8_lossy(&valid.stdout),
+        String::from_utf8_lossy(&valid.stderr)
     );
-    let report: serde_json::Value = serde_json::from_slice(&lint.stdout).unwrap();
-    assert!(lint_report_validator().is_valid(&report), "{report}");
+    let report: serde_json::Value = serde_json::from_slice(&valid.stdout).unwrap();
     assert!(
         report["findings"].as_array().unwrap().is_empty(),
         "{report}"
     );
-
-    let template = repo("fixtures/samples/journal-template.hwp");
-    let map = dir.join("paper-map.json");
-    let inspect = hwp()
-        .args(["paper", "inspect"])
-        .arg(&template)
-        .args(["--json", "-o"])
-        .arg(&map)
-        .output()
-        .unwrap();
-    assert!(
-        inspect.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspect.stderr)
-    );
-    let output = dir.join("built.hwp");
-    let build = hwp()
-        .args(["paper", "build", "--template"])
-        .arg(&template)
-        .arg("--map")
-        .arg(&map)
-        .arg("--from")
-        .arg(&buildable)
-        .arg("-o")
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(output.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn venue_profile_and_map_errors_name_the_flag_and_recovery_step() {
-    let dir = test_dir("venue-input-error-guidance");
+fn venue_profile_errors_name_the_flag_and_recovery_step() {
+    let dir = test_dir("venue-profile-errors");
     let manuscript = write_md(&dir, "manuscript.md", "# Paper\n");
     let missing_profile = dir.join("missing-venue.json");
     let profile_error = hwp()
@@ -1111,292 +1055,33 @@ fn venue_profile_and_map_errors_name_the_flag_and_recovery_step() {
             && invalid.contains("schemas/venue-profile-v1.schema.json"),
         "{invalid}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
+#[test]
+fn venue_lint_refuses_built_document_inputs() {
+    let dir = test_dir("venue-built-input-refused");
     let profile = write_md(
         &dir,
         "profile.json",
         r#"{
   "contract": "venue-profile-v1",
   "id": "fixture",
-  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"}
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"}
 }"#,
     );
-    let (document, map_path) = new_venue_hwp(&dir, "map-error", false);
-    let absent_map = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .arg(&document)
-        .output()
-        .unwrap();
-    assert!(!absent_map.status.success());
-    let absent_map = String::from_utf8_lossy(&absent_map.stderr);
-    assert!(
-        absent_map.contains("--map paper-map-v1.json") && absent_map.contains("ahwp paper inspect"),
-        "{absent_map}"
-    );
-
-    let missing_map = dir.join("missing-paper-map.json");
-    let map_error = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .args(["--map"])
-        .arg(&missing_map)
-        .arg(&document)
-        .output()
-        .unwrap();
-    assert!(!map_error.status.success());
-    let map_error = String::from_utf8_lossy(&map_error.stderr);
-    assert!(
-        map_error.contains("--map") && map_error.contains("paper-map-v1 JSON"),
-        "{map_error}"
-    );
-
-    let mut mismatched: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
-    let role = mismatched["roles"]
-        .as_object_mut()
-        .and_then(|roles| roles.values_mut().next())
-        .expect("synthetic map has at least one role");
-    role["style"]["id"] = serde_json::json!(u16::MAX);
-    let mismatched_path = write_md(
-        &dir,
-        "mismatched-map.json",
-        &serde_json::to_string(&mismatched).unwrap(),
-    );
-    let mismatch = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .args(["--map"])
-        .arg(&mismatched_path)
-        .arg(&document)
-        .output()
-        .unwrap();
-    assert!(!mismatch.status.success());
-    let mismatch = String::from_utf8_lossy(&mismatch.stderr);
-    assert!(
-        mismatch.contains("paper inspect") && mismatch.contains("--map"),
-        "{mismatch}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn venue_blind_review_reports_unverified_preview_as_advisory() {
-    let dir = test_dir("venue-blind-review-preview");
-    let (document, map) = new_venue_hwp(&dir, "clean", false);
-    {
-        let mut container = cfb::open_rw(&document).unwrap();
-        if !container.is_stream("/PrvImage") {
-            let mut preview = container.create_stream("/PrvImage").unwrap();
-            std::io::Write::write_all(&mut preview, b"synthetic preview").unwrap();
-        }
-    }
-    let profile = write_md(
-        &dir,
-        "profile.json",
-        r#"{
-  "contract": "venue-profile-v1",
-  "id": "preview-fixture",
-  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
-  "blind_review": {"required_on": ["review"]}
-}"#,
-    );
+    let built_document = repo("fixtures/samples/journal-template.hwp");
     let out = hwp()
         .args(["lint", "--venue"])
         .arg(&profile)
-        .args(["--map"])
-        .arg(&map)
-        .args(["--variant", "review", "--strict", "--json"])
-        .arg(&document)
+        .arg(&built_document)
         .output()
         .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success(),
-        "an unverified preview is advisory when the identity scan is clean: stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let preview = report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|finding| finding["rule_id"] == "paper/blind-review")
-        .expect("preview finding is retained in the blind-review rule");
-    assert_eq!(preview["severity"], "warning");
-    assert!(
-        preview["message"]
-            .as_str()
-            .unwrap()
-            .contains("미리보기 이미지")
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn venue_hwp_source_passes_and_fails_each_source_paper_rule() {
-    let dir = test_dir("venue-hwp-rule-matrix");
-    let profile = write_md(
-        &dir,
-        "profile.json",
-        r#"{
-  "contract": "venue-profile-v1",
-  "id": "fixture",
-  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
-  "abstract_length": {"unit": "characters", "max": 10},
-  "abstract_en_words": {"unit": "words", "max": 2},
-  "keyword_count": {"unit": "items", "min": 2, "max": 2},
-  "required_blocks": {"all": ["title"]},
-  "caption_language": "english",
-  "caption_placement": {"figure": "bottom", "table": "top"},
-  "blind_review": {"required_on": ["review"]},
-  "reference_format": {"style": "numeric", "doi_required": true, "korean_requires_english": true, "max_count": 2}
-}"#,
-    );
-    let (bad_path, bad_map) = new_venue_hwp(&dir, "bad", true);
-    let bad = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .args(["--map", bad_map.to_str().unwrap(), "--strict", "--json"])
-        .arg(&bad_path)
-        .output()
-        .unwrap();
-    assert_eq!(
-        bad.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&bad.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
-    let found: BTreeSet<_> = report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|finding| finding["rule_id"].as_str().map(str::to_owned))
-        .filter(|rule| rule.starts_with("paper/"))
-        .collect();
-    let expected: BTreeSet<_> = [
-        "paper/abstract-length",
-        "paper/abstract-en-words",
-        "paper/keyword-count",
-        "paper/required-block",
-        "paper/caption-language",
-        "paper/caption-placement",
-        "paper/blind-review",
-        "paper/reference-format",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    assert_eq!(
-        found, expected,
-        "HWP source extraction missed rules: {report}"
-    );
-    assert!(lint_report_validator().is_valid(&report), "{report}");
-
-    let (good_path, good_map) = new_venue_hwp(&dir, "good", false);
-    let good = hwp()
-        .args(["lint", "--venue"])
-        .arg(&profile)
-        .args(["--map", good_map.to_str().unwrap(), "--strict", "--json"])
-        .arg(&good_path)
-        .output()
-        .unwrap();
-    assert!(
-        good.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&good.stdout),
-        String::from_utf8_lossy(&good.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|finding| !finding["rule_id"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("paper/")),
-        "valid HWP paper must pass every venue rule: {report}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn venue_lint_reads_built_hwpx_roles_from_a_paper_map() {
-    use hwp_cli::paper_map::{
-        Confidence, NameEvidence, PaperRole, PaperStyle, RoleProposal, StyleKind,
-    };
-
-    let dir = test_dir("venue-built-hwpx");
-    let mut document = hwp_convert::from_markdown("Too many words here\n");
-    document.header.styles[0].name = "Abstract".to_owned();
-    for paragraph in &mut document.sections[0].paragraphs {
-        paragraph.style = hwp_model::StyleId(0);
-    }
-    let binary = dir.join("paper.hwpx");
-    hwpx::write_document(&document, &binary).unwrap();
-
-    let mut map = hwp_cli::paper_map::inspect(&document, "fixture-template".to_owned());
-    map.roles.insert(
-        PaperRole::Abstract,
-        RoleProposal {
-            style: PaperStyle {
-                id: 0,
-                name: "Abstract".to_owned(),
-                english_name: String::new(),
-                kind: StyleKind::Paragraph,
-                body_paragraphs: 1,
-            },
-            confidence: Confidence::High,
-            evidence: NameEvidence::Name,
-        },
-    );
-    let map_path = dir.join("map.json");
-    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
-    let profile_path = write_md(
-        &dir,
-        "profile.json",
-        r#"{
-  "contract": "venue-profile-v1",
-  "id": "fixture",
-  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
-  "abstract_length": {"unit": "characters", "max": 3}
-}"#,
-    );
-    let out = hwp()
-        .args(["lint", "--venue"])
-        .arg(profile_path)
-        .args(["--map"])
-        .arg(map_path)
-        .args(["--strict", "--json"])
-        .arg(binary)
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(
-        report["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| { finding["rule_id"] == "paper/abstract-length" })
-    );
-    let abstract_finding = report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|finding| finding["rule_id"] == "paper/abstract-length")
-        .unwrap();
-    assert!(
-        abstract_finding.get("context").is_none(),
-        "paper IR findings do not carry the Markdown-conversion note: {abstract_finding}"
+        stderr.contains("--venue") && stderr.contains("Markdown 입력만 지원"),
+        "{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

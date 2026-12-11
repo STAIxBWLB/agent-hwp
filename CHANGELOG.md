@@ -27,18 +27,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   images inherit the manuscript directory and image roots and are retained as uniquely named
   streams, closing the existing footnote-image containment bypass for MCP imports using `--root`
   ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
-- `ahwp lint --venue` applies nine paper rules to Markdown manuscripts and built HWP/HWPX
-  documents. Markdown captions follow paper-build labels and placement defaults or the optional map;
-  keyword counts follow the profile-required language list. An unverified saved preview image is a
-  warning, while identity findings remain errors. Markdown page estimates use the default import
-  layout and variant-emitted blocks; references include section subheadings under the supported
-  References heading. Built-document references come from the paper map. Built bilingual captions
-  use the selected English translation, and required title/author blocks come from mapped visible
-  paragraphs rather than summary metadata; `--map` help includes Markdown caption placement, and
-  blind-review/reference errors name their causes and recovery steps. English diagnostics retain
-  missing block names, measured counts and failed reference conditions; required-block checks follow
-  the fields emitted for each variant. Adds the venue-profile-v1 schema and three source-dated
-  examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+- `ahwp lint --venue` applies six venue rules to Markdown manuscripts: abstract length, English
+  abstract word count, required-language keyword count, required blocks, caption language and blind
+  review. Profile data retains deferred rule fields; the command does not report them. English
+  diagnostics include the required block, configured count range and measured value. Adds the
+  venue-profile-v1 schema and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

@@ -416,36 +416,9 @@ fn scan_file(
     Ok(scanned)
 }
 
-/// Normalized result from the existing anonymize scan for venue lint.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BlindReviewLintResult {
-    pub identity_issue: bool,
-    pub unverified_preview: bool,
-}
-
-/// Reuse the existing anonymize scan as the blind-review lint predicate.
-pub(crate) fn lint_blind_review_file(
-    path: &Path,
-    map: &PaperMap,
-) -> anyhow::Result<BlindReviewLintResult> {
-    let format = detect(path)?;
-    let (findings, unresolved) = scan_file(path, path, format, Some(map), &[], false)?;
-    let unverified_preview = findings
-        .iter()
-        .any(|finding| finding["kind"] == "preview_image");
-    let identity_issue = findings
-        .iter()
-        .any(|finding| finding["kind"] != "preview_image")
-        || !unresolved.is_empty();
-    Ok(BlindReviewLintResult {
-        identity_issue,
-        unverified_preview,
-    })
-}
-
 /// Markdown counterpart for pre-build linting. The caller supplies author
 /// identifiers parsed by `paper_front_matter` and text emitted for the selected
-/// variant; it uses the same literal-match primitive as the binary scan.
+/// variant; it uses the same literal-match primitive as the metadata scan.
 pub(crate) fn lint_blind_review_markdown(emitted_text: &str, names: &[String]) -> bool {
     names
         .iter()

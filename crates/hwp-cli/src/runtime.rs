@@ -706,29 +706,31 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             json,
             strict,
             venue,
-            map,
             variant,
         } => {
             let profile = match profile {
                 hwp_cli::cli::LintProfileArg::Gongmun => hwp_convert::lint::LintProfile::Gongmun,
                 hwp_cli::cli::LintProfileArg::Report => hwp_convert::lint::LintProfile::Report,
             };
-            let variant = match variant {
-                hwp_cli::cli::PaperVariant::Review => hwp_convert::lint::VenueVariant::Review,
-                hwp_cli::cli::PaperVariant::Final => hwp_convert::lint::VenueVariant::Final,
-            };
-            commands::lint::run_with_venue(
-                &file,
-                commands::lint::LintRunOptions {
-                    profile,
-                    json,
-                    strict,
-                    venue_path: venue.as_deref(),
-                    map_path: map.as_deref(),
-                    variant,
-                    output: policy,
-                },
-            )
+            if let Some(venue_path) = venue.as_deref() {
+                let variant = match variant {
+                    hwp_cli::cli::PaperVariant::Review => hwp_convert::lint::VenueVariant::Review,
+                    hwp_cli::cli::PaperVariant::Final => hwp_convert::lint::VenueVariant::Final,
+                };
+                commands::lint::run_with_venue(
+                    &file,
+                    commands::lint::LintRunOptions {
+                        profile,
+                        json,
+                        strict,
+                        venue_path,
+                        variant,
+                        output: policy,
+                    },
+                )
+            } else {
+                commands::lint::run(&file, profile, json, strict, policy)
+            }
         }
         Cmd::Certify {
             input,
