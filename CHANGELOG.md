@@ -76,7 +76,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   component slices before conversion, rejecting malformed values with the entry and field in the
   error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded
   values for reserved title-layout markers, and ordinary bracket text before a supported citation
-  group no longer triggers an unsupported-form error
+  group no longer triggers an unsupported-form error. BibTeX date signs must directly precede year
+  digits, decoded BibTeX field values are checked for the reserved title-layout marker, and English
+  container sidecars are retained even when the source has no container title
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

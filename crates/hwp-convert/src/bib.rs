@@ -247,6 +247,11 @@ pub fn parse_bibliography(
                     detail: error.to_string(),
                 }
             })?;
+            if bibtex_values_contain_formatting_marker(&parsed) {
+                return Err(BibliographyError::ReservedFormattingMarker {
+                    marker: TITLE_EN_LINE_MARKER,
+                });
+            }
             for raw in parsed.iter() {
                 validate_citation_key(&raw.key)?;
             }
@@ -324,6 +329,16 @@ fn csl_json_values_contain_formatting_marker(value: &serde_json::Value) -> bool 
     }
 }
 
+fn bibtex_values_contain_formatting_marker(bibliography: &BibLatexBibliography) -> bool {
+    bibliography.iter().any(|entry| {
+        entry.fields.keys().any(|field| {
+            entry
+                .get_as::<String>(field)
+                .is_ok_and(|value| value.contains(TITLE_EN_LINE_MARKER))
+        })
+    })
+}
+
 fn validate_raw_bibtex_dates(bibliography: &BibLatexBibliography) -> Result<(), BibliographyError> {
     for entry in bibliography.iter() {
         for field in [
@@ -384,10 +399,21 @@ fn validate_bibtex_date_text(field: &str, raw: &str) -> Result<(), String> {
     };
     for endpoint in date.split('/') {
         let endpoint = endpoint.trim_start();
-        let unsigned_year = endpoint
+        let unsigned_year = if let Some(unsigned_year) = endpoint
             .strip_prefix('-')
             .or_else(|| endpoint.strip_prefix('+'))
-            .unwrap_or(endpoint);
+        {
+            if unsigned_year
+                .as_bytes()
+                .first()
+                .is_none_or(|byte| !byte.is_ascii_digit())
+            {
+                return Err("a date sign must be followed immediately by year digits".to_owned());
+            }
+            unsigned_year
+        } else {
+            endpoint
+        };
         let year_len = unsigned_year.bytes().take_while(u8::is_ascii_digit).count();
         if year_len > 4 && (endpoint.contains('X') || date.len() != normalized.len()) {
             return Err("uncertain dates support at most four leading year digits".to_owned());
@@ -2024,7 +2050,7 @@ fn adapted_entry(
     if translated {
         let title = required_english(record, "title_en", record.title_en.as_deref(), line)?;
         entry.set_title(FormatString::with_value(title));
-        if record.container_title.is_some() {
+        if record.container_title.is_some() || record.container_en.is_some() {
             let container =
                 required_english(record, "container_en", record.container_en.as_deref(), line)?;
             let mut parents = entry.parents().to_vec();

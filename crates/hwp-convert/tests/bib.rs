@@ -967,6 +967,102 @@ fn malformed_bibtex_date_components_return_errors_without_panicking() {
 }
 
 #[test]
+fn bibtex_date_sign_whitespace_is_rejected_without_panicking() {
+    let mut unsafe_dates = Vec::new();
+    for raw in ["- 2024", "+ 2024", "2020 / - 2024", "2020 / + 2024"] {
+        let source = format!("@book{{signed-date, title = {{A book}}, date = {{{raw}}}}}");
+        match std::panic::catch_unwind(|| parse_bibliography(&source, BibliographyFormat::BibTeX)) {
+            Err(_) => unsafe_dates.push(format!("{raw:?} panicked")),
+            Ok(Ok(_)) => unsafe_dates.push(format!("{raw:?} was accepted")),
+            Ok(Err(_)) => {}
+        }
+    }
+
+    assert!(
+        unsafe_dates.is_empty(),
+        "date signs must be adjacent to ASCII year digits in every endpoint: {unsafe_dates:?}"
+    );
+}
+
+#[test]
+fn bibtex_concatenation_cannot_create_the_reserved_formatting_marker() {
+    let source = r#"
+@string{marker_prefix = "__HWP_BIB_TITLE_"}
+@string{marker_suffix = "EN_LINE__"}
+@book{marker-collision,
+  title = {A book},
+  title_en = marker_prefix # marker_suffix,
+  year = {2024}
+}
+"#;
+
+    assert!(
+        matches!(
+            parse_bibliography(source, BibliographyFormat::BibTeX),
+            Err(BibliographyError::ReservedFormattingMarker { .. })
+        ),
+        "decoded BibTeX field values must not contain the reserved formatter marker"
+    );
+}
+
+#[test]
+fn sidecar_only_english_containers_are_kept_for_bibtex_and_csl_json() {
+    let bibtex = r#"@article{bibtex-container,
+  author = {홍길동},
+  author_en = {Hong Gil-dong},
+  title = {한국어 논문},
+  title_en = {Korean Paper},
+  container_en = {English Journal},
+  language = {ko},
+  year = {2024}
+}"#;
+    let csl_json = serde_json::json!([{
+        "id": "csl-container",
+        "type": "article-journal",
+        "title": "한국어 논문",
+        "title_en": "Korean Paper",
+        "author": [{"literal": "홍길동"}],
+        "author_en": [{"literal": "Hong Gil-dong"}],
+        "container_en": "English Journal",
+        "language": "ko",
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+
+    let mut missing_containers = Vec::new();
+    for (source, format, options) in [
+        (
+            bibtex,
+            BibliographyFormat::BibTeX,
+            BibliographyOptions {
+                korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+                ..BibliographyOptions::default()
+            },
+        ),
+        (
+            csl_json.as_str(),
+            BibliographyFormat::CslJson,
+            BibliographyOptions {
+                english_only: true,
+                ..BibliographyOptions::default()
+            },
+        ),
+    ] {
+        let entries = parse_bibliography(source, format).unwrap();
+        let key = entries.keys().next().unwrap();
+        let references = render_references(&entries, std::slice::from_ref(key), &options).unwrap();
+
+        if !references[0].text.contains("English Journal") {
+            missing_containers.push(format!("{format:?}: {}", references[0].text));
+        }
+    }
+    assert!(
+        missing_containers.is_empty(),
+        "sidecar-only English containers were dropped: {missing_containers:?}"
+    );
+}
+
+#[test]
 fn bibtex_date_fields_never_panic_on_small_inputs() {
     fn check(field: &str, raw: &str) {
         let source = if field == "month" {
