@@ -685,6 +685,7 @@ ahwp paper inspect journal.hwp -o map.json
 | `--map` | `<map>` |  | 검토한 paper-map-v1 JSON |
 | `--from` | `<md>` |  | YAML 머리말이 있는 마크다운 원고 |
 | `--math` | `latex` \| `hwp` |  | 원고 수식 문법 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp) [가능한 값: latex, hwp] |
+| `--root` | `<dir>` |  | 이미지 참조를 허용할 디렉터리 (반복 가능; 이 밖의 이미지는 거부) |
 | `-o, --output` | `<out>` |  | 작성한 원고 저장 |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
 | `--bib` | `<bib>` |  | 참고문헌 지원 예약 옵션 (#602) |

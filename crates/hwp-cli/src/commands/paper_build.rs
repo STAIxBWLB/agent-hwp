@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
@@ -29,6 +29,7 @@ pub(crate) struct Request<'a> {
     pub output: &'a Path,
     pub variant: PaperVariant,
     pub math_mode: Option<hwp_convert::MathMode>,
+    pub image_roots: Vec<PathBuf>,
     pub bibliography: Option<&'a Path>,
     pub report: bool,
 }
@@ -51,6 +52,8 @@ struct Report {
     roles_used: BTreeMap<PaperRole, usize>,
     roles_missing: Vec<PaperRole>,
     omitted_blocks: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_roots: Option<Vec<String>>,
     math_conversions: Vec<MathConversionReport>,
     page_count: usize,
 }
@@ -64,6 +67,7 @@ struct MathConversionReport {
 }
 
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
+    let image_roots = canonicalize_image_roots(&request.image_roots)?;
     if request.bibliography.is_some() {
         anyhow::bail!("--bib는 아직 지원하지 않습니다 (#602). --bib 없이 다시 실행하세요");
     }
@@ -134,6 +138,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             .collect::<HashMap<_, _>>();
         let mut import_options = hwp_convert::MarkdownImportOptions {
             base_dir: request.manuscript.parent(),
+            roots: &image_roots,
             ..Default::default()
         };
         let markup = hwp_convert::from_markdown::PaperMarkupOptions {
@@ -206,6 +211,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 .filter(|role| !map.roles.contains_key(role))
                 .collect(),
             omitted_blocks,
+            image_roots: (!image_roots.is_empty()).then(|| {
+                image_roots
+                    .iter()
+                    .map(|root| root.to_string_lossy().into_owned())
+                    .collect()
+            }),
             math_conversions: math_conversions
                 .into_iter()
                 .map(|conversion| MathConversionReport {
@@ -371,6 +382,26 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         policy.confirmation(&format!("{message}: {}", request.output.display()))?;
     }
     Ok(())
+}
+
+fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+    roots
+        .iter()
+        .map(|root| {
+            let canonical = fs::canonicalize(root).map_err(|error| {
+                anyhow::anyhow!(
+                    "--root 경로를 확인할 수 없습니다: {} ({error}). 존재하는 디렉터리를 지정하세요",
+                    root.display()
+                )
+            })?;
+            anyhow::ensure!(
+                canonical.is_dir(),
+                "--root 경로가 디렉터리가 아닙니다: {}. 존재하는 디렉터리를 지정하세요",
+                root.display()
+            );
+            Ok(canonical)
+        })
+        .collect()
 }
 
 fn validate_role_styles(

@@ -142,6 +142,16 @@ the reference uses its title.
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+`--root <dir>` binds local image references to an existing directory; repeat it to allow multiple
+directories. Markdown images and embedded HTML `<img>` and `<x:img>` references are checked. A
+reference outside every root, including an in-root symlink to an outside file, fails the build
+before output is written. The error names the reference and source line when available, and tells
+you to move the image under a root or add its directory with `--root`. The flag binds image paths
+only; template, map and manuscript paths remain caller-selected. Without `--root`, image loading
+keeps its existing behavior. With `--report`, a supplied root appears as a canonical path in the
+optional `image_roots` field. Footnote images are checked too, and their relative paths resolve
+from the manuscript directory like body images.
+
 ```markdown
 # Method {#sec:method}
 

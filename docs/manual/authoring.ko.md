@@ -130,6 +130,15 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+`--root <dir>`는 로컬 이미지 참조를 기존 디렉터리 안으로 제한하며, 여러 디렉터리를 허용하려면 반복해서
+지정한다. Markdown 이미지와 HTML `<img>`, `<x:img>` 참조를 검사한다. 모든 루트 밖의 참조는 빌드를
+중단하고 출력 파일을 쓰지 않는다. 루트 안의 심링크가 바깥 파일을 가리키는 경우도 거부한다. 오류에는
+이미지 참조와 가능한 경우 원본 줄 번호, 이미지를 루트 아래로 옮기거나 해당 디렉터리를 `--root`에
+추가하라는 안내가 나온다. 이 옵션은 이미지 경로에만 적용하며 template, map, manuscript 경로는 호출자가
+선택한다. `--root`가 없으면 기존 이미지 로딩 동작을 유지한다. `--report`와 함께 루트를 지정하면 정규화된
+경로가 선택 항목인 `image_roots`에 기록된다. 각주 안 이미지도 검사하며, 상대 경로는 본문 이미지처럼
+원고 디렉터리를 기준으로 해석한다.
+
 ```markdown
 # Method {#sec:method}
 

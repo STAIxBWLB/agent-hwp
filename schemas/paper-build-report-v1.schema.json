@@ -55,6 +55,15 @@
         ]
       }
     },
+    "image_roots": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Canonical image roots applied by paper build when --root was supplied.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "math_conversions": {
       "type": "array",
       "description": "Original LaTeX and emitted Hancom equation scripts for manuscript math events.",

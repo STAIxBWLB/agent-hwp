@@ -21,6 +21,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- v2.7.0 adds repeatable `ahwp paper build --root <dir>` to bind manuscript image references to
+  canonical directories. Outside-root references, including symlink escapes, fail before output
+  is written. Reports expose supplied roots through the optional `image_roots` field. Footnote
+  images inherit the manuscript directory for relative paths and the image roots, closing an
+  existing footnote-image bypass in both paper build and MCP `--root`
+  ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
 
 **Fixed**
 

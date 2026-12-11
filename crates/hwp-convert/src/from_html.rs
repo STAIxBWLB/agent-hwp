@@ -39,6 +39,8 @@ pub struct HtmlImportOptions<'a> {
     /// `MarkdownImportOptions::roots`: empty disables the check; with roots set, an image
     /// resolving outside every root is a hard error that fails the import.
     pub roots: &'a [PathBuf],
+    /// Source line of the containing Markdown HTML block, when available.
+    pub(crate) source_line: Option<usize>,
     /// Seed for embedded image bin names — prevents name collisions when combining multiple
     /// fragments into one document.
     pub(crate) bin_seed: usize,
@@ -190,6 +192,7 @@ pub(crate) fn parse_fragment(
         keep_blank: opts.keep_blank_paragraphs,
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots,
+        source_line: opts.source_line,
         sandbox_error: None,
         list_error: None,
         note_bodies: opts.note_bodies,
@@ -290,6 +293,7 @@ struct Parser<'a> {
     base_dir: Option<PathBuf>,
     /// Sandbox roots for image containment (MCP `--root`, #56). Empty = no check.
     roots: &'a [PathBuf],
+    source_line: Option<usize>,
     /// Set when the parse aborts on a sandbox violation — parse_fragment re-labels the error
     /// as FragmentError::Sandbox so the md-mixed path keeps it a hard error (#56).
     sandbox_error: Option<String>,
@@ -898,7 +902,9 @@ impl Parser<'_> {
                 match crate::image::open_image_under_roots(&resolved, self.roots, soft_open) {
                     Ok(file) => file,
                     Err(crate::image::ImageOpenError::Soft(message)) => return Err(message),
-                    Err(crate::image::ImageOpenError::Hard(message)) => {
+                    Err(crate::image::ImageOpenError::Hard(cause)) => {
+                        let message =
+                            crate::from_markdown::image_root_error(&src, self.source_line, &cause);
                         self.sandbox_error = Some(message.clone());
                         return Err(message);
                     }
