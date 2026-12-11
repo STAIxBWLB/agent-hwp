@@ -4053,7 +4053,7 @@ mod tests {
         let note_path = write_png(&dir, "note.png", 2, 1);
         let body_bytes = std::fs::read(body_path).unwrap();
         let note_bytes = std::fs::read(note_path).unwrap();
-        let roots = [dir.clone()];
+        let roots = [std::fs::canonicalize(&dir).expect("canonical test root")];
         let (doc, warnings) = from_markdown_report(
             "본문 ![본문](body.png)[^1].\n\n[^1]: 각주 ![각주](note.png) ![누락](missing.png)\n",
             &MarkdownImportOptions {
