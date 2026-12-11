@@ -197,6 +197,17 @@ struct CitationEdit {
     request_index: usize,
 }
 
+struct CitationSourceKey {
+    key: String,
+    offset: usize,
+}
+
+struct CitationToken {
+    range: Range<usize>,
+    keys: Vec<CitationSourceKey>,
+    narrative: bool,
+}
+
 #[derive(Clone, Debug)]
 struct PendingCitation {
     range: Range<usize>,
@@ -835,27 +846,26 @@ pub fn resolve_citations_with_math(
     let mut used_set = BTreeSet::new();
     for range in citation_source_ranges(markdown, parser_options) {
         let source = &markdown[range.clone()];
-        for (local_range, keys, narrative) in citation_tokens(source, range.start, markdown) {
-            let line = source_line(
-                markdown,
-                range.start + local_range.start,
-                source_line_offset,
-            );
-            for key in &keys {
-                if !entries.contains_key(key) {
+        for token in citation_tokens(source, range.start, markdown) {
+            for source_key in &token.keys {
+                if !entries.contains_key(&source_key.key) {
                     return Err(BibliographyError::UndefinedKey {
-                        key: key.clone(),
-                        line,
+                        key: source_key.key.clone(),
+                        line: source_line(markdown, source_key.offset, source_line_offset),
                     });
                 }
-                if used_set.insert(key.clone()) {
-                    used.push(key.clone());
+                if used_set.insert(source_key.key.clone()) {
+                    used.push(source_key.key.clone());
                 }
             }
             pending.push(PendingCitation {
-                range: range.start + local_range.start..range.start + local_range.end,
-                keys,
-                narrative,
+                range: range.start + token.range.start..range.start + token.range.end,
+                keys: token
+                    .keys
+                    .into_iter()
+                    .map(|source_key| source_key.key)
+                    .collect(),
+                narrative: token.narrative,
             });
         }
     }
@@ -1033,11 +1043,7 @@ fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
     (offset.min(bytes.len()) - start) % 2 == 1
 }
 
-fn citation_tokens(
-    text: &str,
-    source_start: usize,
-    markdown: &str,
-) -> Vec<(Range<usize>, Vec<String>, bool)> {
+fn citation_tokens(text: &str, source_start: usize, markdown: &str) -> Vec<CitationToken> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut index = 0;
@@ -1046,7 +1052,17 @@ fn citation_tokens(
             && !is_backslash_escaped(markdown, source_start + index)
             && let Some((end, keys)) = parse_citation_group(text, index)
         {
-            found.push((index..end, keys, false));
+            found.push(CitationToken {
+                range: index..end,
+                keys: keys
+                    .into_iter()
+                    .map(|mut source_key| {
+                        source_key.offset += source_start;
+                        source_key
+                    })
+                    .collect(),
+                narrative: false,
+            });
             index = end;
             continue;
         }
@@ -1054,7 +1070,14 @@ fn citation_tokens(
             && !is_backslash_escaped(markdown, source_start + index)
             && let Some((end, key)) = parse_narrative_citation(text, index)
         {
-            found.push((index..end, vec![key], true));
+            found.push(CitationToken {
+                range: index..end,
+                keys: vec![CitationSourceKey {
+                    key,
+                    offset: source_start + index + 1,
+                }],
+                narrative: true,
+            });
             index = end;
             continue;
         }
@@ -1063,7 +1086,7 @@ fn citation_tokens(
     found
 }
 
-fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)> {
+fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<CitationSourceKey>)> {
     let bytes = text.as_bytes();
     let mut cursor = start + 1;
     let mut keys = Vec::new();
@@ -1087,7 +1110,10 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)
         if is_paper_reference_prefix(key) {
             return None;
         }
-        keys.push(key.to_owned());
+        keys.push(CitationSourceKey {
+            key: key.to_owned(),
+            offset: key_start,
+        });
         cursor = skip_citation_space(bytes, cursor);
         match bytes.get(cursor) {
             Some(b';') => cursor += 1,
@@ -1367,7 +1393,7 @@ fn numeric_narrative_author(
     record: &BibliographyEntry,
     options: &BibliographyOptions,
 ) -> Result<String, BibliographyError> {
-    let (first, count) = if record.is_korean() && options.english_only {
+    let (first, count) = if uses_english_translation(record, options) {
         if let Some(first) = record.author_en.first() {
             (person_display_name(first), record.author_en.len())
         } else {
@@ -1449,8 +1475,7 @@ fn language_bucket(
 }
 
 fn sort_author(record: &BibliographyEntry, options: &BibliographyOptions) -> String {
-    let use_english = record.is_korean()
-        && (options.english_only || options.korean_rule == KoreanReferenceRule::TranslatedAtEnd);
+    let use_english = uses_english_translation(record, options);
     let author = if use_english {
         record.author_en_sort.as_deref()
     } else {
@@ -1464,6 +1489,11 @@ fn sort_author(record: &BibliographyEntry, options: &BibliographyOptions) -> Str
         .to_lowercase()
 }
 
+fn uses_english_translation(record: &BibliographyEntry, options: &BibliographyOptions) -> bool {
+    record.is_korean()
+        && (options.english_only || options.korean_rule == KoreanReferenceRule::TranslatedAtEnd)
+}
+
 fn adapted_entry(
     record: &BibliographyEntry,
     options: &BibliographyOptions,
@@ -1473,8 +1503,7 @@ fn adapted_entry(
         clear_short_title(&mut entry);
         return Ok(entry);
     }
-    let translated =
-        options.english_only || options.korean_rule == KoreanReferenceRule::TranslatedAtEnd;
+    let translated = uses_english_translation(record, options);
     if translated {
         let title = required_english(record, "title_en", record.title_en.as_deref())?;
         entry.set_title(FormatString::with_value(title));

@@ -58,7 +58,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   English-only rendering preserves parsed `author_en` name records, including sidecar-only authors
   and literal organization names. All generated citation and reference Markdown escapes ASCII
   punctuation before import. The romanized-author rule requires one `author_roman` name per Korean
-  author
+  author. Undefined keys in multi-line citation groups report each key's source line, and
+  translated-at-end numeric narrative citations use English sidecar authors, including entries
+  without a Korean author list
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

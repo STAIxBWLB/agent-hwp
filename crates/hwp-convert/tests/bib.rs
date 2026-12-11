@@ -234,6 +234,58 @@ fn english_only_uses_sidecar_authors_when_the_korean_author_list_is_empty() {
 }
 
 #[test]
+fn translated_at_end_uses_author_en_in_numeric_narrative_citations() {
+    let entries = sample_entries();
+    let options = BibliographyOptions {
+        korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("Prior work by @ko.", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.markdown.contains("Hong Gil\\-dong"),
+        "translated narrative citation should use author_en: {}",
+        resolved.markdown
+    );
+    assert!(
+        !resolved.markdown.contains("홍길동"),
+        "{}",
+        resolved.markdown
+    );
+}
+
+#[test]
+fn translated_at_end_uses_sidecar_only_author_in_numeric_narrative_citations() {
+    let json = serde_json::json!([{
+        "id": "sidecar-only",
+        "type": "article-journal",
+        "title": "한국어 제목",
+        "title_en": "English title",
+        "language": "ko",
+        "author_en": [{"literal": "English Institute"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("Earlier @sidecar-only.", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.markdown.contains("English Institute"),
+        "translated narrative citation should use its sidecar-only author: {}",
+        resolved.markdown
+    );
+    assert!(
+        !resolved.markdown.contains("한국어 제목"),
+        "{}",
+        resolved.markdown
+    );
+}
+
+#[test]
 fn english_only_keeps_literal_author_en_names_containing_and_as_one_name() {
     let json = serde_json::json!([{
         "id": "institution",
@@ -296,6 +348,23 @@ fn multiline_citation_groups_remain_one_group_across_soft_and_hard_breaks() {
         );
         assert_eq!(used_keys, ["a", "b"]);
     }
+}
+
+#[test]
+fn multiline_group_undefined_key_reports_the_key_line_with_source_offset() {
+    let entries = sample_entries();
+    let error = resolve_citations(
+        "[@en;\n@missing]",
+        &entries,
+        &BibliographyOptions::default(),
+        6,
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, hwp_convert::bib::BibliographyError::UndefinedKey { key, line: 8 } if key == "missing"),
+        "undefined key should report its own line after source offset: {error}"
+    );
 }
 
 #[test]
