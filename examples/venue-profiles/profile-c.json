@@ -1,0 +1,18 @@
+{
+  "contract": "venue-profile-v1",
+  "id": "profile-c",
+  "source": {
+    "url": "https://dnd.or.kr/src/DND-Instructions_for_Authors-202604.pdf",
+    "read_date": "2026-12-09"
+  },
+  "abstract_en_words": { "unit": "words", "max": 250 },
+  "keyword_count": { "unit": "items", "min": 3, "max": 6 },
+  "required_blocks": {
+    "all": ["title", "abstract_en", "keywords_en", "references"],
+    "review": ["title", "abstract_en", "keywords_en", "references"],
+    "final": ["title", "authors", "abstract_en", "keywords_en", "orcid", "references"]
+  },
+  "caption_language": "english",
+  "blind_review": { "required_on": ["review"] },
+  "reference_format": { "style": "numeric", "doi_required": false, "max_count": 40 }
+}

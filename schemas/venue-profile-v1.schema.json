@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hwp-cli.staix.net/schemas/venue-profile-v1.schema.json",
+  "title": "ahwp venue profile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "id", "source"],
+  "properties": {
+    "contract": { "const": "venue-profile-v1" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "read_date"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#\\s]+" },
+        "read_date": { "type": "string", "format": "date" }
+      }
+    },
+    "abstract_length": { "$ref": "#/$defs/abstractLengthLimit" },
+    "abstract_en_words": { "$ref": "#/$defs/abstractEnWordsLimit" },
+    "keyword_count": { "$ref": "#/$defs/keywordCountLimit" },
+    "page_limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+    "required_blocks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "all": { "$ref": "#/$defs/nonIdentityRequiredBlockList" },
+        "review": { "$ref": "#/$defs/nonIdentityRequiredBlockList" },
+        "final": { "$ref": "#/$defs/requiredBlockList" }
+      }
+    },
+    "caption_language": { "enum": ["english", "korean"] },
+    "caption_placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "figure": { "enum": ["top", "bottom"] },
+        "table": { "enum": ["top", "bottom"] }
+      }
+    },
+    "blind_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required_on"],
+      "properties": {
+        "required_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["review"] }
+        }
+      }
+    },
+    "reference_format": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": { "enum": ["any", "numeric", "author_year"] },
+        "doi_required": { "type": "boolean" },
+        "korean_requires_english": { "type": "boolean" },
+        "max_count": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      }
+    }
+  },
+  "$defs": {
+    "countLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit"],
+      "properties": {
+        "unit": { "enum": ["characters", "words", "items"] },
+        "min": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "max": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+      },
+      "anyOf": [
+        { "required": ["min"] },
+        { "required": ["max"] }
+      ]
+    },
+    "abstractLengthLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "enum": ["characters", "words"] } } }
+      ]
+    },
+    "abstractEnWordsLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "const": "words" } } }
+      ]
+    },
+    "keywordCountLimit": {
+      "allOf": [
+        { "$ref": "#/$defs/countLimit" },
+        { "properties": { "unit": { "const": "items" } } }
+      ]
+    },
+    "requiredBlockList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "title", "title_en", "authors", "abstract", "abstract_en",
+          "keywords", "keywords_en", "acknowledgement", "bio", "orcid",
+          "references"
+        ]
+      }
+    },
+    "nonIdentityRequiredBlockList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "title", "title_en", "abstract", "abstract_en",
+          "keywords", "keywords_en", "references"
+        ]
+      }
+    }
+  }
+}

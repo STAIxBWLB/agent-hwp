@@ -4,23 +4,54 @@
 //! matter, using the `authors` keys of #599 (`name`, `name_en`, `email`, `orcid`). Other keys are
 //! ignored so the scan also accepts front matter without a complete manuscript.
 
-use anyhow::Context as _;
+/// Parse front matter when present, using the shared paper delimiter parser.
+pub(crate) fn front_matter_value(markdown: &str) -> anyhow::Result<Option<serde_yaml::Value>> {
+    let Some((yaml, _)) = hwp_convert::paper::split_front_matter(markdown) else {
+        return Ok(None);
+    };
+    serde_yaml::from_str(yaml).map(Some).map_err(|_| {
+        anyhow::anyhow!("front matter YAML을 읽을 수 없습니다. YAML 문법을 확인하세요")
+    })
+}
 
 /// Author identifiers found in the front matter, in document order, without duplicates.
 pub(crate) fn author_identifiers(markdown: &str) -> anyhow::Result<Vec<String>> {
-    let Some((yaml, _)) = hwp_convert::paper::split_front_matter(markdown) else {
+    let Some(value) = front_matter_value(markdown).map_err(|_| {
+        anyhow::anyhow!(
+            "front matter YAML을 읽을 수 없습니다. YAML 문법을 확인하거나 --names로 이름을 주세요"
+        )
+    })?
+    else {
         anyhow::bail!(
             "원고 맨 앞에 YAML front matter(--- 로 시작하고 --- 로 끝나는 블록)가 없습니다. authors 목록을 넣거나 --names로 이름을 주세요"
         );
     };
-    let value: serde_yaml::Value =
-        serde_yaml::from_str(yaml).map_err(|_| anyhow::anyhow!(
-            "front matter YAML을 읽을 수 없습니다. YAML 문법(들여쓰기, 콜론 뒤 공백, 따옴표)을 고치거나 --from 대신 --names로 이름을 주세요"
-        ))?;
+    author_identifiers_from_value(&value, true)
+}
+
+/// Author identifiers when a lint input has an optional author list.
+pub(crate) fn author_identifiers_if_present(markdown: &str) -> anyhow::Result<Vec<String>> {
+    let Some(value) = front_matter_value(markdown)? else {
+        return Ok(Vec::new());
+    };
+    author_identifiers_from_value(&value, false)
+}
+
+fn author_identifiers_from_value(
+    value: &serde_yaml::Value,
+    require_authors: bool,
+) -> anyhow::Result<Vec<String>> {
     let authors = value
         .get("authors")
-        .and_then(serde_yaml::Value::as_sequence)
-        .context("front matter에 authors 목록이 없습니다. authors: [{name: ..., email: ...}] 형식으로 넣거나 --names로 이름을 주세요")?;
+        .and_then(serde_yaml::Value::as_sequence);
+    let Some(authors) = authors else {
+        if require_authors {
+            anyhow::bail!(
+                "front matter에 authors 목록이 없습니다. authors: [{{name: ..., email: ...}}] 형식으로 넣거나 --names로 이름을 주세요"
+            );
+        }
+        return Ok(Vec::new());
+    };
     let mut found = Vec::new();
     for (index, author) in authors.iter().enumerate() {
         // A mistyped entry would silently drop an author from the scan, so it is refused.

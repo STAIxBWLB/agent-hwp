@@ -32,6 +32,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   images inherit the manuscript directory and image roots and are retained as uniquely named
   streams, closing the existing footnote-image containment bypass for MCP imports using `--root`
   ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
+- `ahwp lint --venue` applies six venue rules to Markdown manuscripts: abstract length, English
+  abstract word count, required-language keyword count, required blocks, caption language and blind
+  review. Profile data retains deferred rule fields; the command does not report them. English
+  diagnostics include the required block, configured count range and measured value. Identity blocks
+  may be required only for final output, and blind review runs only on the review variant.
+  Required-reference detection follows emitted Markdown paragraph and list text under labeled
+  headings, excluding native table caption directives; caption checks reject empty captions and skip
+  footnote images and tables while retaining labeled images with empty alt text. Blind-review checks
+  scan text emitted from Markdown, including identities split by inline formatting or soft and hard
+  breaks. Adds the venue-profile-v1 schema
+  and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

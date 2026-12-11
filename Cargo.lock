@@ -46,6 +46,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "pbkdf2",
+ "pulldown-cmark",
  "quick-xml 0.42.0",
  "regex",
  "resvg",

@@ -1177,6 +1177,12 @@ pub const KO: &[(&str, &str, &str)] = &[
         "strict",
         "오류 심각도 지적이 있으면 종료 코드 1 (기본: 항상 종료 코드 0)",
     ),
+    ("lint", "venue", "venue-profile-v1 JSON 규칙 프로필"),
+    (
+        "lint",
+        "variant",
+        "심사본 또는 최종본 규칙을 선택 (기본: review)",
+    ),
     // certify
     (
         "certify",
