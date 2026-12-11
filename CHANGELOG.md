@@ -69,7 +69,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   components are rejected before conversion; author-year suffixes disambiguate across narrative
   and bracketed citations, and editor-only references sort by their editors. Unsupported bracketed
   forms with prefixes, suffixes, locators, or suppressed authors fail with a key-and-line error
-  instead of being partly rewritten
+  instead of being partly rewritten. Nested or markup-split bracket spans containing citation keys
+  are rejected instead of allowing a narrative rewrite. Numeric narrative citations use the same
+  short author names as author-year citations, list all names through et_al_after, and add et al.
+  only past the cutoff. BibTeX year, month, day, and date text is validated against the parser's
+  component slices before conversion, rejecting malformed values with the entry and field in the
+  error
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

@@ -243,7 +243,7 @@ fn translated_at_end_uses_author_en_in_numeric_narrative_citations() {
     let resolved = resolve_citations("Prior work by @ko.", &entries, &options, 0).unwrap();
 
     assert!(
-        resolved.markdown.contains("Hong Gil\\-dong"),
+        resolved.markdown.contains("Gil\\-dong"),
         "translated narrative citation should use author_en: {}",
         resolved.markdown
     );
@@ -405,6 +405,42 @@ fn suppressed_author_is_rejected_with_its_source_line() {
 #[test]
 fn mixed_prefix_citation_group_reports_the_first_key_and_line() {
     assert_unsupported_bracketed_citation("\n[@ko; see @en]", 2, "ko", 4);
+}
+
+#[test]
+fn malformed_nested_bracketed_citations_are_rejected_without_blocking_links() {
+    let entries = sample_entries();
+    let malformed = ["[see [note] @en]", "[see \\] @en]", "[see *a]* @en]"].map(|source| {
+        (
+            source,
+            resolve_citations(source, &entries, &BibliographyOptions::default(), 0),
+        )
+    });
+    for (source, result) in &malformed {
+        assert!(
+            matches!(
+                result,
+                Err(BibliographyError::UnsupportedCitationForm { key, line })
+                    if key == "en" && *line == 1
+            ),
+            "malformed bracket span {source:?} must be refused at the citation, got {result:?}"
+        );
+    }
+
+    let escaped_bracket =
+        resolve_citations(r"\[@en]", &entries, &BibliographyOptions::default(), 0)
+            .expect("an escaped opening bracket must keep its narrative citation behavior");
+    assert_eq!(escaped_bracket.used_keys, ["en"]);
+
+    let link_label = "[@en](url)";
+    let linked = resolve_citations(link_label, &entries, &BibliographyOptions::default(), 0)
+        .expect("citations in explicit link labels remain untouched");
+    assert_eq!(linked.markdown, link_label);
+    assert!(linked.used_keys.is_empty());
+
+    let after_link = resolve_citations("[x](u) @en", &entries, &BibliographyOptions::default(), 0)
+        .expect("a narrative citation after a link is outside the link label");
+    assert_eq!(after_link.used_keys, ["en"]);
 }
 
 #[test]
@@ -764,11 +800,75 @@ fn numeric_narrative_citations_use_editors_for_editor_only_entries() {
     .unwrap();
 
     assert!(
-        resolved.markdown.contains("Amy Adams"),
-        "numeric narrative citations should use the editor list: {}",
+        resolved.markdown.contains("Adams\\, Baker"),
+        "numeric narrative citations should use the same editor names as author-year: {}",
         resolved.markdown
     );
     assert!(!resolved.markdown.contains("Collected Essays"));
+}
+
+#[test]
+fn numeric_narrative_citations_list_authors_like_author_year_and_apply_cutoff() {
+    let two_authors = serde_json::json!([{
+        "id": "two-authors",
+        "type": "article-journal",
+        "title": "A title",
+        "author": [
+            {"family": "Adams", "given": "Amy"},
+            {"family": "Baker", "given": "Bob"}
+        ],
+        "issued": {"date-parts": [[2023]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&two_authors, BibliographyFormat::CslJson).unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let result = resolve_citations(
+            "Prior work by @two-authors.",
+            &entries,
+            &BibliographyOptions {
+                style,
+                ..BibliographyOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert!(
+            result.markdown.contains("Adams") && result.markdown.contains("Baker"),
+            "{style:?} narrative citation must name both authors: {}",
+            result.markdown
+        );
+        assert!(
+            result.markdown.contains("Adams\\, Baker"),
+            "{style:?} narrative citation should use the author-year name form: {}",
+            result.markdown
+        );
+    }
+
+    let authors = [
+        "Adams", "Baker", "Clark", "Davis", "Evans", "Foster", "Gray",
+    ]
+    .map(|family| serde_json::json!({"family": family}))
+    .to_vec();
+    let seven_authors = serde_json::json!([{
+        "id": "seven-authors",
+        "type": "article-journal",
+        "title": "A title",
+        "author": authors,
+        "issued": {"date-parts": [[2023]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&seven_authors, BibliographyFormat::CslJson).unwrap();
+    let result = resolve_citations(
+        "Prior work by @seven-authors.",
+        &entries,
+        &BibliographyOptions::default(),
+        0,
+    )
+    .unwrap();
+    assert!(result.markdown.contains("Foster"), "{}", result.markdown);
+    assert!(result.markdown.contains("et al"), "{}", result.markdown);
+    assert!(!result.markdown.contains("Gray"), "{}", result.markdown);
 }
 
 #[test]
@@ -812,6 +912,8 @@ fn malformed_bibtex_date_components_return_errors_without_panicking() {
     for (key, fields) in [
         ("bad-month", "date = {2024-00-XX}"),
         ("bad-month-spaces", "date = {2024 - 00 - XX}"),
+        ("bad-day", "date = {2024-01-00}"),
+        ("bad-day-uncertain", "date = {2024-01-00~}"),
         ("bad-year-width", "date = {12345-01-XX}"),
         ("non-ascii-number", "date = {٢٠٢٤}"),
         ("bad-month-field", "year = {2024}, month = {0}"),
@@ -822,6 +924,52 @@ fn malformed_bibtex_date_components_return_errors_without_panicking() {
 
         assert!(parsed.is_ok(), "date `{fields}` panicked");
         assert!(parsed.unwrap().is_err(), "date `{fields}` was accepted");
+    }
+}
+
+#[test]
+fn bibtex_date_fields_never_panic_on_small_inputs() {
+    fn check(field: &str, raw: &str) {
+        let source = if field == "month" {
+            format!("@book{{date-probe, title = {{A book}}, year = {{2024}}, month = {{{raw}}}}}")
+        } else {
+            format!("@book{{date-probe, title = {{A book}}, {field} = {{{raw}}}}}")
+        };
+        let parsed =
+            std::panic::catch_unwind(|| parse_bibliography(&source, BibliographyFormat::BibTeX));
+        assert!(
+            parsed.is_ok(),
+            "BibTeX {field} value {raw:?} panicked while parsing"
+        );
+
+        if let Ok(entries) = parsed.unwrap() {
+            let rendered = std::panic::catch_unwind(|| {
+                render_references(
+                    &entries,
+                    &["date-probe".into()],
+                    &BibliographyOptions::default(),
+                )
+            });
+            assert!(
+                rendered.is_ok(),
+                "BibTeX {field} value {raw:?} panicked while rendering"
+            );
+        }
+    }
+
+    let alphabet = ['1', '9', ' ', '-', '/', '?', '~', '%', 'X'];
+    for field in ["year", "month", "date"] {
+        for length in 0..=4u32 {
+            for mut value in 0..alphabet.len().pow(length) {
+                let mut chars = vec![' '; length as usize];
+                for character in chars.iter_mut().rev() {
+                    *character = alphabet[value % alphabet.len()];
+                    value /= alphabet.len();
+                }
+                let raw = chars.into_iter().collect::<String>();
+                check(field, &raw);
+            }
+        }
     }
 }
 
@@ -874,6 +1022,26 @@ fn translated_editor_only_entries_use_english_editor_names() {
             assert!(!reference.text.contains("홍길동 편집자"));
         }
     }
+}
+
+#[test]
+fn bibtex_month_text_is_validated_before_biblatex_slices_it() {
+    let source = "@book{month-panic, title = {A book}, year = {2024}, month = {1 999}}";
+    let parsed =
+        std::panic::catch_unwind(|| parse_bibliography(source, BibliographyFormat::BibTeX));
+
+    assert!(
+        parsed.is_ok(),
+        "BibTeX month value 1 999 panicked while parsing"
+    );
+    assert!(
+        matches!(
+            parsed.unwrap(),
+            Err(BibliographyError::BibTeXParse { detail })
+                if detail.contains("month-panic") && detail.contains("month")
+        ),
+        "invalid month text should be refused with its entry key and field"
+    );
 }
 
 #[test]

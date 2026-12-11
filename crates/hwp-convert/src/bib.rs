@@ -223,6 +223,12 @@ struct PendingCitation {
     narrative: bool,
 }
 
+#[derive(Clone, Debug)]
+struct CitationSourceRange {
+    range: Range<usize>,
+    block: Range<usize>,
+}
+
 /// Parse BibTeX or CSL-JSON into entries with bilingual sidecar metadata.
 pub fn parse_bibliography(
     input: &str,
@@ -334,20 +340,21 @@ fn validate_bibtex_date_text(field: &str, raw: &str) -> Result<(), String> {
 
     let normalized = raw.trim().to_ascii_uppercase();
     if field == "month" {
-        let month_len = normalized.bytes().take_while(u8::is_ascii_digit).count();
-        if month_len > 2 {
-            return Err("month must use one or two ASCII digits".to_owned());
-        }
-        if month_len > 0 {
-            let month = normalized[..month_len]
-                .parse::<u8>()
-                .map_err(|_| "month must use one or two ASCII digits".to_owned())?;
-            if !(1..=12).contains(&month) {
-                return Err("month must be between 1 and 12".to_owned());
-            }
+        return validate_bibtex_month_text(&normalized);
+    }
+    if field == "year" {
+        return validate_bibtex_year_text(&normalized);
+    }
+    if field == "day" {
+        let day = normalized
+            .parse::<u8>()
+            .map_err(|_| "day must be an integer from 1 to 31".to_owned())?;
+        if !(1..=31).contains(&day) {
+            return Err("day must be between 1 and 31".to_owned());
         }
         return Ok(());
     }
+
     let date = if let Some(date) = normalized.strip_suffix('?') {
         date
     } else if let Some(date) = normalized.strip_suffix('~') {
@@ -384,6 +391,116 @@ fn validate_bibtex_date_text(field: &str, raw: &str) -> Result<(), String> {
                 return Err("month must be between 1 and 12".to_owned());
             }
         }
+        let remainder = rest[month_len..].trim_start();
+        if let Some(day_part) = remainder.strip_prefix('-') {
+            let day_part = day_part.trim_start();
+            let day_len = day_part.bytes().take_while(u8::is_ascii_digit).count();
+            if day_len > 2 {
+                return Err("day must use one or two ASCII digits".to_owned());
+            }
+            if day_len > 0 {
+                let day = day_part[..day_len]
+                    .parse::<u8>()
+                    .map_err(|_| "day must be between 1 and 31".to_owned())?;
+                if !(1..=31).contains(&day) {
+                    return Err("day must be between 1 and 31".to_owned());
+                }
+            } else if !day_part.starts_with("XX") && !day_part.is_empty() {
+                return Err("date day must be numeric or XX".to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_bibtex_month_text(raw: &str) -> Result<(), String> {
+    let value = raw.trim_start();
+    let month_len = value.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = if month_len > 0 {
+        if month_len > 2 {
+            return Err("month must use one or two ASCII digits".to_owned());
+        }
+        let month = value[..month_len]
+            .parse::<u8>()
+            .map_err(|_| "month must use one or two ASCII digits".to_owned())?;
+        if !(1..=12).contains(&month) {
+            return Err("month must be between 1 and 12".to_owned());
+        }
+        &value[month_len..]
+    } else {
+        let name_len = value.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let name = &value[..name_len];
+        if !matches!(
+            name,
+            "JANUARY"
+                | "JAN"
+                | "FEBRUARY"
+                | "FEB"
+                | "MARCH"
+                | "MAR"
+                | "APRIL"
+                | "APR"
+                | "MAY"
+                | "JUNE"
+                | "JUN"
+                | "JULY"
+                | "JUL"
+                | "AUGUST"
+                | "AUG"
+                | "SEPTEMBER"
+                | "SEP"
+                | "OCTOBER"
+                | "OCT"
+                | "NOVEMBER"
+                | "NOV"
+                | "DECEMBER"
+                | "DEC"
+        ) {
+            return Err("month must be 1-12 or a recognized month name".to_owned());
+        }
+        &value[name_len..]
+    };
+
+    let day_part =
+        rest.trim_start_matches(|character: char| character.is_whitespace() || character == '-');
+    if day_part.is_empty() {
+        return Ok(());
+    }
+    if day_part.len() == rest.len() {
+        return Err("month suffix must be separated from the month".to_owned());
+    }
+    let day_len = day_part.bytes().take_while(u8::is_ascii_digit).count();
+    if day_len == 0 {
+        return Err("month suffix must be a day number".to_owned());
+    }
+    let day = day_part[..day_len]
+        .parse::<u8>()
+        .map_err(|_| "day must be an integer from 1 to 31".to_owned())?;
+    if !(1..=31).contains(&day) || !day_part[day_len..].trim().is_empty() {
+        return Err("day must be between 1 and 31".to_owned());
+    }
+    Ok(())
+}
+
+fn validate_bibtex_year_text(raw: &str) -> Result<(), String> {
+    let value = raw.trim();
+    let (has_sign, unsigned) = match value.strip_prefix('-').or_else(|| value.strip_prefix('+')) {
+        Some(unsigned) => (true, unsigned),
+        None => (false, value),
+    };
+    if has_sign && unsigned.chars().next().is_some_and(char::is_whitespace) {
+        return Err("a year sign must be adjacent to its digits".to_owned());
+    }
+    let year_len = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    if year_len == 0 || year_len > 4 {
+        return Err("year must contain one to four ASCII digits".to_owned());
+    }
+    let era = unsigned[year_len..].trim().to_ascii_uppercase();
+    if has_sign && !era.is_empty() {
+        return Err("signed years cannot include an era marker".to_owned());
+    }
+    if !matches!(era.as_str(), "" | "AD" | "CE" | "BC" | "BCE") {
+        return Err("year has an unrecognized suffix".to_owned());
     }
     Ok(())
 }
@@ -934,9 +1051,22 @@ pub fn resolve_citations_with_math(
     let mut used = Vec::new();
     let mut used_set = BTreeSet::new();
     let mut first_citation_lines = BTreeMap::new();
-    for range in citation_source_ranges(markdown, parser_options) {
-        let source = &markdown[range.clone()];
-        for token in citation_tokens(source, range.start, markdown, source_line_offset)? {
+    let source_ranges = citation_source_ranges(markdown, parser_options);
+    for source_range in &source_ranges {
+        let source = &markdown[source_range.range.clone()];
+        let eligible_ranges = source_ranges
+            .iter()
+            .filter(|candidate| candidate.block == source_range.block)
+            .map(|candidate| candidate.range.clone())
+            .collect::<Vec<_>>();
+        for token in citation_tokens(
+            source,
+            source_range.range.start,
+            markdown,
+            source_line_offset,
+            &source_range.block,
+            &eligible_ranges,
+        )? {
             for source_key in &token.keys {
                 if !entries.contains_key(&source_key.key) {
                     return Err(BibliographyError::UndefinedKey {
@@ -953,7 +1083,8 @@ pub fn resolve_citations_with_math(
                 }
             }
             pending.push(PendingCitation {
-                range: range.start + token.range.start..range.start + token.range.end,
+                range: source_range.range.start + token.range.start
+                    ..source_range.range.start + token.range.end,
                 keys: token
                     .keys
                     .into_iter()
@@ -998,7 +1129,7 @@ pub fn resolve_citations_with_math(
     })
 }
 
-fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>> {
+fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourceRange> {
     fn flush(current: &mut Option<Range<usize>>, ranges: &mut Vec<Range<usize>>) {
         if let Some(range) = current.take()
             && !range.is_empty()
@@ -1007,8 +1138,29 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
         }
     }
 
+    fn finish_block(
+        current: &mut Option<Range<usize>>,
+        block_start: &mut Option<usize>,
+        pending_ranges: &mut Vec<Range<usize>>,
+        ranges: &mut Vec<CitationSourceRange>,
+        block_end: usize,
+    ) {
+        flush(current, pending_ranges);
+        if let Some(start) = block_start.take() {
+            let block = start..block_end;
+            ranges.extend(pending_ranges.drain(..).map(|range| CitationSourceRange {
+                range,
+                block: block.clone(),
+            }));
+        } else {
+            pending_ranges.clear();
+        }
+    }
+
     let mut ranges = Vec::new();
+    let mut pending_ranges = Vec::new();
     let mut current = None;
+    let mut block_start = None;
     let mut in_text_block = false;
     let mut in_code_block = false;
     let mut link_or_image_depth = 0usize;
@@ -1016,50 +1168,89 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
     for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Paragraph) | Event::Start(Tag::Heading { .. }) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.start,
+                );
+                block_start = Some(range.start);
                 in_text_block = true;
                 follows_line_break = false;
             }
             Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.end,
+                );
                 in_text_block = false;
                 follows_line_break = false;
             }
             Event::Start(Tag::TableCell) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.start,
+                );
+                block_start = Some(range.start);
                 in_text_block = true;
                 follows_line_break = false;
             }
             Event::End(TagEnd::TableCell) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.end,
+                );
                 in_text_block = false;
                 follows_line_break = false;
             }
             Event::Start(Tag::Item) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.start,
+                );
+                block_start = Some(range.start);
                 in_text_block = true;
                 follows_line_break = false;
             }
             Event::End(TagEnd::Item) => {
-                flush(&mut current, &mut ranges);
+                finish_block(
+                    &mut current,
+                    &mut block_start,
+                    &mut pending_ranges,
+                    &mut ranges,
+                    range.end,
+                );
                 in_text_block = false;
                 follows_line_break = false;
             }
             Event::Start(Tag::CodeBlock(_)) => {
-                flush(&mut current, &mut ranges);
+                flush(&mut current, &mut pending_ranges);
                 in_code_block = true;
             }
             Event::End(TagEnd::CodeBlock) => {
-                flush(&mut current, &mut ranges);
+                flush(&mut current, &mut pending_ranges);
                 in_code_block = false;
             }
             Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
-                flush(&mut current, &mut ranges);
+                flush(&mut current, &mut pending_ranges);
                 link_or_image_depth += 1;
                 follows_line_break = false;
             }
             Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
-                flush(&mut current, &mut ranges);
+                flush(&mut current, &mut pending_ranges);
                 link_or_image_depth = link_or_image_depth.saturating_sub(1);
                 follows_line_break = false;
             }
@@ -1073,7 +1264,7 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
                     {
                         previous.end = range.end;
                     } else {
-                        flush(&mut current, &mut ranges);
+                        flush(&mut current, &mut pending_ranges);
                         current = Some(range);
                     }
                 } else {
@@ -1091,7 +1282,7 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
                         previous.end = range.end;
                         follows_line_break = true;
                     } else {
-                        flush(&mut current, &mut ranges);
+                        flush(&mut current, &mut pending_ranges);
                         follows_line_break = false;
                     }
                 } else {
@@ -1099,12 +1290,18 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
                 }
             }
             _ => {
-                flush(&mut current, &mut ranges);
+                flush(&mut current, &mut pending_ranges);
                 follows_line_break = false;
             }
         }
     }
-    flush(&mut current, &mut ranges);
+    finish_block(
+        &mut current,
+        &mut block_start,
+        &mut pending_ranges,
+        &mut ranges,
+        markdown.len(),
+    );
     ranges
 }
 
@@ -1143,6 +1340,8 @@ fn citation_tokens(
     source_start: usize,
     markdown: &str,
     source_line_offset: usize,
+    block_range: &Range<usize>,
+    eligible_ranges: &[Range<usize>],
 ) -> Result<Vec<CitationToken>, BibliographyError> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
@@ -1164,9 +1363,12 @@ fn citation_tokens(
                 index = end;
                 continue;
             }
-            if let Some(source_key) =
-                first_citation_key_in_rejected_group(text, index, source_start, markdown)
-            {
+            if let Some(source_key) = first_citation_key_in_rejected_group(
+                markdown,
+                block_range,
+                source_start + index,
+                eligible_ranges,
+            ) {
                 return Err(BibliographyError::UnsupportedCitationForm {
                     key: source_key.key,
                     line: source_line(markdown, source_key.offset, source_line_offset),
@@ -1194,35 +1396,71 @@ fn citation_tokens(
 }
 
 fn first_citation_key_in_rejected_group(
-    text: &str,
-    start: usize,
-    source_start: usize,
     markdown: &str,
+    block_range: &Range<usize>,
+    opening_offset: usize,
+    eligible_ranges: &[Range<usize>],
 ) -> Option<CitationSourceKey> {
-    let bytes = text.as_bytes();
-    let close = text[start + 1..].find(']')? + start + 1;
-    let mut cursor = start + 1;
-    while cursor < close {
-        if bytes[cursor] == b'@' && !is_backslash_escaped(markdown, source_start + cursor) {
-            let candidate = parse_narrative_citation(text, cursor).or_else(|| {
-                let suppressed_boundary = cursor >= 2
-                    && bytes[cursor - 1] == b'-'
-                    && matches!(
-                        bytes[cursor - 2],
-                        b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
-                    );
-                suppressed_boundary
-                    .then(|| parse_citation_key(text, cursor))
-                    .flatten()
-            });
-            if let Some((_, key)) = candidate {
-                return Some(CitationSourceKey {
-                    key,
-                    offset: source_start + cursor + 1,
-                });
+    let start = opening_offset.checked_sub(block_range.start)?;
+    let block = markdown.get(block_range.clone())?;
+    let bytes = block.as_bytes();
+    let mut depth = 0usize;
+    let mut citation_at_depth = None;
+    let mut fallback_citation = None;
+    let mut closed_opening_before_citation = false;
+
+    for cursor in start..bytes.len() {
+        let source_offset = block_range.start + cursor;
+        let escaped = is_backslash_escaped(markdown, source_offset);
+        match bytes[cursor] {
+            b'[' if !escaped => depth += 1,
+            b']' if !escaped => {
+                if depth > 0 {
+                    depth -= 1;
+                    if citation_at_depth
+                        .as_ref()
+                        .is_some_and(|(_, citation_depth)| depth < *citation_depth)
+                    {
+                        return citation_at_depth.map(|(citation, _)| citation);
+                    }
+                    if depth == 0 {
+                        closed_opening_before_citation = true;
+                    }
+                } else if let Some(citation) = fallback_citation {
+                    return Some(citation);
+                }
             }
+            b'@' if !escaped
+                && citation_at_depth.is_none()
+                && eligible_ranges
+                    .iter()
+                    .any(|range| range.contains(&source_offset)) =>
+            {
+                let candidate = parse_narrative_citation(block, cursor).or_else(|| {
+                    let suppressed_boundary = cursor >= 2
+                        && bytes[cursor - 1] == b'-'
+                        && matches!(
+                            bytes[cursor - 2],
+                            b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
+                        );
+                    suppressed_boundary
+                        .then(|| parse_citation_key(block, cursor))
+                        .flatten()
+                });
+                if let Some((_, key)) = candidate {
+                    let citation = CitationSourceKey {
+                        key,
+                        offset: source_offset + 1,
+                    };
+                    if depth > 0 {
+                        citation_at_depth = Some((citation, depth));
+                    } else if closed_opening_before_citation {
+                        fallback_citation = Some(citation);
+                    }
+                }
+            }
+            _ => {}
         }
-        cursor += 1;
     }
     None
 }
@@ -1593,37 +1831,64 @@ fn numeric_narrative_author(
     options: &BibliographyOptions,
     line: usize,
 ) -> Result<String, BibliographyError> {
-    let (first, count) = if uses_english_translation(record, options) {
-        if let Some(first) = record.author_en.first() {
-            (person_display_name(first), record.author_en.len())
-        } else if record
+    let use_english = uses_english_translation(record, options);
+    let people = if use_english && !record.author_en.is_empty() {
+        record.author_en.as_slice()
+    } else if use_english
+        && (record
             .engine_entry
-            .editors()
-            .is_some_and(|editors| !editors.is_empty())
-            || !record.authors.is_empty()
-        {
-            return Err(BibliographyError::MissingEnglishField {
-                key: record.key.clone(),
-                field: "author_en",
-                line,
-            });
-        } else {
-            let title = required_english(record, "title_en", record.title_en.as_deref(), line)?;
-            (title, 0)
-        }
-    } else if let Some(first) = record.authors.first() {
-        (first.clone(), record.authors.len())
-    } else if let Some(editors) = record.engine_entry.editors()
-        && let Some(first) = editors.first()
+            .authors()
+            .is_some_and(|authors| !authors.is_empty())
+            || record
+                .engine_entry
+                .editors()
+                .is_some_and(|editors| !editors.is_empty()))
     {
-        (person_display_name(first), editors.len())
+        return Err(BibliographyError::MissingEnglishField {
+            key: record.key.clone(),
+            field: "author_en",
+            line,
+        });
+    } else if use_english {
+        return required_english(record, "title_en", record.title_en.as_deref(), line);
+    } else if let Some(authors) = record
+        .engine_entry
+        .authors()
+        .filter(|authors| !authors.is_empty())
+    {
+        authors
+    } else if let Some(editors) = record
+        .engine_entry
+        .editors()
+        .filter(|editors| !editors.is_empty())
+    {
+        editors
     } else {
-        (record.title.clone(), 0)
+        return Ok(record.title.clone());
     };
-    if count > options.et_al_after {
-        Ok(format!("{first} et al."))
+
+    let use_et_al = people.len() > options.et_al_after;
+    let visible = if use_et_al {
+        &people[..options.et_al_after]
     } else {
-        Ok(first)
+        people
+    };
+    let names = visible
+        .iter()
+        .map(|person| {
+            if person.name.trim().is_empty() {
+                person_display_name(person)
+            } else {
+                person.name.trim().to_owned()
+            }
+        })
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if use_et_al {
+        Ok(format!("{names} et al."))
+    } else {
+        Ok(names)
     }
 }
 
@@ -2231,12 +2496,12 @@ mod tests {
             .expect("escaped opening brackets still allow narrative citations");
         assert_eq!(result.used_keys, ["en"]);
         assert!(
-            result.markdown.contains(r"\[Adams\, Amy \[1\]]"),
+            result.markdown.contains(r"\[Adams \[1\]]"),
             "citation in an escaped bracket pair was not rendered: {}",
             result.markdown
         );
         assert!(
-            result.markdown.contains(r"\[literal Adams\, Amy \[1\]]"),
+            result.markdown.contains(r"\[literal Adams \[1\]]"),
             "citation after escaped bracket text was not rendered: {}",
             result.markdown
         );
@@ -2250,7 +2515,7 @@ mod tests {
             .expect("narrative citation should resolve");
         assert_eq!(
             result.markdown,
-            "Adams\\, Amy \\[1\\].\n\n[1]: https://example.com"
+            "Adams \\[1\\].\n\n[1]: https://example.com"
         );
         let has_link = Parser::new_ext(&result.markdown, Options::all())
             .any(|event| matches!(event, Event::Start(Tag::Link { .. })));
@@ -2376,7 +2641,7 @@ mod tests {
         assert!(
             result
                 .markdown
-                .contains("\\[literal bracket\n\nSee Adams\\, Amy \\[1\\]."),
+                .contains("\\[literal bracket\n\nSee Adams \\[1\\]."),
             "the escaped bracket and later narrative citation should both survive: {}",
             result.markdown
         );
@@ -2567,7 +2832,7 @@ mod tests {
         let result =
             resolve_citations("See @en.", &entries(), &BibliographyOptions::default(), 0).unwrap();
         assert!(
-            result.markdown.contains("Adams\\, Amy \\[1\\]."),
+            result.markdown.contains("Adams \\[1\\]."),
             "{}",
             result.markdown
         );
@@ -2789,7 +3054,7 @@ mod tests {
         };
         let result = resolve_citations("Prior work by @ko.", &bibliography, &options, 0).unwrap();
         assert!(
-            result.markdown.contains("Hong Gil\\-dong"),
+            result.markdown.contains("Gil\\-dong"),
             "{}",
             result.markdown
         );
