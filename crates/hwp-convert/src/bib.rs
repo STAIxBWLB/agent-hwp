@@ -2209,7 +2209,11 @@ mod tests {
             ..BibliographyOptions::default()
         };
         let result = resolve_citations("Prior work by @ko.", &bibliography, &options, 0).unwrap();
-        assert!(result.markdown.contains("Hong Gil-dong"), "{}", result.markdown);
+        assert!(
+            result.markdown.contains("Hong Gil-dong"),
+            "{}",
+            result.markdown
+        );
         assert!(!result.markdown.contains("홍길동"), "{}", result.markdown);
     }
 
@@ -2246,8 +2250,8 @@ mod tests {
                 english_only: true,
                 ..BibliographyOptions::default()
             };
-            let error = resolve_citations("As @ko reports.", &bibliography, &options, 0)
-                .unwrap_err();
+            let error =
+                resolve_citations("As @ko reports.", &bibliography, &options, 0).unwrap_err();
             assert!(
                 matches!(&error, BibliographyError::MissingEnglishField { key, field: "author_en" } if key == "ko"),
                 "{style:?}: {error}"
