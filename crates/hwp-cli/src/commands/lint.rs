@@ -6,7 +6,6 @@
 //! `schemas/lint-report-v1.schema.json` — additive-only thereafter). Lint is
 //! read-only — the input file is never modified, created or deleted.
 
-use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -494,98 +493,101 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
     }
 }
 
-fn markdown_reference_lines(body: &str) -> Vec<String> {
-    let lines: Vec<_> = body.lines().collect();
-    let mut headings = Vec::new();
-    let mut current_heading: Option<(usize, u8, String)> = None;
-    let mut code_ranges = Vec::new();
-    for (event, range) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+fn markdown_has_reference_entries(body: &str) -> bool {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_FOOTNOTES);
+
+    let mut reference_level = None;
+    let mut current_heading: Option<(u8, String)> = None;
+    let mut paragraph_depth = 0usize;
+    let mut list_item_depth = 0usize;
+    let mut code_block_depth = 0usize;
+    let mut footnote_depth = 0usize;
+    let mut image_depth = 0usize;
+
+    for (event, _) in Parser::new_ext(body, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                current_heading = Some((
-                    markdown_line_index(body, range.start),
-                    heading_level_number(level),
-                    String::new(),
-                ));
-            }
-            Event::Text(text) => {
-                if let Some((_, _, heading)) = current_heading.as_mut() {
-                    heading.push_str(&text);
+                let level = heading_level_number(level);
+                if reference_level.is_some_and(|reference| level <= reference) {
+                    reference_level = None;
                 }
-            }
-            Event::SoftBreak | Event::HardBreak if current_heading.is_some() => {
-                if let Some((_, _, heading)) = current_heading.as_mut() {
-                    heading.push(' ');
-                }
+                current_heading = Some((level, String::new()));
             }
             Event::End(TagEnd::Heading(_)) => {
-                if let Some((line, level, heading)) = current_heading.take() {
-                    headings.push((line, level, heading.trim().to_owned()));
+                if let Some((level, title)) = current_heading.take() {
+                    let title = strip_trailing_section_label(&title);
+                    if title.eq_ignore_ascii_case("references") || title == "참고문헌" {
+                        reference_level = Some(level);
+                    }
                 }
             }
-            Event::Start(Tag::CodeBlock(_)) => code_ranges.push(range),
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, title)) = current_heading.as_mut() {
+                    title.push_str(&text);
+                } else if reference_level.is_some()
+                    && (paragraph_depth > 0 || list_item_depth > 0)
+                    && code_block_depth == 0
+                    && footnote_depth == 0
+                    && image_depth == 0
+                    && !text.trim().is_empty()
+                {
+                    return true;
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, title)) = current_heading.as_mut() {
+                    title.push(' ');
+                }
+            }
+            Event::Start(Tag::Paragraph) => paragraph_depth += 1,
+            Event::End(TagEnd::Paragraph) => {
+                paragraph_depth = paragraph_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::Item) => list_item_depth += 1,
+            Event::End(TagEnd::Item) => {
+                list_item_depth = list_item_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
+            Event::End(TagEnd::CodeBlock) => {
+                code_block_depth = code_block_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::FootnoteDefinition(_)) => footnote_depth += 1,
+            Event::End(TagEnd::FootnoteDefinition) => {
+                footnote_depth = footnote_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth = image_depth.saturating_sub(1),
             _ => {}
         }
     }
-    let reference_heading = headings.iter().find(|(_, _, heading)| {
-        heading.eq_ignore_ascii_case("references") || heading == "참고문헌"
-    });
-    let Some((reference_line, reference_level, _)) = reference_heading else {
-        return Vec::new();
-    };
-    let reference_line = *reference_line;
-    let reference_level = *reference_level;
-    let start_line = reference_line + 1;
-    let end_line = headings
-        .iter()
-        .find(|(line, level, _)| *line > reference_line && *level <= reference_level)
-        .map(|(line, _, _)| *line)
-        .unwrap_or(lines.len());
-    let subheading_lines: BTreeSet<_> = headings
-        .iter()
-        .filter(|(line, level, _)| {
-            *line >= start_line && *line < end_line && *level > reference_level
-        })
-        .map(|(line, _, _)| *line)
-        .collect();
-    let mut code_lines = BTreeSet::new();
-    for range in code_ranges {
-        let first = markdown_line_index(body, range.start);
-        let last = markdown_line_index(body, range.end.saturating_sub(1).max(range.start));
-        code_lines.extend(first..=last);
-    }
-
-    let mut found = Vec::new();
-    let mut current = String::new();
-    for (line_number, line) in lines.iter().enumerate().take(end_line).skip(start_line) {
-        if subheading_lines.contains(&line_number) {
-            push_markdown_reference(&mut found, &mut current);
-            continue;
-        }
-        if code_lines.contains(&line_number) {
-            push_markdown_reference(&mut found, &mut current);
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            push_markdown_reference(&mut found, &mut current);
-            continue;
-        }
-        let (is_list_item, text) = strip_unordered_reference_marker(trimmed);
-        if (is_list_item || numeric_reference(text)) && !current.is_empty() {
-            push_markdown_reference(&mut found, &mut current);
-        }
-        if !current.is_empty() {
-            current.push(' ');
-        }
-        current.push_str(text);
-    }
-    push_markdown_reference(&mut found, &mut current);
-    found
+    false
 }
 
-fn markdown_has_reference_entries(body: &str) -> bool {
-    !markdown_reference_lines(body).is_empty()
+fn strip_trailing_section_label(heading: &str) -> &str {
+    let heading = heading.trim_end();
+    if !heading.ends_with('}') {
+        return heading;
+    }
+    let Some(start) = heading.rfind("{#") else {
+        return heading;
+    };
+    let label = &heading[start + 2..heading.len() - 1];
+    let Some(identifier) = label
+        .strip_prefix("sec:")
+        .and_then(|label| label.split_whitespace().next())
+    else {
+        return heading;
+    };
+    if identifier.is_empty()
+        || !identifier.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+        })
+    {
+        return heading;
+    }
+    heading[..start].trim_end()
 }
 
 fn heading_level_number(level: HeadingLevel) -> u8 {
@@ -599,43 +601,30 @@ fn heading_level_number(level: HeadingLevel) -> u8 {
     }
 }
 
-fn push_markdown_reference(found: &mut Vec<String>, current: &mut String) {
-    let text = current.trim();
-    if !text.is_empty() {
-        found.push(text.to_owned());
-    }
-    current.clear();
-}
-
-fn strip_unordered_reference_marker(line: &str) -> (bool, &str) {
-    for marker in ["- ", "* ", "+ "] {
-        if let Some(rest) = line.strip_prefix(marker) {
-            return (true, rest.trim_start());
-        }
-    }
-    (false, line)
-}
-
-fn numeric_reference(text: &str) -> bool {
-    let Some(numbered) = text.strip_prefix('[') else {
-        let digits = text.chars().take_while(char::is_ascii_digit).count();
-        return digits > 0 && text[digits..].starts_with('.');
-    };
-    let Some((digits, _)) = numbered.split_once(']') else {
-        return false;
-    };
-    !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
-}
-
 fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCaption> {
     let lines: Vec<_> = body.lines().collect();
     let mut table_ranges = Vec::new();
     let mut images = Vec::new();
     let mut current_image: Option<(std::ops::Range<usize>, String)> = None;
-    for (event, range) in Parser::new_ext(body, Options::ENABLE_TABLES).into_offset_iter() {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    let mut footnote_depth = 0usize;
+    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
         match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => {
+                footnote_depth += 1;
+                current_image = None;
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                footnote_depth = footnote_depth.saturating_sub(1);
+                current_image = None;
+            }
             Event::Start(Tag::Table(_)) => table_ranges.push(range),
-            Event::Start(Tag::Image { .. }) => current_image = Some((range, String::new())),
+            Event::Start(Tag::Image { .. }) if footnote_depth == 0 => {
+                current_image = Some((range, String::new()));
+            }
+            Event::Start(Tag::Image { .. }) => current_image = None,
             Event::Text(text) | Event::Code(text) => {
                 if let Some((_, alt)) = current_image.as_mut() {
                     alt.push_str(&text);
@@ -643,7 +632,6 @@ fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCap
             }
             Event::End(TagEnd::Image) => {
                 if let Some((image_range, alt)) = current_image.take()
-                    && !alt.trim().is_empty()
                     && let Some(english) = image_caption_english(body, &image_range)
                 {
                     images.push((alt.trim().to_owned(), english));

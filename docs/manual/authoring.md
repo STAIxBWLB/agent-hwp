@@ -89,15 +89,17 @@ a warning. The command is advisory and exits 0 unless `--strict` is given.
 `venue-profile-v1`: Korean abstract length, English abstract word count, required-language keyword
 count, required blocks, caption language and blind review. The input is Markdown with YAML front
 matter; built `.hwp` and `.hwpx` files are not accepted with `--venue`. `--variant review|final`
-selects variant-specific required blocks and blind-review checks (the default is `review`). Keyword
-count checks `keywords` or `keywords_en` when the selected variant requires that list; if both are
-required, both must satisfy the profile range. A required `references` block is present when the
-body has entries under `# References` or `# 참고문헌`; this command does not check reference style,
-DOI or count. English caption profiles use `caption_en="..."` when it is present on a labeled
-caption. Paper-rule violations are errors, and `--strict` exits 1 when an error is present. Other
-venue-profile properties remain schema data and do not produce findings in this command. The three
-bundled profiles include public source URLs and read dates; they are examples, not claims about
-current venue policy.
+selects variant-specific required blocks and blind-review checks (the default is `review`). Identity
+blocks (`authors`, `acknowledgement`, `orcid` and `bio`) may be required only for `final`, because
+paper build strips them from the review variant. Keyword count checks `keywords` or `keywords_en`
+when the selected variant requires that list; if both are required, both must satisfy the profile
+range. A required `references` block is present when the body has emitted paragraph or list text
+under a Markdown `References` or `참고문헌` heading, including headings with a trailing
+`{#sec:...}` label; this command does not check reference style, DOI or count. English caption
+profiles use `caption_en="..."` when it is present on a labeled caption. Paper-rule violations are
+errors, and `--strict` exits 1 when an error is present. Other venue-profile properties remain
+schema data and do not produce findings in this command. The three bundled profiles include public
+source URLs and read dates; they are examples, not claims about current venue policy.
 
 ```sh
 ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict

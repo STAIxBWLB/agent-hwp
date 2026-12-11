@@ -266,6 +266,13 @@ impl VenueProfile {
                             "venue profile required_blocks.{name} has unknown block {block:?}; use a published block name"
                         ));
                     }
+                    if name != "final"
+                        && ["authors", "acknowledgement", "orcid", "bio"].contains(&block.as_str())
+                    {
+                        return Err(format!(
+                            "venue profile required_blocks.{name} cannot require identity block {block:?}; identity blocks may be required only in required_blocks.final"
+                        ));
+                    }
                     if !seen.insert(block) {
                         return Err(format!(
                             "venue profile required_blocks.{name} repeats {block:?}; remove the duplicate"
@@ -733,6 +740,22 @@ impl Finding {
         {
             return format!(
                 "The required keyword list has {count} items; the profile allows {limit}. Adjust the keywords or review `keyword_count`, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE
+            && let Some(language) = self
+                .message
+                .strip_prefix("캡션이 프로필에서 요구하는 ")
+                .and_then(|message| message.split_once(" 언어가 아닙니다."))
+                .map(|(language, _)| match language {
+                    "english" => "English",
+                    "korean" => "Korean",
+                    _ => "",
+                })
+                .filter(|language| !language.is_empty())
+        {
+            return format!(
+                "A caption does not use the required {language} language. Translate the caption or review the caption_language setting, then lint again."
             );
         }
         if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE {
@@ -2064,6 +2087,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn venue_profile_allows_identity_blocks_only_in_final_requirements() {
+        let identity_blocks = ["authors", "acknowledgement", "orcid", "bio"];
+        for variant in ["all", "review"] {
+            for block in identity_blocks {
+                let mut profile = venue_profile_for_rules();
+                let required = profile.required_blocks.as_mut().unwrap();
+                match variant {
+                    "all" => required.all = vec![block.to_owned()],
+                    "review" => required.review = vec![block.to_owned()],
+                    _ => unreachable!(),
+                }
+                let error = profile
+                    .validate()
+                    .expect_err("identity requirement must be rejected");
+                assert!(
+                    error.contains(block) && error.contains(&format!("required_blocks.{variant}")),
+                    "validation error must name the block and variant: {error}"
+                );
+            }
+        }
+
+        let mut final_profile = venue_profile_for_rules();
+        final_profile
+            .required_blocks
+            .as_mut()
+            .unwrap()
+            .final_variant = identity_blocks.into_iter().map(str::to_owned).collect();
+        final_profile
+            .validate()
+            .expect("identity blocks may be required for final output");
+    }
+
     fn venue_material_for_rules() -> PaperLintMaterial {
         PaperLintMaterial {
             fields: BTreeMap::from([
@@ -2185,7 +2241,7 @@ mod tests {
     #[test]
     fn english_paper_diagnostics_keep_the_block_name_and_measured_counts() {
         let mut profile = venue_profile_for_rules();
-        profile.required_blocks.as_mut().unwrap().all = vec!["authors".to_owned()];
+        profile.required_blocks.as_mut().unwrap().final_variant = vec!["authors".to_owned()];
         let mut material = venue_material_for_rules();
         material
             .fields
@@ -2195,7 +2251,7 @@ mod tests {
             .insert("abstract_en".to_owned(), "one two three four".to_owned());
         material.keywords.push("gamma".to_owned());
 
-        let findings = lint_paper_material(&profile, &material, VenueVariant::Review);
+        let findings = lint_paper_material(&profile, &material, VenueVariant::Final);
         let english = findings
             .iter()
             .map(|finding| finding.english_message_with_context())
@@ -2215,5 +2271,45 @@ mod tests {
                 "missing {expected:?} in {english:?}"
             );
         }
+    }
+
+    #[test]
+    fn english_caption_diagnostic_names_the_required_language() {
+        let mut profile = venue_profile_for_rules();
+        profile.caption_language = Some("english".to_owned());
+        let mut material = venue_material_for_rules();
+        material.captions = vec![PaperCaption {
+            text: "한국어 캡션".to_owned(),
+        }];
+
+        let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_CAPTION_LANGUAGE)
+            .expect("caption language mismatch produces a finding");
+        let english = finding.english_message_with_context();
+        assert!(
+            english.contains("English"),
+            "English diagnostic must name the required language: {english}"
+        );
+    }
+
+    #[test]
+    fn english_caption_diagnostic_names_required_korean_language() {
+        let mut profile = venue_profile_for_rules();
+        profile.caption_language = Some("korean".to_owned());
+        let mut material = venue_material_for_rules();
+        material.captions = vec![PaperCaption {
+            text: "English caption".to_owned(),
+        }];
+
+        let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
+            .into_iter()
+            .find(|finding| finding.rule_id == RULE_PAPER_CAPTION_LANGUAGE)
+            .expect("caption language mismatch produces a finding");
+        let english = finding.english_message_with_context();
+        assert!(
+            english.contains("Korean"),
+            "English diagnostic must name the required language: {english}"
+        );
     }
 }

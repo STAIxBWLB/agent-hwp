@@ -25,8 +25,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "all": { "$ref": "#/$defs/requiredBlockList" },
-        "review": { "$ref": "#/$defs/requiredBlockList" },
+        "all": { "$ref": "#/$defs/nonIdentityRequiredBlockList" },
+        "review": { "$ref": "#/$defs/nonIdentityRequiredBlockList" },
         "final": { "$ref": "#/$defs/requiredBlockList" }
       }
     },
@@ -103,6 +103,16 @@
           "title", "title_en", "authors", "abstract", "abstract_en",
           "keywords", "keywords_en", "acknowledgement", "bio", "orcid",
           "references"
+        ]
+      }
+    },
+    "nonIdentityRequiredBlockList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "title", "title_en", "abstract", "abstract_en",
+          "keywords", "keywords_en", "references"
         ]
       }
     }

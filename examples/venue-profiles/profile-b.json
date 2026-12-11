@@ -10,7 +10,8 @@
   "keyword_count": { "unit": "items", "min": 5, "max": 7 },
   "page_limit": 25,
   "required_blocks": {
-    "all": ["title", "authors", "abstract", "abstract_en", "keywords", "keywords_en"]
+    "all": ["title", "abstract", "abstract_en", "keywords", "keywords_en"],
+    "final": ["authors"]
   },
   "reference_format": { "style": "author_year", "doi_required": false }
 }
