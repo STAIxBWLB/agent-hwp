@@ -75,7 +75,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   only past the cutoff. CSL non-dropping particles remain part of short citation names, while
   dropping particles remain in their separate prefix. Narrative citations inside paired underscore
   and strikethrough delimiters resolve even when prose follows the cited key; unsupported
-  bracketed forms containing citations still report the key and line.
+  bracketed forms containing citations, including triple-underscore emphasis, still report the key
+  and line.
   BibTeX year, month, day, and date text is validated against the parser's
   component slices before conversion, rejecting malformed values with the entry and field in the
   error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded

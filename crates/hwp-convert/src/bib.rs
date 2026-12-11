@@ -1595,7 +1595,7 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
 }
 
 fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
-    for delimiter in ["__", "_", "~~"] {
+    for delimiter in ["___", "__", "_", "~~"] {
         let Some(opening_start) = start.checked_sub(delimiter.len()) else {
             continue;
         };

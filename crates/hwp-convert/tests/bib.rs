@@ -482,6 +482,11 @@ fn unsupported_bracketed_citation_inside_emphasis_reports_key_and_line() {
 }
 
 #[test]
+fn unsupported_bracketed_citation_inside_triple_underscore_emphasis_reports_key_and_line() {
+    assert_unsupported_bracketed_citation("[see ___@en___]", 0, "en", 1);
+}
+
+#[test]
 fn malformed_nested_bracketed_citations_are_rejected_without_blocking_links() {
     let entries = sample_entries();
     let malformed = ["[see [note] @en]", "[see \\] @en]", "[see *a]* @en]"].map(|source| {
