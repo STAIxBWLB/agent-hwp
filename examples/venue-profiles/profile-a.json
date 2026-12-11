@@ -1,0 +1,16 @@
+{
+  "contract": "venue-profile-v1",
+  "id": "profile-a",
+  "source": {
+    "url": "https://journal.kci.go.kr/JOIS/author/instruction",
+    "read_date": "2026-12-09"
+  },
+  "abstract_length": { "unit": "words", "max": 600 },
+  "abstract_en_words": { "unit": "words", "max": 400 },
+  "keyword_count": { "unit": "items", "min": 5, "max": 5 },
+  "required_blocks": {
+    "all": ["title", "abstract", "abstract_en", "keywords", "keywords_en"]
+  },
+  "caption_placement": { "figure": "bottom", "table": "top" },
+  "reference_format": { "style": "author_year", "doi_required": false }
+}

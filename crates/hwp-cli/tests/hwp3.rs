@@ -67,6 +67,16 @@ fn cat_reads_hwp3_text_and_tables() {
 }
 
 #[test]
+fn plain_lint_reads_hwp3_input() {
+    let input = write("lint.hwp", &simple());
+    let out = run(&["lint".as_ref(), input.as_os_str(), "--json".as_ref()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report.get("error").is_none(), "{report}");
+    assert_eq!(report["contract"], "hwp-lint-report-v1");
+}
+
+#[test]
 fn detection_is_by_content_not_extension() {
     let input = write("renamed.hwpx", &simple());
     let out = run(&["cat".as_ref(), input.as_os_str()]);

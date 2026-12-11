@@ -389,6 +389,7 @@ fn para_text(para: &Paragraph) -> String {
         .iter()
         .filter_map(|ch| match ch {
             HwpChar::Text(c) => Some(*c),
+            HwpChar::CharCtrl(10) => Some(' '),
             _ => None,
         })
         .collect()
@@ -414,6 +415,26 @@ fn scan_file(
         scanned.0.push(json!({"kind": "preview_image"}));
     }
     Ok(scanned)
+}
+
+/// Markdown counterpart for pre-build linting. The caller supplies author
+/// identifiers parsed by `paper_front_matter` and text emitted for the selected
+/// variant; it uses the same literal-match primitive as the metadata scan.
+pub(crate) fn lint_blind_review_markdown(emitted_text: &str, names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| literal_match_count(emitted_text, name) > 0)
+}
+
+/// Checks the text emitted into the Markdown-imported document, including nested paragraphs,
+/// while excluding source syntax such as comments, link definitions and replaced image alt text.
+pub(crate) fn lint_blind_review_document(document: &Document, names: &[String]) -> bool {
+    paragraphs(document).into_iter().any(|(_, paragraph)| {
+        let text = para_text(paragraph);
+        names
+            .iter()
+            .any(|name| literal_match_count(&text, name) > 0)
+    })
 }
 
 fn has_unverified_preview(
@@ -496,7 +517,7 @@ fn scan(
         let hits: Vec<(usize, usize)> = names
             .iter()
             .enumerate()
-            .map(|(i, name)| (i, text.matches(name.as_str()).count()))
+            .map(|(i, name)| (i, literal_match_count(&text, name)))
             .filter(|(_, n)| *n > 0)
             .collect();
         for (i, _) in &hits {
@@ -563,6 +584,14 @@ fn scan(
     }
     findings.extend(file_name_findings(shown, names));
     Ok((findings, unresolved))
+}
+
+fn literal_match_count(text: &str, value: &str) -> usize {
+    if value.is_empty() {
+        0
+    } else {
+        text.matches(value).count()
+    }
 }
 
 fn file_name_findings(path: &Path, names: &[String]) -> Vec<Value> {

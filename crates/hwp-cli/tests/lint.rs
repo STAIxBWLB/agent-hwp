@@ -409,6 +409,28 @@ fn json_matches_schema_v1() {
 }
 
 #[test]
+fn lint_keeps_legacy_hml_input_readable() {
+    let dir = test_dir("lint-legacy-hml");
+    let input = write_md(
+        &dir,
+        "legacy.hwp",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><HWPML Version=\"2.8\"><HEAD/><BODY><SECTION><P><TEXT><CHAR>깨끗한 문단</CHAR></TEXT></P></SECTION></BODY></HWPML>",
+    );
+    let out = hwp().args(["lint", "--json"]).arg(&input).output().unwrap();
+    assert!(
+        out.status.success(),
+        "legacy HML remains readable: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn human_output_format() {
     let dir = test_dir("human-output-format");
     let md = write_md(&dir, "all-violations.md", ALL_VIOLATIONS);
@@ -519,5 +541,1011 @@ fn binary_input_via_markdown() {
         );
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_examples_validate_against_schema_and_profile_contract() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/venue-profile-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let directory = repo("examples/venue-profiles");
+    let mut examples: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    examples.sort();
+    assert_eq!(examples.len(), 3, "exactly three generic profiles ship");
+    for example in examples {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&example).unwrap()).unwrap();
+        assert!(validator.is_valid(&value), "{}: {value}", example.display());
+        let profile: hwp_convert::lint::VenueProfile = serde_json::from_value(value).unwrap();
+        profile.validate().unwrap();
+        assert!(profile.source.url.starts_with("https://"));
+        assert_eq!(profile.source.read_date.len(), 10);
+    }
+
+    let invalid_overrides = [
+        serde_json::json!({"id": "   "}),
+        serde_json::json!({"source": {"url": "https://", "read_date": "2026-12-09"}}),
+        serde_json::json!({"abstract_length": {"unit": "items", "max": 10}}),
+        serde_json::json!({"abstract_en_words": {"unit": "characters", "max": 10}}),
+        serde_json::json!({"keyword_count": {"unit": "words", "max": 10}}),
+        serde_json::json!({"abstract_en_words": {"unit": "words"}}),
+        serde_json::json!({"abstract_en_words": {"unit": "words", "max": 0}}),
+        serde_json::json!({"abstract_en_words": {"unit": "words", "min": 1000001}}),
+        serde_json::json!({"page_limit": 1001}),
+        serde_json::json!({"required_blocks": {"all": ["abstrct_en"]}}),
+        serde_json::json!({"required_blocks": {"all": ["title", "title"]}}),
+        serde_json::json!({"required_blocks": {"all": ["authors"]}}),
+        serde_json::json!({"required_blocks": {"review": ["orcid"]}}),
+        serde_json::json!({"blind_review": {"required_on": ["review", "review"]}}),
+        serde_json::json!({"blind_review": {"required_on": ["final"]}}),
+        serde_json::json!({"reference_format": {"max_count": 0}}),
+        serde_json::json!({"reference_format": {"max_count": 10001}}),
+    ];
+    for override_value in invalid_overrides {
+        let mut value = serde_json::json!({
+            "contract": "venue-profile-v1",
+            "id": "fixture",
+            "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"}
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(override_value.as_object().unwrap().clone());
+        assert!(!validator.is_valid(&value), "schema accepted {value}");
+        let profile: hwp_convert::lint::VenueProfile = serde_json::from_value(value).unwrap();
+        assert!(profile.validate().is_err(), "runtime accepted {profile:?}");
+    }
+}
+
+#[test]
+fn venue_profile_rejects_identity_requirements_outside_final() {
+    let dir = test_dir("venue-identity-requirements");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "required_blocks": {"all": ["authors"]}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\nauthors: [{name: Ada Lee}]\n---\n\nPaper body.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("required_blocks.all") && stderr.contains("authors"),
+        "profile errors must name the prohibited block and section: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_profile_rejects_blind_review_on_final_variant() {
+    let dir = test_dir("venue-blind-review-final-profile");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "blind_review": {"required_on": ["final"]}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\nauthors: [{name: 'Ada Lee'}]\n---\n\nA normal final manuscript.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--variant", "final", "--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("blind_review.required_on")
+            && stderr.contains("review variant")
+            && !String::from_utf8_lossy(&out.stdout).contains("paper/blind-review"),
+        "final identity blocks must not self-trigger blind review: stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_profile_b_passes_review_with_authors_required_only_in_final() {
+    let dir = test_dir("venue-profile-b-review");
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        r#"---
+title: Fixture
+authors: [{name: Ada Lee}]
+abstract: Short abstract.
+abstract_en: A concise English abstract.
+keywords: [one, two, three, four, five]
+keywords_en: [alpha, beta, gamma, delta, epsilon]
+---
+
+Paper body.
+"#,
+    );
+    let profile = repo("examples/venue-profiles/profile-b.json");
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_profile_strict_exits_on_paper_rule_then_passes_when_fixed() {
+    let dir = test_dir("venue-strict");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
+  "abstract_en_words": {"unit": "words", "max": 2}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "paper.md",
+        "---\ntitle: Fixture\nabstract_en: one two three\n---\n\n# Body\n",
+    );
+    let failing = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert_eq!(failing.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&failing.stdout).unwrap();
+    assert!(
+        lint_report_validator().is_valid(&report),
+        "venue rule IDs must remain valid under lint-report-v1: {report}"
+    );
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| { finding["rule_id"] == "paper/abstract-en-words" })
+    );
+
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Fixture\nabstract_en: one two\n---\n\n# Body\n",
+    )
+    .unwrap();
+    let passing = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(
+        passing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&passing.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&passing.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_markdown_source_passes_and_fails_each_source_paper_rule() {
+    let dir = test_dir("venue-markdown-rule-matrix");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+        .save(dir.join("figure.png"))
+        .unwrap();
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-09"},
+  "abstract_length": {"unit": "characters", "max": 10},
+  "abstract_en_words": {"unit": "words", "max": 2},
+  "keyword_count": {"unit": "items", "min": 2, "max": 2},
+  "required_blocks": {"all": ["title"]},
+  "caption_language": "english",
+  "caption_placement": {"figure": "bottom", "table": "top"},
+  "blind_review": {"required_on": ["review"]},
+  "reference_format": {"style": "numeric", "doi_required": true, "korean_requires_english": true, "max_count": 2}
+}"#,
+    );
+    let failing = r#"---
+authors: [{name: 'Ada Lee'}]
+abstract: 이것은초록이너무깁니다
+abstract_en: one two three
+keywords: [one, two, three]
+---
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+Table: 표 캡션 {#tbl:bad caption_en="English table caption"}
+
+![그림 설명](figure.png) {#fig:bad}
+
+Figure: ignored directive
+
+# References
+
+[1] English (2020), https://doi.org/10.1/a
+
+한국어 문헌 (2021), DOI 없음
+
+[3] Another English (2022), https://doi.org/10.1/c
+
+# Body
+
+Ada Lee is the author.
+"#;
+    let passing = r#"---
+title: Fixture
+authors: [{name: 'Ada Lee'}]
+abstract: 초록
+abstract_en: one two
+keywords: [one, two]
+---
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+Table: 결과 {#tbl:good caption_en="English table caption"}
+
+![그림 설명](figure.png) {#fig:good caption_en="English figure caption"}
+
+# References
+
+[1] Lee (2020), https://doi.org/10.1/a
+
+[2] Kim (2021), https://doi.org/10.1/b
+
+# Body
+
+The author contributed to the work.
+"#;
+
+    let bad_path = write_md(&dir, "bad.md", failing);
+    let bad = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&bad_path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        bad.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    let found: BTreeSet<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["rule_id"].as_str().map(str::to_owned))
+        .filter(|rule| rule.starts_with("paper/"))
+        .collect();
+    let expected: BTreeSet<_> = [
+        "paper/abstract-length",
+        "paper/abstract-en-words",
+        "paper/keyword-count",
+        "paper/required-block",
+        "paper/caption-language",
+        "paper/blind-review",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    assert_eq!(
+        found, expected,
+        "Markdown source extraction missed rules: {report}"
+    );
+    let validator = lint_report_validator();
+    assert!(
+        validator.is_valid(&report),
+        "venue report rejected by schema: {report}"
+    );
+
+    let good_path = write_md(&dir, "good.md", passing);
+    let good = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&good_path)
+        .output()
+        .unwrap();
+    assert!(
+        good.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&good.stdout),
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| !finding["rule_id"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("paper/")),
+        "valid Markdown paper must pass every venue rule: {report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lint_report_schema_accepts_nested_venue_rule_ids() {
+    let dir = test_dir("nested-venue-rule-id-schema");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "abstract_length": {"unit": "characters", "max": 1}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\nabstract: More than one character\n---\n\nBody text.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
+    report["findings"][0]["rule_id"] = serde_json::json!("paper/abstract/length");
+    assert!(
+        lint_report_validator().is_valid(&report),
+        "lint-report-v1 must accept nested venue rule ids: {report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_profile_c_counts_english_keywords_for_markdown() {
+    let dir = test_dir("venue-profile-c-english-keywords");
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\ntitle: English title\nabstract_en: A short English abstract.\nkeywords_en: [one, two, three]\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let profile = repo("examples/venue-profiles/profile-c.json");
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/keyword-count"),
+        "the required English keyword list must satisfy profile-c: {report}"
+    );
+
+    let over_limit = write_md(
+        &dir,
+        "over-limit.md",
+        "---\ntitle: English title\nabstract_en: A short English abstract.\nkeywords_en: [one, two, three, four, five, six, seven]\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&over_limit)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["rule_id"] == "paper/keyword-count")
+        .expect("profile-c counts over-limit English keywords");
+    assert!(
+        finding["message"]
+            .as_str()
+            .unwrap()
+            .contains("키워드 수 7개"),
+        "{finding}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_required_references_come_from_the_markdown_body() {
+    let dir = test_dir("venue-required-references");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "required_blocks": {"all": ["references"]}
+}"#,
+    );
+    let front_matter_only = write_md(
+        &dir,
+        "front-matter-only.md",
+        "---\nreferences: [{title: Unsupported front matter entry}]\n---\n\nBody text.\n",
+    );
+    let missing = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&front_matter_only)
+        .output()
+        .unwrap();
+    assert_eq!(
+        missing.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let report = serde_json::from_slice::<serde_json::Value>(&missing.stdout);
+    assert!(
+        report.is_ok(),
+        "front matter references are ignored and reported as a missing body block: {}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let report = report.unwrap();
+    assert!(
+        report.get("error").is_none(),
+        "front matter metadata must not be parsed as a reference list: {report}"
+    );
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["rule_id"] == "paper/required-block"
+                    && finding["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("references")
+            }),
+        "{report}"
+    );
+    assert!(lint_report_validator().is_valid(&report), "{report}");
+
+    let body_section = write_md(
+        &dir,
+        "body-section.md",
+        "---\ntitle: Fixture\n---\n\n# References\n\n[1] Doe (2020). Article title.\n",
+    );
+    let valid = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&body_section)
+        .output()
+        .unwrap();
+    assert!(
+        valid.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&valid.stdout),
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&valid.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const REQUIRED_REFERENCES_PROFILE: &str = r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "required_blocks": {"all": ["references"]}
+}"#;
+
+fn lint_required_references_case(name: &str, markdown: &str) -> Output {
+    let dir = test_dir(name);
+    let profile = write_md(&dir, "profile.json", REQUIRED_REFERENCES_PROFILE);
+    let manuscript = write_md(&dir, "manuscript.md", markdown);
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn assert_required_references_present(name: &str, markdown: &str) {
+    let out = lint_required_references_case(name, markdown);
+    assert!(
+        out.status.success(),
+        "expected emitted references: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"].as_array().unwrap().is_empty(),
+        "expected no missing-reference finding: {report}"
+    );
+}
+
+fn assert_required_references_missing(name: &str, markdown: &str) {
+    let out = lint_required_references_case(name, markdown);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected no emitted reference entries: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/required-block"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_required_references_accepts_labeled_english_heading() {
+    assert_required_references_present(
+        "venue-reference-heading-label-en",
+        "# References {#sec:refs}\n\n[1] Doe (2020). Article title.\n",
+    );
+}
+
+#[test]
+fn venue_required_references_accepts_labeled_korean_heading() {
+    assert_required_references_present(
+        "venue-reference-heading-label-ko",
+        "# 참고문헌 {#sec:refs-ko}\n\n김 (2020). 논문 제목.\n",
+    );
+}
+
+#[test]
+fn venue_required_references_ignores_comment_only_section() {
+    assert_required_references_missing(
+        "venue-reference-comment-only",
+        "# References\n\n<!-- placeholder -->\n",
+    );
+}
+
+#[test]
+fn venue_required_references_ignores_link_definition_only_section() {
+    assert_required_references_missing(
+        "venue-reference-link-definition-only",
+        "# References\n\n[paper]: https://example.test\n",
+    );
+}
+
+#[test]
+fn venue_required_references_does_not_count_empty_setext_heading() {
+    assert_required_references_missing(
+        "venue-reference-empty-setext-en",
+        "References\n==========\n",
+    );
+}
+
+#[test]
+fn venue_required_references_does_not_count_empty_korean_setext_heading() {
+    assert_required_references_missing("venue-reference-empty-setext-ko", "참고문헌\n==========\n");
+}
+
+#[test]
+fn venue_required_references_ignores_figure_label_attribute_as_entry() {
+    assert_required_references_missing(
+        "venue-reference-image-label-only",
+        "# References\n\n![plate](figure.png) {#fig:plate}\n",
+    );
+}
+
+#[test]
+fn venue_required_references_accepts_strikethrough_heading() {
+    assert_required_references_present(
+        "venue-reference-strikethrough-heading",
+        "# ~~References~~\n\n[1] Doe (2020). Article title.\n",
+    );
+}
+
+#[test]
+fn venue_required_references_ignores_native_table_caption_directive() {
+    assert_required_references_missing(
+        "venue-reference-table-caption-only",
+        "# References\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nTable: Table caption {#tbl:only-caption}\n",
+    );
+}
+
+fn lint_caption_language_case(name: &str, markdown: &str) -> Output {
+    let dir = test_dir(name);
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "caption_language": "english"
+}"#,
+    );
+    let manuscript = write_md(&dir, "manuscript.md", markdown);
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn venue_caption_language_ignores_images_inside_footnote_definitions() {
+    let out = lint_caption_language_case(
+        "venue-footnote-caption",
+        "Footnote reference[^note].\n\n[^note]: ![한국어 설명](figure.png) {#fig:note}\n",
+    );
+    assert!(
+        out.status.success(),
+        "footnote images do not emit native captions: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/caption-language"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_caption_language_checks_caption_en_for_empty_alt_text() {
+    let out = lint_caption_language_case(
+        "venue-empty-alt-caption",
+        "![ ](figure.png) {#fig:empty caption_en=\"결과\"}\n",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a labeled emitted caption uses the required English text: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/caption-language"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_caption_language_rejects_empty_english_caption() {
+    let out = lint_caption_language_case(
+        "venue-empty-english-caption",
+        "![](figure.png) {#fig:empty}\n",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "an empty emitted caption does not satisfy English: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/caption-language"),
+        "{report}"
+    );
+}
+
+fn lint_blind_review_case(name: &str, body: &str, with_image: bool) -> Output {
+    let dir = test_dir(name);
+    if with_image {
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .save(dir.join("figure.png"))
+            .unwrap();
+    }
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "blind_review": {"required_on": ["review"]}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        &format!("---\nauthors:\n  - name: Ada Lee\n---\n\n{body}\n"),
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn assert_blind_review_detects(name: &str, body: &str) {
+    let out = lint_blind_review_case(name, body, false);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "emitted author identity must be detected: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/blind-review"),
+        "{report}"
+    );
+}
+
+fn assert_blind_review_ignores(name: &str, body: &str, with_image: bool) {
+    let out = lint_blind_review_case(name, body, with_image);
+    assert!(
+        out.status.success(),
+        "non-emitted source must not trigger a blind-review finding: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/blind-review"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_blind_review_detects_emphasis_split_identity() {
+    assert_blind_review_detects("venue-blind-emphasis", "Ada **Lee** contributed.");
+}
+
+#[test]
+fn venue_blind_review_detects_soft_break_identity() {
+    assert_blind_review_detects("venue-blind-soft-break", "Ada\nLee contributed.");
+}
+
+#[test]
+fn venue_blind_review_detects_hard_break_identity() {
+    assert_blind_review_detects("venue-blind-hard-break", "Ada  \nLee contributed.");
+}
+
+#[test]
+fn venue_blind_review_ignores_html_comment_identity() {
+    assert_blind_review_ignores("venue-blind-comment", "<!-- Ada Lee -->", false);
+}
+
+#[test]
+fn venue_blind_review_ignores_unreferenced_link_definition_identity() {
+    assert_blind_review_ignores(
+        "venue-blind-link-definition",
+        "[Ada Lee]: https://example.test",
+        false,
+    );
+}
+
+#[test]
+fn venue_blind_review_ignores_unlabeled_image_alt_identity() {
+    assert_blind_review_ignores("venue-blind-image-alt", "![Ada Lee](figure.png)", true);
+}
+
+#[test]
+fn venue_caption_language_ignores_tables_inside_footnote_definitions() {
+    let out = lint_caption_language_case(
+        "venue-footnote-table-caption",
+        "Footnote[^note].\n\n[^note]:\n    | A | B |\n    | --- | --- |\n    | 1 | 2 |\n\n    Table: 표 캡션 {#tbl:note}\n",
+    );
+    assert!(
+        out.status.success(),
+        "footnote tables do not emit native captions: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/caption-language"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_profile_errors_name_the_flag_and_recovery_step() {
+    let dir = test_dir("venue-profile-errors");
+    let manuscript = write_md(&dir, "manuscript.md", "# Paper\n");
+    let missing_profile = dir.join("missing-venue.json");
+    let profile_error = hwp()
+        .args(["lint", "--venue"])
+        .arg(&missing_profile)
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!profile_error.status.success());
+    let profile_error = String::from_utf8_lossy(&profile_error.stderr);
+    assert!(
+        profile_error.contains("--venue") && profile_error.contains("venue-profile-v1 JSON"),
+        "{profile_error}"
+    );
+
+    let invalid_profile = write_md(
+        &dir,
+        "invalid-venue.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-10"},
+  "abstract_en_words": {"unit": "characters", "max": 10}
+}"#,
+    );
+    let invalid = hwp()
+        .args(["lint", "--venue"])
+        .arg(&invalid_profile)
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    let invalid = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        invalid.contains(&invalid_profile.display().to_string())
+            && invalid.contains("abstract_en_words")
+            && invalid.contains("schemas/venue-profile-v1.schema.json"),
+        "{invalid}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_lint_refuses_built_document_inputs() {
+    let dir = test_dir("venue-built-input-refused");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"}
+}"#,
+    );
+    let built_document = repo("fixtures/samples/journal-template.hwp");
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .arg(&built_document)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--venue") && stderr.contains("Markdown 입력만 지원"),
+        "{stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,17 @@
+{
+  "contract": "venue-profile-v1",
+  "id": "profile-b",
+  "source": {
+    "url": "https://www.naramal.or.kr/so/journal/submission_rule.html",
+    "read_date": "2026-12-09"
+  },
+  "abstract_length": { "unit": "characters", "max": 600 },
+  "abstract_en_words": { "unit": "words", "max": 150 },
+  "keyword_count": { "unit": "items", "min": 5, "max": 7 },
+  "page_limit": 25,
+  "required_blocks": {
+    "all": ["title", "abstract", "abstract_en", "keywords", "keywords_en"],
+    "final": ["authors"]
+  },
+  "reference_format": { "style": "author_year", "doi_required": false }
+}

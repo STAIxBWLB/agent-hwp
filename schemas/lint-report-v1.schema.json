@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "required": ["rule_id", "severity", "line", "col", "message"],
       "properties": {
-        "rule_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "rule_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)*$" },
         "severity": { "enum": ["error", "warning"] },
         "line": { "type": "integer", "minimum": 1 },
         "col": { "type": "integer", "minimum": 1 },
