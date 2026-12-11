@@ -1191,6 +1191,22 @@ fn venue_required_references_does_not_count_empty_korean_setext_heading() {
     assert_required_references_missing("venue-reference-empty-setext-ko", "참고문헌\n==========\n");
 }
 
+#[test]
+fn venue_required_references_ignores_figure_label_attribute_as_entry() {
+    assert_required_references_missing(
+        "venue-reference-image-label-only",
+        "# References\n\n![plate](figure.png) {#fig:plate}\n",
+    );
+}
+
+#[test]
+fn venue_required_references_accepts_strikethrough_heading() {
+    assert_required_references_present(
+        "venue-reference-strikethrough-heading",
+        "# ~~References~~\n\n[1] Doe (2020). Article title.\n",
+    );
+}
+
 fn lint_caption_language_case(name: &str, markdown: &str) -> Output {
     let dir = test_dir(name);
     let profile = write_md(

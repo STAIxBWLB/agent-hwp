@@ -527,9 +527,8 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
 }
 
 fn markdown_has_reference_entries(body: &str) -> bool {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_FOOTNOTES);
+    let body = strip_non_emitted_figure_label_attributes(body);
+    let options = reference_markdown_options();
 
     let mut reference_level = None;
     let mut current_heading: Option<(u8, String)> = None;
@@ -539,7 +538,7 @@ fn markdown_has_reference_entries(body: &str) -> bool {
     let mut footnote_depth = 0usize;
     let mut image_depth = 0usize;
 
-    for (event, _) in Parser::new_ext(body, options).into_offset_iter() {
+    for (event, _) in Parser::new_ext(&body, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 let level = heading_level_number(level);
@@ -596,6 +595,84 @@ fn markdown_has_reference_entries(body: &str) -> bool {
         }
     }
     false
+}
+
+fn strip_non_emitted_figure_label_attributes(markdown: &str) -> String {
+    let removals = Parser::new_ext(markdown, reference_markdown_options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::Image { .. }) => {
+                markdown_figure_label_attribute_range(markdown, &range)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if removals.is_empty() {
+        return markdown.to_owned();
+    }
+
+    let mut output = String::with_capacity(markdown.len());
+    let mut cursor = 0usize;
+    for range in removals {
+        output.push_str(&markdown[cursor..range.start]);
+        cursor = range.end;
+    }
+    output.push_str(&markdown[cursor..]);
+    output
+}
+
+fn reference_markdown_options() -> Options {
+    // Keep aligned with from_markdown::markdown_options(false).
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    options
+}
+
+fn markdown_figure_label_attribute_range(
+    markdown: &str,
+    image_range: &std::ops::Range<usize>,
+) -> Option<std::ops::Range<usize>> {
+    let rest = markdown.get(image_range.end..)?;
+    let line_end = rest
+        .find('\n')
+        .map_or(markdown.len(), |offset| image_range.end + offset);
+    let suffix = markdown.get(image_range.end..line_end)?;
+    let leading_whitespace = suffix.len() - suffix.trim_start().len();
+    let attribute_source = &suffix[leading_whitespace..];
+    if !attribute_source.starts_with("{#fig:") {
+        return None;
+    }
+
+    let mut quoted = false;
+    let mut escaped = false;
+    let attribute_end = attribute_source
+        .char_indices()
+        .find_map(|(index, character)| {
+            if character == '"' && !escaped {
+                quoted = !quoted;
+            }
+            let end = (character == '}' && !quoted).then_some(index + character.len_utf8());
+            escaped = character == '\\' && !escaped;
+            if character != '\\' {
+                escaped = false;
+            }
+            end
+        })?;
+    let attribute = &attribute_source[..attribute_end];
+    let content = attribute.strip_prefix("{#fig:")?.strip_suffix('}')?;
+    let id = content.split_whitespace().next()?;
+    if id.is_empty()
+        || !id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+        })
+    {
+        return None;
+    }
+
+    let start = image_range.end + leading_whitespace;
+    Some(start..start + attribute_end)
 }
 
 fn strip_trailing_section_label(heading: &str) -> &str {
