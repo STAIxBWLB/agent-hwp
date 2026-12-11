@@ -2580,26 +2580,30 @@ fn paper_build_binds_image_references_to_roots_and_reports_the_canonical_roots()
         "no --root keeps existing behavior"
     );
 
-    for (name, image_markup, expected_ref) in [
+    for (name, image_markup, expected_ref, expected_line) in [
         (
             "relative-escape",
             "![Outside](../outside.png)".to_owned(),
             "../outside.png".to_owned(),
+            "원본 줄 4",
         ),
         (
             "absolute-escape",
             format!("![Outside]({outside_ref})"),
             outside_ref.clone(),
+            "원본 줄 4",
         ),
         (
             "html-img-escape",
             format!("<p><img src=\"{outside_ref}\"/></p>"),
             outside_ref.clone(),
+            "HTML 블록 시작 줄 4",
         ),
         (
             "namespaced-img-escape",
             format!("<p><x:img src=\"{outside_ref}\"/></p>"),
             outside_ref.clone(),
+            "HTML 블록 시작 줄 4",
         ),
     ] {
         std::fs::write(
@@ -2622,7 +2626,7 @@ fn paper_build_binds_image_references_to_roots_and_reports_the_canonical_roots()
         assert!(stderr.contains("샌드박스"), "{name}: {stderr}");
         assert!(stderr.contains("--root"), "{name}: {stderr}");
         assert!(stderr.contains(&expected_ref), "{name}: {stderr}");
-        assert!(stderr.contains("원본 줄 4"), "{name}: {stderr}");
+        assert!(stderr.contains(expected_line), "{name}: {stderr}");
     }
 
     let missing_root = workspace.join("missing-root");
@@ -2718,6 +2722,85 @@ fn paper_build_binds_footnote_image_references_to_roots() {
     assert!(stderr.contains("원본 줄 6"), "{stderr}");
     assert!(stderr.contains("--root"), "{stderr}");
     assert!(!output.exists());
+}
+
+#[test]
+fn paper_build_keeps_body_and_footnote_images_on_distinct_bin_streams() {
+    let prefix = "ahwp-paper-footnote-image-streams";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let workspace = temp_path::TempPath::new(prefix, "workspace");
+    let allowed = workspace.join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let body_image = allowed.join("body.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 80, 140, 255]))
+        .save(&body_image)
+        .unwrap();
+    let note_image = allowed.join("note.png");
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([160, 100, 40, 255]))
+        .save(&note_image)
+        .unwrap();
+    let body_bytes = std::fs::read(&body_image).unwrap();
+    let note_bytes = std::fs::read(&note_image).unwrap();
+    let manuscript = allowed.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Footnote image streams\n---\nBody ![Body](body.png)[^note].\n\n[^note]: Note ![Note](note.png)\n",
+    )
+    .unwrap();
+    let output = workspace.join("footnote-images.hwp");
+    let run = build_paper_with_roots(&template, &map, &manuscript, &output, &[&allowed], true);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let built = hwp5::read_document(&output).unwrap().document;
+    assert_eq!(
+        built.bin_streams.len(),
+        2,
+        "both image streams survive paper build"
+    );
+    let body_picture = built.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("body image picture");
+    let note_picture = built.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.ctrl_id == *b"fn  " => generic
+                .paragraph_lists
+                .iter()
+                .flat_map(|list| &list.paragraphs)
+                .flat_map(|paragraph| &paragraph.controls)
+                .find_map(|nested| match nested {
+                    Control::Picture(picture) => Some(picture),
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .expect("footnote image picture");
+
+    assert_eq!(
+        built.resolve_bin(&body_picture.bin_ref),
+        Some(body_bytes.as_slice())
+    );
+    assert_eq!(
+        built.resolve_bin(&note_picture.bin_ref),
+        Some(note_bytes.as_slice())
+    );
+    assert_ne!(
+        built.resolve_bin(&body_picture.bin_ref),
+        built.resolve_bin(&note_picture.bin_ref),
+        "footnote gso resolves to its own image stream"
+    );
 }
 
 fn paper_build_template_with_separate_layout() -> Document {

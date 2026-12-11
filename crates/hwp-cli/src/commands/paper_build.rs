@@ -212,6 +212,8 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 .collect(),
             omitted_blocks,
             image_roots: (!image_roots.is_empty()).then(|| {
+                // The report schema is string-only, so non-UTF-8 native paths are represented
+                // lossily in this informational field.
                 image_roots
                     .iter()
                     .map(|root| root.to_string_lossy().into_owned())

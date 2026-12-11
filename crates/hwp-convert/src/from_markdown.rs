@@ -2060,12 +2060,14 @@ fn from_markdown_inner(
         .collect();
 
     // 1) Pre-render footnote/endnote definition bodies (reused by references).
-    let (note_bodies, note_error) = collect_note_bodies(&events, opts.base_dir, opts.roots);
+    let note_bodies = collect_note_bodies(&events, opts.base_dir, opts.roots);
 
     // 2) Body processing.
     let mut b = Builder {
-        note_bodies,
-        hard_error: math_error.or(note_error),
+        note_bodies: note_bodies.bodies,
+        bin_streams: note_bodies.bin_streams,
+        warnings: note_bodies.warnings,
+        hard_error: math_error.or(note_bodies.hard_error),
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots.to_vec(),
         // The preset selects the heading number ladder; no preset keeps the section ladder.
@@ -2173,15 +2175,25 @@ fn is_endnote_label(label: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
+struct CollectedNoteBodies {
+    bodies: HashMap<String, Vec<Paragraph>>,
+    hard_error: Option<String>,
+    bin_streams: Vec<BinStream>,
+    warnings: Vec<String>,
+}
+
 /// Pre-renders footnote/endnote definition (`[^N]: body`) blocks into label→body paragraphs.
 /// Pre-collection is needed because a reference (`[^N]`) can appear before its definition.
 fn collect_note_bodies(
     events: &[(Event, usize)],
     base_dir: Option<&Path>,
     roots: &[PathBuf],
-) -> (HashMap<String, Vec<Paragraph>>, Option<String>) {
+) -> CollectedNoteBodies {
     let mut map = HashMap::new();
     let mut hard_error = None;
+    let mut bin_streams = Vec::new();
+    let mut warnings = Vec::new();
+    let mut note_index = 0usize;
     let mut i = 0;
     while i < events.len() {
         let Event::Start(Tag::FootnoteDefinition(label)) = &events[i].0 else {
@@ -2205,9 +2217,11 @@ fn collect_note_bodies(
             }
             j += 1;
         }
+        note_index += 1;
         let mut sub = Builder {
             base_dir: base_dir.map(Path::to_path_buf),
             roots: roots.to_vec(),
+            image_name_prefix: Some(format!("md_note_{note_index}")),
             ..Builder::default()
         };
         for (ev, source_line) in &events[start..j] {
@@ -2219,6 +2233,8 @@ fn collect_note_bodies(
         if hard_error.is_none() {
             hard_error = sub.hard_error.take();
         }
+        bin_streams.append(&mut sub.bin_streams);
+        warnings.append(&mut sub.warnings);
         let mut body = sub.paragraphs;
         if body.is_empty() {
             body.push(note_body_para());
@@ -2233,7 +2249,12 @@ fn collect_note_bodies(
         map.insert(label.to_string(), body);
         i = j + 1;
     }
-    (map, hard_error)
+    CollectedNoteBodies {
+        bodies: map,
+        hard_error,
+        bin_streams,
+        warnings,
+    }
 }
 
 /// Gives every authored footnote/endnote its own number, the way Hancom stores it: the first body
@@ -2445,6 +2466,9 @@ struct Builder {
     source_line: Option<usize>,
     /// Sandbox roots for image containment (MCP `--root`, #56). Empty = no check.
     roots: Vec<PathBuf>,
+    /// Optional image-name namespace for footnote sub-builders. Keeps their streams unique
+    /// before the body image count is known.
+    image_name_prefix: Option<String>,
     /// First sandbox violation (image reference outside `roots`) — a hard import error that
     /// fails the report variants, never degraded to an alt-text warning (#56).
     hard_error: Option<String>,
@@ -2465,7 +2489,24 @@ struct Builder {
 }
 
 pub(crate) fn image_root_error(reference: &str, source_line: Option<usize>, cause: &str) -> String {
-    let line = source_line.map_or_else(String::new, |line| format!(" (원본 줄 {line})"));
+    image_root_error_with_line_label(reference, source_line, cause, "원본 줄")
+}
+
+pub(crate) fn html_image_root_error(
+    reference: &str,
+    source_line: Option<usize>,
+    cause: &str,
+) -> String {
+    image_root_error_with_line_label(reference, source_line, cause, "HTML 블록 시작 줄")
+}
+
+fn image_root_error_with_line_label(
+    reference: &str,
+    source_line: Option<usize>,
+    cause: &str,
+    line_label: &str,
+) -> String {
+    let line = source_line.map_or_else(String::new, |line| format!(" ({line_label} {line})"));
     format!(
         "{cause}: 이미지 참조 '{reference}'{line}. 이미지를 --root 디렉터리 아래로 옮기거나 해당 디렉터리를 --root로 추가하세요"
     )
@@ -2764,6 +2805,7 @@ impl Builder {
             roots: &self.roots,
             source_line,
             bin_seed: self.bin_streams.len(),
+            bin_name_prefix: self.image_name_prefix.as_deref(),
             // fnref markers inside the fragment reattach to the pre-collected GFM bodies (#47).
             note_bodies: Some(&self.note_bodies),
             table_placement: self.table_placement,
@@ -3075,7 +3117,10 @@ impl Builder {
         }
         let (w, h) =
             crate::image::display_size(&data, &crate::image::ImageSize::Natural, BODY_WIDTH);
-        let name = format!("md_image{}.{ext}", self.bin_streams.len() + 1);
+        let name = match &self.image_name_prefix {
+            Some(prefix) => format!("{prefix}_image{}.{ext}", self.bin_streams.len() + 1),
+            None => format!("md_image{}.{ext}", self.bin_streams.len() + 1),
+        };
         Ok((data, name, w, h))
     }
 
@@ -3990,6 +4035,85 @@ mod tests {
         assert_eq!(pic.width.0, 96 * 7200 / 96, "자연 크기(96px→7200)");
         // The alt text of a successfully embedded image is suppressed.
         assert!(!doc.plain_text().contains("대체텍스트"), "alt 억제");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 각주_이미지와_본문_이미지는_서로_다른_bin_stream을_참조한다() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hwp-md-footnote-bin-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body_path = write_png(&dir, "body.png", 1, 1);
+        let note_path = write_png(&dir, "note.png", 2, 1);
+        let body_bytes = std::fs::read(body_path).unwrap();
+        let note_bytes = std::fs::read(note_path).unwrap();
+        let roots = [dir.clone()];
+        let (doc, warnings) = from_markdown_report(
+            "본문 ![본문](body.png)[^1].\n\n[^1]: 각주 ![각주](note.png) ![누락](missing.png)\n",
+            &MarkdownImportOptions {
+                base_dir: Some(&dir),
+                roots: &roots,
+                ..Default::default()
+            },
+        )
+        .expect("in-root images import");
+
+        assert_eq!(
+            doc.bin_streams.len(),
+            2,
+            "본문과 각주 이미지가 모두 임베드됨"
+        );
+        assert_ne!(doc.bin_streams[0].name, doc.bin_streams[1].name);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("missing.png")),
+            "각주 하위 빌더의 경고가 보존됨: {warnings:?}"
+        );
+        let body_picture = doc.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Picture(picture) => Some(picture),
+                _ => None,
+            })
+            .expect("본문 Picture");
+        let note_picture = doc.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(generic) if generic.ctrl_id == *b"fn  " => generic
+                    .paragraph_lists
+                    .iter()
+                    .flat_map(|list| &list.paragraphs)
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|nested| match nested {
+                        Control::Picture(picture) => Some(picture),
+                        _ => None,
+                    }),
+                _ => None,
+            })
+            .expect("각주 Picture");
+
+        assert_eq!(
+            doc.resolve_bin(&body_picture.bin_ref),
+            Some(body_bytes.as_slice())
+        );
+        assert_eq!(
+            doc.resolve_bin(&note_picture.bin_ref),
+            Some(note_bytes.as_slice())
+        );
+        assert_ne!(
+            doc.resolve_bin(&body_picture.bin_ref),
+            doc.resolve_bin(&note_picture.bin_ref),
+            "각주 gso가 본문 이미지와 다른 BinStream을 참조함"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

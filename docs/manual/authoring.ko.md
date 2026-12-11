@@ -136,7 +136,7 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 이미지 참조와 가능한 경우 원본 줄 번호, 이미지를 루트 아래로 옮기거나 해당 디렉터리를 `--root`에
 추가하라는 안내가 나온다. 이 옵션은 이미지 경로에만 적용하며 template, map, manuscript 경로는 호출자가
 선택한다. `--root`가 없으면 기존 이미지 로딩 동작을 유지한다. `--report`와 함께 루트를 지정하면 정규화된
-경로가 선택 항목인 `image_roots`에 기록된다. 각주 안 이미지도 검사하며, 상대 경로는 본문 이미지처럼
+경로가 선택 항목인 `image_roots`에 기록된다. 각주 안 이미지도 검사해 임베드하며, 상대 경로는 본문 이미지처럼
 원고 디렉터리를 기준으로 해석한다.
 
 ```markdown

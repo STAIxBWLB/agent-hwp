@@ -149,8 +149,8 @@ before output is written. The error names the reference and source line when ava
 you to move the image under a root or add its directory with `--root`. The flag binds image paths
 only; template, map and manuscript paths remain caller-selected. Without `--root`, image loading
 keeps its existing behavior. With `--report`, a supplied root appears as a canonical path in the
-optional `image_roots` field. Footnote images are checked too, and their relative paths resolve
-from the manuscript directory like body images.
+optional `image_roots` field. Footnote images are checked and embedded too, and their relative
+paths resolve from the manuscript directory like body images.
 
 ```markdown
 # Method {#sec:method}
