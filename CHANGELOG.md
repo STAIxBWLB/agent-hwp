@@ -74,7 +74,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   short author names as author-year citations, list all names through et_al_after, and add et al.
   only past the cutoff. BibTeX year, month, day, and date text is validated against the parser's
   component slices before conversion, rejecting malformed values with the entry and field in the
-  error
+  error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded
+  values for reserved title-layout markers, and ordinary bracket text before a supported citation
+  group no longer triggers an unsupported-form error
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

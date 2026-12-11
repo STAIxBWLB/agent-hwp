@@ -277,6 +277,11 @@ pub fn parse_bibliography(
                 serde_json::from_str(input).map_err(|error| BibliographyError::CslJsonParse {
                     detail: error.to_string(),
                 })?;
+            if csl_json_values_contain_formatting_marker(&root) {
+                return Err(BibliographyError::ReservedFormattingMarker {
+                    marker: TITLE_EN_LINE_MARKER,
+                });
+            }
             validate_raw_csl_dates(&root)?;
             let values = match root {
                 serde_json::Value::Array(items) => items,
@@ -304,6 +309,19 @@ pub fn parse_bibliography(
         }
     }
     Ok(entries)
+}
+
+fn csl_json_values_contain_formatting_marker(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains(TITLE_EN_LINE_MARKER),
+        serde_json::Value::Array(values) => {
+            values.iter().any(csl_json_values_contain_formatting_marker)
+        }
+        serde_json::Value::Object(fields) => fields
+            .values()
+            .any(csl_json_values_contain_formatting_marker),
+        _ => false,
+    }
 }
 
 fn validate_raw_bibtex_dates(bibliography: &BibLatexBibliography) -> Result<(), BibliographyError> {
@@ -1413,7 +1431,12 @@ fn first_citation_key_in_rejected_group(
         let source_offset = block_range.start + cursor;
         let escaped = is_backslash_escaped(markdown, source_offset);
         match bytes[cursor] {
-            b'[' if !escaped => depth += 1,
+            b'[' if !escaped => {
+                if depth == 0 && closed_opening_before_citation {
+                    return None;
+                }
+                depth += 1;
+            }
             b']' if !escaped => {
                 if depth > 0 {
                     depth -= 1;
@@ -1832,15 +1855,17 @@ fn numeric_narrative_author(
     line: usize,
 ) -> Result<String, BibliographyError> {
     let use_english = uses_english_translation(record, options);
+    let adapted = (!use_english && options.korean_rule == KoreanReferenceRule::RomanizedAuthor)
+        .then(|| adapted_entry(record, options, line))
+        .transpose()?;
+    let citation_entry = adapted.as_ref().unwrap_or(&record.engine_entry);
     let people = if use_english && !record.author_en.is_empty() {
         record.author_en.as_slice()
     } else if use_english
-        && (record
-            .engine_entry
+        && (citation_entry
             .authors()
             .is_some_and(|authors| !authors.is_empty())
-            || record
-                .engine_entry
+            || citation_entry
                 .editors()
                 .is_some_and(|editors| !editors.is_empty()))
     {
@@ -1851,14 +1876,12 @@ fn numeric_narrative_author(
         });
     } else if use_english {
         return required_english(record, "title_en", record.title_en.as_deref(), line);
-    } else if let Some(authors) = record
-        .engine_entry
+    } else if let Some(authors) = citation_entry
         .authors()
         .filter(|authors| !authors.is_empty())
     {
         authors
-    } else if let Some(editors) = record
-        .engine_entry
+    } else if let Some(editors) = citation_entry
         .editors()
         .filter(|editors| !editors.is_empty())
     {
@@ -2586,6 +2609,21 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn escaped_csl_json_title_marker_is_rejected_after_decoding() {
+        let escaped_marker = TITLE_EN_LINE_MARKER.replacen('_', r"\u005f", 1);
+        let csl_json =
+            format!(r#"[{{"id":"marker","type":"article-journal","title":"{escaped_marker}"}}]"#);
+        let result = parse_bibliography(&csl_json, BibliographyFormat::CslJson);
+        assert!(
+            matches!(
+                result,
+                Err(BibliographyError::ReservedFormattingMarker { .. })
+            ),
+            "a decoded CSL-JSON field cannot collide with the title-layout marker: {result:?}"
+        );
     }
 
     #[test]

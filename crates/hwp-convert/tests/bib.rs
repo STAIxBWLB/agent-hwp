@@ -408,6 +408,23 @@ fn mixed_prefix_citation_group_reports_the_first_key_and_line() {
 }
 
 #[test]
+fn ordinary_brackets_before_a_citation_group_do_not_invalidate_it() {
+    let result = resolve_citations(
+        "[note] [@en]",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    );
+    assert!(
+        result.is_ok(),
+        "ordinary bracket text before a valid citation group must not be rejected: {result:?}"
+    );
+    let resolved = result.unwrap();
+    assert_eq!(resolved.used_keys, ["en"]);
+    assert_eq!(resolved.markdown, "[note] \\[1\\]");
+}
+
+#[test]
 fn malformed_nested_bracketed_citations_are_rejected_without_blocking_links() {
     let entries = sample_entries();
     let malformed = ["[see [note] @en]", "[see \\] @en]", "[see *a]* @en]"].map(|source| {
@@ -869,6 +886,28 @@ fn numeric_narrative_citations_list_authors_like_author_year_and_apply_cutoff() 
     assert!(result.markdown.contains("Foster"), "{}", result.markdown);
     assert!(result.markdown.contains("et al"), "{}", result.markdown);
     assert!(!result.markdown.contains("Gray"), "{}", result.markdown);
+}
+
+#[test]
+fn numeric_narrative_citations_use_romanized_authors() {
+    let bibliography = parse_bibliography(
+        "@article{ko,\n  author={홍길동 and 김철수},\n  title={한국어 제목},\n  title_en={Korean Title},\n  journal={한국 학술지},\n  container_en={Korean Journal},\n  language={ko},\n  year={2024},\n  author_roman={Hong Gil-dong and Kim Cheol-su}\n}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        korean_rule: KoreanReferenceRule::RomanizedAuthor,
+        ..BibliographyOptions::default()
+    };
+    let result = resolve_citations("Prior work by @ko.", &bibliography, &options, 0).unwrap();
+
+    assert!(
+        result
+            .markdown
+            .contains(r"Hong Gil\-dong \[홍길동\]\, Kim Cheol\-su \[김철수\]"),
+        "numeric narrative citations must use the RomanizedAuthor adaptation: {}",
+        result.markdown
+    );
 }
 
 #[test]
