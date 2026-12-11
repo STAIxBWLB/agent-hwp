@@ -441,6 +441,47 @@ fn escaped_opening_bracket_after_ordinary_bracket_keeps_narrative_citation() {
 }
 
 #[test]
+fn narrative_citation_after_double_underscore_opener_resolves() {
+    let resolved = resolve_citations(
+        "__@en__",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    )
+    .unwrap();
+
+    assert_eq!(resolved.used_keys, ["en"]);
+    assert!(
+        resolved.markdown.starts_with("__Adams") && resolved.markdown.ends_with("__"),
+        "citation should resolve while keeping strong emphasis delimiters: {}",
+        resolved.markdown
+    );
+}
+
+#[test]
+fn narrative_citation_with_text_inside_strikethrough_resolves() {
+    let resolved = resolve_citations(
+        "~~@en reports~~",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    )
+    .unwrap();
+
+    assert_eq!(resolved.used_keys, ["en"]);
+    assert!(
+        resolved.markdown.starts_with("~~Adams") && resolved.markdown.ends_with(" reports~~"),
+        "citation should resolve without consuming trailing prose or delimiters: {}",
+        resolved.markdown
+    );
+}
+
+#[test]
+fn unsupported_bracketed_citation_inside_emphasis_reports_key_and_line() {
+    assert_unsupported_bracketed_citation("[see __@en__]", 0, "en", 1);
+}
+
+#[test]
 fn malformed_nested_bracketed_citations_are_rejected_without_blocking_links() {
     let entries = sample_entries();
     let malformed = ["[see [note] @en]", "[see \\] @en]", "[see *a]* @en]"].map(|source| {

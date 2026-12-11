@@ -73,8 +73,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   are rejected instead of allowing a narrative rewrite. Numeric narrative citations use the same
   short author names as author-year citations, list all names through et_al_after, and add et al.
   only past the cutoff. CSL non-dropping particles remain part of short citation names, while
-  dropping particles remain in their separate prefix. Narrative citations also resolve inside
-  strikethrough delimiters.
+  dropping particles remain in their separate prefix. Narrative citations inside paired underscore
+  and strikethrough delimiters resolve even when prose follows the cited key; unsupported
+  bracketed forms containing citations still report the key and line.
   BibTeX year, month, day, and date text is validated against the parser's
   component slices before conversion, rejecting malformed values with the entry and field in the
   error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded

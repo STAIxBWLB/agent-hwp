@@ -1583,9 +1583,8 @@ fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
     let (end, key) = parse_citation_key(text, start)?;
     let previous = text[..start].chars().next_back();
-    let follows_strikethrough_opener =
-        text[..start].ends_with("~~") && text[end..].starts_with("~~");
-    if !follows_strikethrough_opener
+    let follows_markdown_opener = citation_follows_markdown_delimiter(text, start, end);
+    if !follows_markdown_opener
         && previous.is_some_and(|character| {
             character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
         })
@@ -1593,6 +1592,43 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
         return None;
     }
     Some((end, key))
+}
+
+fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
+    for delimiter in ["__", "_", "~~"] {
+        let Some(opening_start) = start.checked_sub(delimiter.len()) else {
+            continue;
+        };
+        if text.get(opening_start..start) != Some(delimiter)
+            || is_backslash_escaped(text, opening_start)
+        {
+            continue;
+        }
+
+        let marker = delimiter.as_bytes()[0];
+        if opening_start > 0 && text.as_bytes()[opening_start - 1] == marker {
+            continue;
+        }
+        if marker == b'_'
+            && text[..opening_start]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_')
+        {
+            continue;
+        }
+
+        let has_closing_delimiter = text[end..].match_indices(delimiter).any(|(relative, _)| {
+            let closing_start = end + relative;
+            let closing_end = closing_start + delimiter.len();
+            !is_backslash_escaped(text, closing_start)
+                && text.as_bytes().get(closing_end) != Some(&marker)
+        });
+        if has_closing_delimiter {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
@@ -2540,6 +2576,22 @@ mod tests {
         let result = result.unwrap();
         assert_eq!(result.markdown, source);
         assert!(result.used_keys.is_empty());
+    }
+
+    #[test]
+    fn narrative_key_after_double_underscore_opener_is_accepted() {
+        assert_eq!(
+            parse_narrative_citation("__@en__", 2),
+            Some((5, "en".to_owned()))
+        );
+    }
+
+    #[test]
+    fn narrative_key_inside_strikethrough_with_following_prose_is_accepted() {
+        assert_eq!(
+            parse_narrative_citation("~~@en reports~~", 2),
+            Some((5, "en".to_owned()))
+        );
     }
 
     #[test]
