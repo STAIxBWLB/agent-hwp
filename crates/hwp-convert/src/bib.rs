@@ -292,16 +292,6 @@ pub fn parse_bibliography(
 }
 
 fn validate_raw_csl_dates(root: &serde_json::Value) -> Result<(), BibliographyError> {
-    const DATE_FIELDS: &[&str] = &[
-        "accessed",
-        "available-date",
-        "collection-date",
-        "event-date",
-        "issued",
-        "original-date",
-        "submitted",
-        "updated",
-    ];
     let values: &[serde_json::Value] = match root {
         serde_json::Value::Array(items) => items,
         serde_json::Value::Object(_) => std::slice::from_ref(root),
@@ -312,12 +302,11 @@ fn validate_raw_csl_dates(root: &serde_json::Value) -> Result<(), BibliographyEr
             .get("id")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        for field in DATE_FIELDS {
-            let Some(raw) = item
-                .get(*field)
-                .and_then(|value| value.get("raw"))
-                .and_then(serde_json::Value::as_str)
-            else {
+        let Some(fields) = item.as_object() else {
+            continue;
+        };
+        for (field, value) in fields {
+            let Some(raw) = value.get("raw").and_then(serde_json::Value::as_str) else {
                 continue;
             };
             validate_raw_csl_date(raw).map_err(|detail| BibliographyError::InvalidEntry {
@@ -1127,6 +1116,20 @@ fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
     let mut at_line_start = false;
     while let Some(byte) = bytes.get(cursor) {
         match byte {
+            b'\\'
+                if bytes
+                    .get(cursor + 1)
+                    .is_some_and(|byte| matches!(*byte, b'\n' | b'\r')) =>
+            {
+                cursor += 1;
+                if bytes.get(cursor) == Some(&b'\r') {
+                    cursor += 1;
+                }
+                if bytes.get(cursor) == Some(&b'\n') {
+                    cursor += 1;
+                }
+                at_line_start = true;
+            }
             b'\n' | b'\r' => {
                 at_line_start = true;
                 cursor += 1;
@@ -1152,7 +1155,7 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
         cursor += 1;
     }
     let mut end = cursor;
-    while end > start + 1 && bytes[end - 1] == b'.' {
+    while end > start + 1 && bytes[end - 1].is_ascii_punctuation() && is_key_byte(bytes[end - 1]) {
         end -= 1;
     }
     if end == start + 1 {
@@ -1402,6 +1405,10 @@ fn numeric_narrative_author(
         }
     } else if let Some(first) = record.authors.first() {
         (first.clone(), record.authors.len())
+    } else if let Some(editors) = record.engine_entry.editors()
+        && let Some(first) = editors.first()
+    {
+        (person_display_name(first), editors.len())
     } else {
         (record.title.clone(), 0)
     };
@@ -1630,6 +1637,8 @@ fn style_xml(options: &BibliographyOptions) -> String {
     } else {
         ""
     };
+    let publication_metadata =
+        "<text variable=\"publisher\"/><text variable=\"edition\"/><text variable=\"URL\"/>";
     let citation_delimiter = match options.style {
         CitationStyle::Numeric => ", ",
         CitationStyle::AuthorYear => "; ",
@@ -1664,10 +1673,10 @@ fn style_xml(options: &BibliographyOptions) -> String {
         "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}</title><id>https://hwp-cli.staix.net/styles/{format}</id><link href=\"https://hwp-cli.staix.net/styles/{format}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
         match options.style {
             CitationStyle::Numeric => format!(
-                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
+                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}{publication_metadata}</group>"
             ),
             CitationStyle::AuthorYear => format!(
-                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
+                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}{publication_metadata}</group>"
             ),
         }
     )

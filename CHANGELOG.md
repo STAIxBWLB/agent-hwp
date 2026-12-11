@@ -60,7 +60,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   punctuation before import. The romanized-author rule requires one `author_roman` name per Korean
   author. Undefined keys in multi-line citation groups report each key's source line, and
   translated-at-end numeric narrative citations use English sidecar authors, including entries
-  without a Korean author list
+  without a Korean author list. Editor-only numeric citations use editor names, unbraced narrative
+  citations leave trailing punctuation in the text, and references retain publisher, edition and
+  URL metadata for books, reports, theses and webpages. Citation groups accept backslash hard
+  breaks, and malformed raw dates are validated in every CSL-JSON field
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

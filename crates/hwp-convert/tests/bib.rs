@@ -331,7 +331,7 @@ fn multiline_citation_groups_remain_one_group_across_soft_and_hard_breaks() {
     )
     .unwrap();
     let options = BibliographyOptions::default();
-    let cases = ["[@a;\n@b]", "[@a;  \n@b]"];
+    let cases = ["[@a;\n@b]", "[@a;  \n@b]", "[@a;\\\n@b]"];
     let results = cases
         .iter()
         .map(|source| {
@@ -377,6 +377,7 @@ fn multiline_citation_groups_remain_one_group_inside_quotes_and_list_items() {
     let options = BibliographyOptions::default();
     let cases = [
         ("> See [@a;\n> @b].", "> See \\[1\\, 2\\]."),
+        ("> See [@a;\\\n> @b].", "> See \\[1\\, 2\\]."),
         ("> > See [@a;\n> > @b].", "> > See \\[1\\, 2\\]."),
         ("- See [@a;\n  @b].", "- See \\[1\\, 2\\]."),
     ];
@@ -515,4 +516,149 @@ fn author_year_suffix_order_follows_reversed_first_citation_order() {
     assert!(resolved.references[0].text.contains("2024a"));
     assert_eq!(resolved.references[1].key, "alpha");
     assert!(resolved.references[1].text.contains("2024b"));
+}
+
+#[test]
+fn non_article_references_keep_publisher_edition_and_url_for_both_styles() {
+    let json = serde_json::json!([
+        {
+            "id": "book",
+            "type": "book",
+            "title": "Book title",
+            "author": [{"family": "Book", "given": "Amy"}],
+            "publisher": "Book Press",
+            "edition": "third edition",
+            "issued": {"date-parts": [[2020]]}
+        },
+        {
+            "id": "report",
+            "type": "report",
+            "title": "Report title",
+            "author": [{"family": "Report", "given": "Ruth"}],
+            "publisher": "Report Institute",
+            "edition": "report edition",
+            "issued": {"date-parts": [[2021]]}
+        },
+        {
+            "id": "thesis",
+            "type": "thesis",
+            "title": "Thesis title",
+            "author": [{"family": "Thesis", "given": "Ivy"}],
+            "publisher": "Graduate University",
+            "issued": {"date-parts": [[2022]]}
+        },
+        {
+            "id": "webpage",
+            "type": "webpage",
+            "title": "Web page title",
+            "author": [{"family": "Web", "given": "Wes"}],
+            "URL": "https://example.com/research",
+            "issued": {"date-parts": [[2023]]}
+        }
+    ])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let expected = [
+        ("book", "Book Press"),
+        ("book", "third edition"),
+        ("report", "Report Institute"),
+        ("report", "report edition"),
+        ("thesis", "Graduate University"),
+        ("webpage", "https://example.com/research"),
+    ];
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let references = render_references(
+            &entries,
+            &[
+                "book".into(),
+                "report".into(),
+                "thesis".into(),
+                "webpage".into(),
+            ],
+            &options,
+        )
+        .unwrap();
+        for (key, metadata) in expected {
+            let reference = references
+                .iter()
+                .find(|reference| reference.key == key)
+                .unwrap();
+            assert!(
+                reference.text.contains(metadata),
+                "{style:?}/{key} lost {metadata:?}: {}",
+                reference.text
+            );
+        }
+    }
+}
+
+#[test]
+fn numeric_narrative_citations_use_editors_for_editor_only_entries() {
+    let json = serde_json::json!([{
+        "id": "edited-volume",
+        "type": "book",
+        "title": "Collected Essays",
+        "editor": [
+            {"family": "Adams", "given": "Amy"},
+            {"family": "Baker", "given": "Bob"}
+        ],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let resolved = resolve_citations(
+        "Earlier @edited-volume.",
+        &entries,
+        &BibliographyOptions::default(),
+        0,
+    )
+    .unwrap();
+
+    assert!(
+        resolved.markdown.contains("Amy Adams"),
+        "numeric narrative citations should use the editor list: {}",
+        resolved.markdown
+    );
+    assert!(!resolved.markdown.contains("Collected Essays"));
+}
+
+#[test]
+fn narrative_citations_leave_trailing_key_punctuation_in_the_text() {
+    let entries = sample_entries();
+    for punctuation in ['?', ':', '/'] {
+        let source = format!("Prior work @en{punctuation}");
+        let result = resolve_citations(&source, &entries, &BibliographyOptions::default(), 0);
+        assert!(
+            result.is_ok(),
+            "trailing punctuation {punctuation:?} should stay outside the citation key: {result:?}"
+        );
+        let resolved = result.unwrap();
+        assert_eq!(resolved.used_keys, ["en"]);
+        assert!(
+            resolved.markdown.ends_with(punctuation),
+            "trailing punctuation {punctuation:?} was consumed: {}",
+            resolved.markdown
+        );
+    }
+}
+
+#[test]
+fn malformed_raw_csl_dates_in_other_fields_return_controlled_errors() {
+    let json = r#"[{"id":"malformed-note-date","type":"article-journal","title":"A title","note":{"raw":"2024-00"}}]"#;
+    let parsed = std::panic::catch_unwind(|| parse_bibliography(json, BibliographyFormat::CslJson));
+
+    assert!(parsed.is_ok(), "a malformed raw date in `note` panicked");
+    assert!(
+        matches!(
+            parsed.unwrap(),
+            Err(hwp_convert::bib::BibliographyError::InvalidEntry { key, detail })
+                if key == "malformed-note-date" && detail.contains("note")
+        ),
+        "a malformed raw date in `note` should return a controlled field-specific error"
+    );
 }
