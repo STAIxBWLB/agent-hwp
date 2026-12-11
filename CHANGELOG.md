@@ -63,7 +63,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   without a Korean author list. Editor-only numeric citations use editor names, unbraced narrative
   citations leave trailing punctuation in the text, and references retain publisher, edition and
   URL metadata for books, reports, theses and webpages. Citation groups accept backslash hard
-  breaks, and malformed raw dates are validated in every CSL-JSON field
+  breaks, and malformed raw dates are validated in every CSL-JSON field. Translated editor-only
+  entries require and use `author_en`, and citation keys cannot end with ASCII punctuation
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

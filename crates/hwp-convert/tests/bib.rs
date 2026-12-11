@@ -662,3 +662,117 @@ fn malformed_raw_csl_dates_in_other_fields_return_controlled_errors() {
         "a malformed raw date in `note` should return a controlled field-specific error"
     );
 }
+
+#[test]
+fn translated_editor_only_entries_use_english_editor_names() {
+    let json = serde_json::json!([{
+        "id": "editor-only",
+        "type": "book",
+        "title": "한국어 책",
+        "title_en": "English book",
+        "language": "ko",
+        "editor": [{"literal": "홍길동 편집자"}],
+        "author_en": [{"literal": "Hong Editor"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        for options in [
+            BibliographyOptions {
+                style,
+                english_only: true,
+                ..BibliographyOptions::default()
+            },
+            BibliographyOptions {
+                style,
+                korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+                ..BibliographyOptions::default()
+            },
+        ] {
+            let resolved = resolve_citations("Earlier @editor-only.", &entries, &options, 0)
+                .expect("translated editor-only citation should resolve");
+            assert!(
+                resolved.markdown.contains("Hong Editor"),
+                "translated {style:?} citation should use author_en for the editor: {}",
+                resolved.markdown
+            );
+            assert!(!resolved.markdown.contains("홍길동 편집자"));
+            let reference = resolved
+                .references
+                .iter()
+                .find(|reference| reference.key == "editor-only")
+                .unwrap();
+            assert!(
+                reference.text.contains("Hong Editor"),
+                "translated {style:?} reference should use author_en for the editor: {}",
+                reference.text
+            );
+            assert!(!reference.text.contains("홍길동 편집자"));
+        }
+    }
+}
+
+#[test]
+fn translated_editor_only_entries_require_author_en() {
+    let json = serde_json::json!([{
+        "id": "editor-only",
+        "type": "book",
+        "title": "한국어 책",
+        "title_en": "English book",
+        "language": "ko",
+        "editor": [{"literal": "홍길동 편집자"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        for options in [
+            BibliographyOptions {
+                style,
+                english_only: true,
+                ..BibliographyOptions::default()
+            },
+            BibliographyOptions {
+                style,
+                korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+                ..BibliographyOptions::default()
+            },
+        ] {
+            assert!(
+                matches!(
+                    resolve_citations("Earlier @editor-only.", &entries, &options, 0),
+                    Err(hwp_convert::bib::BibliographyError::MissingEnglishField {
+                        key,
+                        field: "author_en"
+                    }) if key == "editor-only"
+                ),
+                "{style:?} translated editor-only entries require `author_en`"
+            );
+        }
+    }
+}
+
+#[test]
+fn citation_keys_cannot_end_with_ascii_key_punctuation() {
+    for key in [
+        "key_", "key-", "key:", "key/", "key#", "key%", "key+", "key?", "key&", "key~",
+    ] {
+        let json = serde_json::json!([{
+            "id": key,
+            "type": "article-journal",
+            "title": "A title"
+        }])
+        .to_string();
+        assert!(
+            matches!(
+                parse_bibliography(&json, BibliographyFormat::CslJson),
+                Err(hwp_convert::bib::BibliographyError::UnsupportedCitationKey { key: found })
+                    if found == key
+            ),
+            "terminal punctuation should be rejected for key {key:?}"
+        );
+    }
+}

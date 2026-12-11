@@ -138,7 +138,7 @@ pub enum BibliographyError {
     )]
     MissingId { key: String },
     #[error(
-        "bibliography citation key `{key}` is empty, ends with a period, or contains unsupported characters. Use a nonempty key without whitespace, `]`, or `;`; non-ASCII characters and ASCII letters, digits, `_`, `-`, `:`, `.`, `/`, `#`, `%`, `+`, `?`, `&`, or `~` are supported, then retry"
+        "bibliography citation key `{key}` is empty, ends with ASCII punctuation, or contains unsupported characters. Use a nonempty key without whitespace, `]`, or `;`; non-ASCII characters and ASCII letters, digits, `_`, `-`, `:`, `.`, `/`, `#`, `%`, `+`, `?`, `&`, or `~` are supported internally, then retry"
     )]
     UnsupportedCitationKey { key: String },
     #[error(
@@ -388,7 +388,10 @@ fn validate_citation_key(key: &str) -> Result<(), BibliographyError> {
         });
     }
     if key.is_empty()
-        || key.ends_with('.')
+        || key
+            .bytes()
+            .last()
+            .is_some_and(|byte| byte.is_ascii_punctuation() && is_key_byte(byte))
         || !key.chars().all(|character| {
             character.is_alphanumeric()
                 || (!character.is_ascii()
@@ -1399,6 +1402,16 @@ fn numeric_narrative_author(
     let (first, count) = if uses_english_translation(record, options) {
         if let Some(first) = record.author_en.first() {
             (person_display_name(first), record.author_en.len())
+        } else if record
+            .engine_entry
+            .editors()
+            .is_some_and(|editors| !editors.is_empty())
+            || !record.authors.is_empty()
+        {
+            return Err(BibliographyError::MissingEnglishField {
+                key: record.key.clone(),
+                field: "author_en",
+            });
         } else {
             let title = required_english(record, "title_en", record.title_en.as_deref())?;
             (title, 0)
@@ -1529,8 +1542,16 @@ fn adapted_entry(
             entry.set_parents(parents);
         }
         if !record.author_en.is_empty() {
-            entry.set_authors(record.author_en.clone());
-        } else if !record.authors.is_empty() {
+            if record.authors.is_empty()
+                && entry.editors().is_some_and(|editors| !editors.is_empty())
+            {
+                entry.set_editors(record.author_en.clone());
+            } else {
+                entry.set_authors(record.author_en.clone());
+            }
+        } else if !record.authors.is_empty()
+            || entry.editors().is_some_and(|editors| !editors.is_empty())
+        {
             return Err(BibliographyError::MissingEnglishField {
                 key: record.key.clone(),
                 field: "author_en",
