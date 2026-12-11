@@ -1049,6 +1049,9 @@ pub enum PaperCmd {
         /// Math syntax in manuscript equations; without this flag dollar-delimited text stays literal
         #[arg(long, value_enum)]
         math: Option<MathDialectArg>,
+        /// Restrict referenced images to this directory (repeatable; images outside all roots fail)
+        #[arg(long, value_name = "dir")]
+        root: Vec<PathBuf>,
         /// Publish the built manuscript
         #[arg(short, long, value_name = "out")]
         output: PathBuf,

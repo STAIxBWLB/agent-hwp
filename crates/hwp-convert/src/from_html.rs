@@ -39,9 +39,13 @@ pub struct HtmlImportOptions<'a> {
     /// `MarkdownImportOptions::roots`: empty disables the check; with roots set, an image
     /// resolving outside every root is a hard error that fails the import.
     pub roots: &'a [PathBuf],
+    /// Source line of the containing Markdown HTML block, when available.
+    pub(crate) source_line: Option<usize>,
     /// Seed for embedded image bin names — prevents name collisions when combining multiple
     /// fragments into one document.
     pub(crate) bin_seed: usize,
+    /// Optional namespace for image names when a fragment belongs to a Markdown footnote.
+    pub(crate) bin_name_prefix: Option<&'a str>,
     /// Pre-collected GFM footnote/endnote definition bodies (label → paragraphs). On the
     /// md-mixed path, fnref markers inside fragments are reattached to these as real
     /// footnote anchors (#47). None (standalone HTML) keeps the plain-text marker behavior.
@@ -187,9 +191,11 @@ pub(crate) fn parse_fragment(
         bullet_chars: Vec::new(),
         bin_streams: Vec::new(),
         bin_seed: opts.bin_seed + opts.image_name_seed,
+        bin_name_prefix: opts.bin_name_prefix,
         keep_blank: opts.keep_blank_paragraphs,
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots,
+        source_line: opts.source_line,
         sandbox_error: None,
         list_error: None,
         note_bodies: opts.note_bodies,
@@ -285,11 +291,13 @@ struct Parser<'a> {
     bullet_chars: Vec<char>,
     bin_streams: Vec<BinStream>,
     bin_seed: usize,
+    bin_name_prefix: Option<&'a str>,
     /// [`HtmlImportOptions::keep_blank_paragraphs`].
     keep_blank: bool,
     base_dir: Option<PathBuf>,
     /// Sandbox roots for image containment (MCP `--root`, #56). Empty = no check.
     roots: &'a [PathBuf],
+    source_line: Option<usize>,
     /// Set when the parse aborts on a sandbox violation — parse_fragment re-labels the error
     /// as FragmentError::Sandbox so the md-mixed path keeps it a hard error (#56).
     sandbox_error: Option<String>,
@@ -891,14 +899,20 @@ impl Parser<'_> {
             // opened file handle and the bytes are read from that same handle, so a swapped
             // symlink cannot smuggle outside bytes in. A violation is a hard error that fails
             // the import — recorded so parse_fragment can label it FragmentError::Sandbox.
-            // The message is deliberately generic (no resolved path, no src).
+            // The shared error includes the authored src and labels this as the HTML block's
+            // starting line; the fragment parser cannot locate an individual tag line.
             let soft_open =
                 |e: std::io::Error| format!("이미지 읽기 실패 {}: {e}", resolved.display());
             let mut file =
                 match crate::image::open_image_under_roots(&resolved, self.roots, soft_open) {
                     Ok(file) => file,
                     Err(crate::image::ImageOpenError::Soft(message)) => return Err(message),
-                    Err(crate::image::ImageOpenError::Hard(message)) => {
+                    Err(crate::image::ImageOpenError::Hard(cause)) => {
+                        let message = crate::from_markdown::html_image_root_error(
+                            &src,
+                            self.source_line,
+                            &cause,
+                        );
                         self.sandbox_error = Some(message.clone());
                         return Err(message);
                     }
@@ -962,10 +976,11 @@ impl Parser<'_> {
                 (data, ext, w, h)
             }
         };
-        let name = format!(
-            "html_image{}.{ext}",
-            self.bin_seed + self.bin_streams.len() + 1
-        );
+        let index = self.bin_seed + self.bin_streams.len() + 1;
+        let name = match self.bin_name_prefix {
+            Some(prefix) => format!("{prefix}_html_image{index}.{ext}"),
+            None => format!("html_image{index}.{ext}"),
+        };
         let ctx = self.ctx();
         let idx = ctx.controls.len() as u32;
         ctx.controls.push(Control::Picture(Picture {
@@ -1760,6 +1775,20 @@ mod tests {
         )
         .expect_err("'../' 탈출은 하드 에러");
         assert!(err.contains("샌드박스"), "{err}");
+
+        // A Markdown HTML fragment can span lines; the available location is its block start.
+        let err = from_html_with(
+            "<p>\n  <img src=\"../../outside/out.png\"/>\n</p>",
+            &HtmlImportOptions {
+                base_dir: Some(&sub),
+                roots: &roots,
+                source_line: Some(12),
+                ..Default::default()
+            },
+        )
+        .expect_err("an outside-root image inside a multiline HTML block is refused");
+        assert!(err.contains("HTML 블록 시작 줄 12"), "{err}");
+        assert!(err.contains("--root"), "{err}");
 
         // Empty roots: previous behavior — the absolute outside path still loads.
         let doc = from_html_with(
