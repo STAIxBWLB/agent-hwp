@@ -22,7 +22,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 - `hwp-convert` exposes BibTeX and CSL-JSON parsing, Pandoc citation resolution, and numeric or
-  author-year reference formatting, including Korean bilingual rules
+  author-year reference formatting, including Korean bilingual rules. Each manuscript's citations
+  and references are rendered by one Hayagriva driver, so CSL year-suffix disambiguation stays
+  consistent between citations and the reference list
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - v2.7.0 adds repeatable `ahwp paper build --root <dir>` to bind manuscript image references to
   canonical directories. Outside-root references, including symlink escapes, fail before output
@@ -50,11 +52,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Bibliography parsing accepts Unicode, slash-containing, and tilde-containing keys; it gives a
   key-specific rename error for `$`, `<`, and `>` because Markdown reads them as math or inline
   HTML. Citation parsing follows the importer's Markdown extensions while preserving tilde keys,
-  and leaves explicit link and image labels unchanged. CSL-JSON dates retain their parsed month
-  and day. It parses BibTeX sidecar name lists, applies author-year name cutoffs, compares complete
-  author names before year, and escapes Markdown reference markers. English-only body citations use
-  the `author_en` sidecar and report it when missing; the romanized-author rule requires one
-  `author_roman` name per Korean author
+  joins soft and hard paragraph breaks when scanning grouped citations, and leaves explicit link and
+  image labels unchanged. CSL-JSON dates retain their parsed month and day. English-only rendering
+  preserves parsed `author_en` name records, including sidecar-only authors and literal organization
+  names. All generated citation and reference Markdown escapes ASCII punctuation before import. The
+  romanized-author rule requires one `author_roman` name per Korean author
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

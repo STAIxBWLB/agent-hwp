@@ -2,6 +2,7 @@ use hwp_convert::bib::{
     BibliographyFormat, BibliographyOptions, CitationStyle, KoreanReferenceRule,
     parse_bibliography, render_references, resolve_citations,
 };
+use hwp_convert::from_markdown::{MarkdownImportOptions, from_markdown_report_with_math};
 
 fn sample_entries() -> std::collections::BTreeMap<String, hwp_convert::bib::BibliographyEntry> {
     parse_bibliography(
@@ -52,8 +53,8 @@ fn both_citation_families_render_all_five_korean_forms() {
             ),
             (
                 KoreanReferenceRule::TranslatedAtEnd,
-                "[1] Hong Gil-dong. 2024. Korean Title. Korean Journal (in Korean)",
-                "Hong Gil-dong. 2024. Korean Title. Korean Journal",
+                "[1] Gil-dong, H. 2024. Korean Title. Korean Journal (in Korean)",
+                "Gil-dong, H. 2024. Korean Title. Korean Journal",
             ),
         ] {
             let options = BibliographyOptions {
@@ -78,7 +79,7 @@ fn both_citation_families_render_all_five_korean_forms() {
                 ],
                 (CitationStyle::Numeric, true) => vec![
                     "[2] Adams, A., Baker, B. 2023. English Article. Journal",
-                    "[1] Hong Gil-dong. 2024. Korean Title. Korean Journal (in Korean)",
+                    "[1] Gil-dong, H. 2024. Korean Title. Korean Journal (in Korean)",
                 ],
                 (CitationStyle::AuthorYear, false) => vec![
                     author_year_korean,
@@ -86,7 +87,7 @@ fn both_citation_families_render_all_five_korean_forms() {
                 ],
                 (CitationStyle::AuthorYear, true) => vec![
                     "Adams, A., Baker, B. 2023. English Article. Journal",
-                    "Hong Gil-dong. 2024. Korean Title. Korean Journal",
+                    "Gil-dong, H. 2024. Korean Title. Korean Journal",
                 ],
             };
             assert_eq!(
@@ -161,7 +162,7 @@ fn english_only_uses_translated_fields_without_the_korean_suffix() {
     let references = render_references(&entries, &["ko".into()], &options).unwrap();
     assert!(references[0].text.contains("Korean Title"));
     assert!(references[0].text.contains("Korean Journal"));
-    assert!(references[0].text.contains("Hong Gil-dong"));
+    assert!(references[0].text.contains("Gil-dong, H."));
     assert!(!references[0].text.contains("(in Korean)"));
 }
 
@@ -193,7 +194,7 @@ fn et_al_cutoff_and_doi_output_follow_options() {
     for source in ["[@en]", "@en"] {
         let citation = resolve_citations(source, &entries, &author_year_options, 0).unwrap();
         assert!(
-            citation.markdown.contains("et al."),
+            citation.markdown.contains(r"et al\."),
             "{}",
             citation.markdown
         );
@@ -203,4 +204,187 @@ fn et_al_cutoff_and_doi_output_follow_options() {
             citation.markdown
         );
     }
+}
+
+#[test]
+fn english_only_uses_sidecar_authors_when_the_korean_author_list_is_empty() {
+    let json = serde_json::json!([{
+        "id": "sidecar-only",
+        "type": "article-journal",
+        "title": "한국어 제목",
+        "title_en": "English title",
+        "language": "ko",
+        "author_en": [{"literal": "English Institute"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        english_only: true,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("Earlier @sidecar-only.", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.markdown.contains("English Institute"),
+        "sidecar-only author should be used in English-only narrative citations: {}",
+        resolved.markdown
+    );
+    assert!(!resolved.markdown.contains("English title"));
+}
+
+#[test]
+fn english_only_keeps_literal_author_en_names_containing_and_as_one_name() {
+    let json = serde_json::json!([{
+        "id": "institution",
+        "type": "article-journal",
+        "title": "한국어 제목",
+        "title_en": "English title",
+        "language": "ko",
+        "author": [{"literal": "홍길동"}],
+        "author_en": [{"literal": "Research and Development"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    assert_eq!(entries["institution"].author_en.len(), 1);
+    assert_eq!(
+        entries["institution"].author_en[0].name,
+        "Research and Development"
+    );
+    let options = BibliographyOptions {
+        english_only: true,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("Earlier @institution.", &entries, &options, 0).unwrap();
+    let references = render_references(&entries, &resolved.used_keys, &options).unwrap();
+
+    assert!(
+        resolved.markdown.contains("Research and Development"),
+        "citation should retain the literal organization name: {}",
+        resolved.markdown
+    );
+    assert!(
+        references[0].text.contains("Research and Development"),
+        "reference should retain the literal organization name: {}",
+        references[0].text
+    );
+}
+
+#[test]
+fn multiline_citation_groups_remain_one_group_across_soft_and_hard_breaks() {
+    let entries = parse_bibliography(
+        "@misc{a, title={First}, year={2024}}\n@misc{b, title={Second}, year={2024}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions::default();
+    let cases = ["[@a;\n@b]", "[@a;  \n@b]"];
+    let results = cases
+        .iter()
+        .map(|source| {
+            resolve_citations(source, &entries, &options, 0)
+                .map(|resolved| (resolved.markdown, resolved.used_keys))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    for (source, (markdown, used_keys)) in cases.iter().zip(results) {
+        assert_eq!(
+            markdown, "\\[1\\, 2\\]",
+            "citation group split across {source:?}"
+        );
+        assert_eq!(used_keys, ["a", "b"]);
+    }
+}
+
+#[test]
+fn generated_metadata_and_references_escape_all_ascii_punctuation_for_math_import() {
+    let punctuation = (b'!'..=b'~')
+        .map(char::from)
+        .filter(char::is_ascii_punctuation)
+        .collect::<String>();
+    let json = serde_json::json!([{
+        "id": "punctuation",
+        "type": "article-journal",
+        "title": punctuation.clone(),
+        "author": [{"literal": punctuation.clone()}],
+        "issued": {"date-parts": [[2024]]}
+    }, {
+        "id": "title-fallback",
+        "type": "article-journal",
+        "title": punctuation.clone(),
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions::default();
+    let resolved = resolve_citations(
+        "Prior work @punctuation, and @title-fallback.",
+        &entries,
+        &options,
+        0,
+    )
+    .unwrap();
+    let reference_markdown = hwp_convert::bib::references_markdown(&resolved.references);
+    for generated in [&resolved.markdown, &reference_markdown] {
+        let imported = from_markdown_report_with_math(generated, &MarkdownImportOptions::default());
+        assert!(
+            imported.is_ok(),
+            "all generated author/title/reference punctuation should import literally: {imported:?}"
+        );
+        let (document, _, _) = imported.unwrap();
+        assert!(
+            document.plain_text().contains(&punctuation),
+            "imported generated Markdown lost literal punctuation: {:?}",
+            document.plain_text()
+        );
+    }
+}
+
+#[test]
+fn author_year_disambiguates_same_author_year_in_citations_and_references() {
+    let json = serde_json::json!([
+        {
+            "id": "alpha",
+            "type": "article-journal",
+            "title": "Alpha article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        },
+        {
+            "id": "beta",
+            "type": "article-journal",
+            "title": "Beta article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        }
+    ])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations(
+        "See [@alpha] and [@beta]; also @alpha and @beta.",
+        &entries,
+        &options,
+        0,
+    )
+    .unwrap();
+    let references = resolved.references.clone();
+
+    assert!(resolved.markdown.contains("2024a"), "{}", resolved.markdown);
+    assert!(resolved.markdown.contains("2024b"), "{}", resolved.markdown);
+    assert!(
+        references[0].text.contains("2024a"),
+        "{}",
+        references[0].text
+    );
+    assert!(
+        references[1].text.contains("2024b"),
+        "{}",
+        references[1].text
+    );
 }

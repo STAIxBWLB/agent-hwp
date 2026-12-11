@@ -90,7 +90,9 @@ pub struct BibliographyEntry {
     pub container_en: Option<String>,
     pub authors: Vec<String>,
     pub author_sort: Option<String>,
-    pub author_en: Vec<String>,
+    /// Parsed English author names. Keep person boundaries intact because an institution's
+    /// literal name may itself contain the word "and".
+    pub author_en: Vec<Person>,
     pub author_en_sort: Option<String>,
     pub author_roman: Vec<String>,
     pub(crate) engine_entry: Entry,
@@ -121,6 +123,8 @@ pub struct ResolvedBibliography {
     pub used_keys: Vec<String>,
     /// Uncited bibliography keys, sorted for stable output.
     pub unused_keys: Vec<String>,
+    /// References rendered by the same Hayagriva driver that rendered `markdown`.
+    pub references: Vec<FormattedReference>,
 }
 
 #[derive(Debug, Error)]
@@ -190,7 +194,14 @@ pub enum BibliographyError {
 #[derive(Clone, Debug)]
 struct CitationEdit {
     range: Range<usize>,
-    replacement: String,
+    request_index: usize,
+}
+
+#[derive(Clone, Debug)]
+struct PendingCitation {
+    range: Range<usize>,
+    keys: Vec<String>,
+    narrative: bool,
 }
 
 /// Parse BibTeX or CSL-JSON into entries with bilingual sidecar metadata.
@@ -419,11 +430,11 @@ fn from_biblatex_entry(raw: &BibLatexEntry, engine_entry: Entry) -> Bibliography
         .and_then(Entry::title)
         .map(|title| title.value.to_string());
     let language = bib_string(raw, "language").or_else(|| bib_string(raw, "langid"));
-    let author_en = bib_names(raw, "author_en");
+    let author_en = bib_people(raw, "author_en");
     let author_en_sort = (!author_en.is_empty()).then(|| {
         author_en
             .iter()
-            .map(|name| author_sort_key(name))
+            .map(person_sort_key)
             .collect::<Vec<_>>()
             .join("\0")
     });
@@ -472,6 +483,26 @@ fn bib_names(entry: &BibLatexEntry, field: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn bib_people(entry: &BibLatexEntry, field: &str) -> Vec<Person> {
+    entry
+        .get_as::<Vec<biblatex::Person>>(field)
+        .ok()
+        .map(|people| {
+            people
+                .into_iter()
+                .map(|person| Person {
+                    name: person.name,
+                    given_name: (!person.given_name.is_empty()).then_some(person.given_name),
+                    prefix: (!person.prefix.is_empty()).then_some(person.prefix),
+                    suffix: (!person.suffix.is_empty()).then_some(person.suffix),
+                    comma_suffix: false,
+                    alias: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn from_csl_json_item(
     key: &str,
     item: CslJsonItem,
@@ -483,7 +514,7 @@ fn from_csl_json_item(
     let language = csl_string(&item, "language");
     let title_en = csl_string(&item, "title_en");
     let container_en = csl_string(&item, "container_en");
-    let author_en = csl_names(&item, "author_en");
+    let author_en = csl_people(&item, "author_en");
     let author_sort = csl_name_sort_key(&item, "author");
     let author_en_sort = csl_name_sort_key(&item, "author_en").or_else(|| {
         csl_string(&item, "author_en")
@@ -603,10 +634,7 @@ fn csl_string(item: &CslJsonItem, field: &str) -> Option<String> {
 
 fn csl_names(item: &CslJsonItem, field: &str) -> Vec<String> {
     let Some(CslJsonValue::Names(names)) = item.0.get(field) else {
-        return csl_string(item, field)
-            .into_iter()
-            .flat_map(|value| value.split(" and ").map(str::to_owned).collect::<Vec<_>>())
-            .collect();
+        return csl_string(item, field).into_iter().collect();
     };
     names
         .iter()
@@ -624,6 +652,19 @@ fn csl_names(item: &CslJsonItem, field: &str) -> Vec<String> {
         .collect()
 }
 
+fn csl_people(item: &CslJsonItem, field: &str) -> Vec<Person> {
+    match item.0.get(field) {
+        Some(CslJsonValue::Names(_)) => csl_persons(item, field),
+        Some(value) => value
+            .to_str()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .map(|name| vec![person_from_literal(name)])
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
 fn csl_name_sort_key(item: &CslJsonItem, field: &str) -> Option<String> {
     let names = csl_persons(item, field);
     if names.is_empty() {
@@ -639,21 +680,15 @@ fn csl_name_sort_key(item: &CslJsonItem, field: &str) -> Option<String> {
 }
 
 fn author_sort_key(value: &str) -> String {
-    value
-        .split(" and ")
-        .map(|name| {
-            let name = name.trim();
-            let (family, given) = if let Some((family, given)) = name.split_once(',') {
-                (family.trim(), given.trim())
-            } else if let Some((given, family)) = name.rsplit_once(char::is_whitespace) {
-                (family.trim(), given.trim())
-            } else {
-                (name, "")
-            };
-            format!("{} {}", family.to_lowercase(), given.to_lowercase())
-        })
-        .collect::<Vec<_>>()
-        .join("\0")
+    let name = value.trim();
+    let (family, given) = if let Some((family, given)) = name.split_once(',') {
+        (family.trim(), given.trim())
+    } else if let Some((given, family)) = name.rsplit_once(char::is_whitespace) {
+        (family.trim(), given.trim())
+    } else {
+        (name, "")
+    };
+    format!("{} {}", family.to_lowercase(), given.to_lowercase())
 }
 
 fn person_sort_key(person: &Person) -> String {
@@ -795,33 +830,10 @@ pub fn resolve_citations_with_math(
     let mut parser_options = crate::from_markdown::markdown_options(enable_math);
     // Pandoc citation keys admit `~`, so prevent strikethrough from splitting a valid key.
     parser_options.remove(Options::ENABLE_STRIKETHROUGH);
-    let mut edits = Vec::new();
+    let mut pending = Vec::new();
     let mut used = Vec::new();
     let mut used_set = BTreeSet::new();
-    let mut in_code_block = false;
-    let mut in_link_or_image_label = 0usize;
-    for (event, range) in Parser::new_ext(markdown, parser_options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => {
-                in_code_block = true;
-                continue;
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                continue;
-            }
-            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
-                in_link_or_image_label += 1;
-                continue;
-            }
-            Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
-                in_link_or_image_label = in_link_or_image_label.saturating_sub(1);
-                continue;
-            }
-            Event::Text(_) if !in_code_block && in_link_or_image_label == 0 => {}
-            _ => continue,
-        }
-        let range = citation_event_range(markdown, range);
+    for range in citation_source_ranges(markdown, parser_options) {
         let source = &markdown[range.clone()];
         for (local_range, keys, narrative) in citation_tokens(source, range.start, markdown) {
             let line = source_line(
@@ -829,54 +841,44 @@ pub fn resolve_citations_with_math(
                 range.start + local_range.start,
                 source_line_offset,
             );
-            let mut rendered = Vec::with_capacity(keys.len());
             for key in &keys {
-                let Some(entry) = entries.get(key) else {
+                if !entries.contains_key(key) {
                     return Err(BibliographyError::UndefinedKey {
                         key: key.clone(),
                         line,
                     });
-                };
+                }
                 if used_set.insert(key.clone()) {
                     used.push(key.clone());
                 }
-                match options.style {
-                    CitationStyle::Numeric => {
-                        let number = used.iter().position(|used_key| used_key == key).unwrap() + 1;
-                        rendered.push(if narrative {
-                            format_numeric_narrative(entry, number, options)?
-                        } else {
-                            number.to_string()
-                        });
-                    }
-                    CitationStyle::AuthorYear => {
-                        rendered.push(format_author_year_citation(entry, options, narrative)?);
-                    }
-                }
             }
-            let replacement = match options.style {
-                CitationStyle::Numeric if narrative => rendered.join(""),
-                CitationStyle::Numeric => format!("\\[{}\\]", rendered.join(", ")),
-                CitationStyle::AuthorYear if narrative => rendered.join(""),
-                CitationStyle::AuthorYear => {
-                    let inner = rendered
-                        .iter()
-                        .map(|value| value.trim_matches(['(', ')']))
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    format!("\\({inner}\\)")
-                }
-            };
-            edits.push(CitationEdit {
+            pending.push(PendingCitation {
                 range: range.start + local_range.start..range.start + local_range.end,
-                replacement,
+                keys,
+                narrative,
             });
         }
     }
+    let requests = pending
+        .iter()
+        .map(|citation| (citation.keys.clone(), citation.narrative))
+        .collect::<Vec<_>>();
+    let (rendered_citations, references) = render_batch(entries, &used, &requests, options)?;
+    let mut edits = pending
+        .iter()
+        .enumerate()
+        .map(|(request_index, citation)| CitationEdit {
+            range: citation.range.clone(),
+            request_index,
+        })
+        .collect::<Vec<_>>();
     edits.sort_by_key(|edit| edit.range.start);
     let mut resolved = markdown.to_owned();
     for edit in edits.into_iter().rev() {
-        resolved.replace_range(edit.range, &edit.replacement);
+        resolved.replace_range(
+            edit.range,
+            &crate::from_markdown::escape_markdown_literal(&rendered_citations[edit.request_index]),
+        );
     }
     let unused_keys = entries
         .keys()
@@ -887,21 +889,94 @@ pub fn resolve_citations_with_math(
         markdown: resolved,
         used_keys: used,
         unused_keys,
+        references,
     })
 }
 
-fn citation_event_range(markdown: &str, event_range: Range<usize>) -> Range<usize> {
-    let bytes = markdown.as_bytes();
-    if event_range.start > 0
-        && event_range.end < bytes.len()
-        && bytes[event_range.start - 1] == b'['
-        && bytes[event_range.end] == b']'
-        && !is_backslash_escaped(markdown, event_range.start - 1)
-    {
-        event_range.start - 1..event_range.end + 1
-    } else {
-        event_range
+fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>> {
+    fn flush(current: &mut Option<Range<usize>>, ranges: &mut Vec<Range<usize>>) {
+        if let Some(range) = current.take()
+            && !range.is_empty()
+        {
+            ranges.push(range);
+        }
     }
+
+    let mut ranges = Vec::new();
+    let mut current = None;
+    let mut in_text_block = false;
+    let mut in_code_block = false;
+    let mut link_or_image_depth = 0usize;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph) | Event::Start(Tag::Heading { .. }) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = true;
+            }
+            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = false;
+            }
+            Event::Start(Tag::TableCell) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = true;
+            }
+            Event::End(TagEnd::TableCell) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = false;
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                flush(&mut current, &mut ranges);
+                in_code_block = true;
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                flush(&mut current, &mut ranges);
+                in_code_block = false;
+            }
+            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
+                flush(&mut current, &mut ranges);
+                link_or_image_depth += 1;
+            }
+            Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
+                flush(&mut current, &mut ranges);
+                link_or_image_depth = link_or_image_depth.saturating_sub(1);
+            }
+            Event::Text(_) if in_text_block && !in_code_block && link_or_image_depth == 0 => {
+                if let Some(previous) = current.as_mut() {
+                    if previous.end <= range.start
+                        && markdown[previous.end..range.start]
+                            .bytes()
+                            .all(|byte| byte.is_ascii_whitespace())
+                    {
+                        previous.end = range.end;
+                    } else {
+                        flush(&mut current, &mut ranges);
+                        current = Some(range);
+                    }
+                } else {
+                    current = Some(range);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak
+                if in_text_block && !in_code_block && link_or_image_depth == 0 =>
+            {
+                if let Some(previous) = current.as_mut() {
+                    if previous.end <= range.start
+                        && markdown[previous.end..range.start]
+                            .bytes()
+                            .all(|byte| byte.is_ascii_whitespace())
+                    {
+                        previous.end = range.end;
+                    } else {
+                        flush(&mut current, &mut ranges);
+                    }
+                }
+            }
+            _ => flush(&mut current, &mut ranges),
+        }
+    }
+    flush(&mut current, &mut ranges);
+    ranges
 }
 
 fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
@@ -911,40 +986,6 @@ fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
         start -= 1;
     }
     (offset.min(bytes.len()) - start) % 2 == 1
-}
-
-fn format_numeric_narrative(
-    entry: &BibliographyEntry,
-    number: usize,
-    options: &BibliographyOptions,
-) -> Result<String, BibliographyError> {
-    let authors = citation_author_names(entry, options)?;
-    let author = if let Some(author) = authors.first() {
-        author.clone()
-    } else if entry.is_korean() && options.english_only {
-        required_english(entry, "title_en", entry.title_en.as_deref())?
-    } else {
-        entry.title.clone()
-    };
-    let author = if authors.len() > options.et_al_after {
-        format!("{author} et al.")
-    } else {
-        author
-    };
-    Ok(format!("{author} \\[{number}\\]"))
-}
-
-fn citation_author_names(
-    record: &BibliographyEntry,
-    options: &BibliographyOptions,
-) -> Result<Vec<String>, BibliographyError> {
-    if record.is_korean() && options.english_only && !record.authors.is_empty() {
-        let author_en = (!record.author_en.is_empty()).then(|| record.author_en.join(" and "));
-        required_english(record, "author_en", author_en.as_deref())?;
-        Ok(record.author_en.clone())
-    } else {
-        Ok(record.authors.clone())
-    }
 }
 
 fn citation_tokens(
@@ -1078,18 +1119,36 @@ pub fn render_references(
     if options.et_al_after == 0 {
         return Err(BibliographyError::InvalidEtAlAfter);
     }
-    let mut seen_keys = BTreeSet::new();
-    let used_keys = used_keys
+    let used_keys = unique_keys(used_keys);
+    let requests = used_keys
         .iter()
-        .filter(|key| seen_keys.insert(key.as_str()))
-        .cloned()
+        .map(|key| (vec![key.clone()], false))
         .collect::<Vec<_>>();
-    let numbers = used_keys
-        .iter()
-        .enumerate()
-        .map(|(index, key)| (key.as_str(), index + 1))
-        .collect::<BTreeMap<_, _>>();
-    let mut ordered = used_keys
+    render_batch(entries, &used_keys, &requests, options).map(|(_, references)| references)
+}
+
+fn unique_keys(keys: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    keys.iter()
+        .filter(|key| seen.insert(key.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn render_batch(
+    entries: &BTreeMap<String, BibliographyEntry>,
+    used_keys: &[String],
+    requests: &[(Vec<String>, bool)],
+    options: &BibliographyOptions,
+) -> Result<(Vec<String>, Vec<FormattedReference>), BibliographyError> {
+    if options.et_al_after == 0 {
+        return Err(BibliographyError::InvalidEtAlAfter);
+    }
+    let used_keys = unique_keys(used_keys);
+    if used_keys.is_empty() {
+        return Ok((vec![String::new(); requests.len()], Vec::new()));
+    }
+    let records = used_keys
         .iter()
         .map(|key| {
             entries
@@ -1097,6 +1156,128 @@ pub fn render_references(
                 .ok_or_else(|| BibliographyError::UnknownUsedKey { key: key.clone() })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let adapted = records
+        .iter()
+        .map(|record| adapted_entry(record, options))
+        .collect::<Result<Vec<_>, _>>()?;
+    let positions = used_keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (key.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let style_xml = style_xml(options);
+    let (style, locales) = parse_style(&style_xml)?;
+    let mut driver = BibliographyDriver::new();
+    for (keys, narrative) in requests {
+        let items = keys
+            .iter()
+            .map(|key| {
+                let Some(index) = positions.get(key.as_str()) else {
+                    return Err(BibliographyError::UnknownUsedKey { key: key.clone() });
+                };
+                let item = CitationItem::with_entry(&adapted[*index]);
+                Ok(
+                    if *narrative && options.style == CitationStyle::AuthorYear {
+                        item.kind(CitePurpose::Prose)
+                    } else {
+                        item
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        driver.citation(CitationRequest::from_items(items, &style, &locales));
+    }
+    let rendered = driver.finish(BibliographyRequest {
+        style: &style,
+        locale: None,
+        locale_files: &locales,
+    });
+    let citations = rendered
+        .citations
+        .into_iter()
+        .map(|citation| format!("{:#}", citation.citation))
+        .collect::<Vec<_>>();
+    if citations.len() != requests.len() {
+        return Err(BibliographyError::Formatting {
+            detail: format!(
+                "style emitted {} citation results for {} requests",
+                citations.len(),
+                requests.len()
+            ),
+        });
+    }
+    let mut citations = citations;
+    for (index, (keys, narrative)) in requests.iter().enumerate() {
+        if !narrative || keys.len() != 1 {
+            continue;
+        }
+        let record_index = positions[keys[0].as_str()];
+        let entry = &adapted[record_index];
+        if options.style == CitationStyle::Numeric && entry_has_author(entry) {
+            let prefix = numeric_narrative_author(&entries[&keys[0]], options)?;
+            citations[index] = format!("{prefix} {}", citations[index].trim());
+        } else if options.style == CitationStyle::Numeric
+            && !entry_has_author(entry)
+            && let Some(title) = entry.title().map(|title| title.value.to_string())
+        {
+            citations[index] = format!("{title} {}", citations[index].trim());
+        }
+    }
+    let mut rendered_references = BTreeMap::new();
+    if let Some(bibliography) = rendered.bibliography {
+        for item in bibliography.items {
+            rendered_references.insert(item.key, format!("{:#}", item.content));
+        }
+    }
+    let ordered = ordered_records(&records, options);
+    let numbers = used_keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (key.as_str(), index + 1))
+        .collect::<BTreeMap<_, _>>();
+    let references = ordered
+        .into_iter()
+        .map(|record| {
+            let Some(mut text) = rendered_references.remove(&record.key) else {
+                return Err(BibliographyError::Formatting {
+                    detail: format!("style did not emit reference `{}`", record.key),
+                });
+            };
+            let is_korean = record.is_korean() && !options.english_only;
+            if is_korean && options.korean_rule == KoreanReferenceRule::TranslationNextLine {
+                text = text.replace(TITLE_EN_LINE_MARKER, "\n");
+            } else {
+                text = text.replace(TITLE_EN_LINE_MARKER, "");
+            }
+            text = text.trim().to_owned();
+            if text.is_empty() {
+                return Err(BibliographyError::EmptyReference {
+                    key: record.key.clone(),
+                });
+            }
+            let number =
+                (options.style == CitationStyle::Numeric).then(|| numbers[record.key.as_str()]);
+            if options.style == CitationStyle::Numeric {
+                if is_korean {
+                    text.push_str(" (in Korean)");
+                }
+                text = format!("[{}] {text}", number.unwrap());
+            }
+            Ok(FormattedReference {
+                key: record.key.clone(),
+                number,
+                text,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((citations, references))
+}
+
+fn ordered_records<'a>(
+    records: &[&'a BibliographyEntry],
+    options: &BibliographyOptions,
+) -> Vec<&'a BibliographyEntry> {
+    let mut ordered = records.to_vec();
     let translate_to_end = options.korean_rule == KoreanReferenceRule::TranslatedAtEnd;
     if options.style == CitationStyle::AuthorYear || translate_to_end {
         ordered.sort_by(|left, right| {
@@ -1104,9 +1285,7 @@ pub fn render_references(
             let right_bucket = language_bucket(right, options, translate_to_end);
             left_bucket
                 .cmp(&right_bucket)
-                .then_with(|| {
-                    sort_author(left, translate_to_end).cmp(&sort_author(right, translate_to_end))
-                })
+                .then_with(|| sort_author(left, options).cmp(&sort_author(right, options)))
                 .then_with(|| {
                     let left_year = (options.style == CitationStyle::AuthorYear)
                         .then(|| left.engine_entry.date_any().map(|date| date.year));
@@ -1118,29 +1297,62 @@ pub fn render_references(
         });
     }
     ordered
-        .into_iter()
-        .map(|record| {
-            let number =
-                (options.style == CitationStyle::Numeric).then(|| numbers[record.key.as_str()]);
-            let mut text = render_reference_entry(record, options)?;
-            if text.trim().is_empty() {
-                return Err(BibliographyError::EmptyReference {
-                    key: record.key.clone(),
-                });
-            }
-            if options.style == CitationStyle::Numeric {
-                if record.is_korean() && !options.english_only {
-                    text.push_str(" (in Korean)");
-                }
-                text = format!("[{}] {text}", number.unwrap());
-            }
-            Ok(FormattedReference {
-                key: record.key.clone(),
-                number,
-                text,
-            })
-        })
-        .collect()
+}
+
+fn entry_has_author(entry: &Entry) -> bool {
+    entry.authors().is_some_and(|authors| !authors.is_empty())
+        || entry.editors().is_some_and(|editors| !editors.is_empty())
+}
+
+fn numeric_narrative_author(
+    record: &BibliographyEntry,
+    options: &BibliographyOptions,
+) -> Result<String, BibliographyError> {
+    let (first, count) = if record.is_korean() && options.english_only {
+        if let Some(first) = record.author_en.first() {
+            (person_display_name(first), record.author_en.len())
+        } else {
+            let title = required_english(record, "title_en", record.title_en.as_deref())?;
+            (title, 0)
+        }
+    } else if let Some(first) = record.authors.first() {
+        (first.clone(), record.authors.len())
+    } else {
+        (record.title.clone(), 0)
+    };
+    if count > options.et_al_after {
+        Ok(format!("{first} et al."))
+    } else {
+        Ok(first)
+    }
+}
+
+fn person_display_name(person: &Person) -> String {
+    let mut name = [
+        person.given_name.as_deref().unwrap_or_default(),
+        person.prefix.as_deref().unwrap_or_default(),
+        person.name.as_str(),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    if let Some(suffix) = person
+        .suffix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if person.comma_suffix {
+            name.push(',');
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(suffix);
+    }
+    name
 }
 
 fn language_bucket(
@@ -1177,61 +1389,20 @@ fn language_bucket(
     }
 }
 
-fn sort_author(record: &BibliographyEntry, translate_to_end: bool) -> String {
-    let author = if translate_to_end && record.is_korean() {
+fn sort_author(record: &BibliographyEntry, options: &BibliographyOptions) -> String {
+    let use_english = record.is_korean()
+        && (options.english_only || options.korean_rule == KoreanReferenceRule::TranslatedAtEnd);
+    let author = if use_english {
         record.author_en_sort.as_deref()
     } else {
         record.author_sort.as_deref()
     };
     author
         .map(str::to_owned)
-        .or_else(|| {
-            record
-                .title_en
-                .as_ref()
-                .filter(|_| translate_to_end && record.is_korean())
-                .cloned()
-        })
+        .or_else(|| record.title_en.as_ref().filter(|_| use_english).cloned())
         .unwrap_or_else(|| record.title.clone())
         .trim()
         .to_lowercase()
-}
-
-fn render_reference_entry(
-    record: &BibliographyEntry,
-    options: &BibliographyOptions,
-) -> Result<String, BibliographyError> {
-    let entry = adapted_entry(record, options)?;
-    let is_korean = record.is_korean() && !options.english_only;
-    let style_xml = style_xml(options, is_korean);
-    let (style, locales) = parse_style(&style_xml)?;
-    let mut driver = BibliographyDriver::new();
-    driver.citation(CitationRequest::from_items(
-        vec![CitationItem::with_entry(&entry)],
-        &style,
-        &locales,
-    ));
-    let rendered = driver.finish(BibliographyRequest {
-        style: &style,
-        locale: None,
-        locale_files: &locales,
-    });
-    let Some(item) = rendered
-        .bibliography
-        .and_then(|bibliography| bibliography.items.into_iter().next())
-    else {
-        return Err(BibliographyError::Formatting {
-            detail: format!("style did not emit reference `{}`", record.key),
-        });
-    };
-    let mut text = format!("{:#}", item.content);
-    if is_korean && options.korean_rule == KoreanReferenceRule::TranslationNextLine {
-        text = text.replace(TITLE_EN_LINE_MARKER, "\n");
-    } else {
-        text = text.replace(TITLE_EN_LINE_MARKER, "");
-    }
-    text = text.trim().to_owned();
-    Ok(text)
 }
 
 fn adapted_entry(
@@ -1240,6 +1411,7 @@ fn adapted_entry(
 ) -> Result<Entry, BibliographyError> {
     let mut entry = record.engine_entry.clone();
     if !record.is_korean() {
+        clear_short_title(&mut entry);
         return Ok(entry);
     }
     let translated =
@@ -1261,24 +1433,24 @@ fn adapted_entry(
             }
             entry.set_parents(parents);
         }
-        if !record.authors.is_empty() {
-            let authors = required_english(
-                record,
-                "author_en",
-                (!record.author_en.is_empty())
-                    .then(|| record.author_en.join(" and "))
-                    .as_deref(),
-            )?;
-            entry.set_authors(split_author_names(&authors));
+        if !record.author_en.is_empty() {
+            entry.set_authors(record.author_en.clone());
+        } else if !record.authors.is_empty() {
+            return Err(BibliographyError::MissingEnglishField {
+                key: record.key.clone(),
+                field: "author_en",
+            });
         }
         return Ok(entry);
     }
     match options.korean_rule {
-        KoreanReferenceRule::TranslationNextLine
-        | KoreanReferenceRule::KoreanAndEnglish
-        | KoreanReferenceRule::EnglishThenKorean => {
+        KoreanReferenceRule::TranslationNextLine | KoreanReferenceRule::KoreanAndEnglish => {
             let title_en = required_english(record, "title_en", record.title_en.as_deref())?;
             entry.set_title(FormatString::with_short(record.title.clone(), title_en));
+        }
+        KoreanReferenceRule::EnglishThenKorean => {
+            let title_en = required_english(record, "title_en", record.title_en.as_deref())?;
+            entry.set_title(FormatString::with_short(title_en, record.title.clone()));
         }
         KoreanReferenceRule::RomanizedAuthor => {
             if !record.authors.is_empty() {
@@ -1324,13 +1496,12 @@ fn required_english(
         })
 }
 
-fn split_author_names(names: &str) -> Vec<Person> {
-    names
-        .split(" and ")
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(person_from_literal)
-        .collect()
+fn clear_short_title(entry: &mut Entry) {
+    if let Some(title) = entry.title().map(|title| title.value.to_string()) {
+        // CSL `title-short` falls back to the full title when no short form exists. Keep an
+        // explicit empty value so the bilingual title layout does not print English titles twice.
+        entry.set_title(FormatString::with_short(title, ""));
+    }
 }
 
 fn person_from_literal(name: impl Into<String>) -> Person {
@@ -1344,40 +1515,7 @@ fn person_from_literal(name: impl Into<String>) -> Person {
     }
 }
 
-fn format_author_year_citation(
-    record: &BibliographyEntry,
-    options: &BibliographyOptions,
-    narrative: bool,
-) -> Result<String, BibliographyError> {
-    let mut entry = record.engine_entry.clone();
-    if record.is_korean() && options.english_only && !record.authors.is_empty() {
-        let author_names = citation_author_names(record, options)?;
-        entry.set_authors(split_author_names(&author_names.join(" and ")));
-    }
-    let style_xml = style_xml(options, false);
-    let (style, locales) = parse_style(&style_xml)?;
-    let item = if narrative {
-        CitationItem::with_entry(&entry).kind(CitePurpose::Prose)
-    } else {
-        CitationItem::with_entry(&entry)
-    };
-    let mut driver = BibliographyDriver::new();
-    driver.citation(CitationRequest::from_items(vec![item], &style, &locales));
-    let rendered = driver.finish(BibliographyRequest {
-        style: &style,
-        locale: None,
-        locale_files: &locales,
-    });
-    rendered
-        .citations
-        .first()
-        .map(|citation| format!("{:#}", citation.citation))
-        .ok_or_else(|| BibliographyError::Formatting {
-            detail: format!("style did not emit citation `{}`", record.key),
-        })
-}
-
-fn style_xml(options: &BibliographyOptions, korean_entry: bool) -> String {
+fn style_xml(options: &BibliographyOptions) -> String {
     let name_options = format!(
         "et-al-min=\"{}\" et-al-use-first=\"{}\"",
         options.et_al_after.saturating_add(1),
@@ -1387,15 +1525,15 @@ fn style_xml(options: &BibliographyOptions, korean_entry: bool) -> String {
         "<names variable=\"author\"><name name-as-sort-order=\"all\" sort-separator=\", \" delimiter=\", \" initialize-with=\". \" {name_options}/><substitute><names variable=\"editor\"/></substitute></names>"
     );
     let author_citation = format!(
-        "<names variable=\"author\"><name form=\"short\" {name_options}/><substitute><names variable=\"editor\"/></substitute></names>"
+        "<names variable=\"author\"><name form=\"short\" {name_options}/><substitute><names variable=\"editor\"/><text variable=\"title\"/></substitute></names>"
     );
-    let title = if !korean_entry {
+    let title = if options.english_only {
         "<text variable=\"title\"/>".to_owned()
     } else {
         match options.korean_rule {
             KoreanReferenceRule::TranslationNextLine => format!("<group delimiter=\"{TITLE_EN_LINE_MARKER}\"><text variable=\"title\"/><text variable=\"title-short\"/></group>"),
             KoreanReferenceRule::KoreanAndEnglish => "<group delimiter=\" / \"><text variable=\"title\"/><text variable=\"title-short\"/></group>".to_owned(),
-            KoreanReferenceRule::EnglishThenKorean => "<group delimiter=\" \"><text variable=\"title-short\"/><text variable=\"title\" prefix=\"(\" suffix=\")\"/></group>".to_owned(),
+            KoreanReferenceRule::EnglishThenKorean => "<group delimiter=\" \"><text variable=\"title\"/><text variable=\"title-short\" prefix=\"(\" suffix=\")\"/></group>".to_owned(),
             KoreanReferenceRule::RomanizedAuthor | KoreanReferenceRule::TranslatedAtEnd => "<text variable=\"title\"/>".to_owned(),
         }
     };
@@ -1404,15 +1542,29 @@ fn style_xml(options: &BibliographyOptions, korean_entry: bool) -> String {
     } else {
         ""
     };
+    let citation_delimiter = match options.style {
+        CitationStyle::Numeric => ", ",
+        CitationStyle::AuthorYear => "; ",
+    };
     let (format, citation) = match options.style {
         CitationStyle::Numeric => (
             "numeric",
-            "<citation><layout prefix=\"[\" suffix=\"]\"><text variable=\"citation-number\"/></layout></citation>".to_owned(),
+            format!(
+                "<citation><layout prefix=\"[\" suffix=\"]\" delimiter=\"{citation_delimiter}\"><text variable=\"citation-number\"/></layout></citation>"
+            ),
         ),
         CitationStyle::AuthorYear => (
             "author-date",
-            format!("<citation><layout prefix=\"(\" suffix=\")\"><group delimiter=\", \">{author_citation}<date variable=\"issued\"><date-part name=\"year\"/></date></group></layout></citation>"),
+            format!(
+                "<citation disambiguate-add-year-suffix=\"true\"><layout prefix=\"(\" suffix=\")\" delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group></group></layout></citation>"
+            ),
         ),
+    };
+    let bibliography_year = match options.style {
+        CitationStyle::Numeric => "<date variable=\"issued\"><date-part name=\"year\"/></date>",
+        CitationStyle::AuthorYear => {
+            "<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group>"
+        }
     };
     let bibliography_sort = match options.style {
         CitationStyle::Numeric => "<sort><key variable=\"citation-number\"/></sort>",
@@ -1424,10 +1576,10 @@ fn style_xml(options: &BibliographyOptions, korean_entry: bool) -> String {
         "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}</title><id>https://hwp-cli.staix.net/styles/{format}</id><link href=\"https://hwp-cli.staix.net/styles/{format}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
         match options.style {
             CitationStyle::Numeric => format!(
-                "<group delimiter=\". \">{author_bibliography}<date variable=\"issued\"><date-part name=\"year\"/></date>{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
+                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
             ),
             CitationStyle::AuthorYear => format!(
-                "<group delimiter=\". \">{author_bibliography}<date variable=\"issued\"><date-part name=\"year\"/></date>{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
+                "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}</group>"
             ),
         }
     )
@@ -1447,52 +1599,15 @@ fn parse_style(
 }
 
 /// Convert formatted references to plain Markdown lines for the mapped reference role.
-pub fn references_markdown(
-    references: &[FormattedReference],
-    literal_dollar_marker: char,
-) -> String {
+pub fn references_markdown(references: &[FormattedReference]) -> String {
     references
         .iter()
         .map(|reference| {
-            let escaped = escape_markdown(&reference.text, literal_dollar_marker);
+            let escaped = crate::from_markdown::escape_markdown_literal(&reference.text);
             escaped.replace('\n', "  \n")
         })
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-fn escape_markdown(value: &str, literal_dollar_marker: char) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        if character == '$' {
-            // A backslash and a character reference are both interpreted before math parsing.
-            // Use an unused private-use character and restore it after import instead.
-            out.push(literal_dollar_marker);
-            continue;
-        }
-        if matches!(
-            character,
-            '\\' | '`'
-                | '*'
-                | '_'
-                | '['
-                | ']'
-                | '<'
-                | '>'
-                | '#'
-                | '&'
-                | '+'
-                | '-'
-                | '.'
-                | ')'
-                | '|'
-                | '~'
-        ) {
-            out.push('\\');
-        }
-        out.push(character);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1548,7 +1663,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bibtex_result.used_keys, ["smith/2024", "김2024"]);
-        assert_eq!(bibtex_result.markdown, "\\[1, 2\\]");
+        assert_eq!(bibtex_result.markdown, "\\[1\\, 2\\]");
         let bibtex_narrative = resolve_citations(
             "@smith/2024 and @김2024",
             from_bibtex.as_ref().unwrap(),
@@ -1576,7 +1691,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(csl_result.used_keys, ["smith/2024", "김2024"]);
-        assert_eq!(csl_result.markdown, "\\[1, 2\\]");
+        assert_eq!(csl_result.markdown, "\\[1\\, 2\\]");
         let csl_narrative = resolve_citations(
             "@smith/2024 and @김2024",
             from_csl_json.as_ref().unwrap(),
@@ -1711,7 +1826,14 @@ mod tests {
             entries["ko"].title_short.as_deref(),
             Some("Real short title")
         );
-        assert_eq!(entries["ko"].author_en, ["Hong Gil-dong"]);
+        assert_eq!(
+            entries["ko"]
+                .author_en
+                .iter()
+                .map(person_name)
+                .collect::<Vec<_>>(),
+            ["Hong Gil-dong"]
+        );
 
         let options = BibliographyOptions {
             korean_rule: KoreanReferenceRule::TranslatedAtEnd,
@@ -1738,7 +1860,7 @@ mod tests {
         assert!(result.markdown.contains("author@example.org"));
         assert!(result.markdown.contains("`[@missing]`"));
         assert!(result.markdown.contains("@fig:chart"));
-        assert!(result.markdown.contains("\\[1, 2\\]"));
+        assert!(result.markdown.contains("\\[1\\, 2\\]"));
         assert_eq!(result.used_keys, ["ko", "en"]);
     }
 
@@ -1779,12 +1901,12 @@ mod tests {
             .expect("escaped opening brackets still allow narrative citations");
         assert_eq!(result.used_keys, ["en"]);
         assert!(
-            result.markdown.contains(r"\[Adams, Amy \[1\]]"),
+            result.markdown.contains(r"\[Adams\, Amy \[1\]]"),
             "citation in an escaped bracket pair was not rendered: {}",
             result.markdown
         );
         assert!(
-            result.markdown.contains(r"\[literal Adams, Amy \[1\]]"),
+            result.markdown.contains(r"\[literal Adams\, Amy \[1\]]"),
             "citation after escaped bracket text was not rendered: {}",
             result.markdown
         );
@@ -1798,7 +1920,7 @@ mod tests {
             .expect("narrative citation should resolve");
         assert_eq!(
             result.markdown,
-            "Adams, Amy \\[1\\].\n\n[1]: https://example.com"
+            "Adams\\, Amy \\[1\\].\n\n[1]: https://example.com"
         );
         let has_link = Parser::new_ext(&result.markdown, Options::all())
             .any(|event| matches!(event, Event::Start(Tag::Link { .. })));
@@ -1924,7 +2046,7 @@ mod tests {
         assert!(
             result
                 .markdown
-                .contains("\\[literal bracket\n\nSee Adams, Amy \\[1\\]."),
+                .contains("\\[literal bracket\n\nSee Adams\\, Amy \\[1\\]."),
             "the escaped bracket and later narrative citation should both survive: {}",
             result.markdown
         );
@@ -1981,7 +2103,14 @@ mod tests {
             entries["ko"].author_roman,
             ["Gil-dong Hong", "Cheol-su Kim"]
         );
-        assert_eq!(entries["ko"].author_en, ["Amy Adams", "Bob Baker"]);
+        assert_eq!(
+            entries["ko"]
+                .author_en
+                .iter()
+                .map(person_display_name)
+                .collect::<Vec<_>>(),
+            ["Amy Adams", "Bob Baker"]
+        );
 
         let options = BibliographyOptions {
             korean_rule: KoreanReferenceRule::RomanizedAuthor,
@@ -1997,12 +2126,12 @@ mod tests {
         };
         let translated = render_references(&entries, &["ko".into()], &translated_options).unwrap();
         assert!(
-            translated[0].text.contains("Amy Adams"),
+            translated[0].text.contains("Adams, A."),
             "{}",
             translated[0].text
         );
         assert!(
-            translated[0].text.contains("Bob Baker"),
+            translated[0].text.contains("Baker, B."),
             "{}",
             translated[0].text
         );
@@ -2029,7 +2158,14 @@ mod tests {
             entries["ko"].author_roman,
             ["Hong Gil-dong", "Kim Cheol-su"]
         );
-        assert_eq!(entries["ko"].author_en, ["Amy Adams", "Bob Baker"]);
+        assert_eq!(
+            entries["ko"]
+                .author_en
+                .iter()
+                .map(person_display_name)
+                .collect::<Vec<_>>(),
+            ["Amy Adams", "Bob Baker"]
+        );
 
         let romanized = BibliographyOptions {
             korean_rule: KoreanReferenceRule::RomanizedAuthor,
@@ -2101,7 +2237,7 @@ mod tests {
         let result =
             resolve_citations("See @en.", &entries(), &BibliographyOptions::default(), 0).unwrap();
         assert!(
-            result.markdown.contains("Adams, Amy \\[1\\]."),
+            result.markdown.contains("Adams\\, Amy \\[1\\]."),
             "{}",
             result.markdown
         );
@@ -2175,7 +2311,7 @@ mod tests {
         let resolved = resolve_citations("[@ko] then [@en]", &bib, &options, 0).unwrap();
         assert!(resolved.markdown.contains("\\[1\\]"));
         assert!(resolved.markdown.contains("\\[2\\]"));
-        let refs = render_references(&bib, &resolved.used_keys, &options).unwrap();
+        let refs = &resolved.references;
         assert_eq!(
             refs.iter()
                 .map(|reference| reference.key.as_str())
@@ -2293,7 +2429,7 @@ mod tests {
         let result = resolve_citations("Prior work [@en].", &bib, &options, 0).unwrap();
         assert!(result.markdown.contains("Adams"), "{}", result.markdown);
         assert!(result.markdown.contains("2023"), "{}", result.markdown);
-        let refs = render_references(&bib, &result.used_keys, &options).unwrap();
+        let refs = &result.references;
         assert!(refs[0].text.contains("English Title"));
 
         let narrative = resolve_citations("Adams argued @en.", &bib, &options, 0).unwrap();
@@ -2308,7 +2444,7 @@ mod tests {
             narrative.markdown
         );
         assert!(
-            !narrative.markdown.contains("\\(Adams"),
+            narrative.markdown.contains("Adams \\(2023\\)"),
             "narrative citation was parenthesized: {}",
             narrative.markdown
         );
@@ -2323,7 +2459,7 @@ mod tests {
         };
         let result = resolve_citations("Prior work by @ko.", &bibliography, &options, 0).unwrap();
         assert!(
-            result.markdown.contains("Hong Gil-dong"),
+            result.markdown.contains("Hong Gil\\-dong"),
             "{}",
             result.markdown
         );
@@ -2341,7 +2477,7 @@ mod tests {
         for source in ["Prior work by @ko.", "Prior work [@ko]."] {
             let result = resolve_citations(source, &bibliography, &options, 0).unwrap();
             assert!(
-                result.markdown.contains("Hong Gil-dong"),
+                result.markdown.contains("Gil\\-dong"),
                 "{source}: {}",
                 result.markdown
             );
@@ -2383,7 +2519,7 @@ mod tests {
         };
         for source in ["See [@many-authors].", "Adams et al. cite @many-authors."] {
             let result = resolve_citations(source, &bibliography, &options, 0).unwrap();
-            assert!(result.markdown.contains("et al."), "{}", result.markdown);
+            assert!(result.markdown.contains("et al\\."), "{}", result.markdown);
             assert!(result.markdown.contains("Adams"), "{}", result.markdown);
             assert!(result.markdown.contains("Baker"), "{}", result.markdown);
             assert!(!result.markdown.contains("Clark"), "{}", result.markdown);
@@ -2397,6 +2533,6 @@ mod tests {
             number: None,
             text: "2024. A title".into(),
         }];
-        assert_eq!(references_markdown(&references, '$'), "2024\\. A title");
+        assert_eq!(references_markdown(&references), "2024\\. A title");
     }
 }

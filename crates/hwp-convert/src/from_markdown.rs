@@ -1377,13 +1377,17 @@ fn replace_paper_references_in_text(
     Ok(output)
 }
 
-fn escape_markdown_literal(text: &str) -> String {
+pub(crate) fn escape_markdown_literal(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_ascii_punctuation() {
+        if character == '\\' {
+            escaped.push_str("\\\\");
+        } else if character.is_ascii_punctuation() {
             escaped.push('\\');
+            escaped.push(character);
+        } else {
+            escaped.push(character);
         }
-        escaped.push(character);
     }
     escaped
 }
