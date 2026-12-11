@@ -2511,6 +2511,298 @@ fn paper_build_refuses_full_width_images_without_publishing() {
     assert!(!output.exists());
 }
 
+#[test]
+fn paper_build_binds_image_references_to_roots_and_reports_the_canonical_roots() {
+    let prefix = "ahwp-paper-image-roots";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let workspace = temp_path::TempPath::new(prefix, "workspace");
+    let allowed = workspace.join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let inside_image = allowed.join("inside.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([80, 140, 220, 255]))
+        .save(&inside_image)
+        .unwrap();
+    let outside_image = workspace.join("outside.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([220, 140, 80, 255]))
+        .save(&outside_image)
+        .unwrap();
+    let manuscript = allowed.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Image roots\n---\n![Inside](inside.png)\n",
+    )
+    .unwrap();
+    let output = workspace.join("inside.hwp");
+    let run = build_paper_with_roots(&template, &map, &manuscript, &output, &[&allowed], true);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let canonical_root = std::fs::canonicalize(&allowed).unwrap();
+    assert_eq!(
+        report["image_roots"],
+        serde_json::json!([canonical_root.to_string_lossy()])
+    );
+    let built = hwp5::read_document(&output).unwrap().document;
+    assert_eq!(built.bin_streams.len(), 1, "the in-root image is embedded");
+
+    let outside_ref = outside_image.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &manuscript,
+        format!("---\ntitle: Image roots\n---\n![Outside]({outside_ref})\n"),
+    )
+    .unwrap();
+    let unrestricted_output = workspace.join("unrestricted.hwp");
+    let run = build_paper_with_roots(
+        &template,
+        &map,
+        &manuscript,
+        &unrestricted_output,
+        &[],
+        true,
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(
+        !report.as_object().unwrap().contains_key("image_roots"),
+        "the optional field is absent without --root: {report}"
+    );
+    let built = hwp5::read_document(&unrestricted_output).unwrap().document;
+    assert_eq!(
+        built.bin_streams.len(),
+        1,
+        "no --root keeps existing behavior"
+    );
+
+    for (name, image_markup, expected_ref, expected_line) in [
+        (
+            "relative-escape",
+            "![Outside](../outside.png)".to_owned(),
+            "../outside.png".to_owned(),
+            "원본 줄 4",
+        ),
+        (
+            "absolute-escape",
+            format!("![Outside]({outside_ref})"),
+            outside_ref.clone(),
+            "원본 줄 4",
+        ),
+        (
+            "html-img-escape",
+            format!("<p><img src=\"{outside_ref}\"/></p>"),
+            outside_ref.clone(),
+            "HTML 블록 시작 줄 4",
+        ),
+        (
+            "namespaced-img-escape",
+            format!("<p><x:img src=\"{outside_ref}\"/></p>"),
+            outside_ref.clone(),
+            "HTML 블록 시작 줄 4",
+        ),
+    ] {
+        std::fs::write(
+            &manuscript,
+            format!("---\ntitle: Image roots\n---\n{image_markup}\n"),
+        )
+        .unwrap();
+        let rejected_output = workspace.join(format!("{name}.hwp"));
+        let run = build_paper_with_roots(
+            &template,
+            &map,
+            &manuscript,
+            &rejected_output,
+            &[&allowed],
+            false,
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{name}: {stderr}");
+        assert!(!rejected_output.exists(), "{name} must not publish output");
+        assert!(stderr.contains("샌드박스"), "{name}: {stderr}");
+        assert!(stderr.contains("--root"), "{name}: {stderr}");
+        assert!(stderr.contains(&expected_ref), "{name}: {stderr}");
+        assert!(stderr.contains(expected_line), "{name}: {stderr}");
+    }
+
+    let missing_root = workspace.join("missing-root");
+    let missing_output = workspace.join("missing-root.hwp");
+    let run = build_paper_with_roots(
+        &template,
+        &map,
+        &manuscript,
+        &missing_output,
+        &[&missing_root],
+        false,
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&missing_root.display().to_string()),
+        "{stderr}"
+    );
+    assert!(stderr.contains("존재하는 디렉터리"), "{stderr}");
+    assert!(!missing_output.exists());
+
+    let file_root = workspace.join("not-a-directory");
+    std::fs::write(&file_root, "file").unwrap();
+    let file_root_output = workspace.join("file-root.hwp");
+    let run = build_paper_with_roots(
+        &template,
+        &map,
+        &manuscript,
+        &file_root_output,
+        &[&file_root],
+        false,
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&file_root.display().to_string()),
+        "{stderr}"
+    );
+    assert!(stderr.contains("존재하는 디렉터리"), "{stderr}");
+    assert!(!file_root_output.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn paper_build_refuses_an_in_root_symlink_to_an_outside_image() {
+    let prefix = "ahwp-paper-image-root-symlink";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let workspace = temp_path::TempPath::new(prefix, "workspace");
+    let allowed = workspace.join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let outside_image = workspace.join("outside.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([220, 140, 80, 255]))
+        .save(&outside_image)
+        .unwrap();
+    std::os::unix::fs::symlink(&outside_image, allowed.join("escape.png")).unwrap();
+    let manuscript = allowed.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Image roots\n---\n![Escape](escape.png)\n",
+    )
+    .unwrap();
+    let output = workspace.join("escape.hwp");
+    let run = build_paper_with_roots(&template, &map, &manuscript, &output, &[&allowed], false);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("escape.png"), "{stderr}");
+    assert!(stderr.contains("원본 줄 4"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn paper_build_binds_footnote_image_references_to_roots() {
+    let prefix = "ahwp-paper-footnote-image-root";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let workspace = temp_path::TempPath::new(prefix, "workspace");
+    let allowed = workspace.join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let outside_image = workspace.join("outside.png");
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([220, 140, 80, 255]))
+        .save(&outside_image)
+        .unwrap();
+    let manuscript = allowed.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Image roots\n---\nBody[^note].\n\n[^note]: ![Escape](../outside.png)\n",
+    )
+    .unwrap();
+    let output = workspace.join("footnote-escape.hwp");
+    let run = build_paper_with_roots(&template, &map, &manuscript, &output, &[&allowed], false);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("../outside.png"), "{stderr}");
+    assert!(stderr.contains("원본 줄 6"), "{stderr}");
+    assert!(stderr.contains("--root"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn paper_build_keeps_body_and_footnote_images_on_distinct_bin_streams() {
+    let prefix = "ahwp-paper-footnote-image-streams";
+    let (template, map) = paper_build_template_and_map(prefix);
+    let workspace = temp_path::TempPath::new(prefix, "workspace");
+    let allowed = workspace.join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let body_image = allowed.join("body.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 80, 140, 255]))
+        .save(&body_image)
+        .unwrap();
+    let note_image = allowed.join("note.png");
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([160, 100, 40, 255]))
+        .save(&note_image)
+        .unwrap();
+    let body_bytes = std::fs::read(&body_image).unwrap();
+    let note_bytes = std::fs::read(&note_image).unwrap();
+    let manuscript = allowed.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Footnote image streams\n---\nBody ![Body](body.png)[^note].\n\n[^note]: Note ![Note](note.png)\n",
+    )
+    .unwrap();
+    let output = workspace.join("footnote-images.hwp");
+    let run = build_paper_with_roots(&template, &map, &manuscript, &output, &[&allowed], true);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let built = hwp5::read_document(&output).unwrap().document;
+    assert_eq!(
+        built.bin_streams.len(),
+        2,
+        "both image streams survive paper build"
+    );
+    let body_picture = built.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("body image picture");
+    let note_picture = built.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.ctrl_id == *b"fn  " => generic
+                .paragraph_lists
+                .iter()
+                .flat_map(|list| &list.paragraphs)
+                .flat_map(|paragraph| &paragraph.controls)
+                .find_map(|nested| match nested {
+                    Control::Picture(picture) => Some(picture),
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .expect("footnote image picture");
+
+    assert_eq!(
+        built.resolve_bin(&body_picture.bin_ref),
+        Some(body_bytes.as_slice())
+    );
+    assert_eq!(
+        built.resolve_bin(&note_picture.bin_ref),
+        Some(note_bytes.as_slice())
+    );
+    assert_ne!(
+        built.resolve_bin(&body_picture.bin_ref),
+        built.resolve_bin(&note_picture.bin_ref),
+        "footnote gso resolves to its own image stream"
+    );
+}
+
 fn paper_build_template_with_separate_layout() -> Document {
     let mut doc = sample_template();
     let layout_style = hwp_model::StyleId(doc.header.styles.len() as u16);
@@ -2668,6 +2960,36 @@ fn build_paper_with_math(
         command.args(["--variant", "final"]);
     }
     command.arg("-o").arg(output).output().unwrap()
+}
+
+fn build_paper_with_roots(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    output: &Path,
+    roots: &[&Path],
+    final_variant: bool,
+) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    command
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(manuscript);
+    for root in roots {
+        command.arg("--root").arg(root);
+    }
+    if final_variant {
+        command.args(["--variant", "final"]);
+    }
+    command
+        .arg("--report")
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
 }
 
 #[test]

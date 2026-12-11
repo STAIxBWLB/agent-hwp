@@ -743,6 +743,7 @@ Replace the sample body and populate the mapped journal styles.
 | `--map` | `<map>` |  | Reviewed paper-map-v1 JSON |
 | `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
 | `--math` | `latex` \| `hwp` |  | Math syntax in manuscript equations; without this flag dollar-delimited text stays literal |
+| `--root` | `<dir>` |  | Restrict referenced images to this directory (repeatable; images outside all roots fail) |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
 | `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |

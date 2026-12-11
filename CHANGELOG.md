@@ -24,6 +24,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `hwp-convert` exposes BibTeX and CSL-JSON parsing, Pandoc citation resolution, and numeric or
   author-year reference formatting, including Korean bilingual rules
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
+- v2.7.0 adds repeatable `ahwp paper build --root <dir>` to bind manuscript image references to
+  canonical directories. Outside-root references, including symlink escapes, fail before output
+  is written. Reports expose supplied roots through the optional `image_roots` field. Footnote
+  images inherit the manuscript directory and image roots and are retained as uniquely named
+  streams, closing the existing footnote-image containment bypass for MCP imports using `--root`
+  ([#816](https://github.com/STAIxBWLB/agent-hwp/issues/816)).
 
 **Fixed**
 

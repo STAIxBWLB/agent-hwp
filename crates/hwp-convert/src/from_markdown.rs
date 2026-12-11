@@ -2010,60 +2010,64 @@ fn from_markdown_inner(
     let mut math_conversions = Vec::new();
     let mut math_error = None;
     let mut in_image_alt = false;
-    let events: Vec<Event> = Parser::new_ext(md, options)
+    let events: Vec<(Event, usize)> = Parser::new_ext(md, options)
         .into_offset_iter()
-        .map(|(event, range)| match event {
-            event @ Event::Start(Tag::Image { .. }) => {
-                in_image_alt = true;
-                event
-            }
-            event @ Event::End(TagEnd::Image) => {
-                in_image_alt = false;
-                event
-            }
-            Event::InlineMath(source) if in_image_alt => Event::Text(format!("${source}$").into()),
-            Event::DisplayMath(source) if in_image_alt => {
-                Event::Text(format!("$${source}$$").into())
-            }
-            Event::InlineMath(source) => {
-                let source_line =
-                    line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
-                let source_latex = source.to_string();
-                let script = convert_math_source(
-                    &source_latex,
-                    source_line,
-                    true,
-                    opts.math_mode,
-                    &mut math_conversions,
-                    &mut math_error,
-                );
-                Event::InlineMath(script.into())
-            }
-            Event::DisplayMath(source) => {
-                let source_line =
-                    line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
-                let source_latex = source.to_string();
-                let script = convert_math_source(
-                    &source_latex,
-                    source_line,
-                    false,
-                    opts.math_mode,
-                    &mut math_conversions,
-                    &mut math_error,
-                );
-                Event::DisplayMath(script.into())
-            }
-            other => other,
+        .map(|(event, range)| {
+            let source_line = line_index_for_offset(&line_starts, range.start) + 1 + line_offset;
+            let event = match event {
+                event @ Event::Start(Tag::Image { .. }) => {
+                    in_image_alt = true;
+                    event
+                }
+                event @ Event::End(TagEnd::Image) => {
+                    in_image_alt = false;
+                    event
+                }
+                Event::InlineMath(source) if in_image_alt => {
+                    Event::Text(format!("${source}$").into())
+                }
+                Event::DisplayMath(source) if in_image_alt => {
+                    Event::Text(format!("$${source}$$").into())
+                }
+                Event::InlineMath(source) => {
+                    let source_latex = source.to_string();
+                    let script = convert_math_source(
+                        &source_latex,
+                        source_line,
+                        true,
+                        opts.math_mode,
+                        &mut math_conversions,
+                        &mut math_error,
+                    );
+                    Event::InlineMath(script.into())
+                }
+                Event::DisplayMath(source) => {
+                    let source_latex = source.to_string();
+                    let script = convert_math_source(
+                        &source_latex,
+                        source_line,
+                        false,
+                        opts.math_mode,
+                        &mut math_conversions,
+                        &mut math_error,
+                    );
+                    Event::DisplayMath(script.into())
+                }
+                other => other,
+            };
+            (event, source_line)
         })
         .collect();
 
     // 1) Pre-render footnote/endnote definition bodies (reused by references).
-    let note_bodies = collect_note_bodies(&events);
+    let note_bodies = collect_note_bodies(&events, opts.base_dir, opts.roots);
 
     // 2) Body processing.
     let mut b = Builder {
-        note_bodies,
-        hard_error: math_error,
+        note_bodies: note_bodies.bodies,
+        bin_streams: note_bodies.bin_streams,
+        warnings: note_bodies.warnings,
+        hard_error: math_error.or(note_bodies.hard_error),
         base_dir: opts.base_dir.map(Path::to_path_buf),
         roots: opts.roots.to_vec(),
         // The preset selects the heading number ladder; no preset keeps the section ladder.
@@ -2081,7 +2085,8 @@ fn from_markdown_inner(
             .unwrap_or_default(),
         ..Builder::default()
     };
-    for event in &events {
+    for (event, source_line) in &events {
+        b.source_line = Some(*source_line);
         b.event(event.clone());
     }
     b.flush_html(); // closes any block HTML left in the buffer
@@ -2170,13 +2175,28 @@ fn is_endnote_label(label: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
+struct CollectedNoteBodies {
+    bodies: HashMap<String, Vec<Paragraph>>,
+    hard_error: Option<String>,
+    bin_streams: Vec<BinStream>,
+    warnings: Vec<String>,
+}
+
 /// Pre-renders footnote/endnote definition (`[^N]: body`) blocks into label→body paragraphs.
 /// Pre-collection is needed because a reference (`[^N]`) can appear before its definition.
-fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
+fn collect_note_bodies(
+    events: &[(Event, usize)],
+    base_dir: Option<&Path>,
+    roots: &[PathBuf],
+) -> CollectedNoteBodies {
     let mut map = HashMap::new();
+    let mut hard_error = None;
+    let mut bin_streams = Vec::new();
+    let mut warnings = Vec::new();
+    let mut note_index = 0usize;
     let mut i = 0;
     while i < events.len() {
-        let Event::Start(Tag::FootnoteDefinition(label)) = &events[i] else {
+        let Event::Start(Tag::FootnoteDefinition(label)) = &events[i].0 else {
             i += 1;
             continue;
         };
@@ -2185,7 +2205,7 @@ fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
         let start = i + 1;
         let mut j = start;
         while j < events.len() {
-            match &events[j] {
+            match &events[j].0 {
                 Event::Start(Tag::FootnoteDefinition(_)) => depth += 1,
                 Event::End(TagEnd::FootnoteDefinition) => {
                     depth -= 1;
@@ -2197,12 +2217,24 @@ fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
             }
             j += 1;
         }
-        let mut sub = Builder::default();
-        for ev in &events[start..j] {
+        note_index += 1;
+        let mut sub = Builder {
+            base_dir: base_dir.map(Path::to_path_buf),
+            roots: roots.to_vec(),
+            image_name_prefix: Some(format!("md_note_{note_index}")),
+            ..Builder::default()
+        };
+        for (ev, source_line) in &events[start..j] {
+            sub.source_line = Some(*source_line);
             sub.event(ev.clone());
         }
         sub.flush_html();
         sub.flush_paragraph();
+        if hard_error.is_none() {
+            hard_error = sub.hard_error.take();
+        }
+        bin_streams.append(&mut sub.bin_streams);
+        warnings.append(&mut sub.warnings);
         let mut body = sub.paragraphs;
         if body.is_empty() {
             body.push(note_body_para());
@@ -2217,7 +2249,12 @@ fn collect_note_bodies(events: &[Event]) -> HashMap<String, Vec<Paragraph>> {
         map.insert(label.to_string(), body);
         i = j + 1;
     }
-    map
+    CollectedNoteBodies {
+        bodies: map,
+        hard_error,
+        bin_streams,
+        warnings,
+    }
 }
 
 /// Gives every authored footnote/endnote its own number, the way Hancom stores it: the first body
@@ -2425,8 +2462,13 @@ struct Builder {
     skip_note_def: u32,
     // images: relative-path base directory + embedded binaries + warnings + alt suppression state.
     base_dir: Option<PathBuf>,
+    /// Source line of the event currently being processed, when imported from Markdown.
+    source_line: Option<usize>,
     /// Sandbox roots for image containment (MCP `--root`, #56). Empty = no check.
     roots: Vec<PathBuf>,
+    /// Optional image-name namespace for footnote sub-builders. Keeps their streams unique
+    /// before the body image count is known.
+    image_name_prefix: Option<String>,
     /// First sandbox violation (image reference outside `roots`) — a hard import error that
     /// fails the report variants, never degraded to an alt-text warning (#56).
     hard_error: Option<String>,
@@ -2435,6 +2477,7 @@ struct Builder {
     // HTML blocks (tables/images — contract docs/design/18): buffer of consecutive Html events +
     // off-palette char shapes for underline/superscript etc. (allocated once after the palette) + allocation cache.
     html_buf: String,
+    html_source_line: Option<usize>,
     extra_char_shapes: Vec<CharShape>,
     html_shape_cache: HashMap<(bool, bool, bool, bool, bool, bool), u16>,
     // Additional fonts restored from `<style>` rules in HTML blocks (contract v2 — extended across all slots).
@@ -2443,6 +2486,30 @@ struct Builder {
     // Table placement switch (#296) — applied to every table this build emits. None keeps
     // the historical default (placement=None on the Table).
     table_placement: Option<TablePlacement>,
+}
+
+pub(crate) fn image_root_error(reference: &str, source_line: Option<usize>, cause: &str) -> String {
+    image_root_error_with_line_label(reference, source_line, cause, "원본 줄")
+}
+
+pub(crate) fn html_image_root_error(
+    reference: &str,
+    source_line: Option<usize>,
+    cause: &str,
+) -> String {
+    image_root_error_with_line_label(reference, source_line, cause, "HTML 블록 시작 줄")
+}
+
+fn image_root_error_with_line_label(
+    reference: &str,
+    source_line: Option<usize>,
+    cause: &str,
+    line_label: &str,
+) -> String {
+    let line = source_line.map_or_else(String::new, |line| format!(" ({line_label} {line})"));
+    format!(
+        "{cause}: 이미지 참조 '{reference}'{line}. 이미지를 --root 디렉터리 아래로 옮기거나 해당 디렉터리를 --root로 추가하세요"
+    )
 }
 
 /// One list level (frame). Created per `Start(List)`; items use this head para shape.
@@ -2728,6 +2795,7 @@ impl Builder {
     /// A sandbox violation (image reference outside `roots`, #56) is the exception: it stays a hard error.
     fn flush_html(&mut self) {
         let html = std::mem::take(&mut self.html_buf);
+        let source_line = self.html_source_line.take();
         if html.trim().is_empty() {
             return;
         }
@@ -2735,7 +2803,9 @@ impl Builder {
         let opts = crate::from_html::HtmlImportOptions {
             base_dir: self.base_dir.as_deref(),
             roots: &self.roots,
+            source_line,
             bin_seed: self.bin_streams.len(),
+            bin_name_prefix: self.image_name_prefix.as_deref(),
             // fnref markers inside the fragment reattach to the pre-collected GFM bodies (#47).
             note_bodies: Some(&self.note_bodies),
             table_placement: self.table_placement,
@@ -2971,9 +3041,10 @@ impl Builder {
                 self.bin_streams.push(BinStream { name, data });
                 self.in_image_suppress = true;
             }
-            Err(crate::image::ImageOpenError::Hard(e)) => {
+            Err(crate::image::ImageOpenError::Hard(cause)) => {
                 // Sandbox violation (#56) — a hard import error, never an alt-text fallback.
-                self.hard_error.get_or_insert(e);
+                self.hard_error
+                    .get_or_insert_with(|| image_root_error(dest_url, self.source_line, &cause));
                 self.in_image_suppress = false; // keep alt text as the fallback
             }
             Err(crate::image::ImageOpenError::Soft(warn)) => {
@@ -3046,7 +3117,10 @@ impl Builder {
         }
         let (w, h) =
             crate::image::display_size(&data, &crate::image::ImageSize::Natural, BODY_WIDTH);
-        let name = format!("md_image{}.{ext}", self.bin_streams.len() + 1);
+        let name = match &self.image_name_prefix {
+            Some(prefix) => format!("{prefix}_image{}.{ext}", self.bin_streams.len() + 1),
+            None => format!("md_image{}.{ext}", self.bin_streams.len() + 1),
+        };
         Ok((data, name, w, h))
     }
 
@@ -3071,7 +3145,11 @@ impl Builder {
             event,
             Event::Html(_) | Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock)
         );
-        if !is_html_seq {
+        if is_html_seq {
+            if self.html_buf.is_empty() {
+                self.html_source_line = self.source_line;
+            }
+        } else {
             self.flush_html();
         }
         match event {
@@ -3960,6 +4038,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn 각주_이미지와_본문_이미지는_서로_다른_bin_stream을_참조한다() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hwp-md-footnote-bin-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body_path = write_png(&dir, "body.png", 1, 1);
+        let note_path = write_png(&dir, "note.png", 2, 1);
+        let body_bytes = std::fs::read(body_path).unwrap();
+        let note_bytes = std::fs::read(note_path).unwrap();
+        let roots = [std::fs::canonicalize(&dir).expect("canonical test root")];
+        let (doc, warnings) = from_markdown_report(
+            "본문 ![본문](body.png)[^1].\n\n[^1]: 각주 ![각주](note.png) ![누락](missing.png)\n",
+            &MarkdownImportOptions {
+                base_dir: Some(&dir),
+                roots: &roots,
+                ..Default::default()
+            },
+        )
+        .expect("in-root images import");
+
+        assert_eq!(
+            doc.bin_streams.len(),
+            2,
+            "본문과 각주 이미지가 모두 임베드됨"
+        );
+        assert_ne!(doc.bin_streams[0].name, doc.bin_streams[1].name);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("missing.png")),
+            "각주 하위 빌더의 경고가 보존됨: {warnings:?}"
+        );
+        let body_picture = doc.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Picture(picture) => Some(picture),
+                _ => None,
+            })
+            .expect("본문 Picture");
+        let note_picture = doc.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(generic) if generic.ctrl_id == *b"fn  " => generic
+                    .paragraph_lists
+                    .iter()
+                    .flat_map(|list| &list.paragraphs)
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|nested| match nested {
+                        Control::Picture(picture) => Some(picture),
+                        _ => None,
+                    }),
+                _ => None,
+            })
+            .expect("각주 Picture");
+
+        assert_eq!(
+            doc.resolve_bin(&body_picture.bin_ref),
+            Some(body_bytes.as_slice())
+        );
+        assert_eq!(
+            doc.resolve_bin(&note_picture.bin_ref),
+            Some(note_bytes.as_slice())
+        );
+        assert_ne!(
+            doc.resolve_bin(&body_picture.bin_ref),
+            doc.resolve_bin(&note_picture.bin_ref),
+            "각주 gso가 본문 이미지와 다른 BinStream을 참조함"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// GI-3: missing files, remote URLs, and relative paths (no base) keep the alt text after a warning.
     #[test]
     fn 이미지_실패는_alt_보존() {
@@ -4102,6 +4259,39 @@ mod tests {
         )
         .expect("루트 미설정이면 기존 동작");
         assert_eq!(doc.bin_streams.len(), 1, "루트 미설정이면 절대 경로 로드");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn 각주_이미지는_상대경로와_샌드박스_루트를_상속한다() {
+        let base = std::env::temp_dir().join(format!(
+            "hwp-md-footnote-img-roots-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = base.join("sandbox");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        write_png(&outside, "out.png", 8, 8);
+        let roots = vec![std::fs::canonicalize(&root).unwrap()];
+
+        let err = from_markdown_report(
+            "Body[^note].\n\n[^note]: ![out](../outside/out.png)\n",
+            &MarkdownImportOptions {
+                base_dir: Some(&root),
+                roots: &roots,
+                preset: None,
+                ..Default::default()
+            },
+        )
+        .expect_err("각주 이미지의 상대 경로가 루트 밖이면 하드 에러");
+        assert!(err.contains("샌드박스"), "{err}");
+        assert!(err.contains("../outside/out.png"), "{err}");
+        assert!(err.contains("원본 줄 3"), "{err}");
 
         let _ = std::fs::remove_dir_all(&base);
     }
