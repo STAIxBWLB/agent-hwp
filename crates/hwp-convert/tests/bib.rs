@@ -1,5 +1,5 @@
 use hwp_convert::bib::{
-    BibliographyFormat, BibliographyOptions, CitationStyle, KoreanReferenceRule,
+    BibliographyError, BibliographyFormat, BibliographyOptions, CitationStyle, KoreanReferenceRule,
     parse_bibliography, render_references, resolve_citations,
 };
 use hwp_convert::from_markdown::{MarkdownImportOptions, from_markdown_report_with_math};
@@ -348,6 +348,63 @@ fn multiline_citation_groups_remain_one_group_across_soft_and_hard_breaks() {
         );
         assert_eq!(used_keys, ["a", "b"]);
     }
+}
+
+fn assert_unsupported_bracketed_citation(
+    source: &str,
+    source_line_offset: usize,
+    expected_key: &str,
+    expected_line: usize,
+) {
+    let error = resolve_citations(
+        source,
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        source_line_offset,
+    )
+    .expect_err("unsupported bracketed citation must not fall back to narrative replacement");
+
+    assert!(
+        matches!(
+            &error,
+            BibliographyError::UnsupportedCitationForm { key, line }
+                if key == expected_key && *line == expected_line
+        ),
+        "expected unsupported key `{expected_key}` at line {expected_line}, got {error}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("`{expected_key}` at source line {expected_line}")),
+        "error message omits the key or line: {message}"
+    );
+    assert!(
+        message.contains("prefixes, suffixes, locators and `-@key` are not supported yet"),
+        "error message omits the unsupported syntax: {message}"
+    );
+    assert!(
+        message.contains("Use `[@key]` or `[@a; @b]` instead"),
+        "error message omits the supported syntax: {message}"
+    );
+}
+
+#[test]
+fn citation_prefix_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("lead\n[see @en]", 4, "en", 6);
+}
+
+#[test]
+fn citation_locator_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("\n\n[@en, p. 4]", 7, "en", 10);
+}
+
+#[test]
+fn suppressed_author_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
+}
+
+#[test]
+fn mixed_prefix_citation_group_reports_the_first_key_and_line() {
+    assert_unsupported_bracketed_citation("\n[@ko; see @en]", 2, "ko", 4);
 }
 
 #[test]

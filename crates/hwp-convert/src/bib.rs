@@ -156,6 +156,10 @@ pub enum BibliographyError {
     )]
     UndefinedKey { key: String, line: usize },
     #[error(
+        "unsupported bracketed citation key `{key}` at source line {line}: prefixes, suffixes, locators and `-@key` are not supported yet. Use `[@key]` or `[@a; @b]` instead"
+    )]
+    UnsupportedCitationForm { key: String, line: usize },
+    #[error(
         "used bibliography key `{key}` is missing from the parsed entries. Add the entry or correct the key, then retry"
     )]
     UnknownUsedKey { key: String },
@@ -932,7 +936,7 @@ pub fn resolve_citations_with_math(
     let mut first_citation_lines = BTreeMap::new();
     for range in citation_source_ranges(markdown, parser_options) {
         let source = &markdown[range.clone()];
-        for token in citation_tokens(source, range.start, markdown) {
+        for token in citation_tokens(source, range.start, markdown, source_line_offset)? {
             for source_key in &token.keys {
                 if !entries.contains_key(&source_key.key) {
                     return Err(BibliographyError::UndefinedKey {
@@ -1134,28 +1138,40 @@ fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
     (offset.min(bytes.len()) - start) % 2 == 1
 }
 
-fn citation_tokens(text: &str, source_start: usize, markdown: &str) -> Vec<CitationToken> {
+fn citation_tokens(
+    text: &str,
+    source_start: usize,
+    markdown: &str,
+    source_line_offset: usize,
+) -> Result<Vec<CitationToken>, BibliographyError> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'['
-            && !is_backslash_escaped(markdown, source_start + index)
-            && let Some((end, keys)) = parse_citation_group(text, index)
-        {
-            found.push(CitationToken {
-                range: index..end,
-                keys: keys
-                    .into_iter()
-                    .map(|mut source_key| {
-                        source_key.offset += source_start;
-                        source_key
-                    })
-                    .collect(),
-                narrative: false,
-            });
-            index = end;
-            continue;
+        if bytes[index] == b'[' && !is_backslash_escaped(markdown, source_start + index) {
+            if let Some((end, keys)) = parse_citation_group(text, index) {
+                found.push(CitationToken {
+                    range: index..end,
+                    keys: keys
+                        .into_iter()
+                        .map(|mut source_key| {
+                            source_key.offset += source_start;
+                            source_key
+                        })
+                        .collect(),
+                    narrative: false,
+                });
+                index = end;
+                continue;
+            }
+            if let Some(source_key) =
+                first_citation_key_in_rejected_group(text, index, source_start, markdown)
+            {
+                return Err(BibliographyError::UnsupportedCitationForm {
+                    key: source_key.key,
+                    line: source_line(markdown, source_key.offset, source_line_offset),
+                });
+            }
         }
         if bytes[index] == b'@'
             && !is_backslash_escaped(markdown, source_start + index)
@@ -1174,7 +1190,41 @@ fn citation_tokens(text: &str, source_start: usize, markdown: &str) -> Vec<Citat
         }
         index += 1;
     }
-    found
+    Ok(found)
+}
+
+fn first_citation_key_in_rejected_group(
+    text: &str,
+    start: usize,
+    source_start: usize,
+    markdown: &str,
+) -> Option<CitationSourceKey> {
+    let bytes = text.as_bytes();
+    let close = text[start + 1..].find(']')? + start + 1;
+    let mut cursor = start + 1;
+    while cursor < close {
+        if bytes[cursor] == b'@' && !is_backslash_escaped(markdown, source_start + cursor) {
+            let candidate = parse_narrative_citation(text, cursor).or_else(|| {
+                let suppressed_boundary = cursor >= 2
+                    && bytes[cursor - 1] == b'-'
+                    && matches!(
+                        bytes[cursor - 2],
+                        b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
+                    );
+                suppressed_boundary
+                    .then(|| parse_citation_key(text, cursor))
+                    .flatten()
+            });
+            if let Some((_, key)) = candidate {
+                return Some(CitationSourceKey {
+                    key,
+                    offset: source_start + cursor + 1,
+                });
+            }
+        }
+        cursor += 1;
+    }
+    None
 }
 
 fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<CitationSourceKey>)> {
@@ -1251,7 +1301,14 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
     }) {
         return None;
     }
+    parse_citation_key(text, start)
+}
+
+fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
+    if bytes.get(start) != Some(&b'@') {
+        return None;
+    }
     let mut cursor = start + 1;
     while bytes.get(cursor).is_some_and(|byte| is_key_byte(*byte)) {
         cursor += 1;

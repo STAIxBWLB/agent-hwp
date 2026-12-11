@@ -67,7 +67,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   entries require and use `author_en`, and citation keys cannot end with ASCII punctuation. Missing
   required English fields report the source line of their first citation. Malformed BibTeX date
   components are rejected before conversion; author-year suffixes disambiguate across narrative
-  and bracketed citations, and editor-only references sort by their editors
+  and bracketed citations, and editor-only references sort by their editors. Unsupported bracketed
+  forms with prefixes, suffixes, locators, or suppressed authors fail with a key-and-line error
+  instead of being partly rewritten
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]
