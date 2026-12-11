@@ -72,13 +72,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   instead of being partly rewritten. Nested or markup-split bracket spans containing citation keys
   are rejected instead of allowing a narrative rewrite. Numeric narrative citations use the same
   short author names as author-year citations, list all names through et_al_after, and add et al.
-  only past the cutoff. CSL non-dropping particles remain part of short citation names, dropping
-  particles retain their separate prefix, and narrative citations resolve inside strikethrough.
+  only past the cutoff. CSL non-dropping particles remain part of short citation names, while
+  dropping particles remain in their separate prefix. Narrative citations also resolve inside
+  strikethrough delimiters.
   BibTeX year, month, day, and date text is validated against the parser's
   component slices before conversion, rejecting malformed values with the entry and field in the
   error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded
-  values for reserved title-layout markers, and ordinary bracket text before a supported citation
-  group no longer triggers an unsupported-form error. BibTeX date signs must directly precede year
+  values for reserved title-layout markers. Ordinary bracket text before a supported citation
+  group no longer triggers an unsupported-form error, and an escaped opening bracket after ordinary
+  bracket text keeps its narrative citation. BibTeX date signs must directly precede year
   digits, decoded BibTeX field values are checked for the reserved title-layout marker, and English
   container sidecars are retained even when the source has no container title
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).

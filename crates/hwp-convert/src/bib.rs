@@ -1458,10 +1458,8 @@ fn first_citation_key_in_rejected_group(
         let source_offset = block_range.start + cursor;
         let escaped = is_backslash_escaped(markdown, source_offset);
         match bytes[cursor] {
+            b'[' if depth == 0 && closed_opening_before_citation => return None,
             b'[' if !escaped => {
-                if depth == 0 && closed_opening_before_citation {
-                    return None;
-                }
                 depth += 1;
             }
             b']' if !escaped => {

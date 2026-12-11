@@ -425,6 +425,22 @@ fn ordinary_brackets_before_a_citation_group_do_not_invalidate_it() {
 }
 
 #[test]
+fn escaped_opening_bracket_after_ordinary_bracket_keeps_narrative_citation() {
+    let result = resolve_citations(
+        r"[note] \[literal @en]",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    );
+
+    assert!(
+        result.is_ok(),
+        "an escaped bracket after ordinary bracket text should leave @en narrative: {result:?}"
+    );
+    assert_eq!(result.unwrap().used_keys, ["en"]);
+}
+
+#[test]
 fn malformed_nested_bracketed_citations_are_rejected_without_blocking_links() {
     let entries = sample_entries();
     let malformed = ["[see [note] @en]", "[see \\] @en]", "[see *a]* @en]"].map(|source| {
@@ -911,61 +927,21 @@ fn numeric_narrative_citations_use_romanized_authors() {
 }
 
 #[test]
-fn csl_citations_preserve_dropping_and_non_dropping_particles() {
-    let json = serde_json::json!([{
-        "id": "particle-author",
-        "type": "article-journal",
-        "title": "A title",
-        "author": [{
-            "family": "Leyen",
-            "given": "Ursula",
-            "non-dropping-particle": "Von Der",
-            "dropping-particle": "de"
-        }],
-        "issued": {"date-parts": [[2024]]}
-    }])
-    .to_string();
-    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+fn csl_non_dropping_particle_is_retained_in_citations_and_references() {
+    let entries = particle_entries(Some("Von Der"), None);
+    assert_particle_citation_forms(&entries, "Von Der Leyen", &["Von Der", "Leyen"]);
+}
 
-    for (style, source) in [
-        (CitationStyle::Numeric, "Earlier @particle-author."),
-        (CitationStyle::AuthorYear, "Earlier @particle-author."),
-        (CitationStyle::AuthorYear, "[@particle-author]"),
-    ] {
-        let resolved = resolve_citations(
-            source,
-            &entries,
-            &BibliographyOptions {
-                style,
-                ..BibliographyOptions::default()
-            },
-            0,
-        )
-        .unwrap();
-        assert_eq!(resolved.used_keys, ["particle-author"]);
-        assert!(
-            resolved.markdown.contains("Von Der Leyen"),
-            "{style:?} citation dropped the non-dropping particle: {}",
-            resolved.markdown
-        );
-    }
+#[test]
+fn csl_dropping_particle_remains_a_reference_prefix() {
+    let entries = particle_entries(None, Some("de"));
+    assert_particle_citation_forms(&entries, "Leyen", &["Leyen", "de"]);
+}
 
-    let references = render_references(
-        &entries,
-        &["particle-author".into()],
-        &BibliographyOptions {
-            style: CitationStyle::AuthorYear,
-            ..BibliographyOptions::default()
-        },
-    )
-    .unwrap();
-    assert!(
-        references[0].text.contains("Leyen")
-            && references[0].text.contains("Von Der")
-            && references[0].text.contains("de"),
-        "reference should preserve both particle kinds: {}",
-        references[0].text
-    );
+#[test]
+fn csl_both_particles_keep_short_and_reference_forms() {
+    let entries = particle_entries(Some("Von Der"), Some("de"));
+    assert_particle_citation_forms(&entries, "Von Der Leyen", &["Leyen", "Von Der", "de"]);
 }
 
 #[test]
@@ -984,6 +960,74 @@ fn narrative_citations_after_strikethrough_delimiter_resolve() {
         "citation should resolve while keeping strikethrough delimiters: {}",
         resolved.markdown
     );
+}
+
+fn particle_entries(
+    non_dropping_particle: Option<&str>,
+    dropping_particle: Option<&str>,
+) -> std::collections::BTreeMap<String, hwp_convert::bib::BibliographyEntry> {
+    let mut author = serde_json::json!({"family": "Leyen", "given": "Ursula"});
+    if let Some(particle) = non_dropping_particle {
+        author["non-dropping-particle"] = serde_json::json!(particle);
+    }
+    if let Some(particle) = dropping_particle {
+        author["dropping-particle"] = serde_json::json!(particle);
+    }
+    let json = serde_json::json!([{
+        "id": "particle-author",
+        "type": "article-journal",
+        "title": "A title",
+        "author": [author],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    parse_bibliography(&json, BibliographyFormat::CslJson).unwrap()
+}
+
+fn assert_particle_citation_forms(
+    entries: &std::collections::BTreeMap<String, hwp_convert::bib::BibliographyEntry>,
+    short_name: &str,
+    reference_parts: &[&str],
+) {
+    for (style, source) in [
+        (CitationStyle::Numeric, "Earlier @particle-author."),
+        (CitationStyle::AuthorYear, "Earlier @particle-author."),
+        (CitationStyle::AuthorYear, "[@particle-author]"),
+    ] {
+        let resolved = resolve_citations(
+            source,
+            entries,
+            &BibliographyOptions {
+                style,
+                ..BibliographyOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(resolved.used_keys, ["particle-author"]);
+        assert!(
+            resolved.markdown.contains(short_name),
+            "{style:?} citation lost {short_name:?}: {}",
+            resolved.markdown
+        );
+    }
+
+    let references = render_references(
+        entries,
+        &["particle-author".into()],
+        &BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            ..BibliographyOptions::default()
+        },
+    )
+    .unwrap();
+    for part in reference_parts {
+        assert!(
+            references[0].text.contains(part),
+            "reference lost {part:?}: {}",
+            references[0].text
+        );
+    }
 }
 
 #[test]
