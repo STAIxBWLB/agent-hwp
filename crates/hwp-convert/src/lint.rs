@@ -299,6 +299,12 @@ impl VenueProfile {
         if let Some(rule) = &self.blind_review {
             let mut seen = Vec::new();
             for variant in &rule.required_on {
+                if *variant != VenueVariant::Review {
+                    return Err(
+                        "venue profile blind_review.required_on supports only the review variant; remove final"
+                            .to_owned(),
+                    );
+                }
                 if seen.contains(variant) {
                     return Err(
                         "venue profile blind_review.required_on repeats a variant; remove the duplicate"
@@ -345,10 +351,9 @@ pub fn lint_paper_material(
     variant: VenueVariant,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let blind_review_required = profile
-        .blind_review
-        .as_ref()
-        .is_some_and(|rule| rule.required_on.contains(&variant));
+    let blind_review_required = profile.blind_review.as_ref().is_some_and(|rule| {
+        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
+    });
     let mut add = |rule_id: &'static str, message: String| {
         findings.push(Finding {
             rule_id,
@@ -433,10 +438,13 @@ pub fn lint_paper_material(
         }
     }
     if let Some(language) = profile.caption_language.as_deref() {
-        let mismatch = material.captions.iter().any(|caption| match language {
-            "english" => contains_hangul(&caption.text),
-            "korean" => !contains_hangul(&caption.text),
-            _ => false,
+        let mismatch = material.captions.iter().any(|caption| {
+            caption.text.trim().is_empty()
+                || match language {
+                    "english" => contains_hangul(&caption.text),
+                    "korean" => !contains_hangul(&caption.text),
+                    _ => false,
+                }
         });
         if mismatch {
             add(
@@ -2120,6 +2128,20 @@ mod tests {
             .expect("identity blocks may be required for final output");
     }
 
+    #[test]
+    fn venue_profile_rejects_blind_review_for_final_variant() {
+        let mut profile = venue_profile_for_rules();
+        profile.blind_review.as_mut().unwrap().required_on = vec![VenueVariant::Final];
+
+        let error = profile
+            .validate()
+            .expect_err("blind review may only run on the review variant");
+        assert!(
+            error.contains("blind_review.required_on") && error.contains("review"),
+            "validation error must name the supported field and variant: {error}"
+        );
+    }
+
     fn venue_material_for_rules() -> PaperLintMaterial {
         PaperLintMaterial {
             fields: BTreeMap::from([
@@ -2310,6 +2332,38 @@ mod tests {
         assert!(
             english.contains("Korean"),
             "English diagnostic must name the required language: {english}"
+        );
+    }
+
+    #[test]
+    fn venue_english_caption_rule_rejects_empty_caption() {
+        let mut profile = venue_profile_for_rules();
+        profile.caption_language = Some("english".to_owned());
+        let mut material = venue_material_for_rules();
+        material.captions = vec![PaperCaption {
+            text: String::new(),
+        }];
+
+        assert!(
+            lint_paper_material(&profile, &material, VenueVariant::Review)
+                .iter()
+                .any(|finding| finding.rule_id == RULE_PAPER_CAPTION_LANGUAGE),
+            "an empty caption does not satisfy a required language"
+        );
+    }
+
+    #[test]
+    fn venue_blind_review_does_not_scan_final_identity_material() {
+        let mut profile = venue_profile_for_rules();
+        profile.blind_review.as_mut().unwrap().required_on = vec![VenueVariant::Final];
+        let mut material = venue_material_for_rules();
+        material.blind_review_issue = true;
+
+        assert!(
+            lint_paper_material(&profile, &material, VenueVariant::Final)
+                .iter()
+                .all(|finding| finding.rule_id != RULE_PAPER_BLIND_REVIEW),
+            "final identity material must not be checked for blind-review disclosure"
         );
     }
 }

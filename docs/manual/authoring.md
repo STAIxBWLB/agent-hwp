@@ -89,16 +89,18 @@ a warning. The command is advisory and exits 0 unless `--strict` is given.
 `venue-profile-v1`: Korean abstract length, English abstract word count, required-language keyword
 count, required blocks, caption language and blind review. The input is Markdown with YAML front
 matter; built `.hwp` and `.hwpx` files are not accepted with `--venue`. `--variant review|final`
-selects variant-specific required blocks and blind-review checks (the default is `review`). Identity
-blocks (`authors`, `acknowledgement`, `orcid` and `bio`) may be required only for `final`, because
-paper build strips them from the review variant. Blind-review checks scan Markdown-imported text, so
-inline formatting and soft breaks are included while comments and unused link definitions are ignored.
+selects variant-specific required blocks; only `review` can require and run blind-review checks (the
+default is `review`). Identity blocks (`authors`, `acknowledgement`, `orcid` and `bio`) may be required
+only for `final`, because paper build strips them from the review variant. Blind-review checks scan
+Markdown-imported text, so inline formatting and soft and hard breaks are included while comments and
+unused link definitions are ignored.
 Keyword count checks `keywords` or `keywords_en`
 when the selected variant requires that list; if both are required, both must satisfy the profile
 range. A required `references` block is present when the body has emitted paragraph or list text
 under a Markdown `References` or `참고문헌` heading, including headings with a trailing
-`{#sec:...}` label; this command does not check reference style, DOI or count. English caption
-profiles use `caption_en="..."` when it is present on a labeled caption. Captions inside footnote
+`{#sec:...}` label; native table caption directives do not count as entries. This command does not
+check reference style, DOI or count. English caption profiles use `caption_en="..."` when it is
+present on a labeled caption; an empty caption fails the language check. Captions inside footnote
 definitions are ignored. Paper-rule violations are errors, and `--strict` exits 1 when an error is
 present. Other venue-profile properties remain
 schema data and do not produce findings in this command. The three bundled profiles include public

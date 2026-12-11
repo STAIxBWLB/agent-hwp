@@ -389,6 +389,7 @@ fn para_text(para: &Paragraph) -> String {
         .iter()
         .filter_map(|ch| match ch {
             HwpChar::Text(c) => Some(*c),
+            HwpChar::CharCtrl(10) => Some(' '),
             _ => None,
         })
         .collect()

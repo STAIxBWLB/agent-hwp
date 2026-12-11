@@ -375,11 +375,9 @@ fn material_from_markdown(
     }
     material.captions = markdown_captions(body, venue.caption_language.as_deref());
     let review_text = markdown_blind_review_text(front.as_ref(), variant);
-    if venue
-        .blind_review
-        .as_ref()
-        .is_some_and(|rule| rule.required_on.contains(&variant))
-    {
+    if venue.blind_review.as_ref().is_some_and(|rule| {
+        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
+    }) {
         let names = crate::commands::paper_front_matter::author_identifiers_if_present(markdown)?;
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_markdown(&review_text, &names);
@@ -527,7 +525,7 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
 }
 
 fn markdown_has_reference_entries(body: &str) -> bool {
-    let body = strip_non_emitted_figure_label_attributes(body);
+    let body = strip_non_emitted_paper_content(body);
     let options = reference_markdown_options();
 
     let mut reference_level = None;
@@ -597,8 +595,8 @@ fn markdown_has_reference_entries(body: &str) -> bool {
     false
 }
 
-fn strip_non_emitted_figure_label_attributes(markdown: &str) -> String {
-    let removals = Parser::new_ext(markdown, reference_markdown_options())
+fn strip_non_emitted_paper_content(markdown: &str) -> String {
+    let mut removals = Parser::new_ext(markdown, reference_markdown_options())
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             Event::Start(Tag::Image { .. }) => {
@@ -607,13 +605,19 @@ fn strip_non_emitted_figure_label_attributes(markdown: &str) -> String {
             _ => None,
         })
         .collect::<Vec<_>>();
+    removals.extend(markdown_native_table_caption_ranges(markdown));
     if removals.is_empty() {
         return markdown.to_owned();
     }
 
+    removals.sort_by_key(|range| range.start);
     let mut output = String::with_capacity(markdown.len());
     let mut cursor = 0usize;
     for range in removals {
+        if range.start < cursor {
+            cursor = cursor.max(range.end);
+            continue;
+        }
         output.push_str(&markdown[cursor..range.start]);
         cursor = range.end;
     }
@@ -712,8 +716,6 @@ fn heading_level_number(level: HeadingLevel) -> u8 {
 }
 
 fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCaption> {
-    let lines: Vec<_> = body.lines().collect();
-    let mut table_ranges = Vec::new();
     let mut images = Vec::new();
     let mut current_image: Option<(std::ops::Range<usize>, String)> = None;
     let mut options = Options::empty();
@@ -730,7 +732,6 @@ fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCap
                 footnote_depth = footnote_depth.saturating_sub(1);
                 current_image = None;
             }
-            Event::Start(Tag::Table(_)) if footnote_depth == 0 => table_ranges.push(range),
             Event::Start(Tag::Image { .. }) if footnote_depth == 0 => {
                 current_image = Some((range, String::new()));
             }
@@ -752,28 +753,8 @@ fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCap
     }
 
     let mut captions = Vec::new();
-    for range in table_ranges {
-        if lines.is_empty() {
-            continue;
-        }
-        let last_table_line =
-            markdown_line_index(body, range.end.saturating_sub(1).max(range.start));
-        let caption_line = if lines
-            .get(last_table_line)
-            .is_some_and(|line| line.trim_start().starts_with("Table:"))
-        {
-            Some(last_table_line)
-        } else {
-            let mut candidate = last_table_line + 1;
-            while lines
-                .get(candidate)
-                .is_some_and(|line| line.trim().is_empty())
-            {
-                candidate += 1;
-            }
-            (candidate < lines.len()).then_some(candidate)
-        };
-        let Some(line) = caption_line.and_then(|line| lines.get(line)) else {
+    for range in markdown_native_table_caption_ranges(body) {
+        let Some(line) = body.get(range) else {
             continue;
         };
         let Some(rest) = line.trim().strip_prefix("Table:") else {
@@ -801,6 +782,83 @@ fn markdown_line_index(markdown: &str, offset: usize) -> usize {
         .bytes()
         .filter(|byte| *byte == b'\n')
         .count()
+}
+
+fn markdown_native_table_caption_ranges(markdown: &str) -> Vec<std::ops::Range<usize>> {
+    let lines: Vec<_> = markdown.lines().collect();
+    let mut table_ranges = Vec::new();
+    let mut footnote_depth = 0usize;
+    for (event, range) in Parser::new_ext(markdown, reference_markdown_options()).into_offset_iter()
+    {
+        match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => footnote_depth += 1,
+            Event::End(TagEnd::FootnoteDefinition) => {
+                footnote_depth = footnote_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::Table(_)) if footnote_depth == 0 => table_ranges.push(range),
+            _ => {}
+        }
+    }
+
+    let mut caption_ranges = Vec::new();
+    for table_range in table_ranges {
+        if lines.is_empty() {
+            continue;
+        }
+        let last_table_line = markdown_line_index(
+            markdown,
+            table_range.end.saturating_sub(1).max(table_range.start),
+        );
+        let caption_line = if lines
+            .get(last_table_line)
+            .is_some_and(|line| line.trim_start().starts_with("Table:"))
+        {
+            Some(last_table_line)
+        } else {
+            let mut candidate = last_table_line + 1;
+            while lines
+                .get(candidate)
+                .is_some_and(|line| line.trim().is_empty())
+            {
+                candidate += 1;
+            }
+            (candidate < lines.len()).then_some(candidate)
+        };
+        let Some(line_number) = caption_line else {
+            continue;
+        };
+        let Some(line) = lines.get(line_number) else {
+            continue;
+        };
+        let Some(rest) = line.trim().strip_prefix("Table:") else {
+            continue;
+        };
+        if trailing_caption_label(rest, "tbl").is_none() {
+            continue;
+        }
+        if let Some(range) = markdown_source_line_range(markdown, line_number) {
+            caption_ranges.push(range);
+        }
+    }
+    caption_ranges
+}
+
+fn markdown_source_line_range(
+    markdown: &str,
+    line_number: usize,
+) -> Option<std::ops::Range<usize>> {
+    let start = if line_number == 0 {
+        0
+    } else {
+        markdown
+            .match_indices('\n')
+            .nth(line_number - 1)
+            .map(|(offset, _)| offset + 1)?
+    };
+    let end = markdown[start..]
+        .find('\n')
+        .map_or(markdown.len(), |offset| start + offset);
+    Some(start..end)
 }
 
 fn image_caption_english(

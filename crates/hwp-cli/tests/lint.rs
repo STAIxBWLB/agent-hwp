@@ -591,6 +591,7 @@ fn venue_examples_validate_against_schema_and_profile_contract() {
         serde_json::json!({"required_blocks": {"all": ["authors"]}}),
         serde_json::json!({"required_blocks": {"review": ["orcid"]}}),
         serde_json::json!({"blind_review": {"required_on": ["review", "review"]}}),
+        serde_json::json!({"blind_review": {"required_on": ["final"]}}),
         serde_json::json!({"reference_format": {"max_count": 0}}),
         serde_json::json!({"reference_format": {"max_count": 10001}}),
     ];
@@ -640,6 +641,43 @@ fn venue_profile_rejects_identity_requirements_outside_final() {
     assert!(
         stderr.contains("required_blocks.all") && stderr.contains("authors"),
         "profile errors must name the prohibited block and section: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn venue_profile_rejects_blind_review_on_final_variant() {
+    let dir = test_dir("venue-blind-review-final-profile");
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "blind_review": {"required_on": ["final"]}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        "---\nauthors: [{name: 'Ada Lee'}]\n---\n\nA normal final manuscript.\n",
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--variant", "final", "--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("blind_review.required_on")
+            && stderr.contains("review variant")
+            && !String::from_utf8_lossy(&out.stdout).contains("paper/blind-review"),
+        "final identity blocks must not self-trigger blind review: stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&out.stdout)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1207,6 +1245,14 @@ fn venue_required_references_accepts_strikethrough_heading() {
     );
 }
 
+#[test]
+fn venue_required_references_ignores_native_table_caption_directive() {
+    assert_required_references_missing(
+        "venue-reference-table-caption-only",
+        "# References\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nTable: Table caption {#tbl:only-caption}\n",
+    );
+}
+
 fn lint_caption_language_case(name: &str, markdown: &str) -> Output {
     let dir = test_dir(name);
     let profile = write_md(
@@ -1264,6 +1310,30 @@ fn venue_caption_language_checks_caption_en_for_empty_alt_text() {
         out.status.code(),
         Some(1),
         "a labeled emitted caption uses the required English text: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/caption-language"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_caption_language_rejects_empty_english_caption() {
+    let out = lint_caption_language_case(
+        "venue-empty-english-caption",
+        "![](figure.png) {#fig:empty}\n",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "an empty emitted caption does not satisfy English: stdout={} stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -1358,6 +1428,11 @@ fn venue_blind_review_detects_emphasis_split_identity() {
 #[test]
 fn venue_blind_review_detects_soft_break_identity() {
     assert_blind_review_detects("venue-blind-soft-break", "Ada\nLee contributed.");
+}
+
+#[test]
+fn venue_blind_review_detects_hard_break_identity() {
+    assert_blind_review_detects("venue-blind-hard-break", "Ada  \nLee contributed.");
 }
 
 #[test]

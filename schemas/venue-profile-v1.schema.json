@@ -47,7 +47,7 @@
         "required_on": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["review", "final"] }
+          "items": { "enum": ["review"] }
         }
       }
     },
