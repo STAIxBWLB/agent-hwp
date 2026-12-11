@@ -1262,6 +1262,130 @@ fn venue_caption_language_checks_caption_en_for_empty_alt_text() {
     );
 }
 
+fn lint_blind_review_case(name: &str, body: &str, with_image: bool) -> Output {
+    let dir = test_dir(name);
+    if with_image {
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .save(dir.join("figure.png"))
+            .unwrap();
+    }
+    let profile = write_md(
+        &dir,
+        "profile.json",
+        r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-11"},
+  "blind_review": {"required_on": ["review"]}
+}"#,
+    );
+    let manuscript = write_md(
+        &dir,
+        "manuscript.md",
+        &format!("---\nauthors:\n  - name: Ada Lee\n---\n\n{body}\n"),
+    );
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .args(["--strict", "--json"])
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn assert_blind_review_detects(name: &str, body: &str) {
+    let out = lint_blind_review_case(name, body, false);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "emitted author identity must be detected: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/blind-review"),
+        "{report}"
+    );
+}
+
+fn assert_blind_review_ignores(name: &str, body: &str, with_image: bool) {
+    let out = lint_blind_review_case(name, body, with_image);
+    assert!(
+        out.status.success(),
+        "non-emitted source must not trigger a blind-review finding: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/blind-review"),
+        "{report}"
+    );
+}
+
+#[test]
+fn venue_blind_review_detects_emphasis_split_identity() {
+    assert_blind_review_detects("venue-blind-emphasis", "Ada **Lee** contributed.");
+}
+
+#[test]
+fn venue_blind_review_detects_soft_break_identity() {
+    assert_blind_review_detects("venue-blind-soft-break", "Ada\nLee contributed.");
+}
+
+#[test]
+fn venue_blind_review_ignores_html_comment_identity() {
+    assert_blind_review_ignores("venue-blind-comment", "<!-- Ada Lee -->", false);
+}
+
+#[test]
+fn venue_blind_review_ignores_unreferenced_link_definition_identity() {
+    assert_blind_review_ignores(
+        "venue-blind-link-definition",
+        "[Ada Lee]: https://example.test",
+        false,
+    );
+}
+
+#[test]
+fn venue_blind_review_ignores_unlabeled_image_alt_identity() {
+    assert_blind_review_ignores("venue-blind-image-alt", "![Ada Lee](figure.png)", true);
+}
+
+#[test]
+fn venue_caption_language_ignores_tables_inside_footnote_definitions() {
+    let out = lint_caption_language_case(
+        "venue-footnote-table-caption",
+        "Footnote[^note].\n\n[^note]:\n    | A | B |\n    | --- | --- |\n    | 1 | 2 |\n\n    Table: 표 캡션 {#tbl:note}\n",
+    );
+    assert!(
+        out.status.success(),
+        "footnote tables do not emit native captions: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["rule_id"] != "paper/caption-language"),
+        "{report}"
+    );
+}
+
 #[test]
 fn venue_profile_errors_name_the_flag_and_recovery_step() {
     let dir = test_dir("venue-profile-errors");

@@ -425,6 +425,17 @@ pub(crate) fn lint_blind_review_markdown(emitted_text: &str, names: &[String]) -
         .any(|name| literal_match_count(emitted_text, name) > 0)
 }
 
+/// Checks the text emitted into the Markdown-imported document, including nested paragraphs,
+/// while excluding source syntax such as comments, link definitions and replaced image alt text.
+pub(crate) fn lint_blind_review_document(document: &Document, names: &[String]) -> bool {
+    paragraphs(document).into_iter().any(|(_, paragraph)| {
+        let text = para_text(paragraph);
+        names
+            .iter()
+            .any(|name| literal_match_count(&text, name) > 0)
+    })
+}
+
 fn has_unverified_preview(
     path: &Path,
     format: FileFormat,

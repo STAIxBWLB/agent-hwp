@@ -32,9 +32,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   review. Profile data retains deferred rule fields; the command does not report them. English
   diagnostics include the required block, configured count range and measured value. Identity blocks
   may be required only for final output. Required-reference detection follows emitted Markdown
-  paragraph and list text under labeled headings, and caption checks skip footnote images while
-  retaining labeled images with empty alt text. Adds the venue-profile-v1 schema and three
-  source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+  paragraph and list text under labeled headings, and caption checks skip footnote images and tables
+  while retaining labeled images with empty alt text. Blind-review checks scan text emitted from Markdown,
+  including identities split by inline formatting or soft breaks. Adds the venue-profile-v1 schema
+  and three source-dated examples ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
 
 **Fixed**
 

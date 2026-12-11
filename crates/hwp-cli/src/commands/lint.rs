@@ -216,7 +216,7 @@ fn run_internal(
     let mut findings = lint_markdown(&input.markdown, profile);
     if let Some(venue_path) = venue_path {
         let venue = read_venue_profile(venue_path)?;
-        let material = material_from_markdown(&input.markdown, &venue, variant)?;
+        let material = material_from_markdown(&input.markdown, &venue, variant, file)?;
         findings.extend(lint_paper_material(&venue, &material, variant));
     }
 
@@ -286,6 +286,7 @@ fn material_from_markdown(
     markdown: &str,
     venue: &VenueProfile,
     variant: VenueVariant,
+    source_path: &Path,
 ) -> anyhow::Result<PaperLintMaterial> {
     let front = crate::commands::paper_front_matter::front_matter_value(markdown)?;
     let body = hwp_convert::paper::split_front_matter(markdown)
@@ -373,7 +374,7 @@ fn material_from_markdown(
             .insert("references".to_owned(), "present".to_owned());
     }
     material.captions = markdown_captions(body, venue.caption_language.as_deref());
-    let review_text = markdown_blind_review_text(front.as_ref(), body, variant);
+    let review_text = markdown_blind_review_text(front.as_ref(), variant);
     if venue
         .blind_review
         .as_ref()
@@ -382,15 +383,50 @@ fn material_from_markdown(
         let names = crate::commands::paper_front_matter::author_identifiers_if_present(markdown)?;
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_markdown(&review_text, &names);
+        if !material.blind_review_issue {
+            let base_dir = if source_path.as_os_str() == "-" {
+                None
+            } else {
+                source_path.parent()
+            };
+            let body_document = markdown_body_document(body, base_dir)?;
+            material.blind_review_issue =
+                crate::commands::paper_anonymize::lint_blind_review_document(
+                    &body_document,
+                    &names,
+                );
+        }
     }
     Ok(material)
 }
 
-fn markdown_blind_review_text(
-    front: Option<&serde_yaml::Value>,
+fn markdown_body_document(
     body: &str,
-    variant: VenueVariant,
-) -> String {
+    base_dir: Option<&Path>,
+) -> anyhow::Result<hwp_model::Document> {
+    let caption_labels = std::collections::HashMap::new();
+    let caption_placements = std::collections::HashMap::new();
+    let markup = hwp_convert::from_markdown::PaperMarkupOptions {
+        caption_labels: &caption_labels,
+        caption_placements: &caption_placements,
+        caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
+        number_by_section: false,
+        section_numbering: None,
+        source_line_offset: 0,
+    };
+    let options = hwp_convert::MarkdownImportOptions {
+        base_dir,
+        ..Default::default()
+    };
+    let (document, _, _) =
+        hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
+            body, &options, &markup,
+        )
+        .map_err(anyhow::Error::msg)?;
+    Ok(document)
+}
+
+fn markdown_blind_review_text(front: Option<&serde_yaml::Value>, variant: VenueVariant) -> String {
     let mut blocks = Vec::new();
     if let Some(front) = front {
         for key in ["title", "title_en", "abstract", "abstract_en"] {
@@ -467,9 +503,6 @@ fn markdown_blind_review_text(
         }
         blocks.extend(yaml_strings(front.get("keywords")));
         blocks.extend(yaml_strings(front.get("keywords_en")));
-    }
-    if !body.trim().is_empty() {
-        blocks.push(body.to_owned());
     }
     blocks.join("\n\n")
 }
@@ -620,7 +653,7 @@ fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCap
                 footnote_depth = footnote_depth.saturating_sub(1);
                 current_image = None;
             }
-            Event::Start(Tag::Table(_)) => table_ranges.push(range),
+            Event::Start(Tag::Table(_)) if footnote_depth == 0 => table_ranges.push(range),
             Event::Start(Tag::Image { .. }) if footnote_depth == 0 => {
                 current_image = Some((range, String::new()));
             }
@@ -765,6 +798,50 @@ fn caption_language_text<'a>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn bounded_read_accepts_input_within_the_cap() {
+        let text = read_bounded(std::io::Cursor::new("시행: 2020.7.8\n"), MAX_STDIN_BYTES).unwrap();
+        assert_eq!(text, "시행: 2020.7.8\n");
+    }
+
+    #[test]
+    fn bounded_read_rejects_over_cap_naming_the_limit() {
+        // A small stand-in cap keeps the test fast; the message must name it.
+        let err = read_bounded(std::io::Cursor::new(vec![b'a'; 65]), 64).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("64바이트"),
+            "error must name the limit: {message}"
+        );
+    }
+
+    #[test]
+    fn error_variant_report_matches_schema_v1() {
+        // WR-1: the MCP-facing failure report is a deliberate lint-report-v1
+        // variant (same contract, empty findings, optional `error` string) and
+        // must validate against the published schema.
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../schemas/lint-report-v1.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .build(&schema)
+            .unwrap();
+        let report = lint_path_json(
+            Path::new("/nonexistent/hwp-lint-wr1-does-not-exist.md"),
+            LintProfile::Gongmun,
+        );
+        assert!(
+            report.get("error").is_some(),
+            "unreadable input reports the error field: {report}"
+        );
+        assert!(
+            validator.is_valid(&report),
+            "schema rejected the error-variant report: {report}"
+        );
+    }
+
     fn venue_profile(extra: &str) -> VenueProfile {
         serde_json::from_str(&format!(
             r#"{{"contract":"venue-profile-v1","id":"fixture","source":{{"url":"https://example.org/rules","read_date":"2026-12-11"}}{extra}}}"#
@@ -777,7 +854,7 @@ mod tests {
         let venue = venue_profile("");
         let markdown =
             "---\nreferences: [{title: Unsupported front matter entry}]\n---\n\nBody text.\n";
-        let result = material_from_markdown(markdown, &venue, VenueVariant::Review);
+        let result = material_from_markdown(markdown, &venue, VenueVariant::Review, Path::new("-"));
         assert!(
             result.is_ok(),
             "front matter references are not parsed: {result:?}"
@@ -829,14 +906,14 @@ mod tests {
         )
         .unwrap();
 
-        let review = markdown_blind_review_text(Some(&front), "Body text", VenueVariant::Review);
+        let review = markdown_blind_review_text(Some(&front), VenueVariant::Review);
         assert!(review.contains("Paper"));
         assert!(review.contains("English abstract"));
         assert!(!review.contains("Ada Lee"), "{review}");
         assert!(!review.contains("Acknowledgements"), "{review}");
         assert!(!review.contains("Biography"), "{review}");
 
-        let final_text = markdown_blind_review_text(Some(&front), "Body text", VenueVariant::Final);
+        let final_text = markdown_blind_review_text(Some(&front), VenueVariant::Final);
         for emitted in [
             "Ada Lee",
             "English Lab",
@@ -853,7 +930,8 @@ mod tests {
     fn markdown_orcid_requirement_matches_build_when_one_author_has_orcid() {
         let venue = venue_profile(r#", "required_blocks":{"all":["orcid"]}"#);
         let markdown = "---\nauthors:\n  - name: Ada Lee\n    orcid: 0000-0002-1825-0097\n  - name: Grace Hopper\n---\n\nBody text.\n";
-        let material = material_from_markdown(markdown, &venue, VenueVariant::Final).unwrap();
+        let material =
+            material_from_markdown(markdown, &venue, VenueVariant::Final, Path::new("-")).unwrap();
         assert!(material.fields.contains_key("orcid"));
         assert!(lint_paper_material(&venue, &material, VenueVariant::Final).is_empty());
     }
