@@ -911,6 +911,82 @@ fn numeric_narrative_citations_use_romanized_authors() {
 }
 
 #[test]
+fn csl_citations_preserve_dropping_and_non_dropping_particles() {
+    let json = serde_json::json!([{
+        "id": "particle-author",
+        "type": "article-journal",
+        "title": "A title",
+        "author": [{
+            "family": "Leyen",
+            "given": "Ursula",
+            "non-dropping-particle": "Von Der",
+            "dropping-particle": "de"
+        }],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+
+    for (style, source) in [
+        (CitationStyle::Numeric, "Earlier @particle-author."),
+        (CitationStyle::AuthorYear, "Earlier @particle-author."),
+        (CitationStyle::AuthorYear, "[@particle-author]"),
+    ] {
+        let resolved = resolve_citations(
+            source,
+            &entries,
+            &BibliographyOptions {
+                style,
+                ..BibliographyOptions::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(resolved.used_keys, ["particle-author"]);
+        assert!(
+            resolved.markdown.contains("Von Der Leyen"),
+            "{style:?} citation dropped the non-dropping particle: {}",
+            resolved.markdown
+        );
+    }
+
+    let references = render_references(
+        &entries,
+        &["particle-author".into()],
+        &BibliographyOptions {
+            style: CitationStyle::AuthorYear,
+            ..BibliographyOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        references[0].text.contains("Leyen")
+            && references[0].text.contains("Von Der")
+            && references[0].text.contains("de"),
+        "reference should preserve both particle kinds: {}",
+        references[0].text
+    );
+}
+
+#[test]
+fn narrative_citations_after_strikethrough_delimiter_resolve() {
+    let resolved = resolve_citations(
+        "~~@en~~",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    )
+    .unwrap();
+
+    assert_eq!(resolved.used_keys, ["en"]);
+    assert!(
+        resolved.markdown.starts_with("~~Adams") && resolved.markdown.ends_with("~~"),
+        "citation should resolve while keeping strikethrough delimiters: {}",
+        resolved.markdown
+    );
+}
+
+#[test]
 fn narrative_citations_leave_trailing_key_punctuation_in_the_text() {
     let entries = sample_entries();
     for punctuation in ['?', ':', '/'] {

@@ -72,7 +72,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   instead of being partly rewritten. Nested or markup-split bracket spans containing citation keys
   are rejected instead of allowing a narrative rewrite. Numeric narrative citations use the same
   short author names as author-year citations, list all names through et_al_after, and add et al.
-  only past the cutoff. BibTeX year, month, day, and date text is validated against the parser's
+  only past the cutoff. CSL non-dropping particles remain part of short citation names, dropping
+  particles retain their separate prefix, and narrative citations resolve inside strikethrough.
+  BibTeX year, month, day, and date text is validated against the parser's
   component slices before conversion, rejecting malformed values with the entry and field in the
   error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded
   values for reserved title-layout markers, and ordinary bracket text before a supported citation

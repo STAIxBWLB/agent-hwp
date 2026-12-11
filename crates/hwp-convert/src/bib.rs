@@ -983,12 +983,13 @@ fn csl_persons(item: &CslJsonItem, field: &str) -> Vec<Person> {
                 alias: None,
             },
             CslJsonName::Item(value) => Person {
-                name: value.family.clone(),
+                name: if let Some(non_dropping_particle) = &value.non_dropping_particle {
+                    format!("{non_dropping_particle} {}", value.family)
+                } else {
+                    value.family.clone()
+                },
                 given_name: value.given.clone(),
-                prefix: value
-                    .non_dropping_particle
-                    .clone()
-                    .or_else(|| value.dropping_particle.clone()),
+                prefix: value.dropping_particle.clone(),
                 suffix: value.suffix.clone(),
                 comma_suffix: value.comma_suffix.unwrap_or_default(),
                 alias: None,
@@ -1089,7 +1090,7 @@ pub fn resolve_citations_with_math(
         return Err(BibliographyError::InvalidEtAlAfter);
     }
     let mut parser_options = crate::from_markdown::markdown_options(enable_math);
-    // Pandoc citation keys admit `~`, so prevent strikethrough from splitting a valid key.
+    // Keep strikethrough delimiters in source text so paired tildes in valid keys stay intact.
     parser_options.remove(Options::ENABLE_STRIKETHROUGH);
     let mut pending = Vec::new();
     let mut used = Vec::new();
@@ -1582,13 +1583,18 @@ fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
 }
 
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
+    let (end, key) = parse_citation_key(text, start)?;
     let previous = text[..start].chars().next_back();
-    if previous.is_some_and(|character| {
-        character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
-    }) {
+    let follows_strikethrough_opener =
+        text[..start].ends_with("~~") && text[end..].starts_with("~~");
+    if !follows_strikethrough_opener
+        && previous.is_some_and(|character| {
+            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
+        })
+    {
         return None;
     }
-    parse_citation_key(text, start)
+    Some((end, key))
 }
 
 fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
