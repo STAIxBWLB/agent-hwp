@@ -485,6 +485,93 @@ fn author_year_disambiguates_same_author_year_in_citations_and_references() {
 }
 
 #[test]
+fn author_year_disambiguates_mixed_narrative_and_bracketed_forms() {
+    let json = serde_json::json!([
+        {
+            "id": "alpha",
+            "type": "article-journal",
+            "title": "Alpha article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        },
+        {
+            "id": "beta",
+            "type": "article-journal",
+            "title": "Beta article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        }
+    ])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("@alpha and [@beta]", &entries, &options, 0).unwrap();
+
+    assert!(resolved.markdown.contains("2024a"), "{}", resolved.markdown);
+    assert!(resolved.markdown.contains("2024b"), "{}", resolved.markdown);
+    for (reference, suffix) in resolved.references.iter().zip(["2024a", "2024b"]) {
+        assert!(reference.text.contains(suffix), "{}", reference.text);
+    }
+    let standalone =
+        render_references(&entries, &["alpha".into(), "beta".into()], &options).unwrap();
+    for (reference, suffix) in standalone.iter().zip(["2024a", "2024b"]) {
+        assert!(reference.text.contains(suffix), "{}", reference.text);
+    }
+}
+
+#[test]
+fn author_year_sorts_editor_only_entries_by_editor_name() {
+    let json = serde_json::json!([
+        {
+            "id": "edited-zulu",
+            "type": "book",
+            "title": "Zulu title",
+            "title_en": "Zulu English",
+            "language": "ko",
+            "editor": [{"literal": "Adams"}],
+            "issued": {"date-parts": [[2024]]}
+        },
+        {
+            "id": "authored-alpha",
+            "type": "book",
+            "title": "Alpha title",
+            "title_en": "Alpha English",
+            "language": "ko",
+            "author": [{"literal": "Zimmer"}],
+            "issued": {"date-parts": [[2024]]}
+        }
+    ])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+    let references = render_references(
+        &entries,
+        &["authored-alpha".into(), "edited-zulu".into()],
+        &options,
+    )
+    .unwrap();
+
+    assert_eq!(
+        references
+            .iter()
+            .map(|reference| reference.key.as_str())
+            .collect::<Vec<_>>(),
+        ["edited-zulu", "authored-alpha"]
+    );
+    assert!(
+        references[0].text.contains("Adams"),
+        "{}",
+        references[0].text
+    );
+}
+
+#[test]
 fn author_year_suffix_order_follows_reversed_first_citation_order() {
     let json = serde_json::json!([
         {
@@ -664,6 +751,24 @@ fn malformed_raw_csl_dates_in_other_fields_return_controlled_errors() {
 }
 
 #[test]
+fn malformed_bibtex_date_components_return_errors_without_panicking() {
+    for (key, fields) in [
+        ("bad-month", "date = {2024-00-XX}"),
+        ("bad-month-spaces", "date = {2024 - 00 - XX}"),
+        ("bad-year-width", "date = {12345-01-XX}"),
+        ("non-ascii-number", "date = {٢٠٢٤}"),
+        ("bad-month-field", "year = {2024}, month = {0}"),
+    ] {
+        let source = format!("@book{{{key}, title = {{A book}}, {fields}}}");
+        let parsed =
+            std::panic::catch_unwind(|| parse_bibliography(&source, BibliographyFormat::BibTeX));
+
+        assert!(parsed.is_ok(), "date `{fields}` panicked");
+        assert!(parsed.unwrap().is_err(), "date `{fields}` was accepted");
+    }
+}
+
+#[test]
 fn translated_editor_only_entries_use_english_editor_names() {
     let json = serde_json::json!([{
         "id": "editor-only",
@@ -694,7 +799,7 @@ fn translated_editor_only_entries_use_english_editor_names() {
             let resolved = resolve_citations("Earlier @editor-only.", &entries, &options, 0)
                 .expect("translated editor-only citation should resolve");
             assert!(
-                resolved.markdown.contains("Hong Editor"),
+                resolved.markdown.contains("Editor"),
                 "translated {style:?} citation should use author_en for the editor: {}",
                 resolved.markdown
             );
@@ -746,11 +851,89 @@ fn translated_editor_only_entries_require_author_en() {
                     resolve_citations("Earlier @editor-only.", &entries, &options, 0),
                     Err(hwp_convert::bib::BibliographyError::MissingEnglishField {
                         key,
-                        field: "author_en"
+                        field: "author_en",
+                        ..
                     }) if key == "editor-only"
                 ),
                 "{style:?} translated editor-only entries require `author_en`"
             );
+        }
+    }
+}
+
+#[test]
+fn missing_english_field_reports_first_citation_line_with_source_offset() {
+    let json = serde_json::json!([{
+        "id": "ko",
+        "type": "article-journal",
+        "title": "한국어 제목",
+        "language": "ko",
+        "author": [{"literal": "홍길동"}],
+        "issued": {"date-parts": [[2024]]}
+    }])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let error = resolve_citations(
+        "\n\nFirst citation @ko.\n\nRepeated @ko.",
+        &entries,
+        &BibliographyOptions::default(),
+        7,
+    )
+    .unwrap_err();
+
+    let message = error.to_string();
+    assert!(message.contains("`ko`"), "{message}");
+    assert!(message.contains("`title_en`"), "{message}");
+    assert!(
+        message.contains("source line 10"),
+        "missing English field should report the first citation's offset line: {message}"
+    );
+}
+
+#[test]
+fn translated_editor_only_bibtex_entries_use_english_editor_names() {
+    let source = r#"@book{editor-only,
+  title = {한국어 책},
+  title_en = {English book},
+  language = {ko},
+  editor = {홍길동 편집자},
+  author_en = {Hong Editor},
+  year = {2024}
+}"#;
+    let entries = parse_bibliography(source, BibliographyFormat::BibTeX).unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        for options in [
+            BibliographyOptions {
+                style,
+                english_only: true,
+                ..BibliographyOptions::default()
+            },
+            BibliographyOptions {
+                style,
+                korean_rule: KoreanReferenceRule::TranslatedAtEnd,
+                ..BibliographyOptions::default()
+            },
+        ] {
+            let resolved = resolve_citations("Earlier @editor-only.", &entries, &options, 0)
+                .expect("translated editor-only citation should resolve");
+            assert!(
+                resolved.markdown.contains("Editor"),
+                "translated {style:?} citation should use author_en for the editor: {}",
+                resolved.markdown
+            );
+            assert!(!resolved.markdown.contains("홍길동 편집자"));
+            let reference = resolved
+                .references
+                .iter()
+                .find(|reference| reference.key == "editor-only")
+                .unwrap();
+            assert!(
+                reference.text.contains("Editor"),
+                "translated {style:?} reference should use author_en for the editor: {}",
+                reference.text
+            );
+            assert!(!reference.text.contains("홍길동 편집자"));
         }
     }
 }

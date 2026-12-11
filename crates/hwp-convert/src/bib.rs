@@ -160,9 +160,13 @@ pub enum BibliographyError {
     )]
     UnknownUsedKey { key: String },
     #[error(
-        "bibliography entry `{key}` is missing required field `{field}` for this Korean reference rule. Add the field or select another Korean reference rule"
+        "bibliography entry `{key}` is missing required field `{field}` at source line {line} for this Korean reference rule. Add the field or select another Korean reference rule"
     )]
-    MissingEnglishField { key: String, field: &'static str },
+    MissingEnglishField {
+        key: String,
+        field: &'static str,
+        line: usize,
+    },
     #[error(
         "bibliography entry `{key}` has {found} `author_roman` names for {expected} Korean authors. Provide exactly one romanized name per author and retry"
     )]
@@ -236,6 +240,7 @@ pub fn parse_bibliography(
             for raw in parsed.iter() {
                 validate_citation_key(&raw.key)?;
             }
+            validate_raw_bibtex_dates(&parsed)?;
             let library = hayagriva::io::from_biblatex(&parsed).map_err(|errors| {
                 BibliographyError::BibTeXParse {
                     detail: errors
@@ -289,6 +294,94 @@ pub fn parse_bibliography(
         }
     }
     Ok(entries)
+}
+
+fn validate_raw_bibtex_dates(bibliography: &BibLatexBibliography) -> Result<(), BibliographyError> {
+    for entry in bibliography.iter() {
+        for field in [
+            "date",
+            "eventdate",
+            "origdate",
+            "urldate",
+            "year",
+            "month",
+            "day",
+        ] {
+            let Some(value) = entry.get_as::<String>(field).ok() else {
+                continue;
+            };
+            validate_bibtex_date_text(field, &value).map_err(|detail| {
+                BibliographyError::BibTeXParse {
+                    detail: format!("entry `{}` field `{field}` is invalid: {detail}", entry.key),
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_bibtex_date_text(field: &str, raw: &str) -> Result<(), String> {
+    if raw
+        .chars()
+        .any(|character| character.is_numeric() && !character.is_ascii_digit())
+    {
+        return Err("date components must use ASCII digits".to_owned());
+    }
+
+    let normalized = raw.trim().to_ascii_uppercase();
+    if field == "month" {
+        let month_len = normalized.bytes().take_while(u8::is_ascii_digit).count();
+        if month_len > 2 {
+            return Err("month must use one or two ASCII digits".to_owned());
+        }
+        if month_len > 0 {
+            let month = normalized[..month_len]
+                .parse::<u8>()
+                .map_err(|_| "month must use one or two ASCII digits".to_owned())?;
+            if !(1..=12).contains(&month) {
+                return Err("month must be between 1 and 12".to_owned());
+            }
+        }
+        return Ok(());
+    }
+    let date = if let Some(date) = normalized.strip_suffix('?') {
+        date
+    } else if let Some(date) = normalized.strip_suffix('~') {
+        date
+    } else if let Some(date) = normalized.strip_suffix('%') {
+        date
+    } else {
+        normalized.as_str()
+    };
+    for endpoint in date.split('/') {
+        let endpoint = endpoint.trim_start();
+        let unsigned_year = endpoint
+            .strip_prefix('-')
+            .or_else(|| endpoint.strip_prefix('+'))
+            .unwrap_or(endpoint);
+        let year_len = unsigned_year.bytes().take_while(u8::is_ascii_digit).count();
+        if year_len > 4 && (endpoint.contains('X') || date.len() != normalized.len()) {
+            return Err("uncertain dates support at most four leading year digits".to_owned());
+        }
+        let mut rest = unsigned_year[year_len..].trim_start();
+        if !rest.starts_with('-') {
+            continue;
+        }
+        rest = rest[1..].trim_start();
+        let month_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if month_len > 2 {
+            return Err("month must use one or two ASCII digits".to_owned());
+        }
+        if month_len > 0 {
+            let month = rest[..month_len]
+                .parse::<u8>()
+                .map_err(|_| "month must use one or two ASCII digits".to_owned())?;
+            if !(1..=12).contains(&month) {
+                return Err("month must be between 1 and 12".to_owned());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_raw_csl_dates(root: &serde_json::Value) -> Result<(), BibliographyError> {
@@ -836,6 +929,7 @@ pub fn resolve_citations_with_math(
     let mut pending = Vec::new();
     let mut used = Vec::new();
     let mut used_set = BTreeSet::new();
+    let mut first_citation_lines = BTreeMap::new();
     for range in citation_source_ranges(markdown, parser_options) {
         let source = &markdown[range.clone()];
         for token in citation_tokens(source, range.start, markdown) {
@@ -848,6 +942,10 @@ pub fn resolve_citations_with_math(
                 }
                 if used_set.insert(source_key.key.clone()) {
                     used.push(source_key.key.clone());
+                    first_citation_lines.insert(
+                        source_key.key.clone(),
+                        source_line(markdown, source_key.offset, source_line_offset),
+                    );
                 }
             }
             pending.push(PendingCitation {
@@ -865,7 +963,8 @@ pub fn resolve_citations_with_math(
         .iter()
         .map(|citation| (citation.keys.clone(), citation.narrative))
         .collect::<Vec<_>>();
-    let (rendered_citations, references) = render_batch(entries, &used, &requests, options)?;
+    let (rendered_citations, references) =
+        render_batch(entries, &used, &first_citation_lines, &requests, options)?;
     let mut edits = pending
         .iter()
         .enumerate()
@@ -1213,7 +1312,18 @@ pub fn render_references(
         .iter()
         .map(|key| (vec![key.clone()], false))
         .collect::<Vec<_>>();
-    render_batch(entries, &used_keys, &requests, options).map(|(_, references)| references)
+    let first_citation_lines = used_keys
+        .iter()
+        .map(|key| (key.clone(), 1))
+        .collect::<BTreeMap<_, _>>();
+    render_batch(
+        entries,
+        &used_keys,
+        &first_citation_lines,
+        &requests,
+        options,
+    )
+    .map(|(_, references)| references)
 }
 
 fn unique_keys(keys: &[String]) -> Vec<String> {
@@ -1227,6 +1337,7 @@ fn unique_keys(keys: &[String]) -> Vec<String> {
 fn render_batch(
     entries: &BTreeMap<String, BibliographyEntry>,
     used_keys: &[String],
+    first_citation_lines: &BTreeMap<String, usize>,
     requests: &[(Vec<String>, bool)],
     options: &BibliographyOptions,
 ) -> Result<(Vec<String>, Vec<FormattedReference>), BibliographyError> {
@@ -1247,7 +1358,13 @@ fn render_batch(
         .collect::<Result<Vec<_>, _>>()?;
     let adapted = records
         .iter()
-        .map(|record| adapted_entry(record, options))
+        .map(|record| {
+            adapted_entry(
+                record,
+                options,
+                first_citation_lines.get(&record.key).copied().unwrap_or(1),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let positions = used_keys
         .iter()
@@ -1257,6 +1374,20 @@ fn render_batch(
     let style_xml = style_xml(options);
     let (style, locales) = parse_style(&style_xml)?;
     let mut driver = BibliographyDriver::new();
+    let probe_count = if options.style == CitationStyle::AuthorYear {
+        // The CSL engine compares complete citation strings when assigning year suffixes. Probe
+        // every key in normal form so prose and parenthetical requests share one disambiguation set.
+        for entry in &adapted {
+            driver.citation(CitationRequest::from_items(
+                vec![CitationItem::with_entry(entry)],
+                &style,
+                &locales,
+            ));
+        }
+        adapted.len()
+    } else {
+        0
+    };
     for (keys, narrative) in requests {
         let items = keys
             .iter()
@@ -1284,6 +1415,7 @@ fn render_batch(
     let citations = rendered
         .citations
         .into_iter()
+        .skip(probe_count)
         .map(|citation| format!("{:#}", citation.citation))
         .collect::<Vec<_>>();
     if citations.len() != requests.len() {
@@ -1303,7 +1435,11 @@ fn render_batch(
         let record_index = positions[keys[0].as_str()];
         let entry = &adapted[record_index];
         if options.style == CitationStyle::Numeric && entry_has_author(entry) {
-            let prefix = numeric_narrative_author(&entries[&keys[0]], options)?;
+            let prefix = numeric_narrative_author(
+                &entries[&keys[0]],
+                options,
+                first_citation_lines[&keys[0]],
+            )?;
             citations[index] = format!("{prefix} {}", citations[index].trim());
         } else if options.style == CitationStyle::Numeric
             && !entry_has_author(entry)
@@ -1398,6 +1534,7 @@ fn entry_has_author(entry: &Entry) -> bool {
 fn numeric_narrative_author(
     record: &BibliographyEntry,
     options: &BibliographyOptions,
+    line: usize,
 ) -> Result<String, BibliographyError> {
     let (first, count) = if uses_english_translation(record, options) {
         if let Some(first) = record.author_en.first() {
@@ -1411,9 +1548,10 @@ fn numeric_narrative_author(
             return Err(BibliographyError::MissingEnglishField {
                 key: record.key.clone(),
                 field: "author_en",
+                line,
             });
         } else {
-            let title = required_english(record, "title_en", record.title_en.as_deref())?;
+            let title = required_english(record, "title_en", record.title_en.as_deref(), line)?;
             (title, 0)
         }
     } else if let Some(first) = record.authors.first() {
@@ -1503,6 +1641,19 @@ fn sort_author(record: &BibliographyEntry, options: &BibliographyOptions) -> Str
     };
     author
         .map(str::to_owned)
+        .or_else(|| {
+            record
+                .engine_entry
+                .editors()
+                .filter(|editors| !editors.is_empty())
+                .map(|editors| {
+                    editors
+                        .iter()
+                        .map(person_sort_key)
+                        .collect::<Vec<_>>()
+                        .join("\0")
+                })
+        })
         .or_else(|| record.title_en.as_ref().filter(|_| use_english).cloned())
         .unwrap_or_else(|| record.title.clone())
         .trim()
@@ -1517,6 +1668,7 @@ fn uses_english_translation(record: &BibliographyEntry, options: &BibliographyOp
 fn adapted_entry(
     record: &BibliographyEntry,
     options: &BibliographyOptions,
+    line: usize,
 ) -> Result<Entry, BibliographyError> {
     let mut entry = record.engine_entry.clone();
     if !record.is_korean() {
@@ -1525,11 +1677,11 @@ fn adapted_entry(
     }
     let translated = uses_english_translation(record, options);
     if translated {
-        let title = required_english(record, "title_en", record.title_en.as_deref())?;
+        let title = required_english(record, "title_en", record.title_en.as_deref(), line)?;
         entry.set_title(FormatString::with_value(title));
         if record.container_title.is_some() {
             let container =
-                required_english(record, "container_en", record.container_en.as_deref())?;
+                required_english(record, "container_en", record.container_en.as_deref(), line)?;
             let mut parents = entry.parents().to_vec();
             if parents.is_empty() {
                 let mut parent =
@@ -1555,17 +1707,18 @@ fn adapted_entry(
             return Err(BibliographyError::MissingEnglishField {
                 key: record.key.clone(),
                 field: "author_en",
+                line,
             });
         }
         return Ok(entry);
     }
     match options.korean_rule {
         KoreanReferenceRule::TranslationNextLine | KoreanReferenceRule::KoreanAndEnglish => {
-            let title_en = required_english(record, "title_en", record.title_en.as_deref())?;
+            let title_en = required_english(record, "title_en", record.title_en.as_deref(), line)?;
             entry.set_title(FormatString::with_short(record.title.clone(), title_en));
         }
         KoreanReferenceRule::EnglishThenKorean => {
-            let title_en = required_english(record, "title_en", record.title_en.as_deref())?;
+            let title_en = required_english(record, "title_en", record.title_en.as_deref(), line)?;
             entry.set_title(FormatString::with_short(title_en, record.title.clone()));
         }
         KoreanReferenceRule::RomanizedAuthor => {
@@ -1602,6 +1755,7 @@ fn required_english(
     record: &BibliographyEntry,
     field: &'static str,
     value: Option<&str>,
+    line: usize,
 ) -> Result<String, BibliographyError> {
     value
         .filter(|value| !value.trim().is_empty())
@@ -1609,6 +1763,7 @@ fn required_english(
         .ok_or_else(|| BibliographyError::MissingEnglishField {
             key: record.key.clone(),
             field,
+            line,
         })
 }
 
@@ -2620,7 +2775,7 @@ mod tests {
             let error =
                 resolve_citations("As @ko reports.", &bibliography, &options, 0).unwrap_err();
             assert!(
-                matches!(&error, BibliographyError::MissingEnglishField { key, field: "author_en" } if key == "ko"),
+                matches!(&error, BibliographyError::MissingEnglishField { key, field: "author_en", .. } if key == "ko"),
                 "{style:?}: {error}"
             );
         }
