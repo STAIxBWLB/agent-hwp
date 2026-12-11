@@ -275,7 +275,7 @@ struct ParsedHeading {
     text: String,
 }
 
-fn markdown_options(enable_math: bool) -> Options {
+pub(crate) fn markdown_options(enable_math: bool) -> Options {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);

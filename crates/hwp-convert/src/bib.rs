@@ -27,6 +27,7 @@ const EN_LOCALE: &str = r#"<locale xmlns="http://purl.org/net/xbiblio/csl" versi
   </terms>
 </locale>"#;
 
+// Reserved by the formatter to separate translated title fields in rendered CSL output.
 const TITLE_EN_LINE_MARKER: &str = "__HWP_BIB_TITLE_EN_LINE__";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,6 +172,10 @@ pub enum BibliographyError {
     )]
     InvalidEntry { key: String, detail: String },
     #[error(
+        "bibliography input contains reserved title-layout marker `{marker}`. Remove it from entry text and retry"
+    )]
+    ReservedFormattingMarker { marker: &'static str },
+    #[error(
         "bibliography entry `{key}` has no renderable reference text. Add an author, title, date, or other reference field and retry"
     )]
     EmptyReference { key: String },
@@ -193,6 +198,11 @@ pub fn parse_bibliography(
     input: &str,
     format: BibliographyFormat,
 ) -> Result<BTreeMap<String, BibliographyEntry>, BibliographyError> {
+    if input.contains(TITLE_EN_LINE_MARKER) {
+        return Err(BibliographyError::ReservedFormattingMarker {
+            marker: TITLE_EN_LINE_MARKER,
+        });
+    }
     let mut entries = BTreeMap::new();
     match format {
         BibliographyFormat::BibTeX => {
@@ -705,8 +715,8 @@ fn csl_date(item: &CslJsonItem, field: &str, key: &str) -> Result<Option<Date>, 
     let date = fixed.start;
     Ok(Some(Date {
         year: i32::from(date.year),
-        month: date.month.map(|month| month.saturating_sub(1)),
-        day: date.day.map(|day| day.saturating_sub(1)),
+        month: date.month,
+        day: date.day,
         approximate: date.circa,
         season: date.season,
     }))
@@ -759,7 +769,9 @@ fn person_name(person: &Person) -> String {
     person.name_first(false, false)
 }
 
-/// Resolve pandoc-style citations outside code and math into citation text.
+/// Resolve Pandoc-style citations outside code, math, and explicit link/image labels.
+/// Citation-looking text inside link or image labels remains authored text so labels and
+/// destinations are not rewritten during citation substitution.
 pub fn resolve_citations(
     markdown: &str,
     entries: &BTreeMap<String, BibliographyEntry>,
@@ -780,14 +792,14 @@ pub fn resolve_citations_with_math(
     if options.et_al_after == 0 {
         return Err(BibliographyError::InvalidEtAlAfter);
     }
-    let mut parser_options = Options::all();
-    if !enable_math {
-        parser_options.remove(Options::ENABLE_MATH);
-    }
+    let mut parser_options = crate::from_markdown::markdown_options(enable_math);
+    // Pandoc citation keys admit `~`, so prevent strikethrough from splitting a valid key.
+    parser_options.remove(Options::ENABLE_STRIKETHROUGH);
     let mut edits = Vec::new();
     let mut used = Vec::new();
     let mut used_set = BTreeSet::new();
     let mut in_code_block = false;
+    let mut in_link_or_image_label = 0usize;
     for (event, range) in Parser::new_ext(markdown, parser_options).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => {
@@ -798,7 +810,15 @@ pub fn resolve_citations_with_math(
                 in_code_block = false;
                 continue;
             }
-            Event::Text(_) if !in_code_block => {}
+            Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
+                in_link_or_image_label += 1;
+                continue;
+            }
+            Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
+                in_link_or_image_label = in_link_or_image_label.saturating_sub(1);
+                continue;
+            }
+            Event::Text(_) if !in_code_block && in_link_or_image_label == 0 => {}
             _ => continue,
         }
         let range = citation_event_range(markdown, range);
@@ -1643,6 +1663,47 @@ mod tests {
     }
 
     #[test]
+    fn csl_raw_and_date_parts_preserve_month_and_day() {
+        for (issued, expected_reference) in [
+            (
+                r#""issued":{"raw":"2024-02-03"}"#,
+                "[1] Lee, M. 2024. A title",
+            ),
+            (
+                r#""issued":{"date-parts":[[2024,2,3]]}"#,
+                "[1] Lee, M. 2024. A title",
+            ),
+        ] {
+            let json = format!(
+                r#"[{{"id":"dated","type":"article-journal","title":"A title","author":[{{"family":"Lee","given":"Min"}}],{issued}}}]"#
+            );
+            let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+            let date = entries["dated"]
+                .engine_entry
+                .date_any()
+                .expect("the CSL date survives conversion");
+            assert_eq!(date.year, 2024);
+            assert_eq!(date.month, Some(1), "February is zero-based month 1");
+            assert_eq!(date.day, Some(2), "the third day is zero-based day 2");
+
+            let references =
+                render_references(&entries, &["dated".into()], &BibliographyOptions::default())
+                    .unwrap();
+            assert!(
+                references[0].text.contains("2024"),
+                "{}",
+                references[0].text
+            );
+            assert!(
+                references[0].text.contains("A title"),
+                "{}",
+                references[0].text
+            );
+            assert_eq!(references[0].text, expected_reference);
+        }
+    }
+
+    #[test]
     fn csl_json_bilingual_sidecars_render_through_the_adapter() {
         let json = r#"[{"id":"ko","type":"article-journal","title":"한국어 제목","title-short":"Real short title","container-title":"한국 저널","author":[{"literal":"홍길동"}],"issued":{"date-parts":[[2024]]},"language":"ko","title_en":"Korean Title","container_en":"Korean Journal","author_en":[{"literal":"Hong Gil-dong"}]}]"#;
         let entries = parse_bibliography(json, BibliographyFormat::CslJson).unwrap();
@@ -1765,6 +1826,58 @@ mod tests {
             result.as_ref().err()
         );
         assert_eq!(result.unwrap().used_keys, ["key~2024"]);
+    }
+
+    #[test]
+    fn citations_with_multiple_tildes_resolve_with_importer_markdown_extensions() {
+        let json = r#"[
+          {"id":"key~2024~rev","type":"article-journal","title":"A title"},
+          {"id":"key.~2024~.rev","type":"article-journal","title":"Another title"}
+        ]"#;
+        let entries = parse_bibliography(json, BibliographyFormat::CslJson).unwrap();
+        for (key, source) in [
+            ("key~2024~rev", "[@key~2024~rev]"),
+            ("key~2024~rev", "@key~2024~rev"),
+            ("key.~2024~.rev", "[@key.~2024~.rev]"),
+            ("key.~2024~.rev", "@key.~2024~.rev"),
+        ] {
+            let result = resolve_citations(source, &entries, &BibliographyOptions::default(), 0)
+                .expect("tilde key remains a single citation with importer extensions");
+            assert_eq!(result.used_keys, [key], "{source}");
+        }
+    }
+
+    #[test]
+    fn bibliography_rejects_the_reserved_title_layout_marker() {
+        let bibtex = format!("@article{{marker, title={{{TITLE_EN_LINE_MARKER}}}, year={{2024}}}}");
+        let csl_json = format!(
+            r#"[{{"id":"marker","type":"article-journal","title":"{TITLE_EN_LINE_MARKER}"}}]"#
+        );
+        for (format, input) in [
+            (BibliographyFormat::BibTeX, bibtex.as_str()),
+            (BibliographyFormat::CslJson, csl_json.as_str()),
+        ] {
+            let error = parse_bibliography(input, format)
+                .expect_err("a bibliography field cannot collide with the title-layout marker");
+            assert!(matches!(
+                &error,
+                BibliographyError::ReservedFormattingMarker { .. }
+            ));
+            assert!(error.to_string().contains(TITLE_EN_LINE_MARKER), "{error}");
+            assert!(
+                error.to_string().to_ascii_lowercase().contains("remove"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn citation_resolution_preserves_explicit_link_and_image_labels() {
+        let markdown = "[@en](https://example.test) ![@en](figure.png) [Reference @en][source]\n\n[source]: https://example.test/reference";
+        let result = resolve_citations(markdown, &entries(), &BibliographyOptions::default(), 0)
+            .expect("citation-looking text in link and image labels is left authored");
+        assert_eq!(result.markdown, markdown);
+        assert!(result.used_keys.is_empty());
     }
 
     #[test]

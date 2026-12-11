@@ -43,9 +43,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
 - Bibliography parsing accepts Unicode, slash-containing, and tilde-containing keys; it gives a
   key-specific rename error for `$`, `<`, and `>` because Markdown reads them as math or inline
-  HTML. It parses BibTeX sidecar name lists, applies author-year name cutoffs, compares complete
-  author names before year, and escapes Markdown reference markers. English-only body citations
-  use the `author_en` sidecar and report it when missing; the romanized-author rule requires one
+  HTML. Citation parsing follows the importer's Markdown extensions while preserving tilde keys,
+  and leaves explicit link and image labels unchanged. CSL-JSON dates retain their parsed month
+  and day. It parses BibTeX sidecar name lists, applies author-year name cutoffs, compares complete
+  author names before year, and escapes Markdown reference markers. English-only body citations use
+  the `author_en` sidecar and report it when missing; the romanized-author rule requires one
   `author_roman` name per Korean author
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
