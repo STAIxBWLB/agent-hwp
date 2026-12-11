@@ -907,23 +907,38 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
     let mut in_text_block = false;
     let mut in_code_block = false;
     let mut link_or_image_depth = 0usize;
+    let mut follows_line_break = false;
     for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Paragraph) | Event::Start(Tag::Heading { .. }) => {
                 flush(&mut current, &mut ranges);
                 in_text_block = true;
+                follows_line_break = false;
             }
             Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
                 flush(&mut current, &mut ranges);
                 in_text_block = false;
+                follows_line_break = false;
             }
             Event::Start(Tag::TableCell) => {
                 flush(&mut current, &mut ranges);
                 in_text_block = true;
+                follows_line_break = false;
             }
             Event::End(TagEnd::TableCell) => {
                 flush(&mut current, &mut ranges);
                 in_text_block = false;
+                follows_line_break = false;
+            }
+            Event::Start(Tag::Item) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = true;
+                follows_line_break = false;
+            }
+            Event::End(TagEnd::Item) => {
+                flush(&mut current, &mut ranges);
+                in_text_block = false;
+                follows_line_break = false;
             }
             Event::Start(Tag::CodeBlock(_)) => {
                 flush(&mut current, &mut ranges);
@@ -936,17 +951,20 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
             Event::Start(Tag::Link { .. }) | Event::Start(Tag::Image { .. }) => {
                 flush(&mut current, &mut ranges);
                 link_or_image_depth += 1;
+                follows_line_break = false;
             }
             Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
                 flush(&mut current, &mut ranges);
                 link_or_image_depth = link_or_image_depth.saturating_sub(1);
+                follows_line_break = false;
             }
             Event::Text(_) if in_text_block && !in_code_block && link_or_image_depth == 0 => {
                 if let Some(previous) = current.as_mut() {
                     if previous.end <= range.start
-                        && markdown[previous.end..range.start]
-                            .bytes()
-                            .all(|byte| byte.is_ascii_whitespace())
+                        && citation_gap_can_join(
+                            &markdown[previous.end..range.start],
+                            follows_line_break,
+                        )
                     {
                         previous.end = range.end;
                     } else {
@@ -956,27 +974,54 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<Range<usize>>
                 } else {
                     current = Some(range);
                 }
+                follows_line_break = false;
             }
             Event::SoftBreak | Event::HardBreak
                 if in_text_block && !in_code_block && link_or_image_depth == 0 =>
             {
                 if let Some(previous) = current.as_mut() {
                     if previous.end <= range.start
-                        && markdown[previous.end..range.start]
-                            .bytes()
-                            .all(|byte| byte.is_ascii_whitespace())
+                        && citation_gap_can_join(&markdown[previous.end..range.start], false)
                     {
                         previous.end = range.end;
+                        follows_line_break = true;
                     } else {
                         flush(&mut current, &mut ranges);
+                        follows_line_break = false;
                     }
+                } else {
+                    follows_line_break = true;
                 }
             }
-            _ => flush(&mut current, &mut ranges),
+            _ => {
+                flush(&mut current, &mut ranges);
+                follows_line_break = false;
+            }
         }
     }
     flush(&mut current, &mut ranges);
     ranges
+}
+
+fn citation_gap_can_join(gap: &str, follows_line_break: bool) -> bool {
+    if gap.bytes().all(|byte| byte.is_ascii_whitespace()) {
+        return true;
+    }
+
+    let mut at_line_start = follows_line_break;
+    let mut saw_blockquote_prefix = false;
+    for byte in gap.bytes() {
+        match byte {
+            b'\n' | b'\r' => at_line_start = true,
+            b' ' | b'\t' => {}
+            b'>' if at_line_start => {
+                saw_blockquote_prefix = true;
+                at_line_start = true;
+            }
+            _ => return false,
+        }
+    }
+    saw_blockquote_prefix
 }
 
 fn is_backslash_escaped(markdown: &str, offset: usize) -> bool {
@@ -1023,9 +1068,7 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)
     let mut cursor = start + 1;
     let mut keys = Vec::new();
     loop {
-        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-            cursor += 1;
-        }
+        cursor = skip_citation_space(bytes, cursor);
         if bytes.get(cursor) != Some(&b'@') {
             return None;
         }
@@ -1045,15 +1088,29 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<String>)
             return None;
         }
         keys.push(key.to_owned());
-        while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
-            cursor += 1;
-        }
+        cursor = skip_citation_space(bytes, cursor);
         match bytes.get(cursor) {
             Some(b';') => cursor += 1,
             Some(b']') => return Some((cursor + 1, keys)),
             _ => return None,
         }
     }
+}
+
+fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
+    let mut at_line_start = false;
+    while let Some(byte) = bytes.get(cursor) {
+        match byte {
+            b'\n' | b'\r' => {
+                at_line_start = true;
+                cursor += 1;
+            }
+            b' ' | b'\t' => cursor += 1,
+            b'>' if at_line_start => cursor += 1,
+            _ => break,
+        }
+    }
+    cursor
 }
 
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
@@ -1277,10 +1334,12 @@ fn ordered_records<'a>(
     records: &[&'a BibliographyEntry],
     options: &BibliographyOptions,
 ) -> Vec<&'a BibliographyEntry> {
-    let mut ordered = records.to_vec();
+    let mut order = (0..records.len()).collect::<Vec<_>>();
     let translate_to_end = options.korean_rule == KoreanReferenceRule::TranslatedAtEnd;
     if options.style == CitationStyle::AuthorYear || translate_to_end {
-        ordered.sort_by(|left, right| {
+        order.sort_by(|left_index, right_index| {
+            let left = records[*left_index];
+            let right = records[*right_index];
             let left_bucket = language_bucket(left, options, translate_to_end);
             let right_bucket = language_bucket(right, options, translate_to_end);
             left_bucket
@@ -1293,10 +1352,10 @@ fn ordered_records<'a>(
                         .then(|| right.engine_entry.date_any().map(|date| date.year));
                     left_year.cmp(&right_year)
                 })
-                .then_with(|| left.key.cmp(&right.key))
+                .then_with(|| left_index.cmp(right_index))
         });
     }
-    ordered
+    order.into_iter().map(|index| records[index]).collect()
 }
 
 fn entry_has_author(entry: &Entry) -> bool {

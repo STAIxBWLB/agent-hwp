@@ -52,11 +52,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Bibliography parsing accepts Unicode, slash-containing, and tilde-containing keys; it gives a
   key-specific rename error for `$`, `<`, and `>` because Markdown reads them as math or inline
   HTML. Citation parsing follows the importer's Markdown extensions while preserving tilde keys,
-  joins soft and hard paragraph breaks when scanning grouped citations, and leaves explicit link and
-  image labels unchanged. CSL-JSON dates retain their parsed month and day. English-only rendering
-  preserves parsed `author_en` name records, including sidecar-only authors and literal organization
-  names. All generated citation and reference Markdown escapes ASCII punctuation before import. The
-  romanized-author rule requires one `author_roman` name per Korean author
+  joins soft and hard paragraph breaks and blockquote prefixes when scanning grouped citations, and
+  leaves explicit link and image labels unchanged. Author-year reference ties preserve first-citation
+  order to match CSL year-suffix assignment. CSL-JSON dates retain their parsed month and day.
+  English-only rendering preserves parsed `author_en` name records, including sidecar-only authors
+  and literal organization names. All generated citation and reference Markdown escapes ASCII
+  punctuation before import. The romanized-author rule requires one `author_roman` name per Korean
+  author
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]

@@ -299,6 +299,31 @@ fn multiline_citation_groups_remain_one_group_across_soft_and_hard_breaks() {
 }
 
 #[test]
+fn multiline_citation_groups_remain_one_group_inside_quotes_and_list_items() {
+    let entries = parse_bibliography(
+        "@misc{a, title={First}, year={2024}}\n@misc{b, title={Second}, year={2024}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions::default();
+    let cases = [
+        ("> See [@a;\n> @b].", "> See \\[1\\, 2\\]."),
+        ("> > See [@a;\n> > @b].", "> > See \\[1\\, 2\\]."),
+        ("- See [@a;\n  @b].", "- See \\[1\\, 2\\]."),
+    ];
+
+    for (source, expected) in cases {
+        let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
+        assert_eq!(resolved.markdown, expected, "group split in {source:?}");
+        assert_eq!(
+            resolved.used_keys,
+            ["a", "b"],
+            "wrong citation keys in {source:?}"
+        );
+    }
+}
+
+#[test]
 fn generated_metadata_and_references_escape_all_ascii_punctuation_for_math_import() {
     let punctuation = (b'!'..=b'~')
         .map(char::from)
@@ -387,4 +412,38 @@ fn author_year_disambiguates_same_author_year_in_citations_and_references() {
         "{}",
         references[1].text
     );
+}
+
+#[test]
+fn author_year_suffix_order_follows_reversed_first_citation_order() {
+    let json = serde_json::json!([
+        {
+            "id": "alpha",
+            "type": "article-journal",
+            "title": "Alpha article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        },
+        {
+            "id": "beta",
+            "type": "article-journal",
+            "title": "Beta article",
+            "author": [{"family": "Smith", "given": "Jane"}],
+            "issued": {"date-parts": [[2024]]}
+        }
+    ])
+    .to_string();
+    let entries = parse_bibliography(&json, BibliographyFormat::CslJson).unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+    let resolved = resolve_citations("See [@beta] then [@alpha].", &entries, &options, 0).unwrap();
+
+    assert!(resolved.markdown.contains("2024a"), "{}", resolved.markdown);
+    assert!(resolved.markdown.contains("2024b"), "{}", resolved.markdown);
+    assert_eq!(resolved.references[0].key, "beta");
+    assert!(resolved.references[0].text.contains("2024a"));
+    assert_eq!(resolved.references[1].key, "alpha");
+    assert!(resolved.references[1].text.contains("2024b"));
 }
