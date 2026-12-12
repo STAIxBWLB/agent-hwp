@@ -65,7 +65,7 @@ entries are omitted with a warning, and an undefined citation key stops the buil
 line. Without `--bib`, the build removes the template's sample reference list, its reference
 heading and entries, so only references written in the manuscript remain. If the mapped range is not
 safe to remove (an ambiguous heading, a style shared with another role, an overlap with the body, or
-a control in a paragraph to remove), the sample list stays and the build warns; check the
+a control in a paragraph to remove, or a section that would be left empty), the sample list stays and the build warns; check the
 `reference_heading` and `reference` roles in the map. A map without reference roles changes nothing.
 The optional report is `paper-build-report-v1` JSON.
 

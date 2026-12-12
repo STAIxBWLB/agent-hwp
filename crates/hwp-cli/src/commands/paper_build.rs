@@ -339,7 +339,27 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                     // The heading paragraph sits right before the entries.
                     let removed = range.entries.start - 1..range.entries.end;
                     let paragraphs = &mut built.sections[range.section].paragraphs;
-                    if paragraphs.len() > removed.len() {
+                    // The front-matter pass below may drop role paragraphs too, so count
+                    // only paragraphs that surely survive it: body paragraphs and those
+                    // whose style carries no front-matter role. Otherwise the section
+                    // could end up empty, a build failure the sample list used to prevent.
+                    let front_styles = map
+                        .roles
+                        .iter()
+                        .filter(|(role, _)| front_blocks.contains_key(role))
+                        .map(|(_, proposal)| proposal.style.id)
+                        .collect::<Vec<_>>();
+                    let survivors = paragraphs
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, paragraph)| {
+                            !removed.contains(index)
+                                && ((range.section == body_range.section
+                                    && (body_start..body_end).contains(index))
+                                    || !front_styles.contains(&(paragraph.style.0 as usize)))
+                        })
+                        .count();
+                    if survivors > 0 {
                         paragraphs.drain(removed.clone());
                         if range.section == body_range.section && removed.start <= body_start {
                             body_start -= removed.len();

@@ -3910,3 +3910,23 @@ fn add_column_control(document: &mut Document, index: usize) {
         column,
     );
 }
+
+#[test]
+fn paper_build_without_bib_keeps_the_sample_list_when_its_section_would_empty() {
+    // A second section holding only the acknowledgement and the sample list: a
+    // review build drops the acknowledgement, so removing the list would leave the
+    // section empty, a build that succeeded before #826. The list stays with a warning.
+    let prefix = "ahwp-826-own-section";
+    let (template, map) = paper_build_reference_template(prefix, 2, false, |document| {
+        let start = role_index(PaperRole::Acknowledgement);
+        let moved: Vec<_> = document.sections[0]
+            .paragraphs
+            .drain(start..start + 4)
+            .collect();
+        let mut section = document.sections[0].clone();
+        section.paragraphs = moved;
+        document.sections.push(section);
+    });
+    let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "own section");
+}
