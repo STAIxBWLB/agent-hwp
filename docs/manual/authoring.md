@@ -98,7 +98,9 @@ Markdown-imported text, so inline formatting and soft and hard breaks are includ
 unused link definitions are ignored.
 Keyword count checks `keywords` or `keywords_en`
 when the selected variant requires that list; if both are required, both must satisfy the profile
-range. A required `references` block is present when the body has emitted paragraph or list text
+range. Keyword values are joined and then split on commas, semicolons, middle dots, pipes and line
+breaks, so the same text is counted in Markdown and built documents. A required `references` block
+is present when the body has emitted paragraph or list text
 under a Markdown `References` or `참고문헌` heading, including headings with a trailing
 `{#sec:...}` label; native table caption directives do not count as entries.
 `paper/reference-format` reads one entry per paragraph under that heading, counting each paragraph
@@ -113,13 +115,16 @@ omitted `style` skips the style check);
 present on a labeled caption; an empty caption fails the language check. Captions inside footnote
 definitions are ignored.
 
-On a built document, roles come from the map the way `paper build` assigns them: a paragraph has a
-role when its style is the role's style. Imported Markdown references are Body/BodyFirst paragraphs
-under a Heading-role `References`/`참고문헌` heading (the section number is ignored); without such a
-heading, the Reference-role paragraphs right after the ReferenceHeading-role paragraph (the range a
-`--bibliography` build fills) are the list; the same style elsewhere is not an entry. `paper build` drops a front-matter
-role it has no value for, but without `--bibliography` it keeps the template's sample reference list,
-so a built document without manuscript references is judged on that list. Captions are the native table and picture
+Markdown and built documents use the same paragraph walk for references. Each non-empty paragraph
+emitted under a `References`/`참고문헌` heading is one entry, including nested list paragraphs and
+fenced code blocks. Soft and hard breaks within a paragraph join as whitespace. On a built document,
+roles come from the map the way `paper build` assigns them: a paragraph has a role when its style is
+the role's style. The lint checks both Body/BodyFirst paragraphs under an authored References heading
+and Reference-role paragraphs in the mapped range after the ReferenceHeading role; the same style
+elsewhere is not an entry. Builds made after #826 remove a safely mapped template sample list when
+`--bib` is omitted; an unsafe mapped range is retained with a warning. Older built
+documents can still contain sample entries, and lint checks them alongside any authored references.
+Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
 `caption_placement` with the profile, and `paper/caption-language` judges the English caption alone
 for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule. In the

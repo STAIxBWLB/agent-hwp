@@ -1646,12 +1646,27 @@ impl BuiltCase {
 
     /// `paper build` with the given variant; returns the built `.hwp`.
     fn build(&self, manuscript: &Path, map: &Path, variant: &str) -> PathBuf {
+        self.build_with_bibliography(manuscript, map, variant, None)
+    }
+
+    fn build_with_bibliography(
+        &self,
+        manuscript: &Path,
+        map: &Path,
+        variant: &str,
+        bibliography: Option<&Path>,
+    ) -> PathBuf {
         let output = manuscript.with_extension(format!("{variant}.hwp"));
-        let out = hwp()
+        let mut command = hwp();
+        command
             .args(["paper", "build", "--template"])
             .arg(repo("fixtures/samples/journal-template.hwp"))
             .arg("--map")
-            .arg(map)
+            .arg(map);
+        if let Some(bibliography) = bibliography {
+            command.arg("--bib").arg(bibliography);
+        }
+        let out = command
             .arg("--from")
             .arg(manuscript)
             .args(["--variant", variant, "-o"])
@@ -1839,6 +1854,185 @@ fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
             "Markdown and built verdicts for {name}"
         );
     }
+}
+
+struct ReferenceShapeCase {
+    name: &'static str,
+    references: &'static str,
+    keyword_count: Option<usize>,
+    max_references: usize,
+    expected: &'static [&'static str],
+}
+
+const REFERENCE_SHAPE_CASES: [ReferenceShapeCase; 9] = [
+    ReferenceShapeCase {
+        name: "loose-item",
+        references: "References\n==========\n\n1. [1] A. Kim, Data study, 2025. 10.1234/abc\n\n   [2] B. Lee, Data study, 2024. 10.1234/def\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "nested-list",
+        references: "References\n==========\n\n1. [1] A. Kim, Data study, 2025. 10.1234/abc\n   1. [2] B. Lee, Data study, 2024. 10.1234/def\n",
+        keyword_count: None,
+        max_references: 1,
+        expected: &["paper/reference-format"],
+    },
+    ReferenceShapeCase {
+        name: "code-block-only",
+        references: "References\n==========\n\n```text\n[1] A. Kim, Data study, 2025. 10.1234/abc\n```\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "code-block-after-entry",
+        references: "References\n==========\n\n[1] A. Kim, Data study, 2025. 10.1234/abc\n\n```text\n[2] B. Lee, Data study, 2024. 10.1234/def\n```\n",
+        keyword_count: None,
+        max_references: 1,
+        expected: &["paper/reference-format"],
+    },
+    ReferenceShapeCase {
+        name: "setext-heading",
+        references: "References\n----------\n\n[1] A. Kim, Data study, 2025. 10.1234/abc\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "soft-wrap",
+        references: "References\n==========\n\n[1] A. Kim, Data\nstudy, 2025. 10.1234/abc\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "hard-break",
+        references: "References\n==========\n\n[1] A. Kim, Data\\\nstudy, 2025. 10.1234/abc\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "hyphenated-heading",
+        references: "## 2-1 References\n\n[1] A. Kim, Data study, 2025. 10.1234/abc\n",
+        keyword_count: None,
+        max_references: 2,
+        expected: &[],
+    },
+    ReferenceShapeCase {
+        name: "keyword-comma",
+        references: "References\n==========\n\n[1] A. Kim, Data study, 2025. 10.1234/abc\n",
+        keyword_count: Some(3),
+        max_references: 2,
+        expected: &[],
+    },
+];
+
+fn assert_reference_shape_parity(index: usize, run: &str) {
+    let shape = &REFERENCE_SHAPE_CASES[index];
+    let case = BuiltCase::new(&format!("venue-reference-{}-{run}", shape.name));
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"]["max_count"] = serde_json::json!(shape.max_references);
+        if let Some(count) = shape.keyword_count {
+            profile["keyword_count"]["min"] = serde_json::json!(count);
+            profile["keyword_count"]["max"] = serde_json::json!(count);
+        }
+    });
+    let prefix = BUILT_MANUSCRIPT
+        .split("References\n==========\n")
+        .next()
+        .unwrap();
+    let mut manuscript_text = format!("{prefix}{}", shape.references);
+    if shape.keyword_count.is_some() {
+        manuscript_text = manuscript_text.replace(
+            "keywords: [가상 자료, 반복 관측]",
+            "keywords: [\"가상, 자료\", 반복 관측]",
+        );
+    }
+    let manuscript = case.manuscript("paper.md", &manuscript_text);
+    let expected = rules(shape.expected);
+    let markdown_rules = venue_rules(&manuscript, &profile, None).0;
+    assert_eq!(
+        markdown_rules, expected,
+        "Markdown verdict for {}",
+        shape.name
+    );
+    let built = case.build(&manuscript, &case.map, "review");
+    let built_rules = venue_rules(&built, &profile, Some(&case.map)).0;
+    assert_eq!(built_rules, expected, "built verdict for {}", shape.name);
+}
+
+#[test]
+fn venue_reference_shape_matrix_matches_markdown_and_built_paths() {
+    for index in 0..REFERENCE_SHAPE_CASES.len() {
+        assert_reference_shape_parity(index, "matrix");
+    }
+}
+
+macro_rules! reference_shape_regression_tests {
+    ($($test:ident = $index:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                assert_reference_shape_parity($index, stringify!($test));
+            }
+        )+
+    };
+}
+
+reference_shape_regression_tests! {
+    venue_reference_shape_nested_list = 1,
+    venue_reference_shape_code_block_only = 2,
+    venue_reference_shape_code_block_after_entry = 3,
+    venue_reference_shape_hyphenated_heading = 7,
+    venue_reference_shape_keyword_with_comma = 8,
+}
+
+#[test]
+fn venue_built_reference_format_checks_authored_and_generated_lists() {
+    let case = BuiltCase::new("venue-built-authored-and-generated-references");
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript = case.manuscript(
+        "paper.md",
+        &BUILT_MANUSCRIPT.replace("본문이다.", "본문이다 [@generated]."),
+    );
+    let bibliography = write_md(
+        &case.dir,
+        "generated.bib",
+        "@article{generated,\n  author = {Lee, Bo},\n  title = {Generated study},\n  journal = {Data Journal},\n  year = {2024}\n}\n",
+    );
+    let built = case.build_with_bibliography(&manuscript, &case.map, "review", Some(&bibliography));
+
+    assert_eq!(
+        venue_rules(&manuscript, &profile, None).0,
+        rules(&[]),
+        "the authored list passes before generated entries are added"
+    );
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&["paper/reference-format"]),
+        "the generated Reference-role entry must be checked alongside authored paragraphs"
+    );
+}
+
+#[test]
+fn venue_built_without_bibliography_does_not_count_template_samples() {
+    let case = BuiltCase::new("venue-built-no-sample-references");
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript_text = BUILT_MANUSCRIPT
+        .split("References\n==========\n")
+        .next()
+        .unwrap();
+    let manuscript = case.manuscript("paper.md", manuscript_text);
+    let built = case.build(&manuscript, &case.map, "review");
+
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&["paper/required-block"]),
+        "a fresh build without --bib must not satisfy references with template samples"
+    );
 }
 
 #[test]

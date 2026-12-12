@@ -12,10 +12,10 @@ use std::path::Path;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::lint::{
-    Finding, LintProfile, PaperCaption, PaperLintMaterial, PaperReference, Severity, VenueProfile,
-    VenueVariant, lint_markdown, lint_paper_material,
+    Finding, LintProfile, PaperCaption, PaperLintMaterial, Severity, VenueProfile, VenueVariant,
+    lint_markdown, lint_paper_material,
 };
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 
 /// stdin read cap, mirroring the MCP `MAX_READ_BYTES` convention.
@@ -323,6 +323,20 @@ fn material_from_markdown(
     let body = hwp_convert::paper::split_front_matter(markdown)
         .map(|(_, body)| body)
         .unwrap_or(markdown);
+    let base_dir = (source_path.as_os_str() != "-")
+        .then(|| source_path.parent())
+        .flatten();
+    let references_required = venue.required_blocks.as_ref().is_some_and(|blocks| {
+        blocks
+            .all
+            .iter()
+            .chain(match variant {
+                VenueVariant::Review => blocks.review.iter(),
+                VenueVariant::Final => blocks.final_variant.iter(),
+            })
+            .any(|block| block == "references")
+    });
+    let mut body_document = None;
     let mut material = PaperLintMaterial::default();
     if let Some(front) = front.as_ref() {
         for (key, yaml_key) in [
@@ -384,22 +398,41 @@ fn material_from_markdown(
                 }
             }
         }
-        material.keywords = yaml_strings(front.get("keywords"));
+        let keyword_text = yaml_keyword_text(front.get("keywords"));
+        material.keywords = hwp_convert::lint::split_keywords(&keyword_text)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         if !material.keywords.is_empty() {
-            material
-                .fields
-                .insert("keywords".to_owned(), material.keywords.join(", "));
+            material.fields.insert("keywords".to_owned(), keyword_text);
         }
-        let keywords_en = yaml_strings(front.get("keywords_en"));
-        if !keywords_en.is_empty() {
-            material.keywords_en = keywords_en.clone();
+        let keyword_text = yaml_keyword_text(front.get("keywords_en"));
+        if !keyword_text.is_empty() {
+            material.keywords_en = hwp_convert::lint::split_keywords(&keyword_text)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             material
                 .fields
-                .insert("keywords_en".to_owned(), keywords_en.join(", "));
+                .insert("keywords_en".to_owned(), keyword_text);
         }
     }
 
-    material.references = markdown_reference_entries(body);
+    if venue.reference_format.is_some() || references_required {
+        let reference_markdown = strip_non_emitted_paper_content(body);
+        let reference_document = markdown_body_document(&reference_markdown, base_dir)?;
+        material.references = super::lint_built::reference_entries_from_document(
+            &reference_document,
+            |_| None,
+            |paragraph, _| {
+                (1..=4)
+                    .contains(&paragraph.style.0)
+                    .then_some(paragraph.style.0 as u8)
+            },
+            |_, _| true,
+            |_, _| false,
+        );
+    }
     if !material.references.is_empty() {
         material
             .fields
@@ -414,15 +447,12 @@ fn material_from_markdown(
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_markdown(&review_text, &names);
         if !material.blind_review_issue {
-            let base_dir = if source_path.as_os_str() == "-" {
-                None
-            } else {
-                source_path.parent()
-            };
-            let body_document = markdown_body_document(body, base_dir)?;
+            if body_document.is_none() {
+                body_document = Some(markdown_body_document(body, base_dir)?);
+            }
             material.blind_review_issue =
                 crate::commands::paper_anonymize::lint_blind_review_document(
-                    &body_document,
+                    body_document.as_ref().expect("document was imported"),
                     &names,
                 );
         }
@@ -556,139 +586,31 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
     }
 }
 
-/// Reference entries under a `References`/`참고문헌` heading, one per paragraph,
-/// including each paragraph of a top-level list item (as `paper build` emits them). Soft-wrapped lines join into one entry; setext and ATX
-/// headings parse alike. Ordered-list items count as numbered entries.
-fn markdown_reference_entries(body: &str) -> Vec<PaperReference> {
-    let body = strip_non_emitted_paper_content(body);
-    let options = reference_markdown_options();
-
-    let mut entries = Vec::new();
-    let mut reference_level = None;
-    let mut current_heading: Option<(u8, String)> = None;
-    let mut current_entry: Option<(String, bool)> = None;
-    let mut ordered_lists: Vec<bool> = Vec::new();
-    let mut paragraph_depth = 0usize;
-    let mut list_item_depth = 0usize;
-    let mut code_block_depth = 0usize;
-    let mut footnote_depth = 0usize;
-    let mut image_depth = 0usize;
-    let mut finish = |entry: Option<(String, bool)>| {
-        if let Some((text, numbered)) = entry {
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !text.is_empty() {
-                entries.push(PaperReference::new(text, numbered));
-            }
-        }
-    };
-
-    for (event, _) in Parser::new_ext(&body, options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                finish(current_entry.take());
-                let level = heading_level_number(level);
-                if reference_level.is_some_and(|reference| level <= reference) {
-                    reference_level = None;
-                }
-                current_heading = Some((level, String::new()));
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                if let Some((level, title)) = current_heading.take() {
-                    let title = strip_trailing_section_label(&title);
-                    if title.eq_ignore_ascii_case("references") || title == "참고문헌" {
-                        reference_level = Some(level);
-                    }
-                }
-            }
-            Event::Text(text) | Event::Code(text) => {
-                if let Some((_, title)) = current_heading.as_mut() {
-                    title.push_str(&text);
-                } else if reference_level.is_some()
-                    && code_block_depth == 0
-                    && footnote_depth == 0
-                    && image_depth == 0
-                    && let Some((entry, _)) = current_entry.as_mut()
-                {
-                    entry.push_str(&text);
-                }
-            }
-            Event::SoftBreak | Event::HardBreak => {
-                if let Some((_, title)) = current_heading.as_mut() {
-                    title.push(' ');
-                } else if let Some((entry, _)) = current_entry.as_mut() {
-                    entry.push(' ');
-                }
-            }
-            Event::Start(Tag::Paragraph) => {
-                paragraph_depth += 1;
-                if reference_level.is_some() && list_item_depth == 0 && paragraph_depth == 1 {
-                    current_entry = Some((String::new(), false));
-                } else if list_item_depth == 1
-                    && paragraph_depth == 1
-                    && let Some((entry, numbered)) = current_entry.as_ref()
-                    && !entry.trim().is_empty()
-                {
-                    // `paper build` emits each paragraph of a list item as its own
-                    // paragraph, so each one is an entry here too.
-                    let numbered = *numbered;
-                    finish(current_entry.take());
-                    current_entry = Some((String::new(), numbered));
-                } else if let Some((entry, _)) = current_entry.as_mut() {
-                    entry.push(' ');
-                }
-            }
-            Event::End(TagEnd::Paragraph) => {
-                paragraph_depth = paragraph_depth.saturating_sub(1);
-                if list_item_depth == 0 && paragraph_depth == 0 {
-                    finish(current_entry.take());
-                }
-            }
-            Event::Start(Tag::List(start)) => ordered_lists.push(start.is_some()),
-            Event::End(TagEnd::List(_)) => {
-                ordered_lists.pop();
-            }
-            Event::Start(Tag::Item) => {
-                list_item_depth += 1;
-                if reference_level.is_some() && list_item_depth == 1 {
-                    let ordered = ordered_lists.last().copied().unwrap_or(false);
-                    current_entry = Some((String::new(), ordered));
-                } else if let Some((entry, _)) = current_entry.as_mut() {
-                    entry.push(' ');
-                }
-            }
-            Event::End(TagEnd::Item) => {
-                list_item_depth = list_item_depth.saturating_sub(1);
-                if list_item_depth == 0 {
-                    finish(current_entry.take());
-                }
-            }
-            Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
-            Event::End(TagEnd::CodeBlock) => {
-                code_block_depth = code_block_depth.saturating_sub(1);
-            }
-            Event::Start(Tag::FootnoteDefinition(_)) => footnote_depth += 1,
-            Event::End(TagEnd::FootnoteDefinition) => {
-                footnote_depth = footnote_depth.saturating_sub(1);
-            }
-            Event::Start(Tag::Image { .. }) => image_depth += 1,
-            Event::End(TagEnd::Image) => image_depth = image_depth.saturating_sub(1),
-            _ => {}
-        }
+fn yaml_keyword_text(value: Option<&serde_yaml::Value>) -> String {
+    match value {
+        Some(serde_yaml::Value::Sequence(values)) => values
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(serde_yaml::Value::String(text)) => text.trim().to_owned(),
+        _ => String::new(),
     }
-    finish(current_entry.take());
-    entries
 }
 
 fn strip_non_emitted_paper_content(markdown: &str) -> String {
-    let mut removals = Parser::new_ext(markdown, reference_markdown_options())
-        .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(Tag::Image { .. }) => {
-                markdown_figure_label_attribute_range(markdown, &range)
+    let mut removals = Vec::new();
+    for (event, range) in Parser::new_ext(markdown, reference_markdown_options()).into_offset_iter()
+    {
+        if matches!(event, Event::Start(Tag::Image { .. })) {
+            removals.push(range.clone());
+            if let Some(label) = markdown_figure_label_attribute_range(markdown, &range) {
+                removals.push(label);
             }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+        }
+    }
     removals.extend(markdown_native_table_caption_ranges(markdown));
     if removals.is_empty() {
         return markdown.to_owned();
@@ -709,15 +631,6 @@ fn strip_non_emitted_paper_content(markdown: &str) -> String {
     output
 }
 
-fn reference_markdown_options() -> Options {
-    // Keep aligned with from_markdown::markdown_options(false).
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options
-}
-
 fn markdown_figure_label_attribute_range(
     markdown: &str,
     image_range: &std::ops::Range<usize>,
@@ -732,7 +645,6 @@ fn markdown_figure_label_attribute_range(
     if !attribute_source.starts_with("{#fig:") {
         return None;
     }
-
     let mut quoted = false;
     let mut escaped = false;
     let attribute_end = attribute_source
@@ -748,8 +660,9 @@ fn markdown_figure_label_attribute_range(
             }
             end
         })?;
-    let attribute = &attribute_source[..attribute_end];
-    let content = attribute.strip_prefix("{#fig:")?.strip_suffix('}')?;
+    let content = attribute_source[..attribute_end]
+        .strip_prefix("{#fig:")?
+        .strip_suffix('}')?;
     let id = content.split_whitespace().next()?;
     if id.is_empty()
         || !id.chars().all(|character| {
@@ -758,45 +671,17 @@ fn markdown_figure_label_attribute_range(
     {
         return None;
     }
-
     let start = image_range.end + leading_whitespace;
     Some(start..start + attribute_end)
 }
 
-fn strip_trailing_section_label(heading: &str) -> &str {
-    let heading = heading.trim_end();
-    if !heading.ends_with('}') {
-        return heading;
-    }
-    let Some(start) = heading.rfind("{#") else {
-        return heading;
-    };
-    let label = &heading[start + 2..heading.len() - 1];
-    let Some(identifier) = label
-        .strip_prefix("sec:")
-        .and_then(|label| label.split_whitespace().next())
-    else {
-        return heading;
-    };
-    if identifier.is_empty()
-        || !identifier.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
-        })
-    {
-        return heading;
-    }
-    heading[..start].trim_end()
-}
-
-fn heading_level_number(level: HeadingLevel) -> u8 {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
+fn reference_markdown_options() -> Options {
+    // Keep aligned with from_markdown::markdown_options(false).
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    options
 }
 
 fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCaption> {
@@ -1020,6 +905,7 @@ fn caption_language_text<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hwp_convert::lint::PaperReference;
 
     #[test]
     fn bounded_read_accepts_input_within_the_cap() {
@@ -1088,9 +974,15 @@ mod tests {
 
     #[test]
     fn reference_entries_join_soft_wraps_under_setext_headings() {
-        let entries = markdown_reference_entries(
+        let venue = venue_profile(r#", "reference_format":{"max_count":20}"#);
+        let entries = material_from_markdown(
             "References\n==========\n\n[1] A. Kim, Data study,\n2025. 10.1234/abc\n\n1. Lee, Second\n   wrapped. 10.1/x\n\n- Park, Third, 2020.\n",
-        );
+            &venue,
+            VenueVariant::Review,
+            Path::new("-"),
+        )
+        .unwrap()
+        .references;
         assert_eq!(
             entries,
             [
@@ -1102,26 +994,37 @@ mod tests {
     }
 
     #[test]
-    fn required_references_need_non_code_body_content_under_the_heading() {
+    fn markdown_references_follow_emitted_paragraph_boundaries() {
+        let venue = venue_profile(r#", "reference_format":{"max_count":20}"#);
+        let material = |markdown| {
+            material_from_markdown(markdown, &venue, VenueVariant::Review, Path::new("-")).unwrap()
+        };
         assert!(
-            !markdown_reference_entries(
-                "# References\n\n- [1] Lee (2020), Journal title\n  continuation text\n"
-            )
-            .is_empty()
-        );
-        assert!(
-            !markdown_reference_entries("# References\n\n## Domestic\n\n홍길동 (2020), 학술지\n")
+            !material("# References\n\n- [1] Lee (2020), Journal title\n  continuation text\n")
+                .references
                 .is_empty()
         );
-        for markdown in [
-            "# Cross-references\n\n[1] Not a reference section.\n",
-            "# References\n\n```text\n[1] Code only\n```\n",
-        ] {
-            assert!(
-                markdown_reference_entries(markdown).is_empty(),
-                "unexpected reference block in {markdown:?}"
-            );
-        }
+        assert!(
+            !material("# References\n\n## Domestic\n\n홍길동 (2020), 학술지\n")
+                .references
+                .is_empty()
+        );
+        assert!(
+            material("# Cross-references\n\n[1] Not a reference section.\n")
+                .references
+                .is_empty()
+        );
+        assert_eq!(
+            material("# References\n\n```text\n[1] Code\nonly\n```\n").references,
+            [PaperReference::new("[1] Code only", false)],
+            "a fenced code block is emitted as one body paragraph"
+        );
+        assert!(
+            material("# References\n\n```text\n\n```\n")
+                .references
+                .is_empty(),
+            "an empty fenced code block emits no reference text"
+        );
     }
 
     #[test]

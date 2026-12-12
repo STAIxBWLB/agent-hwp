@@ -17,7 +17,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `paper/page-limit` (layout-pass estimate, warning), `paper/caption-placement` (the side written
   from the map's `caption_placement`) and `paper/reference-format` (DOI, English fields for Korean
   entries, numeric or author-year style when the profile sets one, entry count), which also runs
-  on Markdown with each paragraph of a list item counted as an entry, as `paper build` emits it.
+  on Markdown through the same imported-document paragraph walk used for built files. Nested list
+  paragraphs and fenced code blocks count as emitted entries; soft and hard breaks within a paragraph
+  join as whitespace. Keyword lists are joined and split by one shared delimiter rule on both paths.
+  Built lint checks authored reference paragraphs and the mapped Reference-role range, so generated
+  bibliography entries are not hidden by an authored References section. Builds without
+  `--bib` remove a safely mapped template sample list and warn when the range is unsafe;
+  older files may still contain sample entries ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
   Built-document blind review uses the `paper anonymize` scan without the preview image, so
   `paper anonymize -o` output passes; a review build still fails on summary fields inherited from
   the template. A built document has no author-name list, so the warning

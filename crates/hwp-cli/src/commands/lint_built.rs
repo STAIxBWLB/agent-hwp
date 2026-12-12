@@ -64,66 +64,32 @@ fn material_from_document(
         ..PaperLintMaterial::default()
     };
     let mut fields: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    let mut body_references = Vec::new();
-    let mut role_references = Vec::new();
-    let mut reference_level: Option<u8> = None;
-    // Inside the mapped bibliography: the Reference-role run right after the
-    // ReferenceHeading paragraph, the only range `paper build` fills. The same
-    // style used elsewhere is not a reference entry.
-    let mut in_bibliography = false;
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
         let text = paragraph_text(paragraph);
         let role = role_of(paragraph);
-        if role == Some(PaperRole::ReferenceHeading) {
-            in_bibliography = true;
-        } else if role != Some(PaperRole::Reference) && !text.trim().is_empty() {
-            in_bibliography = false;
-        }
         let Some(role) = role else {
             continue;
         };
-        if let Some(level) = heading_level(role) {
-            if reference_level.is_some_and(|reference| level <= reference) {
-                reference_level = None;
-            }
-            if is_reference_heading(&text) {
-                reference_level = Some(level);
-            }
-            continue;
-        }
-        if matches!(
-            role,
-            PaperRole::ReferenceHeading
-                | PaperRole::AppendixHeading
-                | PaperRole::BioHeading
-                | PaperRole::AbstractHeading
-        ) {
-            reference_level = None;
+        if heading_level(role).is_some()
+            || matches!(
+                role,
+                PaperRole::ReferenceHeading
+                    | PaperRole::AppendixHeading
+                    | PaperRole::BioHeading
+                    | PaperRole::AbstractHeading
+            )
+        {
             continue;
         }
         if text.trim().is_empty() {
             continue;
         }
-        match role {
-            PaperRole::Body | PaperRole::BodyFirst if reference_level.is_some() => {
-                body_references.push(PaperReference::new(
-                    collapse_whitespace(&text),
-                    list_numbered(doc, paragraph),
-                ));
-            }
-            PaperRole::Reference if in_bibliography => role_references.push(PaperReference::new(
-                collapse_whitespace(&text),
-                list_numbered(doc, paragraph),
-            )),
-            _ => {
-                if let Some(field) = field_name(role) {
-                    fields
-                        .entry(field)
-                        .or_default()
-                        .push(text.trim().to_owned());
-                }
-            }
+        if let Some(field) = field_name(role) {
+            fields
+                .entry(field)
+                .or_default()
+                .push(text.trim().to_owned());
         }
     }
 
@@ -142,19 +108,19 @@ fn material_from_document(
         ("keywords_en", &mut material.keywords_en),
     ] {
         if let Some(text) = material.fields.get(field) {
-            *list = text
-                .split([',', ';', '·', '|', '\n'])
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
+            *list = hwp_convert::lint::split_keywords(text)
+                .into_iter()
                 .map(str::to_owned)
                 .collect();
         }
     }
-    material.references = if body_references.is_empty() {
-        role_references
-    } else {
-        body_references
-    };
+    material.references = reference_entries_from_document(
+        doc,
+        role_of,
+        |_, role| role.and_then(heading_level),
+        |_, role| matches!(role, Some(PaperRole::Body | PaperRole::BodyFirst)),
+        |_, role| role == Some(PaperRole::Reference),
+    );
     if !material.references.is_empty() {
         material
             .fields
@@ -172,6 +138,70 @@ fn material_from_document(
         );
     }
     material
+}
+
+/// Read reference paragraphs from the same imported document shape used by
+/// `paper build`. Callers supply role and heading lookups for their source; the
+/// paragraph walk and emitted-entry rules stay shared between Markdown and HWP.
+pub(super) fn reference_entries_from_document(
+    doc: &Document,
+    mut role_for: impl FnMut(&Paragraph) -> Option<PaperRole>,
+    mut heading_level_for: impl FnMut(&Paragraph, Option<PaperRole>) -> Option<u8>,
+    mut body_entry_for: impl FnMut(&Paragraph, Option<PaperRole>) -> bool,
+    mut role_entry_for: impl FnMut(&Paragraph, Option<PaperRole>) -> bool,
+) -> Vec<PaperReference> {
+    let mut entries = Vec::new();
+    let mut reference_level: Option<u8> = None;
+    let mut in_bibliography = false;
+
+    for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
+        let text = paragraph_text(paragraph);
+        let role = role_for(paragraph);
+        let is_role_entry = role_entry_for(paragraph, role);
+        if role == Some(PaperRole::ReferenceHeading) {
+            in_bibliography = true;
+        } else if !is_role_entry && !text.trim().is_empty() {
+            in_bibliography = false;
+        }
+
+        if let Some(level) = heading_level_for(paragraph, role) {
+            if reference_level.is_some_and(|reference| level <= reference) {
+                reference_level = None;
+            }
+            if is_reference_heading(&text) {
+                reference_level = Some(level);
+            }
+            continue;
+        }
+        if matches!(
+            role,
+            Some(
+                PaperRole::ReferenceHeading
+                    | PaperRole::AppendixHeading
+                    | PaperRole::BioHeading
+                    | PaperRole::AbstractHeading
+            )
+        ) {
+            reference_level = None;
+            continue;
+        }
+        if text.trim().is_empty() {
+            continue;
+        }
+        if reference_level.is_some() && body_entry_for(paragraph, role) {
+            entries.push(PaperReference::new(
+                collapse_whitespace(&text),
+                list_numbered(doc, paragraph),
+            ));
+        }
+        if in_bibliography && is_role_entry {
+            entries.push(PaperReference::new(
+                collapse_whitespace(&text),
+                list_numbered(doc, paragraph),
+            ));
+        }
+    }
+    entries
 }
 
 /// Map roles whose style is present in this document under the same name.
@@ -395,15 +425,42 @@ mod tests {
             .filter(|paragraph| paragraph.style == style(PaperRole::Reference))
             .count();
         assert!(in_list > 0, "the sample template has a reference list");
+        let before = material_from_document(&doc, &map, None);
+
+        // Add an authored References section in the sample body. Both this
+        // paragraph and the mapped Reference-role list must be inspected.
+        let body_start = map.sample_body.as_ref().unwrap().start;
+        let mut authored_heading = paragraphs[body_start].clone();
+        authored_heading.style = style(PaperRole::Heading1);
+        set_text(&mut authored_heading, "References");
+        let mut authored_entry = paragraphs[body_start].clone();
+        authored_entry.style = style(PaperRole::Body);
+        set_text(
+            &mut authored_entry,
+            "[1] Authored source (Kim, Data research), 2025. 10.1234/authored",
+        );
+        doc.sections[0]
+            .paragraphs
+            .splice(body_start..body_start, [authored_heading, authored_entry]);
+
         // A Reference-styled paragraph in the body, away from the bibliography.
-        let mut stray = paragraphs[map.sample_body.as_ref().unwrap().start].clone();
+        let mut stray = doc.sections[0].paragraphs[body_start + 2].clone();
         stray.style = style(PaperRole::Reference);
         set_text(&mut stray, "A stray paragraph in the reference style.");
-        let at = map.sample_body.as_ref().unwrap().start + 1;
+        let at = body_start + 3;
         doc.sections[0].paragraphs.insert(at, stray);
 
         let material = material_from_document(&doc, &map, None);
-        assert_eq!(material.references.len(), in_list);
+        assert!(
+            material.references.len() > before.references.len(),
+            "the authored entry and Reference-role list both count"
+        );
+        assert!(
+            material
+                .references
+                .iter()
+                .any(|entry| entry.text.contains("Authored source"))
+        );
         assert!(
             material
                 .references

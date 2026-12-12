@@ -668,7 +668,8 @@ fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
     }
 }
 
-fn split_keywords(text: &str) -> Vec<&str> {
+/// Split a keyword field on commas, semicolons, middle dots, pipes and line breaks.
+pub fn split_keywords(text: &str) -> Vec<&str> {
     text.split([',', ';', '·', '|', '\n'])
         .map(str::trim)
         .filter(|item| !item.is_empty())
