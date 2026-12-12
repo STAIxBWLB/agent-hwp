@@ -654,20 +654,59 @@ fn mapped_reference_range(
     })
 }
 
-/// The mapped sample reference range for a build without --bib: the strict
-/// `mapped_reference_range` checks, plus a heading paragraph that holds no
-/// control or extra data (removing it must not drop section or page settings).
+/// The mapped sample reference range for a build without --bib: both reference
+/// roles, the strict `mapped_reference_range` checks, a heading paragraph that holds
+/// no control or extra data (removing it must not drop section or page settings),
+/// at least one entry, and no reference-style paragraph outside the range and the
+/// sample body (a partial removal would leave sample entries behind).
 fn sample_reference_range(
     template: &hwp_model::Document,
     map: &PaperMap,
     body: &hwp_cli::paper_map::BodyRange,
     map_path: &Path,
 ) -> anyhow::Result<MappedReferenceRange> {
+    for role in [PaperRole::ReferenceHeading, PaperRole::Reference] {
+        anyhow::ensure!(
+            map.roles.contains_key(&role),
+            "맵에 {} 역할이 없어 예시 참고문헌 범위를 정할 수 없습니다: {}",
+            serde_json::to_value(role)?.as_str().unwrap_or_default(),
+            map_path.display()
+        );
+    }
     let range = mapped_reference_range(template, map, body, map_path)?;
     let heading = &template.sections[range.section].paragraphs[range.entries.start - 1];
     anyhow::ensure!(
         heading.controls.is_empty() && heading.extras.is_empty(),
         "맵의 reference_heading 예시 문단에 보존할 개체가 있습니다: {}",
+        map_path.display()
+    );
+    // Removing only part of the list would leave sample entries behind silently, so
+    // the range must hold every reference-style paragraph outside the sample body.
+    anyhow::ensure!(
+        !range.entries.is_empty(),
+        "맵의 reference_heading 바로 뒤에 reference 예시 문단이 없습니다: {}",
+        map_path.display()
+    );
+    let reference_style = map.roles[&PaperRole::Reference].style.id;
+    let stray = template
+        .sections
+        .iter()
+        .enumerate()
+        .any(|(section, paragraphs)| {
+            paragraphs
+                .paragraphs
+                .iter()
+                .enumerate()
+                .any(|(index, paragraph)| {
+                    paragraph.style.0 as usize == reference_style
+                        && !(section == range.section && range.entries.contains(&index))
+                        && !(section == body.section
+                            && (body.start..body.end_exclusive).contains(&index))
+                })
+        });
+    anyhow::ensure!(
+        !stray,
+        "reference 스타일 문단이 맵의 예시 범위 밖에도 있습니다: {}",
         map_path.display()
     );
     Ok(range)

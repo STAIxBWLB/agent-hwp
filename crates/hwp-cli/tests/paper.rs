@@ -3720,9 +3720,8 @@ fn assert_sample_list_removed(build: &SampleBuild, case: &str) {
     // Paragraphs around the range, including those after the list, survive in order.
     let footnote = position("FOOTNOTE_POSITION");
     let appendix = position("APPENDIX_AFTER_REFERENCE_LIST");
-    let shared = position("SHARED_REFERENCE_STYLE_OUTSIDE_RANGE");
     let body = position("BODY_SENTINEL");
-    assert!(appendix < shared, "{case}: {texts:?}");
+    assert!(footnote < appendix, "{case}: {texts:?}");
     assert_ne!(body, footnote, "{case}");
 }
 
@@ -3753,7 +3752,7 @@ fn paper_build_without_bib_removes_the_sample_reference_list() {
         } else {
             "ahwp-826-after"
         };
-        let (template, _) = paper_build_reference_template(prefix, 2, true, |document| {
+        let (template, _) = paper_build_reference_template(prefix, 2, false, |document| {
             if before_body {
                 move_references_before_body(document, 2);
             }
@@ -3790,7 +3789,15 @@ fn paper_build_without_bib_removes_the_sample_reference_list() {
 #[test]
 fn paper_build_without_bib_keeps_an_unsafe_sample_range_with_a_warning() {
     type Edit = fn(&mut Document);
-    let template_cases: [(&str, Edit); 3] = [
+    let template_cases: [(&str, Edit); 5] = [
+        ("unmapped paragraph right after the heading", |document| {
+            let at = role_index(PaperRole::Reference);
+            insert_unmapped_paragraph(document, at);
+        }),
+        ("unmapped paragraph between entries", |document| {
+            let at = role_index(PaperRole::Reference) + 1;
+            insert_unmapped_paragraph(document, at);
+        }),
         ("ambiguous heading", |document| {
             let mut extra =
                 document.sections[0].paragraphs[role_index(PaperRole::ReferenceHeading)].clone();
@@ -3807,14 +3814,20 @@ fn paper_build_without_bib_keeps_an_unsafe_sample_range_with_a_warning() {
     ];
     for (name, edit) in template_cases {
         let prefix = format!("ahwp-826-unsafe-{}", name.replace(' ', "-"));
-        let (template, map) = paper_build_reference_template(&prefix, 2, true, edit);
+        let (template, map) = paper_build_reference_template(&prefix, 2, false, edit);
         let build = sample_build(&template, &map, NO_REFERENCES, "review", &prefix, None);
         assert_sample_list_kept_with_warning(&build, name);
     }
 
+    // A paragraph in the reference style outside the mapped range.
+    let prefix = "ahwp-826-unsafe-outside";
+    let (template, map) = paper_build_reference_template(prefix, 2, true, |_| {});
+    let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "reference style outside the range");
+
     // Map-level cases: a style shared with another role, and a range overlapping the body.
     let prefix = "ahwp-826-unsafe-map";
-    let (template, map_path) = paper_build_reference_template(prefix, 2, true, |_| {});
+    let (template, map_path) = paper_build_reference_template(prefix, 2, false, |_| {});
     let map: Value = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
     type MapEdit = fn(&mut Value);
     let map_cases: [(&str, MapEdit); 2] = [
@@ -3929,4 +3942,34 @@ fn paper_build_without_bib_keeps_the_sample_list_when_its_section_would_empty() 
     });
     let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
     assert_sample_list_kept_with_warning(&build, "own section");
+}
+
+/// Inserts a paragraph in a style no map role uses before `index`.
+fn insert_unmapped_paragraph(document: &mut Document, index: usize) {
+    let mut paragraph = document.sections[0].paragraphs[index].clone();
+    let style = u16::try_from(document.header.styles.len()).unwrap();
+    let mut unmapped = document.header.styles[usize::from(paragraph.style.0)].clone();
+    unmapped.name = "Unmapped note".into();
+    unmapped.english_name = String::new();
+    document.header.styles.push(unmapped);
+    paragraph.style = hwp_model::StyleId(style);
+    set_paper_test_paragraph_text(&mut paragraph, "UNMAPPED_NOTE");
+    document.sections[0].paragraphs.insert(index, paragraph);
+}
+
+#[test]
+fn paper_build_without_bib_and_one_reference_role_warns_without_naming_bib() {
+    let prefix = "ahwp-826-one-role";
+    let (template, map_path) = paper_build_reference_template(prefix, 2, false, |_| {});
+    let mut map: Value = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    map["roles"].as_object_mut().unwrap().remove("reference");
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let build = sample_build(&template, &map_path, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "one reference role");
+    let warning = build
+        .stderr
+        .lines()
+        .find(|line| line.contains(SAMPLE_WARNING))
+        .unwrap();
+    assert!(!warning.contains("--bib"), "{warning}");
 }
