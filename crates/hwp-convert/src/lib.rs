@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod base64;
+pub mod bib;
 pub mod bookmark;
 pub mod csv;
 pub mod document_compare;

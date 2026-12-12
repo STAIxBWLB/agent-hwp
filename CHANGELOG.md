@@ -21,6 +21,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Markdown export from the in-memory import result retains `$$...$$`; after HWP/HWPX write/read,
   the inline/block distinction is lost and export uses `$...$`
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- `hwp-convert` exposes BibTeX and CSL-JSON parsing, Pandoc citation resolution, and numeric or
+  author-year reference formatting, including Korean bilingual rules. Each manuscript's citations
+  and references are rendered by one Hayagriva driver, so CSL year-suffix disambiguation stays
+  consistent between citations and the reference list
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - v2.7.0 adds repeatable `ahwp paper build --root <dir>` to bind manuscript image references to
   canonical directories. Outside-root references, including symlink escapes, fail before output
   is written. Reports expose supplied roots through the optional `image_roots` field. Footnote
@@ -41,6 +46,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
+  follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as
+  narrative citations. Numeric narrative markers escape their brackets so link-reference
+  definitions cannot turn them into links. Duplicate used keys are deduplicated before numbering,
+  preserving first-citation order. CSL-JSON raw dates, including both endpoints of a range, reject
+  zero or out-of-range month and day values before citationberg parsing, preventing panics
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - Paper equation labels now attach to their own display blocks, non-math Markdown imports preserve
   dollar-delimited text, paper pre-passes follow the selected math mode, and figure captions retain
   math source from image alt text with or without `--math`. References inside dollar-delimited text
@@ -48,6 +60,43 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   equation. Recognized Hancom equation words stay literal in LaTeX expressions even next to
   punctuation or digits. Composite scripted expressions also keep their intended base
   ([#601](https://github.com/STAIxBWLB/agent-hwp/issues/601)).
+- Bibliography parsing accepts Unicode, slash-containing, and tilde-containing keys; it gives a
+  key-specific rename error for `$`, `<`, and `>` because Markdown reads them as math or inline
+  HTML. Citation parsing follows the importer's Markdown extensions while preserving tilde keys,
+  joins soft and hard paragraph breaks and blockquote prefixes when scanning grouped citations, and
+  leaves explicit link and image labels unchanged. Author-year reference ties preserve first-citation
+  order to match CSL year-suffix assignment. CSL-JSON dates retain their parsed month and day.
+  English-only rendering preserves parsed `author_en` name records, including sidecar-only authors
+  and literal organization names. All generated citation and reference Markdown escapes ASCII
+  punctuation before import. The romanized-author rule requires one `author_roman` name per Korean
+  author. Undefined keys in multi-line citation groups report each key's source line, and
+  translated-at-end numeric narrative citations use English sidecar authors, including entries
+  without a Korean author list. Editor-only numeric citations use editor names, unbraced narrative
+  citations leave trailing punctuation in the text, and references retain publisher, edition and
+  URL metadata for books, reports, theses and webpages. Citation groups accept backslash hard
+  breaks, and malformed raw dates are validated in every CSL-JSON field. Translated editor-only
+  entries require and use `author_en`, and citation keys cannot end with ASCII punctuation. Missing
+  required English fields report the source line of their first citation. Malformed BibTeX date
+  components are rejected before conversion; author-year suffixes disambiguate across narrative
+  and bracketed citations, and editor-only references sort by their editors. Unsupported bracketed
+  forms with prefixes, suffixes, locators, or suppressed authors fail with a key-and-line error
+  instead of being partly rewritten. Nested or markup-split bracket spans containing citation keys
+  are rejected instead of allowing a narrative rewrite. Numeric narrative citations use the same
+  short author names as author-year citations, list all names through et_al_after, and add et al.
+  only past the cutoff. CSL non-dropping particles remain part of short citation names, while
+  dropping particles remain in their separate prefix. Narrative citations inside paired underscore
+  and strikethrough delimiters resolve even when prose follows the cited key; unsupported
+  bracketed forms containing citations, including triple-underscore emphasis, still report the key
+  and line.
+  BibTeX year, month, day, and date text is validated against the parser's
+  component slices before conversion, rejecting malformed values with the entry and field in the
+  error. Numeric narrative citations apply the RomanizedAuthor adaptation; CSL-JSON checks decoded
+  values for reserved title-layout markers. Ordinary bracket text before a supported citation
+  group no longer triggers an unsupported-form error, and an escaped opening bracket after ordinary
+  bracket text keeps its narrative citation. BibTeX date signs must directly precede year
+  digits, decoded BibTeX field values are checked for the reserved title-layout marker, and English
+  container sidecars are retained even when the source has no container title
+  ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 
 ## [2.6.0]
 
