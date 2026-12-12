@@ -691,7 +691,7 @@ ahwp paper inspect journal.hwp -o map.json
 | `--root` | `<dir>` |  | 이미지 참조를 허용할 디렉터리 (반복 가능; 이 밖의 이미지는 거부) |
 | `-o, --output` | `<out>` |  | 작성한 원고 저장 |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
-| `--bib` | `<bib>` |  | 참고문헌 지원 예약 옵션 (#602) |
+| `--bib` | `<bib>` |  | 인용을 확인하고 참고문헌을 작성할 BibTeX 또는 CSL-JSON 파일 |
 | `--report` |  |  | paper-build-report-v1 JSON을 표준 출력에 표시 |
 
 **예시**

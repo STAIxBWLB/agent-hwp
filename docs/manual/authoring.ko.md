@@ -153,6 +153,12 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+`--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
+`@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`
+스타일 아래의 맵 참고문헌 예시를 생성된 목록으로 바꾼다. 맵에는 서로 다른
+`reference_heading` 및 `reference` 역할이 있어야 한다. 인용되지 않은 항목은 경고와 함께 제외하며,
+정의되지 않은 키가 있으면 원고 줄 번호를 표시하고 빌드를 중단한다.
+
 `--root <dir>`는 로컬 이미지 참조를 기존 디렉터리 안으로 제한하며, 여러 디렉터리를 허용하려면 반복해서
 지정한다. Markdown 이미지와 HTML `<img>`, `<x:img>` 참조를 검사한다. 모든 루트 밖의 참조는 빌드를
 중단하고 출력 파일을 쓰지 않는다. 루트 안의 심링크가 바깥 파일을 가리키는 경우도 거부한다. 오류에는

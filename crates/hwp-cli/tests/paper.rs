@@ -186,6 +186,159 @@ fn paper_build_template_and_map(prefix: &str) -> (temp_path::TempPath, temp_path
     (template, map_path)
 }
 
+fn set_paper_test_paragraph_text(paragraph: &mut Paragraph, text: &str) {
+    paragraph.chars = text
+        .chars()
+        .map(HwpChar::Text)
+        .chain(std::iter::once(HwpChar::CharCtrl(13)))
+        .collect();
+    paragraph.line_segs.clear();
+}
+
+fn paper_build_bibliography_template(
+    prefix: &str,
+    exemplar_count: usize,
+    outside_reference_style: bool,
+) -> (temp_path::TempPath, temp_path::TempPath) {
+    let template = temp_path::TempPath::new(prefix, "template.hwp");
+    let mut document = sample_template();
+    let paragraph_index = |role| {
+        PaperRole::ALL
+            .iter()
+            .position(|candidate| *candidate == role)
+            .unwrap()
+    };
+    let acknowledgement = paragraph_index(PaperRole::Acknowledgement);
+    let reference_heading = paragraph_index(PaperRole::ReferenceHeading);
+    let reference = paragraph_index(PaperRole::Reference);
+    let appendix = paragraph_index(PaperRole::AppendixHeading);
+
+    set_paper_test_paragraph_text(
+        &mut document.sections[0].paragraphs[acknowledgement],
+        "ACKNOWLEDGEMENT_POSITION",
+    );
+    set_paper_test_paragraph_text(
+        &mut document.sections[0].paragraphs[reference_heading],
+        "REFERENCE_LIST_HEADING",
+    );
+    set_paper_test_paragraph_text(
+        &mut document.sections[0].paragraphs[reference],
+        "TEMPLATE_REFERENCE_EXEMPLAR_1",
+    );
+    set_paper_test_paragraph_text(
+        &mut document.sections[0].paragraphs[appendix],
+        "APPENDIX_AFTER_REFERENCE_LIST",
+    );
+
+    let mut exemplar = document.sections[0].paragraphs[reference].clone();
+    for number in 2..=exemplar_count {
+        set_paper_test_paragraph_text(
+            &mut exemplar,
+            &format!("TEMPLATE_REFERENCE_EXEMPLAR_{number}"),
+        );
+        document.sections[0]
+            .paragraphs
+            .insert(reference + number - 1, exemplar.clone());
+    }
+    if outside_reference_style {
+        set_paper_test_paragraph_text(&mut exemplar, "SHARED_REFERENCE_STYLE_OUTSIDE_RANGE");
+        document.sections[0]
+            .paragraphs
+            .insert(appendix + exemplar_count, exemplar);
+    }
+
+    let title_sample = &mut document.sections[0].paragraphs[0];
+    let mut layout_sample = title_sample.clone();
+    let layout_style_id = u16::try_from(document.header.styles.len()).unwrap();
+    let layout_char_shape = title_sample
+        .char_shape_runs
+        .first()
+        .map(|(_, shape)| *shape)
+        .unwrap_or_default();
+    document.header.styles.push(hwp_model::Style {
+        name: "Template layout".into(),
+        para_shape: title_sample.para_shape,
+        char_shape: layout_char_shape,
+        ..Default::default()
+    });
+    layout_sample.style = hwp_model::StyleId(layout_style_id);
+    layout_sample.controls = std::mem::take(&mut title_sample.controls);
+    layout_sample.chars = title_sample
+        .chars
+        .iter()
+        .filter(|character| matches!(character, HwpChar::ExtCtrl { .. }))
+        .cloned()
+        .chain(std::iter::once(HwpChar::CharCtrl(13)))
+        .collect();
+    layout_sample.char_shape_runs = vec![(0, layout_char_shape)];
+    layout_sample.line_segs.clear();
+    title_sample
+        .chars
+        .retain(|character| !matches!(character, HwpChar::ExtCtrl { .. }));
+    title_sample.line_segs.clear();
+    document.sections[0].paragraphs.insert(0, layout_sample);
+
+    hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
+    let map_path = temp_path::TempPath::new(prefix, "map.json");
+    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    assert!(map.roles.contains_key(&PaperRole::ReferenceHeading));
+    assert!(map.roles.contains_key(&PaperRole::Reference));
+    (template, map_path)
+}
+
+fn run_paper_build_with_bibliography(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    bibliography: &Path,
+    output: &Path,
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(manuscript)
+        .arg("--bib")
+        .arg(bibliography)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+fn run_paper_build_bibliography_case(
+    prefix: &str,
+    exemplar_count: usize,
+    outside_reference_style: bool,
+    manuscript_source: &str,
+    bibliography_name: &str,
+    bibliography_source: &str,
+) -> (std::process::Output, temp_path::TempPath) {
+    let (template, map) =
+        paper_build_bibliography_template(prefix, exemplar_count, outside_reference_style);
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(&manuscript, manuscript_source).unwrap();
+    let bibliography = temp_path::TempPath::new(prefix, bibliography_name);
+    std::fs::write(&bibliography, bibliography_source).unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let run =
+        run_paper_build_with_bibliography(&template, &map, &manuscript, &bibliography, &output);
+    (run, output)
+}
+
+fn built_paragraph_texts(path: &Path) -> Vec<String> {
+    hwp5::read_document(path)
+        .unwrap()
+        .document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .map(Paragraph::own_text)
+        .collect()
+}
+
 fn paper_figure_caption_text(path: &Path) -> String {
     let document = hwp5::read_document(path).unwrap().document;
     document
@@ -2007,6 +2160,213 @@ fn paper_build_reports_undefined_reference_line_in_the_original_manuscript() {
         !output.exists(),
         "undefined references must stop publication"
     );
+}
+
+#[test]
+fn paper_build_bibliography_is_written_at_the_mapped_reference_position() {
+    let (run, output) = run_paper_build_bibliography_case(
+        "ahwp-paper-bib-position",
+        1,
+        false,
+        "---\ntitle: Bibliography Position\nacknowledgement: ACKNOWLEDGEMENT_POSITION\n---\n\nA body citation [@alpha].\n",
+        "references.json",
+        r#"[
+            {"id":"alpha","type":"article-journal","author":[{"family":"Smith","given":"Alice"}],"title":"Alpha Published Reference","container-title":"Example Journal","issued":{"date-parts":[[2024]]}},
+            {"id":"unused","type":"article-journal","title":"Unused Reference"}
+        ]"#,
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+
+    let paragraphs = built_paragraph_texts(&output);
+    let acknowledgement = paragraphs
+        .iter()
+        .position(|text| text == "ACKNOWLEDGEMENT_POSITION")
+        .expect("acknowledgement exemplar should be filled");
+    let heading = paragraphs
+        .iter()
+        .position(|text| text == "REFERENCE_LIST_HEADING")
+        .expect("mapped reference heading should remain");
+    let reference = paragraphs
+        .iter()
+        .position(|text| text.contains("Alpha Published Reference"))
+        .expect("generated bibliography entry should be present");
+    let appendix = paragraphs
+        .iter()
+        .position(|text| text == "APPENDIX_AFTER_REFERENCE_LIST")
+        .expect("template back matter should remain");
+    assert!(
+        acknowledgement < heading && heading < reference && reference < appendix,
+        "expected acknowledgement < mapped reference heading < generated list < appendix, got {paragraphs:?}"
+    );
+    assert!(
+        stderr.contains("unused"),
+        "uncited keys should be reported: {stderr}"
+    );
+    assert!(
+        !paragraphs
+            .iter()
+            .any(|text| text.contains("Unused Reference")),
+        "uncited entries should not be written: {paragraphs:?}"
+    );
+}
+
+#[test]
+fn paper_build_bibliography_removes_all_reference_exemplars() {
+    let (run, output) = run_paper_build_bibliography_case(
+        "ahwp-paper-bib-exemplars",
+        2,
+        false,
+        "---\ntitle: Bibliography Exemplars\n---\n\nA body citation [@alpha].\n",
+        "references.bib",
+        "@article{alpha, author={Smith, Alice}, title={Alpha Published Reference}, journal={Example Journal}, year={2024}}",
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let text = built_paragraph_texts(&output).join("\n");
+    assert!(!text.contains("TEMPLATE_REFERENCE_EXEMPLAR_1"), "{text}");
+    assert!(!text.contains("TEMPLATE_REFERENCE_EXEMPLAR_2"), "{text}");
+    assert!(text.contains("Alpha Published Reference"), "{text}");
+}
+
+#[test]
+fn paper_build_bibliography_preserves_shared_reference_style_outside_the_exemplar_range() {
+    let (run, output) = run_paper_build_bibliography_case(
+        "ahwp-paper-bib-shared-style",
+        1,
+        true,
+        "---\ntitle: Shared Reference Style\n---\n\nA body citation [@alpha].\n",
+        "references.bib",
+        "@article{alpha, author={Smith, Alice}, title={Alpha Published Reference}, journal={Example Journal}, year={2024}}",
+    );
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let paragraphs = built_paragraph_texts(&output);
+    let appendix = paragraphs
+        .iter()
+        .position(|text| text == "APPENDIX_AFTER_REFERENCE_LIST")
+        .expect("appendix should remain");
+    let shared_style = paragraphs
+        .iter()
+        .position(|text| text == "SHARED_REFERENCE_STYLE_OUTSIDE_RANGE")
+        .expect("same-style paragraph outside the mapped range should survive");
+    assert!(appendix < shared_style, "{paragraphs:?}");
+    assert!(
+        !paragraphs
+            .iter()
+            .any(|text| text == "TEMPLATE_REFERENCE_EXEMPLAR_1"),
+        "mapped exemplar should be replaced: {paragraphs:?}"
+    );
+}
+
+#[test]
+fn paper_build_bibliography_refuses_empty_formatted_references() {
+    let (run, output) = run_paper_build_bibliography_case(
+        "ahwp-paper-bib-empty",
+        1,
+        false,
+        "---\ntitle: Empty Reference\n---\n\nA body citation [@empty].\n",
+        "references.bib",
+        "@misc{empty,}",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("empty"), "{stderr}");
+    assert!(stderr.contains("no renderable reference text"), "{stderr}");
+    assert!(!output.exists(), "empty references must stop publication");
+}
+
+#[test]
+fn paper_build_bibliography_reports_undefined_key_and_source_line() {
+    let (run, output) = run_paper_build_bibliography_case(
+        "ahwp-paper-bib-undefined",
+        1,
+        false,
+        "---\ntitle: Undefined Citation\n---\n\nCiting [@missing-key].\n",
+        "references.bib",
+        "@article{alpha, author={Smith, Alice}, title={Alpha}, year={2024}}",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("missing-key"), "{stderr}");
+    assert!(stderr.contains("source line 5"), "{stderr}");
+    assert!(
+        !output.exists(),
+        "undefined citations must stop publication"
+    );
+}
+
+#[test]
+fn paper_build_bibliography_renumbers_markers_after_section_reordering() {
+    let (template, map) = paper_build_bibliography_template("ahwp-paper-bib-reordering", 1, false);
+    let bibliography = temp_path::TempPath::new("ahwp-paper-bib-reordering", "references.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{alpha, author={Adams, Alice}, title={Alpha Reference}, journal={Example Journal}, year={2024}}\n@article{zeta, author={Zimmer, Zoe}, title={Zeta Reference}, journal={Example Journal}, year={2025}}",
+    )
+    .unwrap();
+    let manuscripts = [
+        (
+            "first-order",
+            "---\ntitle: Citation Order\n---\n\n# First section\nFirst cites [@alpha].\n\n# Second section\nSecond cites [@zeta].\n",
+            ["First cites [1].", "Second cites [2]."],
+            ["Alpha Reference", "Zeta Reference"],
+        ),
+        (
+            "reordered",
+            "---\ntitle: Citation Order\n---\n\n# Second section\nSecond cites [@zeta].\n\n# First section\nFirst cites [@alpha].\n",
+            ["Second cites [1].", "First cites [2]."],
+            ["Zeta Reference", "Alpha Reference"],
+        ),
+    ];
+
+    for (name, source, expected_markers, expected_references) in manuscripts {
+        let manuscript =
+            temp_path::TempPath::new("ahwp-paper-bib-reordering", &format!("{name}.md"));
+        std::fs::write(&manuscript, source).unwrap();
+        let output = temp_path::TempPath::new("ahwp-paper-bib-reordering", &format!("{name}.hwp"));
+        let run =
+            run_paper_build_with_bibliography(&template, &map, &manuscript, &bibliography, &output);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let paragraphs = built_paragraph_texts(&output);
+        let text = paragraphs.join("\n");
+        for marker in expected_markers {
+            assert!(text.contains(marker), "expected {marker:?} in {text:?}");
+        }
+        let references = paragraphs
+            .iter()
+            .filter(|paragraph| paragraph.contains(" Reference"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            references.len(),
+            expected_references.len(),
+            "{references:?}"
+        );
+        for (reference, expected) in references.iter().zip(expected_references) {
+            assert!(
+                reference.contains(expected),
+                "{reference:?} should contain {expected:?}"
+            );
+        }
+        for (number, reference) in references.iter().enumerate() {
+            assert!(
+                reference.starts_with(&format!("[{}]", number + 1)),
+                "{reference:?}"
+            );
+        }
+    }
 }
 
 #[test]

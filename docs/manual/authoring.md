@@ -168,6 +168,12 @@ the reference uses its title.
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
+`[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and
+replaces the mapped reference exemplars below the `reference_heading` style with the generated
+list. The map must include distinct `reference_heading` and `reference` roles. Uncited entries are
+omitted with a warning, and an undefined key stops the build with its source line.
+
 `--root <dir>` binds local image references to an existing directory; repeat it to allow multiple
 directories. Markdown images and embedded HTML `<img>` and `<x:img>` references are checked. A
 reference outside every root, including an in-root symlink to an outside file, fails the build
