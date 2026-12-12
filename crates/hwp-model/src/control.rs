@@ -292,10 +292,14 @@ impl GsoPlacement {
 
 /// The exact HWP5 object-common attribute word the HWP5 writer synthesizes for a floating
 /// picture without a placement: PARA/PARA, TOP/LEFT, wrap code 3, Hancom's IN_FRONT_OF_TEXT
-/// (#696: a Hancom HWPX resave keeps the picture in front of the text; GM-7). Recognizers
-/// compare against this constant and [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] and never
-/// rebuild either from a placement, because a re-read derives the placement from the same word.
+/// (#696: a Hancom HWPX resave keeps the picture in front of the text; GM-7). Captioned
+/// pictures set bit 29 on this word. Recognizers compare against this constant and
+/// [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] and never rebuild either from a placement,
+/// because a re-read derives the placement from the same word.
 pub const HWP5_GENERATED_FLOATING_PICTURE_ATTR: u32 = 0x046a_4310;
+
+/// Object-common attribute bit set when an HWP5 object has a caption.
+const HWP5_CAPTION_OBJECT_ATTR_BIT: u32 = 1 << 29;
 
 /// The word the HWP5 writer used before #696 (wrap code 5, which Hancom draws in front of the
 /// text in the `.hwp` but saves to HWPX as TOP_AND_BOTTOM). Files written with it stay
@@ -308,11 +312,12 @@ pub const HWP5_GENERATED_PICTURE_INSTANCE_IDS: core::ops::Range<u32> = 0x3000_00
 
 /// True when `picture.common_data` is byte for byte the object-common header the HWP5 writer
 /// synthesized for a floating picture without a placement **before #696**: the attribute word
-/// is exactly [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] (wrap code 5, compared with the
-/// constant, never rebuilt from a placement), followed by the picture's own offsets, size and
-/// z-order, zero margins, an instance ID in [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero
-/// field and the description BSTR, with no trailing bytes, and any `placement` writes back to
-/// that same word, so an edited relation, alignment or wrap does not pass (rule B20, #633).
+/// is [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`] (wrap code 5, compared with the constant,
+/// never rebuilt from a placement), with bit 29 exactly when a caption is present, followed by
+/// the picture's own offsets, size and z-order, zero margins, an instance ID in
+/// [`HWP5_GENERATED_PICTURE_INSTANCE_IDS`], a zero field and the description BSTR, with no
+/// trailing bytes, and any `placement` writes back to that same word, so an edited relation,
+/// alignment or wrap does not pass (rule B20, #633).
 ///
 /// Legacy-only by design: this is the B20 HWPX-exemption check, which lets the HWPX writer
 /// stamp the legacy code 5 as IN_FRONT_OF_TEXT without a loss. The current default word
@@ -331,9 +336,9 @@ pub fn is_hwp5_generated_floating_picture_header(picture: &Picture) -> bool {
 /// True when `picture.common_data` is the HWP5 writer's generated floating header with either
 /// default word, the current [`HWP5_GENERATED_FLOATING_PICTURE_ATTR`] or the pre-#696
 /// [`HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR`], under the same exact-bytes conditions as
-/// [`is_hwp5_generated_floating_picture_header`]. HWP output uses it to treat either as the
-/// writer's own placement-less default; HWPX loss exemption needs only the legacy word, since
-/// the current one is a named wrap.
+/// [`is_hwp5_generated_floating_picture_header`] and with bit 29 exactly when a caption is
+/// present. HWP output uses it to treat either as the writer's own placement-less default;
+/// HWPX loss exemption needs only the legacy word, since the current one is a named wrap.
 pub fn is_hwp5_writer_floating_picture_header(picture: &Picture) -> bool {
     generated_floating_picture_header_with(picture, HWP5_GENERATED_FLOATING_PICTURE_ATTR)
         || generated_floating_picture_header_with(
@@ -362,11 +367,16 @@ fn generated_floating_picture_header_with(picture: &Picture, word: u32) -> bool 
     if !HWP5_GENERATED_PICTURE_INSTANCE_IDS.contains(&instance_id) {
         return false;
     }
-    if common[..4] != word.to_le_bytes() {
+    let expected_word = if picture.caption.is_some() {
+        word | HWP5_CAPTION_OBJECT_ATTR_BIT
+    } else {
+        word
+    };
+    if common[..4] != expected_word.to_le_bytes() {
         return false;
     }
     let mut expected = Vec::with_capacity(common.len());
-    expected.extend_from_slice(&word.to_le_bytes());
+    expected.extend_from_slice(&expected_word.to_le_bytes());
     expected.extend_from_slice(&picture.vert_offset.to_le_bytes());
     expected.extend_from_slice(&picture.horz_offset.to_le_bytes());
     expected.extend_from_slice(&picture.width.0.to_le_bytes());
@@ -384,7 +394,7 @@ fn generated_floating_picture_header_with(picture: &Picture, word: u32) -> bool 
     // stored header still is. A missing placement passes.
     *common == expected
         && picture.placement.as_ref().is_none_or(|p| {
-            apply_picture_placement(word, p) == word
+            apply_picture_placement(expected_word, p) == expected_word
                 && p.picture_settings
                     .is_none_or(|settings| settings == PicturePositionSettings::default())
         })

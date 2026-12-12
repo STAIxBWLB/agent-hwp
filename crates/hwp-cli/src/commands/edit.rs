@@ -6086,11 +6086,12 @@ fn canonical_document(
                         });
                     // No placement means each writer's own floating default, which reads back
                     // as a placement. HWP5: the read placement is that default only when the
-                    // stored attribute word is exactly the writer's constant and the rest of
-                    // the generated scaffolding matches; the predicate is run with no
-                    // placement, so its expected word is the constant, never rebuilt from the
-                    // placement read out of the same word. HWPX: the writer stamps PARA/PARA
-                    // TOP/LEFT IN_FRONT_OF_TEXT, so an absent placement means that.
+                    // stored attribute word is exactly the writer's constant, with bit 29 when
+                    // a caption is present, and the rest of the generated scaffolding matches.
+                    // The predicate is run with no placement, so its expected word is based on
+                    // the writer constant and caption, never rebuilt from the placement read
+                    // out of the same word. HWPX: the writer stamps PARA/PARA TOP/LEFT
+                    // IN_FRONT_OF_TEXT, so an absent placement means that.
                     if !picture.treat_as_char {
                         match target {
                             Some(SemanticTarget::Hwp) => {
@@ -9927,6 +9928,13 @@ mod tests {
     fn generated_floating_picture_documents(
         case: &str,
     ) -> (hwp_model::Document, hwp_model::Document) {
+        generated_floating_picture_documents_with_caption(case, false)
+    }
+
+    fn generated_floating_picture_documents_with_caption(
+        case: &str,
+        captioned: bool,
+    ) -> (hwp_model::Document, hwp_model::Document) {
         let gif = vec![
             0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00,
             0x00, 0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c,
@@ -9940,14 +9948,25 @@ mod tests {
         std::fs::create_dir_all(&temp_dir).unwrap();
         let asset = temp_dir.join("asset.gif");
         std::fs::write(&asset, gif).unwrap();
-        let spec = hwp_cli::document_spec::parse_spec(
+        let spec_json = if captioned {
+            r#"{
+              "version":"1.0",
+              "sections":[{"blocks":[{
+                "type":"image","path":"asset.gif","width_mm":20,"height_mm":10,
+                "placement":"floating","caption":{"text":"Figure caption"}
+              }]}]
+            }"#
+        } else {
             r#"{
               "version":"1.0",
               "sections":[{"blocks":[{
                 "type":"image","path":"asset.gif","width_mm":20,"height_mm":10,
                 "placement":"floating"
               }]}]
-            }"#,
+            }"#
+        };
+        let spec = hwp_cli::document_spec::parse_spec(
+            spec_json,
             hwp_cli::document_spec::SpecInputFormat::Json,
         )
         .unwrap();
@@ -10195,6 +10214,17 @@ mod tests {
             hwpx(&stamped_as_in_front(&legacy)),
             "the edited relation must still be compared"
         );
+    }
+
+    #[test]
+    fn hwp_generated_captioned_floating_picture_projection_keeps_active_semantics() {
+        fn signature(doc: &hwp_model::Document) -> SemanticSignature {
+            semantic_signature_for(doc, Some(SemanticTarget::Hwp))
+        }
+
+        let (source, materialized) =
+            generated_floating_picture_documents_with_caption("caption_projection", true);
+        assert_eq!(signature(&source), signature(&materialized));
     }
 
     macro_rules! hwp_picture_placement_signature_case {
