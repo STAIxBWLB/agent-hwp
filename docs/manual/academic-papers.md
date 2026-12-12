@@ -82,10 +82,11 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
 
 Lint always runs the standard Markdown notation rules. With `--venue`, it adds checks for abstract
 length, English abstract word count, keyword count, required blocks, caption language and blind-review
-text. The standard structure rules also flag Roman-numeral headings such as `# I. Introduction` and
-paragraph prefixes such as `(1)` or `가.` as errors. If current venue rules require one of those forms,
-follow the venue rules and treat the standard-rule finding as a lint limitation; `--strict` can still
-exit 1 even when the venue checks pass. The venue profile can contain other data, but lint does not
+text. The standard structure rules also flag ASCII Roman-numeral headings such as `# I. Introduction`
+and paragraph prefixes such as `(1)` or `가.` as errors. If the venue accepts Unicode/full-width Roman
+numerals, `# Ⅰ. 서론` avoids the heading finding. If the venue requires ASCII numerals, follow
+its rules and treat the standard-rule finding as a lint limitation; `--strict` can still exit 1 even
+when the venue checks pass. The venue profile can contain other data, but lint does not
 enforce every possible policy field, such as all page or reference-format rules. Inspect findings and
 compare the profile source URL and read date with the current venue rules. Without `--venue`,
 `ahwp lint --strict` runs only the standard rules and does not establish venue compliance.
@@ -174,6 +175,10 @@ Each nonempty front matter block must have a mapped role and an exemplar paragra
 the builder stops with an error when either is missing. Add the role to the reviewed map or remove
 that key before building. Review builds omit identifying roles, while final builds fill supplied
 values through their mapped roles. The front matter does not infer missing details from the template.
+The `header` block is different: `volume`, `number`, `pages` and `doi` use the map's header/footer
+slots rather than paragraph roles, and slots without a match are silently omitted. Header values are
+not applied in review builds. Map the needed slots and inspect the rendered final copy to confirm
+that each value appears.
 
 ### Labels and cross-references
 
@@ -226,6 +231,10 @@ Prior work reports the same pattern [@sample2026].
 Compare the two studies [@sample2026; @model2025].
 @sample2026 describes the synthetic baseline.
 ```
+
+For a Korean narrative citation, separate a bare key from a following particle (`@key 은`) or bracket
+the key (`[@key]은`). Without a separator, Hangul extends the key, so `@key은` looks up a different
+citation.
 
 `--bib` accepts BibTeX (`.bib`) or CSL-JSON (`.json` or `.csljson`). The current CLI uses numeric
 citations and assigns numbers from first use. It writes only cited entries to the mapped reference
