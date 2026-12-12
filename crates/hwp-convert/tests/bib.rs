@@ -455,6 +455,21 @@ fn bracketed_email_remains_ordinary_text() {
 }
 
 #[test]
+fn emphasized_bracketed_email_remains_ordinary_text() {
+    let source = "[contact *author@example.org*]";
+    let resolved = resolve_citations(
+        source,
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    )
+    .expect("emphasized ordinary email text must not be rejected as a citation");
+
+    assert_eq!(resolved.markdown, source);
+    assert!(resolved.used_keys.is_empty());
+}
+
+#[test]
 fn escaped_opening_bracket_after_ordinary_bracket_keeps_narrative_citation() {
     let result = resolve_citations(
         r"[note] \[literal @en]",
