@@ -255,7 +255,7 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
                 "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정)"
             ));
         }
-        if let Some((index, last)) = caption.paragraphs.iter().enumerate().last()
+        if let Some((index, last)) = caption.paragraphs.iter().enumerate().next_back()
             && last.header.chars_flags & 0x80 == 0
         {
             out.push(format!(
