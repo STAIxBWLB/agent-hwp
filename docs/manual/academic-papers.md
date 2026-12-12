@@ -45,8 +45,10 @@ and `evidence: reviewed`. Do not reuse one style for roles that must stay separa
 
 ### Build the selected variant
 
-Use the reviewed map, not an unreviewed proposal. The example builds an anonymized review variant
-from a Markdown manuscript, with equations, a bibliography and images restricted to `figures/`:
+Use the reviewed map, not an unreviewed proposal. The example builds a review variant from a Markdown
+manuscript, with equations, a bibliography and images restricted to `figures/`. A review build is not
+an anonymized document; run `paper anonymize` and confirm its clean report before using it as a blind-
+review copy:
 
 ```sh
 ahwp paper build --template fixtures/samples/journal-template.hwp \

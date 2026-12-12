@@ -42,7 +42,8 @@ ahwp paper inspect fixtures/samples/journal-template.hwp -o paper-map.json
 ### 선택 변형 빌드
 
 검토한 맵을 사용합니다. 아래는 Markdown 원고에 수식, 참고문헌, 그림을 넣고 `figures/` 아래의
-이미지만 허용하여 심사용 변형을 빌드하는 예입니다.
+이미지만 허용하여 심사용 변형을 빌드하는 예입니다. 심사용 빌드만으로는 익명화가 되지 않습니다.
+블라인드 심사본으로 사용하기 전에 `paper anonymize`를 실행해 깨끗한 결과를 확인합니다.
 
 ```sh
 ahwp paper build --template fixtures/samples/journal-template.hwp \
