@@ -16,10 +16,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   roles, captions and references the way `paper build` writes them. New rules:
   `paper/page-limit` (layout-pass estimate, warning), `paper/caption-placement` (the side written
   from the map's `caption_placement`) and `paper/reference-format` (DOI, English fields for Korean
-  entries, exclusive numeric or author-year style, entry count), which also runs on Markdown.
+  entries, numeric or author-year style when the profile sets one, entry count), which also runs
+  on Markdown with each paragraph of a list item counted as an entry, as `paper build` emits it.
   Built-document blind review uses the `paper anonymize` scan without the preview image, so
   `paper anonymize -o` output passes; a review build still fails on summary fields inherited from
-  the template. The academic-papers guide and skill describe the built-document lint ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
+  the template. A built document has no author-name list, so the warning
+  `paper/blind-review-names-unchecked` points to `paper anonymize --from` for names in the body. The academic-papers guide and skill describe the built-document lint ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
 - Adds a bilingual academic-papers skill sub-guide and manual for the shipped template-based
   workflow, including Markdown conventions and review checks ([#605](https://github.com/STAIxBWLB/agent-hwp/issues/605)).
 - Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`

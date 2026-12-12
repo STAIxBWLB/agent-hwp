@@ -67,10 +67,20 @@ fn material_from_document(
     let mut body_references = Vec::new();
     let mut role_references = Vec::new();
     let mut reference_level: Option<u8> = None;
+    // Inside the mapped bibliography: the Reference-role run right after the
+    // ReferenceHeading paragraph, the only range `paper build` fills. The same
+    // style used elsewhere is not a reference entry.
+    let mut in_bibliography = false;
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
         let text = paragraph_text(paragraph);
-        let Some(role) = role_of(paragraph) else {
+        let role = role_of(paragraph);
+        if role == Some(PaperRole::ReferenceHeading) {
+            in_bibliography = true;
+        } else if role != Some(PaperRole::Reference) && !text.trim().is_empty() {
+            in_bibliography = false;
+        }
+        let Some(role) = role else {
             continue;
         };
         if let Some(level) = heading_level(role) {
@@ -102,7 +112,7 @@ fn material_from_document(
                     list_numbered(doc, paragraph),
                 ));
             }
-            PaperRole::Reference => role_references.push(PaperReference::new(
+            PaperRole::Reference if in_bibliography => role_references.push(PaperReference::new(
                 collapse_whitespace(&text),
                 list_numbered(doc, paragraph),
             )),
@@ -204,13 +214,13 @@ fn field_name(role: PaperRole) -> Option<&'static str> {
 }
 
 /// A heading reads `References`/`참고문헌` once the section number `paper build`
-/// prefixes (`5.`, `Ⅴ.`, `5.1`) is removed.
+/// prefixes (`5.`, `Ⅴ.`, `5.1`, `2-1`) is removed.
 fn is_reference_heading(text: &str) -> bool {
     let title = text
         .trim()
         .trim_start_matches(|character: char| {
             character.is_ascii_digit()
-                || matches!(character, '.' | ')' | '(' | 'Ⅰ'..='Ⅻ')
+                || matches!(character, '.' | '-' | ')' | '(' | 'Ⅰ'..='Ⅻ')
                 || character.is_whitespace()
         })
         .trim();
@@ -340,5 +350,65 @@ fn side_name(side: CaptionSide) -> &'static str {
         CaptionSide::Bottom => "bottom",
         CaptionSide::Left => "left",
         CaptionSide::Right => "right",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hwp_model::HwpChar;
+
+    #[test]
+    fn reference_heading_numbers_with_dots_and_hyphens_are_stripped() {
+        for heading in [
+            "References",
+            "5. References",
+            "5.1 References",
+            "2-1 References",
+            "Ⅴ. 참고문헌",
+            "2-1-3 참고문헌",
+        ] {
+            assert!(is_reference_heading(heading), "{heading}");
+        }
+        assert!(!is_reference_heading("2-1 Results"));
+    }
+
+    fn set_text(paragraph: &mut Paragraph, text: &str) {
+        paragraph.chars = text
+            .chars()
+            .map(HwpChar::Text)
+            .chain(std::iter::once(HwpChar::CharCtrl(13)))
+            .collect();
+    }
+
+    #[test]
+    fn reference_role_entries_are_scoped_to_the_mapped_bibliography() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/samples/journal-template.hwp");
+        let mut doc = crate::commands::cat::load_document(&path).unwrap();
+        let map = hwp_cli::paper_map::inspect(&doc, String::new());
+        let style =
+            |role: PaperRole| hwp_model::StyleId(u16::try_from(map.roles[&role].style.id).unwrap());
+        let paragraphs = &doc.sections[0].paragraphs;
+        let in_list = paragraphs
+            .iter()
+            .filter(|paragraph| paragraph.style == style(PaperRole::Reference))
+            .count();
+        assert!(in_list > 0, "the sample template has a reference list");
+        // A Reference-styled paragraph in the body, away from the bibliography.
+        let mut stray = paragraphs[map.sample_body.as_ref().unwrap().start].clone();
+        stray.style = style(PaperRole::Reference);
+        set_text(&mut stray, "A stray paragraph in the reference style.");
+        let at = map.sample_body.as_ref().unwrap().start + 1;
+        doc.sections[0].paragraphs.insert(at, stray);
+
+        let material = material_from_document(&doc, &map, None);
+        assert_eq!(material.references.len(), in_list);
+        assert!(
+            material
+                .references
+                .iter()
+                .all(|entry| !entry.text.contains("stray paragraph"))
+        );
     }
 }
