@@ -443,9 +443,10 @@ fn reference_format_findings(
     let numeric = references.iter().filter(|entry| entry.numbered).count();
     let style_violation = match format.style {
         Some(ReferenceStyle::Numeric) => references.iter().position(|entry| !entry.numbered),
-        Some(ReferenceStyle::AuthorYear) => references
-            .iter()
-            .position(|entry| entry.numbered || !REFERENCE_YEAR.is_match(&entry.text)),
+        Some(ReferenceStyle::AuthorYear) => references.iter().position(|entry| {
+            entry.numbered
+                || !REFERENCE_YEAR.is_match(&REFERENCE_LOCATOR.replace_all(&entry.text, " "))
+        }),
         None => None,
         Some(ReferenceStyle::Any) => (numeric > 0 && numeric < references.len())
             .then(|| {
@@ -2507,6 +2508,63 @@ mod tests {
             &entry("김가상 (2020년). 자료 연구 (Data research). 가상학회지. 식별자10.5555/xyz"),
         );
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn author_year_does_not_count_doi_registrar_digits_as_publication_year() {
+        let format = ReferenceFormat {
+            style: Some(ReferenceStyle::AuthorYear),
+            doi_required: Some(true),
+            korean_requires_english: None,
+            max_count: None,
+        };
+        let entry = PaperReference::new("Kim, A. Data study. 10.1525/example", false);
+        let messages = reference_format_findings(&format, &[entry]);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("author_year")),
+            "a DOI registrar number is not the publication year: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn author_year_does_not_count_doi_url_suffix_as_publication_year() {
+        let format = ReferenceFormat {
+            style: Some(ReferenceStyle::AuthorYear),
+            doi_required: Some(true),
+            korean_requires_english: None,
+            max_count: None,
+        };
+        let entry = PaperReference::new(
+            "Kim, A. Data study. https://doi.org/10.5555/example.2024.",
+            false,
+        );
+        let messages = reference_format_findings(&format, &[entry]);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("author_year")),
+            "a year-like DOI URL suffix is not the publication year: {messages:?}"
+        );
+    }
+
+    #[test]
+    fn author_year_accepts_publication_year_with_doi() {
+        let format = ReferenceFormat {
+            style: Some(ReferenceStyle::AuthorYear),
+            doi_required: Some(true),
+            korean_requires_english: None,
+            max_count: None,
+        };
+        let entry = PaperReference::new("Kim, A. (2020). Data study. 10.1525/example", false);
+        let messages = reference_format_findings(&format, &[entry]);
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("author_year")),
+            "the publication year remains valid when locator text is removed: {messages:?}"
+        );
     }
 
     #[test]
