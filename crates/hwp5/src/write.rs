@@ -1333,10 +1333,9 @@ fn materialize_document(
                 if !written_bin_paths.insert(stream_path.to_ascii_lowercase())
                     || streams.contains_key(&stream_path)
                 {
-                    return Err(crate::error::Hwp5Error::SourceRewrite(
-                        "duplicate case-insensitive BinData output path cannot be materialized safely"
-                            .to_string(),
-                    ));
+                    return Err(crate::error::Hwp5Error::DuplicateBinDataName {
+                        name: base.to_string(),
+                    });
                 }
                 streams.insert(
                     stream_path.clone(),
@@ -9026,7 +9025,11 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("two BinData entries cannot silently share one output path"),
         };
-        assert!(error.to_string().contains("duplicate"), "{error}");
+        assert!(matches!(
+            error,
+            crate::error::Hwp5Error::DuplicateBinDataName { name }
+                if name.eq_ignore_ascii_case("BIN0001.png")
+        ));
     }
 
     #[test]

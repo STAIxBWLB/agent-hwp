@@ -100,8 +100,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Undefined-key source lines count standalone CR as a line break without counting CRLF twice.
   CSL-JSON publisher numbers are kept as text, while publisher values without a string representation
   and invalid URLs return entry-specific errors ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
-- HWP5 picture synthesis skips `BINxxxx.ext` names held by another BinData stream, and writing
-  refuses duplicate `/BinData/` output paths instead of silently replacing one image
+- HWP5 picture synthesis skips `BINxxxx.ext` names held by another BinData stream, and duplicate
+  `/BinData/` output names produce a diagnostic naming the collision and how to resolve it
   ([#835](https://github.com/STAIxBWLB/agent-hwp/issues/835)).
 - Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
   follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as

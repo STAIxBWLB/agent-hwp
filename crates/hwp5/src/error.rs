@@ -97,6 +97,11 @@ pub enum Hwp5Error {
     #[error("HWP 원본 보존 재작성 실패: {0}")]
     SourceRewrite(String),
 
+    #[error(
+        "BinData 파일 이름 충돌: '{name}'이(가) 여러 이미지에 지정되어 있습니다. 입력 문서에서 중복 이미지를 삭제하거나 이름을 바꾼 뒤 다시 병합하세요."
+    )]
+    DuplicateBinDataName { name: String },
+
     #[error("증거로 확인되지 않은 공식 번호 체계 범위: {0}")]
     UnsupportedOfficialNumberingRange(String),
 

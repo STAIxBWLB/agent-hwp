@@ -580,3 +580,47 @@ fn fast_path_3_hwp_inputs_picture_groups_keep_their_own_images() {
 fn general_path_3_hwp_inputs_picture_groups_keep_their_own_images() {
     group_case("general-3-group", true);
 }
+
+#[test]
+fn hwp_merge_names_duplicate_unreferenced_bindata_and_recovery() {
+    let dir = temp_path::TempPath::new("hwp835-merge-bindata-collision", "cli");
+    std::fs::create_dir_all(&*dir).unwrap();
+
+    let mut first = input(COLOURS[0], false);
+    first.meta.source_format = "hwpx".into();
+    hwp5::write_document(&first, &dir.join("a.hwp"), &Default::default()).unwrap();
+
+    let mut second = hwp_convert::from_markdown("Owner-authored text without a picture.\n");
+    second.bin_streams.push(BinStream {
+        name: "BinData/BIN0001.png".into(),
+        data: png([30, 160, 30, 255]),
+    });
+    hwpx::write_document(&second, &dir.join("b.hwpx")).unwrap();
+    let read_second = hwpx::read_document(&dir.join("b.hwpx")).unwrap().document;
+    assert!(
+        read_second
+            .bin_streams
+            .iter()
+            .any(|stream| stream.name == "BinData/BIN0001.png"),
+        "the second input must carry the unreferenced colliding stream"
+    );
+
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&*dir)
+        .args(["merge", "a.hwp", "b.hwpx", "-o", "out.hwp"])
+        .output()
+        .unwrap();
+    assert!(
+        !run.status.success(),
+        "merge must refuse the colliding BinData name instead of replacing image bytes"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("BIN0001.png"), "{stderr}");
+    assert!(stderr.contains("중복 이미지를 삭제"), "{stderr}");
+    assert!(stderr.contains("이름을 바꾼 뒤 다시 병합"), "{stderr}");
+    assert!(
+        !stderr.contains("원본 보존 재작성 실패"),
+        "a normal merge must not be mislabeled as a source-preserving rewrite: {stderr}"
+    );
+    assert!(!dir.join("out.hwp").exists());
+}
