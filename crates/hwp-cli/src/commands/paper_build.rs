@@ -160,6 +160,23 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             .as_ref()
             .map(|_| mapped_reference_range(&template, &map, body_range, request.map))
             .transpose()?;
+        // Without --bib, the template's sample reference list (its heading and
+        // entries) is removed when the mapped range resolves safely (#826). An
+        // unsafe range is kept with a warning, so a build that works today still does.
+        let sample_reference_range = if resolved_bibliography.is_none()
+            && (map.roles.contains_key(&PaperRole::ReferenceHeading)
+                || map.roles.contains_key(&PaperRole::Reference))
+        {
+            match sample_reference_range(&template, &map, body_range, request.map) {
+                Ok(range) => Some(range),
+                Err(error) => {
+                    warn_sample_references_kept(policy, &error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut numbering = HeadingNumbers::from_template(&template, &map);
         let mut caption_labels = HashMap::from([
             ("figure".to_owned(), "<Fig. {n}>".to_owned()),
@@ -315,6 +332,27 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             if range.section == body_range.section && range.entries.start <= body_start {
                 body_start = body_start.saturating_add_signed(delta);
                 body_end = body_end.saturating_add_signed(delta);
+            }
+        } else if let Some(range) = &sample_reference_range {
+            match range.after_body(body_range, imported) {
+                Ok(range) => {
+                    // The heading paragraph sits right before the entries.
+                    let removed = range.entries.start - 1..range.entries.end;
+                    let paragraphs = &mut built.sections[range.section].paragraphs;
+                    if paragraphs.len() > removed.len() {
+                        paragraphs.drain(removed.clone());
+                        if range.section == body_range.section && removed.start <= body_start {
+                            body_start -= removed.len();
+                            body_end -= removed.len();
+                        }
+                    } else {
+                        warn_sample_references_kept(
+                            policy,
+                            &anyhow::anyhow!("참고문헌 예시를 지우면 구역이 비게 됩니다"),
+                        );
+                    }
+                }
+                Err(error) => warn_sample_references_kept(policy, &error),
             }
         }
         let mut seen = BTreeMap::new();
@@ -594,6 +632,38 @@ fn mapped_reference_range(
         entries: start..end,
         prototype: paragraphs.get(start).filter(|_| start < end).cloned(),
     })
+}
+
+/// The mapped sample reference range for a build without --bib: the strict
+/// `mapped_reference_range` checks, plus a heading paragraph that holds no
+/// control or extra data (removing it must not drop section or page settings).
+fn sample_reference_range(
+    template: &hwp_model::Document,
+    map: &PaperMap,
+    body: &hwp_cli::paper_map::BodyRange,
+    map_path: &Path,
+) -> anyhow::Result<MappedReferenceRange> {
+    let range = mapped_reference_range(template, map, body, map_path)?;
+    let heading = &template.sections[range.section].paragraphs[range.entries.start - 1];
+    anyhow::ensure!(
+        heading.controls.is_empty() && heading.extras.is_empty(),
+        "맵의 reference_heading 예시 문단에 보존할 개체가 있습니다: {}",
+        map_path.display()
+    );
+    Ok(range)
+}
+
+/// Report that the template's sample references stay in the output.
+fn warn_sample_references_kept(policy: &OutputPolicy, error: &anyhow::Error) {
+    let message = match policy.language() {
+        Lang::En => format!(
+            "The template's sample references remain in the output: {error}. Check the reference_heading and reference roles in the map"
+        ),
+        Lang::Ko => format!(
+            "양식의 예시 참고문헌이 출력에 남아 있습니다: {error}. 맵의 reference_heading·reference 역할을 확인하세요"
+        ),
+    };
+    policy.warning(ReportLabel::DocumentWrite, &message);
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
