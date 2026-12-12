@@ -86,13 +86,26 @@ const CONTENTS: [(u32, &str); 4] = [
     (3, "OBJECT_TYPE_UPDOWNPOS"),
 ];
 
+fn object_id_for_kind(kind: u32) -> u32 {
+    match kind {
+        0 => 900,
+        1 => 805_306_368,
+        2 => 902,
+        _ => unreachable!("known cross-reference kind"),
+    }
+}
+
 /// The twelve (kind, content) pairs, the hyperlink flag alternating.
 fn references() -> Vec<(u32, u32, bool, String)> {
     let mut out = Vec::new();
     for (kind, _) in KINDS {
         for (content, _) in CONTENTS {
             let link = (kind + content) % 2 == 1;
-            let command = format!("?#{};{kind};{content};{};0;", 900 + kind, u8::from(link));
+            let command = format!(
+                "?#{};{kind};{content};{};0;",
+                object_id_for_kind(kind),
+                u8::from(link)
+            );
             out.push((kind, content, link, command));
         }
     }
@@ -103,7 +116,7 @@ fn references() -> Vec<(u32, u32, bool, String)> {
 fn hancom_parameters(kind: u32, content: u32, link: bool, command: &str) -> String {
     format!(
         r#"<hp:parameters cnt="8" name=""><hp:booleanParam name="Fiexde">1</hp:booleanParam><hp:integerParam name="Prop">0</hp:integerParam><hp:stringParam name="Command">{command}</hp:stringParam><hp:stringParam name="RefPath">?#{};</hp:stringParam><hp:stringParam name="RefType">{}</hp:stringParam><hp:stringParam name="RefContentType">{}</hp:stringParam><hp:booleanParam name="RefHyperLink">{link}</hp:booleanParam><hp:stringParam name="RefOpenType">HWPHYPERLINK_JUMP_CURRENTTAB</hp:stringParam></hp:parameters>"#,
-        900 + kind,
+        object_id_for_kind(kind),
         KINDS[kind as usize].1,
         CONTENTS[content as usize].1,
     )
@@ -118,8 +131,20 @@ fn crossref_section() -> String {
             hancom_parameters(kind, content, link, &command)
         ));
     }
+    let objects = [
+        table_xml(object_id_for_kind(0), 1),
+        picture_xml(object_id_for_kind(1)),
+        equation_xml(object_id_for_kind(2)),
+    ]
+    .into_iter()
+    .map(|object| {
+        format!(
+            r#"<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{object}</hp:run></hp:p>"#
+        )
+    })
+    .collect::<String>();
     format!(
-        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{runs}</hp:run></hp:p></hs:sec>"#
+        r#"<?xml version="1.0"?><hs:sec>{objects}<hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{runs}</hp:run></hp:p></hs:sec>"#
     )
 }
 
@@ -128,13 +153,19 @@ fn crossref_section() -> String {
 /// the measured attributes and parameters.
 #[test]
 fn cross_references_keep_type_parameters_and_bytes_both_ways() {
-    let doc = document_from_section(&crossref_section());
+    let mut doc = document_from_section(&crossref_section());
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
     let expected: Vec<String> = references().into_iter().map(|r| r.3).collect();
+    assert_reference_targets(&doc, "HWPX read");
     assert_eq!(crossref_commands(&doc), expected, "HWPX read");
 
     let hwp = tmp("crossref.hwp");
     hwp5::write_document(&doc, &hwp, &hwp5::WriteOptions::default()).unwrap();
     let from_hwp = hwp5::read_document(&hwp).unwrap().document;
+    assert_reference_targets(&from_hwp, "HWPX -> HWP 5.0");
     assert_eq!(crossref_commands(&from_hwp), expected, "HWPX -> HWP 5.0");
     for g in generics(&from_hwp)
         .into_iter()
@@ -164,7 +195,18 @@ fn cross_references_keep_type_parameters_and_bytes_both_ways() {
         "every fieldEnd carries the constant fieldid: {xml}"
     );
     let back = hwpx::read_document(&hwpx).unwrap().document;
+    assert_reference_targets(&back, "HWP 5.0 -> HWPX");
     assert_eq!(crossref_commands(&back), expected, "HWP 5.0 -> HWPX");
+
+    let hwp_again = tmp("crossref-again.hwp");
+    hwp5::write_document(&back, &hwp_again, &hwp5::WriteOptions::default()).unwrap();
+    let from_hwp_again = hwp5::read_document(&hwp_again).unwrap().document;
+    assert_reference_targets(&from_hwp_again, "HWP 5.0 -> HWPX -> HWP 5.0");
+    assert_eq!(
+        crossref_commands(&from_hwp_again),
+        expected,
+        "HWP 5.0 -> HWPX -> HWP 5.0"
+    );
 }
 
 /// The two names older writers used stay readable as cross-references.
@@ -180,6 +222,12 @@ fn older_cross_reference_names_stay_readable() {
 }
 
 const EQUATION_SCRIPT: &str = "a+b";
+
+fn equation_xml(id: u32) -> String {
+    format!(
+        r##"<hp:equation id="{id}" zOrder="0" numberingType="EQUATION" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" version="Equation Version 60" baseLine="89" textColor="#000000" baseUnit="1000" lineMode="CHAR" font="HancomEQN"><hp:sz width="3570" widthRelTo="ABSOLUTE" height="1163" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:script>{EQUATION_SCRIPT}</hp:script></hp:equation>"##
+    )
+}
 
 fn captioned_equation_section() -> String {
     format!(
@@ -293,6 +341,73 @@ fn ids_and_targets(doc: &Document) -> (Vec<u32>, Vec<u32>) {
         walk(&section.paragraphs, &mut ids, &mut targets);
     }
     (ids, targets)
+}
+
+fn assert_reference_targets(doc: &Document, step: &str) {
+    fn walk(
+        paragraphs: &[Paragraph],
+        objects: &mut std::collections::BTreeMap<u32, u32>,
+        references: &mut Vec<hwp_model::cross_ref::CrossRef>,
+    ) {
+        for para in paragraphs {
+            for control in &para.controls {
+                let kind = match control {
+                    Control::Table(_) => Some(0),
+                    Control::Picture(_) => Some(1),
+                    Control::Generic(g) if g.equation.is_some() => Some(2),
+                    _ => None,
+                };
+                if let (Some(kind), Some(id)) = (kind, hwp_model::object_instance_id(control)) {
+                    assert!(
+                        objects.insert(id, kind).is_none(),
+                        "duplicate object id {id}"
+                    );
+                }
+                if let Control::Generic(g) = control
+                    && let Some(reference) = hwp_model::cross_ref::cross_reference(g)
+                {
+                    references.push(reference);
+                }
+                for list in hwp_model::memo::nested_paragraph_lists(control) {
+                    walk(list, objects, references);
+                }
+            }
+        }
+    }
+
+    let (mut objects, mut cross_refs) = (std::collections::BTreeMap::new(), Vec::new());
+    for section in &doc.sections {
+        walk(&section.paragraphs, &mut objects, &mut cross_refs);
+    }
+    assert_eq!(
+        objects,
+        std::collections::BTreeMap::from([
+            (object_id_for_kind(0), 0),
+            (object_id_for_kind(1), 1),
+            (object_id_for_kind(2), 2),
+        ]),
+        "{step}: one table, picture and equation"
+    );
+    let expected: Vec<_> = references()
+        .into_iter()
+        .map(
+            |(kind, content, hyperlink, _)| hwp_model::cross_ref::CrossRef {
+                object_id: object_id_for_kind(kind),
+                kind,
+                content,
+                hyperlink,
+            },
+        )
+        .collect();
+    assert_eq!(cross_refs, expected, "{step}: twelve typed references");
+    for reference in cross_refs {
+        assert_eq!(
+            objects.get(&reference.object_id),
+            Some(&reference.kind),
+            "{step}: {:?} reference resolves to one object of the same kind",
+            reference
+        );
+    }
 }
 
 /// AC1 / ruling 7: a reference to the second of two pictures still names the second picture
