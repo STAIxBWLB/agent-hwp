@@ -1077,19 +1077,38 @@ mod tests {
     }
 
     #[test]
+    fn reference_entries_join_soft_wraps_under_setext_headings() {
+        let entries = markdown_reference_entries(
+            "References\n==========\n\n[1] A. Kim, Data study,\n2025. 10.1234/abc\n\n1. Lee, Second\n   wrapped. 10.1/x\n\n- Park, Third, 2020.\n",
+        );
+        assert_eq!(
+            entries,
+            [
+                PaperReference::new("[1] A. Kim, Data study, 2025. 10.1234/abc", false),
+                PaperReference::new("Lee, Second wrapped. 10.1/x", true),
+                PaperReference::new("Park, Third, 2020.", false),
+            ]
+        );
+    }
+
+    #[test]
     fn required_references_need_non_code_body_content_under_the_heading() {
-        assert!(markdown_has_reference_entries(
-            "# References\n\n- [1] Lee (2020), Journal title\n  continuation text\n"
-        ));
-        assert!(markdown_has_reference_entries(
-            "# References\n\n## Domestic\n\n홍길동 (2020), 학술지\n"
-        ));
+        assert!(
+            !markdown_reference_entries(
+                "# References\n\n- [1] Lee (2020), Journal title\n  continuation text\n"
+            )
+            .is_empty()
+        );
+        assert!(
+            !markdown_reference_entries("# References\n\n## Domestic\n\n홍길동 (2020), 학술지\n")
+                .is_empty()
+        );
         for markdown in [
             "# Cross-references\n\n[1] Not a reference section.\n",
             "# References\n\n```text\n[1] Code only\n```\n",
         ] {
             assert!(
-                !markdown_has_reference_entries(markdown),
+                markdown_reference_entries(markdown).is_empty(),
                 "unexpected reference block in {markdown:?}"
             );
         }

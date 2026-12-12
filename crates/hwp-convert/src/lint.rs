@@ -2368,7 +2368,7 @@ mod tests {
                 ),
             ],
             page_count: Some(2),
-            built_document: true,
+            built_document: false,
         }
     }
 
@@ -2538,6 +2538,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: "한국어 캡션".to_owned(),
+            ..PaperCaption::default()
         }];
 
         let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
@@ -2558,6 +2559,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: "English caption".to_owned(),
+            ..PaperCaption::default()
         }];
 
         let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
@@ -2578,6 +2580,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: String::new(),
+            ..PaperCaption::default()
         }];
 
         assert!(
