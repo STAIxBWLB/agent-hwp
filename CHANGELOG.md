@@ -20,7 +20,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   on Markdown through the same imported-document paragraph walk used for built files. Nested list
   paragraphs and fenced code blocks count as emitted entries; soft and hard breaks within a paragraph
   join as whitespace. Both paths apply the same keyword split and require a non-empty parsed list;
-  delimiter-only values are missing. A blank paragraph closes the mapped Reference-role range.
+  delimiter-only values are missing. Any paragraph without the Reference style, including a blank,
+  closes the mapped Reference-role range; a blank Reference-style paragraph remains in the range
+  but is not an entry. H5/H6 headings under References are emitted as body text by `paper build` and
+  count as entries. Korean English-field checks accept initials beside longer Latin words, but
+  single-letter-only text is not enough.
   Built lint checks authored reference paragraphs and the mapped Reference-role range, so generated
   bibliography entries are not hidden by an authored References section. Builds without
   `--bib` remove a safely mapped template sample list and warn when the range is unsafe;

@@ -381,9 +381,19 @@ static REFERENCE_YEAR: LazyLock<Regex> = LazyLock::new(|| {
 static REFERENCE_LOCATOR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bdoi\b\s*:?\s*\S*|https?://\S+|www\.\S+|10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap()
 });
-/// Two consecutive Latin-script words: the English fields of a Korean entry.
-static REFERENCE_ENGLISH: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z'’-]+[ ,:]+[A-Za-z][A-Za-z'’-]+").unwrap());
+/// Two consecutive Latin-script words with at least one longer than a single letter.
+/// Initials count beside a longer word.
+static REFERENCE_ENGLISH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)
+            (?:
+                [A-Za-z][A-Za-z'’-]+[\s,:]+(?:[A-Za-z][A-Za-z'’-]+|[A-Za-z]\.?)
+              | [A-Za-z]\.?[\s,:]+[A-Za-z][A-Za-z'’-]+
+            )
+        ",
+    )
+    .unwrap()
+});
 
 impl PaperReference {
     /// Build an entry, detecting a typed numeric label.
@@ -2497,6 +2507,33 @@ mod tests {
             &entry("김가상 (2020년). 자료 연구 (Data research). 가상학회지. 식별자10.5555/xyz"),
         );
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn reference_format_accepts_initials_beside_long_english_words() {
+        let format = ReferenceFormat {
+            style: None,
+            doi_required: None,
+            korean_requires_english: Some(true),
+            max_count: None,
+        };
+        let entry = |text: &str| vec![PaperReference::new(text, false)];
+        let has_missing_english = |text: &str| {
+            reference_format_findings(&format, &entry(text))
+                .iter()
+                .any(|message| message.contains("영문 표기가 없습니다"))
+        };
+
+        for text in ["김가상 (A Study)", "홍길동 (Hong, G. D.)"] {
+            assert!(
+                !has_missing_english(text),
+                "initials beside a longer Latin-script word count as English fields: {text}"
+            );
+        }
+        assert!(
+            has_missing_english("홍길동 (A, B)"),
+            "single-letter-only text is not an English field"
+        );
     }
 
     #[test]

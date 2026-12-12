@@ -107,8 +107,10 @@ under a Markdown `References` or `참고문헌` heading, including headings with
 of a list item as its own entry because `paper build` emits it that way (setext headings and
 soft-wrapped entries parse as one heading and one entry). With `doi_required` every
 entry needs a DOI (a bare `10.x/y` counts, `DOI: unavailable` does not); with
-`korean_requires_english` an entry with Hangul also needs English fields (at least two consecutive
-Latin-script words); `style` `numeric` requires a `[1]`, `1.` or ordered-list label on every entry,
+`korean_requires_english` an entry with Hangul also needs two consecutive Latin-script words, at
+least one longer than a single letter. Initials beside a longer word count (`A Study`, `Hong, G. D.`),
+but single-letter-only text (`A, B`) does not; `style` `numeric` requires a `[1]`, `1.` or
+ordered-list label on every entry,
 `author_year` requires none and a year on each, and `any` rejects a list that mixes the two (an
 omitted `style` skips the style check);
 `max_count` caps the entry count. English caption profiles use `caption_en="..."` when it is
@@ -120,9 +122,12 @@ emitted under a `References`/`참고문헌` heading is one entry, including nest
 fenced code blocks. Soft and hard breaks within a paragraph join as whitespace. On a built document,
 roles come from the map the way `paper build` assigns them: a paragraph has a role when its style is
 the role's style. The lint checks both Body/BodyFirst paragraphs under an authored References heading
-and Reference-role paragraphs in the mapped range after the ReferenceHeading role; the same style
-elsewhere is not an entry. Builds made after #826 remove a safely mapped template sample list when
-`--bib` is omitted; an unsafe mapped range is retained with a warning. Older built
+and Reference-role paragraphs in the contiguous mapped range after the ReferenceHeading role. Any
+paragraph without the Reference style closes that range, even when blank; a blank paragraph that
+still has the Reference style remains inside the range but does not count as an entry. Reference-style
+paragraphs outside the range are not entries. Markdown H5/H6 headings under References are emitted by
+`paper build` as body text and count as entries. Builds made after #826 remove a safely mapped
+template sample list when `--bib` is omitted; an unsafe mapped range is retained with a warning. Older built
 documents can still contain sample entries, and lint checks them alongside any authored references.
 Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
