@@ -183,7 +183,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 | `footer` | `foot` / 16 | applyPageType, id + subList | `Generic`+8B 페이로드 | 의미파싱 | :588 |
 | `footNote` | `fn  ` / 17 | (subList) | `Generic` | 부분파싱(페이로드 없음) | :589 |
 | `endNote` | `en  ` / 17 | (subList) | `Generic` | 부분파싱 | :590 |
-| `autoNum` | `atno` / 18 | — | `Generic`+상수 12B | 부분파싱(표준값) | :593 → `build_atno` :465 |
+| `autoNum` | `atno` / 18 | — | `Generic`: FOOTNOTE·ENDNOTE·PICTURE·TABLE은 종류·번호·형식, 그 밖의 종류는 상수 12B | 부분파싱(PAGE·EQUATION·알 수 없는 종류는 표준값) | `auto_num_kind` → `build_note_atno`, 그 밖은 `build_atno`; write `auto_num_xml` |
 | `pageNum` | `pgnp` / 21 | pos, sideChar | `Generic`+12B | 부분파싱(format=DIGIT만) | :594 → `build_pgnp` :415 |
 | `pageHiding` | `pghd` / 21 | hideHeader/Footer/MasterPage/Border/Fill/PageNum | `Generic`+4B 비트맵 | 의미파싱 | :595 → `build_pghd` :446 |
 | `newNum` | `nwno` / 21 | num | `Generic`+6B | 부분파싱(종류=PAGE 고정) | :596 → `build_nwno` :475 |

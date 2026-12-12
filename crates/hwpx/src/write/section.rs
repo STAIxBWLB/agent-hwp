@@ -1223,9 +1223,10 @@ fn hwp5_list_text_margins(g: &GenericControl) -> Option<[u16; 4]> {
     Some([at(8)?, at(10)?, at(12)?, at(14)?])
 }
 
-/// hwp5 atno payload -> `<hp:ctrl><hp:autoNum/></hp:ctrl>`. A footnote or endnote number (kind 1
-/// or 2, the kinds with Hancom bytes) writes its kind, number and `hp:autoNumFormat`, the shape
-/// Hancom saved for `issue-672/notes-c.hwpx` (#672, #675), so the number survives a re-read.
+/// hwp5 atno payload -> `<hp:ctrl><hp:autoNum/></hp:ctrl>`. A footnote, endnote, figure or table
+/// number (kind 1, 2, 3 or 4, the kinds with Hancom bytes) writes its kind, number and
+/// `hp:autoNumFormat`, the shape Hancom saved for `issue-672/notes-c.hwpx` and for figure and
+/// table captions (#672, #675, #600 GE-6), so the number survives a re-read.
 /// Every other kind, and a payload too short to read, keeps the standard `numType="PAGE"` form
 /// the reader restores as the measured 12-byte payload.
 fn auto_num_xml(data: &[u8]) -> String {
@@ -1238,6 +1239,8 @@ fn auto_num_xml(data: &[u8]) -> String {
     let num_type = match props & 0x0f {
         1 => "FOOTNOTE",
         2 => "ENDNOTE",
+        3 => "PICTURE",
+        4 => "TABLE",
         _ => return PAGE.to_string(),
     };
     format!(
@@ -2710,9 +2713,23 @@ mod tests {
         let standard = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
         assert_eq!(auto_num_xml(&page), standard);
         assert_eq!(auto_num_xml(&[]), standard);
-        // A kind with no Hancom bytes (4 = table caption number) keeps the old output (#675).
-        let table = [0x04, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(auto_num_xml(&table), standard);
+        // A kind with no Hancom bytes (5 = equation number) keeps the old output (#675, #600).
+        let equation = [0x05, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(auto_num_xml(&equation), standard);
+    }
+
+    /// #600 GE-6: figure and table caption numbers write the one shape measured in genuine
+    /// Hancom files, from the genuine atno payloads.
+    #[test]
+    fn auto_num_xml_writes_picture_and_table_numbers() {
+        assert_eq!(
+            auto_num_xml(&[0x03, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]),
+            r##"<hp:ctrl><hp:autoNum num="7" numType="PICTURE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>"##
+        );
+        assert_eq!(
+            auto_num_xml(&[0x04, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0]),
+            r##"<hp:ctrl><hp:autoNum num="4" numType="TABLE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>"##
+        );
     }
 
     /// #672 N1: an HWP5 text box's LIST_HEADER text margins carry into HWPX `hp:textMargin`, the
