@@ -24,7 +24,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   closes the mapped Reference-role range; a blank Reference-style paragraph remains in the range
   but is not an entry. H5/H6 headings under References are emitted as body text by `paper build` and
   count as entries. Korean English-field checks accept initials beside longer Latin words, but
-  single-letter-only text is not enough.
+  single-letter-only text is not enough. Abstract character limits trim leading and trailing
+  whitespace in both Markdown and built documents; inner whitespace still counts.
   Built lint checks authored reference paragraphs and the mapped Reference-role range, so generated
   bibliography entries are not hidden by an authored References section. Builds without
   `--bib` remove a safely mapped template sample list and warn when the range is unsafe;

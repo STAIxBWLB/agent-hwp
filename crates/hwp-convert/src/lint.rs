@@ -672,7 +672,7 @@ fn keyword_counts(
 
 fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
     match unit {
-        CountUnit::Characters => text.chars().count(),
+        CountUnit::Characters => text.trim().chars().count(),
         CountUnit::Words => text.split_whitespace().count(),
         CountUnit::Items => item_count.unwrap_or_else(|| split_keywords(text).len()),
     }

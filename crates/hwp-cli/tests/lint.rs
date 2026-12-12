@@ -2215,6 +2215,53 @@ fn venue_built_regression_counts_tabs_in_english_abstract() {
 }
 
 #[test]
+fn venue_abstract_character_count_trims_surrounding_whitespace_on_both_inputs() {
+    let case = BuiltCase::new("venue-abstract-trimmed-character-count");
+    let profile = profile_with_rule(
+        &case,
+        "abstract-length.json",
+        "abstract_length",
+        serde_json::json!({"unit": "characters", "max": 3}),
+    );
+
+    let abstracts = [
+        ("block-at-limit", "abstract: |\n  abc  \n", &[][..]),
+        ("quoted-at-limit", "abstract: \" abc \"\n", &[][..]),
+        (
+            "block-over-limit",
+            "abstract: |\n  abcd  \n",
+            &["paper/abstract-length"][..],
+        ),
+        (
+            "quoted-over-limit",
+            "abstract: \" abcd \"\n",
+            &["paper/abstract-length"][..],
+        ),
+    ];
+
+    for (name, abstract_field, expected_rules) in abstracts {
+        let manuscript_text = BUILT_MANUSCRIPT.replace(
+            "abstract: 가상 자료에서 세 번의 관측을 비교한다.\n",
+            abstract_field,
+        );
+        let manuscript = case.manuscript(&format!("{name}.md"), &manuscript_text);
+        let expected = rules(expected_rules);
+        assert_eq!(
+            venue_rules(&manuscript, &profile, None).0,
+            expected,
+            "Markdown {name}"
+        );
+
+        let built = case.build(&manuscript, &case.map, "review");
+        assert_eq!(
+            venue_rules(&built, &profile, Some(&case.map)).0,
+            expected,
+            "built {name}"
+        );
+    }
+}
+
+#[test]
 fn venue_built_regression_keeps_tab_after_numeric_reference_label() {
     let case = BuiltCase::new("venue-built-reference-tab");
     let profile = profile_with_rule(

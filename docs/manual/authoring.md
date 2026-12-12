@@ -96,6 +96,8 @@ default is `review`). Identity blocks (`authors`, `acknowledgement`, `orcid` and
 only for `final`, because paper build strips them from the review variant. Blind-review checks scan
 Markdown-imported text, so inline formatting and soft and hard breaks are included while comments and
 unused link definitions are ignored.
+Abstract character limits ignore leading and trailing whitespace in both Markdown and built
+documents; whitespace inside the abstract still counts.
 Keyword count checks `keywords` or `keywords_en`
 when the selected variant requires that list; if both are required, both must satisfy the profile
 range. Keyword values are joined and then split on commas, semicolons, middle dots, pipes and line
