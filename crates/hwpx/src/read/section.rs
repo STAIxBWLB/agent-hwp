@@ -784,12 +784,15 @@ fn build_atno() -> Vec<u8> {
 
 /// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). Only the kinds
 /// with Hancom bytes map: the genuine resave of `issue-672/notes-c.hwpx` gives FOOTNOTE -> 1 and
-/// ENDNOTE -> 2. PAGE, PICTURE, TABLE, EQUATION and unknown values return `None` and keep
-/// [`build_atno`] until a Hancom resave measures them (#675).
+/// ENDNOTE -> 2, and genuine Hancom-saved caption numbers give PICTURE -> 3 and TABLE -> 4 (#600
+/// GE-6). PAGE, EQUATION and unknown values return `None` and keep [`build_atno`] until a Hancom
+/// file measures them (#675).
 fn auto_num_kind(num_type: &str) -> Option<u32> {
     match num_type {
         "FOOTNOTE" => Some(1),
         "ENDNOTE" => Some(2),
+        "PICTURE" => Some(3),
+        "TABLE" => Some(4),
         _ => None,
     }
 }
@@ -963,9 +966,9 @@ fn parse_ctrl(
                     *wchar_pos += 8;
                     continue;
                 }
-                // A note number (hp:autoNum numType=FOOTNOTE/ENDNOTE/...) keeps its kind, number
-                // shape and decorations in the hwp5 atno payload (#672). PAGE stays on the measured
-                // standard payload below.
+                // A note or caption number (hp:autoNum numType=FOOTNOTE/ENDNOTE/PICTURE/TABLE)
+                // keeps its kind, number shape and decorations in the hwp5 atno payload (#672,
+                // #600). PAGE stays on the measured standard payload below.
                 if name.as_slice() == b"autoNum"
                     && let Some(kind) = attr(e, "numType").and_then(|t| auto_num_kind(&t))
                 {
@@ -2903,8 +2906,8 @@ mod image_fill_tests {
             r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>a</hp:t>{}<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>{}</hp:run></hp:p></hs:sec>"##,
             auto("FOOTNOTE", 2),
             auto("ENDNOTE", 1),
-            // A numType with no Hancom bytes keeps the old fixed payload (#675).
-            auto("TABLE", 3),
+            // A numType with no Hancom bytes keeps the old fixed payload (#675, #600).
+            auto("EQUATION", 3),
         );
         let (section, _) = parse_section(&xml).unwrap();
         let payloads: Vec<String> = section.paragraphs[0]
@@ -2928,5 +2931,44 @@ mod image_fill_tests {
         );
         // The text after the note number still lands after it.
         assert_eq!(section.paragraphs[0].plain_text(), "a");
+    }
+
+    /// #600 GE-6: a figure or table caption number reads to the atno payload measured in genuine
+    /// Hancom files (props 3 or 4, the number, six zero bytes). EQUATION and an unknown numType
+    /// keep the old fixed PAGE payload.
+    #[test]
+    fn caption_auto_num_keeps_picture_and_table_kinds() {
+        let auto = |num_type: &str, num: u16| {
+            format!(
+                r##"<hp:ctrl><hp:autoNum num="{num}" numType="{num_type}"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>"##
+            )
+        };
+        let xml = format!(
+            r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}{}{}</hp:run></hp:p></hs:sec>"##,
+            auto("PICTURE", 7),
+            auto("TABLE", 4),
+            auto("EQUATION", 2),
+            auto("CHART", 5),
+        );
+        let (section, _) = parse_section(&xml).unwrap();
+        let payloads: Vec<String> = section.paragraphs[0]
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"atno" => {
+                    Some(g.data.iter().map(|b| format!("{b:02x}")).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            payloads,
+            [
+                "030000000700000000000000",
+                "040000000400000000000000",
+                "000000000400000000000000",
+                "000000000400000000000000",
+            ]
+        );
     }
 }

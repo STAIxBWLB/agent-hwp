@@ -189,7 +189,7 @@ arm** of each parser function (the exhaustive match-arm comparison is at the end
 | `footer` | `foot` / 16 | applyPageType, id plus subList | `Generic` plus an 8B payload | semantic | :588 |
 | `footNote` | `fn  ` / 17 | (subList) | `Generic` | partial (no payload) | :589 |
 | `endNote` | `en  ` / 17 | (subList) | `Generic` | partial | :590 |
-| `autoNum` | `atno` / 18 | - | `Generic` plus a 12B constant | partial (standard value) | :593 → `build_atno` :465 |
+| `autoNum` | `atno` / 18 | - | `Generic`: kind, number and format for FOOTNOTE, ENDNOTE, PICTURE and TABLE; a 12B constant for other kinds | partial (PAGE, EQUATION and unknown kinds: standard value) | `auto_num_kind` → `build_note_atno`, else `build_atno`; write `auto_num_xml` |
 | `pageNum` | `pgnp` / 21 | pos, sideChar | `Generic` plus 12B | partial (format DIGIT only) | :594 → `build_pgnp` :415 |
 | `pageHiding` | `pghd` / 21 | hideHeader, hideFooter, hideMasterPage, hideBorder, hideFill, hidePageNum | `Generic` plus a 4B bitmap | semantic | :595 → `build_pghd` :446 |
 | `newNum` | `nwno` / 21 | num | `Generic` plus 6B | partial (kind fixed to PAGE) | :596 → `build_nwno` :475 |
