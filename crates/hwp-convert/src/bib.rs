@@ -907,7 +907,7 @@ fn csl_metadata_string(
     let Some(value) = item.0.get(field) else {
         return Ok(None);
     };
-    let CslJsonValue::String(value) = value else {
+    let Some(value) = value.to_str() else {
         return Err(BibliographyError::InvalidEntry {
             key: key.to_owned(),
             detail: format!("CSL-JSON field `{field}` must be a string"),

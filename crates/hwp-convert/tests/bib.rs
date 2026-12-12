@@ -872,12 +872,42 @@ fn invalid_csl_publisher_returns_entry_error() {
 }
 
 #[test]
-fn numeric_csl_publisher_returns_entry_error() {
+fn numeric_csl_publisher_is_preserved_as_text() {
     let input = serde_json::json!([{
         "id": "numeric-publisher",
         "type": "book",
         "title": "Title",
+        "author": [{"family": "Example", "given": "A."}],
+        "issued": {"date-parts": [[2024]]},
         "publisher": 123
+    }])
+    .to_string();
+    let parsed = parse_bibliography(&input, BibliographyFormat::CslJson);
+    assert!(
+        parsed.is_ok(),
+        "numeric CSL publisher metadata must parse as text: {parsed:?}"
+    );
+    let entries = parsed.unwrap();
+    let references = render_references(
+        &entries,
+        &["numeric-publisher".into()],
+        &BibliographyOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        references[0].text.contains("123"),
+        "numeric CSL publisher metadata must be retained: {}",
+        references[0].text
+    );
+}
+
+#[test]
+fn csl_date_as_publisher_returns_entry_error() {
+    let input = serde_json::json!([{
+        "id": "date-publisher",
+        "type": "book",
+        "title": "Title",
+        "publisher": {"date-parts": [[2024]]}
     }])
     .to_string();
     let result = parse_bibliography(&input, BibliographyFormat::CslJson);
@@ -885,9 +915,33 @@ fn numeric_csl_publisher_returns_entry_error() {
         matches!(
             result,
             Err(BibliographyError::InvalidEntry { ref key, ref detail })
-                if key == "numeric-publisher" && detail.contains("publisher")
+                if key == "date-publisher"
+                    && detail.contains("publisher")
+                    && detail.contains("must be a string")
         ),
-        "numeric CSL publisher metadata must return InvalidEntry: {result:?}"
+        "date-valued CSL publisher metadata must return InvalidEntry: {result:?}"
+    );
+}
+
+#[test]
+fn csl_name_list_as_publisher_returns_entry_error() {
+    let input = serde_json::json!([{
+        "id": "name-list-publisher",
+        "type": "book",
+        "title": "Title",
+        "publisher": [{"family": "Press", "given": "Example"}]
+    }])
+    .to_string();
+    let result = parse_bibliography(&input, BibliographyFormat::CslJson);
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::InvalidEntry { ref key, ref detail })
+                if key == "name-list-publisher"
+                    && detail.contains("publisher")
+                    && detail.contains("must be a string")
+        ),
+        "name-list CSL publisher metadata must return InvalidEntry: {result:?}"
     );
 }
 
@@ -919,7 +973,7 @@ fn numeric_csl_url_returns_entry_error() {
         matches!(
             result,
             Err(BibliographyError::InvalidEntry { ref key, ref detail })
-                if key == "numeric-url" && detail.contains("URL")
+                if key == "numeric-url" && detail.contains("URL") && detail.contains("is invalid")
         ),
         "numeric CSL URL metadata must return InvalidEntry: {result:?}"
     );

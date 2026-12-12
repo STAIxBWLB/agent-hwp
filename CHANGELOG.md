@@ -53,8 +53,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Fixed**
 
 - Undefined-key source lines count standalone CR as a line break without counting CRLF twice.
-  Invalid and non-string CSL-JSON publisher and URL values now return entry-specific errors instead
-  of being silently dropped ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
+  CSL-JSON publisher numbers are kept as text, while publisher values without a string representation
+  and invalid URLs return entry-specific errors ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
 - Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
   follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as
   narrative citations. Numeric narrative markers escape their brackets so link-reference
