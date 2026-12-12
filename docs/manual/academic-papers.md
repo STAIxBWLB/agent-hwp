@@ -62,7 +62,12 @@ omit mapped author, affiliation, acknowledgement and bio blocks. The default cit
 numeric, numbered in first-citation order; `.bib` and CSL-JSON bibliography inputs are accepted.
 The map must include the reference heading and entry roles for bibliography insertion. Uncited
 entries are omitted with a warning, and an undefined citation key stops the build with its source
-line. The optional report is `paper-build-report-v1` JSON.
+line. Without `--bib`, the build removes the template's sample reference list, its reference
+heading and entries, so only references written in the manuscript remain. If the mapped range is not
+safe to remove (an ambiguous heading, a style shared with another role, an overlap with the body, or
+a control in a paragraph to remove), the sample list stays and the build warns; check the
+`reference_heading` and `reference` roles in the map. A map without reference roles changes nothing.
+The optional report is `paper-build-report-v1` JSON.
 
 `--root` may be repeated for each allowed image directory. Relative image paths resolve from the
 manuscript directory, while relative `--root` paths resolve from the current working directory. A
