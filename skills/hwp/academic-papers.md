@@ -89,7 +89,9 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 ```
 
 The command never overwrites its input. It publishes the output only after its rescan is clean.
-If findings remain, review them and remove or mask the identity source before trying again.
+Use the JSON report from this `-o` run. A scan-only run cannot verify a stored preview image and may
+report it as unverified. If findings remain, review them and remove or mask the identity source before
+trying again.
 
 ## Markdown conventions
 
@@ -118,8 +120,8 @@ If findings remain, review them and remove or mask the identity source before tr
   profile match the current instructions.
 - The built output opens and its page count, figures, tables, equations, citations and references
   have been visually checked.
-- The review output passes `ahwp paper anonymize` without findings. Use a separate `final` build
-  for the non-blind submission copy.
+- The `ahwp paper anonymize -o ... --json` report is clean and the scrubbed review file was written.
+  Use a separate `final` build for the non-blind submission copy.
 - The selected output is opened in Hancom Office and checked against the venue's current
   requirements before upload.
 

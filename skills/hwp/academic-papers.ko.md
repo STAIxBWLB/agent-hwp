@@ -87,7 +87,9 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 ```
 
 입력 파일은 덮어쓰지 않습니다. 다시 검사해 식별 정보가 남지 않은 경우에만 출력 파일을 만듭니다.
-결과가 남으면 원인을 확인해 원고나 문서에서 제거한 뒤 다시 실행합니다.
+이 `-o` 실행에서 나온 JSON 결과를 확인합니다. 출력 없이 검사하는 방식은 저장된 미리보기 이미지의
+내용을 검증할 수 없어 확인 불가 결과를 보고할 수 있습니다. 검출이 남으면 원인을 확인해 원고나
+문서에서 제거한 뒤 다시 실행합니다.
 
 ## Markdown 작성 규칙
 
@@ -115,8 +117,8 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 - 선택 변형의 학술지 린트가 `--strict`로 통과하고, 프로필의 출처 URL과 날짜가 최신 투고 안내와
   일치하는지 확인합니다.
 - 출력 파일을 열어 쪽수, 그림, 표, 수식, 인용, 참고문헌을 눈으로 확인합니다.
-- 심사용 사본에 식별 정보가 남지 않도록 `ahwp paper anonymize` 검사 결과를 확인합니다. 비익명
-  제출본은 별도로 `final` 변형으로 빌드합니다.
+- `ahwp paper anonymize -o ... --json` 결과가 clean이고 익명 사본이 작성되었는지 확인합니다.
+  비익명 제출본은 별도로 `final` 변형으로 빌드합니다.
 - 제출 전에 한글 오피스에서 출력물을 열고 최신 학술지 규정과 대조합니다.
 
 ## 도구가 하지 않는 일

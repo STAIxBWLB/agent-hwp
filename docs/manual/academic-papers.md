@@ -114,6 +114,9 @@ The scanner checks document metadata, history, mapped identity paragraphs, suppl
 and ORCIDs, preview content and stored bytes. It cannot edit every identifying surface, such as
 captions it reports. It publishes a scrubbed output only if a rescan is clean. Exit status 1 means
 identity findings remain; investigate them before submission. To scan without writing, omit `-o`.
+Use the JSON result from the `-o` run to confirm that a scrubbed file was published. A scan-only run
+cannot validate a stored preview image and may report it as unverified; use `-o` to create and
+rescan a separate copy. Do not proceed while the output report contains findings.
 
 ## Markdown conventions
 
@@ -228,8 +231,8 @@ omitted.
   as the final author-identified submission.
 - Open the rendered output and the saved HWP/HWPX in Hancom Office. Verify page count, line breaks,
   captions, equation numbering, citation markers and references with the venue's fonts.
-- Scan the blind-review copy with `ahwp paper anonymize`; do not submit while the rescan reports
-  identifying findings.
+- Use `ahwp paper anonymize -o ... --json` and confirm it published a clean blind-review copy;
+  do not proceed while the output report contains findings.
 - Ask the author to confirm the final contents and current venue requirements before upload.
 
 ## What the tool does not do
