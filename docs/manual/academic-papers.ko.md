@@ -140,6 +140,9 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json \
 | `bio` | 저자 이름을 약력 문구에 연결하는 맵 |
 | `header` | 선택 `volume`, `number`, `pages`, `doi` 값 |
 
+저자 이메일은 `corresponding: true`인 교신 저자의 연락처 각주에만 기록됩니다. 다른 저자 항목의
+이메일은 출력되지 않습니다.
+
 예시:
 
 ```yaml
@@ -235,8 +238,9 @@ $$ {#eq:distance}
 ## 제출 전 확인
 
 - 양식과 `paper-map-v1`이 일치하며 역할, 예시 범위, 참고문헌 예시를 검토했는지 확인합니다.
-- Markdown 원고를 선택한 `--variant`, `--strict`로 학술지 린트합니다. 오류를 해결하고 경고를
-  최신 투고 규정과 대조합니다. CLI는 구현한 규칙만 검사합니다.
+- Markdown 원고를 선택한 `--variant`, `--strict`로 학술지 린트합니다. 통과하거나 남은 오류가 모두
+  문서화된 린트 한계이고 최신 투고 규정과 수동 대조되어야 합니다. 경고도 확인합니다. CLI는 구현한
+  규칙만 검사합니다.
 - 필요한 경우 `review`와 `final`을 각각 빌드합니다. 심사용 파일을 저자 정보가 포함된 최종 제출본으로
   사용하지 않습니다.
 - 렌더링 파일과 HWP/HWPX를 한글 오피스에서 엽니다. 쪽수, 줄바꿈, 캡션, 수식 번호, 인용 표시,
@@ -254,9 +258,10 @@ $$ {#eq:distance}
 
 ## fixture walkthrough
 
-추적되는 시작 자료는 `fixtures/samples/journal-template.hwp`와 합성 원고
-`fixtures/samples/journal-manuscript.md`입니다. 원고를 임시 작업 디렉터리에 복사하고,
-내장 `profile-b.json`에 맞도록 양쪽 언어 키워드를 각각 5개로 늘립니다. 저자 정보는 합성값으로
-유지합니다. 맵을 검사·검토하고, `review`를 빌드하고, Markdown 원고를 린트하고, HWP를 렌더링한
-다음 별도 파일로 익명화합니다. fixture 자체는 수정하지 않습니다. 재현할 수 있도록 정확한 명령과
-린트·익명화 결과를 pull request에 기록합니다.
+추적되는 시작 자료는 `fixtures/samples/journal-template.hwp`와 표, 각주, 네 단계 제목이 포함된 합성
+원고 `fixtures/samples/journal-manuscript.md`입니다. 원고를 임시 작업 디렉터리에 복사하고, 내장
+`profile-b.json`에 맞도록 양쪽 언어 키워드를 각각 5개로 늘립니다. `[@example2026]` 같은 인용과
+일치하는 합성 CSL-JSON 항목도 추가합니다. 저자 정보는 합성값으로 유지합니다. 맵을 검사·검토하고,
+`review`를 빌드하고, Markdown 원고를 린트하고, HWP를 렌더링한 다음 별도 파일로 익명화합니다.
+fixture 자체는 수정하지 않습니다. 재현할 수 있도록 정확한 명령과 린트·익명화 결과를 pull request에
+기록합니다.

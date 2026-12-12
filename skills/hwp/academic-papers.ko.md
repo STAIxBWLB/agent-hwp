@@ -108,7 +108,8 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
   `authors`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `acknowledgement`, `bio`,
   `header`입니다. 저자 항목은 `name`, `name_en`, `affiliation`, `affiliation_en`, `email`,
   `orcid`, `corresponding`을 받습니다. `header`는 `volume`, `number`, `pages`, `doi`를 받습니다.
-  알 수 없는 키는 거부됩니다.
+  `corresponding: true`인 교신 저자의 이메일만 교신 저자 각주에 기록됩니다. 다른 저자의 이메일은
+  출력되지 않습니다. 알 수 없는 키는 거부됩니다.
 - 제목과 객체에 안정적인 레이블을 붙이고 `@sec:`, `@fig:`, `@tbl:`, `@eq:`로 참조합니다. 그림
   레이블은 이미지 속성에, 표 레이블은 Markdown 표 다음에, 수식 레이블은 표시 수식 다음에 둡니다.
   빌더가 참조를 표시된 번호나 제목으로 바꿉니다.
@@ -128,8 +129,8 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 ## 제출 전 확인
 
 - 맵이 정확한 양식에 묶여 있고 역할·참고문헌 범위를 검토했는지 확인합니다.
-- 선택 변형의 학술지 린트가 `--strict`로 통과하고, 프로필의 출처 URL과 날짜가 최신 투고 안내와
-  일치하는지 확인합니다.
+- 선택 변형의 학술지 린트가 `--strict`로 통과하거나 남은 오류가 모두 문서화된 린트 한계이며 최신
+  투고 규정과 수동 대조했는지 확인합니다. 프로필의 출처 URL과 날짜도 최신 투고 안내와 일치해야 합니다.
 - 출력 파일을 열어 쪽수, 그림, 표, 수식, 인용, 참고문헌을 눈으로 확인합니다.
 - `ahwp paper anonymize -o ... --json` 결과가 clean이고 익명 사본이 작성되었는지 확인합니다.
   비익명 제출본은 별도로 `final` 변형으로 빌드합니다.

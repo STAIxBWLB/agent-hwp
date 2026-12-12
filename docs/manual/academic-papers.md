@@ -148,6 +148,9 @@ rejected. Supported keys are:
 | `bio` | Mapping from author name to biography text |
 | `header` | Optional `volume`, `number`, `pages` and `doi` values |
 
+An author's email is written only in the corresponding-author footnote when that author has
+`corresponding: true`; email values for other authors are ignored.
+
 Example:
 
 ```yaml
@@ -249,8 +252,9 @@ omitted.
 
 - Confirm that the template and `paper-map-v1` match and that all roles, sample ranges and reference
   exemplars were reviewed.
-- Run venue lint with `--variant` and `--strict` on the Markdown source. Resolve errors and review
-  warnings against the current venue instructions; the CLI checks only its implemented rule set.
+- Run venue lint with `--variant` and `--strict` on the Markdown source. It passes, or every remaining
+  error is a documented lint limitation checked manually against the venue instructions; review
+  warnings too because the CLI checks only its implemented rule set.
 - Build both `review` and `final` variants when the workflow needs both. Never use the review copy
   as the final author-identified submission.
 - Open the rendered output and the saved HWP/HWPX in Hancom Office. Verify page count, line breaks,
@@ -270,9 +274,10 @@ successful anonymization cannot establish that a journal will accept the paper.
 ## Fixture walkthrough
 
 The committed fixture `fixtures/samples/journal-template.hwp` and the companion synthetic
-`fixtures/samples/journal-manuscript.md` provide a repeatable starting point. Copy the manuscript to
-a temporary working directory, add five keywords in each language to satisfy the bundled
-`profile-b.json`, and leave the identities synthetic. Inspect and review the map, build `review`,
-run venue lint on the Markdown source, render the HWP, then anonymize it to a separate file. Keep the
-fixture itself unchanged. Record the exact commands and the lint and anonymize results in the pull
-request so a reviewer can repeat the walkthrough.
+`fixtures/samples/journal-manuscript.md` provide a repeatable starting point, including a table,
+footnote and four heading levels. Copy the manuscript to a temporary working directory, add five
+keywords in each language to satisfy the bundled `profile-b.json`, and add a citation such as
+`[@example2026]` with a matching synthetic CSL-JSON entry. Leave the identities synthetic. Inspect
+and review the map, build `review`, run venue lint on the Markdown source, render the HWP, then
+anonymize it to a separate file. Keep the fixture itself unchanged. Record the exact commands and the
+lint and anonymize results in the pull request so a reviewer can repeat the walkthrough.

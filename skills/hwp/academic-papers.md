@@ -112,7 +112,8 @@ trying again.
   keys are `title_en`, `authors`, `abstract`, `abstract_en`, `keywords`, `keywords_en`,
   `acknowledgement`, `bio` and `header`. Author entries accept `name`, `name_en`, `affiliation`,
   `affiliation_en`, `email`, `orcid` and `corresponding`. `header` accepts `volume`, `number`,
-  `pages` and `doi`. Unknown keys are rejected.
+  `pages` and `doi`. Only an email for an author with `corresponding: true` is written to the
+  corresponding-author footnote; email values for other authors are ignored. Unknown keys are rejected.
 - Add stable labels to headings and objects, then refer to them with `@sec:`, `@fig:`, `@tbl:` or
   `@eq:`. Figure labels use image attributes, table labels follow a Markdown table, and equation
   labels follow a display equation. The builder replaces references with the displayed labels.
@@ -133,8 +134,9 @@ trying again.
 ## Checks before submission
 
 - The paper map matches the exact template and its reference range is reviewed.
-- Venue lint passes for the selected variant with `--strict`; the source URL and date in the venue
-  profile match the current instructions.
+- Venue lint passes for the selected variant with `--strict`, or every remaining error is a documented
+  lint limitation checked manually against the current venue rules. The source URL and date in the
+  venue profile match the current instructions.
 - The built output opens and its page count, figures, tables, equations, citations and references
   have been visually checked.
 - The `ahwp paper anonymize -o ... --json` report is clean and the scrubbed review file was written.
