@@ -5205,7 +5205,8 @@ fn emit_control(
 }
 
 /// Match only the exact binary object we synthesize from the IR. Original opaque
-/// headers and extra children remain part of semantic comparison.
+/// headers and extra children remain part of semantic comparison. The id may be a
+/// kept source object id (#831), not only one from the generated range.
 pub fn is_materialized_synthesized_equation(generic: &hwp_model::GenericControl) -> bool {
     let Some(equation) = &generic.equation else {
         return false;
@@ -5219,7 +5220,7 @@ pub fn is_materialized_synthesized_equation(generic: &hwp_model::GenericControl)
         return false;
     };
     if generic.ctrl_id != *b"eqed"
-        || !(InstanceIds::BASE..InstanceIds::END).contains(&id)
+        || id == 0
         || !equation_strings_fit(equation)
         || generic.data != synthesized_equation_common(equation, id, generic.caption.is_some())
     {
