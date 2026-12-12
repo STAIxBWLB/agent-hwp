@@ -401,7 +401,7 @@ attribute. All twelve kinds (`field.rs:37`, `56`, `91`):
 | `%mmg` | mail merge | `MAIL_MERGE` | `field.rs:60`, `95` |
 | `%dte` | date | `DATE` | `field.rs:61`, `96` |
 | `%ddt` | document date | `DOCUMENT_DATE` | `field.rs:62`, `97` |
-| `%xrf` | cross reference | `CROSS_REF` | `field.rs:63`, `98` |
+| `%xrf` | cross reference to a table, picture or equation (#831): props `02 00 00 00`, extra `00`, Command `?#<object id>;<kind>;<content>;<hyperlink>;0;`, then a u32 field id and a u32 0 | `CROSSREF` (also reads `CROSS_REF`, `CROSS_REFERENCE`) | `field.rs` (`owpml_field_type`, `field_ctrl_id_from_owpml`, `CrossRef`) |
 | `%bmk` | bookmark (field) | `BOOKMARK` | `field.rs:64`, `99` |
 | `%pat` | file path | `PATH` | `field.rs:65`, `100` |
 | `%smr` | document summary | `SUMMARY` | `field.rs:66`, `101` |

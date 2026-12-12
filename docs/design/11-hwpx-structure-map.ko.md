@@ -175,7 +175,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 
 | 요소 | ctrl_id/코드 | 읽는 속성 | IR 대상 | 상태 | 근거 |
 |---|---|---|---|---|---|
-| `fieldBegin` | (type→id) / 3 | type, name, 자식 Command | `Generic`+CTRL_DATA(0x0057), `type="MEMO"`는 `subList` 본문과 함께 원본 그대로 보관하고 재방출([07](07-hangul-compat-rules.ko.md) L2) | 의미파싱 | :516 |
+| `fieldBegin` | (type→id) / 3 | type, name, 자식 Command | `Generic`+CTRL_DATA(0x0057), `type="MEMO"`는 `subList` 본문과 함께 원본 그대로 보관하고 재방출([07](07-hangul-compat-rules.ko.md) L2), `type="CROSSREF"`는 `editable="0"`, 고정 `fieldid="628650598"`, 한글이 기록하는 여덟 매개변수(`Fiexde`, `Prop`, `Command`, `RefPath`, `RefType`, `RefContentType`, `RefHyperLink`, `RefOpenType`)를 기록(#831) | 의미파싱 | :516 |
 | `fieldEnd` | — / 4 | (LIFO 매칭) | `InlineCtrl(4)` 역순 ctrl_id | 의미파싱 | :550 |
 | `bookmark` | `bokm` / 22 | name | `Generic`+이름 CTRL_DATA | 의미파싱 | :562 |
 | `colPr` | `cold` / 2 | type, layout, colCount, sameSz, sameGap | `Generic{column_def}` | 부분파싱(colSz/colLine 미수집) | :586 → `parse_col_pr` :377 |
@@ -183,7 +183,7 @@ Preview text는 재생성한다. `META-INF/*`는 여전히 IR 읽기 경로가 �
 | `footer` | `foot` / 16 | applyPageType, id + subList | `Generic`+8B 페이로드 | 의미파싱 | :588 |
 | `footNote` | `fn  ` / 17 | (subList) | `Generic` | 부분파싱(페이로드 없음) | :589 |
 | `endNote` | `en  ` / 17 | (subList) | `Generic` | 부분파싱 | :590 |
-| `autoNum` | `atno` / 18 | — | `Generic`: FOOTNOTE·ENDNOTE·PICTURE·TABLE은 종류·번호·형식, 그 밖의 종류는 상수 12B | 부분파싱(PAGE·EQUATION·알 수 없는 종류는 표준값) | `auto_num_kind` → `build_note_atno`, 그 밖은 `build_atno`; write `auto_num_xml` |
+| `autoNum` | `atno` / 18 | — | `Generic`: FOOTNOTE·ENDNOTE·PICTURE·TABLE·EQUATION(#831)은 종류·번호·형식, 그 밖의 종류는 상수 12B | 부분파싱(PAGE·알 수 없는 종류는 표준값) | `auto_num_kind` → `build_note_atno`, 그 밖은 `build_atno`; write `auto_num_xml` |
 | `pageNum` | `pgnp` / 21 | pos, sideChar | `Generic`+12B | 부분파싱(format=DIGIT만) | :594 → `build_pgnp` :415 |
 | `pageHiding` | `pghd` / 21 | hideHeader/Footer/MasterPage/Border/Fill/PageNum | `Generic`+4B 비트맵 | 의미파싱 | :595 → `build_pghd` :446 |
 | `newNum` | `nwno` / 21 | num | `Generic`+6B | 부분파싱(종류=PAGE 고정) | :596 → `build_nwno` :475 |
