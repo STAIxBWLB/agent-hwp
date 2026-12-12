@@ -128,7 +128,8 @@ preview image and may report it as unverified.
   `@key`. Pass the matching BibTeX or CSL-JSON file with `--bib`. Do not type reference numbers by
   hand; the builder assigns them from citation order. For a Korean narrative citation, separate a
   bare key from a following particle (`@key 은`) or bracket the key (`[@key]은`). Without a separator,
-  Hangul extends the key, so `@key은` looks up a different citation.
+  Hangul extends the key, so `@key은` looks up a different citation. Without `--bib`, citation markers
+  stay literal in the output and the build reports no error.
 - Use relative image paths and include each allowed asset directory with `--root`. A path outside
   every root, including a symlink that escapes a root, is refused before publication.
 

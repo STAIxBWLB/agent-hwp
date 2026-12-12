@@ -246,7 +246,8 @@ citation.
 citations and assigns numbers from first use. It writes only cited entries to the mapped reference
 range. Do not type the numeric markers or reference entries manually in the template's exemplar
 range. An unknown key stops the build and names the source line; unused entries are reported and
-omitted.
+omitted. Without `--bib`, citation markers remain literal in the output, and the build reports no
+error.
 
 ## Checks before submission
 
