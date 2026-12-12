@@ -3,7 +3,7 @@
 # 학술 논문
 
 학술지나 학회가 제공한 HWP/HWPX 양식에 Markdown 원고를 작성할 때 이 안내서를 사용합니다.
-영문이 정본이며, `academic-papers.md`가 전체 한국어 미러입니다.
+영문이 정본이며, `academic-papers.ko.md`가 전체 한국어 미러입니다.
 
 ## 사용할 때
 
@@ -65,6 +65,11 @@ ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 코드를 반환합니다. 학술지 프로필이 없으면 `ahwp lint manuscript.md --strict`로 표준 Markdown
 표기 검사를 할 수 있지만, 이를 학술지 규정 준수 판정으로 보면 안 됩니다.
 
+학술지 린트는 Markdown 원고만 읽습니다. 필수 `references` 블록 규칙은 Markdown의 `References` 또는
+`참고문헌` 제목 아래 텍스트를 찾으며 `paper build --bib`가 만든 목록은 검사하지 않습니다.
+따라서 참고문헌 블록이 필수인 프로필은 빌드에서 목록을 만들었어도 엄격 린트가 실패할 수 있습니다.
+생성된 목록은 학술지 규정과 별도로 대조하고, 이 린트가 검사하지 않은 항목을 통과 근거로 말하지 않습니다.
+
 ### 렌더링하고 쪽 검토
 
 심사용 사본을 렌더링한 뒤 모든 쪽을 확인합니다. 특히 제목과 초록 배치, 표, 그림, 수식, 참고문헌을
@@ -103,8 +108,9 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
   빌더가 참조를 표시된 번호나 제목으로 바꿉니다.
 - 수식은 `$...$` 또는 `$$...$$`로 씁니다. 지원하는 부분 문법에는 분수, 제곱근, 위·아래 첨자,
   그리스 문자, 일반 연산자, 악센트, 행렬, cases, aligned가 포함됩니다. 해당 부분 문법에는
-  `--math latex`, 이미 한글 수식 입력인 경우에만 `--math hwp`를 지정합니다. 지원되지 않는
-  LaTeX 명령은 명령과 원고 줄을 표시하고 실패합니다.
+  `--math latex`, 이미 한글 수식 입력인 경우에만 `--math hwp`를 지정합니다. 제목, 목록 항목,
+  표 셀의 표시 수식은 그 블록 안에 유지되고 그림 대체 텍스트의 수식은 캡션 문자열로 남습니다.
+  지원되지 않는 LaTeX 명령은 명령과 원고 줄을 표시하고 실패합니다.
 - Pandoc 인용은 `[@key]`, 묶음 인용은 `[@key1; @key2]`, 서술형 인용은 `@key`로 씁니다.
   연결된 BibTeX 또는 CSL-JSON 파일을 `--bib`로 지정합니다. 참고문헌 번호를 직접 입력하지
   마세요. 빌더가 인용 순서대로 지정합니다.
@@ -129,4 +135,4 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 내용, 저자 자격, 연구 윤리와 제출 여부는 저자에게 확인합니다.
 
 작업 예시와 전체 Markdown 예시는
-[`docs/manual/academic-papers.ko.md`](../../docs/manual/academic-papers.ko.md)를 참고하세요.
+[학술 논문 매뉴얼](https://github.com/STAIxBWLB/agent-hwp/blob/main/docs/manual/academic-papers.ko.md)을 참고하세요.

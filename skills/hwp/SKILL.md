@@ -205,9 +205,10 @@ syntax (used by `fill`, `slots` and the template tools).
 ## Academic papers
 
 For a Korean journal or conference manuscript built into an HWP/HWPX template, follow
-[`academic-papers.md`](academic-papers.md). It covers the inspect → build → lint → render →
+[`academic-papers.md`](https://github.com/STAIxBWLB/agent-hwp/blob/main/skills/hwp/academic-papers.md).
+It covers the inspect → build → lint → render →
 anonymize loop and the Markdown conventions for front matter, labels, equations and citations.
-The worked procedure is in [`docs/manual/academic-papers.md`](../../docs/manual/academic-papers.md).
+The worked procedure is in the [academic-papers manual](https://github.com/STAIxBWLB/agent-hwp/blob/main/docs/manual/academic-papers.md).
 
 ## Official documents
 

@@ -87,6 +87,12 @@ Inspect findings and compare the profile source URL and read date with the curre
 Without `--venue`, `ahwp lint --strict` runs the standard Markdown notation rules; it does not
 establish venue compliance.
 
+The required `references` block rule only sees Markdown text under a `References` or `참고문헌`
+heading. Lint does not receive the bibliography passed to `paper build --bib`, so generated
+references do not satisfy that rule by themselves. When a profile requires this block, strict lint
+can fail even though the build wrote a list; review the generated list against the venue instructions
+separately and do not claim lint validated it.
+
 ### Render and inspect the pages
 
 Render the built copy for a page-by-page check. PDF is convenient for scrolling and counting pages;
@@ -202,8 +208,9 @@ $$ {#eq:distance}
 ```
 
 Without `--math`, the dollar-delimited source stays literal. `--math hwp` is for equation script
-already written in Hancom's syntax. Math in headings, lists and figure alt text is not emitted as a
-native equation control. Unsupported LaTeX commands fail rather than being guessed.
+already written in Hancom's syntax. Display equations in headings, list items and table cells stay
+inside the enclosing block instead of being split into their own paragraph. Math in figure alt text
+remains literal caption text. Unsupported LaTeX commands fail rather than being guessed.
 
 ### Citations and references
 

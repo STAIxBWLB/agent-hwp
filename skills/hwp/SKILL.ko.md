@@ -192,9 +192,10 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
 ## Academic papers (학술 논문)
 
 한국 학술지나 학회 양식으로 HWP/HWPX 논문을 작성한다면
-[`academic-papers.ko.md`](academic-papers.ko.md)를 따르세요. inspect → build → lint → render →
+[`academic-papers.ko.md`](https://github.com/STAIxBWLB/agent-hwp/blob/main/skills/hwp/academic-papers.ko.md)를 따르세요.
+inspect → build → lint → render →
 anonymize 절차와 front matter, 레이블, 수식, 인용 문법을 설명합니다. 전체 작업 절차는
-[`docs/manual/academic-papers.ko.md`](../../docs/manual/academic-papers.ko.md)에 있습니다.
+[학술 논문 매뉴얼](https://github.com/STAIxBWLB/agent-hwp/blob/main/docs/manual/academic-papers.ko.md)에 있습니다.
 
 ## Official documents (공문서)
 

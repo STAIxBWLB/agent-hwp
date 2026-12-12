@@ -802,7 +802,7 @@ ahwp skill export -o ./hwp
 
 Export or install the bundled skill
 
-Write the embedded skill tree (SKILL.md, SKILL.ko.md, the official-documents guide, references/ and templates/) into a directory (default ./hwp)
+Write the embedded skill tree (SKILL.md, SKILL.ko.md, the official-documents and academic-papers guides, references/ and templates/) into a directory (default ./hwp)
 
 **Usage:** `ahwp skill export [OPTIONS]`
 

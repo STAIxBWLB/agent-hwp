@@ -9,7 +9,8 @@
 - an **agent skill** (the `skills/hwp/` tree in this repo) that teaches an agent the CLI and
   MCP usage. It is embedded in the binary, and `ahwp skill export` materializes it as a
   directory: `SKILL.md`, `SKILL.ko.md`, the official-document guide
-  (`official-documents(.ko).md`), `references/` and `templates/`.
+  (`official-documents(.ko).md`), the academic-papers guide (`academic-papers(.ko).md`),
+  `references/` and `templates/`.
 
 Whichever surface you use, prefer `ahwp mcp --root {dir}` so every file path the tools touch
 stays under the given directories, and run `ahwp validate` on any file the agent writes.
@@ -88,7 +89,8 @@ Both accept a standard stdio MCP server registration, with the same shape as Cla
 Put it in the client's MCP config (Kiro: `.kiro/settings/mcp.json`; Kimi: the MCP section of
 its config). The skill directory conventions differ per client, so export the tree anywhere and
 point the client at it with `ahwp skill export -o {dir}` (the command writes `SKILL.md`,
-`SKILL.ko.md`, `official-documents(.ko).md`, `references/` and `templates/` under `{dir}`;
+`SKILL.ko.md`, `official-documents(.ko).md`, `academic-papers(.ko).md`, `references/` and
+`templates/` under `{dir}`;
 without `-o` it writes `./hwp`). The export refuses a symlinked destination, publishes the tree
 as one directory replacement, and restores the previous tree if the publish fails, so installing
 over an existing skill directory is safe.
@@ -230,8 +232,9 @@ ahwp skill export --install amazon-quick
 
 The command reads `~/.quickwork/profiles.json`, prefers its valid `last_active` profile, and falls
 back to the only valid profile. It writes only `skills/hwp/SKILL.md` inside that profile — the
-official-document files (`SKILL.ko.md`, `official-documents(.ko).md`, `references/`,
-`templates/`) are **not** installed on the Quick path, and the command prints a note saying so.
+official-document and academic-paper files (`SKILL.ko.md`, `official-documents(.ko).md`,
+`academic-papers(.ko).md`, `references/`, `templates/`) are **not** installed on the Quick path, and
+the command prints a note saying so.
 It does not create agents, connectors, or publish anything.
 
 For multiple or ambiguous profiles, provide a profile ID or an absolute profile directory:
