@@ -7,8 +7,8 @@
 - MCP를 구사하는 클라이언트용 **MCP stdio 서버**(`ahwp mcp`, 24개 도구)
 - CLI와 MCP 사용법을 에이전트에게 가르치는 **에이전트 스킬**(이 저장소의 `skills/hwp/` 트리).
   바이너리에 임베드되어 있으며 `ahwp skill export`로 디렉터리 형태로 풀어낼 수 있다:
-  `SKILL.md`, `SKILL.ko.md`, 공문서 가이드(`official-documents(.ko).md`), `references/`,
-  `templates/`.
+  `SKILL.md`, `SKILL.ko.md`, 공문서 가이드(`official-documents(.ko).md`), 학술 논문 가이드
+  (`academic-papers(.ko).md`), `references/`, `templates/`.
 
 어느 표면을 쓰든 `ahwp mcp --root {dir}`로 도구가 만지는 파일 경로를 지정 디렉터리 아래로
 제한하고, 에이전트가 쓴 파일은 `ahwp validate`로 검증하는 것을 권장한다.
@@ -86,7 +86,8 @@ curl -fsSL https://raw.githubusercontent.com/STAIxBWLB/agent-hwp/main/scripts/in
 각 클라이언트의 MCP 설정에 넣는다(Kiro: `.kiro/settings/mcp.json`; Kimi: 자체 설정의 MCP 섹션).
 스킬 디렉터리 관례는 클라이언트마다 다르므로 `ahwp skill export -o {dir}`로 트리를 원하는 위치에
 풀어내고 클라이언트가 그 경로를 가리키게 한다(이 명령은 `{dir}` 아래에 `SKILL.md`,
-`SKILL.ko.md`, `official-documents(.ko).md`, `references/`, `templates/`를 쓰며, `-o`를 생략하면
+`SKILL.ko.md`, `official-documents(.ko).md`, `academic-papers(.ko).md`, `references/`,
+`templates/`를 쓰며, `-o`를 생략하면
 `./hwp`에 쓴다). export는 심볼릭 링크 대상을 거부하고 트리를 디렉터리 교체 한 번으로 발행하며
 발행이 실패하면 이전 트리를 복원하므로, 기존 스킬 디렉터리 위에 다시 설치해도 안전하다.
 
@@ -224,9 +225,9 @@ ahwp skill export --install amazon-quick
 ```
 
 명령은 `~/.quickwork/profiles.json`을 읽어 유효한 `last_active` 프로필을 우선 선택하고, 유효한
-프로필이 하나뿐이면 그것을 사용한다. 해당 프로필 안의 `skills/hwp/SKILL.md`만 쓴다 — 공문서
-파일(`SKILL.ko.md`, `official-documents(.ko).md`, `references/`, `templates/`)은 Quick
-경로에 설치되지 **않으며**, 명령이 그 사실을 알리는 문구를 출력한다. 에이전트나 커넥터를
+프로필이 하나뿐이면 그것을 사용한다. 해당 프로필 안의 `skills/hwp/SKILL.md`만 쓴다 — 공문서와
+학술 논문 파일(`SKILL.ko.md`, `official-documents(.ko).md`, `academic-papers(.ko).md`, `references/`,
+`templates/`)은 Quick 경로에 설치되지 **않으며**, 명령이 그 사실을 알리는 문구를 출력한다. 에이전트나 커넥터를
 생성하거나 publish하지 않는다.
 
 프로필이 여러 개이거나 자동 선택이 불가능하면 프로필 ID 또는 절대 프로필 디렉터리를 지정한다.

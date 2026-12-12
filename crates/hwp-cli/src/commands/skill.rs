@@ -55,6 +55,14 @@ pub const SKILL_FILES: &[EmbeddedFile] = &[
         contents: include_str!("../../../../skills/hwp/SKILL.ko.md"),
     },
     EmbeddedFile {
+        rel: "academic-papers.md",
+        contents: include_str!("../../../../skills/hwp/academic-papers.md"),
+    },
+    EmbeddedFile {
+        rel: "academic-papers.ko.md",
+        contents: include_str!("../../../../skills/hwp/academic-papers.ko.md"),
+    },
+    EmbeddedFile {
         rel: "official-documents.md",
         contents: include_str!("../../../../skills/hwp/official-documents.md"),
     },

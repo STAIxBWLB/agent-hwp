@@ -1112,7 +1112,7 @@ pub enum PaperVariant {
 pub enum SkillCmd {
     /// Export or install the bundled skill
     ///
-    /// Write the embedded skill tree (SKILL.md, SKILL.ko.md, the official-documents guide, references/ and templates/) into a directory (default ./hwp)
+    /// Write the embedded skill tree (SKILL.md, SKILL.ko.md, the official-documents and academic-papers guides, references/ and templates/) into a directory (default ./hwp)
     #[command(after_help = "Examples:\n  ahwp skill export --install codex")]
     Export {
         /// Output directory for the skill tree (mutually exclusive with --install)

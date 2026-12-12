@@ -17,6 +17,7 @@ are bilingual: English is canonical (`NAME.md`) and Korean is its pair (`NAME.ko
 | [manual/cli-reference.md](manual/cli-reference.md) | Every flag of every command, generated from the clap definitions (do not edit by hand) | You need the exact flag or argument |
 | [manual/markdown-export.md](manual/markdown-export.md) | How HWP maps to Markdown and what `--with-segments` returns | You extract text for search, RAG or provenance |
 | [manual/authoring.md](manual/authoring.md) | DocumentSpec/TemplateSpec composition, official documents (공문서) and regeneration from JSON IR | You create a new document rather than edit one |
+| [manual/academic-papers.md](manual/academic-papers.md) | The journal-paper workflow from template inspection through build, lint, render and anonymization | You prepare a paper for a Korean journal or conference |
 | [manual/certification.md](manual/certification.md) | What `certify` checks and how the structured corpus gate runs | You need evidence a written file meets a policy or is reproducible |
 | [manual/mcp-server.md](manual/mcp-server.md) | The MCP tools, the client configuration and the read → edit → rewrite loop | You drive `ahwp` from an AI agent over MCP |
 | [manual/agent-conventions.md](manual/agent-conventions.md) | Workflows, refusal codes, the preservation ledger, exit codes, passwords and environment variables | An agent edits, fills, binds or restyles documents, or handles a refusal |

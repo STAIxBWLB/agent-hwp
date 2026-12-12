@@ -114,9 +114,10 @@ Run the current binary:
 
 The command reads `%USERPROFILE%\.quickwork\profiles.json`, selects its valid `last_active` profile
 or the only valid profile, and writes only `skills\hwp\SKILL.md` inside it. The official-document
-files (`SKILL.ko.md`, `official-documents(.ko).md`, `references/`, `templates/`) are **not**
-installed on the Quick path; the command prints a note saying so, in Korean regardless of the
-display language. It does not copy `ahwp.exe`, register the MCP connector, create an agent, or
+and academic-paper guide files (`SKILL.ko.md`, `official-documents(.ko).md`,
+`academic-papers(.ko).md`, `references/`, `templates/`) are **not**
+installed on the Quick path; the command prints a localized note in the selected display language.
+It does not copy `ahwp.exe`, register the MCP connector, create an agent, or
 publish anything. The export refuses a symlinked destination and restores the previous tree if the
 publish fails, so re-installing over an existing skill directory is safe.
 

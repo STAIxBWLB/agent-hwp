@@ -738,7 +738,7 @@ ahwp skill export -o ./hwp
 
 ## `ahwp skill export`
 
-임베드된 스킬 트리(SKILL.md, SKILL.ko.md, 공문서 안내, references/, templates/)를 디렉터리에 기록 (기본 ./hwp)
+임베드된 스킬 트리(SKILL.md, SKILL.ko.md, 공문서·학술 논문 안내, references/, templates/)를 디렉터리에 기록 (기본 ./hwp)
 
 **사용법:** `ahwp skill export [OPTIONS]`
 

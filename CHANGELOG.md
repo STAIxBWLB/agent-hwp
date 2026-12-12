@@ -12,6 +12,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- Adds a bilingual academic-papers skill sub-guide and manual for the shipped template-based
+  workflow, including Markdown conventions and review checks ([#605](https://github.com/STAIxBWLB/agent-hwp/issues/605)).
 - Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`
   keeps dollar-delimited text literal without `--math`; `--math hwp` enables Hancom equation script
   input, while `--math latex` converts the supported LaTeX subset. Paper build also keeps math

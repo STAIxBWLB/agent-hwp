@@ -1,6 +1,6 @@
 ---
 name: hwp
-description: ahwp CLI 또는 MCP stdio 서버로 한컴 HWP 5.0 / HWPX 문서를 읽고, 만들고, 편집하고, 변환하고, 렌더링하고, 검증합니다. .hwp 또는 .hwpx 파일을 다루는 모든 작업 — 텍스트 추출, 검색, 템플릿 채우기, 내용 편집, docx/pdf/html/md/json/odt/txt/csv 변환, 페이지 이미지 렌더링 — 에 사용하세요. 한국 공문서(공문) — 기안문, 보고서, 계획서, 회의록, 공고문, 보도자료 — 작업에도 사용하세요. 마크다운 계약, 템플릿, 표기법은 official-documents 하위 안내서가 다룹니다.
+description: ahwp CLI 또는 MCP stdio 서버로 한컴 HWP 5.0 / HWPX 문서를 읽고, 만들고, 편집하고, 변환하고, 렌더링하고, 검증합니다. .hwp 또는 .hwpx 파일을 다루는 모든 작업 — 텍스트 추출, 검색, 템플릿 채우기, 내용 편집, docx/pdf/html/md/json/odt/txt/csv 변환, 페이지 이미지 렌더링 — 에 사용하세요. 한국 공문서(공문) — 기안문, 보고서, 계획서, 회의록, 공고문, 보도자료 — 와 한국 학술지·학회 논문 작업에도 사용하세요. 공식 문서와 학술 논문의 Markdown 작성 절차와 규칙은 각각 official-documents 및 academic-papers 하위 안내서가 다룹니다.
 ---
 
 [한국어](SKILL.ko.md) · [English](SKILL.md)
@@ -129,9 +129,10 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
   `para` 세그먼트 id). `--format json`은 `hwp-styles-v1`.
 - `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]`으로 양식의 SHA-256에
   연결된 `paper-map-v1` 역할별 스타일 맵을 제안하고 저자와 검토합니다.
-- `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--report]`
+- `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--math latex|hwp] [--root {dir}] [--bib {file}] [--report]`
   — 양식과 그 양식의 맵으로 원고를 작성합니다. 심사용 원고는 저자 식별 정보를 생략합니다.
-  `--report`는 `paper-build-report-v1`을 출력합니다.
+  `--math`는 LaTeX 또는 한글 수식 입력을, `--root`는 원고의 이미지 경로 제한을, `--bib`는
+  BibTeX 또는 CSL-JSON 인용 연결을 선택합니다. `--report`는 `paper-build-report-v1`을 출력합니다.
   역할을 지정할 때는 이 맵의 `unmapped` 목록에서 스타일을 복사해 `roles` 객체에 넣고,
   제안을 확인할 때는 해당 역할의 스타일을 유지합니다. 두 경우 모두 `confidence: high`, `evidence: reviewed`로 기록합니다.
   누가 언제 확인했는지는 맵에 저장하지 않습니다.
@@ -187,6 +188,14 @@ HWPX 형식을 읽고 쓰며, docx, pdf, html, markdown, json, odt, txt, csv로 
   입력 모두 수정하지 않습니다. 렌더를 한컴 참조 PNG와 비교하는 `ahwp diff`와는 다른
   명령입니다. `--format json`은 `hwp-compare-report-v1` 계약을 출력합니다. 종료 코드는
   diff(1) 관례를 따르므로 아래 안전 규칙의 종료 코드 항목을 확인하세요.
+
+## Academic papers (학술 논문)
+
+한국 학술지나 학회 양식으로 HWP/HWPX 논문을 작성한다면
+[`academic-papers.ko.md`](https://github.com/STAIxBWLB/agent-hwp/blob/main/skills/hwp/academic-papers.ko.md)를 따르세요.
+inspect → build → lint → render →
+anonymize 절차와 front matter, 레이블, 수식, 인용 문법을 설명합니다. 전체 작업 절차는
+[학술 논문 매뉴얼](https://github.com/STAIxBWLB/agent-hwp/blob/main/docs/manual/academic-papers.ko.md)에 있습니다.
 
 ## Official documents (공문서)
 
