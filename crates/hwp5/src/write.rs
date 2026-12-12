@@ -1330,12 +1330,10 @@ fn materialize_document(
             let base = bin.name.rsplit('/').next().unwrap_or(&bin.name);
             if referenced.iter().any(|r| r.eq_ignore_ascii_case(base)) {
                 let stream_path = format!("/BinData/{base}");
-                if !written_bin_paths.insert(stream_path.to_ascii_lowercase())
-                    || streams.contains_key(&stream_path)
-                {
-                    return Err(crate::error::Hwp5Error::DuplicateBinDataName {
-                        name: base.to_string(),
-                    });
+                // `bin_stream_index` resolves a row to the first stream of this name, so a later
+                // one is unreferenced: leave it out and let the warning below count it.
+                if !written_bin_paths.insert(stream_path.to_ascii_lowercase()) {
+                    continue;
                 }
                 streams.insert(
                     stream_path.clone(),
@@ -9001,7 +8999,7 @@ mod tests {
     }
 
     #[test]
-    fn materialization_refuses_duplicate_bin_data_output_paths() {
+    fn materialization_keeps_first_duplicate_bin_data_path_and_reports_the_other() {
         let mut doc = Document::default();
         doc.meta.source_format = "hwp5".into();
         doc.header.bin_data = vec![hwp_model::BinDataItem {
@@ -9020,16 +9018,22 @@ mod tests {
                 data: vec![9, 9, 9],
             },
         ];
-        let result = materialize_document(&doc, &WriteOptions::default(), true, false);
-        let error = match result {
-            Err(error) => error,
-            Ok(_) => panic!("two BinData entries cannot silently share one output path"),
-        };
-        assert!(matches!(
-            error,
-            crate::error::Hwp5Error::DuplicateBinDataName { name }
-                if name.eq_ignore_ascii_case("BIN0001.png")
-        ));
+        let materialized = materialize_document(&doc, &WriteOptions::default(), false, false)
+            .expect("a later unreferenced duplicate stream is left out");
+        assert_eq!(
+            materialized.streams["/BinData/BIN0001.png"],
+            [1, 2, 3],
+            "the first stream is the one referenced by the BIN_DATA row"
+        );
+        assert!(
+            materialized
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("BinData 2개 중 1개만 동봉")),
+            "the omitted duplicate is included in the existing not-carried warning: {:?}",
+            materialized.report.warnings
+        );
     }
 
     #[test]
