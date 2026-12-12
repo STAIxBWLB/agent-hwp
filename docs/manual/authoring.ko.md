@@ -106,6 +106,8 @@ Body/BodyFirst 문단이며, 그런 제목이 없으면 Reference 역할 문단(
 그 텍스트로 판정한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
 `next_line`과 `same_line_brackets` 배치 모두에서 Markdown 규칙과 같이 영문 캡션만 판정한다.
+`same_line_brackets` 배치에서는 끝의 `[...]`를 영문 캡션으로 읽으므로 `caption_en` 없이 캡션 텍스트 자체가
+괄호로 끝나면 괄호 안 텍스트로 판정한다([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
 `paper/page-limit`는 조판 단계의 쪽수를 추정값으로 보고하며 `--strict`를 실패시키지 않는 경고다. 쪽수는
 한글에서 확인한다. `paper/blind-review`는 저장된 미리보기 이미지를 보지 않고 `paper anonymize` 검사(문서 정보,
 이력, 식별 역할 문단)를 실행하므로 바뀌지 않은 한글 미리보기만으로는 지적하지 않고 `paper anonymize -o` 결과는

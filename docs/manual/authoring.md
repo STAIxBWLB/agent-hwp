@@ -119,7 +119,10 @@ template's sample text in a role it has no value for, including the template's s
 list, so a built document is judged on that text. Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
 `caption_placement` with the profile, and `paper/caption-language` judges the English caption alone
-for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule.
+for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule. In the
+`same_line_brackets` layout a trailing `[...]` is read as the English caption, so a caption whose own
+text ends in brackets without `caption_en` is judged on the bracket text
+([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
 `paper/page-limit` counts pages with the layout pass and reports an estimate, as a warning that
 never fails `--strict`; confirm the count in Hangul. `paper/blind-review` runs the `paper anonymize`
 scan (summary, history, identifying-role paragraphs) without consulting the stored preview image, so

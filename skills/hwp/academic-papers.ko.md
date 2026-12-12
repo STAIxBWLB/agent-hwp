@@ -54,8 +54,7 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 
 ### 원고 린트
 
-학술지 린트는 Markdown 원고를 읽습니다. 빌드된 HWP 파일 린트가 원고 검사를 대신하지 않습니다.
-렌더링 전에 심사 변형을 엄격 모드로 검사합니다.
+학술지 린트는 Markdown 원고와 빌드한 HWP를 읽습니다. 빌드 전에 원고를 심사 변형, 엄격 모드로 검사합니다.
 
 ```sh
 ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
@@ -63,7 +62,7 @@ ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 
 린트는 항상 일반 Markdown 표기 규칙을 실행합니다. `--venue`를 지정하면 해당 프로필에 선언된
 검사만 실행합니다. 프로필에 따라 초록 분량, 영문 초록 단어 수, 키워드 수, 필수 블록, 캡션 언어,
-익명 심사 문구를 검사할 수 있습니다. 프로필이 `caption_language`나 `blind_review`를 선언하지
+익명 심사 문구, 참고문헌 형식을 검사할 수 있습니다. 프로필이 `caption_language`나 `blind_review`를 선언하지
 않으면 해당 항목은 검사하지 않습니다. 결과가 깨끗해도 선언된 검사만 통과한 것입니다.
 일반 구조 규칙은 `# I. 서론` 같은 ASCII 로마 숫자 제목과 `(1)` 또는 `가.`로 시작하는
 문단을 오류로 표시합니다. 투고 규정이 허용하면 유니코드 로마 숫자 `# Ⅰ. 서론`을 사용해 제목
@@ -71,10 +70,17 @@ ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 한계로 봅니다. 학술지 검사가 모두 통과해도 `--strict`는 종료 코드 1을 반환할 수 있습니다. 학술지
 프로필이 없으면 `ahwp lint manuscript.md --strict`로 일반 규칙만 검사합니다.
 
-학술지 린트는 Markdown 원고만 읽습니다. 필수 `references` 블록 규칙은 Markdown의 `References` 또는
-`참고문헌` 제목 아래 텍스트를 찾으며 `paper build --bib`가 만든 목록은 검사하지 않습니다.
-따라서 참고문헌 블록이 필수인 프로필은 빌드에서 목록을 만들었어도 엄격 린트가 실패할 수 있습니다.
-생성된 목록은 학술지 규정과 별도로 대조하고, 이 린트가 검사하지 않은 항목을 통과 근거로 말하지 않습니다.
+빌드한 사본도 빌드에 쓴 맵과 함께 린트합니다. 빌드한 `.hwp`/`.hwpx`에서는 쪽수 제한(조판 추정값, 경고),
+캡션 위치, `paper build`가 쓴 참고문헌 목록(`--bib` 목록 포함)도 검사합니다. `paper/reference-format`은
+두 입력 모두에서 DOI, 한국어 항목의 영문 표기, 번호식·저자-연도식, 항목 수를 검사합니다. 빌드한 사본의
+익명 심사 검사는 `paper anonymize -o` 결과만 통과합니다.
+
+```sh
+ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
+```
+
+`paper build`는 원고가 비워 둔 역할에 양식의 예시 텍스트(예시 참고문헌 목록 포함)를 남기므로 빌드한
+사본은 그 텍스트로 판정합니다.
 
 ### 렌더링하고 쪽 검토
 

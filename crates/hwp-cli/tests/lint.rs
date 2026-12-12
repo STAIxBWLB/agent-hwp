@@ -1594,6 +1594,7 @@ const BUILT_PROFILE: &str = r#"{
   "contract": "venue-profile-v1",
   "id": "fixture",
   "source": {"url": "https://example.org/rules", "read_date": "2026-12-12"},
+  "abstract_length": {"unit": "characters", "max": 30},
   "abstract_en_words": {"unit": "words", "max": 20},
   "keyword_count": {"unit": "items", "min": 2, "max": 2},
   "page_limit": 1000,
@@ -1740,8 +1741,24 @@ fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
     // (name, manuscript edit, expected rules). Every expected rule is shared with
     // the Markdown path, so the Markdown verdict must match the built one (AC3).
     type Edit = fn(&str) -> String;
-    let cases: [(&str, Edit, &[&str]); 9] = [
+    let cases: [(&str, Edit, &[&str]); 11] = [
         ("good", |text| text.to_owned(), &[]),
+        (
+            "abstract-length",
+            |text| {
+                text.replace(
+                    "세 번의 관측을 비교한다.",
+                    "세 번의 관측을 아주 길고 자세하게 비교하고 정리한다.",
+                )
+            },
+            &["paper/abstract-length"],
+        ),
+        (
+            // A hard break inside a Korean entry's English fields joins like a space.
+            "hard-break",
+            |text| text.replace("(Kim, Data research)", "(Data\\\nresearch)"),
+            &[],
+        ),
         (
             "abstract",
             |text| {
@@ -1940,4 +1957,73 @@ fn venue_built_document_requires_the_paper_map() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--map"));
+}
+
+#[test]
+fn venue_built_required_block_fails_when_the_role_is_absent() {
+    let case = BuiltCase::new("venue-built-required");
+    // A map without the English-abstract role writes no such paragraph, and a
+    // manuscript without `abstract_en` has none in Markdown either.
+    let map = case.map_with("no-abstract-en.json", |map| {
+        map["roles"].as_object_mut().unwrap().remove("abstract_en");
+    });
+    let profile = case.profile("profile.json", |profile| {
+        profile["required_blocks"]["all"] = serde_json::json!(["title", "abstract_en"]);
+        profile.as_object_mut().unwrap().remove("abstract_en_words");
+    });
+    let manuscript = case.manuscript(
+        "paper.md",
+        &BUILT_MANUSCRIPT.replace(
+            "abstract_en: We compare three observations in a fictional data set.\n",
+            "",
+        ),
+    );
+    let built = case.build(&manuscript, &map, "review");
+    let expected = rules(&["paper/required-block"]);
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&map)),
+        (expected.clone(), Some(1))
+    );
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, expected);
+
+    // The same manuscript built with the full map carries the block and passes.
+    let full = case.manuscript("full.md", BUILT_MANUSCRIPT);
+    let built = case.build(&full, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)),
+        (rules(&[]), Some(0))
+    );
+}
+
+#[test]
+fn venue_built_author_year_references_pass_and_fail_in_step_with_markdown() {
+    let case = BuiltCase::new("venue-built-author-year");
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"]["style"] = serde_json::json!("author_year");
+    });
+    let author_year = BUILT_MANUSCRIPT
+        .replace("[1] A. Kim, Data study,", "Kim, A. (2025). Data study,")
+        .replace("[2] 김가상, 자료 연구", "김가상 (2024). 자료 연구");
+    let numbered = author_year.replace("Kim, A. (2025).", "[1] Kim, A. (2025).");
+    for (name, markdown, expected) in [
+        ("author-year", author_year.as_str(), rules(&[])),
+        (
+            "numbered",
+            numbered.as_str(),
+            rules(&["paper/reference-format"]),
+        ),
+    ] {
+        let manuscript = case.manuscript(&format!("{name}.md"), markdown);
+        let built = case.build(&manuscript, &case.map, "review");
+        assert_eq!(
+            venue_rules(&built, &profile, Some(&case.map)).0,
+            expected,
+            "built verdict for {name}"
+        );
+        assert_eq!(
+            venue_rules(&manuscript, &profile, None).0,
+            expected,
+            "Markdown verdict for {name}"
+        );
+    }
 }

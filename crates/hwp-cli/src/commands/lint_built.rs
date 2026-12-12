@@ -98,12 +98,12 @@ fn material_from_document(
         match role {
             PaperRole::Body | PaperRole::BodyFirst if reference_level.is_some() => {
                 body_references.push(PaperReference::new(
-                    text.trim(),
+                    collapse_whitespace(&text),
                     list_numbered(doc, paragraph),
                 ));
             }
             PaperRole::Reference => role_references.push(PaperReference::new(
-                text.trim(),
+                collapse_whitespace(&text),
                 list_numbered(doc, paragraph),
             )),
             _ => {
@@ -215,6 +215,12 @@ fn is_reference_heading(text: &str) -> bool {
         })
         .trim();
     title.eq_ignore_ascii_case("references") || title == "참고문헌"
+}
+
+/// Join a reference entry's lines and runs of whitespace with one space, the way
+/// the Markdown path joins soft and hard breaks, so both inputs judge the same text.
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn list_numbered(doc: &Document, paragraph: &Paragraph) -> bool {
