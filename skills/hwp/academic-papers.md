@@ -102,9 +102,10 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
 ```
 
 The command never overwrites its input. It publishes the output only after its rescan is clean.
-Use the JSON report from this `-o` run. A scan-only run cannot verify a stored preview image and may
-report it as unverified. If findings remain, review them and remove or mask the identity source before
-trying again.
+Use the JSON report from this `-o` run. Treat it as success only when it says `clean: true` and has a
+non-null `output`. Exit status 1 can also mean mapped identity roles were unresolved; in that case,
+`unresolved_roles` may be nonempty while `findings` is empty. A scan-only run cannot verify a stored
+preview image and may report it as unverified.
 
 ## Markdown conventions
 

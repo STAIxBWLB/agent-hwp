@@ -125,11 +125,11 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json \
 
 The scanner checks document metadata, history, mapped identity paragraphs, supplied names, emails
 and ORCIDs, preview content and stored bytes. It cannot edit every identifying surface, such as
-captions it reports. It publishes a scrubbed output only if a rescan is clean. Exit status 1 means
-identity findings remain; investigate them before submission. To scan without writing, omit `-o`.
-Use the JSON result from the `-o` run to confirm that a scrubbed file was published. A scan-only run
-cannot validate a stored preview image and may report it as unverified; use `-o` to create and
-rescan a separate copy. Do not proceed while the output report contains findings.
+captions it reports. It publishes a scrubbed output only if a rescan is clean. Exit status 1 can mean
+identity findings or unresolved mapped roles; in the latter case, `findings` may be empty while
+`unresolved_roles` names the cause. Proceed only when the JSON report says `clean: true` and has a
+non-null `output`. To scan without writing, omit `-o`. A scan-only run cannot validate a stored preview
+image and may report it as unverified; use `-o` to create and rescan a separate copy.
 
 ## Markdown conventions
 
