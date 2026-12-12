@@ -64,9 +64,12 @@ The map must include the reference heading and entry roles for bibliography inse
 entries are omitted with a warning, and an undefined citation key stops the build with its source
 line. Without `--bib`, the build removes the template's sample reference list, its reference
 heading and entries, so only references written in the manuscript remain. If the mapped range is not
-safe to remove (an ambiguous heading, a style shared with another role, an overlap with the body, or
-a control in a paragraph to remove, or a section that would be left empty), the sample list stays and the build warns; check the
-`reference_heading` and `reference` roles in the map. A map without reference roles changes nothing.
+safe to remove, the whole sample list stays and the build warns; check the `reference_heading` and
+`reference` roles in the map. Unsafe ranges are: only one of the two reference roles in the map, an
+ambiguous heading, a style shared with another role, an overlap with the body, no entry right after
+the heading, a reference-style paragraph outside the range (for example after an unmapped paragraph
+inside the list), a control in a paragraph to remove, or a section that would be left empty. A map
+without reference roles changes nothing.
 The optional report is `paper-build-report-v1` JSON.
 
 `--root` may be repeated for each allowed image directory. Relative image paths resolve from the
