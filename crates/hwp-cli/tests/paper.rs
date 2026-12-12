@@ -200,6 +200,17 @@ fn paper_build_bibliography_template(
     exemplar_count: usize,
     outside_reference_style: bool,
 ) -> (temp_path::TempPath, temp_path::TempPath) {
+    paper_build_reference_template(prefix, exemplar_count, outside_reference_style, |_| {})
+}
+
+/// The bibliography template, with `edit` applied to the document before the
+/// layout paragraph is inserted (indices are those of `sample_template`).
+fn paper_build_reference_template(
+    prefix: &str,
+    exemplar_count: usize,
+    outside_reference_style: bool,
+    edit: impl FnOnce(&mut Document),
+) -> (temp_path::TempPath, temp_path::TempPath) {
     let template = temp_path::TempPath::new(prefix, "template.hwp");
     let mut document = sample_template();
     let paragraph_index = |role| {
@@ -246,6 +257,11 @@ fn paper_build_bibliography_template(
             .paragraphs
             .insert(appendix + exemplar_count, exemplar);
     }
+    set_paper_test_paragraph_text(
+        &mut document.sections[0].paragraphs[paragraph_index(PaperRole::Footnote)],
+        "FOOTNOTE_POSITION",
+    );
+    edit(&mut document);
 
     let title_sample = &mut document.sections[0].paragraphs[0];
     let mut layout_sample = title_sample.clone();
@@ -3575,4 +3591,407 @@ fn paper_build_keeps_link_color_without_recoloring_plain_text() {
         }
         offset += ch.wchar_width();
     }
+}
+
+// ---------------------------------------------------------------------------
+// #826: without --bib, `paper build` removes the template's sample reference list
+// (its heading and entries) when the mapped range resolves safely, and keeps it
+// with a warning otherwise.
+
+fn role_index(role: PaperRole) -> usize {
+    PaperRole::ALL
+        .iter()
+        .position(|candidate| *candidate == role)
+        .unwrap()
+}
+
+/// Moves the reference heading and its entries in front of the first body heading.
+fn move_references_before_body(document: &mut Document, entries: usize) {
+    let start = role_index(PaperRole::ReferenceHeading);
+    let moved: Vec<_> = document.sections[0]
+        .paragraphs
+        .drain(start..start + 1 + entries)
+        .collect();
+    let at = role_index(PaperRole::Heading1);
+    document.sections[0].paragraphs.splice(at..at, moved);
+}
+
+/// Copies the template to `.hwpx` when asked, so both template formats are built.
+fn reference_template_as(template: &Path, extension: &str, prefix: &str) -> std::path::PathBuf {
+    if extension == "hwp" {
+        return template.to_path_buf();
+    }
+    let document = hwp5::read_document(template).unwrap().document;
+    let path = std::env::temp_dir().join(format!("{prefix}-{}-template.hwpx", std::process::id()));
+    hwpx::write_document(&document, &path).unwrap();
+    path
+}
+
+/// A file written by these tests, removed on drop; a leftover is harmless.
+struct ScratchFile(std::path::PathBuf);
+
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn map_for(template: &Path, prefix: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("{prefix}-{}-map.json", std::process::id()));
+    parse_map(run_inspect(template, Some(&path)));
+    path
+}
+
+struct SampleBuild {
+    stderr: String,
+    paragraphs: Vec<String>,
+}
+
+fn sample_build(
+    template: &Path,
+    map: &Path,
+    manuscript_source: &str,
+    variant: &str,
+    prefix: &str,
+    bibliography: Option<&str>,
+) -> SampleBuild {
+    let extension = template.extension().unwrap().to_str().unwrap().to_owned();
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{variant}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manuscript = dir.join("manuscript.md");
+    std::fs::write(&manuscript, manuscript_source).unwrap();
+    let output = dir.join(format!("built.{extension}"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    command
+        .args(["--lang", "en", "paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(&manuscript)
+        .args(["--variant", variant]);
+    if let Some(source) = bibliography {
+        let path = dir.join("references.bib");
+        std::fs::write(&path, source).unwrap();
+        command.arg("--bib").arg(path);
+    }
+    let run = command.arg("-o").arg(&output).output().unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(run.status.success(), "{stderr}");
+    // `paper build` picks the written format itself; read whichever it wrote.
+    let document = if std::fs::read(&output).unwrap().starts_with(b"PK") {
+        hwpx::read_document(&output).unwrap().document
+    } else {
+        hwp5::read_document(&output).unwrap().document
+    };
+    let paragraphs = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .map(Paragraph::own_text)
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    SampleBuild { stderr, paragraphs }
+}
+
+const SAMPLE_WARNING: &str = "sample references remain";
+
+fn assert_sample_list_removed(build: &SampleBuild, case: &str) {
+    let texts = &build.paragraphs;
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("TEMPLATE_REFERENCE_EXEMPLAR")
+                || text == "REFERENCE_LIST_HEADING"),
+        "{case}: sample list left: {texts:?}"
+    );
+    assert!(
+        !build.stderr.contains(SAMPLE_WARNING),
+        "{case}: {}",
+        build.stderr
+    );
+    let position = |marker: &str| {
+        texts
+            .iter()
+            .position(|text| text == marker)
+            .unwrap_or_else(|| panic!("{case}: {marker} missing: {texts:?}"))
+    };
+    // Paragraphs around the range, including those after the list, survive in order.
+    let footnote = position("FOOTNOTE_POSITION");
+    let appendix = position("APPENDIX_AFTER_REFERENCE_LIST");
+    let body = position("BODY_SENTINEL");
+    assert!(footnote < appendix, "{case}: {texts:?}");
+    assert_ne!(body, footnote, "{case}");
+}
+
+fn assert_sample_list_kept_with_warning(build: &SampleBuild, case: &str) {
+    assert!(
+        build
+            .paragraphs
+            .iter()
+            .any(|text| text.starts_with("TEMPLATE_REFERENCE_EXEMPLAR")),
+        "{case}: the unsafe sample list is kept: {:?}",
+        build.paragraphs
+    );
+    assert!(
+        build.stderr.contains(SAMPLE_WARNING),
+        "{case}: {}",
+        build.stderr
+    );
+}
+
+const NO_REFERENCES: &str = "---\ntitle: Sample References\n---\n\nBODY_SENTINEL\n";
+const AUTHORED_REFERENCES: &str = "---\ntitle: Sample References\n---\n\nBODY_SENTINEL\n\n# References\n\nAUTHORED_REFERENCE_ENTRY\n";
+
+#[test]
+fn paper_build_without_bib_removes_the_sample_reference_list() {
+    for before_body in [false, true] {
+        let prefix = if before_body {
+            "ahwp-826-before"
+        } else {
+            "ahwp-826-after"
+        };
+        let (template, _) = paper_build_reference_template(prefix, 2, false, |document| {
+            if before_body {
+                move_references_before_body(document, 2);
+            }
+        });
+        for extension in ["hwp", "hwpx"] {
+            let template = reference_template_as(&template, extension, prefix);
+            let map = map_for(&template, &format!("{prefix}-{extension}"));
+            let _map_file = ScratchFile(map.clone());
+            let _template_file = (extension == "hwpx").then(|| ScratchFile(template.clone()));
+            for variant in ["review", "final"] {
+                for (name, manuscript) in [
+                    ("no references", NO_REFERENCES),
+                    ("authored", AUTHORED_REFERENCES),
+                ] {
+                    let case = format!("{prefix} {extension} {variant} {name}");
+                    let build = sample_build(&template, &map, manuscript, variant, prefix, None);
+                    assert_sample_list_removed(&build, &case);
+                    if manuscript == AUTHORED_REFERENCES {
+                        assert!(
+                            build
+                                .paragraphs
+                                .iter()
+                                .any(|text| text == "AUTHORED_REFERENCE_ENTRY"),
+                            "{case}: {:?}",
+                            build.paragraphs
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn paper_build_without_bib_keeps_an_unsafe_sample_range_with_a_warning() {
+    type Edit = fn(&mut Document);
+    let template_cases: [(&str, Edit); 5] = [
+        ("unmapped paragraph right after the heading", |document| {
+            let at = role_index(PaperRole::Reference);
+            insert_unmapped_paragraph(document, at);
+        }),
+        ("unmapped paragraph between entries", |document| {
+            let at = role_index(PaperRole::Reference) + 1;
+            insert_unmapped_paragraph(document, at);
+        }),
+        ("ambiguous heading", |document| {
+            let mut extra =
+                document.sections[0].paragraphs[role_index(PaperRole::ReferenceHeading)].clone();
+            set_paper_test_paragraph_text(&mut extra, "SECOND_REFERENCE_HEADING");
+            let at = role_index(PaperRole::AppendixHeading) + 2;
+            document.sections[0].paragraphs.insert(at, extra);
+        }),
+        ("control in an entry", |document| {
+            add_column_control(document, role_index(PaperRole::Reference));
+        }),
+        ("control in the heading", |document| {
+            add_column_control(document, role_index(PaperRole::ReferenceHeading));
+        }),
+    ];
+    for (name, edit) in template_cases {
+        let prefix = format!("ahwp-826-unsafe-{}", name.replace(' ', "-"));
+        let (template, map) = paper_build_reference_template(&prefix, 2, false, edit);
+        let build = sample_build(&template, &map, NO_REFERENCES, "review", &prefix, None);
+        assert_sample_list_kept_with_warning(&build, name);
+    }
+
+    // A paragraph in the reference style outside the mapped range.
+    let prefix = "ahwp-826-unsafe-outside";
+    let (template, map) = paper_build_reference_template(prefix, 2, true, |_| {});
+    let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "reference style outside the range");
+
+    // Map-level cases: a style shared with another role, and a range overlapping the body.
+    let prefix = "ahwp-826-unsafe-map";
+    let (template, map_path) = paper_build_reference_template(prefix, 2, false, |_| {});
+    let map: Value = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    type MapEdit = fn(&mut Value);
+    let map_cases: [(&str, MapEdit); 2] = [
+        ("shared style", |map| {
+            let style = map["roles"]["reference"]["style"].clone();
+            map["roles"]["appendix_heading"]["style"] = style;
+        }),
+        ("overlap with the body", |map| {
+            map["sample_body"]["end_exclusive"] =
+                serde_json::json!(map["sample_body"]["end_exclusive"].as_u64().unwrap() + 4);
+        }),
+    ];
+    for (name, edit) in map_cases {
+        let mut edited = map.clone();
+        edit(&mut edited);
+        let path = temp_path::TempPath::new(prefix, &format!("{}.json", name.replace(' ', "-")));
+        std::fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let build = sample_build(&template, &path, NO_REFERENCES, "review", prefix, None);
+        assert_sample_list_kept_with_warning(&build, name);
+    }
+}
+
+#[test]
+fn paper_build_without_reference_roles_changes_nothing_and_does_not_warn() {
+    let prefix = "ahwp-826-no-roles";
+    let (template, map_path) = paper_build_reference_template(prefix, 2, true, |_| {});
+    let mut map: Value = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    for role in ["reference_heading", "reference"] {
+        map["roles"].as_object_mut().unwrap().remove(role);
+    }
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let build = sample_build(&template, &map_path, NO_REFERENCES, "review", prefix, None);
+    assert!(!build.stderr.contains(SAMPLE_WARNING), "{}", build.stderr);
+    assert!(
+        build
+            .paragraphs
+            .iter()
+            .any(|text| text == "TEMPLATE_REFERENCE_EXEMPLAR_1")
+            && build
+                .paragraphs
+                .iter()
+                .any(|text| text == "REFERENCE_LIST_HEADING"),
+        "{:?}",
+        build.paragraphs
+    );
+}
+
+#[test]
+fn paper_build_with_bib_still_replaces_only_the_entries() {
+    let prefix = "ahwp-826-bib";
+    let (template, map) = paper_build_reference_template(prefix, 2, true, |_| {});
+    let build = sample_build(
+        &template,
+        &map,
+        "---\ntitle: Sample References\n---\n\nBODY_SENTINEL [@alpha].\n",
+        "review",
+        prefix,
+        Some(
+            "@article{alpha, author={Smith, Alice}, title={Alpha Published Reference}, journal={Example Journal}, year={2024}}",
+        ),
+    );
+    let texts = &build.paragraphs;
+    let heading = texts
+        .iter()
+        .position(|text| text == "REFERENCE_LIST_HEADING");
+    assert!(heading.is_some(), "--bib keeps the heading: {texts:?}");
+    assert!(
+        texts[heading.unwrap() + 1].contains("Alpha Published Reference"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("TEMPLATE_REFERENCE_EXEMPLAR"))
+    );
+    assert!(!build.stderr.contains(SAMPLE_WARNING), "{}", build.stderr);
+}
+
+/// Copies the template's column definition onto `index`, the kind of control a
+/// removed paragraph must not take with it.
+fn add_column_control(document: &mut Document, index: usize) {
+    let column = document.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.ctrl_id == *b"cold" => Some(generic.clone()),
+            _ => None,
+        })
+        .expect("the sample template has a column definition");
+    add_control(
+        &mut document.sections[0].paragraphs[index],
+        hwp_model::ctrl_char::SECTION_COLUMN_DEF,
+        column,
+    );
+}
+
+#[test]
+fn paper_build_without_bib_keeps_the_sample_list_when_its_section_would_empty() {
+    // A second section holding only the acknowledgement and the sample list: a
+    // review build drops the acknowledgement, so removing the list would leave the
+    // section empty, a build that succeeded before #826. The list stays with a warning.
+    let prefix = "ahwp-826-own-section";
+    let (template, map) = paper_build_reference_template(prefix, 2, false, |document| {
+        let start = role_index(PaperRole::Acknowledgement);
+        let moved: Vec<_> = document.sections[0]
+            .paragraphs
+            .drain(start..start + 4)
+            .collect();
+        let mut section = document.sections[0].clone();
+        section.paragraphs = moved;
+        document.sections.push(section);
+    });
+    let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "own section");
+
+    // A final build with an acknowledgement keeps that paragraph, so the section
+    // stays non-empty and the sample list is removed.
+    let manuscript = "---\ntitle: Sample References\nacknowledgement: ACKNOWLEDGED_SUPPORT\n---\n\nBODY_SENTINEL\n";
+    let build = sample_build(&template, &map, manuscript, "final", prefix, None);
+    assert!(
+        !build
+            .paragraphs
+            .iter()
+            .any(|text| text.starts_with("TEMPLATE_REFERENCE_EXEMPLAR")
+                || text == "REFERENCE_LIST_HEADING"),
+        "final own section: {:?}\n{}",
+        build.paragraphs,
+        build.stderr
+    );
+    assert!(
+        build
+            .paragraphs
+            .iter()
+            .any(|text| text == "ACKNOWLEDGED_SUPPORT")
+    );
+    assert!(!build.stderr.contains(SAMPLE_WARNING), "{}", build.stderr);
+}
+
+/// Inserts a paragraph in a style no map role uses before `index`.
+fn insert_unmapped_paragraph(document: &mut Document, index: usize) {
+    let mut paragraph = document.sections[0].paragraphs[index].clone();
+    let style = u16::try_from(document.header.styles.len()).unwrap();
+    let mut unmapped = document.header.styles[usize::from(paragraph.style.0)].clone();
+    unmapped.name = "Unmapped note".into();
+    unmapped.english_name = String::new();
+    document.header.styles.push(unmapped);
+    paragraph.style = hwp_model::StyleId(style);
+    set_paper_test_paragraph_text(&mut paragraph, "UNMAPPED_NOTE");
+    document.sections[0].paragraphs.insert(index, paragraph);
+}
+
+#[test]
+fn paper_build_without_bib_and_one_reference_role_warns_without_naming_bib() {
+    let prefix = "ahwp-826-one-role";
+    let (template, map_path) = paper_build_reference_template(prefix, 2, false, |_| {});
+    let mut map: Value = serde_json::from_slice(&std::fs::read(&map_path).unwrap()).unwrap();
+    map["roles"].as_object_mut().unwrap().remove("reference");
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+    let build = sample_build(&template, &map_path, NO_REFERENCES, "review", prefix, None);
+    assert_sample_list_kept_with_warning(&build, "one reference role");
+    let warning = build
+        .stderr
+        .lines()
+        .find(|line| line.contains(SAMPLE_WARNING))
+        .unwrap();
+    assert!(!warning.contains("--bib"), "{warning}");
 }
