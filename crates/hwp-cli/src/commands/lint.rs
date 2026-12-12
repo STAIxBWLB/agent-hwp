@@ -556,8 +556,8 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
     }
 }
 
-/// Reference entries under a `References`/`참고문헌` heading, one per paragraph or
-/// top-level list item. Soft-wrapped lines join into one entry; setext and ATX
+/// Reference entries under a `References`/`참고문헌` heading, one per paragraph,
+/// including each paragraph of a top-level list item (as `paper build` emits them). Soft-wrapped lines join into one entry; setext and ATX
 /// headings parse alike. Ordered-list items count as numbered entries.
 fn markdown_reference_entries(body: &str) -> Vec<PaperReference> {
     let body = strip_non_emitted_paper_content(body);
@@ -623,6 +623,16 @@ fn markdown_reference_entries(body: &str) -> Vec<PaperReference> {
                 paragraph_depth += 1;
                 if reference_level.is_some() && list_item_depth == 0 && paragraph_depth == 1 {
                     current_entry = Some((String::new(), false));
+                } else if list_item_depth == 1
+                    && paragraph_depth == 1
+                    && let Some((entry, numbered)) = current_entry.as_ref()
+                    && !entry.trim().is_empty()
+                {
+                    // `paper build` emits each paragraph of a list item as its own
+                    // paragraph, so each one is an entry here too.
+                    let numbered = *numbered;
+                    finish(current_entry.take());
+                    current_entry = Some((String::new(), numbered));
                 } else if let Some((entry, _)) = current_entry.as_mut() {
                     entry.push(' ');
                 }

@@ -436,7 +436,8 @@ fn reference_format_findings(
         Some(ReferenceStyle::AuthorYear) => references
             .iter()
             .position(|entry| entry.numbered || !REFERENCE_YEAR.is_match(&entry.text)),
-        Some(ReferenceStyle::Any) | None => (numeric > 0 && numeric < references.len())
+        None => None,
+        Some(ReferenceStyle::Any) => (numeric > 0 && numeric < references.len())
             .then(|| {
                 let first = references[0].numbered;
                 references.iter().position(|entry| entry.numbered != first)
@@ -576,6 +577,12 @@ pub fn lint_paper_material(
             } else {
                 "익명 심사 검사에서 저자 식별 정보를 찾았습니다. Markdown front matter 또는 원고 본문에서 작성자 정보를 지운 뒤 다시 검사하세요".to_owned()
             },
+        );
+    }
+    if blind_review_required && material.built_document {
+        add(
+            RULE_PAPER_BLIND_REVIEW_NAMES,
+            BLIND_REVIEW_NAMES_MESSAGE.to_owned(),
         );
     }
     if let (Some(limit), Some(pages)) = (profile.page_limit, material.page_count)
@@ -743,6 +750,8 @@ const RULE_PAPER_REQUIRED_BLOCK: &str = "paper/required-block";
 const RULE_PAPER_CAPTION_LANGUAGE: &str = "paper/caption-language";
 const RULE_PAPER_BLIND_REVIEW: &str = "paper/blind-review";
 const RULE_PAPER_PAGE_LIMIT: &str = "paper/page-limit";
+const RULE_PAPER_BLIND_REVIEW_NAMES: &str = "paper/blind-review-names-unchecked";
+const BLIND_REVIEW_NAMES_MESSAGE: &str = "빌드한 문서에는 저자 이름 목록이 없어 본문의 저자 이름은 검사하지 않았습니다. `ahwp paper anonymize --map <맵> --from <원고.md>`로 이름까지 검사하세요";
 const RULE_PAPER_CAPTION_PLACEMENT: &str = "paper/caption-placement";
 const RULE_PAPER_REFERENCE_FORMAT: &str = "paper/reference-format";
 const BLIND_REVIEW_BUILT_MESSAGE: &str = "익명 심사 검사에서 빌드한 문서에 저자 식별 정보를 찾았습니다. `ahwp paper anonymize --map <맵> -o <출력>`으로 익명 사본을 만든 뒤 다시 검사하세요";
@@ -1009,6 +1018,9 @@ impl Finding {
             }
             _ if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE => {
                 "A caption does not use the language required by the venue profile."
+            }
+            BLIND_REVIEW_NAMES_MESSAGE => {
+                "The built document carries no author-name list, so author names in the body were not checked. Run `ahwp paper anonymize --map <map> --from <manuscript.md>` to check them."
             }
             BLIND_REVIEW_BUILT_MESSAGE => {
                 "The blind-review scan found author-identifying content in the built document. Make an anonymized copy with `ahwp paper anonymize --map <map> -o <out>`, then lint it again."

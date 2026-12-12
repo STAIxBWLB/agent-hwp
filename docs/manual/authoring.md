@@ -101,12 +101,14 @@ when the selected variant requires that list; if both are required, both must sa
 range. A required `references` block is present when the body has emitted paragraph or list text
 under a Markdown `References` or `참고문헌` heading, including headings with a trailing
 `{#sec:...}` label; native table caption directives do not count as entries.
-`paper/reference-format` reads one entry per paragraph or list item under that heading (setext
-headings and soft-wrapped entries parse as one heading and one entry). With `doi_required` every
+`paper/reference-format` reads one entry per paragraph under that heading, counting each paragraph
+of a list item as its own entry because `paper build` emits it that way (setext headings and
+soft-wrapped entries parse as one heading and one entry). With `doi_required` every
 entry needs a DOI (a bare `10.x/y` counts, `DOI: unavailable` does not); with
 `korean_requires_english` an entry with Hangul also needs English fields (at least two consecutive
 Latin-script words); `style` `numeric` requires a `[1]`, `1.` or ordered-list label on every entry,
-`author_year` requires none and a year on each, and `any` rejects a list that mixes the two;
+`author_year` requires none and a year on each, and `any` rejects a list that mixes the two (an
+omitted `style` skips the style check);
 `max_count` caps the entry count. English caption profiles use `caption_en="..."` when it is
 present on a labeled caption; an empty caption fails the language check. Captions inside footnote
 definitions are ignored.
@@ -127,7 +129,10 @@ text ends in brackets without `caption_en` is judged on the bracket text
 never fails `--strict`; confirm the count in Hangul. `paper/blind-review` runs the `paper anonymize`
 scan (summary, history, identifying-role paragraphs) without consulting the stored preview image, so
 an unchanged Hangul preview alone is not a finding and `paper anonymize -o` output passes; summary
-fields inherited from the template, such as its last saver, are findings. The other paper-rule
+fields inherited from the template, such as its last saver, are findings. A built document carries
+no author-name list, so author names typed into the body are not checked there: the warning
+`paper/blind-review-names-unchecked` says so, and `paper anonymize --map <map> --from <manuscript.md>`
+checks them. Markdown lint does check those names. The other paper-rule
 violations are errors, and `--strict` exits 1 when an error is present. The three bundled profiles include public
 source URLs and read dates; they are examples, not claims about current venue policy.
 

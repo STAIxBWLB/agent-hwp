@@ -1896,13 +1896,13 @@ fn venue_built_blind_review_passes_only_after_anonymize() {
     let built = case.build(&manuscript, &case.map, "final");
     assert_eq!(
         venue_rules(&built, &profile, Some(&case.map)).0,
-        rules(&["paper/blind-review"])
+        rules(&["paper/blind-review", NAMES_UNCHECKED])
     );
 
     let anonymized = case.anonymize(&built);
     assert_eq!(
-        venue_rules(&anonymized, &profile, Some(&case.map)).0,
-        rules(&[])
+        venue_rules(&anonymized, &profile, Some(&case.map)),
+        (rules(&[NAMES_UNCHECKED]), Some(0))
     );
 
     // A plain scan of the anonymized copy still reports its stored preview image,
@@ -2109,11 +2109,103 @@ fn venue_built_review_copy_fails_blind_review_on_inherited_metadata() {
     let built = case.build(&manuscript, &case.map, "review");
     assert_eq!(
         venue_rules(&built, &profile, Some(&case.map)).0,
-        rules(&["paper/blind-review"])
+        rules(&["paper/blind-review", NAMES_UNCHECKED])
     );
     let anonymized = case.anonymize(&built);
     assert_eq!(
-        venue_rules(&anonymized, &profile, Some(&case.map)).0,
-        rules(&[])
+        venue_rules(&anonymized, &profile, Some(&case.map)),
+        (rules(&[NAMES_UNCHECKED]), Some(0))
+    );
+}
+
+/// Built-document blind review cannot see author names typed into the body.
+const NAMES_UNCHECKED: &str = "paper/blind-review-names-unchecked";
+
+#[test]
+fn venue_built_blind_review_warns_that_body_author_names_are_unchecked() {
+    let case = BuiltCase::new("venue-built-names");
+    let profile = case.profile("profile.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let manuscript = case.manuscript(
+        "paper.md",
+        &BUILT_MANUSCRIPT.replace("본문이다.", "가상저자 윤새벽이 쓴 본문이다."),
+    );
+    // Markdown knows the author names and finds the one in the body.
+    assert_eq!(
+        venue_rules(&manuscript, &profile, None).0,
+        rules(&["paper/blind-review"])
+    );
+    // `paper anonymize -o` without names leaves it; the built lint cannot see it
+    // and says so with a warning instead of a clean verdict.
+    let built = case.build(&manuscript, &case.map, "review");
+    let anonymized = case.anonymize(&built);
+    assert_eq!(
+        venue_rules(&anonymized, &profile, Some(&case.map)),
+        (rules(&[NAMES_UNCHECKED]), Some(0))
+    );
+}
+
+#[test]
+fn venue_list_item_paragraphs_are_separate_reference_entries() {
+    let case = BuiltCase::new("venue-built-list-entries");
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"] = serde_json::json!({"max_count": 1});
+    });
+    let references = "References\n==========\n\n1. Kim, A. Data study, 2025. 10.1234/abc\n\n   Second paragraph of the item. 10.1234/def\n";
+    let manuscript = case.manuscript(
+        "paper.md",
+        &format!(
+            "{}{references}",
+            BUILT_MANUSCRIPT.split("References\n").next().unwrap()
+        ),
+    );
+    let expected = rules(&["paper/reference-format"]);
+    assert_eq!(
+        venue_rules(&manuscript, &profile, None).0,
+        expected,
+        "Markdown"
+    );
+    let built = case.build(&manuscript, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        expected,
+        "built"
+    );
+}
+
+#[test]
+fn venue_reference_style_is_unchecked_when_the_profile_omits_it() {
+    let case = BuiltCase::new("venue-built-unset-style");
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"] = serde_json::json!({"max_count": 5});
+    });
+    let mixed = BUILT_MANUSCRIPT.replace("[1] A. Kim, Data study,", "Kim, A. (2025). Data study,");
+    let manuscript = case.manuscript("paper.md", &mixed);
+    assert_eq!(
+        venue_rules(&manuscript, &profile, None).0,
+        rules(&[]),
+        "Markdown"
+    );
+    let built = case.build(&manuscript, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&[]),
+        "built"
+    );
+
+    let any = case.profile("any.json", |profile| {
+        profile["reference_format"] = serde_json::json!({"style": "any"});
+    });
+    let expected = rules(&["paper/reference-format"]);
+    assert_eq!(
+        venue_rules(&manuscript, &any, None).0,
+        expected,
+        "Markdown any"
+    );
+    assert_eq!(
+        venue_rules(&built, &any, Some(&case.map)).0,
+        expected,
+        "built any"
     );
 }
