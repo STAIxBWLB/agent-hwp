@@ -350,7 +350,8 @@ and patches only the size and BinItem id.
 
 1. Extract the pixel size of each image in `bin_streams` (`image_pixel_size`: PNG IHDR, JPEG SOFn,
    GIF LSD, BMP BITMAPINFOHEADER).
-2. Assign a `storage_id` (from the existing max+1, reusing it for shared images), add
+2. Assign `storage_id` from one above the existing maximum, skipping any ID whose generated BIN
+   name is already held by a stream (case-insensitive); reuse IDs for shared images. Add
    `BinDataItem{attr:1 (embedded), storage_id, extension}`, and rename the stream to
    `BinData/BIN{s:04X}.{ext}`.
 3. **Synthesize the 40B gso object common properties** from the placement:

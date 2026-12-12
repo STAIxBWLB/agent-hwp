@@ -257,7 +257,7 @@ hwpx의 `<hp:pic>`은 `extras`가 빈 IR `Picture`로 읽힌다. hwp5는 그림�
 ### 흐름
 
 1. `bin_streams`의 각 이미지에서 픽셀 크기 추출(`image_pixel_size`: PNG IHDR / JPEG SOFn / GIF LSD / BMP BITMAPINFOHEADER).
-2. `storage_id` 부여(기존 max+1부터, 공유 이미지는 재사용), `BinDataItem{attr:1(임베딩), storage_id, extension}` 추가, 스트림 이름을 `BinData/BIN{s:04X}.{ext}`로 rename.
+2. 기존 최댓값 다음 ID부터 `storage_id`를 부여하되, 생성되는 BIN 이름이 이미 스트림에 있으면 대소문자 구분 없이 건너뛴다. 공유 이미지는 ID를 재사용한다. `BinDataItem{attr:1(임베딩), storage_id, extension}`를 추가하고 스트림 이름을 `BinData/BIN{s:04X}.{ext}`로 바꾼다.
 3. **gso 개체 공통 속성 40B**를 배치에서 합성:
 
 | 오프셋 | 크기 | 필드 |
