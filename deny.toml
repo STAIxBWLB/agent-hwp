@@ -15,11 +15,15 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-# Maintenance-risk exceptions accepted by the owner on 2026-11-08.
+# Exceptions accepted by the owner on the date in each entry.
 # Acceptance is the owner's decision, not an agent finding that vulnerabilities are unreachable.
 ignore = [
     { id = "RUSTSEC-2026-0206", reason = "Accepted by the owner 2026-11-08: rustybuzz has no patched maintained release. Replacing it with HarfRust changes shaping metrics and glyph/cluster mapping, so it is not a drop-in dependency fix. Remove when a validated shaping migration eliminates rustybuzz, or a maintained fixed release is adopted." },
     { id = "RUSTSEC-2026-0192", reason = "Accepted by the owner 2026-11-08: ttf-parser has no patched maintained release and is also retained through fontdb. A Skrifa migration changes font parsing/outline/advance APIs across rendering, so it is not a drop-in dependency fix. Remove when validated font parsing and fontdb migrations eliminate ttf-parser, or a maintained fixed release is adopted." },
+    { id = "RUSTSEC-2026-0194", reason = "Accepted by the owner 2026-12-13 (#838): quadratic time in the duplicate attribute check. quick-xml 0.38.4 comes only through hayagriva 0.10.1 and citationberg 0.7.0, whose newest releases still require it. hwp-convert passes it a fixed locale constant and a CSL style built from enums, booleans and one integer, never document, bibliography or profile text; the HWPX and other XML readers use quick-xml 0.42. Remove when a hayagriva/citationberg release uses quick-xml 0.41 or newer, or before any external CSL input reaches this parser." },
+    { id = "RUSTSEC-2026-0195", reason = "Accepted by the owner 2026-12-13 (#838): unbounded namespace allocation in NsReader. quick-xml 0.38.4 comes only through hayagriva 0.10.1 and citationberg 0.7.0, whose newest releases still require it. hwp-convert passes it a fixed locale constant and a CSL style built from enums, booleans and one integer, never document, bibliography or profile text; the HWPX and other XML readers use quick-xml 0.42. Remove when a hayagriva/citationberg release uses quick-xml 0.41 or newer, or before any external CSL input reaches this parser." },
+    { id = "RUSTSEC-2024-0436", reason = "Accepted by the owner 2026-12-13 (#838): paste 1.0.15 is unmaintained and has no fixed release. It is a build-time macro crate required by hayagriva 0.10.1 and biblatex 0.12.0. Remove when both publish releases without paste." },
+    { id = "RUSTSEC-2024-0449", reason = "Accepted by the owner 2026-12-13 (#838): unsafe-libyaml 0.2.11 is unmaintained and comes through serde_yaml 0.9.34, required by hayagriva 0.10.1. hwp-convert calls no hayagriva YAML function. Remove when a hayagriva release drops serde_yaml, or before any YAML input is passed to hayagriva." },
 ]
 
 [licenses]
