@@ -63,8 +63,9 @@ entries are omitted with a warning, and an undefined citation key stops the buil
 line. The optional report is `paper-build-report-v1` JSON.
 
 `--root` may be repeated for each allowed image directory. Relative image paths resolve from the
-manuscript directory. A path outside all roots, including an in-root symlink that points outside,
-fails before output is published. Without `--root`, the CLI keeps the default image-path behavior.
+manuscript directory, while relative `--root` paths resolve from the current working directory. A
+path outside all roots, including an in-root symlink that points outside, fails before output is
+published. Without `--root`, the CLI keeps the default image-path behavior.
 
 Dollar-delimited text remains literal unless `--math` is set. `--math latex` converts the supported
 LaTeX subset; `--math hwp` treats delimited text as Hancom equation script. Unsupported LaTeX
@@ -80,9 +81,11 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
   --variant review --strict
 ```
 
-Lint always runs the standard Markdown notation rules. With `--venue`, it adds checks for abstract
-length, English abstract word count, keyword count, required blocks, caption language and blind-review
-text. The standard structure rules also flag ASCII Roman-numeral headings such as `# I. Introduction`
+Lint always runs the standard Markdown notation rules. With `--venue`, it runs only the checks declared
+by that profile, which may include abstract length, English abstract word count, keyword count, required
+blocks, caption language and blind-review text. A clean report covers only declared checks; if the
+profile omits `caption_language` or `blind_review`, those conditions are not checked. The standard
+structure rules also flag ASCII Roman-numeral headings such as `# I. Introduction`
 and paragraph prefixes such as `(1)` or `가.` as errors. If the venue accepts Unicode/full-width Roman
 numerals, `# Ⅰ. 서론` avoids the heading finding. If the venue requires ASCII numerals, follow
 its rules and treat the standard-rule finding as a lint limitation; `--strict` can still exit 1 even

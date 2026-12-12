@@ -63,9 +63,11 @@ the review variant with strict mode before rendering:
 ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 ```
 
-Lint always runs the standard Markdown notation rules. With `--venue`, it also checks abstract
-length, English abstract word count, keyword count, required blocks, caption language and blind-review
-text. Standard structure rules flag ASCII Roman-numeral headings such as `# I. Introduction` and
+Lint always runs the standard Markdown notation rules. With `--venue`, it runs only checks declared by
+the profile, which may include abstract length, English abstract word count, keyword count, required
+blocks, caption language and blind-review text. A clean report covers only declared checks; if the
+profile omits `caption_language` or `blind_review`, those conditions are not checked. Standard structure
+rules flag ASCII Roman-numeral headings such as `# I. Introduction` and
 paragraph prefixes such as `(1)` or `가.` as errors. If the venue accepts Unicode/full-width Roman
 numerals, `# Ⅰ. 서론` avoids the heading finding. If the venue requires ASCII numerals, follow
 its rules and treat the standard-rule finding as a lint limitation; `--strict` can still exit 1 even
@@ -117,7 +119,9 @@ trying again.
 - Use `$...$` or `$$...$$` for equations and pass `--math latex` for the supported subset:
   fractions, roots, scripts, Greek letters, common operators, accents, matrices, cases and aligned
   equations. Use `--math hwp` only when the delimited source is already Hancom equation script.
-  Unsupported LaTeX commands fail with the command and source line.
+  Display equations in headings, list items and table cells stay inside their enclosing block. Math in
+  figure alt text remains literal caption text. Unsupported LaTeX commands fail with the command and
+  source line.
 - Write Pandoc citations as `[@key]`, groups as `[@key1; @key2]`, or narrative citations as
   `@key`. Pass the matching BibTeX or CSL-JSON file with `--bib`. Do not type reference numbers by
   hand; the builder assigns them from citation order. For a Korean narrative citation, separate a

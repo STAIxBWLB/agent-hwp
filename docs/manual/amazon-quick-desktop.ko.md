@@ -109,7 +109,7 @@ Markdown, JSON, 이미지, 템플릿을 교환 root로 복사한다. 모든 MCP 
 유효 프로필을 고르고, 그 안의 `skills\hwp\SKILL.md`만 쓴다. 공문서 및 학술 논문 안내 파일
 (`SKILL.ko.md`, `official-documents(.ko).md`, `academic-papers(.ko).md`, `references/`,
 `templates/`)은 Quick 경로에 설치되지
-**않으며**, 명령이 그 사실을 알리는 문구를 표시 언어와 무관하게 한국어로 출력한다. `ahwp.exe`를
+**않으며**, 명령이 그 사실을 표시 언어에 맞춰 한국어나 영어로 알린다. `ahwp.exe`를
 복사하거나 MCP 커넥터·에이전트를 만들거나 publish하지 않는다. export는 심볼릭 링크 대상을
 거부하고 발행이 실패하면 이전 트리를 복원하므로, 기존 스킬 디렉터리 위에 다시 설치해도 안전하다.
 
