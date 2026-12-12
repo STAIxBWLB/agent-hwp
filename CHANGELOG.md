@@ -52,6 +52,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `paper build` without `--bib` removes the template's sample reference list (the mapped reference
+  heading and entries) instead of shipping it with the manuscript. An unsafe mapped range (one
+  reference role only, no entry after the heading, a reference-style paragraph outside the range, a
+  section left empty, among others) is kept whole with a warning, a map without reference roles
+  changes nothing, and `--bib` output is unchanged
+  ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
 - Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
   follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as
   narrative citations. Numeric narrative markers escape their brackets so link-reference
