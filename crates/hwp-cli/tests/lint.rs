@@ -1716,6 +1716,23 @@ impl Drop for BuiltCase {
     }
 }
 
+fn profile_with_rule(
+    case: &BuiltCase,
+    name: &str,
+    rule: &str,
+    value: serde_json::Value,
+) -> PathBuf {
+    let mut profile = serde_json::json!({
+        "contract": "venue-profile-v1",
+        "id": "fixture",
+        "source": {"url": "https://example.org/rules", "read_date": "2026-12-12"}
+    });
+    profile[rule] = value;
+    let path = case.dir.join(name);
+    std::fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+    path
+}
+
 /// The `paper/*` rule ids a venue lint reports, with the exit code under `--strict`.
 fn venue_rules(
     input: &Path,
@@ -2114,6 +2131,165 @@ fn venue_built_caption_language_reads_same_line_english_alone() {
     assert_eq!(
         venue_rules(&built, &profile, Some(&same_line)).0,
         rules(&["paper/caption-language"])
+    );
+}
+
+#[test]
+fn venue_built_regression_strips_section_caption_labels() {
+    let case = BuiltCase::new("venue-built-section-caption-labels");
+    let map = case.map_with("section-labels.json", |map| {
+        map["caption_label"]["figure"] = serde_json::json!("그림 {section}-{n}");
+        map["caption_label"]["table"] = serde_json::json!("표 {section}-{n}");
+        map["number_by_section"] = serde_json::json!(false);
+    });
+    let profile = profile_with_rule(
+        &case,
+        "caption-language.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let manuscript = case.manuscript(
+        "paper.md",
+        r#"---
+title: Fixture
+title_en: Fixture
+abstract: 초록
+abstract_en: An English abstract.
+keywords: [하나, 둘]
+keywords_en: [one, two]
+---
+![Before figure](figure.png){#fig:before}
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+Table: Before table {#tbl:before}
+
+# Overview
+
+![After figure](figure.png){#fig:after}
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+Table: After table {#tbl:after}
+
+# References
+
+[1] A. Author, Reference title, 2025. 10.1234/example
+"#,
+    );
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, rules(&[]));
+    let built = case.build(&manuscript, &map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&map)).0,
+        rules(&[]),
+        "figure and table labels must strip with a numeric or empty section"
+    );
+}
+
+#[test]
+fn venue_built_regression_counts_tabs_in_english_abstract() {
+    let case = BuiltCase::new("venue-built-abstract-tabs");
+    let profile = profile_with_rule(
+        &case,
+        "abstract-words.json",
+        "abstract_en_words",
+        serde_json::json!({"unit": "words", "max": 2}),
+    );
+    let manuscript_text = BUILT_MANUSCRIPT.replace(
+        "abstract_en: We compare three observations in a fictional data set.",
+        r#"abstract_en: "one\ttwo\tthree""#,
+    );
+    let manuscript = case.manuscript("paper.md", &manuscript_text);
+    let expected = rules(&["paper/abstract-en-words"]);
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, expected);
+    let built = case.build(&manuscript, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        expected,
+        "tabs separate words in the built abstract, as in Markdown"
+    );
+}
+
+#[test]
+fn venue_built_regression_keeps_tab_after_numeric_reference_label() {
+    let case = BuiltCase::new("venue-built-reference-tab");
+    let profile = profile_with_rule(
+        &case,
+        "reference-format.json",
+        "reference_format",
+        serde_json::json!({"style": "numeric", "max_count": 2}),
+    );
+    let manuscript_text =
+        BUILT_MANUSCRIPT.replace("[1] A. Kim, Data study,", "[1]\tA. Kim, Data study,");
+    let manuscript = case.manuscript("paper.md", &manuscript_text);
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, rules(&[]));
+    let built = case.build(&manuscript, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&[]),
+        "the tab after a numeric label must remain whitespace in the built reference"
+    );
+}
+
+#[test]
+fn venue_built_regression_parses_nested_same_line_english_caption() {
+    let case = BuiltCase::new("venue-built-nested-caption-brackets");
+    let same_line = case.map_with("same-line.json", |map| {
+        map["caption_en_layout"] = serde_json::json!("same_line_brackets");
+    });
+    let profile = profile_with_rule(
+        &case,
+        "caption-language.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let manuscript = case.manuscript(
+        "paper.md",
+        &BUILT_MANUSCRIPT.replace(
+            "caption_en=\"Observation chart\"",
+            "caption_en=\"한국어 [English]\"",
+        ),
+    );
+    let expected = rules(&["paper/caption-language"]);
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, expected);
+    let built = case.build(&manuscript, &same_line, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&same_line)).0,
+        expected,
+        "nested brackets belong to the full English caption"
+    );
+}
+
+#[test]
+fn venue_built_regression_parses_nested_caption_with_empty_main_text() {
+    let case = BuiltCase::new("venue-built-empty-main-nested-caption");
+    let same_line = case.map_with("same-line.json", |map| {
+        map["caption_en_layout"] = serde_json::json!("same_line_brackets");
+    });
+    let profile = profile_with_rule(
+        &case,
+        "caption-language.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let manuscript_text = BUILT_MANUSCRIPT
+        .replace("![그림 설명](figure.png)", "![ ](figure.png)")
+        .replace(
+            "caption_en=\"Observation chart\"",
+            "caption_en=\"한국어 [English]\"",
+        );
+    let manuscript = case.manuscript("paper.md", &manuscript_text);
+    let expected = rules(&["paper/caption-language"]);
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, expected);
+    let built = case.build(&manuscript, &same_line, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&same_line)).0,
+        expected,
+        "the label-stripped bracket at index zero must be parsed as a whole"
     );
 }
 

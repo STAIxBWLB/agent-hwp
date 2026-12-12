@@ -17,7 +17,7 @@ use hwp_cli::paper_map::{CaptionEnglishLayout, PaperCaptionRole, PaperMap, Paper
 use hwp_convert::lint::{
     PaperCaption, PaperLintMaterial, PaperReference, VenueProfile, VenueVariant,
 };
-use hwp_model::{Caption, CaptionSide, Control, Document, HwpChar, Paragraph};
+use hwp_model::{Caption, CaptionSide, Control, Document, Paragraph};
 use regex::Regex;
 
 pub(crate) fn material_from_built(
@@ -66,7 +66,7 @@ fn material_from_document(
     let mut fields: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
-        let text = paragraph_text(paragraph);
+        let text = paragraph.own_text();
         let role = role_of(paragraph);
         let Some(role) = role else {
             continue;
@@ -158,7 +158,7 @@ pub(super) fn reference_entries_from_document(
     let mut in_bibliography = false;
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
-        let text = paragraph_text(paragraph);
+        let text = paragraph.own_text();
         let role = role_for(paragraph);
         let is_role_entry = role_entry_for(paragraph, role);
         if role == Some(PaperRole::ReferenceHeading) {
@@ -273,18 +273,6 @@ fn list_numbered(doc: &Document, paragraph: &Paragraph) -> bool {
         .is_some_and(|shape| shape.head_type() == 2)
 }
 
-fn paragraph_text(paragraph: &Paragraph) -> String {
-    paragraph
-        .chars
-        .iter()
-        .filter_map(|character| match character {
-            HwpChar::Text(character) => Some(*character),
-            HwpChar::CharCtrl(10) => Some('\n'),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Caption labels as `paper build` writes them, used to strip the label so only
 /// the caption text is judged.
 struct CaptionLabels {
@@ -296,7 +284,9 @@ impl CaptionLabels {
     fn new(map: &PaperMap) -> Self {
         let label = |role: PaperCaptionRole, default: &str| {
             let template = map.caption_label.get(&role).map_or(default, String::as_str);
-            let pattern = regex::escape(template).replace(r"\{n\}", r"[0-9]+(?:[.\-][0-9]+)*");
+            let pattern = regex::escape(template)
+                .replace(r"\{section\}", r"(?:[0-9]+(?:[.\-][0-9]+)*)?")
+                .replace(r"\{n\}", r"[0-9]+(?:[.\-][0-9]+)*");
             Regex::new(&format!(r"^\s*{pattern}\s*")).expect("escaped caption label")
         };
         Self {
@@ -343,7 +333,7 @@ fn collect_captions(
 
 /// The text the caption-language rule judges, matching the Markdown rule: the
 /// English caption alone when the profile asks for English and one was written
-/// (the next caption line, or the trailing `[...]` of a same-line layout);
+/// (the next caption line, or the final balanced `[...]` group of a same-line layout);
 /// otherwise the caption text without its label.
 fn caption_text(
     caption: &Caption,
@@ -351,7 +341,7 @@ fn caption_text(
     label: &Regex,
     language: Option<&str>,
 ) -> String {
-    let mut lines = caption.paragraphs.iter().map(paragraph_text);
+    let mut lines = caption.paragraphs.iter().map(Paragraph::own_text);
     let first = lines.next().unwrap_or_default();
     let first = label.replace(first.trim(), "").into_owned();
     let (main, english) = match layout {
@@ -363,18 +353,60 @@ fn caption_text(
                 .join(" ");
             (first, (!rest.is_empty()).then_some(rest))
         }
-        CaptionEnglishLayout::SameLineBrackets => match first.trim_end().strip_suffix(']') {
-            Some(head) if head.contains(" [") => {
-                let (main, english) = head.rsplit_once(" [").unwrap_or((head, ""));
-                (main.to_owned(), Some(english.to_owned()))
-            }
-            _ => (first, None),
+        CaptionEnglishLayout::SameLineBrackets => match trailing_bracket_group(&first) {
+            Some((main, english)) => (main.to_owned(), Some(english.to_owned())),
+            None => (first, None),
         },
     };
     match english.filter(|english| !english.trim().is_empty()) {
         Some(english) if language == Some("english") => english.trim().to_owned(),
         _ => main.trim().to_owned(),
     }
+}
+
+/// Split the final balanced square-bracket group when it follows a space or starts the text.
+/// Unbalanced brackets have no suffix interpretation, so the caller judges the full caption.
+fn trailing_bracket_group(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_end();
+    if !text.ends_with(']') {
+        return None;
+    }
+
+    let mut balance = 0usize;
+    for character in text.chars() {
+        match character {
+            '[' => balance += 1,
+            ']' => {
+                balance = balance.checked_sub(1)?;
+            }
+            _ => {}
+        }
+    }
+    if balance != 0 {
+        return None;
+    }
+
+    let mut depth = 0usize;
+    let mut opening = None;
+    for (index, character) in text.char_indices().rev() {
+        match character {
+            ']' => depth += 1,
+            '[' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    opening = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let opening = opening?;
+    let prefix = &text[..opening];
+    if !prefix.is_empty() && !prefix.chars().next_back().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    Some((prefix.trim_end(), &text[opening + 1..text.len() - 1]))
 }
 
 fn side_name(side: CaptionSide) -> &'static str {
@@ -412,6 +444,21 @@ mod tests {
             .map(HwpChar::Text)
             .chain(std::iter::once(HwpChar::CharCtrl(13)))
             .collect();
+    }
+
+    #[test]
+    fn trailing_bracket_group_requires_balanced_suffix() {
+        assert_eq!(
+            trailing_bracket_group("Caption [Korean [English]]"),
+            Some(("Caption", "Korean [English]"))
+        );
+        assert_eq!(
+            trailing_bracket_group("[Korean [English]]"),
+            Some(("", "Korean [English]"))
+        );
+        assert_eq!(trailing_bracket_group("Caption [English"), None);
+        assert_eq!(trailing_bracket_group("Caption English]"), None);
+        assert_eq!(trailing_bracket_group("Caption [English]]"), None);
     }
 
     #[test]
@@ -483,7 +530,7 @@ mod tests {
 
         let references = reference_entries_from_document(
             &doc,
-            |paragraph| match paragraph_text(paragraph).trim() {
+            |paragraph| match paragraph.own_text().trim() {
                 "References" => Some(PaperRole::ReferenceHeading),
                 "First reference" | "Stray reference after blank" => Some(PaperRole::Reference),
                 _ => None,

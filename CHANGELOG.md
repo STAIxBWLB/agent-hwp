@@ -75,6 +75,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   section left empty, among others) is kept whole with a warning, a map without reference roles
   changes nothing, and `--bib` output is unchanged
   ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+- Built-document venue lint expands `{section}` and `{n}` caption labels, keeps tabs as whitespace
+  when checking abstract word counts and numeric reference labels, and matches same-line captions
+  using the final balanced bracket group, including nested brackets. Unbalanced captions remain
+  whole ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
 - Undefined-key source lines count standalone CR as a line break without counting CRLF twice.
   CSL-JSON publisher numbers are kept as text, while publisher values without a string representation
   and invalid URLs return entry-specific errors ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
