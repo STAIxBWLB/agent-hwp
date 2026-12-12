@@ -430,6 +430,21 @@ fn ordinary_brackets_before_a_citation_group_do_not_invalidate_it() {
 }
 
 #[test]
+fn bracketed_email_remains_ordinary_text() {
+    let source = "[contact author@example.org]";
+    let resolved = resolve_citations(
+        source,
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    )
+    .expect("ordinary bracketed email text must not be rejected as a citation");
+
+    assert_eq!(resolved.markdown, source);
+    assert!(resolved.used_keys.is_empty());
+}
+
+#[test]
 fn escaped_opening_bracket_after_ordinary_bracket_keeps_narrative_citation() {
     let result = resolve_citations(
         r"[note] \[literal @en]",
@@ -877,6 +892,26 @@ fn invalid_csl_publisher_returns_entry_error() {
 }
 
 #[test]
+fn numeric_csl_publisher_returns_entry_error() {
+    let input = serde_json::json!([{
+        "id": "numeric-publisher",
+        "type": "book",
+        "title": "Title",
+        "publisher": 123
+    }])
+    .to_string();
+    let result = parse_bibliography(&input, BibliographyFormat::CslJson);
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::InvalidEntry { ref key, ref detail })
+                if key == "numeric-publisher" && detail.contains("publisher")
+        ),
+        "numeric CSL publisher metadata must return InvalidEntry: {result:?}"
+    );
+}
+
+#[test]
 fn invalid_csl_url_returns_entry_error() {
     let input = r#"[{"id":"bad-url","type":"webpage","title":"Title","URL":"not a URL"}]"#;
     let result = parse_bibliography(input, BibliographyFormat::CslJson);
@@ -887,6 +922,26 @@ fn invalid_csl_url_returns_entry_error() {
                 if key == "bad-url" && detail.contains("URL")
         ),
         "invalid CSL URL must return InvalidEntry instead of disappearing: {result:?}"
+    );
+}
+
+#[test]
+fn numeric_csl_url_returns_entry_error() {
+    let input = serde_json::json!([{
+        "id": "numeric-url",
+        "type": "webpage",
+        "title": "Title",
+        "URL": 123
+    }])
+    .to_string();
+    let result = parse_bibliography(&input, BibliographyFormat::CslJson);
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::InvalidEntry { ref key, ref detail })
+                if key == "numeric-url" && detail.contains("URL")
+        ),
+        "numeric CSL URL metadata must return InvalidEntry: {result:?}"
     );
 }
 

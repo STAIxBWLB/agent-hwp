@@ -907,7 +907,7 @@ fn csl_metadata_string(
     let Some(value) = item.0.get(field) else {
         return Ok(None);
     };
-    let Some(value) = value.to_str() else {
+    let CslJsonValue::String(value) = value else {
         return Err(BibliographyError::InvalidEntry {
             key: key.to_owned(),
             detail: format!("CSL-JSON field `{field}` must be a string"),
@@ -1515,9 +1515,8 @@ fn first_citation_key_in_rejected_group(
                             bytes[cursor - 2],
                             b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
                         );
-                    // Inside a rejected bracket group, Markdown delimiters can split the key
-                    // into a separate Text event, so it must still be recognized for refusal.
-                    (depth > 0 || suppressed_boundary)
+                    // Keep suppressed-author syntax recognizable when Markdown parsing splits it.
+                    suppressed_boundary
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
                 });
@@ -1621,40 +1620,44 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
 }
 
 fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
-    for delimiter in ["___", "__", "_", "~~"] {
-        let Some(opening_start) = start.checked_sub(delimiter.len()) else {
-            continue;
-        };
-        if text.get(opening_start..start) != Some(delimiter)
-            || is_backslash_escaped(text, opening_start)
-        {
-            continue;
-        }
+    let bytes = text.as_bytes();
+    let Some(&marker) = start
+        .checked_sub(1)
+        .and_then(|opening_end| bytes.get(opening_end))
+    else {
+        return false;
+    };
+    if !matches!(marker, b'_' | b'~') {
+        return false;
+    }
 
-        let marker = delimiter.as_bytes()[0];
-        if opening_start > 0 && text.as_bytes()[opening_start - 1] == marker {
-            continue;
-        }
-        if marker == b'_'
+    let mut opening_start = start - 1;
+    while opening_start > 0 && bytes[opening_start - 1] == marker {
+        opening_start -= 1;
+    }
+    let delimiter_len = start - opening_start;
+    if (marker == b'~' && delimiter_len != 2)
+        || is_backslash_escaped(text, opening_start)
+        || (marker == b'_'
             && text[..opening_start]
                 .chars()
                 .next_back()
-                .is_some_and(|character| character.is_alphanumeric() || character == '_')
-        {
-            continue;
-        }
-
-        let has_closing_delimiter = text[end..].match_indices(delimiter).any(|(relative, _)| {
-            let closing_start = end + relative;
-            let closing_end = closing_start + delimiter.len();
-            !is_backslash_escaped(text, closing_start)
-                && text.as_bytes().get(closing_end) != Some(&marker)
-        });
-        if has_closing_delimiter {
-            return true;
-        }
+                .is_some_and(|character| character.is_alphanumeric() || character == '_'))
+    {
+        return false;
     }
-    false
+
+    let delimiter = &text[opening_start..start];
+    text[end..].match_indices(delimiter).any(|(relative, _)| {
+        let closing_start = end + relative;
+        let closing_end = closing_start + delimiter_len;
+        !is_backslash_escaped(text, closing_start)
+            && closing_start
+                .checked_sub(1)
+                .and_then(|index| bytes.get(index))
+                != Some(&marker)
+            && bytes.get(closing_end) != Some(&marker)
+    })
 }
 
 fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {

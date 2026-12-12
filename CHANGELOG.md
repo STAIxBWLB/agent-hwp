@@ -53,8 +53,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Fixed**
 
 - Bibliography citation refusal now catches keys inside rejected bracket groups even when
-  Markdown emphasis splits their text events. Undefined-key source lines count standalone CR as a
-  line break without counting CRLF twice. Invalid CSL-JSON publisher and URL values now return
+  Markdown emphasis splits their text events, while leaving ordinary bracketed text such as email
+  addresses unchanged. Undefined-key source lines count standalone CR as a line break without
+  counting CRLF twice. Invalid CSL-JSON publisher and URL values now return
   entry-specific errors instead of being silently dropped
   ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
 - Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
