@@ -44,6 +44,9 @@ pub fn validate_json(path: &Path) -> Value {
                     errors.extend(hwp5::structure_check::unterminated_paragraph_error(
                         &hwp5::structure_check::unterminated_paragraphs(&r.document),
                     ));
+                    // #830: captioned HWP5 objects need both the common-header caption bit and
+                    // the last caption paragraph flag for Hancom to open them.
+                    errors.extend(hwp5::structure_check::caption_flag_errors(&r.document));
                 }
                 Err(e) => errors.push(format!("파싱 실패: {e}")),
             }

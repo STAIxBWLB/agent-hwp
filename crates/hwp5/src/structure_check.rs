@@ -231,6 +231,96 @@ pub fn unterminated_paragraph_error(places: &[String]) -> Option<String> {
     ))
 }
 
+/// Finds captioned HWP5 objects missing the common-object caption bit or the final caption
+/// paragraph flag. The HWP5 reader keeps both values in the semantic IR, including nested lists.
+pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
+    use hwp_model::{Caption, Control, Paragraph};
+
+    const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
+
+    fn check_caption(
+        common_data: &[u8],
+        caption: &Caption,
+        object: &str,
+        location: &str,
+        out: &mut Vec<String>,
+    ) {
+        let attr = common_data
+            .get(..4)
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes)
+            .unwrap_or(0);
+        if attr & CAPTION_OBJECT_BIT == 0 {
+            out.push(format!(
+                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정)"
+            ));
+        }
+        if let Some((index, last)) = caption.paragraphs.iter().enumerate().last()
+            && last.header.chars_flags & 0x80 == 0
+        {
+            out.push(format!(
+                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정)"
+            ));
+        }
+    }
+
+    fn visit(
+        paragraphs: &[Paragraph],
+        section: usize,
+        path: &mut Vec<String>,
+        out: &mut Vec<String>,
+    ) {
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            let location = paragraph_where(section, path, index);
+            for control in &paragraph.controls {
+                match control {
+                    Control::Table(table) => {
+                        if let Some(caption) = &table.caption {
+                            check_caption(&table.common_data, caption, "표", &location, out);
+                            path.push(format!("문단 {index} 표 캡션"));
+                            visit(&caption.paragraphs, section, path, out);
+                            path.pop();
+                        }
+                        for (cell_index, cell) in table.cells.iter().enumerate() {
+                            path.push(format!("문단 {index} 표 셀 {cell_index}"));
+                            visit(&cell.paragraphs, section, path, out);
+                            path.pop();
+                        }
+                    }
+                    Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            check_caption(&picture.common_data, caption, "그림", &location, out);
+                            path.push(format!("문단 {index} 그림 캡션"));
+                            visit(&caption.paragraphs, section, path, out);
+                            path.pop();
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        if let Some(caption) = &generic.caption {
+                            check_caption(&generic.data, caption, "개체", &location, out);
+                            path.push(format!("문단 {index} 개체 캡션"));
+                            visit(&caption.paragraphs, section, path, out);
+                            path.pop();
+                        }
+                        for (list_index, list) in generic.paragraph_lists.iter().enumerate() {
+                            path.push(format!("문단 {index} 개체 목록 {list_index}"));
+                            visit(&list.paragraphs, section, path, out);
+                            path.pop();
+                        }
+                    }
+                    Control::SectionDef(_) => {}
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (section, body) in doc.sections.iter().enumerate() {
+        visit(&body.paragraphs, section, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
 /// Counts CTRL_DATA nodes that are not the first child of a CTRL_HEADER.
 fn count_detached(nodes: &[RecordNode], parent_is_control: bool, count: &mut usize) {
     for (index, node) in nodes.iter().enumerate() {
