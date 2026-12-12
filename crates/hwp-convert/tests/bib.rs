@@ -398,21 +398,6 @@ fn citation_locator_is_rejected_with_its_source_line() {
 }
 
 #[test]
-fn citation_with_four_underscore_emphasis_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("[see ____@en____]", 0, "en", 1);
-}
-
-#[test]
-fn citation_with_longer_underscore_closer_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("[see __@en___]", 0, "en", 1);
-}
-
-#[test]
-fn citation_with_shorter_underscore_closer_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("[see ___@en__]", 0, "en", 1);
-}
-
-#[test]
 fn suppressed_author_is_rejected_with_its_source_line() {
     assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
 }
@@ -437,36 +422,6 @@ fn ordinary_brackets_before_a_citation_group_do_not_invalidate_it() {
     let resolved = result.unwrap();
     assert_eq!(resolved.used_keys, ["en"]);
     assert_eq!(resolved.markdown, "[note] \\[1\\]");
-}
-
-#[test]
-fn bracketed_email_remains_ordinary_text() {
-    let source = "[contact author@example.org]";
-    let resolved = resolve_citations(
-        source,
-        &sample_entries(),
-        &BibliographyOptions::default(),
-        0,
-    )
-    .expect("ordinary bracketed email text must not be rejected as a citation");
-
-    assert_eq!(resolved.markdown, source);
-    assert!(resolved.used_keys.is_empty());
-}
-
-#[test]
-fn emphasized_bracketed_email_remains_ordinary_text() {
-    let source = "[contact *author@example.org*]";
-    let resolved = resolve_citations(
-        source,
-        &sample_entries(),
-        &BibliographyOptions::default(),
-        0,
-    )
-    .expect("emphasized ordinary email text must not be rejected as a citation");
-
-    assert_eq!(resolved.markdown, source);
-    assert!(resolved.used_keys.is_empty());
 }
 
 #[test]

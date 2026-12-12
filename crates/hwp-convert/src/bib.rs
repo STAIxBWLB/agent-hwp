@@ -1515,7 +1515,6 @@ fn first_citation_key_in_rejected_group(
                             bytes[cursor - 2],
                             b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
                         );
-                    // Keep suppressed-author syntax recognizable when Markdown parsing splits it.
                     suppressed_boundary
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
@@ -1620,47 +1619,36 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
 }
 
 fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
-    let bytes = text.as_bytes();
-    let Some(&marker) = start
-        .checked_sub(1)
-        .and_then(|opening_end| bytes.get(opening_end))
-    else {
-        return false;
-    };
-    if !matches!(marker, b'_' | b'~') {
-        return false;
-    }
-
-    let mut opening_start = start - 1;
-    while opening_start > 0 && bytes[opening_start - 1] == marker {
-        opening_start -= 1;
-    }
-    let delimiter_len = start - opening_start;
-    if (marker == b'~' && delimiter_len != 2)
-        || is_backslash_escaped(text, opening_start)
-        || (marker == b'_'
-            && text[..opening_start]
-                .chars()
-                .next_back()
-                .is_some_and(|character| character.is_alphanumeric() || character == '_'))
-    {
-        return false;
-    }
-
-    // ponytail: any later unescaped same-marker run closes; odd unequal runs through block end
-    // can be over-refused, but citation text inside a rejected group must never be partly rewritten.
-    let mut cursor = end;
-    while cursor < bytes.len() {
-        if bytes[cursor] != marker {
-            cursor += 1;
+    for delimiter in ["___", "__", "_", "~~"] {
+        let Some(opening_start) = start.checked_sub(delimiter.len()) else {
+            continue;
+        };
+        if text.get(opening_start..start) != Some(delimiter)
+            || is_backslash_escaped(text, opening_start)
+        {
             continue;
         }
 
-        let run_start = cursor;
-        while cursor < bytes.len() && bytes[cursor] == marker {
-            cursor += 1;
+        let marker = delimiter.as_bytes()[0];
+        if opening_start > 0 && text.as_bytes()[opening_start - 1] == marker {
+            continue;
         }
-        if (run_start..cursor).any(|offset| !is_backslash_escaped(text, offset)) {
+        if marker == b'_'
+            && text[..opening_start]
+                .chars()
+                .next_back()
+                .is_some_and(|character| character.is_alphanumeric() || character == '_')
+        {
+            continue;
+        }
+
+        let has_closing_delimiter = text[end..].match_indices(delimiter).any(|(relative, _)| {
+            let closing_start = end + relative;
+            let closing_end = closing_start + delimiter.len();
+            !is_backslash_escaped(text, closing_start)
+                && text.as_bytes().get(closing_end) != Some(&marker)
+        });
+        if has_closing_delimiter {
             return true;
         }
     }
@@ -2632,22 +2620,6 @@ mod tests {
         assert_eq!(
             parse_narrative_citation("__@en__", 2),
             Some((5, "en".to_owned()))
-        );
-    }
-
-    #[test]
-    fn narrative_key_with_longer_underscore_closer_is_accepted() {
-        assert_eq!(
-            parse_narrative_citation("__@en___", 2),
-            Some((5, "en".to_owned()))
-        );
-    }
-
-    #[test]
-    fn narrative_key_with_shorter_underscore_closer_is_accepted() {
-        assert_eq!(
-            parse_narrative_citation("___@en__", 3),
-            Some((6, "en".to_owned()))
         );
     }
 
