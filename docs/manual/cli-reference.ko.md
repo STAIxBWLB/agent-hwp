@@ -546,12 +546,13 @@ ahwp redact report.hwpx -o redacted.hwpx
 | `--strict` |  |  | 오류 심각도 지적이 있으면 종료 코드 1 (기본: 항상 종료 코드 0) |
 | `--venue` | `<profile.json>` |  | venue-profile-v1 JSON 규칙 프로필 |
 | `--variant` | `review` \| `final` | `review` | 심사본 또는 최종본 규칙을 선택 (기본: review) [가능한 값: review, final] [기본값: review] |
+| `--map` | `<paper-map.json>` |  | 문서를 빌드할 때 쓴 논문 맵(paper-map-v1). .hwp/.hwpx에 --venue를 쓸 때 필수 |
 
 **예시**
 
 ```sh
-ahwp lint report.hwp --strict
 ahwp lint paper.md --venue profile.json --strict
+ahwp lint built.hwp --venue profile.json --map paper-map.json --strict
 ```
 
 ## `ahwp certify`
