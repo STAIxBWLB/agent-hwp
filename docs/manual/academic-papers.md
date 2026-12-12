@@ -83,8 +83,8 @@ commands stop the build with the command and source line.
 
 ### Lint the Markdown source
 
-Venue lint reads Markdown, not a built HWP file. Choose the same variant as the planned build and
-use `--strict` so an error-severity finding exits 1:
+Venue lint reads the Markdown source and, with `--map`, the built HWP. Choose the same variant as the
+planned build and use `--strict` so an error-severity finding exits 1:
 
 ```sh
 ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
@@ -93,22 +93,33 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
 
 Lint always runs the standard Markdown notation rules. With `--venue`, it runs only the checks declared
 by that profile, which may include abstract length, English abstract word count, keyword count, required
-blocks, caption language and blind-review text. A clean report covers only declared checks; if the
+blocks, caption language, blind-review text and reference format. A clean report covers only declared checks; if the
 profile omits `caption_language` or `blind_review`, those conditions are not checked. The standard
 structure rules also flag ASCII Roman-numeral headings such as `# I. Introduction`
 and paragraph prefixes such as `(1)` or `가.` as errors. If the venue accepts Unicode/full-width Roman
 numerals, `# Ⅰ. 서론` avoids the heading finding. If the venue requires ASCII numerals, follow
 its rules and treat the standard-rule finding as a lint limitation; `--strict` can still exit 1 even
-when the venue checks pass. The venue profile can contain other data, but lint does not
-enforce every possible policy field, such as all page or reference-format rules. Inspect findings and
+when the venue checks pass. Lint does not
+enforce venue policies beyond the fields the profile declares. Inspect findings and
 compare the profile source URL and read date with the current venue rules. Without `--venue`,
 `ahwp lint --strict` runs only the standard rules and does not establish venue compliance.
 
-The required `references` block rule only sees Markdown text under a `References` or `참고문헌`
-heading. Lint does not receive the bibliography passed to `paper build --bib`, so generated
-references do not satisfy that rule by themselves. When a profile requires this block, strict lint
-can fail even though the build wrote a list; review the generated list against the venue instructions
-separately and do not claim lint validated it.
+On Markdown, the required `references` block rule only sees text under a `References` or
+`참고문헌` heading and does not receive the bibliography passed to `paper build --bib`.
+
+Lint the built copy too, with the map it was built from. On a built `.hwp`/`.hwpx` the venue rules
+also check page limit (a layout estimate, reported as a warning), caption placement, and the
+reference list `paper build` wrote, including a `--bib` list. `paper/reference-format` checks DOI,
+English fields of Korean entries, numeric or author-year style and entry count on both inputs.
+Blind review on a built copy passes only for `paper anonymize -o` output:
+
+```sh
+ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
+```
+
+Without `--bib`, `paper build` removes the template's sample reference list when its mapped range is
+safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
+list.
 
 ### Render and inspect the pages
 

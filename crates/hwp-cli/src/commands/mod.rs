@@ -13,6 +13,7 @@ pub mod fill;
 pub mod grep;
 pub mod info;
 pub mod lint;
+pub(crate) mod lint_built;
 pub mod mcp;
 pub mod merge;
 pub mod new;

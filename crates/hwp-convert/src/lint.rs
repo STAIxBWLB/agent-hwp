@@ -337,11 +337,125 @@ pub struct PaperLintMaterial {
     pub keywords_en: Vec<String>,
     pub captions: Vec<PaperCaption>,
     pub blind_review_issue: bool,
+    /// Reference entries in emitted order. Empty when the input has none.
+    pub references: Vec<PaperReference>,
+    /// Layout-pass page count of a built document. Markdown input has none.
+    pub page_count: Option<usize>,
+    /// The facts were read from a built `.hwp`/`.hwpx`, not from Markdown source.
+    pub built_document: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaperCaption {
     pub text: String,
+    /// `figure` or `table`; `None` when the source does not say.
+    pub kind: Option<&'static str>,
+    /// Caption side as written into the built document (`top`, `bottom`, `left`,
+    /// `right`). Markdown source carries no placement, so it is `None` there.
+    pub placement: Option<&'static str>,
+}
+
+/// One reference entry. `numbered` is true when the entry carries a numeric
+/// label, either typed (`[1]`, `1.`) or supplied by list numbering.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaperReference {
+    pub text: String,
+    pub numbered: bool,
+}
+
+/// A DOI: `10.` registrant prefix, `/`, suffix. A bare DOI counts; a resolver URL
+/// or `doi:` prefix contains one too.
+static REFERENCE_DOI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^0-9A-Za-z.])10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap());
+/// A typed numeric reference label at the entry start: `[1]`, `1.`, `1)`.
+static REFERENCE_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(?:\[[0-9]{1,4}\]|[0-9]{1,4}[.)])\s").unwrap());
+/// An author-year marker: a four-digit year, optionally with a letter suffix. The
+/// boundaries are explicit because `\b` does not separate a digit from Hangul
+/// (`2020년`).
+static REFERENCE_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^0-9A-Za-z])(?:1[5-9]|20)[0-9]{2}[a-z]?(?:[^0-9A-Za-z]|$)").unwrap()
+});
+/// DOI and URL text, label included (`DOI: https://…`, `doi:10.…`, `DOI: unavailable`),
+/// removed before looking for the English fields of a Korean entry.
+static REFERENCE_LOCATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bdoi\b\s*:?\s*\S*|https?://\S+|www\.\S+|10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap()
+});
+/// Two consecutive Latin-script words: the English fields of a Korean entry.
+static REFERENCE_ENGLISH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z'’-]+[ ,:]+[A-Za-z][A-Za-z'’-]+").unwrap());
+
+impl PaperReference {
+    /// Build an entry, detecting a typed numeric label.
+    pub fn new(text: impl Into<String>, list_numbered: bool) -> Self {
+        let text = text.into();
+        let numbered = list_numbered || REFERENCE_NUMBER.is_match(&text);
+        Self { text, numbered }
+    }
+}
+
+/// Per-check reference-format verdicts, each the 1-based index of the first
+/// offending entry.
+fn reference_format_findings(
+    format: &ReferenceFormat,
+    references: &[PaperReference],
+) -> Vec<String> {
+    let mut messages = Vec::new();
+    if let Some(max) = format.max_count
+        && references.len() > max
+    {
+        messages.push(format!(
+            "참고문헌 항목 수 {}개가 프로필 최대 {max}개를 넘습니다. 항목을 줄이거나 `reference_format.max_count` 설정을 확인한 뒤 다시 검사하세요",
+            references.len()
+        ));
+    }
+    if format.doi_required == Some(true)
+        && let Some(index) = references
+            .iter()
+            .position(|entry| !REFERENCE_DOI.is_match(&entry.text))
+    {
+        messages.push(format!(
+            "참고문헌 {}번째 항목에 DOI가 없습니다. `10.`으로 시작하는 DOI를 적거나 `reference_format.doi_required` 설정을 확인한 뒤 다시 검사하세요",
+            index + 1
+        ));
+    }
+    if format.korean_requires_english == Some(true)
+        && let Some(index) = references.iter().position(|entry| {
+            contains_hangul(&entry.text)
+                && !REFERENCE_ENGLISH.is_match(&REFERENCE_LOCATOR.replace_all(&entry.text, " "))
+        })
+    {
+        messages.push(format!(
+            "참고문헌 {}번째 항목은 한국어 문헌이지만 영문 표기가 없습니다. 영문 저자·제목을 병기하거나 `reference_format.korean_requires_english` 설정을 확인한 뒤 다시 검사하세요",
+            index + 1
+        ));
+    }
+    let numeric = references.iter().filter(|entry| entry.numbered).count();
+    let style_violation = match format.style {
+        Some(ReferenceStyle::Numeric) => references.iter().position(|entry| !entry.numbered),
+        Some(ReferenceStyle::AuthorYear) => references
+            .iter()
+            .position(|entry| entry.numbered || !REFERENCE_YEAR.is_match(&entry.text)),
+        None => None,
+        Some(ReferenceStyle::Any) => (numeric > 0 && numeric < references.len())
+            .then(|| {
+                let first = references[0].numbered;
+                references.iter().position(|entry| entry.numbered != first)
+            })
+            .flatten(),
+    };
+    if let Some(index) = style_violation {
+        let style = match format.style {
+            Some(ReferenceStyle::Numeric) => "번호식(numeric)",
+            Some(ReferenceStyle::AuthorYear) => "저자-연도식(author_year)",
+            Some(ReferenceStyle::Any) | None => "한 가지 방식",
+        };
+        messages.push(format!(
+            "참고문헌 {}번째 항목이 {style} 표기와 맞지 않습니다. 번호식과 저자-연도식을 섞지 말고 `reference_format.style` 설정을 확인한 뒤 다시 검사하세요",
+            index + 1
+        ));
+    }
+    messages
 }
 
 /// Apply the in-scope paper rules to facts extracted from a Markdown manuscript.
@@ -458,8 +572,52 @@ pub fn lint_paper_material(
     if blind_review_required && material.blind_review_issue {
         add(
             RULE_PAPER_BLIND_REVIEW,
-            "익명 심사 검사에서 저자 식별 정보를 찾았습니다. Markdown front matter 또는 원고 본문에서 작성자 정보를 지운 뒤 다시 검사하세요".to_owned(),
+            if material.built_document {
+                BLIND_REVIEW_BUILT_MESSAGE.to_owned()
+            } else {
+                "익명 심사 검사에서 저자 식별 정보를 찾았습니다. Markdown front matter 또는 원고 본문에서 작성자 정보를 지운 뒤 다시 검사하세요".to_owned()
+            },
         );
+    }
+    if blind_review_required && material.built_document {
+        add(
+            RULE_PAPER_BLIND_REVIEW_NAMES,
+            BLIND_REVIEW_NAMES_MESSAGE.to_owned(),
+        );
+    }
+    if let (Some(limit), Some(pages)) = (profile.page_limit, material.page_count)
+        && pages > limit
+    {
+        add(
+            RULE_PAPER_PAGE_LIMIT,
+            format!(
+                "조판 추정 쪽수 {pages}쪽이 프로필 최대 {limit}쪽을 넘습니다. 추정값이므로 한컴에서 쪽수를 확인하고, 분량을 줄이거나 `page_limit` 설정을 확인한 뒤 다시 검사하세요"
+            ),
+        );
+    }
+    if let Some(placement) = &profile.caption_placement {
+        let mismatch = material.captions.iter().find_map(|caption| {
+            let expected = match caption.kind? {
+                "figure" => placement.figure.as_deref()?,
+                "table" => placement.table.as_deref()?,
+                _ => return None,
+            };
+            let actual = caption.placement?;
+            (actual != expected).then_some((caption.kind?, expected, actual))
+        });
+        if let Some((kind, expected, actual)) = mismatch {
+            add(
+                RULE_PAPER_CAPTION_PLACEMENT,
+                format!(
+                    "{kind} 캡션이 {actual}에 있지만 프로필은 {expected}를 요구합니다. 논문 맵의 `caption_placement`를 고쳐 다시 빌드하거나 프로필 설정을 확인한 뒤 다시 검사하세요"
+                ),
+            );
+        }
+    }
+    if let Some(format) = &profile.reference_format {
+        for message in reference_format_findings(format, &material.references) {
+            add(RULE_PAPER_REFERENCE_FORMAT, message);
+        }
     }
     findings
 }
@@ -510,7 +668,8 @@ fn count_text(text: &str, unit: CountUnit, item_count: Option<usize>) -> usize {
     }
 }
 
-fn split_keywords(text: &str) -> Vec<&str> {
+/// Split a keyword field on commas, semicolons, middle dots, pipes and line breaks.
+pub fn split_keywords(text: &str) -> Vec<&str> {
     text.split([',', ';', '·', '|', '\n'])
         .map(str::trim)
         .filter(|item| !item.is_empty())
@@ -591,6 +750,12 @@ const RULE_PAPER_KEYWORD_COUNT: &str = "paper/keyword-count";
 const RULE_PAPER_REQUIRED_BLOCK: &str = "paper/required-block";
 const RULE_PAPER_CAPTION_LANGUAGE: &str = "paper/caption-language";
 const RULE_PAPER_BLIND_REVIEW: &str = "paper/blind-review";
+const RULE_PAPER_PAGE_LIMIT: &str = "paper/page-limit";
+const RULE_PAPER_BLIND_REVIEW_NAMES: &str = "paper/blind-review-names-unchecked";
+const BLIND_REVIEW_NAMES_MESSAGE: &str = "빌드한 문서에는 저자 이름 목록이 없어 본문의 저자 이름은 검사하지 않았습니다. `ahwp paper anonymize --map <맵> --from <원고.md>`로 이름까지 검사하세요";
+const RULE_PAPER_CAPTION_PLACEMENT: &str = "paper/caption-placement";
+const RULE_PAPER_REFERENCE_FORMAT: &str = "paper/reference-format";
+const BLIND_REVIEW_BUILT_MESSAGE: &str = "익명 심사 검사에서 빌드한 문서에 저자 식별 정보를 찾았습니다. `ahwp paper anonymize --map <맵> -o <출력>`으로 익명 사본을 만든 뒤 다시 검사하세요";
 
 /// D-05 severity split: exactly the two structure rules are error-severity;
 /// every notation rule and ai-style-marks is a warning.
@@ -603,7 +768,9 @@ fn severity_of(rule_id: &str) -> Severity {
         | RULE_PAPER_KEYWORD_COUNT
         | RULE_PAPER_REQUIRED_BLOCK
         | RULE_PAPER_CAPTION_LANGUAGE
-        | RULE_PAPER_BLIND_REVIEW => Severity::Error,
+        | RULE_PAPER_BLIND_REVIEW
+        | RULE_PAPER_CAPTION_PLACEMENT
+        | RULE_PAPER_REFERENCE_FORMAT => Severity::Error,
         _ => Severity::Warning,
     }
 }
@@ -766,6 +933,42 @@ impl Finding {
                 "A caption does not use the required {language} language. Translate the caption or review the caption_language setting, then lint again."
             );
         }
+        if self.rule_id == RULE_PAPER_PAGE_LIMIT
+            && let Some(pages) = message_count(&self.message, "조판 추정 쪽수 ")
+            && let Some(limit) = message_count(&self.message, "프로필 최대 ")
+        {
+            return format!(
+                "The layout pass estimates {pages} pages; the profile allows at most {limit}. The count is an estimate, so confirm it in Hangul, then shorten the paper or review `page_limit` and lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_CAPTION_PLACEMENT
+            && let Some((kind, rest)) = self.message.split_once(" 캡션이 ")
+            && let Some((actual, rest)) = rest.split_once("에 있지만 프로필은 ")
+            && let Some((expected, _)) = rest.split_once("를 요구합니다")
+        {
+            return format!(
+                "A {kind} caption is placed at the {actual}; the profile requires the {expected}. Fix `caption_placement` in the paper map and rebuild, or review the profile, then lint again."
+            );
+        }
+        if self.rule_id == RULE_PAPER_REFERENCE_FORMAT {
+            if let Some(count) = message_count(&self.message, "참고문헌 항목 수 ")
+                && let Some(max) = message_count(&self.message, "프로필 최대 ")
+            {
+                return format!(
+                    "The reference list has {count} entries; the profile allows at most {max}. Remove entries or review `reference_format.max_count`, then lint again."
+                );
+            }
+            if let Some(index) = message_count(&self.message, "참고문헌 ") {
+                let detail = if self.message.contains("DOI가 없습니다") {
+                    "has no DOI. Add a DOI starting with `10.` or review `reference_format.doi_required`"
+                } else if self.message.contains("영문 표기가 없습니다") {
+                    "is a Korean entry without English fields. Add the English author and title or review `reference_format.korean_requires_english`"
+                } else {
+                    "does not match the required citation style. Do not mix numeric and author-year entries, and review `reference_format.style`"
+                };
+                return format!("Reference entry {index} {detail}, then lint again.");
+            }
+        }
         if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE {
             return "A caption does not use the language required by the venue profile. Translate the caption or review `caption_language`, then lint again.".to_owned();
         }
@@ -816,6 +1019,21 @@ impl Finding {
             }
             _ if self.rule_id == RULE_PAPER_CAPTION_LANGUAGE => {
                 "A caption does not use the language required by the venue profile."
+            }
+            BLIND_REVIEW_NAMES_MESSAGE => {
+                "The built document carries no author-name list, so author names in the body were not checked. Run `ahwp paper anonymize --map <map> --from <manuscript.md>` to check them."
+            }
+            BLIND_REVIEW_BUILT_MESSAGE => {
+                "The blind-review scan found author-identifying content in the built document. Make an anonymized copy with `ahwp paper anonymize --map <map> -o <out>`, then lint it again."
+            }
+            _ if self.rule_id == RULE_PAPER_PAGE_LIMIT => {
+                "The estimated page count exceeds the venue profile limit."
+            }
+            _ if self.rule_id == RULE_PAPER_CAPTION_PLACEMENT => {
+                "A caption is not on the side the venue profile requires."
+            }
+            _ if self.rule_id == RULE_PAPER_REFERENCE_FORMAT => {
+                "A reference entry does not follow the venue profile's reference format."
             }
             _ if self.rule_id == RULE_PAPER_BLIND_REVIEW => {
                 "The blind-review scan found author-identifying text in the Markdown manuscript. Remove it from the front matter or body, then lint again."
@@ -2154,12 +2372,25 @@ mod tests {
             captions: vec![
                 PaperCaption {
                     text: "English figure caption".to_owned(),
+                    kind: Some("figure"),
+                    placement: Some("bottom"),
                 },
                 PaperCaption {
                     text: "English table caption".to_owned(),
+                    kind: Some("table"),
+                    placement: Some("top"),
                 },
             ],
             blind_review_issue: false,
+            references: vec![
+                PaperReference::new("[1] A. Kim, Data study, 2025. doi:10.1234/abc", false),
+                PaperReference::new(
+                    "[2] 김가상, 자료 연구 (Kim, Data research), 2024. 10.5555/xyz",
+                    false,
+                ),
+            ],
+            page_count: Some(2),
+            built_document: false,
         }
     }
 
@@ -2173,7 +2404,34 @@ mod tests {
         );
 
         type RuleFixture = (&'static str, fn(&mut PaperLintMaterial));
-        let cases: [RuleFixture; 6] = [
+        let cases: [RuleFixture; 13] = [
+            (RULE_PAPER_PAGE_LIMIT, |material| {
+                material.page_count = Some(3)
+            }),
+            (RULE_PAPER_CAPTION_PLACEMENT, |material| {
+                material.captions[1].placement = Some("bottom")
+            }),
+            (RULE_PAPER_REFERENCE_FORMAT, |material| {
+                material.references[0] =
+                    PaperReference::new("[1] A. Kim, Data study, 2025. DOI: unavailable", false)
+            }),
+            (RULE_PAPER_REFERENCE_FORMAT, |material| {
+                material.references[1] =
+                    PaperReference::new("[2] 김가상, 자료 연구, 2024. 10.5555/xyz", false)
+            }),
+            (RULE_PAPER_REFERENCE_FORMAT, |material| {
+                material.references[1] =
+                    PaperReference::new("Kim, A. (2024). Data research. 10.5555/xyz", false)
+            }),
+            (RULE_PAPER_REFERENCE_FORMAT, |material| {
+                material.references.push(PaperReference::new(
+                    "[3] B. Lee, Third, 2023. 10.1234/third",
+                    false,
+                ))
+            }),
+            (RULE_PAPER_CAPTION_LANGUAGE, |material| {
+                material.captions[1].text = "표 설명".to_owned()
+            }),
             (RULE_PAPER_ABSTRACT_LENGTH, |material| {
                 material
                     .fields
@@ -2210,6 +2468,35 @@ mod tests {
                 "bad fixture for {rule}: {findings:?}"
             );
         }
+    }
+
+    #[test]
+    fn reference_format_ignores_locators_and_reads_hangul_adjacent_years_and_dois() {
+        let format = ReferenceFormat {
+            style: Some(ReferenceStyle::AuthorYear),
+            doi_required: Some(true),
+            korean_requires_english: Some(true),
+            max_count: None,
+        };
+        let entry = |text: &str| vec![PaperReference::new(text, false)];
+        for text in [
+            "김가상, 자료 연구, 2024. DOI: https://doi.org/10.5555/xyz",
+            "김가상, 자료 연구, 2024. doi:10.5555/xyz",
+            "김가상, 자료 연구, 2024. 10.5555/xyz https://example.org/paper",
+        ] {
+            let messages = reference_format_findings(&format, &entry(text));
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| message.contains("영문 표기가 없습니다")),
+                "locator text is not an English field: {text}"
+            );
+        }
+        let messages = reference_format_findings(
+            &format,
+            &entry("김가상 (2020년). 자료 연구 (Data research). 가상학회지. 식별자10.5555/xyz"),
+        );
+        assert!(messages.is_empty(), "{messages:?}");
     }
 
     #[test]
@@ -2302,6 +2589,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: "한국어 캡션".to_owned(),
+            ..PaperCaption::default()
         }];
 
         let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
@@ -2322,6 +2610,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: "English caption".to_owned(),
+            ..PaperCaption::default()
         }];
 
         let finding = lint_paper_material(&profile, &material, VenueVariant::Review)
@@ -2342,6 +2631,7 @@ mod tests {
         let mut material = venue_material_for_rules();
         material.captions = vec![PaperCaption {
             text: String::new(),
+            ..PaperCaption::default()
         }];
 
         assert!(

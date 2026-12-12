@@ -78,27 +78,54 @@ v0.10.0부터 `--preset`과 문서 틀 플래그는 거부되지 않고 템플�
 규칙 2개뿐이고 표기법 지적은 모두 경고다. 이 명령은 권고 성격이라 `--strict`를 주지 않으면 항상 0으로
 종료한다.
 
-**학술지 프로필 검사** `--venue <profile.json>`은 `venue-profile-v1`의 Markdown 규칙 6개를
-검사한다: 국문 초록 길이, 영문 초록 단어 수, 필수 언어 키워드 수, 필수 블록, 캡션 언어, 익명 심사.
-입력은 YAML front matter가 있는 Markdown이며, 빌드된 `.hwp`와 `.hwpx`는 `--venue`에서 받지 않는다.
+**학술지 프로필 검사** `--venue <profile.json>`은 `venue-profile-v1` 규칙을 검사한다: 국문 초록 길이,
+영문 초록 단어 수, 필수 언어 키워드 수, 필수 블록, 캡션 언어, 익명 심사, 참고문헌 형식이며, 빌드한 문서에서는
+쪽수 제한과 캡션 위치도 검사한다. 입력은 YAML front matter가 있는 Markdown이거나 `ahwp paper build`로 만든
+`.hwp`/`.hwpx`다. 빌드한 문서에는 빌드에 쓴 논문 맵을 `--map <paper-map.json>`으로 함께 지정한다.
 `--variant review|final`은 변형별 필수 블록을 선택한다(기본값 `review`). 익명 심사 검사는 `review` 변형에서만
 필수로 지정하고 실행할 수 있다. 리뷰 결과물에서는 저자, 감사의 글, ORCID, 약력 블록을 제거하므로 이 블록은
 `final` 변형에서만 필수로 지정할 수 있다. 익명 심사 검사는 Markdown 변환 결과의 텍스트를 검사하므로 인라인 서식과
 일반 줄바꿈 및 강제 줄바꿈을 반영하고 주석이나 참조되지 않은 링크 정의는 무시한다.
 키워드 수는
 선택한 변형에서 필수인 `keywords` 또는 `keywords_en` 목록을 센다. 두 목록이 모두 필수면 각각 프로필
-범위를 충족해야 한다. 필수 `references` 블록은 Markdown `References` 또는 `참고문헌` 제목 아래에
+범위를 충족해야 한다. 키워드 값은 하나로 합친 뒤 쉼표, 세미콜론, 가운데점, 세로줄, 줄바꿈으로 나누므로
+Markdown과 빌드 문서에서 같은 방식으로 센다. 필수 `references` 블록은 Markdown `References` 또는 `참고문헌` 제목 아래에
 실제로 출력되는 문단이나 목록 텍스트가 있는지 확인한다. 제목 끝에 `{#sec:...}` 라벨이 있어도 인식하며, 표의
-네이티브 캡션 지시문은 참고문헌 항목으로 세지 않는다. 이 명령은 참고문헌 스타일·DOI·개수를 검사하지 않는다.
+네이티브 캡션 지시문은 참고문헌 항목으로 세지 않는다. `paper/reference-format`은 그 제목 아래의 문단을
+항목 하나로 읽으며, `paper build`가 그렇게 출력하므로 목록 항목의 문단도 각각 항목 하나로 센다(setext 제목과
+줄바꿈으로 이어진 항목은 제목 하나, 항목 하나로 읽는다).
+`doi_required`이면 모든 항목에 DOI가 있어야 한다(맨 `10.x/y`도 인정하고 `DOI: unavailable`은 인정하지 않는다).
+`korean_requires_english`이면 한글이 든 항목에 영문 표기(라틴 문자 단어 두 개 이상 연속)가 있어야 한다.
+`style`이 `numeric`이면 모든 항목에 `[1]`, `1.` 또는 번호 목록 번호가 있어야 하고, `author_year`이면 번호가
+없고 연도가 있어야 하며, `any`는 두 방식을 섞은 목록을 거부한다(`style`을 생략하면 방식은 검사하지 않는다). `max_count`는 항목 수 상한이다.
 영어 캡션 프로필은 라벨이 있는 캡션에 `caption_en="..."`이 있으면 그 값을 사용한다. 빈 캡션은 언어 검사에
-통과하지 못하며, 각주 정의 안의 캡션은 검사하지 않는다. 논문 규칙 위반은
-오류 등급이며 `--strict`는 오류가 있을 때
-1로 종료한다. 그 밖의 venue 프로필 속성은 스키마 데이터로 유지되며 이 명령은 지적을 만들지 않는다.
+통과하지 못하며, 각주 정의 안의 캡션은 검사하지 않는다.
+
+Markdown과 빌드 문서는 참고문헌에 같은 문단 순회를 사용한다. `References`/`참고문헌` 제목 아래에서 실제로
+출력된 비어 있지 않은 각 문단을 항목 하나로 센다. 중첩 목록 문단과 펜스 코드 블록 문단도 포함하며, 한 문단 안의
+일반 줄바꿈과 강제 줄바꿈은 공백처럼 합친다. 빌드한 문서에서는 `paper build`가 역할을 정하는 방식대로 맵에서
+역할을 읽는다: 문단 스타일이 역할의 스타일이면 그 역할이다. 작성한 References 제목 아래의 Body/BodyFirst 문단과
+ReferenceHeading 역할 뒤의 맵 범위에 있는 Reference 역할 문단을 모두 검사한다. 다른 곳의 같은 스타일 문단은
+항목이 아니다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
+예시 참고문헌 목록을 제거한다. 안전한 범위를 찾지 못하면 목록을 유지하고 경고한다. 이전 빌드 문서에는 예시 항목이
+남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
+`caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
+`next_line`과 `same_line_brackets` 배치 모두에서 Markdown 규칙과 같이 영문 캡션만 판정한다.
+`same_line_brackets` 배치에서는 끝의 `[...]`를 영문 캡션으로 읽으므로 `caption_en` 없이 캡션 텍스트 자체가
+괄호로 끝나면 괄호 안 텍스트로 판정한다([#825](https://github.com/STAIxBWLB/agent-hwp/issues/825)).
+`paper/page-limit`는 조판 단계의 쪽수를 추정값으로 보고하며 `--strict`를 실패시키지 않는 경고다. 쪽수는
+한글에서 확인한다. `paper/blind-review`는 저장된 미리보기 이미지를 보지 않고 `paper anonymize` 검사(문서 정보,
+이력, 식별 역할 문단)를 실행하므로 바뀌지 않은 한글 미리보기만으로는 지적하지 않고 `paper anonymize -o` 결과는
+통과한다. 양식에서 물려받은 마지막 저장자 같은 문서 정보는 지적한다. 빌드한 문서에는 저자 이름 목록이 없어
+본문에 적힌 저자 이름은 검사하지 않으며, 경고 `paper/blind-review-names-unchecked`가 이를 알린다. 이름은
+`paper anonymize --map <맵> --from <원고.md>`로 검사한다. Markdown 린트는 이 이름도 검사한다. 나머지 논문 규칙 위반은 오류 등급이며
+`--strict`는 오류가 있을 때 1로 종료한다.
 세 가지 예제 프로필에는 출처 URL과 확인 날짜가 들어 있으며, 현재 학술지 규정을 보증하는 자료는 아니다.
 
 ```sh
 ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
 ahwp lint paper.md --venue examples/venue-profiles/profile-c.json --variant review --strict
+ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-map.json --strict
 ```
 
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는

@@ -12,6 +12,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `ahwp lint --venue` reads documents built by `paper build` with `--map <paper-map.json>`, judging
+  roles, captions and references the way `paper build` writes them. New rules:
+  `paper/page-limit` (layout-pass estimate, warning), `paper/caption-placement` (the side written
+  from the map's `caption_placement`) and `paper/reference-format` (DOI, English fields for Korean
+  entries, numeric or author-year style when the profile sets one, entry count), which also runs
+  on Markdown through the same imported-document paragraph walk used for built files. Nested list
+  paragraphs and fenced code blocks count as emitted entries; soft and hard breaks within a paragraph
+  join as whitespace. Both paths apply the same keyword split and require a non-empty parsed list;
+  delimiter-only values are missing. A blank paragraph closes the mapped Reference-role range.
+  Built lint checks authored reference paragraphs and the mapped Reference-role range, so generated
+  bibliography entries are not hidden by an authored References section. Builds without
+  `--bib` remove a safely mapped template sample list and warn when the range is unsafe;
+  older files may still contain sample entries ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+  Built-document blind review uses the `paper anonymize` scan without the preview image, so
+  `paper anonymize -o` output passes; a review build still fails on summary fields inherited from
+  the template. A built document has no author-name list, so the warning
+  `paper/blind-review-names-unchecked` points to `paper anonymize --from` for names in the body. The academic-papers guide and skill describe the built-document lint ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
 - Adds a bilingual academic-papers skill sub-guide and manual for the shipped template-based
   workflow, including Markdown conventions and review checks ([#605](https://github.com/STAIxBWLB/agent-hwp/issues/605)).
 - Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`
@@ -58,6 +75,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   section left empty, among others) is kept whole with a warning, a map without reference roles
   changes nothing, and `--bib` output is unchanged
   ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+- Built-document venue lint expands `{section}` and `{n}` caption labels, keeps tabs as whitespace
+  when checking abstract word counts and numeric reference labels, and matches same-line captions
+  using the final balanced bracket group, including nested brackets. Unbalanced captions remain
+  whole ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
 - Undefined-key source lines count standalone CR as a line break without counting CRLF twice.
   CSL-JSON publisher numbers are kept as text, while publisher values without a string representation
   and invalid URLs return entry-specific errors ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
