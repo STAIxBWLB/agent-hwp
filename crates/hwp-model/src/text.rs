@@ -155,6 +155,13 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
             }
             push_newline(out);
         }
+        // A figure or table caption number (atno kind 3 or 4) prints its stored value (#600
+        // GE-6). Page and note numbers add no text, as before.
+        Control::Generic(g) if g.ctrl_id == *b"atno" => {
+            if let Some(number) = caption_number_text(&g.data) {
+                out.push_str(&number);
+            }
+        }
         // A memo's body is an annotation, not document text: `cat --with-memos` lists it.
         Control::Generic(g) if crate::memo::is_memo_anchor(g) => {}
         Control::Generic(g) => {
@@ -184,6 +191,30 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
     }
 }
 
+/// The stored number of a figure or table caption number (atno kind 3 or 4, 한글문서파일형식 5.0
+/// §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then user, prefix and suffix
+/// chars. Printed as decimal with the prefix and suffix chars when they are not 0. `None` for
+/// any other kind or a short payload.
+fn caption_number_text(data: &[u8]) -> Option<String> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]));
+    let props = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+    if !matches!(props & 0x0f, 3 | 4) {
+        return None;
+    }
+    let number = u16_at(4)?;
+    let decoration = |code: u16| {
+        char::from_u32(u32::from(code))
+            .filter(|_| code != 0)
+            .map(String::from)
+            .unwrap_or_default()
+    };
+    Some(format!(
+        "{}{number}{}",
+        decoration(u16_at(8)?),
+        decoration(u16_at(10)?)
+    ))
+}
+
 fn caption_precedes_object(side: CaptionSide) -> bool {
     matches!(side, CaptionSide::Left | CaptionSide::Top)
 }
@@ -209,6 +240,60 @@ mod tests {
         BinRef, BorderFillId, CaptionDirection, Cell, GenericControl, HwpChar, HwpUnit, Picture,
         Table,
     };
+
+    /// A paragraph `before`, one atno control with `data`, then `after`.
+    fn atno_paragraph(before: &str, data: [u8; 12], after: &str) -> Paragraph {
+        let mut chars: Vec<HwpChar> = before.chars().map(HwpChar::Text).collect();
+        chars.push(HwpChar::ExtCtrl {
+            code: 18,
+            ctrl_id: *b"atno",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        chars.extend(after.chars().map(HwpChar::Text));
+        Paragraph {
+            chars,
+            controls: vec![Control::Generic(GenericControl {
+                ctrl_id: *b"atno",
+                data: data.to_vec(),
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            })],
+            ..Paragraph::default()
+        }
+    }
+
+    /// #600 GE-6: a figure (kind 3) or table (kind 4) number prints its stored value as
+    /// decimal, with nonzero prefix and suffix chars. Page and note numbers add no text, and
+    /// `own_text` never reads the control.
+    #[test]
+    fn caption_numbers_print_their_stored_value() {
+        let figure = atno_paragraph("Fig. ", [3, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0], " Results");
+        assert_eq!(figure.plain_text(), "Fig. 7 Results");
+        assert_eq!(figure.own_text(), "Fig.  Results");
+        let table = atno_paragraph("Table ", [4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0], " Data");
+        assert_eq!(table.plain_text(), "Table 4 Data");
+        let decorated = atno_paragraph("", [4, 0, 0, 0, 12, 0, 0, 0, b'(', 0, b')', 0], "");
+        assert_eq!(decorated.plain_text(), "(12)");
+        for kind in [0u8, 1, 2, 5] {
+            let other = atno_paragraph("a", [kind, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0], "b");
+            assert_eq!(other.plain_text(), "ab", "kind {kind}");
+        }
+        // A caption paragraph carries the number into the object's text.
+        let mut picture_caption = caption(CaptionSide::Bottom, "");
+        picture_caption.paragraphs = vec![figure];
+        let mut out = String::new();
+        extract_caption(&picture_caption, &mut out, &TextOptions::default());
+        assert_eq!(out, "Fig. 7 Results");
+    }
 
     fn paragraph(text: &str) -> Paragraph {
         Paragraph {
