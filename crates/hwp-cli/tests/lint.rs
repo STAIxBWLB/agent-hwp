@@ -1748,6 +1748,44 @@ fn rules(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
+fn assert_delimiter_only_keywords_are_missing(field: &str, name: &str) {
+    let case = BuiltCase::new(&format!("venue-{name}-delimiter-only-keywords"));
+    let profile = case.profile("profile.json", |profile| {
+        profile["keyword_count"] = serde_json::Value::Null;
+        profile["required_blocks"] = serde_json::json!({"all": [field]});
+    });
+    let manuscript_text = match field {
+        "keywords" => {
+            BUILT_MANUSCRIPT.replace("keywords: [가상 자료, 반복 관측]", r#"keywords: [","]"#)
+        }
+        "keywords_en" => BUILT_MANUSCRIPT.replace(
+            "keywords_en: [fictional data, repeated observations]",
+            r#"keywords_en: [","]"#,
+        ),
+        _ => panic!("unexpected keyword field {field}"),
+    };
+    let manuscript = case.manuscript("paper.md", &manuscript_text);
+    let expected = rules(&["paper/required-block"]);
+    let (markdown_rules, markdown_code) = venue_rules(&manuscript, &profile, None);
+    assert_eq!(markdown_rules, expected, "Markdown {field} field");
+    assert_eq!(markdown_code, Some(1), "Markdown strict status for {field}");
+
+    let built = case.build(&manuscript, &case.map, "review");
+    let (built_rules, built_code) = venue_rules(&built, &profile, Some(&case.map));
+    assert_eq!(built_rules, expected, "built {field} field");
+    assert_eq!(built_code, Some(1), "built strict status for {field}");
+}
+
+#[test]
+fn delimiter_only_korean_keywords_are_missing_on_both_inputs() {
+    assert_delimiter_only_keywords_are_missing("keywords", "korean");
+}
+
+#[test]
+fn delimiter_only_english_keywords_are_missing_on_both_inputs() {
+    assert_delimiter_only_keywords_are_missing("keywords_en", "english");
+}
+
 #[test]
 fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
     let case = BuiltCase::new("venue-built-rules");

@@ -107,11 +107,14 @@ fn material_from_document(
         ("keywords", &mut material.keywords),
         ("keywords_en", &mut material.keywords_en),
     ] {
-        if let Some(text) = material.fields.get(field) {
-            *list = hwp_convert::lint::split_keywords(text)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+        if let Some(values) = material
+            .fields
+            .get(field)
+            .and_then(|text| super::lint::split_non_empty_keywords(text))
+        {
+            *list = values;
+        } else {
+            material.fields.remove(field);
         }
     }
     material.references = reference_entries_from_document(
@@ -160,7 +163,7 @@ pub(super) fn reference_entries_from_document(
         let is_role_entry = role_entry_for(paragraph, role);
         if role == Some(PaperRole::ReferenceHeading) {
             in_bibliography = true;
-        } else if !is_role_entry && !text.trim().is_empty() {
+        } else if !is_role_entry {
             in_bibliography = false;
         }
 
@@ -466,6 +469,37 @@ mod tests {
                 .references
                 .iter()
                 .all(|entry| !entry.text.contains("stray paragraph"))
+        );
+    }
+
+    #[test]
+    fn blank_paragraph_closes_the_reference_role_range() {
+        let mut doc = hwp_convert::from_markdown(
+            "References\n\nFirst reference\n\nStray reference after blank\n",
+        );
+        let mut blank = doc.sections[0].paragraphs[1].clone();
+        set_text(&mut blank, "");
+        doc.sections[0].paragraphs.insert(2, blank);
+
+        let references = reference_entries_from_document(
+            &doc,
+            |paragraph| match paragraph_text(paragraph).trim() {
+                "References" => Some(PaperRole::ReferenceHeading),
+                "First reference" | "Stray reference after blank" => Some(PaperRole::Reference),
+                _ => None,
+            },
+            |_, _| None,
+            |_, _| false,
+            |_, role| role == Some(PaperRole::Reference),
+        );
+
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First reference"],
+            "a blank paragraph must close the mapped Reference-role range"
         );
     }
 }

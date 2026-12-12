@@ -399,19 +399,13 @@ fn material_from_markdown(
             }
         }
         let keyword_text = yaml_keyword_text(front.get("keywords"));
-        material.keywords = hwp_convert::lint::split_keywords(&keyword_text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if !material.keywords.is_empty() {
+        if let Some(keywords) = split_non_empty_keywords(&keyword_text) {
+            material.keywords = keywords;
             material.fields.insert("keywords".to_owned(), keyword_text);
         }
         let keyword_text = yaml_keyword_text(front.get("keywords_en"));
-        if !keyword_text.is_empty() {
-            material.keywords_en = hwp_convert::lint::split_keywords(&keyword_text)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+        if let Some(keywords) = split_non_empty_keywords(&keyword_text) {
+            material.keywords_en = keywords;
             material
                 .fields
                 .insert("keywords_en".to_owned(), keyword_text);
@@ -458,6 +452,14 @@ fn material_from_markdown(
         }
     }
     Ok(material)
+}
+
+pub(super) fn split_non_empty_keywords(text: &str) -> Option<Vec<String>> {
+    let keywords = hwp_convert::lint::split_keywords(text)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    (!keywords.is_empty()).then_some(keywords)
 }
 
 fn markdown_body_document(
