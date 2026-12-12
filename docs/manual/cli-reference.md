@@ -749,7 +749,7 @@ Replace the sample body and populate the mapped journal styles.
 | `--root` | `<dir>` |  | Restrict referenced images to this directory (repeatable; images outside all roots fail) |
 | `-o, --output` | `<out>` |  | Publish the built manuscript |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
-| `--bib` | `<bib>` |  | Reserved for bibliography support (#602) |
+| `--bib` | `<bib>` |  | BibTeX or CSL-JSON file used to resolve citations and write references |
 | `--report` |  |  | Print the paper-build-report-v1 JSON on stdout |
 
 **Examples**

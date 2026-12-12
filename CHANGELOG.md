@@ -26,6 +26,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and references are rendered by one Hayagriva driver, so CSL year-suffix disambiguation stays
   consistent between citations and the reference list
   ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
+- `ahwp paper build --bib <file>` resolves Pandoc citations and replaces the mapped reference
+  exemplars in the journal template with the generated reference list. Undefined keys report their
+  source line, uncited entries are omitted with a warning, and same-style paragraphs outside the
+  mapped reference range are preserved ([#602](https://github.com/STAIxBWLB/agent-hwp/issues/602)).
 - v2.7.0 adds repeatable `ahwp paper build --root <dir>` to bind manuscript image references to
   canonical directories. Outside-root references, including symlink escapes, fail before output
   is written. Reports expose supplied roots through the optional `image_roots` field. Footnote
