@@ -15,6 +15,9 @@ use crate::record::{RecordNode, ScanMode, scan_stream, tag};
 /// unchecked, never as clean.
 pub const MAX_SCAN_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
+const CAPTION_FLAG_RECOVERY: &str =
+    "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요";
+
 /// Why a body section was not checked. An unchecked section is never reported as clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UncheckedReason {
@@ -237,10 +240,8 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
     use hwp_model::{Caption, Control, Paragraph};
 
     const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
-
-    fn check_caption(
+    fn check_caption_object_bit(
         common_data: &[u8],
-        caption: &Caption,
         object: &str,
         location: &str,
         out: &mut Vec<String>,
@@ -252,16 +253,35 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
             .unwrap_or(0);
         if attr & CAPTION_OBJECT_BIT == 0 {
             out.push(format!(
-                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정)"
+                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
             ));
         }
-        if let Some((index, last)) = caption.paragraphs.iter().enumerate().next_back()
+    }
+
+    fn check_caption_paragraphs(
+        paragraphs: &[Paragraph],
+        object: &str,
+        location: &str,
+        out: &mut Vec<String>,
+    ) {
+        if let Some((index, last)) = paragraphs.iter().enumerate().next_back()
             && last.header.chars_flags & 0x80 == 0
         {
             out.push(format!(
-                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정)"
+                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
             ));
         }
+    }
+
+    fn check_caption(
+        common_data: &[u8],
+        caption: &Caption,
+        object: &str,
+        location: &str,
+        out: &mut Vec<String>,
+    ) {
+        check_caption_object_bit(common_data, object, location, out);
+        check_caption_paragraphs(&caption.paragraphs, object, location, out);
     }
 
     fn visit(
@@ -301,6 +321,19 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
                             path.push(format!("문단 {index} 개체 캡션"));
                             visit(&caption.paragraphs, section, path, out);
                             path.pop();
+                        } else if generic.ctrl_id == *b"eqed" && !generic.paragraph_lists.is_empty()
+                        {
+                            check_caption_object_bit(&generic.data, "수식", &location, out);
+                            for (list_index, list) in generic.paragraph_lists.iter().enumerate() {
+                                let caption_location =
+                                    format!("{location} 수식 캡션 목록 {list_index}");
+                                check_caption_paragraphs(
+                                    &list.paragraphs,
+                                    "수식",
+                                    &caption_location,
+                                    out,
+                                );
+                            }
                         }
                         for (list_index, list) in generic.paragraph_lists.iter().enumerate() {
                             path.push(format!("문단 {index} 개체 목록 {list_index}"));

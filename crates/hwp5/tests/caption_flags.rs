@@ -175,9 +175,8 @@ fn first_attr(common_data: &[u8]) -> u32 {
     u32::from_le_bytes(common_data[0..4].try_into().unwrap())
 }
 
-fn assert_caption_flags(caption: &Caption) {
-    let flags: Vec<bool> = caption
-        .paragraphs
+fn assert_caption_paragraph_flags(paragraphs: &[Paragraph]) {
+    let flags: Vec<bool> = paragraphs
         .iter()
         .map(|paragraph| paragraph.header.chars_flags & 0x80 != 0)
         .collect();
@@ -186,6 +185,10 @@ fn assert_caption_flags(caption: &Caption) {
         [false, true],
         "only a caption list's last paragraph is marked"
     );
+}
+
+fn assert_caption_flags(caption: &Caption) {
+    assert_caption_paragraph_flags(&caption.paragraphs);
 }
 
 fn direct_controls(doc: &Document) -> impl Iterator<Item = &Control> {
@@ -254,9 +257,10 @@ fn caption_lists_set_bit_31_only_on_the_last_paragraph() {
                 assert_caption_flags(generic.caption.as_ref().unwrap())
             }
             Control::Generic(generic) if generic.ctrl_id == *b"eqed" => {
-                if let Some(caption) = &generic.caption {
-                    assert_caption_flags(caption)
-                }
+                let [caption] = generic.paragraph_lists.as_slice() else {
+                    panic!("equation caption must be represented by one paragraph list")
+                };
+                assert_caption_paragraph_flags(&caption.paragraphs);
             }
             _ => {}
         }
