@@ -34,6 +34,8 @@ const PNG: &[u8] = &[
     0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
+const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
+
 fn picture(wrap: Option<TextWrap>) -> Picture {
     Picture {
         common_data: Vec::new(),
@@ -574,6 +576,60 @@ fn hwp5_default(name: &str, description: Option<&str>) -> Document {
         "the HWP5 writer's own default must pass the shared header check"
     );
     hwp
+}
+
+#[test]
+fn captioned_legacy_floating_header_stays_default_for_hwpx() {
+    let mut doc = document(Site::Body, None);
+    let picture = doc.sections[0].paragraphs[0]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("body picture");
+    picture.caption = Some(Caption {
+        side: CaptionSide::Bottom,
+        direction: CaptionDirection::Horizontal,
+        gap: 850,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![Paragraph {
+            chars: "Legacy caption".chars().map(HwpChar::Text).collect(),
+            ..Paragraph::default()
+        }],
+    });
+
+    let (generated, _) = to_hwp(&doc, "captioned-legacy-source.hwp");
+    let mut legacy = generated;
+    set_picture_attr(&mut legacy, |_| {
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+    });
+    let picture = the_picture(&legacy, Site::Body);
+    assert_eq!(
+        attr(&picture),
+        hwp_model::HWP5_LEGACY_GENERATED_FLOATING_PICTURE_ATTR
+    );
+    assert!(picture.caption.is_some());
+    assert_eq!(
+        attr(&picture) & CAPTION_OBJECT_BIT,
+        0,
+        "legacy files have the default floating word without the later caption bit"
+    );
+
+    let (hwpx, report) = to_hwpx(&legacy, "captioned-legacy-output.hwpx");
+    assert_eq!(
+        wrap_losses(&report),
+        0,
+        "a captioned legacy default is still the writer's default, not an unrepresentable wrap"
+    );
+    assert_eq!(
+        the_picture(&hwpx, Site::Body)
+            .placement
+            .map(|p| p.text_wrap),
+        Some(TextWrap::InFrontOfText)
+    );
 }
 
 /// `hwp` (read from the writer's own `.hwp`) rewritten with the pre-#696 default word, as a file
