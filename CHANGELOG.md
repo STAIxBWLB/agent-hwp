@@ -68,6 +68,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   section left empty, among others) is kept whole with a warning, a map without reference roles
   changes nothing, and `--bib` output is unchanged
   ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+- Undefined-key source lines count standalone CR as a line break without counting CRLF twice.
+  CSL-JSON publisher numbers are kept as text, while publisher values without a string representation
+  and invalid URLs return entry-specific errors ([#820](https://github.com/STAIxBWLB/agent-hwp/issues/820)).
 - Bibliography rendering now rejects used keys missing from parsed entries. Citation scanning
   follows Pandoc escapes: `\@key` stays literal, while `\[@key]` and `\[literal @key]` resolve as
   narrative citations. Numeric narrative markers escape their brackets so link-reference
