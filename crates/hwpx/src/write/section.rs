@@ -335,24 +335,6 @@ fn reserve_memo_ids(paragraphs: &[Paragraph], reserved: &mut std::collections::B
     }
 }
 
-/// The instance id an object stores at offset 32 of its object common data (table, picture:
-/// `common_data`; equation: the generic `data`). It equals the HWPX object `id` and is what a
-/// cross-reference Command names (genuine pair, #831). `None` when absent or 0.
-fn object_instance_id(control: &Control) -> Option<u32> {
-    match control {
-        Control::Table(table) => instance_id_at(&table.common_data),
-        Control::Picture(picture) => instance_id_at(&picture.common_data),
-        Control::Generic(g) if g.ctrl_id == *b"eqed" => instance_id_at(&g.data),
-        _ => None,
-    }
-}
-
-/// The instance id at offset 32 of object common data, `None` when short or 0.
-fn instance_id_at(common: &[u8]) -> Option<u32> {
-    let id = u32::from_le_bytes(common.get(32..36)?.try_into().ok()?);
-    (id != 0).then_some(id)
-}
-
 /// Every object instance id that appears exactly once in the document, across all sections and
 /// nested lists. These are written as the HWPX object `id`; a duplicated id gets fresh ids, so
 /// it cannot make two objects share one `id`.
@@ -360,7 +342,7 @@ pub(crate) fn kept_object_ids(doc: &Document) -> std::collections::BTreeSet<u32>
     fn walk(paragraphs: &[Paragraph], counts: &mut std::collections::BTreeMap<u32, u32>) {
         for para in paragraphs {
             for control in &para.controls {
-                if let Some(id) = object_instance_id(control) {
+                if let Some(id) = hwp_model::object_instance_id(control) {
                     *counts.entry(id).or_default() += 1;
                 }
                 for list in hwp_model::memo::nested_paragraph_lists(control) {
@@ -1790,7 +1772,7 @@ fn write_equation(
     bins: &mut BinCollector,
     report: &mut WriteReport,
 ) {
-    let id = ids.object(instance_id_at(&g.data));
+    let id = ids.object(hwp_model::equation_instance_id(g));
     let generated_attrs;
     let raw_attrs = match &eq.raw_attrs {
         Some(raw) => raw,
@@ -2473,7 +2455,7 @@ fn write_table(
     let _ = write!(
         out,
         r##"<hp:tbl id="{}" zOrder="{z_order}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="{page_break}" repeatHeader="{repeat_header}" rowCnt="{}" colCnt="{}" cellSpacing="{}" borderFillIDRef="{}" noAdjust="{no_adjust}"><hp:sz width="{sz_w}" widthRelTo="ABSOLUTE" height="{sz_h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat_as_char}" affectLSpacing="{affect_lspacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="0" vertRelTo="{vert_rel}" horzRelTo="{horz_rel}" vertAlign="{vert_align}" horzAlign="{horz_align}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{}" right="{}" top="{}" bottom="{}"/>"##,
-        ids.object(instance_id_at(&table.common_data)),
+        ids.object(hwp_model::table_instance_id(table)),
         table.rows,
         table.cols,
         table.cell_spacing,
@@ -2564,7 +2546,7 @@ fn write_picture(
         return;
     };
     let (w, h) = (pic.width.0.max(1), pic.height.0.max(1));
-    let id = ids.object(instance_id_at(&pic.common_data));
+    let id = ids.object(hwp_model::picture_instance_id(pic));
     // Floating (in front of text) pictures: objects that must overlap the body, e.g. seals (treatAsChar=0).
     // Inline (treatAsChar=1) stays as measured on genuine files (logo hp:pic in A1_work_report).
     // Only floating pictures get overlap attributes: textWrap=IN_FRONT_OF_TEXT +

@@ -107,69 +107,7 @@ pub fn owpml_field_type(ctrl_id: &[u8; 4]) -> &'static str {
     }
 }
 
-/// The target of a cross-reference (`%xrf`): the Command string
-/// `?#<object id>;<kind>;<content>;<hyperlink>;0;` measured in genuine Hancom files (#831), the same
-/// in HWP 5.0 and HWPX.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CrossRef {
-    /// The object's id: the HWPX object `id`, equal to the HWP 5.0 object instance id.
-    pub object_id: u32,
-    /// 0 table, 1 picture, 2 equation.
-    pub kind: u32,
-    /// 0 page, 1 number, 2 caption text, 3 above/below.
-    pub content: u32,
-    /// Whether the reference is also a hyperlink to its object.
-    pub hyperlink: bool,
-}
-
-impl CrossRef {
-    /// Parses a cross-reference Command. `None` for a Command in any other shape, which the
-    /// writers then keep as it is.
-    pub fn parse(command: &str) -> Option<Self> {
-        let rest = command.strip_prefix("?#")?;
-        let mut parts = rest.split(';');
-        let mut next = || parts.next()?.parse::<u32>().ok();
-        let object_id = next()?;
-        let kind = next()?;
-        let content = next()?;
-        let hyperlink = next()?;
-        Some(Self {
-            object_id,
-            kind,
-            content,
-            hyperlink: hyperlink != 0,
-        })
-    }
-
-    /// The Command with `object_id` in place of the stored id, keeping every other value.
-    pub fn command_with_object_id(command: &str, object_id: u32) -> Option<String> {
-        Self::parse(command)?;
-        let rest = command.strip_prefix("?#")?;
-        let tail = &rest[rest.find(';')?..];
-        Some(format!("?#{object_id}{tail}"))
-    }
-
-    /// The OWPML `RefType` parameter Hancom writes for this kind.
-    pub fn owpml_ref_type(&self) -> Option<&'static str> {
-        match self.kind {
-            0 => Some("TARGET_TABLE"),
-            1 => Some("TARGET_PICTURE"),
-            2 => Some("TARGET_EQUATION"),
-            _ => None,
-        }
-    }
-
-    /// The OWPML `RefContentType` parameter Hancom writes for this content.
-    pub fn owpml_content_type(&self) -> Option<&'static str> {
-        match self.content {
-            0 => Some("OBJECT_TYPE_PAGE"),
-            1 => Some("OBJECT_TYPE_NUMBER"),
-            2 => Some("OBJECT_TYPE_CONTENTS"),
-            3 => Some("OBJECT_TYPE_UPDOWNPOS"),
-            _ => None,
-        }
-    }
-}
+pub use hwp_model::cross_ref::CrossRef;
 
 /// Whether a field control is a memo anchor (`%unk`/`%%me` with a `MEMO/` Command string).
 pub fn is_memo_anchor(g: &GenericControl) -> bool {
@@ -335,6 +273,51 @@ fn unescape_hlk_url(cmd: &str) -> String {
         }
     }
     out
+}
+
+/// Rewrites the Command of every cross-reference in `paragraphs` (nested lists included) whose
+/// target id is a key of `renamed` to name the mapped id instead (#831): after a copy or merge
+/// gives an object a new id, the references that meant it follow. Every other byte of the field
+/// data stays as it was.
+pub fn retarget_cross_references(
+    paragraphs: &mut [Paragraph],
+    renamed: &std::collections::BTreeMap<u32, u32>,
+) {
+    if renamed.is_empty() {
+        return;
+    }
+    for para in paragraphs {
+        for control in &mut para.controls {
+            if let Control::Generic(g) = control
+                && g.ctrl_id == *b"%xrf"
+                && let Some(command) = parse_command(&g.data)
+                && let Some(reference) = CrossRef::parse(&command)
+                && let Some(&id) = renamed.get(&reference.object_id)
+                && let Some(updated) = CrossRef::command_with_object_id(&command, id)
+                && let Some(data) = replace_command(&g.data, &updated)
+            {
+                g.data = data;
+            }
+            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                retarget_cross_references(list, renamed);
+            }
+        }
+    }
+}
+
+/// Field command data with its Command replaced: attributes(4), extra(1), the new length and
+/// WCHARs, then every byte after the old Command unchanged. `None` for data too short.
+fn replace_command(data: &[u8], command: &str) -> Option<Vec<u8>> {
+    let len = usize::from(u16::from_le_bytes([*data.get(5)?, *data.get(6)?]));
+    let tail = data.get(7 + len * 2..)?;
+    let units: Vec<u16> = command.encode_utf16().collect();
+    let mut out = data[..5].to_vec();
+    out.extend(u16::try_from(units.len()).ok()?.to_le_bytes());
+    for unit in units {
+        out.extend(unit.to_le_bytes());
+    }
+    out.extend_from_slice(tail);
+    Some(out)
 }
 
 /// Read the name and command of a field control.

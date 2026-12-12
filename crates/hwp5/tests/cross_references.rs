@@ -247,3 +247,161 @@ fn captioned_equation_keeps_script_caption_and_number_both_ways() {
         "HWP 5.0 -> HWPX -> HWP 5.0"
     );
 }
+
+/// A complete 1x1 transparent PNG, including valid CRCs and an IEND chunk.
+const VALID_PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x60, 0x00, 0x02, 0x00,
+    0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+    0xAE, 0x42, 0x60, 0x82,
+];
+
+fn picture_xml(id: u32) -> String {
+    format!(
+        r##"<hp:pic id="{id}" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="1000" height="500"/><hp:curSz width="1000" height="500"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="500" centerY="250" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="img" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="1000" y="0"/><hc:pt2 x="1000" y="500"/><hc:pt3 x="0" y="500"/></hp:imgRect><hp:imgClip left="0" right="1000" top="0" bottom="500"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="1000" dimheight="500"/><hp:sz width="1000" widthRelTo="ABSOLUTE" height="500" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:pic>"##
+    )
+}
+
+fn reference_xml(target: u32, kind: u32) -> String {
+    let command = format!("?#{target};{kind};1;0;0;");
+    let ref_type = KINDS[kind as usize].1;
+    format!(
+        r#"<hp:ctrl><hp:fieldBegin id="90" type="CROSSREF" name="" editable="0" dirty="0" zorder="-1" fieldid="628650598" metaTag=""><hp:parameters cnt="8" name=""><hp:booleanParam name="Fiexde">1</hp:booleanParam><hp:integerParam name="Prop">0</hp:integerParam><hp:stringParam name="Command">{command}</hp:stringParam><hp:stringParam name="RefPath">?#{target};</hp:stringParam><hp:stringParam name="RefType">{ref_type}</hp:stringParam><hp:stringParam name="RefContentType">OBJECT_TYPE_NUMBER</hp:stringParam><hp:booleanParam name="RefHyperLink">false</hp:booleanParam><hp:stringParam name="RefOpenType">HWPHYPERLINK_JUMP_CURRENTTAB</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>2</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="90" fieldid="628650598"/></hp:ctrl>"#
+    )
+}
+
+/// Every table, picture and equation id in document order, and every reference target.
+fn ids_and_targets(doc: &Document) -> (Vec<u32>, Vec<u32>) {
+    fn walk(paragraphs: &[Paragraph], ids: &mut Vec<u32>, targets: &mut Vec<u32>) {
+        for para in paragraphs {
+            for control in &para.controls {
+                ids.extend(hwp_model::object_instance_id(control));
+                if let Control::Generic(g) = control
+                    && let Some(reference) = hwp_model::cross_ref::cross_reference(g)
+                {
+                    targets.push(reference.object_id);
+                }
+                for list in hwp_model::memo::nested_paragraph_lists(control) {
+                    walk(list, ids, targets);
+                }
+            }
+        }
+    }
+    let (mut ids, mut targets) = (Vec::new(), Vec::new());
+    for section in &doc.sections {
+        walk(&section.paragraphs, &mut ids, &mut targets);
+    }
+    (ids, targets)
+}
+
+/// AC1 / ruling 7: a reference to the second of two pictures still names the second picture
+/// after HWPX -> HWP 5.0 -> HWPX.
+#[test]
+fn reference_follows_the_second_of_two_pictures_through_hwp5() {
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>See </hp:t>{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(805306368),
+        picture_xml(805306369),
+        reference_xml(805306369, 1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let check = |doc: &Document, step: &str| {
+        let (ids, targets) = ids_and_targets(doc);
+        assert_eq!(ids.len(), 2, "{step}: two pictures, {ids:?}");
+        assert_ne!(ids[0], ids[1], "{step}: distinct ids");
+        assert_eq!(
+            targets,
+            [ids[1]],
+            "{step}: the reference names the second picture"
+        );
+    };
+    check(&doc, "HWPX read");
+    let first = tmp("two-pictures.hwpx");
+    hwpx::write_document(&doc, &first).unwrap();
+    let from_hwpx = hwpx::read_document(&first).unwrap().document;
+    check(&from_hwpx, "HWPX -> HWPX");
+    let hwp = tmp("two-pictures.hwp");
+    hwp5::write_document(&from_hwpx, &hwp, &hwp5::WriteOptions::default()).unwrap();
+    let from_hwp = hwp5::read_document(&hwp).unwrap().document;
+    check(&from_hwp, "HWPX -> HWP 5.0");
+    let back = tmp("two-pictures-back.hwpx");
+    hwpx::write_document(&from_hwp, &back).unwrap();
+    check(
+        &hwpx::read_document(&back).unwrap().document,
+        "HWPX -> HWP 5.0 -> HWPX",
+    );
+}
+
+fn table_xml(id: u32, z: u32) -> String {
+    format!(
+        r#"<hp:tbl id="{id}" zOrder="{z}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="1000" widthRelTo="ABSOLUTE" height="500" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>c</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl>"#
+    )
+}
+
+/// Ruling 7: two objects sharing one id in the source get distinct ids in the output, and the
+/// reference that named the shared id is kept as written and reported, not guessed.
+#[test]
+fn duplicate_source_ids_get_distinct_ids_and_the_reference_is_reported() {
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        table_xml(77, 1),
+        table_xml(77, 2),
+        reference_xml(77, 0),
+    );
+    let doc = document_from_section(&xml);
+    let hwp = tmp("duplicate.hwp");
+    let report = hwp5::write_document(&doc, &hwp, &hwp5::WriteOptions::default()).unwrap();
+    let (ids, targets) = ids_and_targets(&hwp5::read_document(&hwp).unwrap().document);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_ne!(ids[0], ids[1], "HWP 5.0: distinct ids {ids:?}");
+    assert_eq!(targets, [77], "the reference text is kept");
+    assert!(
+        report.iter().any(|w| w.contains("77")),
+        "HWP 5.0 reports the ambiguous reference: {report:?}"
+    );
+
+    let hwpx_out = tmp("duplicate.hwpx");
+    let hwpx_report = hwpx::write_document_with_report(&doc, &hwpx_out).unwrap();
+    let (ids, targets) = ids_and_targets(&hwpx::read_document(&hwpx_out).unwrap().document);
+    assert_ne!(ids[0], ids[1], "HWPX: distinct ids {ids:?}");
+    assert_eq!(targets, [77], "the reference text is kept");
+    assert!(
+        hwpx_report.warnings.iter().any(|w| w.contains("77")),
+        "HWPX reports the ambiguous reference: {:?}",
+        hwpx_report.warnings
+    );
+}
+
+/// Ruling 7: a copied table does not keep its source's id, and a reference to the source
+/// still names the source.
+#[test]
+fn copied_table_gets_its_own_id() {
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>anchor</hp:t>{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        table_xml(4242, 1),
+        reference_xml(4242, 0),
+    );
+    let mut doc = document_from_section(&xml);
+    hwp_convert::edit::clone_table(
+        &mut doc,
+        0,
+        "anchor",
+        hwp_convert::edit::CloneTextMode::Keep,
+    )
+    .unwrap();
+    let (ids, targets) = ids_and_targets(&doc);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    assert_eq!(ids[0], 4242, "the source keeps its id");
+    assert_ne!(ids[1], 4242, "the copy gets its own id");
+    assert_eq!(targets, [4242], "the reference still names the source");
+    let hwpx_out = tmp("copied.hwpx");
+    hwpx::write_document(&doc, &hwpx_out).unwrap();
+    let (ids, targets) = ids_and_targets(&hwpx::read_document(&hwpx_out).unwrap().document);
+    assert_ne!(ids[0], ids[1], "HWPX: {ids:?}");
+    assert_eq!(targets, [ids[0]], "HWPX: the reference names the source");
+}

@@ -216,11 +216,17 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             });
         }
 
+        let mut renamed = std::collections::BTreeMap::new();
         let renumbered = renumber_gso_objects(
             &mut target.sections[sections_before..],
             &mut next_object_id,
             &mut next_z_order,
+            &mut renamed,
         )?;
+        // This input's cross-references follow its renumbered objects (#831).
+        for section in &mut target.sections[sections_before..] {
+            crate::field::retarget_cross_references(&mut section.paragraphs, &renamed);
+        }
         if renumbered > 0 {
             losses.push(MergeLoss::GsoObjectIdRenumbered { count: renumbered });
         }
@@ -1190,11 +1196,12 @@ fn renumber_gso_objects(
     sections: &mut [Section],
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
+    renamed: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<usize, String> {
     let mut count = 0usize;
     for section in sections {
         for para in &mut section.paragraphs {
-            renumber_gso_objects_in_para(para, next_id, next_z, &mut count)?;
+            renumber_gso_objects_in_para(para, next_id, next_z, &mut count, renamed)?;
         }
     }
     Ok(count)
@@ -1205,25 +1212,48 @@ fn renumber_gso_objects_in_para(
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
+    renamed: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<(), String> {
     for control in &mut para.controls {
         match control {
-            Control::Table(t) => renumber_table_object_id(t, next_id, next_z, count)?,
+            Control::Table(t) => renumber_table_object_id(t, next_id, next_z, count, renamed)?,
             Control::Picture(pic) => {
+                let old = hwp_model::picture_instance_id(pic);
                 if pic.common_data.len() >= 36 {
                     next_id.assign_picture(pic)?;
                     *count += 1;
+                } else if pic.instance_id.is_some() {
+                    // A kept HWPX id (#831) could collide with an earlier input's.
+                    pic.instance_id = Some(next_id.take()?);
+                    *count += 1;
+                }
+                if let (Some(old), Some(new)) = (old, hwp_model::picture_instance_id(pic))
+                    && old != new
+                {
+                    renamed.insert(old, new);
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
-                        renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
                     }
                 }
             }
             Control::Generic(g) => {
+                // An equation keeps no id shared with an earlier input either (#831).
+                if let Some(old) = hwp_model::equation_instance_id(g) {
+                    let id = next_id.take()?;
+                    hwp_model::set_equation_instance_id(g, id);
+                    renamed.insert(old, id);
+                    *count += 1;
+                }
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
-                        renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
+                    }
+                }
+                if let Some(cap) = &mut g.caption {
+                    for p in &mut cap.paragraphs {
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
                     }
                 }
             }
@@ -1238,30 +1268,47 @@ fn renumber_table_object_id(
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
+    renamed: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<(), String> {
+    let old = hwp_model::table_instance_id(table);
     if table.common_data.len() >= 36 {
         let id = next_id.take()?;
         table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         *count += 1;
-    } else if table.common_data.is_empty()
-        && let Some(pl) = &mut table.placement
-    {
-        pl.z_order = *next_z;
-        *next_z = next_z
-            .checked_add(1)
-            .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
-        *count += 1;
+        if let Some(old) = old {
+            renamed.insert(old, id);
+        }
+    } else if table.common_data.is_empty() {
+        // A kept HWPX id (#831) is renumbered like a native one.
+        let kept = table.instance_id.is_some();
+        if let Some(old) = table.instance_id {
+            let id = next_id.take()?;
+            table.instance_id = Some(id);
+            renamed.insert(old, id);
+        }
+        let bumped = if let Some(pl) = &mut table.placement {
+            pl.z_order = *next_z;
+            *next_z = next_z
+                .checked_add(1)
+                .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
+            true
+        } else {
+            false
+        };
+        if kept || bumped {
+            *count += 1;
+        }
     }
     // A truncated non-empty `common_data` (<36 B) has no writable id field:
     // the object keeps its identity — no id consumed, not counted (#172).
     if let Some(cap) = &mut table.caption {
         for p in &mut cap.paragraphs {
-            renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+            renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
         }
     }
     for cell in &mut table.cells {
         for p in &mut cell.paragraphs {
-            renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+            renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
         }
     }
     Ok(())

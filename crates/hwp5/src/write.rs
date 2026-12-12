@@ -1167,6 +1167,9 @@ fn materialize_document(
     let doc = if needs_normalize(doc) || synthesize {
         let mut d = doc.clone();
         restore_legacy_note_xmlns(&mut d);
+        if !source_preserving {
+            prepare_object_instance_ids(&mut d, &mut report);
+        }
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
         if synth_pictures {
@@ -2779,6 +2782,68 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     }
 }
 
+/// Visits every control of `paragraphs`, nested lists included.
+fn for_each_control_mut(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut Control)) {
+    for para in paragraphs {
+        for control in &mut para.controls {
+            f(control);
+            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                for_each_control_mut(list, f);
+            }
+        }
+    }
+}
+
+/// Makes the kept object ids of tables, pictures and equations unique before synthesis
+/// (#831). The first object holding an id keeps it; a later object with the same id in its
+/// `instance_id` field loses the field and gets a fresh id. A cross-reference that names a
+/// missing or shared id is written as it is and reported, never guessed.
+fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) {
+    let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for section in &mut doc.sections {
+        for_each_control_mut(&mut section.paragraphs, &mut |control| {
+            if let Some(id) = hwp_model::object_instance_id(control) {
+                *counts.entry(id).or_default() += 1;
+            }
+        });
+    }
+    let mut unresolved = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for section in &mut doc.sections {
+        for_each_control_mut(&mut section.paragraphs, &mut |control| {
+            if let Control::Generic(g) = control
+                && let Some(reference) = hwp_model::cross_ref::cross_reference(g)
+                && counts.get(&reference.object_id).copied().unwrap_or(0) != 1
+            {
+                unresolved.insert(reference.object_id);
+            }
+            let Some(id) = hwp_model::object_instance_id(control) else {
+                return;
+            };
+            if seen.insert(id) {
+                return;
+            }
+            let field = match control {
+                Control::Table(t) => &mut t.instance_id,
+                Control::Picture(p) => &mut p.instance_id,
+                Control::Generic(g) => match g.equation.as_mut() {
+                    Some(e) => &mut e.instance_id,
+                    None => return,
+                },
+                _ => return,
+            };
+            if *field == Some(id) {
+                *field = None;
+            }
+        });
+    }
+    for id in unresolved {
+        report.warning(format!(
+            "상호참조 대상 개체 {id}를 하나로 정할 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요"
+        ));
+    }
+}
+
 /// Allocator for the gso instance ids this writer synthesizes for pictures.
 ///
 /// Ids come from `0x3000_0000..0x3010_0000`. An id is handed out only when neither it nor the
@@ -2812,6 +2877,15 @@ impl InstanceIds {
             used,
             next: base,
             end,
+        }
+    }
+
+    /// `kept` (an id the source object already holds, made unique by
+    /// [`prepare_object_instance_ids`]) when present, else [`Self::next`].
+    fn kept_or_next(&mut self, kept: Option<u32>) -> Option<u32> {
+        match kept.filter(|&id| id != 0) {
+            Some(id) => Some(id),
+            None => self.next(),
         }
     }
 
@@ -2910,7 +2984,7 @@ fn synth_pictures_para(
                 // Take the instance id before minting a storage id: when the synthesized range is
                 // used up the picture is left as is (the strip step below reports it removed), and
                 // no BinData item or renamed stream may be left behind for it.
-                let Some(inst_id) = inst.next() else {
+                let Some(inst_id) = inst.kept_or_next(p.instance_id) else {
                     continue;
                 };
                 let item_id = match assigned[idx] {
@@ -3030,7 +3104,7 @@ fn synth_pictures_para(
             Control::Generic(g) => {
                 let captioned = g.caption.is_some();
                 if let Some(equation) = equation_for_common_synthesis(g) {
-                    if let Some(id) = inst.next() {
+                    if let Some(id) = inst.kept_or_next(equation.instance_id) {
                         g.data = synthesized_equation_common(equation, id, captioned);
                     } else {
                         // Leave the control unwritable so the strip pass reports typed loss.
@@ -5421,7 +5495,13 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
         }
         // Unique nonzero instance ID based on z-order; used for object linking with little
         // rendering effect.
-        w.write_u32(0x5000_0000 | (pl.z_order as u32 & 0xffff));
+        // A kept HWPX object id comes first, so a cross-reference still finds the table (#831).
+        w.write_u32(
+            table
+                .instance_id
+                .filter(|&id| id != 0)
+                .unwrap_or(0x5000_0000 | (pl.z_order as u32 & 0xffff)),
+        );
         // INT32 at offset 36 controls prevention of page splitting: on=1/off=0 (specification
         // table 69). Measured zero in the genuine color_fill.hwp table. Previously this incorrectly
         // stored HWPX holdAnchorAndSO, a different semantic field with no HWP5 common-attribute

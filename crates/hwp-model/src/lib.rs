@@ -16,6 +16,7 @@
 
 pub mod chart;
 pub mod control;
+pub mod cross_ref;
 pub mod document;
 pub mod header;
 pub mod ids;
@@ -45,7 +46,10 @@ pub use header::{
     LANG_COUNT, NumFmt, NumLevel, ParaShape, RawEntry, Style, TabDef, TabItem,
 };
 pub use ids::{BinDataId, BorderFillId, CharShapeId, FaceNameId, ParaShapeId, StyleId};
-pub use object_ids::used_object_ids;
+pub use object_ids::{
+    equation_instance_id, object_instance_id, picture_instance_id, set_equation_instance_id,
+    set_object_instance_id, table_instance_id, used_object_ids,
+};
 pub use opaque::OpaqueRecord;
 pub use paragraph::{
     CharKind, Hwp5ParagraphChild, HwpChar, LineSeg, ParaHeaderInfo, Paragraph, char_kind, ctrl_char,

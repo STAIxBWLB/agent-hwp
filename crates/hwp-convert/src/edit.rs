@@ -2347,7 +2347,15 @@ pub fn clone_table(
         before,
     );
     let mut next_z = doc_max_table_z_order(doc).saturating_add(1);
-    remap_clone_object_ids(&mut clone, &mut next_obj, &mut next_z)?;
+    let mut renamed = std::collections::BTreeMap::new();
+    remap_clone_object_ids(&mut clone, &mut next_obj, &mut next_z, &mut renamed)?;
+    // A reference inside the clone to an object of the clone follows it to its new id (#831).
+    for cell in &mut clone.cells {
+        crate::field::retarget_cross_references(&mut cell.paragraphs, &renamed);
+    }
+    if let Some(caption) = &mut clone.caption {
+        crate::field::retarget_cross_references(&mut caption.paragraphs, &renamed);
+    }
     validate_table_invariants(&clone)?;
 
     let mut anchor_para = Paragraph {
@@ -2570,7 +2578,7 @@ fn gso_common_instance_id(common: &[u8]) -> Option<u32> {
 /// A table's object identity as the HWP writer will emit it: the preserved
 /// gso common id, or the id synthesized from the hwpx placement z-order.
 fn table_object_id(t: &hwp_model::Table) -> u32 {
-    gso_common_instance_id(&t.common_data).unwrap_or_else(|| {
+    hwp_model::table_instance_id(t).unwrap_or_else(|| {
         t.placement
             .as_ref()
             .map(|pl| synthesized_table_object_id(pl.z_order))
@@ -2627,7 +2635,7 @@ fn object_ids_in_para(para: &Paragraph, visit: &mut dyn FnMut(u32)) {
                 }
             }
             Control::Picture(pic) => {
-                if let Some(id) = gso_common_instance_id(&pic.common_data) {
+                if let Some(id) = hwp_model::picture_instance_id(pic) {
                     visit(id);
                 }
                 if let Some(cap) = &pic.caption {
@@ -2642,6 +2650,10 @@ fn object_ids_in_para(para: &Paragraph, visit: &mut dyn FnMut(u32)) {
                 if g.ctrl_id == *b"gso "
                     && let Some(id) = gso_common_instance_id(&g.data)
                 {
+                    visit(id);
+                }
+                // An equation's id, kept in its data or its `instance_id` (#831).
+                if let Some(id) = hwp_model::equation_instance_id(g) {
                     visit(id);
                 }
                 for list in &g.paragraph_lists {
@@ -2721,13 +2733,28 @@ fn remap_clone_object_ids(
     table: &mut hwp_model::Table,
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
+    renamed: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<(), String> {
+    let old = hwp_model::table_instance_id(table);
     if !table.common_data.is_empty() {
         let id = next_id.take()?;
         if table.common_data.len() >= 36 {
             table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
+            if let Some(old) = old {
+                renamed.insert(old, id);
+            }
         }
-    } else if let Some(pl) = &mut table.placement {
+    } else {
+        // A kept HWPX id (#831) must not be duplicated by the copy either.
+        if let Some(old) = table.instance_id {
+            let id = next_id.take()?;
+            table.instance_id = Some(id);
+            renamed.insert(old, id);
+        }
+    }
+    if table.common_data.is_empty()
+        && let Some(pl) = &mut table.placement
+    {
         pl.z_order = *next_z;
         *next_z = next_z
             .checked_add(1)
@@ -2736,12 +2763,12 @@ fn remap_clone_object_ids(
     // Captions can host nested tables/pictures — remap them too.
     if let Some(cap) = &mut table.caption {
         for p in &mut cap.paragraphs {
-            remap_clone_object_ids_in_para(p, next_id, next_z)?;
+            remap_clone_object_ids_in_para(p, next_id, next_z, renamed)?;
         }
     }
     for cell in &mut table.cells {
         for p in &mut cell.paragraphs {
-            remap_clone_object_ids_in_para(p, next_id, next_z)?;
+            remap_clone_object_ids_in_para(p, next_id, next_z, renamed)?;
         }
     }
     Ok(())
@@ -2751,17 +2778,40 @@ fn remap_clone_object_ids_in_para(
     para: &mut Paragraph,
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
+    renamed: &mut std::collections::BTreeMap<u32, u32>,
 ) -> Result<(), String> {
     for ctrl in &mut para.controls {
         match ctrl {
-            Control::Table(t) => remap_clone_object_ids(t, next_id, next_z)?,
+            Control::Table(t) => remap_clone_object_ids(t, next_id, next_z, renamed)?,
             Control::Picture(pic) => {
+                let old = hwp_model::picture_instance_id(pic);
                 if pic.common_data.len() >= 36 {
                     next_id.assign_picture(pic)?;
+                } else if pic.instance_id.is_some() {
+                    // A kept HWPX id (#831) gets a fresh one in the copy.
+                    pic.instance_id = Some(next_id.take()?);
+                }
+                if let (Some(old), Some(new)) = (old, hwp_model::picture_instance_id(pic))
+                    && old != new
+                {
+                    renamed.insert(old, new);
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
-                        remap_clone_object_ids_in_para(p, next_id, next_z)?;
+                        remap_clone_object_ids_in_para(p, next_id, next_z, renamed)?;
+                    }
+                }
+            }
+            Control::Generic(g) => {
+                // A copied equation gets a fresh id too (#831).
+                if let Some(old) = hwp_model::equation_instance_id(g) {
+                    let id = next_id.take()?;
+                    hwp_model::set_equation_instance_id(g, id);
+                    renamed.insert(old, id);
+                }
+                if let Some(cap) = &mut g.caption {
+                    for p in &mut cap.paragraphs {
+                        remap_clone_object_ids_in_para(p, next_id, next_z, renamed)?;
                     }
                 }
             }

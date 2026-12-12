@@ -278,7 +278,8 @@ fn parse_paragraph(
                         }
                     }
                     b"tbl" => {
-                        let table = parse_table(reader, e, warnings)?;
+                        let mut table = parse_table(reader, e, warnings)?;
+                        table.instance_id = object_id_attr(e);
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"tbl ");
                         para.controls.push(Control::Table(table));
                     }
@@ -288,7 +289,8 @@ fn parse_paragraph(
                         para.controls.push(Control::Generic(chart));
                     }
                     b"equation" => {
-                        let (eq, caption) = parse_equation(reader, e, empty, warnings)?;
+                        let (mut eq, caption) = parse_equation(reader, e, empty, warnings)?;
+                        eq.instance_id = object_id_attr(e);
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"eqed");
                         para.controls.push(Control::Generic(GenericControl {
                             ctrl_id: *b"eqed",
@@ -320,6 +322,7 @@ fn parse_paragraph(
                         // changes header/body logo stacking.
 
                         picture.z_order = attr_i32(e, "zOrder").unwrap_or(0).max(0) as u32;
+                        picture.instance_id = object_id_attr(e);
                         // textWrap is a pic start-tag attribute. A missing or unknown value
                         // drops the placement, so the writers keep main's output instead of
                         // inventing a wrap the file never had (rule B20, #633).
@@ -2214,6 +2217,12 @@ fn parse_chart_control(
         hwpx_raw_xml: Some(raw),
         container_box: None,
     })
+}
+
+/// The object `id` of a table, picture or equation start tag, the id a cross-reference names
+/// (#831). 0 or an unparsable value counts as missing.
+fn object_id_attr(e: &BytesStart<'_>) -> Option<u32> {
+    attr(e, "id")?.parse::<u32>().ok().filter(|&id| id != 0)
 }
 
 /// Parses an `hp:equation` and its `hp:caption`, if any (#831: a captioned equation keeps its

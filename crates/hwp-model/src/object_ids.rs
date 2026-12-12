@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::control::Control;
+use crate::control::{Control, GenericControl, Picture, Table};
 use crate::document::Document;
 use crate::opaque::OpaqueRecord;
 use crate::paragraph::Paragraph;
@@ -31,6 +31,85 @@ pub fn used_object_ids(doc: &Document) -> BTreeSet<u32> {
     used
 }
 
+/// The instance id of a table, picture or equation, the id a cross-reference names (#831). One
+/// source per object: a nonzero id in the object common data (bytes 32..36; the generic `data`
+/// of an equation) wins, otherwise the separate `instance_id` field (the HWPX object `id`).
+/// 0 counts as missing. Every other control has none.
+pub fn object_instance_id(control: &Control) -> Option<u32> {
+    match control {
+        Control::Table(t) => table_instance_id(t),
+        Control::Picture(p) => picture_instance_id(p),
+        Control::Generic(g) => equation_instance_id(g),
+        _ => None,
+    }
+}
+
+/// [`object_instance_id`] of a table.
+pub fn table_instance_id(table: &Table) -> Option<u32> {
+    nonzero(common_id(&table.common_data)).or(nonzero(table.instance_id))
+}
+
+/// [`object_instance_id`] of a picture.
+pub fn picture_instance_id(picture: &Picture) -> Option<u32> {
+    nonzero(common_id(&picture.common_data)).or(nonzero(picture.instance_id))
+}
+
+/// [`object_instance_id`] of an equation (`eqed`); `None` for any other generic control.
+pub fn equation_instance_id(g: &GenericControl) -> Option<u32> {
+    if g.ctrl_id != *b"eqed" {
+        return None;
+    }
+    nonzero(common_id(&g.data)).or_else(|| nonzero(g.equation.as_ref()?.instance_id))
+}
+
+/// Gives a table, picture or equation the instance id `id` in the same place
+/// [`object_instance_id`] reads it: the common data when it holds an id field, otherwise the
+/// `instance_id` field. Returns `false` for any other control, or an equation without
+/// `Equation` data.
+pub fn set_object_instance_id(control: &mut Control, id: u32) -> bool {
+    fn put(common: &mut [u8], field: &mut Option<u32>, id: u32) {
+        // The common data holds the id when it is long enough; the field is then cleared,
+        // so the object keeps one source (#831).
+        match common.get_mut(32..36) {
+            Some(bytes) => {
+                bytes.copy_from_slice(&id.to_le_bytes());
+                *field = None;
+            }
+            None => *field = Some(id),
+        }
+    }
+    match control {
+        Control::Table(t) => put(&mut t.common_data, &mut t.instance_id, id),
+        Control::Picture(p) => put(&mut p.common_data, &mut p.instance_id, id),
+        Control::Generic(g) => return set_equation_instance_id(g, id),
+        _ => return false,
+    }
+    true
+}
+
+/// [`set_object_instance_id`] for an equation (`eqed`); `false` for any other generic control
+/// or an equation without `Equation` data.
+pub fn set_equation_instance_id(g: &mut GenericControl, id: u32) -> bool {
+    if g.ctrl_id != *b"eqed" {
+        return false;
+    }
+    let Some(equation) = g.equation.as_mut() else {
+        return false;
+    };
+    match g.data.get_mut(32..36) {
+        Some(bytes) => {
+            bytes.copy_from_slice(&id.to_le_bytes());
+            equation.instance_id = None;
+        }
+        None => equation.instance_id = Some(id),
+    }
+    true
+}
+
+fn nonzero(id: Option<u32>) -> Option<u32> {
+    id.filter(|&id| id != 0)
+}
+
 fn common_id(common: &[u8]) -> Option<u32> {
     common
         .get(32..36)
@@ -43,6 +122,7 @@ fn walk(para: &Paragraph, used: &mut BTreeSet<u32>) {
         match control {
             Control::Picture(p) => {
                 used.extend(common_id(&p.common_data));
+                used.extend(p.instance_id);
                 collect_raw_picture_ids(&p.extras, used);
                 if let Some(caption) = &p.caption {
                     caption.paragraphs.iter().for_each(|q| walk(q, used));
@@ -50,6 +130,7 @@ fn walk(para: &Paragraph, used: &mut BTreeSet<u32>) {
             }
             Control::Table(t) => {
                 used.extend(common_id(&t.common_data));
+                used.extend(t.instance_id);
                 collect_raw_picture_ids(&t.extras, used);
                 if let Some(caption) = &t.caption {
                     caption.paragraphs.iter().for_each(|q| walk(q, used));
@@ -64,6 +145,7 @@ fn walk(para: &Paragraph, used: &mut BTreeSet<u32>) {
                 if matches!(&g.ctrl_id, b"gso " | b"eqed") {
                     used.extend(common_id(&g.data));
                 }
+                used.extend(g.equation.as_ref().and_then(|e| e.instance_id));
                 for list in &g.paragraph_lists {
                     list.paragraphs.iter().for_each(|q| walk(q, used));
                 }
