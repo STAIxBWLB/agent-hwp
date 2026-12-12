@@ -52,6 +52,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- HWPX keeps figure and table caption numbers: `hp:autoNum` with `numType="PICTURE"` or
+  `"TABLE"` now reads to the atno kind 3 or 4 with its number and format, and the writer emits
+  them back instead of a page number, so they survive HWPX -> HWPX, HWPX -> HWP and HWP -> HWPX.
+  Equation and other numbers still use the page-number payload (part of
+  [#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
 - `paper build` without `--bib` removes the template's sample reference list (the mapped reference
   heading and entries) instead of shipping it with the manuscript. An unsafe mapped range (one
   reference role only, no entry after the heading, a reference-style paragraph outside the range, a
