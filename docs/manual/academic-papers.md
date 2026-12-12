@@ -1,0 +1,251 @@
+[한국어](academic-papers.ko.md) · [English](academic-papers.md)
+
+# Academic papers
+
+Use `ahwp` to prepare an HWP or HWPX journal manuscript from Markdown. This manual covers the
+template workflow, the supported manuscript conventions and checks for review and final copies.
+The companion [hwp skill sub-guide](../../skills/hwp/academic-papers.md) gives an agent-oriented
+checklist.
+
+## When to use
+
+Use this workflow when a Korean journal or conference provides an HWP/HWPX template and its
+submission rules. Ask for the current template and instructions before choosing styles or limits.
+The workflow creates a paper-map proposal, builds the selected variant, checks Markdown against a
+venue profile, renders the document and checks for identifying information.
+
+## Inputs to request
+
+- Venue template in `.hwp` or `.hwpx` format. `paper inspect` does not accept legacy HWP 3.x or
+  HWPML as a build template; convert those files to HWP 5.0 or HWPX first.
+- The venue's current instructions URL or a source-dated `venue-profile-v1` JSON file.
+- Manuscript title and supported YAML front matter, including which author details belong in the
+  final copy.
+- Manuscript Markdown, local images and their containing directories.
+- Required variant (`review` or `final`), equation syntax and bibliography file when citations are
+  used.
+- Fonts supplied by the venue, if available for page-layout review.
+
+## Workflow
+
+### Inspect and review the template map
+
+Use `paper inspect` to create a `paper-map-v1` proposal. It is bound to the template's SHA-256 so a
+map for an earlier template is refused when the template changes.
+
+```sh
+ahwp paper inspect fixtures/samples/journal-template.hwp -o paper-map.json
+```
+
+Review the suggested roles and their style IDs against the actual template. Confirm the title,
+author, abstract, body, caption and reference roles. The sample-body range and reference exemplar
+range must match the intended paragraphs. If a role is absent from the proposal, choose a style from
+`unmapped` only after checking it in the template; mark a confirmed role with `confidence: high`
+and `evidence: reviewed`. Do not reuse one style for roles that must stay separate.
+
+### Build the selected variant
+
+Use the reviewed map, not an unreviewed proposal. The example builds an anonymized review variant
+from a Markdown manuscript, with equations, a bibliography and images restricted to `figures/`:
+
+```sh
+ahwp paper build --template fixtures/samples/journal-template.hwp \
+  --map paper-map.json --from manuscript.md --variant review \
+  --math latex --root figures --bib references.bib \
+  -o paper-review.hwp --report
+```
+
+`--variant` defaults to `final`; state `review` when preparing a blind-review copy. Review builds
+omit mapped author, affiliation, acknowledgement and bio blocks. The default citation style is
+numeric, numbered in first-citation order; `.bib` and CSL-JSON bibliography inputs are accepted.
+The map must include the reference heading and entry roles for bibliography insertion. Uncited
+entries are omitted with a warning, and an undefined citation key stops the build with its source
+line. The optional report is `paper-build-report-v1` JSON.
+
+`--root` may be repeated for each allowed image directory. Relative image paths resolve from the
+manuscript directory. A path outside all roots, including an in-root symlink that points outside,
+fails before output is published. Without `--root`, the CLI keeps the default image-path behavior.
+
+Dollar-delimited text remains literal unless `--math` is set. `--math latex` converts the supported
+LaTeX subset; `--math hwp` treats delimited text as Hancom equation script. Unsupported LaTeX
+commands stop the build with the command and source line.
+
+### Lint the Markdown source
+
+Venue lint reads Markdown, not a built HWP file. Choose the same variant as the planned build and
+use `--strict` so an error-severity finding exits 1:
+
+```sh
+ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
+  --variant review --strict
+```
+
+The implemented venue checks cover abstract length, English abstract word count, keyword count,
+required blocks, caption language and blind-review text. The venue profile can contain other data,
+but lint does not enforce every possible policy field, such as all page or reference-format rules.
+Inspect findings and compare the profile source URL and read date with the current venue rules.
+Without `--venue`, `ahwp lint --strict` runs the standard Markdown notation rules; it does not
+establish venue compliance.
+
+### Render and inspect the pages
+
+Render the built copy for a page-by-page check. PDF is convenient for scrolling and counting pages;
+PNG or SVG output is also available.
+
+```sh
+ahwp render paper-review.hwp -o paper-review.pdf
+```
+
+Check the title and abstract, heading hierarchy, table and figure placement, equations, citation
+markers, reference list and page breaks. Use venue fonts when available. `ahwp render` provides an
+independent visual check, but it cannot promise the same pagination as Hancom Office.
+
+### Anonymize and rescan the review copy
+
+Scan the generated review file using the reviewed map and source manuscript. Use `-o` to write a
+separate copy; the input is never overwritten.
+
+```sh
+ahwp paper anonymize paper-review.hwp --map paper-map.json \
+  --from manuscript.md -o paper-review-blind.hwp --json
+```
+
+The scanner checks document metadata, history, mapped identity paragraphs, supplied names, emails
+and ORCIDs, preview content and stored bytes. It cannot edit every identifying surface, such as
+captions it reports. It publishes a scrubbed output only if a rescan is clean. Exit status 1 means
+identity findings remain; investigate them before submission. To scan without writing, omit `-o`.
+
+## Markdown conventions
+
+### YAML front matter
+
+Start the file with YAML front matter between `---` lines. `title` is required and unknown keys are
+rejected. Supported keys are:
+
+| Key | Content |
+|---|---|
+| `title`, `title_en` | Korean title and optional English title |
+| `authors` | List of author objects: `name`, `name_en`, `affiliation`, `affiliation_en`, `email`, `orcid`, `corresponding` |
+| `abstract`, `abstract_en` | Korean abstract and optional English abstract |
+| `keywords`, `keywords_en` | Lists of keywords |
+| `acknowledgement` | Acknowledgements |
+| `bio` | Mapping from author name to biography text |
+| `header` | Optional `volume`, `number`, `pages` and `doi` values |
+
+Example:
+
+```yaml
+---
+title: Synthetic observations
+title_en: Repeated observations of synthetic data
+authors:
+  - name: Example Researcher
+    name_en: Example Researcher
+    affiliation: Example Institute
+    email: researcher@example.invalid
+    corresponding: true
+abstract: A short synthetic study.
+abstract_en: A short synthetic study.
+keywords: [synthetic data, observation]
+keywords_en: [synthetic data, observation]
+acknowledgement: Synthetic example only.
+bio:
+  Example Researcher: Studies synthetic examples.
+header:
+  volume: "1"
+  number: "1"
+  pages: 1-5
+---
+```
+
+Review builds omit identifying roles; final builds may include the supplied information if the map
+has those roles. The front matter does not infer missing details from the template.
+
+### Labels and cross-references
+
+Attach stable labels to headings, images, tables and display equations. The builder assigns labels
+and replaces references in the manuscript:
+
+```markdown
+# Method {#sec:method}
+
+See @sec:method, @fig:architecture and @eq:energy.
+
+![Architecture](figures/architecture.png){#fig:architecture caption_en="Architecture"}
+
+$$E = mc^2$$ {#eq:energy}
+
+| Item | Value |
+| --- | --- |
+| A | 1 |
+Table: Results {#tbl:results caption_en="Results"}
+```
+
+Use `@sec:`, `@fig:`, `@tbl:` and `@eq:` for references. Define each label once. Figure captions
+use the Markdown image alt text and attributes; table captions follow the table. Labels and numbers
+are plain text in the output rather than native automatic-numbering fields.
+
+### Equations
+
+Use `--math latex` only for the supported LaTeX subset: fractions, roots, scripts, Greek letters,
+common operators, accents, matrices, cases and aligned equations. For example:
+
+```markdown
+Inline text can contain $x_i^2$.
+
+$$
+\frac{a}{b} = \sqrt{x_1^2 + x_2^2}
+$$ {#eq:distance}
+```
+
+Without `--math`, the dollar-delimited source stays literal. `--math hwp` is for equation script
+already written in Hancom's syntax. Math in headings, lists and figure alt text is not emitted as a
+native equation control. Unsupported LaTeX commands fail rather than being guessed.
+
+### Citations and references
+
+Write Pandoc-style citations in the body and provide a matching bibliography file to the build:
+
+```markdown
+Prior work reports the same pattern [@sample2026].
+Compare the two studies [@sample2026; @model2025].
+@sample2026 describes the synthetic baseline.
+```
+
+`--bib` accepts BibTeX (`.bib`) or CSL-JSON (`.json` or `.csljson`). The current CLI uses numeric
+citations and assigns numbers from first use. It writes only cited entries to the mapped reference
+range. Do not type the numeric markers or reference entries manually in the template's exemplar
+range. An unknown key stops the build and names the source line; unused entries are reported and
+omitted.
+
+## Checks before submission
+
+- Confirm that the template and `paper-map-v1` match and that all roles, sample ranges and reference
+  exemplars were reviewed.
+- Run venue lint with `--variant` and `--strict` on the Markdown source. Resolve errors and review
+  warnings against the current venue instructions; the CLI checks only its implemented rule set.
+- Build both `review` and `final` variants when the workflow needs both. Never use the review copy
+  as the final author-identified submission.
+- Open the rendered output and the saved HWP/HWPX in Hancom Office. Verify page count, line breaks,
+  captions, equation numbering, citation markers and references with the venue's fonts.
+- Scan the blind-review copy with `ahwp paper anonymize`; do not submit while the rescan reports
+  identifying findings.
+- Ask the author to confirm the final contents and current venue requirements before upload.
+
+## What the tool does not do
+
+`ahwp` does not submit files, run similarity or plagiarism checks, write or fact-check research
+content, choose authorship, or certify compliance with all venue policies. Venue lint implements
+only the rules listed above, and profile fields outside that set are not necessarily enforced. The
+map is a human-reviewed proposal. Rendering and page counts can differ from Hancom Office, and
+successful anonymization cannot establish that a journal will accept the paper.
+
+## Fixture walkthrough
+
+The committed fixture `fixtures/samples/journal-template.hwp` and the companion synthetic
+`fixtures/samples/journal-manuscript.md` provide a repeatable starting point. Copy the manuscript to
+a temporary working directory, add five keywords in each language to satisfy the bundled
+`profile-b.json`, and leave the identities synthetic. Inspect and review the map, build `review`,
+run venue lint on the Markdown source, render the HWP, then anonymize it to a separate file. Keep the
+fixture itself unchanged. Record the exact commands and the lint and anonymize results in the pull
+request so a reviewer can repeat the walkthrough.

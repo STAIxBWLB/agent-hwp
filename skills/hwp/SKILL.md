@@ -1,6 +1,6 @@
 ---
 name: hwp
-description: Read, create, edit, convert, render and validate Hancom HWP 5.0 / HWPX documents with the ahwp CLI or its MCP stdio server. Use whenever a task touches .hwp or .hwpx files — extracting text, searching, filling templates, editing content, converting to docx/pdf/html/md/json/odt/txt/csv, or rendering pages to images. Also use for Korean official documents (공문) — 기안문, 보고서, 계획서, 회의록, 공고문, 보도자료 — their markdown contract, templates and 표기법 (notation rules) are covered by the official-documents sub-guide.
+description: Read, create, edit, convert, render and validate Hancom HWP 5.0 / HWPX documents with the ahwp CLI or its MCP stdio server. Use whenever a task touches .hwp or .hwpx files — extracting text, searching, filling templates, editing content, converting to docx/pdf/html/md/json/odt/txt/csv, or rendering pages to images. Also use for Korean official documents (공문) — 기안문, 보고서, 계획서, 회의록, 공고문, 보도자료 — and Korean journal or conference manuscripts. The official-documents and academic-papers sub-guides cover their respective Markdown workflows and conventions.
 ---
 
 [한국어](SKILL.ko.md) · [English](SKILL.md)
@@ -137,9 +137,10 @@ syntax (used by `fill`, `slots` and the template tools).
   segment ids `ahwp cat --with-segments --segments v2` publishes. `--format json` is `hwp-styles-v1`.
 - `ahwp paper inspect {template.hwp|hwpx} [-o {paper-map.json}] [--json]` — propose a
   `paper-map-v1` role-to-style map bound to the template's SHA-256. Review the proposal with the author.
-- `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--report]`
+- `ahwp paper build --template {template.hwp} --map {paper-map.json} --from {paper.md} -o {paper.hwp} [--variant review|final] [--math latex|hwp] [--root {dir}] [--bib {file}] [--report]`
   — build from a template and its exact paper map. Review omits identifying front matter.
-  `--report` prints `paper-build-report-v1`.
+  `--math` selects LaTeX or Hancom equation script; `--root` restricts manuscript image paths;
+  `--bib` resolves BibTeX or CSL-JSON citations. `--report` prints `paper-build-report-v1`.
   To set a role, copy its style from this map's `unmapped` list into the `roles` object; to confirm a
   proposal, keep that role's style. In either case use `confidence: high` and `evidence: reviewed`.
   The map does not record who reviewed it or when.
@@ -200,6 +201,13 @@ syntax (used by `fill`, `slots` and the template tools).
   between two documents, leaving both untouched. This is not `ahwp diff`, which compares a render
   against a Hancom reference PNG. `--format json` prints the `hwp-compare-report-v1` contract.
   Its exit codes follow diff(1) — see Exit codes below.
+
+## Academic papers
+
+For a Korean journal or conference manuscript built into an HWP/HWPX template, follow
+[`academic-papers.md`](academic-papers.md). It covers the inspect → build → lint → render →
+anonymize loop and the Markdown conventions for front matter, labels, equations and citations.
+The worked procedure is in [`docs/manual/academic-papers.md`](../../docs/manual/academic-papers.md).
 
 ## Official documents
 

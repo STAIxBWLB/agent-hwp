@@ -17,6 +17,7 @@
 | [manual/cli-reference.ko.md](manual/cli-reference.ko.md) | clap 정의에서 자동 생성한 모든 명령의 모든 플래그(수동 편집 금지) | 정확한 플래그나 인자가 필요할 때 |
 | [manual/markdown-export.ko.md](manual/markdown-export.ko.md) | HWP를 Markdown으로 바꾸는 규칙과 `--with-segments`의 출력 | 검색·RAG·추출 근거용으로 텍스트를 뽑을 때 |
 | [manual/authoring.ko.md](manual/authoring.ko.md) | DocumentSpec/TemplateSpec 합성, 공문서, JSON IR 재생성 | 기존 문서를 고치지 않고 새로 만들 때 |
+| [manual/academic-papers.ko.md](manual/academic-papers.ko.md) | 양식 검사부터 빌드, 린트, 렌더링, 익명화까지 학술 논문 작성 절차 | 한국 학술지나 학회 논문을 작성할 때 |
 | [manual/certification.ko.md](manual/certification.ko.md) | `certify`가 검사하는 항목과 구조 코퍼스 게이트 실행 방법 | 작성한 파일이 정책을 만족하거나 재현 가능하다는 증거가 필요할 때 |
 | [manual/mcp-server.ko.md](manual/mcp-server.ko.md) | MCP 도구, 클라이언트 설정, read → edit → rewrite 왕복 | AI 에이전트에서 MCP로 `ahwp`를 쓸 때 |
 | [manual/agent-conventions.ko.md](manual/agent-conventions.ko.md) | 워크플로, 거부 코드, 보존 손실 원장, 종료 코드, 암호, 환경 변수 | 에이전트가 문서를 편집·채우기·바인딩·스타일 변경하거나 거부를 처리할 때 |
