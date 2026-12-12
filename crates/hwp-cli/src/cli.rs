@@ -701,7 +701,7 @@ pub enum Cmd {
     /// This diverges from `compare`, which follows the diff(1) convention (1 means
     /// differences were found)
     #[command(
-        after_help = "Examples:\n  ahwp lint report.hwp --strict\n  ahwp lint paper.md --venue profile.json --strict"
+        after_help = "Examples:\n  ahwp lint paper.md --venue profile.json --strict\n  ahwp lint built.hwp --venue profile.json --map paper-map.json --strict"
     )]
     Lint {
         /// Target .md/.hwp/.hwpx file ("-" reads stdin as markdown)
@@ -721,6 +721,9 @@ pub enum Cmd {
         /// Paper variant used by variant-specific rules (default: review)
         #[arg(long, value_enum, default_value = "review", requires = "venue")]
         variant: PaperVariant,
+        /// Paper map (paper-map-v1) the document was built with; required with --venue on .hwp/.hwpx
+        #[arg(long, value_name = "paper-map.json", requires = "venue")]
+        map: Option<PathBuf>,
     },
 
     /// Certify a document against a policy

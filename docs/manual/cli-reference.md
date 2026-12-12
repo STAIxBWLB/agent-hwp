@@ -588,12 +588,13 @@ Lint official-document notation and structure rules; advisory by default (always
 | `--strict` |  |  | Exit 1 when an error-severity finding exists (default: always exit 0) |
 | `--venue` | `<profile.json>` |  | Venue rule profile (venue-profile-v1 JSON) |
 | `--variant` | `review` \| `final` | `review` | Paper variant used by variant-specific rules (default: review) |
+| `--map` | `<paper-map.json>` |  | Paper map (paper-map-v1) the document was built with; required with --venue on .hwp/.hwpx |
 
 **Examples**
 
 ```sh
-ahwp lint report.hwp --strict
 ahwp lint paper.md --venue profile.json --strict
+ahwp lint built.hwp --venue profile.json --map paper-map.json --strict
 ```
 
 ## `ahwp certify`

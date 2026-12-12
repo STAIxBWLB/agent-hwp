@@ -417,6 +417,17 @@ fn scan_file(
     Ok(scanned)
 }
 
+/// Blind-review verdict for `ahwp lint --venue` on a built document: the metadata,
+/// history and identifying-role scan of `paper anonymize` with no supplied names.
+/// A stored preview image is deliberately not consulted: an unchanged Hangul
+/// preview is not an identity finding by itself (#819).
+pub(crate) fn lint_blind_review_built(path: &Path, map: &PaperMap) -> anyhow::Result<bool> {
+    let format = detect(path)?;
+    let doc = cat::load_document(path)?;
+    let (findings, unresolved) = scan(path, path, &doc, format, Some(map), &[])?;
+    Ok(!findings.is_empty() || !unresolved.is_empty())
+}
+
 /// Markdown counterpart for pre-build linting. The caller supplies author
 /// identifiers parsed by `paper_front_matter` and text emitted for the selected
 /// variant; it uses the same literal-match primitive as the metadata scan.

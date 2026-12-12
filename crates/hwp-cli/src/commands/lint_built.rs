@@ -1,0 +1,338 @@
+//! Venue-lint facts read from a document produced by `ahwp paper build` (#819).
+//!
+//! Roles are read the way `paper build` assigns them: a paragraph carries a map
+//! role when its DocInfo style is the role's style (same id and name, the check
+//! `paper anonymize` uses). Imported Markdown references are Body/BodyFirst
+//! paragraphs under a Heading-role `References`/`참고문헌` heading; a
+//! `--bibliography` build writes Reference-role paragraphs instead. Captions are
+//! the native captions of tables and pictures, with the side `paper build` wrote
+//! from the map's `caption_placement` and the English text laid out by the map's
+//! `caption_en_layout`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::Context as _;
+use hwp_cli::paper_map::{CaptionEnglishLayout, PaperCaptionRole, PaperMap, PaperRole};
+use hwp_convert::lint::{
+    PaperCaption, PaperLintMaterial, PaperReference, VenueProfile, VenueVariant,
+};
+use hwp_model::{Caption, CaptionSide, Control, Document, HwpChar, Paragraph};
+use regex::Regex;
+
+pub(crate) fn material_from_built(
+    path: &Path,
+    map_path: &Path,
+    venue: &VenueProfile,
+    variant: VenueVariant,
+) -> anyhow::Result<PaperLintMaterial> {
+    let map_bytes = std::fs::read(map_path).with_context(|| {
+        format!(
+            "--map 논문 맵을 열 수 없습니다: {}. paper build에 쓴 paper-map-v1 파일을 지정하세요",
+            map_path.display()
+        )
+    })?;
+    let map: PaperMap = serde_json::from_slice(&map_bytes).with_context(|| {
+        format!(
+            "--map 파일이 paper-map-v1 형식이 아닙니다: {}. ahwp paper inspect -o로 만든 맵을 지정하세요",
+            map_path.display()
+        )
+    })?;
+    let doc = crate::commands::cat::load_document(path)?;
+    let mut material = material_from_document(&doc, &map, venue.caption_language.as_deref());
+    if venue.page_limit.is_some() {
+        material.page_count = Some(hwp_render::count_pages(&doc, &Default::default()));
+    }
+    if venue.blind_review.as_ref().is_some_and(|rule| {
+        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
+    }) {
+        material.blind_review_issue =
+            crate::commands::paper_anonymize::lint_blind_review_built(path, &map)?;
+    }
+    Ok(material)
+}
+
+fn material_from_document(
+    doc: &Document,
+    map: &PaperMap,
+    caption_language: Option<&str>,
+) -> PaperLintMaterial {
+    let roles = resolved_roles(doc, map);
+    let role_of = |paragraph: &Paragraph| roles.get(&paragraph.style.0).copied();
+    let mut material = PaperLintMaterial {
+        built_document: true,
+        ..PaperLintMaterial::default()
+    };
+    let mut fields: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut body_references = Vec::new();
+    let mut role_references = Vec::new();
+    let mut reference_level: Option<u8> = None;
+
+    for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
+        let text = paragraph_text(paragraph);
+        let Some(role) = role_of(paragraph) else {
+            continue;
+        };
+        if let Some(level) = heading_level(role) {
+            if reference_level.is_some_and(|reference| level <= reference) {
+                reference_level = None;
+            }
+            if is_reference_heading(&text) {
+                reference_level = Some(level);
+            }
+            continue;
+        }
+        if matches!(
+            role,
+            PaperRole::ReferenceHeading
+                | PaperRole::AppendixHeading
+                | PaperRole::BioHeading
+                | PaperRole::AbstractHeading
+        ) {
+            reference_level = None;
+            continue;
+        }
+        if text.trim().is_empty() {
+            continue;
+        }
+        match role {
+            PaperRole::Body | PaperRole::BodyFirst if reference_level.is_some() => {
+                body_references.push(PaperReference::new(
+                    text.trim(),
+                    list_numbered(doc, paragraph),
+                ));
+            }
+            PaperRole::Reference => role_references.push(PaperReference::new(
+                text.trim(),
+                list_numbered(doc, paragraph),
+            )),
+            _ => {
+                if let Some(field) = field_name(role) {
+                    fields
+                        .entry(field)
+                        .or_default()
+                        .push(text.trim().to_owned());
+                }
+            }
+        }
+    }
+
+    for (field, values) in fields {
+        material.fields.insert(field.to_owned(), values.join("\n"));
+    }
+    if let Some(author) = material.fields.get("authors")
+        && author.contains("ORCID:")
+    {
+        material
+            .fields
+            .insert("orcid".to_owned(), "present".to_owned());
+    }
+    for (field, list) in [
+        ("keywords", &mut material.keywords),
+        ("keywords_en", &mut material.keywords_en),
+    ] {
+        if let Some(text) = material.fields.get(field) {
+            *list = text
+                .split([',', ';', '·', '|', '\n'])
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+    material.references = if body_references.is_empty() {
+        role_references
+    } else {
+        body_references
+    };
+    if !material.references.is_empty() {
+        material
+            .fields
+            .insert("references".to_owned(), "present".to_owned());
+    }
+
+    let labels = CaptionLabels::new(map);
+    for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
+        collect_captions(
+            paragraph,
+            map.caption_en_layout,
+            &labels,
+            caption_language,
+            &mut material.captions,
+        );
+    }
+    material
+}
+
+/// Map roles whose style is present in this document under the same name.
+fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, PaperRole> {
+    map.roles
+        .iter()
+        .filter_map(|(role, proposal)| {
+            let style = doc.header.styles.get(proposal.style.id)?;
+            (style.name == proposal.style.name)
+                .then(|| u16::try_from(proposal.style.id).ok())
+                .flatten()
+                .map(|id| (id, *role))
+        })
+        .collect()
+}
+
+fn heading_level(role: PaperRole) -> Option<u8> {
+    match role {
+        PaperRole::Heading1 => Some(1),
+        PaperRole::Heading2 => Some(2),
+        PaperRole::Heading3 => Some(3),
+        PaperRole::Heading4 => Some(4),
+        _ => None,
+    }
+}
+
+fn field_name(role: PaperRole) -> Option<&'static str> {
+    Some(match role {
+        PaperRole::Title => "title",
+        PaperRole::TitleEn => "title_en",
+        PaperRole::Abstract => "abstract",
+        PaperRole::AbstractEn => "abstract_en",
+        PaperRole::Keywords => "keywords",
+        PaperRole::KeywordsEn => "keywords_en",
+        PaperRole::Author => "authors",
+        PaperRole::Acknowledgement => "acknowledgement",
+        PaperRole::Bio => "bio",
+        _ => return None,
+    })
+}
+
+/// A heading reads `References`/`참고문헌` once the section number `paper build`
+/// prefixes (`5.`, `Ⅴ.`, `5.1`) is removed.
+fn is_reference_heading(text: &str) -> bool {
+    let title = text
+        .trim()
+        .trim_start_matches(|character: char| {
+            character.is_ascii_digit()
+                || matches!(character, '.' | ')' | '(' | 'Ⅰ'..='Ⅻ')
+                || character.is_whitespace()
+        })
+        .trim();
+    title.eq_ignore_ascii_case("references") || title == "참고문헌"
+}
+
+fn list_numbered(doc: &Document, paragraph: &Paragraph) -> bool {
+    doc.header
+        .para_shapes
+        .get(usize::from(paragraph.para_shape.0))
+        .is_some_and(|shape| shape.head_type() == 2)
+}
+
+fn paragraph_text(paragraph: &Paragraph) -> String {
+    paragraph
+        .chars
+        .iter()
+        .filter_map(|character| match character {
+            HwpChar::Text(character) => Some(*character),
+            HwpChar::CharCtrl(10) => Some('\n'),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Caption labels as `paper build` writes them, used to strip the label so only
+/// the caption text is judged.
+struct CaptionLabels {
+    figure: Regex,
+    table: Regex,
+}
+
+impl CaptionLabels {
+    fn new(map: &PaperMap) -> Self {
+        let label = |role: PaperCaptionRole, default: &str| {
+            let template = map.caption_label.get(&role).map_or(default, String::as_str);
+            let pattern = regex::escape(template).replace(r"\{n\}", r"[0-9]+(?:[.\-][0-9]+)*");
+            Regex::new(&format!(r"^\s*{pattern}\s*")).expect("escaped caption label")
+        };
+        Self {
+            figure: label(PaperCaptionRole::Figure, "<Fig. {n}>"),
+            table: label(PaperCaptionRole::Table, "<Table {n}>"),
+        }
+    }
+}
+
+fn collect_captions(
+    paragraph: &Paragraph,
+    layout: CaptionEnglishLayout,
+    labels: &CaptionLabels,
+    language: Option<&str>,
+    captions: &mut Vec<PaperCaption>,
+) {
+    for control in &paragraph.controls {
+        let (kind, caption) = match control {
+            Control::Table(table) => {
+                for cell in &table.cells {
+                    for nested in &cell.paragraphs {
+                        collect_captions(nested, layout, labels, language, captions);
+                    }
+                }
+                ("table", table.caption.as_ref())
+            }
+            Control::Picture(picture) => ("figure", picture.caption.as_ref()),
+            _ => continue,
+        };
+        if let Some(caption) = caption {
+            let label = if kind == "table" {
+                &labels.table
+            } else {
+                &labels.figure
+            };
+            captions.push(PaperCaption {
+                text: caption_text(caption, layout, label, language),
+                kind: Some(kind),
+                placement: Some(side_name(caption.side)),
+            });
+        }
+    }
+}
+
+/// The text the caption-language rule judges, matching the Markdown rule: the
+/// English caption alone when the profile asks for English and one was written
+/// (the next caption line, or the trailing `[...]` of a same-line layout);
+/// otherwise the caption text without its label.
+fn caption_text(
+    caption: &Caption,
+    layout: CaptionEnglishLayout,
+    label: &Regex,
+    language: Option<&str>,
+) -> String {
+    let mut lines = caption.paragraphs.iter().map(paragraph_text);
+    let first = lines.next().unwrap_or_default();
+    let first = label.replace(first.trim(), "").into_owned();
+    let (main, english) = match layout {
+        CaptionEnglishLayout::NextLine => {
+            let rest = lines
+                .map(|line| line.trim().to_owned())
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (first, (!rest.is_empty()).then_some(rest))
+        }
+        CaptionEnglishLayout::SameLineBrackets => match first.trim_end().strip_suffix(']') {
+            Some(head) if head.contains(" [") => {
+                let (main, english) = head.rsplit_once(" [").unwrap_or((head, ""));
+                (main.to_owned(), Some(english.to_owned()))
+            }
+            _ => (first, None),
+        },
+    };
+    match english.filter(|english| !english.trim().is_empty()) {
+        Some(english) if language == Some("english") => english.trim().to_owned(),
+        _ => main.trim().to_owned(),
+    }
+}
+
+fn side_name(side: CaptionSide) -> &'static str {
+    match side {
+        CaptionSide::Top => "top",
+        CaptionSide::Bottom => "bottom",
+        CaptionSide::Left => "left",
+        CaptionSide::Right => "right",
+    }
+}

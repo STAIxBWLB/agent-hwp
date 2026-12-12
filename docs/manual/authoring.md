@@ -85,10 +85,12 @@ belong as `□ ○` or as nested lists), and two structural rules for statutory 
 Roman-numeral headings. Only the two structural rules are error severity; every notation finding is
 a warning. The command is advisory and exits 0 unless `--strict` is given.
 
-**Paper venue checks** Add `--venue <profile.json>` to apply the six Markdown rules in
-`venue-profile-v1`: Korean abstract length, English abstract word count, required-language keyword
-count, required blocks, caption language and blind review. The input is Markdown with YAML front
-matter; built `.hwp` and `.hwpx` files are not accepted with `--venue`. `--variant review|final`
+**Paper venue checks** Add `--venue <profile.json>` to apply the `venue-profile-v1` rules: Korean
+abstract length, English abstract word count, required-language keyword count, required blocks,
+caption language, blind review and reference format, plus page limit and caption placement on built
+documents. The input is either Markdown with YAML front matter or a `.hwp`/`.hwpx` built by
+`ahwp paper build`; a built document also needs `--map <paper-map.json>`, the map it was built
+with. `--variant review|final`
 selects variant-specific required blocks; only `review` can require and run blind-review checks (the
 default is `review`). Identity blocks (`authors`, `acknowledgement`, `orcid` and `bio`) may be required
 only for `final`, because paper build strips them from the review variant. Blind-review checks scan
@@ -98,17 +100,38 @@ Keyword count checks `keywords` or `keywords_en`
 when the selected variant requires that list; if both are required, both must satisfy the profile
 range. A required `references` block is present when the body has emitted paragraph or list text
 under a Markdown `References` or `참고문헌` heading, including headings with a trailing
-`{#sec:...}` label; native table caption directives do not count as entries. This command does not
-check reference style, DOI or count. English caption profiles use `caption_en="..."` when it is
+`{#sec:...}` label; native table caption directives do not count as entries.
+`paper/reference-format` reads one entry per paragraph or list item under that heading (setext
+headings and soft-wrapped entries parse as one heading and one entry). With `doi_required` every
+entry needs a DOI (a bare `10.x/y` counts, `DOI: unavailable` does not); with
+`korean_requires_english` an entry with Hangul also needs English fields (at least two consecutive
+Latin-script words); `style` `numeric` requires a `[1]`, `1.` or ordered-list label on every entry,
+`author_year` requires none and a year on each, and `any` rejects a list that mixes the two;
+`max_count` caps the entry count. English caption profiles use `caption_en="..."` when it is
 present on a labeled caption; an empty caption fails the language check. Captions inside footnote
-definitions are ignored. Paper-rule violations are errors, and `--strict` exits 1 when an error is
-present. Other venue-profile properties remain
-schema data and do not produce findings in this command. The three bundled profiles include public
+definitions are ignored.
+
+On a built document, roles come from the map the way `paper build` assigns them: a paragraph has a
+role when its style is the role's style. Imported Markdown references are Body/BodyFirst paragraphs
+under a Heading-role `References`/`참고문헌` heading (the section number is ignored); without such a
+heading, Reference-role paragraphs (a `--bibliography` build) are the list. `paper build` keeps the
+template's sample text in a role it has no value for, including the template's sample reference
+list, so a built document is judged on that text. Captions are the native table and picture
+captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
+`caption_placement` with the profile, and `paper/caption-language` judges the English caption alone
+for both `next_line` and `same_line_brackets` layouts, matching the Markdown rule.
+`paper/page-limit` counts pages with the layout pass and reports an estimate, as a warning that
+never fails `--strict`; confirm the count in Hangul. `paper/blind-review` runs the `paper anonymize`
+scan (summary, history, identifying-role paragraphs) without consulting the stored preview image, so
+an unchanged Hangul preview alone is not a finding and `paper anonymize -o` output passes; summary
+fields inherited from the template, such as its last saver, are findings. The other paper-rule
+violations are errors, and `--strict` exits 1 when an error is present. The three bundled profiles include public
 source URLs and read dates; they are examples, not claims about current venue policy.
 
 ```sh
 ahwp lint paper.md --venue examples/venue-profiles/profile-a.json --strict
 ahwp lint paper.md --venue examples/venue-profiles/profile-c.json --variant review --strict
+ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-map.json --strict
 ```
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column

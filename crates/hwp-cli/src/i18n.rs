@@ -1187,6 +1187,11 @@ pub const KO: &[(&str, &str, &str)] = &[
         "variant",
         "심사본 또는 최종본 규칙을 선택 (기본: review)",
     ),
+    (
+        "lint",
+        "map",
+        "문서를 빌드할 때 쓴 논문 맵(paper-map-v1). .hwp/.hwpx에 --venue를 쓸 때 필수",
+    ),
     // certify
     (
         "certify",

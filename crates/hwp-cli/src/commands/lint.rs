@@ -12,8 +12,8 @@ use std::path::Path;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use hwp_convert::lint::{
-    Finding, LintProfile, PaperCaption, PaperLintMaterial, Severity, VenueProfile, VenueVariant,
-    lint_markdown, lint_paper_material,
+    Finding, LintProfile, PaperCaption, PaperLintMaterial, PaperReference, Severity, VenueProfile,
+    VenueVariant, lint_markdown, lint_paper_material,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
@@ -41,6 +41,7 @@ pub(crate) struct LintRunOptions<'a> {
     pub json: bool,
     pub strict: bool,
     pub venue_path: &'a Path,
+    pub map_path: Option<&'a Path>,
     pub variant: VenueVariant,
     pub output: &'a OutputPolicy,
 }
@@ -179,28 +180,50 @@ pub fn run_with_venue(file: &Path, options: LintRunOptions<'_>) -> anyhow::Resul
         json,
         strict,
         venue_path,
+        map_path,
         variant,
         output,
     } = options;
-    if file.as_os_str() != "-"
-        && !file
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-    {
+    let extension = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let source = if file.as_os_str() == "-" || extension.as_deref() == Some("md") {
+        if map_path.is_some() {
+            anyhow::bail!(
+                "--map은 paper build로 만든 .hwp/.hwpx 입력에만 씁니다. Markdown 원고를 검사할 때는 --map을 빼세요"
+            );
+        }
+        VenueSource::Markdown
+    } else if matches!(extension.as_deref(), Some("hwp" | "hwpx")) {
+        let Some(map_path) = map_path else {
+            anyhow::bail!(
+                "빌드한 .hwp/.hwpx 문서에 --venue를 쓰려면 paper build에 쓴 논문 맵을 --map으로 지정하세요"
+            );
+        };
+        VenueSource::Built(map_path)
+    } else {
         anyhow::bail!(
-            "--venue는 Markdown 입력만 지원합니다. .md 파일이나 Markdown 표준 입력 `-`을 지정하세요"
+            "--venue는 Markdown 원고나 paper build로 만든 .hwp/.hwpx 문서만 지원합니다. .md, `-`, .hwp 또는 .hwpx 파일을 지정하세요"
         );
-    }
+    };
     run_internal(
         file,
         profile,
         json,
         strict,
-        Some(venue_path),
+        Some((venue_path, source)),
         variant,
         output,
     )
+}
+
+/// Where venue facts come from: the Markdown manuscript, or a built document read
+/// with the paper map it was built from.
+#[derive(Clone, Copy)]
+enum VenueSource<'a> {
+    Markdown,
+    Built(&'a Path),
 }
 
 fn run_internal(
@@ -208,15 +231,23 @@ fn run_internal(
     profile: LintProfile,
     json: bool,
     strict: bool,
-    venue_path: Option<&Path>,
+    venue: Option<(&Path, VenueSource<'_>)>,
     variant: VenueVariant,
     output: &OutputPolicy,
 ) -> anyhow::Result<()> {
+    let venue_path = venue.map(|(path, _)| path);
     let input = read_lint_input(file)?;
     let mut findings = lint_markdown(&input.markdown, profile);
-    if let Some(venue_path) = venue_path {
+    if let Some((venue_path, source)) = venue {
         let venue = read_venue_profile(venue_path)?;
-        let material = material_from_markdown(&input.markdown, &venue, variant, file)?;
+        let material = match source {
+            VenueSource::Markdown => {
+                material_from_markdown(&input.markdown, &venue, variant, file)?
+            }
+            VenueSource::Built(map_path) => {
+                crate::commands::lint_built::material_from_built(file, map_path, &venue, variant)?
+            }
+        };
         findings.extend(lint_paper_material(&venue, &material, variant));
     }
 
@@ -368,7 +399,8 @@ fn material_from_markdown(
         }
     }
 
-    if markdown_has_reference_entries(body) {
+    material.references = markdown_reference_entries(body);
+    if !material.references.is_empty() {
         material
             .fields
             .insert("references".to_owned(), "present".to_owned());
@@ -524,21 +556,36 @@ fn yaml_strings(value: Option<&serde_yaml::Value>) -> Vec<String> {
     }
 }
 
-fn markdown_has_reference_entries(body: &str) -> bool {
+/// Reference entries under a `References`/`참고문헌` heading, one per paragraph or
+/// top-level list item. Soft-wrapped lines join into one entry; setext and ATX
+/// headings parse alike. Ordered-list items count as numbered entries.
+fn markdown_reference_entries(body: &str) -> Vec<PaperReference> {
     let body = strip_non_emitted_paper_content(body);
     let options = reference_markdown_options();
 
+    let mut entries = Vec::new();
     let mut reference_level = None;
     let mut current_heading: Option<(u8, String)> = None;
+    let mut current_entry: Option<(String, bool)> = None;
+    let mut ordered_lists: Vec<bool> = Vec::new();
     let mut paragraph_depth = 0usize;
     let mut list_item_depth = 0usize;
     let mut code_block_depth = 0usize;
     let mut footnote_depth = 0usize;
     let mut image_depth = 0usize;
+    let mut finish = |entry: Option<(String, bool)>| {
+        if let Some((text, numbered)) = entry {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                entries.push(PaperReference::new(text, numbered));
+            }
+        }
+    };
 
     for (event, _) in Parser::new_ext(&body, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
+                finish(current_entry.take());
                 let level = heading_level_number(level);
                 if reference_level.is_some_and(|reference| level <= reference) {
                     reference_level = None;
@@ -557,27 +604,53 @@ fn markdown_has_reference_entries(body: &str) -> bool {
                 if let Some((_, title)) = current_heading.as_mut() {
                     title.push_str(&text);
                 } else if reference_level.is_some()
-                    && (paragraph_depth > 0 || list_item_depth > 0)
                     && code_block_depth == 0
                     && footnote_depth == 0
                     && image_depth == 0
-                    && !text.trim().is_empty()
+                    && let Some((entry, _)) = current_entry.as_mut()
                 {
-                    return true;
+                    entry.push_str(&text);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
                 if let Some((_, title)) = current_heading.as_mut() {
                     title.push(' ');
+                } else if let Some((entry, _)) = current_entry.as_mut() {
+                    entry.push(' ');
                 }
             }
-            Event::Start(Tag::Paragraph) => paragraph_depth += 1,
+            Event::Start(Tag::Paragraph) => {
+                paragraph_depth += 1;
+                if reference_level.is_some() && list_item_depth == 0 && paragraph_depth == 1 {
+                    current_entry = Some((String::new(), false));
+                } else if let Some((entry, _)) = current_entry.as_mut() {
+                    entry.push(' ');
+                }
+            }
             Event::End(TagEnd::Paragraph) => {
                 paragraph_depth = paragraph_depth.saturating_sub(1);
+                if list_item_depth == 0 && paragraph_depth == 0 {
+                    finish(current_entry.take());
+                }
             }
-            Event::Start(Tag::Item) => list_item_depth += 1,
+            Event::Start(Tag::List(start)) => ordered_lists.push(start.is_some()),
+            Event::End(TagEnd::List(_)) => {
+                ordered_lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                list_item_depth += 1;
+                if reference_level.is_some() && list_item_depth == 1 {
+                    let ordered = ordered_lists.last().copied().unwrap_or(false);
+                    current_entry = Some((String::new(), ordered));
+                } else if let Some((entry, _)) = current_entry.as_mut() {
+                    entry.push(' ');
+                }
+            }
             Event::End(TagEnd::Item) => {
                 list_item_depth = list_item_depth.saturating_sub(1);
+                if list_item_depth == 0 {
+                    finish(current_entry.take());
+                }
             }
             Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
             Event::End(TagEnd::CodeBlock) => {
@@ -592,7 +665,8 @@ fn markdown_has_reference_entries(body: &str) -> bool {
             _ => {}
         }
     }
-    false
+    finish(current_entry.take());
+    entries
 }
 
 fn strip_non_emitted_paper_content(markdown: &str) -> String {
@@ -766,12 +840,16 @@ fn markdown_captions(body: &str, caption_language: Option<&str>) -> Vec<PaperCap
         let text = rest[..attribute_start].trim();
         captions.push(PaperCaption {
             text: caption_language_text(text, english, caption_language),
+            kind: Some("table"),
+            placement: None,
         });
     }
 
     for (alt, english) in images {
         captions.push(PaperCaption {
             text: caption_language_text(&alt, english.as_deref(), caption_language),
+            kind: Some("figure"),
+            placement: None,
         });
     }
     captions

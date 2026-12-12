@@ -12,6 +12,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `ahwp lint --venue` reads documents built by `paper build` with `--map <paper-map.json>`, judging
+  roles, captions and references the way `paper build` writes them. New rules:
+  `paper/page-limit` (layout-pass estimate, warning), `paper/caption-placement` (the side written
+  from the map's `caption_placement`) and `paper/reference-format` (DOI, English fields for Korean
+  entries, exclusive numeric or author-year style, entry count), which also runs on Markdown.
+  Built-document blind review uses the `paper anonymize` scan without the preview image, so
+  `paper anonymize -o` output passes ([#819](https://github.com/STAIxBWLB/agent-hwp/issues/819)).
 - Adds a bilingual academic-papers skill sub-guide and manual for the shipped template-based
   workflow, including Markdown conventions and review checks ([#605](https://github.com/STAIxBWLB/agent-hwp/issues/605)).
 - Markdown import can opt into native equation controls for `$...$` and `$$...$$`. `new --from`

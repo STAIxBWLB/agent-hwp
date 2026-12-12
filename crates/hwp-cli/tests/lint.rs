@@ -1549,3 +1549,394 @@ fn venue_lint_refuses_built_document_inputs() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// Venue rules on documents built by `ahwp paper build` (#819). The template is
+// the committed, anonymized `fixtures/samples/journal-template.hwp`; its map is
+// regenerated per test with `paper inspect`. No assertion depends on fonts:
+// page-limit only compares a forced lower bound against a limit of one page.
+
+const BUILT_MANUSCRIPT: &str = r#"---
+title: 가상 자료의 반복 관측
+title_en: Repeated observations of fictional data
+authors:
+  - name: 가상저자 윤새벽
+    affiliation: 모형과학원
+abstract: 가상 자료에서 세 번의 관측을 비교한다.
+abstract_en: We compare three observations in a fictional data set.
+keywords: [가상 자료, 반복 관측]
+keywords_en: [fictional data, repeated observations]
+---
+
+# 개요
+
+본문이다.
+
+![그림 설명](figure.png){#fig:one caption_en="Observation chart"}
+
+| 관측 | 값 |
+| --- | --- |
+| 첫째 | 2 |
+
+Table: 관측 값 {#tbl:one caption_en="Observed values"}
+
+References
+==========
+
+[1] A. Kim, Data study,
+2025. doi:10.1234/abc
+
+[2] 김가상, 자료 연구 (Kim, Data research), 2024. 10.5555/xyz
+"#;
+
+const BUILT_PROFILE: &str = r#"{
+  "contract": "venue-profile-v1",
+  "id": "fixture",
+  "source": {"url": "https://example.org/rules", "read_date": "2026-12-12"},
+  "abstract_en_words": {"unit": "words", "max": 20},
+  "keyword_count": {"unit": "items", "min": 2, "max": 2},
+  "page_limit": 1000,
+  "required_blocks": {"all": ["title", "abstract", "references"]},
+  "caption_language": "english",
+  "caption_placement": {"figure": "bottom", "table": "top"},
+  "reference_format": {"style": "numeric", "doi_required": true, "korean_requires_english": true, "max_count": 2}
+}"#;
+
+struct BuiltCase {
+    dir: PathBuf,
+    map: PathBuf,
+}
+
+impl BuiltCase {
+    fn new(name: &str) -> Self {
+        let dir = test_dir(name);
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+            .save(dir.join("figure.png"))
+            .unwrap();
+        let map = dir.join("map.json");
+        let out = hwp()
+            .args(["paper", "inspect"])
+            .arg(repo("fixtures/samples/journal-template.hwp"))
+            .arg("-o")
+            .arg(&map)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Self { dir, map }
+    }
+
+    fn map_with(&self, name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+        let mut map: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&self.map).unwrap()).unwrap();
+        edit(&mut map);
+        let path = self.dir.join(name);
+        std::fs::write(&path, serde_json::to_vec(&map).unwrap()).unwrap();
+        path
+    }
+
+    fn manuscript(&self, name: &str, markdown: &str) -> PathBuf {
+        write_md(&self.dir, name, markdown)
+    }
+
+    /// `paper build` with the given variant; returns the built `.hwp`.
+    fn build(&self, manuscript: &Path, map: &Path, variant: &str) -> PathBuf {
+        let output = manuscript.with_extension(format!("{variant}.hwp"));
+        let out = hwp()
+            .args(["paper", "build", "--template"])
+            .arg(repo("fixtures/samples/journal-template.hwp"))
+            .arg("--map")
+            .arg(map)
+            .arg("--from")
+            .arg(manuscript)
+            .args(["--variant", variant, "-o"])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        output
+    }
+
+    /// `paper anonymize -o`; returns the anonymized copy.
+    fn anonymize(&self, built: &Path) -> PathBuf {
+        let output = built.with_extension("anon.hwp");
+        let out = hwp()
+            .args(["paper", "anonymize"])
+            .arg(built)
+            .arg("--map")
+            .arg(&self.map)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        output
+    }
+
+    fn profile(&self, name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+        let mut profile: serde_json::Value = serde_json::from_str(BUILT_PROFILE).unwrap();
+        edit(&mut profile);
+        let path = self.dir.join(name);
+        std::fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+        path
+    }
+}
+
+impl Drop for BuiltCase {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The `paper/*` rule ids a venue lint reports, with the exit code under `--strict`.
+fn venue_rules(
+    input: &Path,
+    profile: &Path,
+    map: Option<&Path>,
+) -> (BTreeSet<String>, Option<i32>) {
+    let mut command = hwp();
+    command
+        .args(["lint", "--strict", "--json", "--venue"])
+        .arg(profile);
+    if let Some(map) = map {
+        command.arg("--map").arg(map);
+    }
+    let out = command.arg(input).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("no JSON report: {}", String::from_utf8_lossy(&out.stderr)));
+    assert!(lint_report_validator().is_valid(&report), "{report}");
+    let rules = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["rule_id"].as_str())
+        .filter(|rule| rule.starts_with("paper/"))
+        .map(str::to_owned)
+        .collect();
+    (rules, out.status.code())
+}
+
+fn rules(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
+    let case = BuiltCase::new("venue-built-rules");
+    let profile = case.profile("profile.json", |_| {});
+
+    // (name, manuscript edit, expected rules). Every expected rule is shared with
+    // the Markdown path, so the Markdown verdict must match the built one (AC3).
+    type Edit = fn(&str) -> String;
+    let cases: [(&str, Edit, &[&str]); 9] = [
+        ("good", |text| text.to_owned(), &[]),
+        (
+            "abstract",
+            |text| {
+                text.replace("in a fictional data set.", "in a fictional data set with many more words than the profile allows for an abstract here.")
+            },
+            &["paper/abstract-en-words"],
+        ),
+        (
+            "keywords",
+            |text| text.replace("[가상 자료, 반복 관측]", "[가상 자료, 반복 관측, 세 번째]"),
+            &["paper/keyword-count"],
+        ),
+        (
+            "caption",
+            |text| {
+                text.replace(
+                    "caption_en=\"Observation chart\"",
+                    "caption_en=\"관측 도표\"",
+                )
+            },
+            &["paper/caption-language"],
+        ),
+        (
+            "doi",
+            |text| text.replace("doi:10.1234/abc", "DOI: unavailable"),
+            &["paper/reference-format"],
+        ),
+        (
+            "english",
+            |text| text.replace(" (Kim, Data research)", ""),
+            &["paper/reference-format"],
+        ),
+        (
+            "style",
+            |text| text.replace("[1] A. Kim, Data study,", "Kim, A. (2025). Data study,"),
+            &["paper/reference-format"],
+        ),
+        (
+            "count",
+            |text| format!("{text}\n[3] B. Lee, Third study, 2023. 10.1234/third\n"),
+            &["paper/reference-format"],
+        ),
+        (
+            "missing-title-en-keywords",
+            |text| text.replace("keywords_en: [fictional data, repeated observations]\n", ""),
+            &[],
+        ),
+    ];
+    for (name, edit, expected) in cases {
+        let manuscript = case.manuscript(&format!("{name}.md"), &edit(BUILT_MANUSCRIPT));
+        let built = case.build(&manuscript, &case.map, "review");
+        let (built_rules, built_code) = venue_rules(&built, &profile, Some(&case.map));
+        assert_eq!(built_rules, rules(expected), "built verdict for {name}");
+        assert_eq!(
+            built_code,
+            Some(if expected.is_empty() { 0 } else { 1 }),
+            "--strict exit for {name}"
+        );
+        let (markdown_rules, _) = venue_rules(&manuscript, &profile, None);
+        assert_eq!(
+            markdown_rules, built_rules,
+            "Markdown and built verdicts for {name}"
+        );
+    }
+}
+
+#[test]
+fn venue_built_caption_placement_follows_the_map() {
+    let case = BuiltCase::new("venue-built-placement");
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let profile = case.profile("profile.json", |_| {});
+    assert_eq!(venue_rules(&built, &profile, Some(&case.map)).0, rules(&[]));
+
+    // The map places table captions at the bottom; the profile wants them on top.
+    let bottom = case.map_with("bottom.json", |map| {
+        map["caption_placement"]["table"] = serde_json::json!("bottom");
+    });
+    let built = case.build(&manuscript, &bottom, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&bottom)).0,
+        rules(&["paper/caption-placement"])
+    );
+}
+
+#[test]
+fn venue_built_caption_language_reads_same_line_english_alone() {
+    let case = BuiltCase::new("venue-built-same-line");
+    let same_line = case.map_with("same-line.json", |map| {
+        map["caption_en_layout"] = serde_json::json!("same_line_brackets");
+    });
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &same_line, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&same_line)).0,
+        rules(&[])
+    );
+
+    let korean = case.manuscript(
+        "korean.md",
+        &BUILT_MANUSCRIPT.replace("caption_en=\"Observed values\"", "caption_en=\"관측 값\""),
+    );
+    let built = case.build(&korean, &same_line, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&same_line)).0,
+        rules(&["paper/caption-language"])
+    );
+}
+
+#[test]
+fn venue_built_blind_review_passes_only_after_anonymize() {
+    let case = BuiltCase::new("venue-built-blind");
+    let profile = case.profile("profile.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    // A final build carries the author paragraphs and summary author.
+    let built = case.build(&manuscript, &case.map, "final");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&["paper/blind-review"])
+    );
+
+    let anonymized = case.anonymize(&built);
+    assert_eq!(
+        venue_rules(&anonymized, &profile, Some(&case.map)).0,
+        rules(&[])
+    );
+
+    // A plain scan of the anonymized copy still reports its stored preview image,
+    // which the lint rule deliberately does not treat as an identity finding.
+    let scan = hwp()
+        .args(["paper", "anonymize", "--json"])
+        .arg(&anonymized)
+        .arg("--map")
+        .arg(&case.map)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let kinds: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["preview_image"], "{report}");
+}
+
+#[test]
+fn venue_built_page_limit_is_an_estimate_warning() {
+    let case = BuiltCase::new("venue-built-pages");
+    // 300 one-word paragraphs fill well over one page whatever the glyph metrics:
+    // each paragraph takes at least one line.
+    let long = format!("{BUILT_MANUSCRIPT}\n# 부록\n\n{}", "줄\n\n".repeat(300));
+    let manuscript = case.manuscript("long.md", &long);
+    let built = case.build(&manuscript, &case.map, "review");
+    let generous = case.profile("generous.json", |_| {});
+    assert_eq!(
+        venue_rules(&built, &generous, Some(&case.map)).0,
+        rules(&[])
+    );
+
+    let tight = case.profile("tight.json", |profile| {
+        profile["page_limit"] = serde_json::json!(1);
+    });
+    let (found, code) = venue_rules(&built, &tight, Some(&case.map));
+    assert_eq!(found, rules(&["paper/page-limit"]));
+    // The page count is a layout estimate, so it warns and never fails --strict.
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn venue_built_document_requires_the_paper_map() {
+    let case = BuiltCase::new("venue-built-map");
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let profile = case.profile("profile.json", |_| {});
+
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .arg(&built)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--map"));
+
+    let out = hwp()
+        .args(["lint", "--venue"])
+        .arg(&profile)
+        .arg("--map")
+        .arg(&case.map)
+        .arg(&manuscript)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--map"));
+}
