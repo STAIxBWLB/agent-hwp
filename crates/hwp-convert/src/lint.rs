@@ -366,7 +366,7 @@ pub struct PaperReference {
 /// A DOI: `10.` registrant prefix, `/`, suffix. A bare DOI counts; a resolver URL
 /// or `doi:` prefix contains one too.
 static REFERENCE_DOI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b10\.[0-9]{4,9}/\S+").unwrap());
+    LazyLock::new(|| Regex::new(r"\b10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap());
 /// A typed numeric reference label at the entry start: `[1]`, `1.`, `1)`.
 static REFERENCE_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:\[[0-9]{1,4}\]|[0-9]{1,4}[.)])\s").unwrap());

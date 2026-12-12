@@ -892,6 +892,7 @@ The author contributed to the work.
         "paper/required-block",
         "paper/caption-language",
         "paper/blind-review",
+        "paper/reference-format",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -1523,7 +1524,7 @@ fn venue_profile_errors_name_the_flag_and_recovery_step() {
 }
 
 #[test]
-fn venue_lint_refuses_built_document_inputs() {
+fn venue_lint_refuses_built_document_inputs_without_a_map() {
     let dir = test_dir("venue-built-input-refused");
     let profile = write_md(
         &dir,
@@ -1544,7 +1545,7 @@ fn venue_lint_refuses_built_document_inputs() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--venue") && stderr.contains("Markdown 입력만 지원"),
+        stderr.contains("--venue") && stderr.contains("--map"),
         "{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
