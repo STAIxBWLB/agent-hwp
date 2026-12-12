@@ -5842,6 +5842,20 @@ fn canonical_document(
             paragraph.char_shape_runs = projected;
         }
         for control in &mut paragraph.controls {
+            // An object id field is writer identity, like the paragraph instance id: a writer
+            // mints one for an object that has none (#831), so it is not semantic.
+            match control {
+                // A table's field is cleared below, after its HWP common data is projected
+                // from it.
+                hwp_model::Control::Table(_) => {}
+                hwp_model::Control::Picture(picture) => picture.instance_id = None,
+                hwp_model::Control::Generic(generic) => {
+                    if let Some(equation) = &mut generic.equation {
+                        equation.instance_id = None;
+                    }
+                }
+                hwp_model::Control::SectionDef(_) => {}
+            }
             if matches!(target, Some(SemanticTarget::Hwp)) {
                 // emit_caption_records writes a full paragraph list, including nested tables.
                 // Apply the same native projection to every caption exactly once.
@@ -5882,6 +5896,7 @@ fn canonical_document(
                         }
                         table.common_data = hwp5::write::synthesized_table_common_data(table);
                     }
+                    table.instance_id = None;
                     if matches!(target, Some(SemanticTarget::Hwpx))
                         && table.common_data.is_empty()
                         && table.placement.is_none()
