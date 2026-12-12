@@ -79,8 +79,8 @@ ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
-`paper build`는 원고가 비워 둔 역할에 양식의 예시 텍스트(예시 참고문헌 목록 포함)를 남기므로 빌드한
-사본은 그 텍스트로 판정합니다.
+`--bib` 없이 빌드하면 `paper build`가 양식의 예시 참고문헌 목록을 남기므로, 원고에 참고문헌이 없는
+빌드 사본은 그 예시 목록으로 판정합니다.
 
 ### 렌더링하고 쪽 검토
 

@@ -100,8 +100,8 @@ Markdown에서 필수 `references` 블록 규칙은 `References` 또는 `참고�
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
-`paper build`는 원고가 비워 둔 역할에 양식의 예시 텍스트(예시 참고문헌 목록 포함)를 남기므로 빌드한
-사본은 그 텍스트로 판정합니다.
+`--bib` 없이 빌드하면 `paper build`가 양식의 예시 참고문헌 목록을 남기므로, 원고에 참고문헌이 없는
+빌드 사본은 그 예시 목록으로 판정합니다.
 
 ### 페이지 렌더링 및 확인
 

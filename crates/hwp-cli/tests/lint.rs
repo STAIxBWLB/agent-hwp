@@ -1741,7 +1741,7 @@ fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
     // (name, manuscript edit, expected rules). Every expected rule is shared with
     // the Markdown path, so the Markdown verdict must match the built one (AC3).
     type Edit = fn(&str) -> String;
-    let cases: [(&str, Edit, &[&str]); 11] = [
+    let cases: [(&str, Edit, &[&str]); 13] = [
         ("good", |text| text.to_owned(), &[]),
         (
             "abstract-length",
@@ -1802,7 +1802,23 @@ fn venue_built_document_passes_and_fails_each_rule_in_step_with_markdown() {
             &["paper/reference-format"],
         ),
         (
-            "missing-title-en-keywords",
+            // DOI and URL text, label included, is not an English field.
+            "doi-url-not-english",
+            |text| {
+                text.replace(
+                    "(Kim, Data research), 2024. 10.5555/xyz",
+                    "2024. DOI: https://doi.org/10.5555/xyz",
+                )
+            },
+            &["paper/reference-format"],
+        ),
+        (
+            "missing-abstract",
+            |text| text.replace("abstract: 가상 자료에서 세 번의 관측을 비교한다.\n", ""),
+            &["paper/required-block"],
+        ),
+        (
+            "optional-keywords-en-omitted",
             |text| text.replace("keywords_en: [fictional data, repeated observations]\n", ""),
             &[],
         ),
@@ -2003,7 +2019,10 @@ fn venue_built_author_year_references_pass_and_fail_in_step_with_markdown() {
     });
     let author_year = BUILT_MANUSCRIPT
         .replace("[1] A. Kim, Data study,", "Kim, A. (2025). Data study,")
-        .replace("[2] 김가상, 자료 연구", "김가상 (2024). 자료 연구");
+        .replace(
+            "[2] 김가상, 자료 연구 (Kim, Data research), 2024. 10.5555/xyz",
+            "김가상 (2024년). 자료 연구 (Kim, Data research). 식별자10.5555/xyz",
+        );
     let numbered = author_year.replace("Kim, A. (2025).", "[1] Kim, A. (2025).");
     for (name, markdown, expected) in [
         ("author-year", author_year.as_str(), rules(&[])),
@@ -2026,4 +2045,75 @@ fn venue_built_author_year_references_pass_and_fail_in_step_with_markdown() {
             "Markdown verdict for {name}"
         );
     }
+}
+
+#[test]
+fn venue_built_hwpx_document_is_read_like_hwp() {
+    let case = BuiltCase::new("venue-built-hwpx");
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let hwpx = built.with_extension("hwpx");
+    let out = hwp()
+        .arg("convert")
+        .arg(&built)
+        .arg("-o")
+        .arg(&hwpx)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        venue_rules(&hwpx, &profile, Some(&case.map)),
+        (rules(&[]), Some(0))
+    );
+
+    let bad = case.manuscript(
+        "bad.md",
+        &BUILT_MANUSCRIPT.replace("doi:10.1234/abc", "DOI: unavailable"),
+    );
+    let built = case.build(&bad, &case.map, "review");
+    let hwpx = built.with_extension("hwpx");
+    let out = hwp()
+        .arg("convert")
+        .arg(&built)
+        .arg("-o")
+        .arg(&hwpx)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        venue_rules(&hwpx, &profile, Some(&case.map)).0,
+        rules(&["paper/reference-format"])
+    );
+}
+
+#[test]
+fn venue_built_review_copy_fails_blind_review_on_inherited_metadata() {
+    // A review build drops the identity paragraphs, so its Markdown passes, but it
+    // keeps the template's summary "last saved by" name. The built verdict reads
+    // the file, so it fails until `paper anonymize -o` scrubs it.
+    let case = BuiltCase::new("venue-built-review-metadata");
+    let profile = case.profile("profile.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    assert_eq!(venue_rules(&manuscript, &profile, None).0, rules(&[]));
+    let built = case.build(&manuscript, &case.map, "review");
+    assert_eq!(
+        venue_rules(&built, &profile, Some(&case.map)).0,
+        rules(&["paper/blind-review"])
+    );
+    let anonymized = case.anonymize(&built);
+    assert_eq!(
+        venue_rules(&anonymized, &profile, Some(&case.map)).0,
+        rules(&[])
+    );
 }

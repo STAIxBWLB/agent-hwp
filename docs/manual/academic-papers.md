@@ -109,8 +109,8 @@ Blind review on a built copy passes only for `paper anonymize -o` output:
 ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant review --strict
 ```
 
-`paper build` keeps the template's sample text in roles the manuscript leaves empty, including its
-sample reference list, so a built copy is judged on that text.
+Without `--bib`, `paper build` keeps the template's sample reference list, so a built copy whose
+manuscript has no references is judged on that sample list.
 
 ### Render and inspect the pages
 

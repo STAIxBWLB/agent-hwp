@@ -366,13 +366,21 @@ pub struct PaperReference {
 /// A DOI: `10.` registrant prefix, `/`, suffix. A bare DOI counts; a resolver URL
 /// or `doi:` prefix contains one too.
 static REFERENCE_DOI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:^|[^0-9A-Za-z.])10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap());
 /// A typed numeric reference label at the entry start: `[1]`, `1.`, `1)`.
 static REFERENCE_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:\[[0-9]{1,4}\]|[0-9]{1,4}[.)])\s").unwrap());
-/// An author-year marker: a four-digit year, optionally with a letter suffix.
-static REFERENCE_YEAR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?:1[5-9]|20)[0-9]{2}[a-z]?\b").unwrap());
+/// An author-year marker: a four-digit year, optionally with a letter suffix. The
+/// boundaries are explicit because `\b` does not separate a digit from Hangul
+/// (`2020년`).
+static REFERENCE_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^0-9A-Za-z])(?:1[5-9]|20)[0-9]{2}[a-z]?(?:[^0-9A-Za-z]|$)").unwrap()
+});
+/// DOI and URL text, label included (`DOI: https://…`, `doi:10.…`, `DOI: unavailable`),
+/// removed before looking for the English fields of a Korean entry.
+static REFERENCE_LOCATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bdoi\b\s*:?\s*\S*|https?://\S+|www\.\S+|10\.[0-9]+(?:\.[0-9]+)*/\S+").unwrap()
+});
 /// Two consecutive Latin-script words: the English fields of a Korean entry.
 static REFERENCE_ENGLISH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z'’-]+[ ,:]+[A-Za-z][A-Za-z'’-]+").unwrap());
@@ -413,7 +421,8 @@ fn reference_format_findings(
     }
     if format.korean_requires_english == Some(true)
         && let Some(index) = references.iter().position(|entry| {
-            contains_hangul(&entry.text) && !REFERENCE_ENGLISH.is_match(&entry.text)
+            contains_hangul(&entry.text)
+                && !REFERENCE_ENGLISH.is_match(&REFERENCE_LOCATOR.replace_all(&entry.text, " "))
         })
     {
         messages.push(format!(
@@ -2446,6 +2455,35 @@ mod tests {
                 "bad fixture for {rule}: {findings:?}"
             );
         }
+    }
+
+    #[test]
+    fn reference_format_ignores_locators_and_reads_hangul_adjacent_years_and_dois() {
+        let format = ReferenceFormat {
+            style: Some(ReferenceStyle::AuthorYear),
+            doi_required: Some(true),
+            korean_requires_english: Some(true),
+            max_count: None,
+        };
+        let entry = |text: &str| vec![PaperReference::new(text, false)];
+        for text in [
+            "김가상, 자료 연구, 2024. DOI: https://doi.org/10.5555/xyz",
+            "김가상, 자료 연구, 2024. doi:10.5555/xyz",
+            "김가상, 자료 연구, 2024. 10.5555/xyz https://example.org/paper",
+        ] {
+            let messages = reference_format_findings(&format, &entry(text));
+            assert!(
+                messages
+                    .iter()
+                    .any(|message| message.contains("영문 표기가 없습니다")),
+                "locator text is not an English field: {text}"
+            );
+        }
+        let messages = reference_format_findings(
+            &format,
+            &entry("김가상 (2020년). 자료 연구 (Data research). 가상학회지. 식별자10.5555/xyz"),
+        );
+        assert!(messages.is_empty(), "{messages:?}");
     }
 
     #[test]
