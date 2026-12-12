@@ -850,9 +850,12 @@ fn csl_entry_to_hayagriva(key: &str, item: &CslJsonItem) -> Result<Entry, Biblio
     if let Some(doi) = csl_string(item, "DOI") {
         entry.set_keyed_serial_number("doi", doi);
     }
-    if let Some(url) = csl_string(item, "URL")
-        && let Ok(url) = QualifiedUrl::from_str(&url)
-    {
+    if let Some(url) = csl_metadata_string(item, "URL", key)? {
+        let url =
+            QualifiedUrl::from_str(&url).map_err(|error| BibliographyError::InvalidEntry {
+                key: key.to_owned(),
+                detail: format!("CSL-JSON field `URL` is invalid: {error}"),
+            })?;
         entry.set_url(url);
     }
     if let Some(page) = csl_string(item, "page") {
@@ -867,9 +870,12 @@ fn csl_entry_to_hayagriva(key: &str, item: &CslJsonItem) -> Result<Entry, Biblio
     if let Some(edition) = csl_string(item, "edition") {
         entry.set_edition(MaybeTyped::String(edition));
     }
-    if let Some(publisher) = csl_string(item, "publisher")
-        && let Ok(publisher) = Publisher::from_str(&publisher)
-    {
+    if let Some(publisher) = csl_metadata_string(item, "publisher", key)? {
+        let publisher =
+            Publisher::from_str(&publisher).map_err(|error| BibliographyError::InvalidEntry {
+                key: key.to_owned(),
+                detail: format!("CSL-JSON field `publisher` is invalid: {error}"),
+            })?;
         entry.set_publisher(publisher);
     }
     if let Some(container) = csl_string(item, "container-title") {
@@ -891,6 +897,24 @@ fn csl_string(item: &CslJsonItem, field: &str) -> Option<String> {
         .to_str()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+}
+
+fn csl_metadata_string(
+    item: &CslJsonItem,
+    field: &str,
+    key: &str,
+) -> Result<Option<String>, BibliographyError> {
+    let Some(value) = item.0.get(field) else {
+        return Ok(None);
+    };
+    let Some(value) = value.to_str() else {
+        return Err(BibliographyError::InvalidEntry {
+            key: key.to_owned(),
+            detail: format!("CSL-JSON field `{field}` must be a string"),
+        });
+    };
+    let value = value.trim();
+    Ok((!value.is_empty()).then(|| value.to_owned()))
 }
 
 fn csl_names(item: &CslJsonItem, field: &str) -> Vec<String> {
@@ -1491,7 +1515,9 @@ fn first_citation_key_in_rejected_group(
                             bytes[cursor - 2],
                             b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
                         );
-                    suppressed_boundary
+                    // Inside a rejected bracket group, Markdown delimiters can split the key
+                    // into a separate Text event, so it must still be recognized for refusal.
+                    (depth > 0 || suppressed_boundary)
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
                 });
@@ -1673,12 +1699,25 @@ fn is_paper_reference_prefix(key: &str) -> bool {
 }
 
 fn source_line(markdown: &str, offset: usize, source_line_offset: usize) -> usize {
-    source_line_offset
-        + markdown[..offset]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-        + 1
+    let bytes = &markdown.as_bytes()[..offset];
+    let mut line_breaks = 0;
+    let mut previous_was_carriage_return = false;
+    for byte in bytes {
+        match byte {
+            b'\r' => {
+                line_breaks += 1;
+                previous_was_carriage_return = true;
+            }
+            b'\n' => {
+                if !previous_was_carriage_return {
+                    line_breaks += 1;
+                }
+                previous_was_carriage_return = false;
+            }
+            _ => previous_was_carriage_return = false,
+        }
+    }
+    source_line_offset + line_breaks + 1
 }
 
 /// Render used references. Numbering is assigned from first citation order;

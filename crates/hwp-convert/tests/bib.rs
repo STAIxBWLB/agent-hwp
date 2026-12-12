@@ -398,6 +398,11 @@ fn citation_locator_is_rejected_with_its_source_line() {
 }
 
 #[test]
+fn citation_with_four_underscore_emphasis_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("[see ____@en____]", 0, "en", 1);
+}
+
+#[test]
 fn suppressed_author_is_rejected_with_its_source_line() {
     assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
 }
@@ -854,6 +859,71 @@ fn non_article_references_keep_publisher_edition_and_url_for_both_styles() {
             );
         }
     }
+}
+
+#[test]
+fn invalid_csl_publisher_returns_entry_error() {
+    let input =
+        r#"[{"id":"bad-publisher","type":"book","title":"Title","publisher":"ACME } Press"}]"#;
+    let result = parse_bibliography(input, BibliographyFormat::CslJson);
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::InvalidEntry { ref key, ref detail })
+                if key == "bad-publisher" && detail.contains("publisher")
+        ),
+        "invalid CSL publisher must return InvalidEntry instead of disappearing: {result:?}"
+    );
+}
+
+#[test]
+fn invalid_csl_url_returns_entry_error() {
+    let input = r#"[{"id":"bad-url","type":"webpage","title":"Title","URL":"not a URL"}]"#;
+    let result = parse_bibliography(input, BibliographyFormat::CslJson);
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::InvalidEntry { ref key, ref detail })
+                if key == "bad-url" && detail.contains("URL")
+        ),
+        "invalid CSL URL must return InvalidEntry instead of disappearing: {result:?}"
+    );
+}
+
+#[test]
+fn standalone_cr_counts_as_a_source_line_break() {
+    let source = "first\r[@missing]";
+    let result = resolve_citations(
+        source,
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::UndefinedKey { ref key, line: 2 }) if key == "missing"
+        ),
+        "undefined key after a standalone CR should report line 2, got {result:?}"
+    );
+}
+
+#[test]
+fn crlf_counts_as_one_source_line_break() {
+    let source = "first\r\n[@missing]";
+    let result = resolve_citations(
+        source,
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        0,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(BibliographyError::UndefinedKey { ref key, line: 2 }) if key == "missing"
+        ),
+        "undefined key after CRLF should report line 2, got {result:?}"
+    );
 }
 
 #[test]
