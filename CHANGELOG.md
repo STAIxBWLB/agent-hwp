@@ -76,6 +76,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Synthesized HWP5 captioned objects set common-attribute bit 29 and mark only the final caption
+  paragraph with bit 31. `ahwp validate` reports captioned objects missing either required flag
+  ([#830](https://github.com/STAIxBWLB/agent-hwp/issues/830)).
 - Rendering and text output (`cat`, preview text) show the stored number of a figure or table
   caption, which was left out before. The number is printed as stored, not renumbered (part of
   [#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).

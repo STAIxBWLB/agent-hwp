@@ -1,0 +1,283 @@
+//! `ahwp validate` rejects captioned HWP5 objects missing either Hancom-required flag.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use hwp_model::{
+    Caption, CaptionDirection, CaptionSide, Control, Equation, GenericControl, HwpChar, Paragraph,
+};
+use hwp5::record::{RecordNode, ScanMode, scan_stream, tag};
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
+const CAPTION_FLAG_REMEDY: &str = "수정된 ahwp로 다시 빌드하거나";
+
+fn captioned_table() -> hwp_model::Document {
+    let mut doc = hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | one |\n");
+    let table = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("markdown table");
+    table.caption = Some(Caption {
+        side: CaptionSide::Bottom,
+        direction: CaptionDirection::Horizontal,
+        gap: 0,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![Paragraph {
+            chars: "Table caption".chars().map(HwpChar::Text).collect(),
+            ..Paragraph::default()
+        }],
+    });
+    doc
+}
+
+fn captioned_equation() -> hwp_model::Document {
+    let mut doc = hwp_convert::from_markdown("Equation anchor.\n");
+    let anchor = doc.sections[0]
+        .paragraphs
+        .last_mut()
+        .expect("equation anchor paragraph");
+    let ctrl_index = anchor.controls.len() as u32;
+    let mut payload = vec![0; 12];
+    payload[..4].copy_from_slice(b"deqe");
+    anchor.chars.push(HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"eqed",
+        payload,
+        ctrl_index: Some(ctrl_index),
+    });
+    anchor.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"eqed",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: Some(Box::new(Equation {
+            script: "x".to_string(),
+            width: 1000,
+            height: 500,
+            ..Equation::authored()
+        })),
+        column_def: None,
+        caption: Some(Caption {
+            side: CaptionSide::Bottom,
+            direction: CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: "Equation caption".chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        }),
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+    doc
+}
+
+fn control_mut(nodes: &mut [RecordNode], ctrl_id: [u8; 4]) -> Option<&mut RecordNode> {
+    for node in nodes {
+        if node.tag == tag::CTRL_HEADER && node.data.starts_with(&ctrl_id) {
+            return Some(node);
+        }
+        if let Some(control) = control_mut(&mut node.children, ctrl_id) {
+            return Some(control);
+        }
+    }
+    None
+}
+
+fn write_fixture(
+    document: &hwp_model::Document,
+    label: &str,
+    missing: Option<(&str, [u8; 4])>,
+) -> temp_path::TempPath {
+    let path = temp_path::TempPath::new("ahwp-validate-caption-flags", label);
+    hwp5::write_document(document, &path, &hwp5::WriteOptions::default()).unwrap();
+    if let Some((missing, ctrl_id)) = missing {
+        let mut container = hwp5::Hwp5Container::open(&path).unwrap();
+        let bytes = container.read_record_stream("/BodyText/Section0").unwrap();
+        let mut roots = scan_stream(&bytes, ScanMode::Strict).unwrap().roots;
+        let control = control_mut(&mut roots, ctrl_id).expect("serialized captioned control");
+        match missing {
+            "bit 29" => {
+                let attr = u32::from_le_bytes(control.data[4..8].try_into().unwrap());
+                control.data[4..8].copy_from_slice(&(attr & !CAPTION_OBJECT_BIT).to_le_bytes());
+            }
+            "bit 31" => {
+                let caption_index = control
+                    .children
+                    .iter()
+                    .position(|node| node.tag == tag::LIST_HEADER)
+                    .expect("caption list header");
+                let paragraph = control.children[caption_index + 1..]
+                    .iter_mut()
+                    .find(|node| node.tag == tag::PARA_HEADER)
+                    .expect("caption paragraph header");
+                let nchars = u32::from_le_bytes(paragraph.data[0..4].try_into().unwrap());
+                paragraph.data[0..4].copy_from_slice(&(nchars & 0x7fff_ffff).to_le_bytes());
+            }
+            _ => unreachable!("test only mutates a required caption flag"),
+        }
+        let serialized = RecordNode::serialize_forest(&roots);
+        hwp5::container::replace_stream(
+            &path,
+            "/BodyText/Section0",
+            &hwp5::codec::compress(&serialized),
+        )
+        .unwrap();
+    }
+    path
+}
+
+fn validate(path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("validate")
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+fn convert(input: &Path, output: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("convert")
+        .arg(input)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+fn assert_hwpx_roundtrip_clears_caption_flag_error(path: &Path, name: &str) {
+    let hwpx = temp_path::TempPath::new("ahwp-caption-flag-recovery", &format!("{name}.hwpx"));
+    let recovered =
+        temp_path::TempPath::new("ahwp-caption-flag-recovery", &format!("{name}-back.hwp"));
+    let to_hwpx = convert(path, &hwpx);
+    assert!(
+        to_hwpx.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&to_hwpx.stdout),
+        String::from_utf8_lossy(&to_hwpx.stderr)
+    );
+    let to_hwp = convert(&hwpx, &recovered);
+    assert!(
+        to_hwp.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&to_hwp.stdout),
+        String::from_utf8_lossy(&to_hwp.stderr)
+    );
+    let output = validate(&recovered);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn validate_reports_missing_caption_object_bit_29() {
+    let path = write_fixture(
+        &captioned_table(),
+        "missing-object-bit",
+        Some(("bit 29", *b" lbt")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(report.contains("bit 29"), "{report}");
+    assert!(
+        report.contains(CAPTION_FLAG_REMEDY) && report.contains(".hwpx"),
+        "{report}"
+    );
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "object-bit-29");
+}
+
+#[test]
+fn validate_reports_missing_final_caption_paragraph_bit_31() {
+    let path = write_fixture(
+        &captioned_table(),
+        "missing-caption-paragraph-bit",
+        Some(("bit 31", *b" lbt")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(report.contains("bit 31"), "{report}");
+    assert!(
+        report.contains(CAPTION_FLAG_REMEDY) && report.contains(".hwpx"),
+        "{report}"
+    );
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "paragraph-bit-31");
+}
+
+#[test]
+fn validate_accepts_captioned_hwp5_written_by_the_current_writer() {
+    let path = write_fixture(&captioned_table(), "valid-caption-flags", None);
+    let output = validate(&path);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn validate_reports_missing_equation_caption_object_bit_29() {
+    let path = write_fixture(
+        &captioned_equation(),
+        "missing-equation-object-bit",
+        Some(("bit 29", *b"deqe")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(
+        report.contains("수식") && report.contains("bit 29"),
+        "{report}"
+    );
+}
+
+#[test]
+fn validate_reports_missing_equation_caption_paragraph_bit_31() {
+    let path = write_fixture(
+        &captioned_equation(),
+        "missing-equation-caption-paragraph-bit",
+        Some(("bit 31", *b"deqe")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(
+        report.contains("수식") && report.contains("bit 31"),
+        "{report}"
+    );
+}

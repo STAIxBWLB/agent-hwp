@@ -21,6 +21,16 @@ use crate::error::Result;
 use crate::file_header::{FILE_HEADER_SIZE, FileHeader, HwpVersion};
 use crate::record::{RecordNode, ScanMode, scan_stream, tag};
 
+const CAPTION_OBJECT_ATTR_BIT: u32 = 0x2000_0000;
+
+fn caption_object_attr(attr: u32, captioned: bool) -> u32 {
+    if captioned {
+        attr | CAPTION_OBJECT_ATTR_BIT
+    } else {
+        attr
+    }
+}
+
 #[derive(Default)]
 pub struct WriteOptions {
     /// PrvImage stream content (PNG recommended); omit the stream when absent.
@@ -1183,8 +1193,7 @@ fn materialize_document(
             // hwp-cli prepopulates para.line_segs using accurate hwp-render font shaping, since
             // hwp5 cannot depend back on hwp-render. This layer only emits those line layouts.
             // nchars bit31 marks the last paragraph of a list. Set it only on the last paragraph in
-            // each section/table-cell/text-box list (measured in genuine multiparagraph 5.1.1.0
-            // files).
+            // each section, table-cell, text-box or caption list (measured in genuine files).
             for section in &mut d.sections {
                 set_last_para_flag(&mut section.paragraphs);
             }
@@ -1736,7 +1745,7 @@ fn assign_instance_ids(
 
 /// Sets nchars bit31 (chars_flags 0x80) only on the last paragraph of each list. Genuine
 /// multiparagraph 5.1.1.0 files set only the last paragraph in sections, table cells and text
-/// boxes; others are zero. Recurse into table-cell/text-box paragraph lists.
+/// boxes; caption lists follow the same last-paragraph rule. Recurse through every nested list.
 fn set_last_para_flag(paras: &mut [Paragraph]) {
     let n = paras.len();
     for (i, p) in paras.iter_mut().enumerate() {
@@ -1748,11 +1757,22 @@ fn set_last_para_flag(paras: &mut [Paragraph]) {
         for ctrl in &mut p.controls {
             match ctrl {
                 Control::Table(t) => {
+                    if let Some(caption) = &mut t.caption {
+                        set_last_para_flag(&mut caption.paragraphs);
+                    }
                     for cell in &mut t.cells {
                         set_last_para_flag(&mut cell.paragraphs);
                     }
                 }
+                Control::Picture(picture) => {
+                    if let Some(caption) = &mut picture.caption {
+                        set_last_para_flag(&mut caption.paragraphs);
+                    }
+                }
                 Control::Generic(g) => {
+                    if let Some(caption) = &mut g.caption {
+                        set_last_para_flag(&mut caption.paragraphs);
+                    }
                     for list in &mut g.paragraph_lists {
                         set_last_para_flag(&mut list.paragraphs);
                     }
@@ -2268,10 +2288,11 @@ fn patch_picture_extras_fx(
 /// carries a `placement` (an HWPX `hp:pos`) keeps its relations and alignment (§4.3.9.1
 /// table 70 bits 3-12) and its text wrap in Hancom's codes (bits 21-23, see
 /// [`crate::body_text::text_wrap_code`]). A wrap with no measured HWP5 code (TIGHT,
-/// THROUGH) is written as SQUARE and reported by [`emit_picture`] (rule B20, #633).
+/// THROUGH) is written as SQUARE and reported by [`emit_picture`] (rule B20, #633). Synthesized
+/// pictures with captions also set common-attribute bit 29.
 fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     if picture.treat_as_char {
-        return 0x042a_6001;
+        return caption_object_attr(0x042a_6001, picture.caption.is_some());
     }
     let base = hwp_model::HWP5_GENERATED_FLOATING_PICTURE_ATTR;
     debug_assert_eq!(
@@ -2280,10 +2301,11 @@ fn generated_picture_attr(picture: &hwp_model::Picture) -> u32 {
     );
     // TIGHT and THROUGH have no measured HWP5 code: SQUARE (0) is what Hancom stored for both
     // on save, and `emit_picture` reports the substitution.
-    match &picture.placement {
+    let attr = match &picture.placement {
         Some(p) => hwp_model::control::apply_picture_placement(base, p),
         None => base,
-    }
+    };
+    caption_object_attr(attr, picture.caption.is_some())
 }
 
 /// Returns true only for the exact Picture scaffolding synthesized by this
@@ -3038,9 +3060,10 @@ fn synth_pictures_para(
                 }
             }
             Control::Generic(g) => {
+                let captioned = g.caption.is_some();
                 if let Some(equation) = equation_for_common_synthesis(g) {
                     if let Some(id) = inst.next() {
-                        g.data = synthesized_equation_common(equation, id);
+                        g.data = synthesized_equation_common(equation, id, captioned);
                     } else {
                         // Leave the control unwritable so the strip pass reports typed loss.
                         g.equation = None;
@@ -5069,6 +5092,16 @@ fn emit_control(
             w.write_bytes(&reversed(g.ctrl_id));
             if g.data.is_empty() && g.ctrl_id == *b"cold" {
                 w.write_bytes(&DEFAULT_COLD_DATA);
+            } else if synthesize
+                && g.ctrl_id == *b"gso "
+                && g.raw_children.is_empty()
+                && g.caption.is_some()
+                && g.data.len() >= 4
+            {
+                let mut common_data = g.data.clone();
+                let attr = u32::from_le_bytes(common_data[..4].try_into().unwrap());
+                common_data[..4].copy_from_slice(&caption_object_attr(attr, true).to_le_bytes());
+                w.write_bytes(&common_data);
             } else {
                 w.write_bytes(&g.data);
             }
@@ -5146,7 +5179,7 @@ pub fn is_materialized_synthesized_equation(generic: &hwp_model::GenericControl)
     if generic.ctrl_id != *b"eqed"
         || !(InstanceIds::BASE..InstanceIds::END).contains(&id)
         || !equation_strings_fit(equation)
-        || generic.data != synthesized_equation_common(equation, id)
+        || generic.data != synthesized_equation_common(equation, id, generic.caption.is_some())
     {
         return false;
     }
@@ -5209,11 +5242,16 @@ pub fn synthesized_equation_default_placement(
         .map(default_equation_placement)
 }
 
-fn synthesized_equation_common(equation: &hwp_model::Equation, instance_id: u32) -> Vec<u8> {
+/// Builds an equation common header and sets caption bit 29 when the equation has a caption.
+fn synthesized_equation_common(
+    equation: &hwp_model::Equation,
+    instance_id: u32,
+    captioned: bool,
+) -> Vec<u8> {
     let mut data = ByteWriter::new();
     let default = default_equation_placement(equation);
     let placement = equation.placement.as_ref().unwrap_or(&default);
-    let flags = placement.synth_attr() | 0x0400_0000;
+    let flags = caption_object_attr(placement.synth_attr() | 0x0400_0000, captioned);
     data.write_u32(flags);
     data.write_i32(equation.y);
     data.write_i32(equation.x);
@@ -5384,15 +5422,19 @@ pub fn table_grid_totals(table: &Table) -> (i32, i32) {
 ///
 /// The returned bytes exclude the four-byte control ID. This is the existing `emit_table`
 /// synthesis for HWP 5.0 §4.3.9 tables 69/70, including the measured placement attributes,
-/// grid-size fallback, instance ID and empty object description. It does not inspect or
-/// normalize native raw payloads; `emit_table` preserves those verbatim instead.
+/// grid-size fallback, instance ID and empty object description. Captioned tables set common
+/// attribute bit 29. It does not inspect or normalize native raw payloads; `emit_table` preserves
+/// those verbatim instead.
 pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
     let mut w = ByteWriter::new();
     if let Some(pl) = &table.placement {
         // HWPX origin: synthesize from hp:pos/hp:sz/hp:outMargin and zOrder placement. Previously
         // forcing 0x082A2210 (treat-as-character off) made inline tables float outside body flow,
         // causing Hangul relayout overlaps/blank pages.
-        w.write_u32(pl.synth_attr());
+        w.write_u32(caption_object_attr(
+            pl.synth_attr(),
+            table.caption.is_some(),
+        ));
         w.write_i32(pl.vert_offset);
         w.write_i32(pl.horz_offset);
         // #296: converter-generated placement has unmeasured width/height=0. Writing zero collapses
@@ -5427,7 +5469,7 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
         // Markdown origin: floating sample values calculated from cell sizes, preserving prior
         // behavior.
         let (total_w, total_h) = table_grid_totals(table);
-        w.write_u32(0x082A_2210); // Attributes, sample value.
+        w.write_u32(caption_object_attr(0x082A_2210, table.caption.is_some())); // Attributes.
         w.write_u32(0); // Vertical offset.
         w.write_u32(0); // Horizontal offset.
         w.write_i32(total_w);
@@ -5635,7 +5677,10 @@ fn emit_picture(
     if pic.common_data.is_empty() {
         // HWPX/Markdown origin: minimal object-common attributes, treat-as-character.
         warnings.warning("그림 개체 공통 속성을 기본값으로 생성 — 한글에서 확인 필요");
-        w.write_u32(u32::from(pic.treat_as_char)); // Attributes.
+        w.write_u32(caption_object_attr(
+            u32::from(pic.treat_as_char),
+            pic.caption.is_some(),
+        )); // Attributes.
         w.write_u32(0); // Vertical offset.
         w.write_u32(0); // Horizontal offset.
         w.write_i32(pic.width.0);
@@ -5712,7 +5757,10 @@ mod tests {
             }
             expected.extend_from_slice(&id.to_le_bytes());
             expected.extend_from_slice(&[0; 6]); // Split flag and empty description.
-            assert_eq!(super::synthesized_equation_common(&equation, id), expected);
+            assert_eq!(
+                super::synthesized_equation_common(&equation, id, false),
+                expected
+            );
         }
     }
 
@@ -5729,7 +5777,7 @@ mod tests {
             }),
             ..hwp_model::Equation::authored()
         };
-        let common = super::synthesized_equation_common(&equation, 0x3000_0010);
+        let common = super::synthesized_equation_common(&equation, 0x3000_0010, false);
         let attr = u32::from_le_bytes(common[..4].try_into().unwrap());
 
         assert_ne!(attr & 1, 0, "display math must be treated as a character");
@@ -5737,6 +5785,75 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn last_paragraph_flag_reaches_caption_nested_in_text_box_lists() {
+        let caption = hwp_model::Caption {
+            side: hwp_model::CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph::default(), Paragraph::default()],
+        };
+        let captioned = hwp_model::GenericControl {
+            ctrl_id: *b"gso ",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: Some(caption),
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let text_box = hwp_model::GenericControl {
+            ctrl_id: *b"rect",
+            data: Vec::new(),
+            paragraph_lists: vec![hwp_model::ParagraphList {
+                header_data: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    controls: vec![Control::Generic(captioned)],
+                    ..Paragraph::default()
+                }],
+            }],
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        };
+        let mut paragraphs = vec![Paragraph {
+            controls: vec![Control::Generic(text_box)],
+            ..Paragraph::default()
+        }];
+
+        set_last_para_flag(&mut paragraphs);
+
+        let Control::Generic(text_box) = &paragraphs[0].controls[0] else {
+            panic!("text box control");
+        };
+        let Control::Generic(captioned) = &text_box.paragraph_lists[0].paragraphs[0].controls[0]
+        else {
+            panic!("captioned object inside text box");
+        };
+        let flags: Vec<bool> = captioned
+            .caption
+            .as_ref()
+            .unwrap()
+            .paragraphs
+            .iter()
+            .map(|paragraph| paragraph.header.chars_flags & 0x80 != 0)
+            .collect();
+        assert_eq!(flags, [false, true]);
+    }
 
     fn hwpx_memo_document(cross_paragraph: bool, body_suffix: &str) -> Document {
         let end_prefix = if cross_paragraph {
