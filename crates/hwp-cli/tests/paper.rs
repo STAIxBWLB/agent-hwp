@@ -3942,6 +3942,28 @@ fn paper_build_without_bib_keeps_the_sample_list_when_its_section_would_empty() 
     });
     let build = sample_build(&template, &map, NO_REFERENCES, "review", prefix, None);
     assert_sample_list_kept_with_warning(&build, "own section");
+
+    // A final build with an acknowledgement keeps that paragraph, so the section
+    // stays non-empty and the sample list is removed.
+    let manuscript = "---\ntitle: Sample References\nacknowledgement: ACKNOWLEDGED_SUPPORT\n---\n\nBODY_SENTINEL\n";
+    let build = sample_build(&template, &map, manuscript, "final", prefix, None);
+    assert!(
+        !build
+            .paragraphs
+            .iter()
+            .any(|text| text.starts_with("TEMPLATE_REFERENCE_EXEMPLAR")
+                || text == "REFERENCE_LIST_HEADING"),
+        "final own section: {:?}\n{}",
+        build.paragraphs,
+        build.stderr
+    );
+    assert!(
+        build
+            .paragraphs
+            .iter()
+            .any(|text| text == "ACKNOWLEDGED_SUPPORT")
+    );
+    assert!(!build.stderr.contains(SAMPLE_WARNING), "{}", build.stderr);
 }
 
 /// Inserts a paragraph in a style no map role uses before `index`.

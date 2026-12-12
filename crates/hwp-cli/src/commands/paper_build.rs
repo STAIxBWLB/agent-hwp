@@ -333,53 +333,31 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 body_start = body_start.saturating_add_signed(delta);
                 body_end = body_end.saturating_add_signed(delta);
             }
-        } else if let Some(range) = &sample_reference_range {
-            match range.after_body(body_range, imported) {
-                Ok(range) => {
-                    // The heading paragraph sits right before the entries.
-                    let removed = range.entries.start - 1..range.entries.end;
-                    let paragraphs = &mut built.sections[range.section].paragraphs;
-                    // The front-matter pass below may drop role paragraphs too, so count
-                    // only paragraphs that surely survive it: body paragraphs and those
-                    // whose style carries no front-matter role. Otherwise the section
-                    // could end up empty, a build failure the sample list used to prevent.
-                    let front_styles = map
-                        .roles
-                        .iter()
-                        .filter(|(role, _)| front_blocks.contains_key(role))
-                        .map(|(_, proposal)| proposal.style.id)
-                        .collect::<Vec<_>>();
-                    let survivors = paragraphs
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, paragraph)| {
-                            !removed.contains(index)
-                                && ((range.section == body_range.section
-                                    && (body_start..body_end).contains(index))
-                                    || !front_styles.contains(&(paragraph.style.0 as usize)))
-                        })
-                        .count();
-                    if survivors > 0 {
-                        paragraphs.drain(removed.clone());
-                        if range.section == body_range.section && removed.start <= body_start {
-                            body_start -= removed.len();
-                            body_end -= removed.len();
-                        }
-                    } else {
-                        warn_sample_references_kept(
-                            policy,
-                            &anyhow::anyhow!("참고문헌 예시를 지우면 구역이 비게 됩니다"),
-                        );
-                    }
-                }
-                Err(error) => warn_sample_references_kept(policy, &error),
-            }
         }
+        // Without --bib, the sample list (heading and entries) is dropped by the
+        // front-matter pass below, in the pre-removal numbering, so the body bounds
+        // need no shift. That pass decides whether the section would be left empty.
+        let sample_removal = sample_reference_range.as_ref().and_then(|range| {
+            match range.after_body(body_range, imported) {
+                Ok(range) => Some((range.section, range.entries.start - 1..range.entries.end)),
+                Err(error) => {
+                    warn_sample_references_kept(policy, &error);
+                    None
+                }
+            }
+        });
         let mut seen = BTreeMap::new();
         let body = body_start..body_end;
         for (section_index, section) in built.sections.iter_mut().enumerate() {
             let paragraphs = std::mem::take(&mut section.paragraphs);
+            let mut held = Vec::new();
             for (index, mut paragraph) in paragraphs.into_iter().enumerate() {
+                if sample_removal.as_ref().is_some_and(|(section, range)| {
+                    *section == section_index && range.contains(&index)
+                }) {
+                    held.push(paragraph);
+                    continue;
+                }
                 if section_index != body_range.section || !body.contains(&index) {
                     let matched = map.roles.iter().find(|(role, proposal)| {
                         front_blocks.contains_key(role)
@@ -413,6 +391,14 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                     }
                 }
                 section.paragraphs.push(paragraph);
+            }
+            if section.paragraphs.is_empty() && !held.is_empty() {
+                // Removing the sample list would leave the section empty.
+                section.paragraphs = held;
+                warn_sample_references_kept(
+                    policy,
+                    &anyhow::anyhow!("참고문헌 예시를 지우면 구역이 비게 됩니다"),
+                );
             }
             anyhow::ensure!(
                 !section.paragraphs.is_empty(),
