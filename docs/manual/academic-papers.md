@@ -80,12 +80,15 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
   --variant review --strict
 ```
 
-The implemented venue checks cover abstract length, English abstract word count, keyword count,
-required blocks, caption language and blind-review text. The venue profile can contain other data,
-but lint does not enforce every possible policy field, such as all page or reference-format rules.
-Inspect findings and compare the profile source URL and read date with the current venue rules.
-Without `--venue`, `ahwp lint --strict` runs the standard Markdown notation rules; it does not
-establish venue compliance.
+Lint always runs the standard Markdown notation rules. With `--venue`, it adds checks for abstract
+length, English abstract word count, keyword count, required blocks, caption language and blind-review
+text. The standard structure rules also flag Roman-numeral headings such as `# I. Introduction` and
+paragraph prefixes such as `(1)` or `가.` as errors. If current venue rules require one of those forms,
+follow the venue rules and treat the standard-rule finding as a lint limitation; `--strict` can still
+exit 1 even when the venue checks pass. The venue profile can contain other data, but lint does not
+enforce every possible policy field, such as all page or reference-format rules. Inspect findings and
+compare the profile source URL and read date with the current venue rules. Without `--venue`,
+`ahwp lint --strict` runs only the standard rules and does not establish venue compliance.
 
 The required `references` block rule only sees Markdown text under a `References` or `참고문헌`
 heading. Lint does not receive the bibliography passed to `paper build --bib`, so generated
@@ -167,8 +170,10 @@ header:
 ---
 ```
 
-Review builds omit identifying roles; final builds may include the supplied information if the map
-has those roles. The front matter does not infer missing details from the template.
+Each nonempty front matter block must have a mapped role and an exemplar paragraph in the template;
+the builder stops with an error when either is missing. Add the role to the reviewed map or remove
+that key before building. Review builds omit identifying roles, while final builds fill supplied
+values through their mapped roles. The front matter does not infer missing details from the template.
 
 ### Labels and cross-references
 

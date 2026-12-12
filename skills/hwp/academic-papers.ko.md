@@ -61,9 +61,12 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 ahwp lint manuscript.md --venue venue-profile.json --variant review --strict
 ```
 
-모든 결과를 최신 투고 안내와 대조합니다. 엄격 모드는 오류 수준 결과가 있으면 0이 아닌 종료
-코드를 반환합니다. 학술지 프로필이 없으면 `ahwp lint manuscript.md --strict`로 표준 Markdown
-표기 검사를 할 수 있지만, 이를 학술지 규정 준수 판정으로 보면 안 됩니다.
+린트는 항상 일반 Markdown 표기 규칙을 실행하고 `--venue`를 지정하면 학술지 검사도 더합니다.
+학술지 검사는 초록 분량, 영문 초록 단어 수, 키워드 수, 필수 블록, 캡션 언어, 익명 심사 문구를
+포함합니다. 일반 구조 규칙은 `# I. 서론` 같은 로마 숫자 제목과 `(1)` 또는 `가.`로 시작하는
+문단도 오류로 표시합니다. 최신 투고 규정이 이런 표기를 요구하면 투고 규정을 따르고 일반 규칙의
+결과를 린트의 한계로 봅니다. 학술지 검사가 모두 통과해도 `--strict`는 종료 코드 1을 반환할 수
+있습니다. 학술지 프로필이 없으면 `ahwp lint manuscript.md --strict`로 일반 규칙만 검사합니다.
 
 학술지 린트는 Markdown 원고만 읽습니다. 필수 `references` 블록 규칙은 Markdown의 `References` 또는
 `참고문헌` 제목 아래 텍스트를 찾으며 `paper build --bib`가 만든 목록은 검사하지 않습니다.
@@ -113,7 +116,9 @@ ahwp paper anonymize paper-review.hwp --map paper-map.json --from manuscript.md 
   지원되지 않는 LaTeX 명령은 명령과 원고 줄을 표시하고 실패합니다.
 - Pandoc 인용은 `[@key]`, 묶음 인용은 `[@key1; @key2]`, 서술형 인용은 `@key`로 씁니다.
   연결된 BibTeX 또는 CSL-JSON 파일을 `--bib`로 지정합니다. 참고문헌 번호를 직접 입력하지
-  마세요. 빌더가 인용 순서대로 지정합니다.
+  마세요. 빌더가 인용 순서대로 지정합니다. 서술형 인용 `@key` 뒤에 조사나 다른 한글을 붙이지
+  마세요. 한글도 키의 일부로 읽힙니다. 조사를 붙이려면 `[@key]은`처럼 대괄호 형식을 사용하거나
+  `@key 은`처럼 공백으로 구분합니다.
 - 상대 경로로 이미지를 연결하고 허용할 모든 디렉터리를 `--root`로 지정합니다. 루트 밖의 경로와
   루트 밖을 가리키는 심볼릭 링크는 출력 전에 거부됩니다.
 
