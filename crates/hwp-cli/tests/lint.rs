@@ -2431,6 +2431,81 @@ fn venue_built_document_requires_the_paper_map() {
 }
 
 #[test]
+fn venue_built_stale_map_roles_are_rejected() {
+    let case = BuiltCase::new("venue-built-stale-map-roles");
+    let profile = case.profile("profile.json", |profile| {
+        profile["required_blocks"]["all"] = serde_json::json!(["title"]);
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let missing_id = case.map_with("missing-id.json", |map| {
+        map["roles"]["title"]["style"]["id"] = serde_json::json!(99999);
+    });
+    let missing_name = case.map_with("missing-name.json", |map| {
+        map["roles"]["title"]["style"]["name"] = serde_json::json!("Stale title style");
+    });
+
+    for map in [&missing_id, &missing_name] {
+        let out = hwp()
+            .args(["lint", "--strict", "--json", "--venue"])
+            .arg(&profile)
+            .arg("--map")
+            .arg(map)
+            .arg(&built)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("title") && stderr.contains("paper inspect"),
+            "a stale mapped style must be a map/document error with a recovery step: stdout={} stderr={stderr}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+#[test]
+fn venue_built_stale_map_roles_do_not_become_blind_review_findings() {
+    let case = BuiltCase::new("venue-built-stale-map-blind-review");
+    let profile = case.profile("profile.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let anonymized = case.anonymize(&built);
+    assert_eq!(
+        venue_rules(&anonymized, &profile, Some(&case.map)).0,
+        rules(&[NAMES_UNCHECKED]),
+        "the valid map has no blind-review identity finding"
+    );
+    let stale_map = case.map_with("stale-author-map.json", |map| {
+        map["roles"]["author"]["style"]["id"] = serde_json::json!(99999);
+    });
+    let out = hwp()
+        .args(["lint", "--strict", "--json", "--venue"])
+        .arg(&profile)
+        .arg("--map")
+        .arg(stale_map)
+        .arg(&anonymized)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let identity_finding = report["findings"].as_array().is_some_and(|findings| {
+        findings
+            .iter()
+            .any(|finding| finding["rule_id"] == "paper/blind-review")
+    });
+    assert!(
+        !identity_finding,
+        "an unresolved author role is a map/document error, not an identity finding: {report}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("author") && stderr.contains("paper inspect"),
+        "the unresolved role must be named with its recovery step: {stderr}"
+    );
+}
+
+#[test]
 fn venue_built_required_block_fails_when_the_role_is_absent() {
     let case = BuiltCase::new("venue-built-required");
     // A map without the English-abstract role writes no such paragraph, and a

@@ -90,7 +90,9 @@ abstract length, English abstract word count, required-language keyword count, r
 caption language, blind review and reference format, plus page limit and caption placement on built
 documents. The input is either Markdown with YAML front matter or a `.hwp`/`.hwpx` built by
 `ahwp paper build`; a built document also needs `--map <paper-map.json>`, the map it was built
-with. `--variant review|final`
+with. Built lint stops with an error if a mapped role's style id or name does not match the
+document, and names the roles and recovery step. This map mismatch is reported separately from
+blind-review identity findings. `--variant review|final`
 selects variant-specific required blocks; only `review` can require and run blind-review checks (the
 default is `review`). Identity blocks (`authors`, `acknowledgement`, `orcid` and `bio`) may be required
 only for `final`, because paper build strips them from the review variant. Blind-review checks scan

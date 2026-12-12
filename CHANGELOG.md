@@ -30,6 +30,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   bibliography entries are not hidden by an authored References section. Builds without
   `--bib` remove a safely mapped template sample list and warn when the range is unsafe;
   older files may still contain sample entries ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+  Built lint rejects a map/document mismatch when a role's style id or name is absent from the
+  document, naming the roles and recovery step separately from blind-review findings.
   Built-document blind review uses the `paper anonymize` scan without the preview image, so
   `paper anonymize -o` output passes; a review build still fails on summary fields inherited from
   the template. A built document has no author-name list, so the warning

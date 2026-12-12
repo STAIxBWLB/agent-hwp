@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Context as _;
-use hwp_cli::paper_map::{CaptionEnglishLayout, PaperCaptionRole, PaperMap, PaperRole};
+use hwp_cli::paper_map::{
+    CaptionEnglishLayout, PaperCaptionRole, PaperMap, PaperRole, RoleProposal,
+};
 use hwp_convert::lint::{
     PaperCaption, PaperLintMaterial, PaperReference, VenueProfile, VenueVariant,
 };
@@ -39,6 +41,21 @@ pub(crate) fn material_from_built(
         )
     })?;
     let doc = crate::commands::cat::load_document(path)?;
+    let unresolved = unresolved_roles(&doc, &map);
+    if !unresolved.is_empty() {
+        let role_names = unresolved
+            .iter()
+            .map(|role| {
+                serde_json::to_string(role)
+                    .map(|name| name.trim_matches('"').to_owned())
+                    .unwrap_or_else(|_| format!("{role:?}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow::bail!(
+            "--map의 역할 스타일이 문서와 일치하지 않습니다 (역할: {role_names}). paper build에 사용한 맵을 지정하거나 이 문서로 ahwp paper inspect -o를 다시 실행하세요"
+        );
+    }
     let mut material = material_from_document(&doc, &map, venue.caption_language.as_deref());
     if venue.page_limit.is_some() {
         material.page_count = Some(hwp_render::count_pages(&doc, &Default::default()));
@@ -211,14 +228,24 @@ pub(super) fn reference_entries_from_document(
 fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, PaperRole> {
     map.roles
         .iter()
-        .filter_map(|(role, proposal)| {
-            let style = doc.header.styles.get(proposal.style.id)?;
-            (style.name == proposal.style.name)
-                .then(|| u16::try_from(proposal.style.id).ok())
-                .flatten()
-                .map(|id| (id, *role))
-        })
+        .filter_map(|(role, proposal)| resolved_role_style_id(doc, proposal).map(|id| (id, *role)))
         .collect()
+}
+
+fn unresolved_roles(doc: &Document, map: &PaperMap) -> Vec<PaperRole> {
+    map.roles
+        .iter()
+        .filter(|(_, proposal)| resolved_role_style_id(doc, proposal).is_none())
+        .map(|(role, _)| *role)
+        .collect()
+}
+
+/// Match the same DocInfo style id and name pair used by `paper_anonymize::role_styles`.
+fn resolved_role_style_id(doc: &Document, proposal: &RoleProposal) -> Option<u16> {
+    let style = doc.header.styles.get(proposal.style.id)?;
+    (style.name == proposal.style.name)
+        .then(|| u16::try_from(proposal.style.id).ok())
+        .flatten()
 }
 
 fn heading_level(role: PaperRole) -> Option<u8> {
