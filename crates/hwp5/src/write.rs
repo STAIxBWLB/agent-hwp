@@ -1323,12 +1323,18 @@ fn materialize_document(
         .collect();
     let mut bin_written = 0usize;
     let mut bin_stream_paths = BTreeMap::new();
+    let mut written_bin_paths = BTreeSet::new();
     if !referenced.is_empty() && !doc.bin_streams.is_empty() {
         storages.insert("/BinData".to_string());
         for (index, bin) in doc.bin_streams.iter().enumerate() {
             let base = bin.name.rsplit('/').next().unwrap_or(&bin.name);
             if referenced.iter().any(|r| r.eq_ignore_ascii_case(base)) {
                 let stream_path = format!("/BinData/{base}");
+                // `bin_stream_index` resolves a row to the first stream of this name, so a later
+                // one is unreferenced: leave it out and let the warning below count it.
+                if !written_bin_paths.insert(stream_path.to_ascii_lowercase()) {
+                    continue;
+                }
                 streams.insert(
                     stream_path.clone(),
                     encode_compressed_stream(bin.data.clone(), compressed),
@@ -2779,6 +2785,27 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     }
 }
 
+/// Takes the next storage ID whose generated `BIN{ID}.{extension}` name is not already held by
+/// a stream. Names are compared case-insensitively using their trailing path component, matching
+/// the HWP5 writer's `/BinData/` output rule. Exhausting the `u16` range returns `None`.
+fn next_available_storage_id(
+    next_storage_id: &mut u32,
+    extension: &str,
+    bin_names: &[String],
+) -> Option<u16> {
+    loop {
+        let storage_id = u16::try_from(*next_storage_id).ok()?;
+        *next_storage_id += 1;
+        let candidate = format!("BIN{storage_id:04X}.{extension}");
+        if !bin_names
+            .iter()
+            .any(|name| normalized_bin_name(name).eq_ignore_ascii_case(&candidate))
+        {
+            return Some(storage_id);
+        }
+    }
+}
+
 /// Allocator for the gso instance ids this writer synthesizes for pictures.
 ///
 /// Ids come from `0x3000_0000..0x3010_0000`. An id is handed out only when neither it nor the
@@ -2916,21 +2943,23 @@ fn synth_pictures_para(
                 let item_id = match assigned[idx] {
                     Some(item_id) => item_id,
                     None => {
-                        let (Ok(storage_id), Ok(item_id)) = (
-                            u16::try_from(*next_storage_id),
-                            u16::try_from(bin_data.len() + 1),
-                        ) else {
+                        let Ok(item_id) = u16::try_from(bin_data.len() + 1) else {
                             // The strip pass reports the picture that cannot be materialized.
                             continue;
                         };
-                        *next_storage_id += 1;
-                        assigned[idx] = Some(item_id);
                         let ext = bin_names[idx]
                             .rsplit('.')
                             .next()
                             .filter(|e| !e.contains('/'))
                             .unwrap_or("png")
                             .to_ascii_lowercase();
+                        let Some(storage_id) =
+                            next_available_storage_id(next_storage_id, &ext, bin_names)
+                        else {
+                            // The strip pass reports the picture that cannot be materialized.
+                            continue;
+                        };
+                        assigned[idx] = Some(item_id);
                         bin_data.push(hwp_model::BinDataItem {
                             attr: 1, // Embedded.
                             storage_id: Some(storage_id),
@@ -8173,6 +8202,34 @@ mod tests {
         Some(decompress(&raw, &stream).unwrap())
     }
 
+    fn bin_name_collision_doc(streams: &[(&str, &[u8])], picture_ref: &str) -> Document {
+        let mut doc = picture_binref_repro_doc(hwp_model::BinRef::ItemRef(picture_ref.into()));
+        doc.meta.source_format = "hwpx".into();
+        doc.header.bin_data.clear();
+        doc.bin_streams = streams
+            .iter()
+            .map(|(name, data)| hwp_model::BinStream {
+                name: (*name).into(),
+                data: data.to_vec(),
+            })
+            .collect();
+        doc
+    }
+
+    fn body_picture_bytes(doc: &Document) -> Vec<Option<Vec<u8>>> {
+        doc.sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(|control| match control {
+                Control::Picture(picture) => {
+                    Some(doc.resolve_bin(&picture.bin_ref).map(<[u8]>::to_vec))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn picture_with_instance_id(id: u32) -> Control {
         let mut common_data = vec![0u8; 44];
         common_data[32..36].copy_from_slice(&id.to_le_bytes());
@@ -8797,6 +8854,198 @@ mod tests {
             Some([7, 8, 9].as_slice())
         );
         std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn synthesized_picture_does_not_replace_unreferenced_bin0001() {
+        let doc = bin_name_collision_doc(
+            &[("image1.png", &[1, 2, 3]), ("BIN0001.png", &[9, 9, 9])],
+            "image1.png",
+        );
+        let output = picture_report_path("bin-name-collision-reference-first");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        assert_eq!(
+            body_picture_bytes(&saved),
+            vec![Some(vec![1, 2, 3])],
+            "the picture must resolve to image1.png, not the unreferenced BIN0001.png"
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn synthesized_picture_keeps_its_bytes_when_unreferenced_bin0001_comes_first() {
+        let doc = bin_name_collision_doc(
+            &[("BIN0001.png", &[9, 9, 9]), ("image1.png", &[1, 2, 3])],
+            "image1.png",
+        );
+        let output = picture_report_path("bin-name-collision-unreferenced-first");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        assert_eq!(
+            body_picture_bytes(&saved),
+            vec![Some(vec![1, 2, 3])],
+            "the picture must resolve to image1.png regardless of stream order"
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn synthesized_picture_name_collision_check_ignores_case() {
+        let doc = bin_name_collision_doc(
+            &[
+                ("image1.png", &[1, 2, 3]),
+                ("bindata/bin0001.PNG", &[9, 9, 9]),
+            ],
+            "image1.png",
+        );
+        let output = picture_report_path("bin-name-collision-case-insensitive");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        assert_eq!(
+            body_picture_bytes(&saved),
+            vec![Some(vec![1, 2, 3])],
+            "BIN0001.png must not collide with bindata/bin0001.PNG"
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn two_referenced_images_keep_their_bytes_when_one_uses_bin0001() {
+        let mut doc = bin_name_collision_doc(
+            &[("image1.png", &[1, 2, 3]), ("BIN0001.png", &[4, 5, 6])],
+            "image1.png",
+        );
+        let mut second = doc.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Picture(picture) => Some(picture.clone()),
+                _ => None,
+            })
+            .expect("the first synthesized picture");
+        second.bin_ref = hwp_model::BinRef::ItemRef("BIN0001.png".into());
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Picture(second));
+
+        let output = picture_report_path("bin-name-collision-both-referenced");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        assert_eq!(
+            body_picture_bytes(&saved),
+            vec![Some(vec![1, 2, 3]), Some(vec![4, 5, 6])],
+            "each picture must resolve to the bytes of its own source stream"
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn synthesized_picture_in_table_cell_does_not_replace_unreferenced_bin0001() {
+        let source = bin_name_collision_doc(
+            &[("image1.png", &[1, 2, 3]), ("BIN0001.png", &[9, 9, 9])],
+            "image1.png",
+        );
+        let picture = source.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Picture(picture) => Some(picture.clone()),
+                _ => None,
+            })
+            .expect("the synthesized picture");
+
+        let mut doc = hwp_convert::from_markdown("| Value |\n| --- |\n| cell |\n");
+        doc.meta.source_format = "hwpx".into();
+        doc.header.bin_data.clear();
+        doc.bin_streams = source.bin_streams;
+        let table = doc.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("the table from Markdown");
+        table.cells[0].paragraphs[0]
+            .controls
+            .push(Control::Picture(picture.clone()));
+
+        let output = picture_report_path("bin-name-collision-table-cell");
+        write_document(&doc, &output, &WriteOptions::default()).unwrap();
+        let saved = crate::read_document(&output).unwrap().document;
+        let picture = saved.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Table(table) => {
+                    table.cells[0].paragraphs[0]
+                        .controls
+                        .iter()
+                        .find_map(|control| match control {
+                            Control::Picture(picture) => Some(picture),
+                            _ => None,
+                        })
+                }
+                _ => None,
+            })
+            .expect("the picture in the saved table cell");
+        assert_eq!(
+            saved.resolve_bin(&picture.bin_ref),
+            Some([1, 2, 3].as_slice()),
+            "the table-cell picture must resolve to image1.png"
+        );
+        std::fs::remove_file(output).unwrap();
+    }
+
+    #[test]
+    fn materialization_keeps_first_duplicate_bin_data_path_and_reports_the_other() {
+        let mut doc = Document::default();
+        doc.meta.source_format = "hwp5".into();
+        doc.header.bin_data = vec![hwp_model::BinDataItem {
+            attr: 1,
+            storage_id: Some(1),
+            extension: Some("png".into()),
+            ..Default::default()
+        }];
+        doc.bin_streams = vec![
+            hwp_model::BinStream {
+                name: "BinData/BIN0001.png".into(),
+                data: vec![1, 2, 3],
+            },
+            hwp_model::BinStream {
+                name: "bindata/bin0001.PNG".into(),
+                data: vec![9, 9, 9],
+            },
+        ];
+        let materialized = materialize_document(&doc, &WriteOptions::default(), false, false)
+            .expect("a later unreferenced duplicate stream is left out");
+        assert_eq!(
+            materialized.streams["/BinData/BIN0001.png"],
+            [1, 2, 3],
+            "the first stream is the one referenced by the BIN_DATA row"
+        );
+        assert!(
+            materialized
+                .report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("BinData 2개 중 1개만 동봉")),
+            "the omitted duplicate is included in the existing not-carried warning: {:?}",
+            materialized.report.warnings
+        );
+    }
+
+    #[test]
+    fn skipping_a_reserved_final_storage_id_stays_exhausted() {
+        let names = vec!["BinData/binffff.PNG".to_string()];
+        let mut next_storage_id = u32::from(u16::MAX);
+        assert_eq!(
+            next_available_storage_id(&mut next_storage_id, "png", &names),
+            None,
+            "the reserved final ID must not wrap or be reused"
+        );
+        assert_eq!(next_storage_id, u32::from(u16::MAX) + 1);
     }
 
     #[test]
