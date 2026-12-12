@@ -527,7 +527,10 @@ fn shape_range_dynamic(
                     ctrl_id,
                     ctrl_index: Some(ci),
                     ..
-                } if ctrl_id == b"atno" && page_number.is_some() => {
+                } if ctrl_id == b"atno"
+                    && page_number.is_some()
+                    && page_auto_control(para, *ci as usize).is_some() =>
+                {
                     let number = page_number.expect("is_some");
                     if let Some(auto) = page_auto_control(para, *ci as usize) {
                         let text = crate::page_number::format_page_number(
@@ -562,18 +565,21 @@ fn shape_range_dynamic(
                 }
                 // A note's own number (atno kind 1/2) prints in its stored shape and
                 // decorations, like a page number does (rule B19, #672). The note area passes
-                // in the same computed number the body marker shows (`render_one_note`).
+                // in the same computed number the body marker shows (`render_one_note`). A
+                // figure or table caption number (kind 3/4) prints its stored value the same
+                // way, with or without a page number in scope (#600 GE-6).
                 HwpChar::ExtCtrl {
                     ctrl_id,
                     ctrl_index: Some(ci),
                     ..
-                } if ctrl_id == b"atno" && is_note_atno(para, *ci as usize) => {
-                    if let Some((text, superscript)) = note_auto_text(para, *ci as usize, warnings)
+                } if ctrl_id == b"atno" && is_stored_atno(para, *ci as usize) => {
+                    if let Some((text, superscript, note)) =
+                        note_auto_text(para, *ci as usize, warnings)
                     {
-                        let superscript = if superscript {
-                            AutoSuperscript::Note
-                        } else {
-                            AutoSuperscript::None
+                        let superscript = match (superscript, note) {
+                            (false, _) => AutoSuperscript::None,
+                            (true, true) => AutoSuperscript::Note,
+                            (true, false) => AutoSuperscript::Generic,
                         };
                         if let Some(run) =
                             auto_number_run(store, doc, para, pos, &text, superscript)
@@ -694,18 +700,25 @@ fn auto_control(para: &Paragraph, control_index: usize) -> Option<crate::page_nu
     crate::page_number::parse_atno(&control.data)
 }
 
-/// Whether control `control_index` is a footnote/endnote number (atno kind 1 or 2).
-fn is_note_atno(para: &Paragraph, control_index: usize) -> bool {
-    auto_control(para, control_index).is_some_and(|auto| matches!(auto.kind, 1 | 2))
+/// The atno kinds drawn with their stored number: footnote and endnote (1, 2; rule B19, #672)
+/// and figure and table caption numbers (3, 4; #600 GE-6).
+fn is_stored_kind(kind: u8) -> bool {
+    matches!(kind, 1..=4)
 }
 
-/// A footnote/endnote number (atno kind 1 or 2) and its stored value: the note's own marker,
-/// drawn inline where Hancom put it (rule B19, #672).
+/// Whether control `control_index` is an atno drawn with its stored number (kinds 1 to 4).
+fn is_stored_atno(para: &Paragraph, control_index: usize) -> bool {
+    auto_control(para, control_index).is_some_and(|auto| is_stored_kind(auto.kind))
+}
+
+/// An atno with a stored number (kinds 1 to 4) and that value: a note's own marker (rule B19,
+/// #672) or a figure or table caption number (#600 GE-6), drawn inline where Hancom put it.
+/// The stored number is printed as is, never renumbered.
 fn note_auto_control(
     para: &Paragraph,
     control_index: usize,
 ) -> Option<(crate::page_number::AutoNumber, u32)> {
-    let auto = auto_control(para, control_index).filter(|auto| matches!(auto.kind, 1 | 2))?;
+    let auto = auto_control(para, control_index).filter(|auto| is_stored_kind(auto.kind))?;
     let hwp_model::Control::Generic(control) = para.controls.get(control_index)? else {
         return None;
     };
@@ -713,13 +726,14 @@ fn note_auto_control(
     Some((auto, u32::from(number)))
 }
 
-/// The printed text of a note's own number and whether it is superscript, e.g. `(i)` for
-/// footnote 1 in ROMAN_SMALL with `(` `)` (probe `issue-672/notes-c`).
+/// The printed text of a stored number (atno kinds 1 to 4), whether it is superscript, and
+/// whether it is a note number (kind 1 or 2, drawn at the note superscript size), e.g. `(i)`
+/// for footnote 1 in ROMAN_SMALL with `(` `)` (probe `issue-672/notes-c`).
 fn note_auto_text(
     para: &Paragraph,
     control_index: usize,
     warnings: &mut RenderIssueAccumulator,
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, bool)> {
     let (auto, number) = note_auto_control(para, control_index)?;
     let text = crate::page_number::format_page_number(
         number,
@@ -729,7 +743,7 @@ fn note_auto_text(
         auto.suffix_char,
         warnings,
     );
-    Some((text, auto.superscript))
+    Some((text, auto.superscript, matches!(auto.kind, 1 | 2)))
 }
 
 /// How an autoNum's superscript decoration is drawn.
@@ -1588,7 +1602,7 @@ mod note_number_tests {
     fn note_auto_number_prints_its_stored_value_and_shape() {
         let data = hex(b"311000000200000028002900");
         let mut warns = RenderIssueAccumulator::new();
-        let (text, sup) = note_auto_text(&atno_para(data), 0, &mut warns).expect("note number");
+        let (text, sup, _) = note_auto_text(&atno_para(data), 0, &mut warns).expect("note number");
         assert_eq!(text, "(ii)");
         assert!(sup);
         // An endnote number (kind 2) prints too; a page number (kind 0) is not a note number.
@@ -1621,6 +1635,50 @@ mod note_number_tests {
         let mut plain = body.clone();
         apply_auto_superscript(&mut plain, AutoSuperscript::None);
         assert_eq!(plain, body);
+    }
+
+    /// #600 GE-6: a figure (kind 3) or table (kind 4) caption number draws its stored value
+    /// inline, both with and without a page number in scope; the page arm takes only kind 0.
+    #[test]
+    fn caption_number_draws_its_stored_value_with_and_without_a_page_number() {
+        let doc = hwp_convert::from_markdown("x");
+        let mut store = FontStore::new();
+        for (payload, label, expected) in [
+            ("030000000700000000000000", "Fig. ", "7"),
+            ("040000000400000000000000", "Table ", "4"),
+        ] {
+            let mut para = atno_para(hex(payload.as_bytes()));
+            let atno = para.chars.remove(0);
+            para.chars = label.chars().map(HwpChar::Text).collect();
+            para.chars.push(atno);
+            para.chars.extend(" caption".chars().map(HwpChar::Text));
+            for page_number in [None, Some(3)] {
+                let mut warns = RenderIssueAccumulator::new();
+                let items = shape_range_dynamic(
+                    &mut store,
+                    &doc,
+                    &para,
+                    (0, para.wchar_len()),
+                    &HashMap::new(),
+                    page_number,
+                    false,
+                    None,
+                    &mut warns,
+                );
+                let numbers: Vec<&str> = items
+                    .iter()
+                    .filter_map(|item| match item {
+                        InlineItem::Run(run) if run.text == expected => Some(run.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    numbers,
+                    [expected],
+                    "{label}{expected} with page_number {page_number:?}"
+                );
+            }
+        }
     }
 
     fn hex(s: &[u8]) -> Vec<u8> {
