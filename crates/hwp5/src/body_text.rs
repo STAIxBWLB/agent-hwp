@@ -884,7 +884,8 @@ pub(crate) fn parse_generic(
     };
     // A direct GSO LIST_HEADER is a caption (table 71, pyhwp
     // GShapeObjectCaption). Keep its range out of ordinary text-box lists.
-    let (caption, caption_range) = if &ctrl_id == b"gso " {
+    // An equation's direct LIST_HEADER is its caption the same way (genuine eqed, #831).
+    let (caption, caption_range) = if &ctrl_id == b"gso " || &ctrl_id == b"eqed" {
         parse_direct_gso_caption(children, warnings)
     } else {
         (None, None)

@@ -93,7 +93,8 @@ pub fn owpml_field_type(ctrl_id: &[u8; 4]) -> &'static str {
         b"%mmg" => "MAIL_MERGE",
         b"%dte" => "DATE",
         b"%ddt" => "DOCUMENT_DATE",
-        b"%xrf" => "CROSS_REF",
+        // Hancom writes CROSSREF (genuine HWPX, #831).
+        b"%xrf" => "CROSSREF",
         b"%bmk" => "BOOKMARK",
         b"%pat" => "PATH",
         b"%smr" => "SUMMARY",
@@ -103,6 +104,70 @@ pub fn owpml_field_type(ctrl_id: &[u8; 4]) -> &'static str {
         // The OWPML names for revision kinds and privacy (%cpr) lack evidence, so use UNKNOWN.
         // Keep fieldBegin/End and content; only the kind label is lost (GF-1 level).
         _ => "UNKNOWN",
+    }
+}
+
+/// The target of a cross-reference (`%xrf`): the Command string
+/// `?#<object id>;<kind>;<content>;<hyperlink>;0;` measured in genuine Hancom files (#831), the same
+/// in HWP 5.0 and HWPX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossRef {
+    /// The object's id: the HWPX object `id`, equal to the HWP 5.0 object instance id.
+    pub object_id: u32,
+    /// 0 table, 1 picture, 2 equation.
+    pub kind: u32,
+    /// 0 page, 1 number, 2 caption text, 3 above/below.
+    pub content: u32,
+    /// Whether the reference is also a hyperlink to its object.
+    pub hyperlink: bool,
+}
+
+impl CrossRef {
+    /// Parses a cross-reference Command. `None` for a Command in any other shape, which the
+    /// writers then keep as it is.
+    pub fn parse(command: &str) -> Option<Self> {
+        let rest = command.strip_prefix("?#")?;
+        let mut parts = rest.split(';');
+        let mut next = || parts.next()?.parse::<u32>().ok();
+        let object_id = next()?;
+        let kind = next()?;
+        let content = next()?;
+        let hyperlink = next()?;
+        Some(Self {
+            object_id,
+            kind,
+            content,
+            hyperlink: hyperlink != 0,
+        })
+    }
+
+    /// The Command with `object_id` in place of the stored id, keeping every other value.
+    pub fn command_with_object_id(command: &str, object_id: u32) -> Option<String> {
+        Self::parse(command)?;
+        let rest = command.strip_prefix("?#")?;
+        let tail = &rest[rest.find(';')?..];
+        Some(format!("?#{object_id}{tail}"))
+    }
+
+    /// The OWPML `RefType` parameter Hancom writes for this kind.
+    pub fn owpml_ref_type(&self) -> Option<&'static str> {
+        match self.kind {
+            0 => Some("TARGET_TABLE"),
+            1 => Some("TARGET_PICTURE"),
+            2 => Some("TARGET_EQUATION"),
+            _ => None,
+        }
+    }
+
+    /// The OWPML `RefContentType` parameter Hancom writes for this content.
+    pub fn owpml_content_type(&self) -> Option<&'static str> {
+        match self.content {
+            0 => Some("OBJECT_TYPE_PAGE"),
+            1 => Some("OBJECT_TYPE_NUMBER"),
+            2 => Some("OBJECT_TYPE_CONTENTS"),
+            3 => Some("OBJECT_TYPE_UPDOWNPOS"),
+            _ => None,
+        }
     }
 }
 
@@ -153,7 +218,8 @@ pub fn field_ctrl_id_from_owpml(t: &str) -> [u8; 4] {
         "MAIL_MERGE" => *b"%mmg",
         "DATE" => *b"%dte",
         "DOCUMENT_DATE" => *b"%ddt",
-        "CROSS_REF" | "CROSS_REFERENCE" => *b"%xrf",
+        // CROSSREF is the name Hancom writes (#831); the two older names stay readable.
+        "CROSSREF" | "CROSS_REF" | "CROSS_REFERENCE" => *b"%xrf",
         "BOOKMARK" => *b"%bmk",
         "PATH" | "FILE_PATH" => *b"%pat",
         "SUMMARY" => *b"%smr",
@@ -755,6 +821,8 @@ pub fn make_field_command_data(ctrl_id: &[u8; 4], command: &str) -> Vec<u8> {
         // blue underline appears but clicking does not navigate (second native verification).
         b"%hlk" => (0x0000_a800, 0),
         b"%fmu" => (0x0000_0000, 0x08),
+        // Genuine %xrf (#831): attributes 0x00000002, extra 0.
+        b"%xrf" => (0x0000_0002, 0),
         _ => (0x0000_0000, 0),
     };
     let mut data = attr.to_le_bytes().to_vec();

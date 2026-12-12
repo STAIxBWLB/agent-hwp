@@ -180,6 +180,9 @@ pub fn write_section_with_report(
     let mut ids = IdSeq::default();
     // Retained memo fieldBegins keep their saved ids, so fresh ids must avoid them.
     reserve_memo_ids(&section.paragraphs, &mut ids.reserved);
+    // Kept object ids too (#831).
+    ids.kept = kept_object_ids(doc);
+    ids.reserved.extend(ids.kept.iter().copied());
     for (pi, para) in section.paragraphs.iter().enumerate() {
         // Inject a default secPr when the first paragraph has no section definition
         let inject = pi == 0
@@ -273,14 +276,27 @@ fn project_hwp5_memos(section: &Section) -> Option<Section> {
 #[derive(Default)]
 struct IdSeq {
     next: u32,
-    /// Ids already taken by verbatim memo fieldBegins; `next` never returns one.
+    /// Ids already taken by verbatim memo fieldBegins and kept object ids; `next` never
+    /// returns one.
     reserved: std::collections::BTreeSet<u32>,
+    /// Object ids written as they are (see [`kept_object_ids`]), so a cross-reference keeps
+    /// pointing at its object (#831).
+    kept: std::collections::BTreeSet<u32>,
     /// Footnote/endnote numbers (per kind, starting at 1, used for footNote@number and autoNum@num).
     footnote: u32,
     endnote: u32,
 }
 
 impl IdSeq {
+    /// The `id` of a table, picture or equation: its stored instance id when that id is kept,
+    /// otherwise a fresh one.
+    fn object(&mut self, instance_id: Option<u32>) -> u32 {
+        match instance_id {
+            Some(id) if self.kept.contains(&id) => id,
+            _ => self.next(),
+        }
+    }
+
     fn next(&mut self) -> u32 {
         loop {
             self.next += 1;
@@ -295,7 +311,8 @@ impl IdSeq {
 enum OpenField {
     /// A fieldBegin written with a fresh id.
     Fresh(u32),
-    /// A verbatim memo fieldBegin, closed with its own saved (id, fieldid).
+    /// A fieldBegin closed with an explicit (id, fieldid): a verbatim memo with its saved ids,
+    /// or a cross-reference with Hancom's constant fieldid.
     Memo(String, String),
     /// A dropped memo: its FIELD_END is dropped too.
     Dropped,
@@ -317,6 +334,55 @@ fn reserve_memo_ids(paragraphs: &[Paragraph], reserved: &mut std::collections::B
         }
     }
 }
+
+/// The instance id an object stores at offset 32 of its object common data (table, picture:
+/// `common_data`; equation: the generic `data`). It equals the HWPX object `id` and is what a
+/// cross-reference Command names (genuine pair, #831). `None` when absent or 0.
+fn object_instance_id(control: &Control) -> Option<u32> {
+    match control {
+        Control::Table(table) => instance_id_at(&table.common_data),
+        Control::Picture(picture) => instance_id_at(&picture.common_data),
+        Control::Generic(g) if g.ctrl_id == *b"eqed" => instance_id_at(&g.data),
+        _ => None,
+    }
+}
+
+/// The instance id at offset 32 of object common data, `None` when short or 0.
+fn instance_id_at(common: &[u8]) -> Option<u32> {
+    let id = u32::from_le_bytes(common.get(32..36)?.try_into().ok()?);
+    (id != 0).then_some(id)
+}
+
+/// Every object instance id that appears exactly once in the document, across all sections and
+/// nested lists. These are written as the HWPX object `id`; a duplicated id gets fresh ids, so
+/// it cannot make two objects share one `id`.
+pub(crate) fn kept_object_ids(doc: &Document) -> std::collections::BTreeSet<u32> {
+    fn walk(paragraphs: &[Paragraph], counts: &mut std::collections::BTreeMap<u32, u32>) {
+        for para in paragraphs {
+            for control in &para.controls {
+                if let Some(id) = object_instance_id(control) {
+                    *counts.entry(id).or_default() += 1;
+                }
+                for list in hwp_model::memo::nested_paragraph_lists(control) {
+                    walk(list, counts);
+                }
+            }
+        }
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for section in &doc.sections {
+        walk(&section.paragraphs, &mut counts);
+    }
+    counts
+        .into_iter()
+        .filter(|&(_, count)| count == 1)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The `fieldid` every Hancom-saved cross-reference fieldBegin carries: `0x25787266`, the
+/// little-endian bytes of `frx%` (#831).
+const CROSSREF_FIELD_ID: u32 = 0x2578_7266;
 
 /// The `fieldid` every Hancom-saved memo fieldBegin carries: `0x25256d65`, the little-endian
 /// bytes of `em%%`, identical in all four fixtures.
@@ -639,6 +705,50 @@ fn write_paragraph(
                         // control_removed.
                         open_fields.push(OpenField::Dropped);
                     }
+                    Control::Generic(g)
+                        if g.ctrl_id == *b"%xrf"
+                            && hwp_convert::field::field_meta(control)
+                                .1
+                                .as_deref()
+                                .and_then(hwp_convert::field::CrossRef::parse)
+                                .is_some_and(|r| {
+                                    r.owpml_ref_type().is_some() && r.owpml_content_type().is_some()
+                                }) =>
+                    {
+                        // A cross-reference to a table, picture or equation: the attributes and
+                        // the eight parameters Hancom writes, in its order and spelling
+                        // (`Fiexde` is Hancom's), #831.
+                        open_run!(cur_shape);
+                        flush_text(out, &mut text_buf, &mut pending_tabs);
+                        let (name, command) = hwp_convert::field::field_meta(control);
+                        let command = command.expect("guard");
+                        let reference =
+                            hwp_convert::field::CrossRef::parse(&command).expect("guard");
+                        if !ids.kept.contains(&reference.object_id) {
+                            // Written unchanged: the target is not an object this writer keeps
+                            // under the same id, so Hancom may not find it (#831).
+                            report.warning(format!(
+                                "상호참조 대상 개체 {}를 찾을 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요",
+                                reference.object_id
+                            ));
+                        }
+                        let fid = ids.next();
+                        // Hancom closes a cross-reference with the same constant fieldid.
+                        open_fields.push(OpenField::Memo(
+                            fid.to_string(),
+                            CROSSREF_FIELD_ID.to_string(),
+                        ));
+                        let _ = write!(
+                            out,
+                            r##"<hp:ctrl><hp:fieldBegin id="{fid}" type="CROSSREF" name="{}" editable="0" dirty="0" zorder="-1" fieldid="{CROSSREF_FIELD_ID}" metaTag=""><hp:parameters cnt="8" name=""><hp:booleanParam name="Fiexde">1</hp:booleanParam><hp:integerParam name="Prop">0</hp:integerParam><hp:stringParam name="Command">{}</hp:stringParam><hp:stringParam name="RefPath">?#{};</hp:stringParam><hp:stringParam name="RefType">{}</hp:stringParam><hp:stringParam name="RefContentType">{}</hp:stringParam><hp:booleanParam name="RefHyperLink">{}</hp:booleanParam><hp:stringParam name="RefOpenType">HWPHYPERLINK_JUMP_CURRENTTAB</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>"##,
+                            esc(name.as_deref().unwrap_or("")),
+                            esc(&command),
+                            reference.object_id,
+                            reference.owpml_ref_type().expect("guard"),
+                            reference.owpml_content_type().expect("guard"),
+                            reference.hyperlink,
+                        );
+                    }
                     Control::Generic(g) if hwp_convert::field::is_field_ctrl_id(&g.ctrl_id) => {
                         // Field (click-here, formula, hyperlink etc.): emit fieldBegin. The value text follows as
                         // <hp:t> from the next Text, and FIELD_END (InlineCtrl 4) closes it as fieldEnd.
@@ -796,7 +906,7 @@ fn write_paragraph(
                         shape_break!();
                         let eq = g.equation.as_ref().expect("is_some 가드");
                         let before = out.len();
-                        write_equation(out, g, eq, ids);
+                        write_equation(out, doc, g, eq, ids, bins, report);
                         run_shapes += count_shape_tags(&out[before..]);
                     }
                     Control::Generic(g) if g.hwpx_raw_xml.is_some() => {
@@ -1241,6 +1351,7 @@ fn auto_num_xml(data: &[u8]) -> String {
         2 => "ENDNOTE",
         3 => "PICTURE",
         4 => "TABLE",
+        5 => "EQUATION",
         _ => return PAGE.to_string(),
     };
     format!(
@@ -1670,8 +1781,16 @@ pub fn is_materialized_generated_equation(g: &GenericControl, eq: &Equation) -> 
         && eq.raw_props == generated_equation_props(g, eq)
 }
 
-fn write_equation(out: &mut String, g: &GenericControl, eq: &Equation, ids: &mut IdSeq) {
-    let id = ids.next();
+fn write_equation(
+    out: &mut String,
+    doc: &Document,
+    g: &GenericControl,
+    eq: &Equation,
+    ids: &mut IdSeq,
+    bins: &mut BinCollector,
+    report: &mut WriteReport,
+) {
+    let id = ids.object(instance_id_at(&g.data));
     let generated_attrs;
     let raw_attrs = match &eq.raw_attrs {
         Some(raw) => raw,
@@ -1691,6 +1810,10 @@ fn write_equation(out: &mut String, g: &GenericControl, eq: &Equation, ids: &mut
     };
     for property in raw_props {
         out.push_str(property);
+    }
+    // A caption follows the shape comment and precedes the script, as Hancom writes it (#831).
+    if let Some(caption) = &g.caption {
+        write_caption(out, doc, caption, i64::from(eq.width), ids, bins, report);
     }
     let _ = write!(
         out,
@@ -2350,7 +2473,7 @@ fn write_table(
     let _ = write!(
         out,
         r##"<hp:tbl id="{}" zOrder="{z_order}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="{page_break}" repeatHeader="{repeat_header}" rowCnt="{}" colCnt="{}" cellSpacing="{}" borderFillIDRef="{}" noAdjust="{no_adjust}"><hp:sz width="{sz_w}" widthRelTo="ABSOLUTE" height="{sz_h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat_as_char}" affectLSpacing="{affect_lspacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="0" vertRelTo="{vert_rel}" horzRelTo="{horz_rel}" vertAlign="{vert_align}" horzAlign="{horz_align}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{}" right="{}" top="{}" bottom="{}"/>"##,
-        ids.next(),
+        ids.object(instance_id_at(&table.common_data)),
         table.rows,
         table.cols,
         table.cell_spacing,
@@ -2441,7 +2564,7 @@ fn write_picture(
         return;
     };
     let (w, h) = (pic.width.0.max(1), pic.height.0.max(1));
-    let id = ids.next();
+    let id = ids.object(instance_id_at(&pic.common_data));
     // Floating (in front of text) pictures: objects that must overlap the body, e.g. seals (treatAsChar=0).
     // Inline (treatAsChar=1) stays as measured on genuine files (logo hp:pic in A1_work_report).
     // Only floating pictures get overlap attributes: textWrap=IN_FRONT_OF_TEXT +
@@ -2713,15 +2836,20 @@ mod tests {
         let standard = r##"<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>"##;
         assert_eq!(auto_num_xml(&page), standard);
         assert_eq!(auto_num_xml(&[]), standard);
-        // A kind with no Hancom bytes (5 = equation number) keeps the old output (#675, #600).
-        let equation = [0x05, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(auto_num_xml(&equation), standard);
+        // A kind with no Hancom bytes (6 and above) keeps the old output (#675, #600, #831).
+        let unknown = [0x06, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(auto_num_xml(&unknown), standard);
     }
 
     /// #600 GE-6: figure and table caption numbers write the one shape measured in genuine
     /// Hancom files, from the genuine atno payloads.
     #[test]
     fn auto_num_xml_writes_picture_and_table_numbers() {
+        // #831: an equation number (kind 5) in the same shape as figures and tables.
+        assert_eq!(
+            auto_num_xml(&[0x05, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+            r##"<hp:ctrl><hp:autoNum num="1" numType="EQUATION"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>"##
+        );
         assert_eq!(
             auto_num_xml(&[0x03, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]),
             r##"<hp:ctrl><hp:autoNum num="7" numType="PICTURE"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar="" supscript="0"/></hp:autoNum></hp:ctrl>"##
