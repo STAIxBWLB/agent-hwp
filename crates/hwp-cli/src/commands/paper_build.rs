@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -10,6 +11,9 @@ use hwp_cli::paper_map::{
     CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole, PaperMap, PaperRole,
 };
 use hwp_cli::terminal_output::OutputPolicy;
+use hwp_convert::bib::{
+    BibliographyFormat, BibliographyOptions, parse_bibliography, resolve_citations_with_math,
+};
 use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
@@ -68,13 +72,11 @@ struct MathConversionReport {
 
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
     let image_roots = canonicalize_image_roots(&request.image_roots)?;
-    if request.bibliography.is_some() {
-        anyhow::bail!("--bib는 아직 지원하지 않습니다 (#602). --bib 없이 다시 실행하세요");
+    let mut input_paths = vec![request.template, request.map, request.manuscript];
+    if let Some(bibliography) = request.bibliography {
+        input_paths.push(bibliography);
     }
-    output::reject_output_aliases(
-        request.output,
-        &[request.template, request.map, request.manuscript],
-    )?;
+    output::reject_output_aliases(request.output, &input_paths)?;
     let map_bytes = fs::read(request.map).with_context(|| {
         format!(
             "맵을 읽을 수 없습니다: {}. 경로와 읽기 권한을 확인하세요",
@@ -102,10 +104,49 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         .bytes()
         .filter(|byte| *byte == b'\n')
         .count();
+    let resolved_bibliography = request
+        .bibliography
+        .map(|path| {
+            let input = fs::read_to_string(path).with_context(|| {
+                format!(
+                    "참고문헌 파일을 읽을 수 없습니다: {}. BibTeX 또는 CSL-JSON UTF-8 파일을 확인하세요",
+                    path.display()
+                )
+            })?;
+            let format = bibliography_format(path)?;
+            let entries = parse_bibliography(&input, format)?;
+            resolve_citations_with_math(
+                markdown,
+                &entries,
+                &BibliographyOptions::default(),
+                source_line_offset,
+                request.math_mode.is_some(),
+            )
+            .map_err(anyhow::Error::from)
+        })
+        .transpose()?;
+    if let Some(resolved) = &resolved_bibliography
+        && !resolved.unused_keys.is_empty()
+    {
+        let message = match policy.language() {
+            Lang::En => format!(
+                "Uncited bibliography entries were omitted: {}",
+                resolved.unused_keys.join(", ")
+            ),
+            Lang::Ko => format!(
+                "인용되지 않은 참고문헌 항목은 제외했습니다: {}",
+                resolved.unused_keys.join(", ")
+            ),
+        };
+        policy.warning(ReportLabel::DocumentWrite, &message);
+    }
+    let import_markdown = resolved_bibliography
+        .as_ref()
+        .map_or(markdown, |resolved| resolved.markdown.as_str());
     let mut omitted_blocks = Vec::new();
     let front_blocks = front_values(&front, request.variant, &mut omitted_blocks);
     validate_role_styles(&map, request.map, &front_blocks)?;
-    if hwp_convert::paper::requests_full_width_image(markdown) {
+    if hwp_convert::paper::requests_full_width_image(import_markdown) {
         return Err(FullWidthImage.into());
     }
     let body_range = map.sample_body.as_ref().context(
@@ -115,6 +156,10 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
+        let reference_range = resolved_bibliography
+            .as_ref()
+            .map(|_| mapped_reference_range(&template, &map, body_range, request.map))
+            .transpose()?;
         let mut numbering = HeadingNumbers::from_template(&template, &map);
         let mut caption_labels = HashMap::from([
             ("figure".to_owned(), "<Fig. {n}>".to_owned()),
@@ -159,13 +204,13 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         let imported = if let Some(math_mode) = request.math_mode {
             import_options.math_mode = math_mode;
             hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-                markdown,
+                import_markdown,
                 &import_options,
                 &markup,
             )
         } else {
             hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
-                markdown,
+                import_markdown,
                 &import_options,
                 &markup,
             )
@@ -251,8 +296,29 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             numbering.apply(paragraph, role);
             style.nested(paragraph)?;
         }
+        let mut body_start = body_range.start;
+        let mut body_end = body_range.start + imported;
+        if let (Some(range), Some(resolved)) = (&reference_range, &resolved_bibliography) {
+            let range = range.after_body(body_range, imported)?;
+            let mut references = Vec::with_capacity(resolved.references.len());
+            for reference in &resolved.references {
+                let mut paragraph = range.prototype.clone().unwrap_or_default();
+                set_text(&mut paragraph, &reference.text);
+                style.apply(&mut paragraph, PaperRole::Reference, false)?;
+                references.push(paragraph);
+            }
+            let removed = range.entries.len();
+            let delta = references.len() as isize - removed as isize;
+            built.sections[range.section]
+                .paragraphs
+                .splice(range.entries.clone(), references);
+            if range.section == body_range.section && range.entries.start <= body_start {
+                body_start = body_start.saturating_add_signed(delta);
+                body_end = body_end.saturating_add_signed(delta);
+            }
+        }
         let mut seen = BTreeMap::new();
-        let body = body_range.start..body_range.start + imported;
+        let body = body_start..body_end;
         for (section_index, section) in built.sections.iter_mut().enumerate() {
             let paragraphs = std::mem::take(&mut section.paragraphs);
             for (index, mut paragraph) in paragraphs.into_iter().enumerate() {
@@ -384,6 +450,150 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         policy.confirmation(&format!("{message}: {}", request.output.display()))?;
     }
     Ok(())
+}
+
+fn bibliography_format(path: &Path) -> anyhow::Result<BibliographyFormat> {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "bib" => Ok(BibliographyFormat::BibTeX),
+        "json" | "csljson" => Ok(BibliographyFormat::CslJson),
+        extension => anyhow::bail!(
+            "참고문헌 파일 형식을 확인할 수 없습니다: {}. .bib 또는 .json 파일을 지정하세요",
+            if extension.is_empty() {
+                "(확장자 없음)"
+            } else {
+                extension
+            }
+        ),
+    }
+}
+
+#[derive(Clone)]
+struct MappedReferenceRange {
+    section: usize,
+    entries: Range<usize>,
+    prototype: Option<Paragraph>,
+}
+
+impl MappedReferenceRange {
+    fn after_body(
+        &self,
+        body: &hwp_cli::paper_map::BodyRange,
+        imported: usize,
+    ) -> anyhow::Result<Self> {
+        let translate_boundary = |index: usize| -> anyhow::Result<usize> {
+            if self.section != body.section || index <= body.start {
+                Ok(index)
+            } else if index >= body.end_exclusive {
+                Ok(body.start + imported + index - body.end_exclusive)
+            } else {
+                anyhow::bail!(
+                    "맵의 참고문헌 예시 범위가 교체할 본문 범위와 겹칩니다. ahwp paper inspect로 맵을 다시 만드세요"
+                )
+            }
+        };
+        Ok(Self {
+            section: self.section,
+            entries: translate_boundary(self.entries.start)?..translate_boundary(self.entries.end)?,
+            prototype: self.prototype.clone(),
+        })
+    }
+}
+
+fn mapped_reference_range(
+    template: &hwp_model::Document,
+    map: &PaperMap,
+    body: &hwp_cli::paper_map::BodyRange,
+    map_path: &Path,
+) -> anyhow::Result<MappedReferenceRange> {
+    let heading_style = map
+        .roles
+        .get(&PaperRole::ReferenceHeading)
+        .map(|proposal| proposal.style.id)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--bib에는 reference_heading 역할이 필요합니다: {}. ahwp paper inspect로 맵을 만들고 참고문헌 제목 스타일을 확인하세요",
+                map_path.display()
+            )
+        })?;
+    let reference_style = map
+        .roles
+        .get(&PaperRole::Reference)
+        .map(|proposal| proposal.style.id)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--bib에는 reference 역할이 필요합니다: {}. ahwp paper inspect로 맵을 만들고 참고문헌 항목 스타일을 확인하세요",
+                map_path.display()
+            )
+        })?;
+    anyhow::ensure!(
+        heading_style != reference_style,
+        "reference_heading과 reference 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 역할별 스타일을 구분하세요",
+        map_path.display()
+    );
+    anyhow::ensure!(
+        !map.roles.iter().any(|(role, proposal)| {
+            !matches!(role, PaperRole::ReferenceHeading | PaperRole::Reference)
+                && (proposal.style.id == heading_style || proposal.style.id == reference_style)
+        }),
+        "reference_heading 또는 reference 스타일이 다른 맵 역할과 겹칩니다: {}. 맵을 열어 각 역할의 스타일을 구분하세요",
+        map_path.display()
+    );
+
+    let headings = template
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section_index, section)| {
+            section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .filter(move |(_, paragraph)| paragraph.style.0 as usize == heading_style)
+                .map(move |(paragraph_index, _)| (section_index, paragraph_index))
+        })
+        .collect::<Vec<_>>();
+    anyhow::ensure!(
+        headings.len() == 1,
+        "맵에서 reference_heading 예시 문단을 하나로 정할 수 없습니다: {}. 참고문헌 제목 스타일이 한 문단에만 쓰이도록 맵을 확인하세요",
+        map_path.display()
+    );
+    let (section_index, heading) = headings[0];
+    anyhow::ensure!(
+        section_index != body.section || !(body.start..body.end_exclusive).contains(&heading),
+        "맵의 reference_heading이 교체할 본문 범위 안에 있습니다: {}. ahwp paper inspect로 맵을 다시 만드세요",
+        map_path.display()
+    );
+    let paragraphs = &template.sections[section_index].paragraphs;
+    let start = heading + 1;
+    let mut end = start;
+    while paragraphs
+        .get(end)
+        .is_some_and(|paragraph| paragraph.style.0 as usize == reference_style)
+    {
+        let paragraph = &paragraphs[end];
+        anyhow::ensure!(
+            paragraph.controls.is_empty() && paragraph.extras.is_empty(),
+            "맵의 reference 예시 문단에 보존할 개체가 있습니다: {}. 개체가 없는 참고문헌 예시를 사용하세요",
+            map_path.display()
+        );
+        end += 1;
+    }
+    anyhow::ensure!(
+        section_index != body.section || start >= body.end_exclusive || end <= body.start,
+        "맵의 reference 예시 범위가 교체할 본문 범위와 겹칩니다: {}. ahwp paper inspect로 맵을 다시 만드세요",
+        map_path.display()
+    );
+    Ok(MappedReferenceRange {
+        section: section_index,
+        entries: start..end,
+        prototype: paragraphs.get(start).filter(|_| start < end).cloned(),
+    })
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {

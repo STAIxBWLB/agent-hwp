@@ -351,7 +351,11 @@ pub const KO: &[(&str, &str, &str)] = &[
     ),
     ("build", "output", "작성한 원고 저장"),
     ("build", "variant", "심사용 또는 최종 원고 선택"),
-    ("build", "bib", "참고문헌 지원 예약 옵션 (#602)"),
+    (
+        "build",
+        "bib",
+        "인용을 확인하고 참고문헌을 작성할 BibTeX 또는 CSL-JSON 파일",
+    ),
     (
         "build",
         "report",

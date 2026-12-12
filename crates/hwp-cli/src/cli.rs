@@ -1066,7 +1066,7 @@ pub enum PaperCmd {
         /// Build a review or final copy
         #[arg(long, value_enum, default_value = "final")]
         variant: PaperVariant,
-        /// Reserved for bibliography support (#602)
+        /// BibTeX or CSL-JSON file used to resolve citations and write references
         #[arg(long)]
         bib: Option<PathBuf>,
         /// Print the paper-build-report-v1 JSON on stdout
