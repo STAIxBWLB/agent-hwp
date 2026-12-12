@@ -102,7 +102,8 @@ v0.10.0부터 `--preset`과 문서 틀 플래그는 거부되지 않고 템플�
 
 빌드한 문서에서는 `paper build`가 역할을 정하는 방식대로 맵에서 역할을 읽는다: 문단 스타일이 역할의 스타일이면
 그 역할이다. 가져온 Markdown 참고문헌은 Heading 역할의 `References`/`참고문헌` 제목(절 번호는 무시) 아래의
-Body/BodyFirst 문단이며, 그런 제목이 없으면 Reference 역할 문단(`--bibliography` 빌드)을 목록으로 본다.
+Body/BodyFirst 문단이며, 그런 제목이 없으면 ReferenceHeading 역할 문단 바로 뒤에 이어지는 Reference 역할
+문단(`--bibliography` 빌드가 채우는 범위)을 목록으로 보며, 다른 곳의 같은 스타일 문단은 항목이 아니다.
 `paper build`는 값이 없는 머리말 역할 문단은 지우지만 `--bibliography` 없이는 양식의 예시 참고문헌 목록을
 남기므로, 원고에 참고문헌이 없는 빌드 문서는 그 목록으로 판정한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는

@@ -116,7 +116,8 @@ definitions are ignored.
 On a built document, roles come from the map the way `paper build` assigns them: a paragraph has a
 role when its style is the role's style. Imported Markdown references are Body/BodyFirst paragraphs
 under a Heading-role `References`/`참고문헌` heading (the section number is ignored); without such a
-heading, Reference-role paragraphs (a `--bibliography` build) are the list. `paper build` drops a front-matter
+heading, the Reference-role paragraphs right after the ReferenceHeading-role paragraph (the range a
+`--bibliography` build fills) are the list; the same style elsewhere is not an entry. `paper build` drops a front-matter
 role it has no value for, but without `--bibliography` it keeps the template's sample reference list,
 so a built document without manuscript references is judged on that list. Captions are the native table and picture
 captions: `paper/caption-placement` compares the side `paper build` wrote from the map's
