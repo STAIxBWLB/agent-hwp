@@ -227,6 +227,7 @@ struct PendingCitation {
 struct CitationSourceRange {
     range: Range<usize>,
     block: Range<usize>,
+    in_emphasis: bool,
 }
 
 /// Parse BibTeX or CSL-JSON into entries with bilingual sidecar metadata.
@@ -1123,11 +1124,17 @@ pub fn resolve_citations_with_math(
     let source_ranges = citation_source_ranges(markdown, parser_options);
     for source_range in &source_ranges {
         let source = &markdown[source_range.range.clone()];
-        let eligible_ranges = source_ranges
+        let mut eligible_ranges = Vec::new();
+        let mut emphasis_ranges = Vec::new();
+        for candidate in source_ranges
             .iter()
             .filter(|candidate| candidate.block == source_range.block)
-            .map(|candidate| candidate.range.clone())
-            .collect::<Vec<_>>();
+        {
+            eligible_ranges.push(candidate.range.clone());
+            if candidate.in_emphasis {
+                emphasis_ranges.push(candidate.range.clone());
+            }
+        }
         for token in citation_tokens(
             source,
             source_range.range.start,
@@ -1135,6 +1142,7 @@ pub fn resolve_citations_with_math(
             source_line_offset,
             &source_range.block,
             &eligible_ranges,
+            &emphasis_ranges,
         )? {
             for source_key in &token.keys {
                 if !entries.contains_key(&source_key.key) {
@@ -1199,27 +1207,30 @@ pub fn resolve_citations_with_math(
 }
 
 fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourceRange> {
-    fn flush(current: &mut Option<Range<usize>>, ranges: &mut Vec<Range<usize>>) {
-        if let Some(range) = current.take()
+    fn flush(current: &mut Option<(Range<usize>, bool)>, ranges: &mut Vec<(Range<usize>, bool)>) {
+        if let Some((range, in_emphasis)) = current.take()
             && !range.is_empty()
         {
-            ranges.push(range);
+            ranges.push((range, in_emphasis));
         }
     }
 
     fn finish_block(
-        current: &mut Option<Range<usize>>,
+        current: &mut Option<(Range<usize>, bool)>,
         block_start: &mut Option<usize>,
-        pending_ranges: &mut Vec<Range<usize>>,
+        pending_ranges: &mut Vec<(Range<usize>, bool)>,
         ranges: &mut Vec<CitationSourceRange>,
         block_end: usize,
     ) {
         flush(current, pending_ranges);
         if let Some(start) = block_start.take() {
             let block = start..block_end;
-            ranges.extend(pending_ranges.drain(..).map(|range| CitationSourceRange {
-                range,
-                block: block.clone(),
+            ranges.extend(pending_ranges.drain(..).map(|(range, in_emphasis)| {
+                CitationSourceRange {
+                    range,
+                    block: block.clone(),
+                    in_emphasis,
+                }
             }));
         } else {
             pending_ranges.clear();
@@ -1233,6 +1244,7 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourc
     let mut in_text_block = false;
     let mut in_code_block = false;
     let mut link_or_image_depth = 0usize;
+    let mut emphasis_depth = 0usize;
     let mut follows_line_break = false;
     for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
@@ -1323,9 +1335,21 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourc
                 link_or_image_depth = link_or_image_depth.saturating_sub(1);
                 follows_line_break = false;
             }
+            Event::Start(Tag::Emphasis | Tag::Strong) => {
+                flush(&mut current, &mut pending_ranges);
+                emphasis_depth += 1;
+                follows_line_break = false;
+            }
+            Event::End(TagEnd::Emphasis | TagEnd::Strong) => {
+                flush(&mut current, &mut pending_ranges);
+                emphasis_depth = emphasis_depth.saturating_sub(1);
+                follows_line_break = false;
+            }
             Event::Text(_) if in_text_block && !in_code_block && link_or_image_depth == 0 => {
-                if let Some(previous) = current.as_mut() {
+                let in_emphasis = emphasis_depth > 0;
+                if let Some((previous, previous_in_emphasis)) = current.as_mut() {
                     if previous.end <= range.start
+                        && *previous_in_emphasis == in_emphasis
                         && citation_gap_can_join(
                             &markdown[previous.end..range.start],
                             follows_line_break,
@@ -1334,17 +1358,17 @@ fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourc
                         previous.end = range.end;
                     } else {
                         flush(&mut current, &mut pending_ranges);
-                        current = Some(range);
+                        current = Some((range, in_emphasis));
                     }
                 } else {
-                    current = Some(range);
+                    current = Some((range, in_emphasis));
                 }
                 follows_line_break = false;
             }
             Event::SoftBreak | Event::HardBreak
                 if in_text_block && !in_code_block && link_or_image_depth == 0 =>
             {
-                if let Some(previous) = current.as_mut() {
+                if let Some((previous, _)) = current.as_mut() {
                     if previous.end <= range.start
                         && citation_gap_can_join(&markdown[previous.end..range.start], false)
                     {
@@ -1411,6 +1435,7 @@ fn citation_tokens(
     source_line_offset: usize,
     block_range: &Range<usize>,
     eligible_ranges: &[Range<usize>],
+    emphasis_ranges: &[Range<usize>],
 ) -> Result<Vec<CitationToken>, BibliographyError> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
@@ -1437,6 +1462,7 @@ fn citation_tokens(
                 block_range,
                 source_start + index,
                 eligible_ranges,
+                emphasis_ranges,
             ) {
                 return Err(BibliographyError::UnsupportedCitationForm {
                     key: source_key.key,
@@ -1469,6 +1495,7 @@ fn first_citation_key_in_rejected_group(
     block_range: &Range<usize>,
     opening_offset: usize,
     eligible_ranges: &[Range<usize>],
+    emphasis_ranges: &[Range<usize>],
 ) -> Option<CitationSourceKey> {
     let start = opening_offset.checked_sub(block_range.start)?;
     let block = markdown.get(block_range.clone())?;
@@ -1515,8 +1542,12 @@ fn first_citation_key_in_rejected_group(
                             bytes[cursor - 2],
                             b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
                         );
-                    // Keep suppressed-author syntax recognizable when Markdown parsing splits it.
-                    suppressed_boundary
+                    let markdown_emphasis = emphasis_ranges
+                        .iter()
+                        .any(|range| range.contains(&source_offset));
+                    // Keep parser-recognized emphasis and suppressed-author forms detectable
+                    // when their citation text is split from the surrounding Markdown.
+                    (markdown_emphasis || suppressed_boundary)
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
                 });

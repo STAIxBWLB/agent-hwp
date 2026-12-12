@@ -403,6 +403,16 @@ fn citation_with_four_underscore_emphasis_is_rejected_with_its_source_line() {
 }
 
 #[test]
+fn citation_with_longer_underscore_closer_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("[see __@en___]", 0, "en", 1);
+}
+
+#[test]
+fn citation_with_shorter_underscore_closer_is_rejected_with_its_source_line() {
+    assert_unsupported_bracketed_citation("[see ___@en__]", 0, "en", 1);
+}
+
+#[test]
 fn suppressed_author_is_rejected_with_its_source_line() {
     assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
 }
