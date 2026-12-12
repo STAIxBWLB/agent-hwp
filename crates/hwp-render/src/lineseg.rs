@@ -1922,6 +1922,7 @@ mod tests {
 
     fn table_with(cell: Cell) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -2378,6 +2379,7 @@ mod anchor_prepass_tests {
             })
             .collect();
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
                 treat_as_char: false,

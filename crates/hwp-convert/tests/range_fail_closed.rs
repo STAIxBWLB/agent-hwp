@@ -235,6 +235,7 @@ fn modeled_picture_doc(record: OpaqueRecord, reference: BinRef) -> Document {
     doc.hwpx_bin_manifest
         .push(("modeled".into(), "BinData/modeled.png".into()));
     let picture = Picture {
+        instance_id: None,
         common_data: vec![],
         width: hwp_model::HwpUnit(100),
         height: hwp_model::HwpUnit(100),

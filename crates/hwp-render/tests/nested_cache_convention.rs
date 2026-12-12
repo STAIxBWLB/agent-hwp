@@ -49,6 +49,7 @@ fn caption(paragraphs: Vec<Paragraph>) -> Caption {
 
 fn table(paragraphs: Vec<Paragraph>) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         // Keep the test on nested synthesis, without the floating-body measurement pass.
         placement: Some(GsoPlacement {
@@ -83,6 +84,7 @@ fn table(paragraphs: Vec<Paragraph>) -> Table {
 
 fn picture(paragraphs: Vec<Paragraph>) -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(5000),
         height: HwpUnit(2000),

@@ -38,6 +38,7 @@ const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
 
 fn picture(wrap: Option<TextWrap>) -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(2000),
         height: HwpUnit(2000),
@@ -105,6 +106,7 @@ fn cell(paragraphs: Vec<Paragraph>) -> Cell {
 
 fn table(paragraphs: Vec<Paragraph>, caption: Option<Caption>) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: true,

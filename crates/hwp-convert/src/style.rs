@@ -568,6 +568,7 @@ mod tests {
             }
         }
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

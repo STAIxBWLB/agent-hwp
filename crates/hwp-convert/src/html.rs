@@ -688,6 +688,7 @@ mod tests {
 
     fn table(rows: u16, cols: u16, cells: Vec<Cell>) -> Table {
         Table {
+            instance_id: None,
             common_data: vec![],
             placement: None,
             attr: 0,

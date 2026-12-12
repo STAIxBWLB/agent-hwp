@@ -96,6 +96,7 @@ fn typed_report_records_missing_picture_binary_as_asset_loss() {
     append_control(
         &mut doc,
         hwp_model::Control::Picture(hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(1000),
             height: hwp_model::HwpUnit(500),
@@ -505,6 +506,7 @@ fn caption_round_trip() {
     // Left picture caption with an explicit width.
     let mut doc = hwp_convert::from_markdown("본문\n");
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),
@@ -3570,6 +3572,7 @@ fn floating_picture_relations_round_trip() {
         ..Default::default()
     };
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),
@@ -3649,6 +3652,7 @@ fn floating_picture_relations_round_trip() {
 fn an_unknown_or_missing_picture_position_name_keeps_mains_output() {
     let mut doc = hwp_convert::from_markdown("본문\n");
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),

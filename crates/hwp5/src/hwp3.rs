@@ -652,6 +652,7 @@ impl<'a> Parser<'a> {
             row_cell_counts[usize::from(cell.row)] += 1;
         }
         Ok(Some(Control::Table(Table {
+            instance_id: None,
             rows,
             cols,
             cells,
@@ -693,6 +694,7 @@ impl<'a> Parser<'a> {
             return Err(invalid("embedded picture has no name"));
         }
         Ok(Some(Control::Picture(Picture {
+            instance_id: None,
             width: unit(word(info, 42)),
             height: unit(word(info, 44)),
             treat_as_char: true,

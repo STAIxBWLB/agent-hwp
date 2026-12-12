@@ -1342,6 +1342,7 @@ mod tests {
                 }],
             };
             let table = Table {
+                instance_id: None,
                 common_data: vec![],
                 placement: None,
                 attr: 0,

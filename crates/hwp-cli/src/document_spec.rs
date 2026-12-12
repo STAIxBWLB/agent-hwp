@@ -2613,6 +2613,7 @@ impl<'a> BlockCompiler<'a> {
             paragraph,
             hwp_model::ctrl_char::OBJECT,
             hwp_model::Control::Picture(hwp_model::Picture {
+                instance_id: None,
                 common_data: Vec::new(),
                 width: hwp_model::HwpUnit(width),
                 height: hwp_model::HwpUnit(height),
@@ -2766,6 +2767,7 @@ impl<'a> BlockCompiler<'a> {
             row_cell_counts.push(anchors);
         }
         let table = hwp_model::Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
                 treat_as_char: true,

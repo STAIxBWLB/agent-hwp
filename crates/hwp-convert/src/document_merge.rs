@@ -2210,6 +2210,7 @@ mod tests {
 
     fn sample_picture(bin_name: &str) -> hwp_model::Picture {
         hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),
@@ -2609,6 +2610,7 @@ mod tests {
         let mut common_data = vec![0u8; 44];
         common_data[32..36].copy_from_slice(&id.to_le_bytes());
         Control::Table(hwp_model::Table {
+            instance_id: None,
             common_data,
             placement: None,
             attr: 0,
@@ -2751,6 +2753,7 @@ mod tests {
 
     fn with_placement_table(doc: &mut Document, z_order: i32) {
         let table = Control::Table(hwp_model::Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
                 z_order,
@@ -3227,6 +3230,7 @@ mod tests {
             field_control(0, "in-table-caption"),
         ]));
         let picture = hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),

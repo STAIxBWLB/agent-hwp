@@ -41,6 +41,11 @@ pub struct Picture {
     /// 개체 공통 속성 원본 (hwp5: CTRL_HEADER 페이로드, hwpx: 비어 있음)
     #[serde(with = "hex_bytes")]
     pub common_data: Vec<u8>,
+    /// The object's instance id when the source keeps it outside `common_data`: the HWPX object
+    /// `id` (#831). `None` when `common_data` carries the id (bytes 32..36, HWP 5.0) or the
+    /// source has none. Read it through [`crate::object_instance_id`], never directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<u32>,
     pub width: HwpUnit,
     pub height: HwpUnit,
     /// 글자처럼 취급 여부 (배치 힌트). false면 떠 있는(floating) 개체.
@@ -613,6 +618,11 @@ pub struct Table {
     /// CTRL_HEADER 페이로드 (개체 공통 속성) — 미해석 보존
     #[serde(with = "hex_bytes")]
     pub common_data: Vec<u8>,
+    /// The object's instance id when the source keeps it outside `common_data`: the HWPX object
+    /// `id` (#831). `None` when `common_data` carries the id (bytes 32..36, HWP 5.0) or the
+    /// source has none. Read it through [`crate::object_instance_id`], never directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<u32>,
     /// hwpx 출신 표의 배치 정보 (hwp5 출신은 common_data가 채워져 None).
     #[serde(default)]
     pub placement: Option<GsoPlacement>,
@@ -815,6 +825,11 @@ pub struct ColumnDef {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Equation {
     pub script: String,
+    /// The object's instance id when the source keeps it outside the equation's generic `data`: the HWPX object
+    /// `id` (#831). `None` when the generic `data` carries the id (bytes 32..36, HWP 5.0) or the
+    /// source has none. Read it through [`crate::object_instance_id`], never directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<u32>,
     /// Object size in HWPUNIT. Zero leaves the size to the renderer.
     pub width: i32,
     pub height: i32,
@@ -1207,6 +1222,7 @@ mod tests {
     #[test]
     fn 표_쪽나눔_제목셀_비트_접근자() {
         let table = |attr: u32| Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr,
@@ -1284,6 +1300,7 @@ mod tests {
 
     fn margin_table(inner: [u16; 4]) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

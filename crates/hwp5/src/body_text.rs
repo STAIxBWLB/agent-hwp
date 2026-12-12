@@ -472,6 +472,7 @@ fn parse_picture_gso(
     let (caption, extras) = take_gso_caption(children, warnings);
 
     Ok(hwp_model::Picture {
+        instance_id: None,
         common_data: common.to_vec(),
         width,
         height,
@@ -630,6 +631,7 @@ fn parse_page_def(data: &[u8]) -> Result<PageDef> {
 
 fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec<String>) -> Table {
     let mut table = Table {
+        instance_id: None,
         common_data,
         placement: None,
         attr: 0,

@@ -21,6 +21,7 @@ fn aligned_table(
     horz_align: u8,
 ) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: false,

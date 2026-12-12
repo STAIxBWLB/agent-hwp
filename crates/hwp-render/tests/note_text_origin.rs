@@ -18,6 +18,7 @@ const BLUE: u32 = 0x00ff_0000;
 /// tables are clamped to the line width (rule B18), so its drawn width measures the line box.
 fn marker_table(fill: BorderFillId, width: i32) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: width < 10_000,

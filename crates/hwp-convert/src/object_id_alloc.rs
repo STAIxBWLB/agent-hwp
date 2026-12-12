@@ -89,6 +89,7 @@ pub(crate) mod tests {
     /// because of the ID.
     pub(crate) fn header_picture(id: u32) -> Picture {
         let mut picture = Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(200),

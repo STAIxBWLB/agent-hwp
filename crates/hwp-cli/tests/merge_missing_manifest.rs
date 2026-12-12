@@ -22,6 +22,7 @@ fn input(name: &str, general: bool) -> Document {
     let paragraph = &mut doc.sections[0].paragraphs[0];
     let index = paragraph.controls.len() as u32;
     paragraph.controls.push(Control::Picture(Picture {
+        instance_id: None,
         common_data: vec![],
         width: HwpUnit(100),
         height: HwpUnit(100),

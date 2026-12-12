@@ -376,6 +376,7 @@ mod tests {
 
     fn sample_picture() -> Picture {
         Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::units::HwpUnit(100),
             height: hwp_model::units::HwpUnit(200),
@@ -483,6 +484,7 @@ mod tests {
             paragraphs: vec![para("셀", 1)],
         };
         let table = Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

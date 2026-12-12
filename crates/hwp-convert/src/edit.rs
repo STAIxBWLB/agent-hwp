@@ -2221,6 +2221,7 @@ pub fn add_table(doc: &mut Document, anchor: &str, rows: &[Vec<String>]) -> Resu
         }
     }
     let table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,

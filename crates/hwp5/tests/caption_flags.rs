@@ -37,6 +37,7 @@ fn caption(lines: &[&str]) -> Caption {
 
 fn picture(caption: Option<Caption>) -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(1000),
         height: HwpUnit(500),

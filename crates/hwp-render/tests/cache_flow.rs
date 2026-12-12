@@ -26,6 +26,7 @@ fn add_fill(doc: &mut Document, color: u32) -> BorderFillId {
 
 fn table(paragraphs: Vec<Paragraph>, fill: BorderFillId, height: i32) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: false,

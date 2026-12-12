@@ -70,6 +70,7 @@ fn captioned_document() -> hwp_model::Document {
     table.caption = Some(numbered_caption("Table ", TABLE_4));
 
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),

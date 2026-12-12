@@ -125,6 +125,7 @@ fn caption(para: Paragraph) -> hwp_model::Caption {
 }
 fn table(para: Paragraph) -> hwp_model::Table {
     hwp_model::Table {
+        instance_id: None,
         common_data: vec![],
         placement: None,
         attr: 0,
@@ -170,6 +171,7 @@ fn generic() -> hwp_model::GenericControl {
 }
 fn picture() -> hwp_model::Picture {
     hwp_model::Picture {
+        instance_id: None,
         common_data: vec![],
         width: HwpUnit(100),
         height: HwpUnit(100),

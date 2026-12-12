@@ -800,6 +800,7 @@ mod tests {
 
     fn one_cell_table(para: Paragraph) -> Control {
         Control::Table(Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

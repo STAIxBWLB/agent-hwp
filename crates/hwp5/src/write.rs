@@ -8054,6 +8054,7 @@ mod tests {
         doc.sections[0].paragraphs[0]
             .controls
             .push(Control::Picture(Picture {
+                instance_id: None,
                 common_data: Vec::new(),
                 width: hwp_model::HwpUnit(1000),
                 height: hwp_model::HwpUnit(500),
@@ -8142,6 +8143,7 @@ mod tests {
         doc.sections[0].paragraphs[0]
             .controls
             .push(Control::Picture(Picture {
+                instance_id: None,
                 common_data: Vec::new(),
                 width: hwp_model::HwpUnit(1000),
                 height: hwp_model::HwpUnit(500),
@@ -8177,6 +8179,7 @@ mod tests {
         let mut common_data = vec![0u8; 44];
         common_data[32..36].copy_from_slice(&id.to_le_bytes());
         Control::Picture(hwp_model::Picture {
+            instance_id: None,
             common_data,
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),
@@ -9172,6 +9175,7 @@ mod tests {
 
     fn synth_table(placement: Option<hwp_model::GsoPlacement>) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement,
             attr: 0,

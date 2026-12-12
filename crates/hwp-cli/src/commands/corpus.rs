@@ -3065,6 +3065,7 @@ mod tests {
         picture.sections[0].paragraphs[0]
             .controls
             .push(hwp_model::Control::Picture(hwp_model::Picture {
+                instance_id: None,
                 common_data: Vec::new(),
                 width: hwp_model::HwpUnit(1000),
                 height: hwp_model::HwpUnit(500),

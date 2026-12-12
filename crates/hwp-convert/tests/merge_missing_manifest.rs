@@ -7,6 +7,7 @@ fn input(name: &str, bytes: Option<&[u8]>) -> Document {
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Picture(Picture {
+            instance_id: None,
             common_data: vec![],
             width: HwpUnit(100),
             height: HwpUnit(100),
@@ -220,6 +221,7 @@ fn caption(paragraph: hwp_model::Paragraph) -> hwp_model::Caption {
 }
 fn table_container() -> hwp_model::Table {
     hwp_model::Table {
+        instance_id: None,
         common_data: vec![],
         placement: None,
         attr: 0,

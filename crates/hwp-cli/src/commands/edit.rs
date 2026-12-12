@@ -7588,6 +7588,7 @@ mod tests {
                     hwp_model::Control::Table(owner)
                 }
                 "picture" => hwp_model::Control::Picture(hwp_model::Picture {
+                    instance_id: None,
                     common_data: Vec::new(),
                     width: hwp_model::HwpUnit(1200),
                     height: hwp_model::HwpUnit(600),
@@ -8767,6 +8768,7 @@ mod tests {
             duplicated.sections[0].paragraphs[0]
                 .controls
                 .push(hwp_model::Control::Picture(hwp_model::Picture {
+                    instance_id: None,
                     common_data: Vec::new(),
                     width: hwp_model::HwpUnit(100),
                     height: hwp_model::HwpUnit(100),

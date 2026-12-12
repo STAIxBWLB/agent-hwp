@@ -722,6 +722,7 @@ mod tests {
 
     fn table_of(cells: Vec<Cell>, rows: u16, cols: u16) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -740,6 +741,7 @@ mod tests {
 
     fn picture_of() -> Picture {
         Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(1000),
             height: HwpUnit(1000),
@@ -2117,6 +2119,7 @@ mod run_control_tests {
             paragraphs: vec![controls_para(0)],
         };
         let table = Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -2505,6 +2508,7 @@ mod run_control_tests {
 
     fn ownership_table(paragraph: Paragraph, html: bool) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

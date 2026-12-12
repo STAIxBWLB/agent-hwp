@@ -1787,6 +1787,7 @@ fn 표_분할_문서(
         paragraphs: Vec::new(),
     };
     let table = hwp_model::Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: treat_as_char.then_some(hwp_model::GsoPlacement {
             treat_as_char: true,
@@ -2471,6 +2472,7 @@ fn cached_cell_fragments_preserve_text_nested_object_and_continuation_borders() 
         ..Default::default()
     });
     let nested = hwp_model::Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,
@@ -3251,6 +3253,7 @@ fn uncached_cell_in_second_fragmented_row_stays_fail_closed() {
         ..Default::default()
     });
     let nested = hwp_model::Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,
@@ -5030,6 +5033,7 @@ fn behind_picture_paints_above_the_intermediate_cacheless_background() {
     let paragraphs = &mut doc.sections[0].paragraphs;
     paragraphs[1].header.break_type = 0;
     paragraphs[0].controls.push(Control::Picture(Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(15000),
         height: HwpUnit(5000),

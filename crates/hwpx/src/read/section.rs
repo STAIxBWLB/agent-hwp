@@ -1263,6 +1263,7 @@ fn parse_table(
         table_attr |= 1 << 3;
     }
     let mut table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None, // Filled as GsoPlacement after the loop.
         attr: table_attr,
@@ -1498,6 +1499,7 @@ fn parse_cell(
 
 fn default_picture() -> hwp_model::Picture {
     hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(0),
         height: HwpUnit(0),
@@ -2345,6 +2347,7 @@ fn parse_equation(
     });
     hwpx_only |= color == u32::MAX;
     Ok(Equation {
+        instance_id: None,
         script: script.trim().to_string(),
         width,
         height,

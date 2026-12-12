@@ -134,6 +134,7 @@ fn table(rows: u16, cols: u16, cells: Vec<Cell>) -> Table {
         .map(|c| c.height.0)
         .sum();
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(hwp_model::GsoPlacement {
             treat_as_char: true,

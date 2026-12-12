@@ -108,6 +108,7 @@ fn cell() -> Cell {
 
 fn table() -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,
@@ -126,6 +127,7 @@ fn table() -> Table {
 
 fn picture() -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(7_200),
         height: HwpUnit(5_400),
