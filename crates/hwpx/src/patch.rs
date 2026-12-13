@@ -1010,17 +1010,29 @@ pub fn rewrite_document_staged(
     {
         let mut source = HwpxPackage::open_with_limits(input, limits)?;
         for i in (0..doc.sections.len()).filter(|i| !section_indices.contains(i)) {
-            if let Ok(bytes) = source.read_entry(&format!("Contents/section{i}.xml")) {
+            let name = format!("Contents/section{i}.xml");
+            // A section the package does not hold yet has no copied XML; the model ids
+            // `outside` collected are all it has. A held section that cannot be read fails the
+            // rewrite rather than leaving its ids unavoided.
+            if source_entry_names.contains(&name) {
+                let bytes = source.read_entry(&name)?;
                 object_ids.reserve_xml(&String::from_utf8_lossy(&bytes));
             }
         }
     }
-    for &i in &section_indices {
+    for (position, &i) in section_indices.iter().enumerate() {
         let Some(section) = doc.sections.get(i) else {
             return Err(HwpxError::PackageIntegrity(format!(
                 "dirty 섹션 인덱스가 문서 범위를 벗어납니다: {i}"
             )));
         };
+        // Raw captured objects of the sections rewritten after this one keep their ids; avoid
+        // them too, as the full writer does.
+        for &later in &section_indices[position + 1..] {
+            if let Some(later) = doc.sections.get(later) {
+                object_ids.reserve_raw(later);
+            }
+        }
         let xml = crate::write::section::write_section_with_object_ids(
             doc,
             section,

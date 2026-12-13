@@ -291,3 +291,59 @@ fn a_shape_and_a_table_get_distinct_ids_across_sections() {
 fn shapes_get_distinct_ids_across_sections() {
     assert_two_section_ids_distinct("shape-shape", rect_xml(0), rect_xml(0));
 }
+
+/// A container that the reader keeps as raw XML, whose own `id` is `id`.
+fn raw_container_xml(id: u32) -> String {
+    format!(
+        r##"<hp:container id="{id}" zOrder="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="1500" horzOffset="1000"/><hp:rect id="{}" ratio="10"><hp:sz width="2000" height="1000"/><hp:pos treatAsChar="0" vertOffset="200" horzOffset="100"/><hp:lineShape color="#FF0000" width="40" style="SOLID"/></hp:rect></hp:container>"##,
+        id + 100
+    )
+}
+
+/// A surgical rewrite of every section: a fresh table id in the first rewritten section must
+/// not repeat the id of a raw captured object in a later rewritten section.
+#[test]
+fn a_surgical_rewrite_of_several_sections_avoids_later_raw_ids() {
+    let source = tmp("raw-source.hwpx");
+    hwpx::write_document(
+        &document(&[&[table_xml(0)], &[raw_container_xml(3)]]),
+        &source,
+    )
+    .unwrap();
+    let mut doc = hwpx::read_document(&source).unwrap().document;
+    assert!(
+        doc.sections[1]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .any(|c| matches!(c, Control::Generic(g) if g.hwpx_raw_xml.is_some())),
+        "the container is kept as raw XML"
+    );
+    // The table loses its id, so the rewrite gives it a fresh one.
+    for control in doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+    {
+        if let Control::Table(t) = control {
+            t.instance_id = None;
+            t.common_data.clear();
+        }
+    }
+    let out = tmp("raw.hwpx");
+    hwpx::patch::rewrite_document_staged(
+        &source,
+        &out,
+        &doc,
+        &hwpx::patch::DirtyEntries {
+            sections: None,
+            header: false,
+            content_hpf: false,
+        },
+        &hwpx::package::PackageLimits::default(),
+    )
+    .unwrap();
+    let ids = package_object_ids(&out, 2);
+    assert!(ids.contains(&3), "the raw container keeps id 3: {ids:?}");
+    assert_distinct(&ids, "rewrite of several sections");
+}
