@@ -465,6 +465,97 @@ fn narrative_citations_share_locator_and_suppressed_author_parsing() {
 }
 
 #[test]
+fn narrative_comma_locator_does_not_consume_following_prose() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected) in [
+        (CitationStyle::Numeric, "Adams \\[1\\], p. 4 shows a gain."),
+        (
+            CitationStyle::AuthorYear,
+            "Adams \\(2020\\), p. 4 shows a gain.",
+        ),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations("@alpha, p. 4 shows a gain.", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "narrative comma locator consumed prose for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn citation_suffixes_with_another_key_refuse_the_whole_group() {
+    for source in [
+        "[@alpha and @beta]",
+        "[@alpha, @beta]",
+        "[@alpha, p. 4, @beta]",
+    ] {
+        assert_unsupported_bracketed_citation(source, 0, "alpha", 1);
+    }
+}
+
+#[test]
+fn email_addresses_in_citation_looking_contexts_remain_prose() {
+    let entries = sample_entries();
+
+    for source in [
+        "[contact author@example.org]",
+        "Contact author@example.org, p.4.",
+        "Contact author@example.org [p.4].",
+    ] {
+        for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+            let options = BibliographyOptions {
+                style,
+                ..BibliographyOptions::default()
+            };
+            let resolved = resolve_citations(source, &entries, &options, 0);
+            assert!(
+                matches!(&resolved, Ok(resolved) if resolved.used_keys.is_empty() && resolved.markdown == source),
+                "email address was treated as a citation for {style:?}: {source:?}: {resolved:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn author_year_locators_with_parentheses_keep_the_whole_citation() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    for (source, expected) in [
+        (
+            "[@alpha, p. 4 (table 2)].",
+            "\\(Adams\\, 2020\\, p\\. 4 \\(table 2\\)\\).",
+        ),
+        (
+            "[-@alpha, p. 4 (table 2)].",
+            "\\(2020\\, p\\. 4 \\(table 2\\)\\).",
+        ),
+    ] {
+        let resolved = resolve_citations(source, &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "parenthesized locator damaged author-year output for {source:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_supported_locator_keeps_the_key_and_source_line_refusal() {
     assert_unsupported_bracketed_citation("\n[@en, p.]", 7, "en", 9);
 }

@@ -1611,8 +1611,16 @@ fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<Citation
             return None;
         }
         parsed.citation.prefix = normalize_citation_affix(&text[segment_start..item_start]);
+        if let Some((end, locator)) = parse_comma_locator(text, parsed.end).ok()? {
+            parsed.citation.locator = Some(locator);
+            parsed.end = end;
+        }
         let (delimiter, delimiter_byte) = citation_group_delimiter(text, parsed.end)?;
-        parsed.citation.suffix = normalize_citation_affix(&text[parsed.end..delimiter]);
+        let suffix = &text[parsed.end..delimiter];
+        if next_citation_item_start(suffix, 0).is_some() {
+            return None;
+        }
+        parsed.citation.suffix = normalize_citation_affix(suffix);
         keys.push(parsed.citation);
         match delimiter_byte {
             b';' => segment_start = delimiter + 1,
@@ -1629,11 +1637,17 @@ fn next_citation_item_start(text: &str, start: usize) -> Option<usize> {
             return None;
         }
         if bytes[index] == b'@' && !is_backslash_escaped(text, index) {
-            return Some(if index > start && bytes[index - 1] == b'-' {
+            let item_start = if index > start && bytes[index - 1] == b'-' {
                 index - 1
             } else {
                 index
-            });
+            };
+            let Some((key_end, _)) = parse_citation_key(text, index) else {
+                continue;
+            };
+            if citation_has_boundary(text, item_start, key_end) {
+                return Some(item_start);
+            }
         }
     }
     None
@@ -1670,22 +1684,17 @@ fn parse_citation_item(text: &str, start: usize) -> Result<Option<ParsedCitation
     let Some((key_end, key)) = parse_citation_key(text, at_start) else {
         return Ok(None);
     };
-    let parsed_locator = parse_comma_locator(text, key_end)?;
-    let (end, locator) = match parsed_locator {
-        Some((end, locator)) => (end, Some(locator)),
-        None => (key_end, None),
-    };
     Ok(Some(ParsedCitationItem {
         citation: CitationSourceKey {
             key,
             offset: at_start + 1,
             prefix: String::new(),
             suffix: String::new(),
-            locator,
+            locator: None,
             suppress_author,
         },
         key_end,
-        end,
+        end: key_end,
     }))
 }
 
@@ -1793,13 +1802,7 @@ fn normalize_citation_affix(text: &str) -> String {
 
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
     let (end, key) = parse_citation_key(text, start)?;
-    let previous = text[..start].chars().next_back();
-    let follows_markdown_opener = citation_follows_markdown_delimiter(text, start, end);
-    if !follows_markdown_opener
-        && previous.is_some_and(|character| {
-            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
-        })
-    {
+    if !citation_has_boundary(text, start, end) {
         return None;
     }
     Some((end, key))
@@ -1812,38 +1815,30 @@ fn parse_narrative_citation_item(
     let parsed = match parse_citation_item(text, start) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => return Ok(None),
-        Err(()) => {
-            let at_start = start + usize::from(text.as_bytes().get(start) == Some(&b'-'));
-            let Some((_, key)) = parse_citation_key(text, at_start) else {
-                return Ok(None);
-            };
-            let mut citation = CitationSourceKey::plain(key);
-            citation.offset = at_start + 1;
-            return Err(citation);
-        }
+        Err(()) => return Ok(None),
     };
-    let mut end = parsed.end;
-    let mut citation = parsed.citation;
-    if citation.locator.is_none() {
-        match parse_bracket_locator(text, end) {
-            Ok(Some((locator_end, locator))) => {
-                citation.locator = Some(locator);
-                end = locator_end;
-            }
-            Ok(None) => {}
-            Err(()) => return Err(citation),
-        }
-    }
-    let previous = text[..start].chars().next_back();
-    let follows_markdown_opener = citation_follows_markdown_delimiter(text, start, parsed.key_end);
-    if !follows_markdown_opener
-        && previous.is_some_and(|character| {
-            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
-        })
-    {
+    if !citation_has_boundary(text, start, parsed.key_end) {
         return Ok(None);
     }
+    let mut end = parsed.key_end;
+    let mut citation = parsed.citation;
+    match parse_bracket_locator(text, end) {
+        Ok(Some((locator_end, locator))) => {
+            citation.locator = Some(locator);
+            end = locator_end;
+        }
+        Ok(None) => {}
+        Err(()) => return Err(citation),
+    }
     Ok(Some((end, citation)))
+}
+
+fn citation_has_boundary(text: &str, start: usize, end: usize) -> bool {
+    let previous = text[..start].chars().next_back();
+    citation_follows_markdown_delimiter(text, start, end)
+        || !previous.is_some_and(|character| {
+            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
+        })
 }
 
 fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, CitationLocator)>, ()> {
@@ -2071,6 +2066,14 @@ fn render_batch(
         .collect::<BTreeMap<_, _>>();
     let style_xml = style_xml(options);
     let (style, locales) = parse_style(&style_xml)?;
+    let unframed_style_xml = style_xml_with_citation_layout(options, false, false);
+    let (unframed_style, _) = parse_style(&unframed_style_xml)?;
+    let suppressed_author_style = if options.style == CitationStyle::AuthorYear {
+        let xml = style_xml_with_citation_layout(options, false, true);
+        Some(parse_style(&xml)?.0)
+    } else {
+        None
+    };
     let mut driver = BibliographyDriver::new();
     let probe_count = if options.style == CitationStyle::AuthorYear {
         // The CSL engine compares complete citation strings when assigning year suffixes. Probe
@@ -2100,9 +2103,16 @@ fn render_batch(
                         key: citation.key.clone(),
                     });
                 };
+                let item_style = if citation.suppress_author
+                    && let Some(suppressed_author_style) = &suppressed_author_style
+                {
+                    suppressed_author_style
+                } else {
+                    &unframed_style
+                };
                 driver.citation(CitationRequest::from_items(
-                    vec![citation_item(&adapted[*index], citation, options.style)],
-                    &style,
+                    vec![citation_item(&adapted[*index], citation)],
+                    item_style,
                     &locales,
                 ));
                 item_indexes.push(citation_request_count);
@@ -2119,7 +2129,7 @@ fn render_batch(
                             key: citation.key.clone(),
                         });
                     };
-                    let item = citation_item(&adapted[*index], citation, options.style);
+                    let item = citation_item(&adapted[*index], citation);
                     Ok(
                         if request.narrative && options.style == CitationStyle::AuthorYear {
                             item.kind(CitePurpose::Prose)
@@ -2164,16 +2174,9 @@ fn render_batch(
                     .iter()
                     .zip(indexes)
                     .map(|(citation, raw_index)| {
-                        let text = if citation.suppress_author
-                            && options.style == CitationStyle::AuthorYear
-                        {
-                            unwrap_author_year_prose_without_author(&raw_citations[raw_index])?
-                        } else {
-                            unwrap_citation_frame(&raw_citations[raw_index], options.style)?
-                        };
-                        Ok(decorate_citation_item(&text, citation))
+                        decorate_citation_item(&raw_citations[raw_index], citation)
                     })
-                    .collect::<Result<Vec<_>, BibliographyError>>()?;
+                    .collect::<Vec<_>>();
                 citations.push(wrap_citation_group(items, options.style));
             }
         }
@@ -2253,11 +2256,7 @@ fn citation_item_has_metadata(citation: &CitationSourceKey) -> bool {
         || citation.suppress_author
 }
 
-fn citation_item<'a>(
-    entry: &'a Entry,
-    citation: &'a CitationSourceKey,
-    style: CitationStyle,
-) -> CitationItem<'a, Entry> {
+fn citation_item<'a>(entry: &'a Entry, citation: &'a CitationSourceKey) -> CitationItem<'a, Entry> {
     let locator = citation.locator.as_ref().map(|locator| {
         SpecificLocator(
             match locator.kind {
@@ -2267,36 +2266,7 @@ fn citation_item<'a>(
             LocatorPayload::Str(&locator.value),
         )
     });
-    let purpose = if citation.suppress_author && style == CitationStyle::AuthorYear {
-        Some(CitePurpose::Prose)
-    } else {
-        None
-    };
-    CitationItem::new(entry, locator, None, false, purpose)
-}
-
-fn unwrap_citation_frame(text: &str, style: CitationStyle) -> Result<String, BibliographyError> {
-    let (prefix, suffix) = match style {
-        CitationStyle::Numeric => ("[", "]"),
-        CitationStyle::AuthorYear => ("(", ")"),
-    };
-    text.strip_prefix(prefix)
-        .and_then(|text| text.strip_suffix(suffix))
-        .map(str::to_owned)
-        .ok_or_else(|| BibliographyError::Formatting {
-            detail: format!("citation did not use the expected {prefix}...{suffix} frame"),
-        })
-}
-
-fn unwrap_author_year_prose_without_author(text: &str) -> Result<String, BibliographyError> {
-    text.rsplit_once(" (")
-        .map(|(_, citation)| citation)
-        .or_else(|| text.strip_prefix('('))
-        .and_then(|citation| citation.strip_suffix(')'))
-        .map(str::to_owned)
-        .ok_or_else(|| BibliographyError::Formatting {
-            detail: "suppressed-author citation did not use the expected prose format".to_owned(),
-        })
+    CitationItem::new(entry, locator, None, false, None)
 }
 
 fn wrap_citation_group(items: Vec<String>, style: CitationStyle) -> String {
@@ -2645,6 +2615,14 @@ fn person_from_literal(name: impl Into<String>) -> Person {
 }
 
 fn style_xml(options: &BibliographyOptions) -> String {
+    style_xml_with_citation_layout(options, true, false)
+}
+
+fn style_xml_with_citation_layout(
+    options: &BibliographyOptions,
+    framed: bool,
+    suppress_author: bool,
+) -> String {
     let name_options = format!(
         "et-al-min=\"{}\" et-al-use-first=\"{}\"",
         options.et_al_after.saturating_add(1),
@@ -2656,6 +2634,11 @@ fn style_xml(options: &BibliographyOptions) -> String {
     let author_citation = format!(
         "<names variable=\"author\"><name form=\"short\" {name_options}/><substitute><names variable=\"editor\"/><text variable=\"title\"/></substitute></names>"
     );
+    let author_citation = if suppress_author {
+        "".to_owned()
+    } else {
+        author_citation
+    };
     let title = if options.english_only {
         "<text variable=\"title\"/>".to_owned()
     } else {
@@ -2677,19 +2660,34 @@ fn style_xml(options: &BibliographyOptions) -> String {
         CitationStyle::Numeric => ", ",
         CitationStyle::AuthorYear => "; ",
     };
+    let layout_frame = if framed {
+        match options.style {
+            CitationStyle::Numeric => "prefix=\"[\" suffix=\"]\"",
+            CitationStyle::AuthorYear => "prefix=\"(\" suffix=\")\"",
+        }
+    } else {
+        ""
+    };
     let (format, citation) = match options.style {
         CitationStyle::Numeric => (
             "numeric",
             format!(
-                "<citation><layout prefix=\"[\" suffix=\"]\" delimiter=\"{citation_delimiter}\"><group delimiter=\", \"><text variable=\"citation-number\"/><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
+                "<citation><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \"><text variable=\"citation-number\"/><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
             ),
         ),
         CitationStyle::AuthorYear => (
             "author-date",
             format!(
-                "<citation disambiguate-add-year-suffix=\"true\"><layout prefix=\"(\" suffix=\")\" delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
+                "<citation disambiguate-add-year-suffix=\"true\"><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
             ),
         ),
+    };
+    let style_variant = if framed {
+        ""
+    } else if suppress_author {
+        "-suppressed-author"
+    } else {
+        "-unframed"
     };
     let bibliography_year = match options.style {
         CitationStyle::Numeric => "<date variable=\"issued\"><date-part name=\"year\"/></date>",
@@ -2704,7 +2702,7 @@ fn style_xml(options: &BibliographyOptions) -> String {
         }
     };
     format!(
-        "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}</title><id>https://hwp-cli.staix.net/styles/{format}</id><link href=\"https://hwp-cli.staix.net/styles/{format}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
+        "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}{style_variant}</title><id>https://hwp-cli.staix.net/styles/{format}{style_variant}</id><link href=\"https://hwp-cli.staix.net/styles/{format}{style_variant}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
         match options.style {
             CitationStyle::Numeric => format!(
                 "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}{publication_metadata}</group>"
