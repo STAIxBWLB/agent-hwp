@@ -8,6 +8,24 @@
 
 명령 이름은 `ahwp`다. 2.0에서 1.x의 `hwp` 호환 이름을 제거했으므로 스크립트와 MCP 클라이언트 설정의 `hwp`를 `ahwp`로 바꾼다.
 
+### asuite로 설치
+
+[Agent Suite](https://github.com/STAIxBWLB/agent-suite#install)가 설치된 macOS 또는 Linux에서 다음 명령을 실행한다. 단독 설치와 이 방법 중 하나만 선택한다.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+asuite install ahwp --dry-run
+asuite install ahwp
+command -v ahwp
+ahwp --version
+```
+
+새 셸에서도 `$HOME/.local/bin`이 PATH 앞에 오도록 설정한다. 설치 시 기존 단독 실행 파일이 유지되었다면 경로와 버전이 같아도 Suite가 관리하지 않을 수 있다. 전환하려면 해당 파일을 PATH 밖에 백업한 뒤 `asuite install ahwp`를 다시 실행하고 `ahwp --version`을 `asuite list`의 활성 버전과 대조한다. Suite가 관리하는 설치본은 `asuite update ahwp`로 갱신한다.
+
+### 단독 설치
+
+다음 중 한 가지를 선택해 설치하고 `ahwp --version`으로 확인한다.
+
 ### 한 줄 스크립트 (macOS / Linux)
 
 Rust 툴체인 없이 릴리스 바이너리를 설치한다. 설치 후에는 `ahwp update`로 자체 갱신된다.
@@ -95,6 +113,8 @@ Rust edition 2024, `rust-version = 1.100` 이상이 필요하다.
 않으며 `scripts/fetch-corpus-fonts.sh`가 manifest의 고정 URL에서 받아 SHA-256으로 검증한다.
 
 ### 업데이트
+
+Suite 설치본은 `asuite update ahwp`로 갱신한다. 다음 자체 갱신 명령은 단독 설치본에 사용한다.
 
 ```sh
 ahwp update            # 최신 릴리스로 자체 교체 (체크섬 대조 후 원자적 교체)
