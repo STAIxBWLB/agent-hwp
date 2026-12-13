@@ -3569,6 +3569,25 @@ mod tests {
     }
 
     fn equation_control(script: &str, inline: bool) -> Control {
+        captioned_equation(script, inline, None)
+    }
+
+    fn captioned_equation(
+        script: &str,
+        inline: bool,
+        caption: Option<(hwp_model::CaptionSide, &str)>,
+    ) -> Control {
+        let caption = caption.map(|(side, text)| hwp_model::Caption {
+            side,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: text.chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        });
         Control::Generic(GenericControl {
             ctrl_id: *b"eqed",
             data: vec![],
@@ -3586,11 +3605,48 @@ mod tests {
                 ..Equation::default()
             })),
             column_def: None,
-            caption: None,
+            caption,
             hwpx_raw_xml: None,
             chart: None,
             container_box: None,
         })
+    }
+
+    /// #829: an equation caption is written on its stored side, around the equation's
+    /// paragraph for an inline equation, in Markdown and HTML.
+    #[test]
+    fn equation_captions_follow_their_side() {
+        for (side, before) in [
+            (hwp_model::CaptionSide::Top, true),
+            (hwp_model::CaptionSide::Bottom, false),
+        ] {
+            let mut doc = from_markdown("앞 뒤\n");
+            let para = &mut doc.sections[0].paragraphs[0];
+            let index = para.controls.len() as u32;
+            para.controls
+                .push(captioned_equation("x^2", true, Some((side, "EQ_CAPTION"))));
+            para.chars = "EQ_BEFORE "
+                .chars()
+                .map(HwpChar::Text)
+                .chain(std::iter::once(control_anchor(index, b"eqed")))
+                .chain(" EQ_AFTER".chars().map(HwpChar::Text))
+                .collect();
+            for (format, text) in [
+                ("md", to_markdown(&doc)),
+                ("html", crate::html::to_html_fragment(&doc)),
+            ] {
+                assert_eq!(text.matches("EQ_CAPTION").count(), 1, "{format}: {text}");
+                let caption = text.find("EQ_CAPTION").unwrap();
+                if before {
+                    assert!(
+                        caption < text.find("EQ_BEFORE").unwrap(),
+                        "{format}: {text}"
+                    );
+                } else {
+                    assert!(text.find("EQ_AFTER").unwrap() < caption, "{format}: {text}");
+                }
+            }
+        }
     }
 
     fn control_anchor(index: u32, id: &[u8; 4]) -> HwpChar {
