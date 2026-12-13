@@ -377,34 +377,982 @@ fn assert_unsupported_bracketed_citation(
         message.contains(&format!("`{expected_key}` at source line {expected_line}")),
         "error message omits the key or line: {message}"
     );
+}
+
+#[test]
+fn bracketed_citation_affixes_and_locators_match_pandoc_golden_output() {
+    // Goldens match Pandoc 3.13 --citeproc with equivalent numeric and author-date CSL layouts.
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n\
+         @article{beta, author={Lee, Bo}, title={Beta}, journal={Journal}, year={2021}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let source = "See [see @alpha, p. 4, emphasis added; compare @beta, pp. 5-7].";
+
+    for (style, expected) in [
+        (
+            CitationStyle::Numeric,
+            "See \\[see 1\\, p\\. 4\\, emphasis added\\, compare 2\\, pp\\. 5–7\\].",
+        ),
+        (
+            CitationStyle::AuthorYear,
+            "See \\(see Adams\\, 2020\\, p\\. 4\\, emphasis added\\; compare Lee\\, 2021\\, pp\\. 5–7\\).",
+        ),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations(source, &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha", "beta"] && resolved.markdown == expected),
+            "Pandoc golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn suppressed_author_locators_match_pandoc_golden_output_in_both_styles() {
+    // Goldens match Pandoc 3.13 --citeproc with equivalent numeric and author-date CSL layouts.
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected) in [
+        (CitationStyle::Numeric, "\\[1\\, chap\\. 2\\]."),
+        (CitationStyle::AuthorYear, "\\(2020\\, chap\\. 2\\)."),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations("[-@alpha, chap. 2].", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "Pandoc golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn suppressed_author_does_not_create_year_suffixes_for_distinct_authors() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Brown, Bea}, title={Beta}, journal={Journal}, year={2020}}\n",
+            "@article{gam, author={Clark, Cam}, title={Gamma}, journal={Journal}, year={2021}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    for source in [
+        "[-@alpha] and [-@beta].",
+        "Adams [-@alpha; -@beta].",
+        "[-@alpha] and [@gam] and [-@beta].",
+    ] {
+        let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
+
+        assert!(
+            !resolved.markdown.contains("2020a") && !resolved.markdown.contains("2020b"),
+            "false year suffix in citation body for {source:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.references.iter().all(|reference| {
+                !reference.text.contains("2020a") && !reference.text.contains("2020b")
+            }),
+            "false year suffix in references for {source:?}: {:?}",
+            resolved.references
+        );
+    }
+}
+
+#[test]
+fn suppressed_author_does_not_suffix_distinct_author_references() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Brown, Bea}, title={Beta}, journal={Journal}, year={2020}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@alpha] and [-@beta].", &entries, &options, 0).unwrap();
+
     assert!(
-        message.contains("prefixes, suffixes, locators and `-@key` are not supported yet"),
-        "error message omits the unsupported syntax: {message}"
+        resolved.references.iter().all(|reference| {
+            !reference.text.contains("2020a") && !reference.text.contains("2020b")
+        }),
+        "false year suffix in references: {:?}",
+        resolved.references
+    );
+}
+
+#[test]
+fn suppressed_author_keeps_suffixes_for_same_author_year_works() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{alpha2, author={Adams, Amy}, title={Alpha Two}, journal={Journal}, year={2020}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations(
+        "[-@alpha] [-@alpha2] [@alpha, p. 3] @alpha2.",
+        &entries,
+        &options,
+        0,
+    )
+    .unwrap();
+
+    assert!(
+        resolved.markdown.contains("2020a") && resolved.markdown.contains("2020b"),
+        "genuine year suffixes are missing from citation body: {}",
+        resolved.markdown
     );
     assert!(
-        message.contains("Use `[@key]` or `[@a; @b]` instead"),
-        "error message omits the supported syntax: {message}"
+        resolved.markdown.contains("p\\. 3"),
+        "{}",
+        resolved.markdown
+    );
+    assert!(resolved.references[0].text.contains("2020a"));
+    assert!(resolved.references[1].text.contains("2020b"));
+}
+
+#[test]
+fn suppressed_author_without_a_date_uses_a_nonempty_label() {
+    let entries = parse_bibliography(
+        "@article{undated, author={Adams, Amy}, title={Undated}, journal={Journal}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@undated]", &entries, &options, 0).unwrap();
+
+    assert_eq!(resolved.markdown, "\\(n\\.d\\.\\)");
+}
+
+#[test]
+fn page_locator_lists_keep_the_plural_label_and_leave_suffix_text() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected_locator) in [
+        (CitationStyle::Numeric, "pp\\. 4\\, 7"),
+        (CitationStyle::AuthorYear, "pp\\. 4\\, 7"),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations(
+            "[@alpha, pp. 4, 7, emphasis added] and [@alpha, pp. iv, 6-8].",
+            &entries,
+            &options,
+            0,
+        )
+        .unwrap();
+
+        assert!(
+            resolved.markdown.contains(expected_locator),
+            "plural page list lost its label for {style:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.markdown.contains("emphasis added"),
+            "suffix after page list was consumed for {style:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.markdown.contains("pp\\. iv"),
+            "roman page list lost its plural label for {style:?}: {}",
+            resolved.markdown
+        );
+    }
+}
+
+#[test]
+fn citation_suffix_keeps_space_before_opening_parenthesis() {
+    let entries = sample_entries();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[@en (emphasis added)]", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.markdown.contains("2023 \\(emphasis added\\)"),
+        "space before parenthesized suffix was lost: {}",
+        resolved.markdown
     );
 }
 
-#[test]
-fn citation_prefix_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("lead\n[see @en]", 4, "en", 6);
+#[derive(Clone, Copy, Debug)]
+enum CitationFormCase {
+    Bracketed,
+    Narrative,
+    SuppressedAuthor,
+    TwoItemGroup,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocatorCase {
+    name: &'static str,
+    label: &'static str,
+    value: &'static str,
+    rendered_value: &'static str,
 }
 
 #[test]
-fn citation_locator_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("\n\n[@en, p. 4]", 7, "en", 10);
+fn narrowed_citation_matrix_preserves_locator_labels_and_suffixes() {
+    // The citation frames and locator punctuation match Pandoc 3.13 with equivalent CSL layouts.
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Brown, Bea}, title={Beta}, journal={Journal}, year={2021}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let locators = [
+        LocatorCase {
+            name: "single",
+            label: "p.",
+            value: "4",
+            rendered_value: "4",
+        },
+        LocatorCase {
+            name: "range",
+            label: "pp.",
+            value: "4-6",
+            rendered_value: "4–6",
+        },
+        LocatorCase {
+            name: "list",
+            label: "pp.",
+            value: "4, 6",
+            rendered_value: "4, 6",
+        },
+        LocatorCase {
+            name: "roman",
+            label: "pp.",
+            value: "iv-vi",
+            rendered_value: "iv–vi",
+        },
+        LocatorCase {
+            name: "passim",
+            label: "pp.",
+            value: "4 passim",
+            rendered_value: "4 passim",
+        },
+        LocatorCase {
+            name: "range passim",
+            label: "pp.",
+            value: "4-6 passim",
+            rendered_value: "4–6 passim",
+        },
+        LocatorCase {
+            name: "list passim",
+            label: "pp.",
+            value: "4, 6 passim",
+            rendered_value: "4, 6 passim",
+        },
+        LocatorCase {
+            name: "chapter",
+            label: "chap.",
+            value: "2",
+            rendered_value: "2",
+        },
+    ];
+    let suffixes = [
+        ("none", "", ""),
+        ("comma", ", note", ", note"),
+        ("own p. locator", " and p. 9", " and p. 9"),
+        ("own pp. locator", " and pp. 9-12", " and pp. 9-12"),
+        ("parenthetical", " (note)", " (note)"),
+    ];
+    let forms = [
+        CitationFormCase::Bracketed,
+        CitationFormCase::Narrative,
+        CitationFormCase::SuppressedAuthor,
+        CitationFormCase::TwoItemGroup,
+    ];
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        for form in forms {
+            for locator in locators {
+                for (suffix_name, suffix, rendered_suffix) in suffixes {
+                    let source = match form {
+                        CitationFormCase::Bracketed => {
+                            format!("[@alpha, {} {}{}]", locator.label, locator.value, suffix)
+                        }
+                        CitationFormCase::Narrative => {
+                            format!("@alpha [{} {}{}]", locator.label, locator.value, suffix)
+                        }
+                        CitationFormCase::SuppressedAuthor => {
+                            format!("[-@alpha, {} {}{}]", locator.label, locator.value, suffix)
+                        }
+                        CitationFormCase::TwoItemGroup => format!(
+                            "[@alpha, {} {}{}; @beta]",
+                            locator.label, locator.value, suffix
+                        ),
+                    };
+                    let suffix_is_inside_narrative_locator =
+                        matches!(form, CitationFormCase::Narrative) && !suffix.is_empty();
+                    let resolved = resolve_citations(&source, &entries, &options, 0);
+
+                    if suffix_is_inside_narrative_locator {
+                        assert!(
+                            matches!(
+                                &resolved,
+                                Err(BibliographyError::UnsupportedCitationForm { key, line })
+                                    if key == "alpha" && *line == 1
+                            ),
+                            "narrative locator must refuse its {suffix_name} suffix for {} {} in {style:?}: {source:?}: {resolved:?}",
+                            locator.name,
+                            locator.label
+                        );
+                        continue;
+                    }
+
+                    let citation_item = match form {
+                        CitationFormCase::Bracketed | CitationFormCase::TwoItemGroup => match style
+                        {
+                            CitationStyle::Numeric => {
+                                format!(
+                                    "1, {} {}{}",
+                                    locator.label, locator.rendered_value, rendered_suffix
+                                )
+                            }
+                            CitationStyle::AuthorYear => {
+                                format!(
+                                    "Adams, 2020, {} {}{}",
+                                    locator.label, locator.rendered_value, rendered_suffix
+                                )
+                            }
+                        },
+                        CitationFormCase::SuppressedAuthor => match style {
+                            CitationStyle::Numeric => {
+                                format!(
+                                    "1, {} {}{}",
+                                    locator.label, locator.rendered_value, rendered_suffix
+                                )
+                            }
+                            CitationStyle::AuthorYear => {
+                                format!(
+                                    "2020, {} {}{}",
+                                    locator.label, locator.rendered_value, rendered_suffix
+                                )
+                            }
+                        },
+                        CitationFormCase::Narrative => match style {
+                            CitationStyle::Numeric => {
+                                format!("Adams [1, {} {}]", locator.label, locator.rendered_value)
+                            }
+                            CitationStyle::AuthorYear => format!(
+                                "Adams (2020, {} {})",
+                                locator.label, locator.rendered_value
+                            ),
+                        },
+                    };
+                    let citation_item = if matches!(form, CitationFormCase::TwoItemGroup) {
+                        match style {
+                            CitationStyle::Numeric => format!("{citation_item}, 2"),
+                            CitationStyle::AuthorYear => {
+                                format!("{citation_item}; Brown, 2021")
+                            }
+                        }
+                    } else {
+                        citation_item
+                    };
+                    let expected = match form {
+                        CitationFormCase::Narrative => citation_item,
+                        _ => match style {
+                            CitationStyle::Numeric => format!("[{citation_item}]"),
+                            CitationStyle::AuthorYear => format!("({citation_item})"),
+                        },
+                    };
+                    let resolved = resolved.unwrap_or_else(|error| {
+                        panic!(
+                            "narrowed form {form:?}, {} locator, {suffix_name} suffix failed for {style:?}: {source:?}: {error}",
+                            locator.name
+                        )
+                    });
+                    let expected = escape_expected_citation(&expected);
+                    assert_eq!(
+                        resolved.markdown, expected,
+                        "wrong citation text for {form:?}, {} locator, {suffix_name} suffix in {style:?}: {source:?}",
+                        locator.name
+                    );
+                    assert_eq!(
+                        resolved.used_keys,
+                        if matches!(form, CitationFormCase::TwoItemGroup) {
+                            vec!["alpha", "beta"]
+                        } else {
+                            vec!["alpha"]
+                        }
+                    );
+                    assert_eq!(
+                        resolved.markdown.matches("\\(").count(),
+                        resolved.markdown.matches("\\)").count(),
+                        "unbalanced parentheses for {form:?}, {} locator, {suffix_name} suffix in {style:?}",
+                        locator.name
+                    );
+                    assert_eq!(
+                        resolved.markdown.matches("\\[").count(),
+                        resolved.markdown.matches("\\]").count(),
+                        "unbalanced brackets for {form:?}, {} locator, {suffix_name} suffix in {style:?}",
+                        locator.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn escape_expected_citation(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 #[test]
-fn suppressed_author_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
+fn nested_bracket_suffix_with_defined_key_is_refused() {
+    assert_unsupported_bracketed_citation("[@en [note] and @ja]", 0, "en", 1);
 }
 
 #[test]
-fn mixed_prefix_citation_group_reports_the_first_key_and_line() {
-    assert_unsupported_bracketed_citation("\n[@ko; see @en]", 2, "ko", 4);
+fn nested_bracket_suffix_with_undefined_key_is_refused() {
+    assert_unsupported_bracketed_citation("[@en [note] and @missing]", 0, "en", 1);
+}
+
+#[test]
+fn paper_references_inside_citation_affixes_are_refused() {
+    assert_unsupported_bracketed_citation("[@en, see @fig:chart]", 0, "en", 1);
+    assert_unsupported_bracketed_citation("[see @sec:method and @en]", 0, "en", 1);
+}
+
+#[test]
+fn semicolon_segments_without_a_citation_key_are_refused() {
+    assert_unsupported_bracketed_citation("[see foo; @en]", 0, "en", 1);
+}
+
+#[test]
+fn citation_groups_with_a_second_keyless_semicolon_segment_are_refused() {
+    assert_unsupported_bracketed_citation("[@en; see chapter; @ja]", 0, "en", 1);
+}
+
+#[test]
+fn malformed_and_non_locator_narrative_brackets_follow_the_narrowed_scope() {
+    let entries = sample_entries();
+    for source in [
+        "[@en, p.]",
+        "@en [p. 4 (table 2)]",
+        "@en [p. 4, note]",
+        "@en [p. 4, including table 2]",
+        "@en [pp. 4-6 emphasis added]",
+    ] {
+        let error = resolve_citations(source, &entries, &BibliographyOptions::default(), 0)
+            .expect_err("malformed locator values and narrative locator suffixes must refuse");
+        assert!(
+            matches!(
+                &error,
+                BibliographyError::UnsupportedCitationForm { key, line }
+                    if key == "en" && *line == 1
+            ),
+            "expected a key-and-line refusal for {source:?}, got {error}"
+        );
+    }
+
+    for source in ["@en [and others]", "@en [page 4]"] {
+        let resolved =
+            resolve_citations(source, &entries, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(resolved.used_keys, ["en"]);
+        let expected_bracket = if source.contains("and others") {
+            "[and others]"
+        } else {
+            "[page 4]"
+        };
+        assert!(
+            resolved.markdown.contains(expected_bracket),
+            "ordinary narrative bracket was changed for {source:?}: {}",
+            resolved.markdown
+        );
+    }
+}
+
+#[test]
+fn blockquote_breaks_inside_page_lists_do_not_enter_the_locator_value() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    for (style, expected) in [
+        (CitationStyle::Numeric, "> \\[1\\, pp\\. 4\\, 7\\]"),
+        (
+            CitationStyle::AuthorYear,
+            "> \\(Adams\\, 2020\\, pp\\. 4\\, 7\\)",
+        ),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations("> [@alpha, pp. 4,\n> 7]", &entries, &options, 0).unwrap();
+        assert_eq!(
+            resolved.markdown, expected,
+            "wrong wrapped locator for {style:?}"
+        );
+        assert!(!resolved.markdown.contains("> 7"));
+    }
+}
+
+#[test]
+fn passim_after_page_ranges_and_lists_keeps_its_space_in_both_styles() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        for (source, numeric, author_year) in [
+            (
+                "[@alpha, pp. 4-6 passim]",
+                "[1, pp. 4–6 passim]",
+                "(Adams, 2020, pp. 4–6 passim)",
+            ),
+            (
+                "[@alpha, pp. 4, 6 passim, note]",
+                "[1, pp. 4, 6 passim, note]",
+                "(Adams, 2020, pp. 4, 6 passim, note)",
+            ),
+        ] {
+            let expected = match style {
+                CitationStyle::Numeric => numeric,
+                CitationStyle::AuthorYear => author_year,
+            };
+            let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
+            assert_eq!(
+                resolved.markdown,
+                escape_expected_citation(expected),
+                "passim spacing changed for {style:?}: {source:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn comma_suffixes_starting_with_roman_letters_or_digits_remain_suffix_text() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let suffixes = [
+        "including table 2",
+        "very relevant",
+        "x-ray results",
+        "literature review",
+        "civil war cases",
+        "discussing X",
+        "mixed methods",
+        "2nd ed.",
+        "5a",
+        "i.e. the table",
+    ];
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let mut mismatches = Vec::new();
+        for suffix in suffixes {
+            let source = format!("[@alpha, p. 4, {suffix}]");
+            let expected = match style {
+                CitationStyle::Numeric => format!("[1, p. 4, {suffix}]"),
+                CitationStyle::AuthorYear => format!("(Adams, 2020, p. 4, {suffix})"),
+            };
+            match resolve_citations(&source, &entries, &options, 0) {
+                Ok(resolved) if resolved.markdown == escape_expected_citation(&expected) => {}
+                Ok(resolved) => mismatches.push(format!(
+                    "comma suffix {suffix:?} changed in {style:?}: {}",
+                    resolved.markdown
+                )),
+                Err(error) => mismatches.push(format!(
+                    "comma suffix {suffix:?} was refused in {style:?}: {error}"
+                )),
+            }
+        }
+
+        for (value, rendered_value) in [("4, 6", "4, 6"), ("4, vi", "4, vi"), ("4, 6-8", "4, 6–8")]
+        {
+            let source = format!("[@alpha, pp. {value}]");
+            let expected = match style {
+                CitationStyle::Numeric => format!("[1, pp. {rendered_value}]"),
+                CitationStyle::AuthorYear => format!("(Adams, 2020, pp. {rendered_value})"),
+            };
+            match resolve_citations(&source, &entries, &options, 0) {
+                Ok(resolved) if resolved.markdown == escape_expected_citation(&expected) => {}
+                Ok(resolved) => mismatches.push(format!(
+                    "valid list continuation {value:?} changed in {style:?}: {}",
+                    resolved.markdown
+                )),
+                Err(error) => mismatches.push(format!(
+                    "valid list continuation {value:?} was refused in {style:?}: {error}"
+                )),
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+}
+
+#[test]
+fn passim_after_a_comma_keeps_the_authored_comma_in_both_styles() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved =
+            resolve_citations("[@alpha, pp. 4, 6, passim]", &entries, &options, 0).unwrap();
+        let expected = match style {
+            CitationStyle::Numeric => "[1, pp. 4, 6, passim]",
+            CitationStyle::AuthorYear => "(Adams, 2020, pp. 4, 6, passim)",
+        };
+        assert_eq!(
+            resolved.markdown,
+            escape_expected_citation(expected),
+            "comma before passim was lost in {style:?}"
+        );
+    }
+}
+
+#[test]
+fn citation_prefix_spacing_matches_the_authored_whitespace() {
+    let entries = sample_entries();
+    for (source, expected) in [("[(@en)]", "[(1)]"), ("[( @en)]", "[( 1)]")] {
+        let resolved =
+            resolve_citations(source, &entries, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(
+            resolved.markdown,
+            escape_expected_citation(expected),
+            "citation prefix spacing changed for {source:?}"
+        );
+    }
+}
+
+#[test]
+fn inline_markdown_escapes_and_character_references_in_affixes_are_refused() {
+    let entries = sample_entries();
+    for source in [
+        "[@en, *emphasis added*]",
+        "[see **Smith** @en]",
+        "[@en, `code span`]",
+        "[@en, 5\\% more]",
+        "[see R&amp;D report, @en]",
+        "[see R&#38;D report, @en]",
+        "[see R&#x26;D report, @en]",
+        "[@en, R&amp;D report]",
+        "[@en, R&#38;D report]",
+        "[@en, R&#x26;D report]",
+    ] {
+        let error = resolve_citations(source, &entries, &BibliographyOptions::default(), 0)
+            .expect_err("unsupported Markdown affix syntax must not be printed literally");
+        assert!(
+            matches!(&error, BibliographyError::UnsupportedCitationForm { key, line } if key == "en" && *line == 1),
+            "unexpected error for affix {source:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn undated_author_year_citations_keep_the_no_date_term_with_locators() {
+    let entries = parse_bibliography(
+        "@article{und, author={Adams, Amy}, title={Undated}, journal={Journal}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    for (source, expected) in [
+        ("[-@und, p. 4]", "(n.d., p. 4)"),
+        ("-@und [p. 4]", "(n.d., p. 4)"),
+        ("@und [p. 4]", "Adams (n.d., p. 4)"),
+        ("[@und, p. 4]", "(Adams, n.d., p. 4)"),
+    ] {
+        let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
+        assert_eq!(
+            resolved.markdown,
+            escape_expected_citation(expected),
+            "wrong undated locator output for {source:?}"
+        );
+    }
+}
+
+#[test]
+fn punctuation_after_locator_values_is_preserved_as_suffix_text() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        for (source, numeric, author_year) in [
+            (
+                "[@alpha, p. 4: see table]",
+                "[1, p. 4: see table]",
+                "(Adams, 2020, p. 4: see table)",
+            ),
+            ("[@alpha, p. 4.]", "[1, p. 4.]", "(Adams, 2020, p. 4.)"),
+            (
+                "[@alpha, p. 4(a)]",
+                "[1, p. 4(a)]",
+                "(Adams, 2020, p. 4(a))",
+            ),
+        ] {
+            let expected = match style {
+                CitationStyle::Numeric => numeric,
+                CitationStyle::AuthorYear => author_year,
+            };
+            let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
+            assert_eq!(
+                resolved.markdown,
+                escape_expected_citation(expected),
+                "punctuation after a locator value was not kept as suffix text for {style:?}: {source:?}"
+            );
+        }
+        let malformed = resolve_citations("[@alpha, p. 4a]", &entries, &options, 0)
+            .expect_err("an alphanumeric continuation is not suffix punctuation");
+        assert!(matches!(
+            malformed,
+            BibliographyError::UnsupportedCitationForm { key, line }
+                if key == "alpha" && line == 1
+        ));
+    }
+}
+
+#[test]
+fn unsupported_citation_message_explains_narrowed_refusal_rules() {
+    let entries = sample_entries();
+    let error = resolve_citations(
+        "[@en, see @fig:chart]",
+        &entries,
+        &BibliographyOptions::default(),
+        0,
+    )
+    .expect_err("cross-references in affixes are refused");
+    let message = error.to_string();
+    for required in [
+        "key `en`",
+        "source line 1",
+        "square brackets",
+        "another `@` reference",
+        "semicolon-delimited segment",
+        "narrative locator brackets",
+        "inline Markdown formatting",
+        "backslash escapes",
+        "character references",
+    ] {
+        assert!(
+            message.contains(required),
+            "missing {required:?} in {message:?}"
+        );
+    }
+}
+
+#[test]
+fn narrative_citations_share_locator_and_suppressed_author_parsing() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n\
+         @article{beta, author={Lee, Bo}, title={Beta}, journal={Journal}, year={2021}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let expected = match style {
+            CitationStyle::Numeric => "Narrative Adams \\[1\\, p\\. 4\\] and \\[2\\].",
+            CitationStyle::AuthorYear => "Narrative Adams \\(2020\\, p\\. 4\\) and \\(2021\\).",
+        };
+        let resolved =
+            resolve_citations("Narrative @alpha [p. 4] and -@beta.", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha", "beta"] && resolved.markdown == expected),
+            "Pandoc narrative golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn narrative_comma_locator_does_not_consume_following_prose() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected) in [
+        (CitationStyle::Numeric, "Adams \\[1\\], p. 4 shows a gain."),
+        (
+            CitationStyle::AuthorYear,
+            "Adams \\(2020\\), p. 4 shows a gain.",
+        ),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations("@alpha, p. 4 shows a gain.", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "narrative comma locator consumed prose for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn citation_suffixes_with_another_key_refuse_the_whole_group() {
+    for source in [
+        "[@alpha and @beta]",
+        "[@alpha, @beta]",
+        "[@alpha, p. 4, @beta]",
+    ] {
+        assert_unsupported_bracketed_citation(source, 0, "alpha", 1);
+    }
+}
+
+#[test]
+fn email_addresses_in_citation_looking_contexts_remain_prose() {
+    let entries = sample_entries();
+
+    for source in [
+        "[contact author@example.org]",
+        "Contact author@example.org, p.4.",
+        "Contact author@example.org [p.4].",
+    ] {
+        for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+            let options = BibliographyOptions {
+                style,
+                ..BibliographyOptions::default()
+            };
+            let resolved = resolve_citations(source, &entries, &options, 0);
+            assert!(
+                matches!(&resolved, Ok(resolved) if resolved.used_keys.is_empty() && resolved.markdown == source),
+                "email address was treated as a citation for {style:?}: {source:?}: {resolved:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn author_year_locators_with_parentheses_keep_the_whole_citation() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    for (source, expected) in [
+        (
+            "[@alpha, p. 4 (table 2)].",
+            "\\(Adams\\, 2020\\, p\\. 4 \\(table 2\\)\\).",
+        ),
+        (
+            "[-@alpha, p. 4 (table 2)].",
+            "\\(2020\\, p\\. 4 \\(table 2\\)\\).",
+        ),
+    ] {
+        let resolved = resolve_citations(source, &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "parenthesized locator damaged author-year output for {source:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_supported_locator_keeps_the_key_and_source_line_refusal() {
+    assert_unsupported_bracketed_citation("\n[@en, p.]", 7, "en", 9);
+}
+
+#[test]
+fn malformed_locator_keeps_a_mixed_citation_group_atomic() {
+    assert_unsupported_bracketed_citation("[see @en; compare @ko, pp.]", 0, "en", 1);
+}
+
+#[test]
+fn prefixed_mixed_citation_group_keeps_first_citation_order() {
+    let resolved = resolve_citations(
+        "\n[see @ko; also @en]",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        2,
+    );
+    assert!(
+        matches!(&resolved, Ok(resolved) if resolved.used_keys == ["ko", "en"]),
+        "prefixed citation group should preserve first-citation order: {resolved:?}"
+    );
 }
 
 #[test]

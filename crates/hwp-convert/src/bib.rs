@@ -11,9 +11,11 @@ use hayagriva::citationberg::{
         DateValue as CslJsonDateValue, Item as CslJsonItem, NameValue as CslJsonName,
         Value as CslJsonValue,
     },
+    taxonomy::Locator,
 };
 use hayagriva::{
     BibliographyDriver, BibliographyRequest, CitationItem, CitationRequest, CitePurpose, Entry,
+    LocatorPayload, SpecificLocator,
     types::{Date, EntryType, FormatString, MaybeTyped, Person, Publisher, QualifiedUrl},
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -23,7 +25,8 @@ const EN_LOCALE: &str = r#"<locale xmlns="http://purl.org/net/xbiblio/csl" versi
   <terms>
     <term name="and">and</term>
     <term name="et-al">et al.</term>
-    <term name="page">p.</term>
+    <term name="page" form="short"><single>p.</single><multiple>pp.</multiple></term>
+    <term name="chapter" form="short">chap.</term>
   </terms>
 </locale>"#;
 
@@ -156,7 +159,7 @@ pub enum BibliographyError {
     )]
     UndefinedKey { key: String, line: usize },
     #[error(
-        "unsupported bracketed citation key `{key}` at source line {line}: prefixes, suffixes, locators and `-@key` are not supported yet. Use `[@key]` or `[@a; @b]` instead"
+        "unsupported citation form near key `{key}` at source line {line}. Use a valid `p.`, `pp.`, or `chap.` locator; narrative locator brackets must contain only the locator. Citation prefixes and suffixes cannot contain square brackets, another `@` reference, inline Markdown formatting, backslash escapes, or character references; each semicolon-delimited segment needs a citation key. Correct the citation and retry"
     )]
     UnsupportedCitationForm { key: String, line: usize },
     #[error(
@@ -205,9 +208,64 @@ struct CitationEdit {
     request_index: usize,
 }
 
+#[derive(Clone, Debug)]
 struct CitationSourceKey {
     key: String,
     offset: usize,
+    prefix: String,
+    prefix_has_trailing_space: bool,
+    suffix: String,
+    suffix_has_leading_space: bool,
+    locator: Option<CitationLocator>,
+    suppress_author: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CitationLocator {
+    kind: CitationLocatorKind,
+    plural: bool,
+    value: String,
+    passim: bool,
+    passim_separator: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CitationLocatorKind {
+    Page,
+    Chapter,
+}
+
+#[derive(Clone, Debug)]
+struct CitationRequestSpec {
+    keys: Vec<CitationSourceKey>,
+    narrative: bool,
+}
+
+enum CitationRenderPlan {
+    Whole(usize),
+    Compose(Vec<usize>),
+    Narrative(usize),
+}
+
+impl CitationSourceKey {
+    fn plain(key: String) -> Self {
+        Self {
+            key,
+            offset: 0,
+            prefix: String::new(),
+            prefix_has_trailing_space: false,
+            suffix: String::new(),
+            suffix_has_leading_space: false,
+            locator: None,
+            suppress_author: false,
+        }
+    }
+}
+
+struct ParsedCitationItem {
+    citation: CitationSourceKey,
+    key_end: usize,
+    end: usize,
 }
 
 struct CitationToken {
@@ -219,8 +277,7 @@ struct CitationToken {
 #[derive(Clone, Debug)]
 struct PendingCitation {
     range: Range<usize>,
-    keys: Vec<String>,
-    narrative: bool,
+    request: CitationRequestSpec,
 }
 
 #[derive(Clone, Debug)]
@@ -1154,18 +1211,16 @@ pub fn resolve_citations_with_math(
             pending.push(PendingCitation {
                 range: source_range.range.start + token.range.start
                     ..source_range.range.start + token.range.end,
-                keys: token
-                    .keys
-                    .into_iter()
-                    .map(|source_key| source_key.key)
-                    .collect(),
-                narrative: token.narrative,
+                request: CitationRequestSpec {
+                    keys: token.keys,
+                    narrative: token.narrative,
+                },
             });
         }
     }
     let requests = pending
         .iter()
-        .map(|citation| (citation.keys.clone(), citation.narrative))
+        .map(|citation| citation.request.clone())
         .collect::<Vec<_>>();
     let (rendered_citations, references) =
         render_batch(entries, &used, &first_citation_lines, &requests, options)?;
@@ -1444,20 +1499,31 @@ fn citation_tokens(
                 });
             }
         }
-        if bytes[index] == b'@'
+        if matches!(bytes[index], b'@' | b'-')
             && !is_backslash_escaped(markdown, source_start + index)
-            && let Some((end, key)) = parse_narrative_citation(text, index)
+            && (bytes[index] == b'@' || bytes.get(index + 1) == Some(&b'@'))
         {
-            found.push(CitationToken {
-                range: index..end,
-                keys: vec![CitationSourceKey {
-                    key,
-                    offset: source_start + index + 1,
-                }],
-                narrative: true,
-            });
-            index = end;
-            continue;
+            match parse_narrative_citation_item(text, index) {
+                Ok(Some((end, mut key))) => {
+                    key.offset += source_start;
+                    found.push(CitationToken {
+                        range: index..end,
+                        keys: vec![key],
+                        narrative: true,
+                    });
+                    index = end;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(key) => {
+                    let mut key = *key;
+                    key.offset += source_start;
+                    return Err(BibliographyError::UnsupportedCitationForm {
+                        key: key.key,
+                        line: source_line(markdown, key.offset, source_line_offset),
+                    });
+                }
+            }
         }
         index += 1;
     }
@@ -1508,13 +1574,13 @@ fn first_citation_key_in_rejected_group(
                     .iter()
                     .any(|range| range.contains(&source_offset)) =>
             {
+                let suppressed_boundary = cursor >= 2
+                    && bytes[cursor - 1] == b'-'
+                    && matches!(
+                        bytes[cursor - 2],
+                        b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
+                    );
                 let candidate = parse_narrative_citation(block, cursor).or_else(|| {
-                    let suppressed_boundary = cursor >= 2
-                        && bytes[cursor - 1] == b'-'
-                        && matches!(
-                            bytes[cursor - 2],
-                            b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
-                        );
                     suppressed_boundary
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
@@ -1523,6 +1589,12 @@ fn first_citation_key_in_rejected_group(
                     let citation = CitationSourceKey {
                         key,
                         offset: source_offset + 1,
+                        prefix: String::new(),
+                        prefix_has_trailing_space: false,
+                        suffix: String::new(),
+                        suffix_has_leading_space: false,
+                        locator: None,
+                        suppress_author: false,
                     };
                     if depth > 0 {
                         citation_at_depth = Some((citation, depth));
@@ -1538,39 +1610,373 @@ fn first_citation_key_in_rejected_group(
 }
 
 fn parse_citation_group(text: &str, start: usize) -> Option<(usize, Vec<CitationSourceKey>)> {
-    let bytes = text.as_bytes();
-    let mut cursor = start + 1;
+    let mut segment_start = start + 1;
     let mut keys = Vec::new();
     loop {
-        cursor = skip_citation_space(bytes, cursor);
-        if bytes.get(cursor) != Some(&b'@') {
+        let item_start = next_citation_item_start(text, segment_start)?;
+        let mut parsed = parse_citation_item(text, item_start).ok()??;
+        let prefix = &text[segment_start..item_start];
+        if prefix.contains(';') || citation_affix_has_unsupported_content(prefix) {
             return None;
         }
-        cursor += 1;
-        let key_start = cursor;
-        while bytes.get(cursor).is_some_and(|byte| is_key_byte(*byte)) {
-            cursor += 1;
+        parsed.citation.prefix_has_trailing_space = citation_affix_has_trailing_space(prefix);
+        parsed.citation.prefix = normalize_citation_affix(prefix);
+        let parsed_locator = parse_comma_locator(text, parsed.end).ok()?;
+        if let Some((end, locator)) = parsed_locator {
+            parsed.citation.locator = Some(locator);
+            parsed.end = end;
         }
-        if cursor == key_start {
+        let (delimiter, delimiter_byte) = citation_group_delimiter(text, parsed.end)?;
+        let suffix = &text[parsed.end..delimiter];
+        if citation_affix_has_unsupported_content(suffix)
+            || next_citation_item_start(suffix, 0).is_some()
+        {
             return None;
         }
-        let key = &text[key_start..cursor];
-        if validate_citation_key(key).is_err() {
-            return None;
-        }
-        if is_paper_reference_prefix(key) {
-            return None;
-        }
-        keys.push(CitationSourceKey {
-            key: key.to_owned(),
-            offset: key_start,
-        });
-        cursor = skip_citation_space(bytes, cursor);
-        match bytes.get(cursor) {
-            Some(b';') => cursor += 1,
-            Some(b']') => return Some((cursor + 1, keys)),
+        parsed.citation.suffix_has_leading_space = citation_affix_has_leading_space(suffix);
+        parsed.citation.suffix = normalize_citation_affix(suffix);
+        keys.push(parsed.citation);
+        match delimiter_byte {
+            b';' => segment_start = delimiter + 1,
+            b']' => return Some((delimiter + 1, keys)),
             _ => return None,
         }
+    }
+}
+
+fn next_citation_item_start(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    for index in start..bytes.len() {
+        if bytes[index] == b']' && !is_backslash_escaped(text, index) {
+            return None;
+        }
+        if bytes[index] == b'@' && !is_backslash_escaped(text, index) {
+            let item_start = if index > start && bytes[index - 1] == b'-' {
+                index - 1
+            } else {
+                index
+            };
+            let Some((key_end, _)) = parse_citation_key(text, index) else {
+                continue;
+            };
+            if citation_has_boundary(text, item_start, key_end) {
+                return Some(item_start);
+            }
+        }
+    }
+    None
+}
+
+fn citation_group_delimiter(text: &str, start: usize) -> Option<(usize, u8)> {
+    let bytes = text.as_bytes();
+    let mut nested_brackets = 0usize;
+    for (index, byte) in bytes.iter().enumerate().skip(start) {
+        if is_backslash_escaped(text, index) {
+            continue;
+        }
+        match *byte {
+            b'[' => nested_brackets += 1,
+            b']' if nested_brackets == 0 => return Some((index, b']')),
+            b']' => nested_brackets -= 1,
+            b';' if nested_brackets == 0 => return Some((index, b';')),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_citation_item(text: &str, start: usize) -> Result<Option<ParsedCitationItem>, ()> {
+    let bytes = text.as_bytes();
+    let (at_start, suppress_author) =
+        if bytes.get(start) == Some(&b'-') && bytes.get(start + 1) == Some(&b'@') {
+            (start + 1, true)
+        } else if bytes.get(start) == Some(&b'@') {
+            (start, false)
+        } else {
+            return Ok(None);
+        };
+    let Some((key_end, key)) = parse_citation_key(text, at_start) else {
+        return Ok(None);
+    };
+    Ok(Some(ParsedCitationItem {
+        citation: CitationSourceKey {
+            key,
+            offset: at_start + 1,
+            prefix: String::new(),
+            prefix_has_trailing_space: false,
+            suffix: String::new(),
+            suffix_has_leading_space: false,
+            locator: None,
+            suppress_author,
+        },
+        key_end,
+        end: key_end,
+    }))
+}
+
+fn parse_comma_locator(text: &str, start: usize) -> Result<Option<(usize, CitationLocator)>, ()> {
+    let bytes = text.as_bytes();
+    let comma = skip_citation_space(bytes, start);
+    if bytes.get(comma) != Some(&b',') {
+        return Ok(None);
+    }
+    let Some((content_end, _)) = citation_group_delimiter(text, comma + 1) else {
+        return Err(());
+    };
+    parse_locator_value(text, comma + 1, content_end)
+}
+
+fn parse_locator_value(
+    text: &str,
+    label_start: usize,
+    content_end: usize,
+) -> Result<Option<(usize, CitationLocator)>, ()> {
+    let Some((label_end, kind, plural)) = parse_locator_label(text, label_start)? else {
+        return Ok(None);
+    };
+    let bytes = text.as_bytes();
+    let value_start = skip_citation_space(bytes, label_end);
+    let Some(mut value_end) = parse_locator_component(text, value_start, content_end, kind)? else {
+        return Err(());
+    };
+    let mut consumed_end = value_end;
+    let mut passim = false;
+    let mut passim_separator = String::new();
+
+    if kind == CitationLocatorKind::Page {
+        loop {
+            let after_space = skip_citation_space(bytes, value_end);
+            if bytes.get(after_space) == Some(&b',') {
+                let next_start = skip_citation_space(bytes, after_space + 1);
+                if let Some(passim_end) = page_passim_end(text, next_start, content_end) {
+                    consumed_end = passim_end;
+                    passim = true;
+                    passim_separator = citation_passim_separator(&text[value_end..next_start]);
+                    break;
+                }
+                match parse_locator_component(text, next_start, content_end, kind) {
+                    Ok(Some(component_end)) => {
+                        value_end = component_end;
+                        consumed_end = component_end;
+                        continue;
+                    }
+                    Ok(None) | Err(()) => break,
+                }
+            }
+            if after_space > value_end
+                && let Some(passim_end) = page_passim_end(text, after_space, content_end)
+            {
+                consumed_end = passim_end;
+                passim = true;
+                passim_separator = citation_passim_separator(&text[value_end..after_space]);
+            }
+            break;
+        }
+    }
+
+    let value = normalize_citation_affix(&text[value_start..value_end]).replace('-', "–");
+    if value.is_empty() {
+        return Err(());
+    }
+    Ok(Some((
+        consumed_end,
+        CitationLocator {
+            kind,
+            plural,
+            value,
+            passim,
+            passim_separator,
+        },
+    )))
+}
+
+fn parse_locator_label(
+    text: &str,
+    start: usize,
+) -> Result<Option<(usize, CitationLocatorKind, bool)>, ()> {
+    let bytes = text.as_bytes();
+    let cursor = skip_citation_space(bytes, start);
+    let (label_end, kind, plural) = if text[cursor..].starts_with("pp.") {
+        (cursor + 3, CitationLocatorKind::Page, true)
+    } else if text[cursor..].starts_with("p.") {
+        (cursor + 2, CitationLocatorKind::Page, false)
+    } else if text[cursor..].starts_with("chap.") {
+        (cursor + 5, CitationLocatorKind::Chapter, false)
+    } else {
+        return Ok(None);
+    };
+    if bytes
+        .get(label_end)
+        .is_none_or(|byte| !byte.is_ascii_whitespace())
+    {
+        return Err(());
+    }
+    Ok(Some((label_end, kind, plural)))
+}
+
+fn parse_locator_component(
+    text: &str,
+    start: usize,
+    end: usize,
+    kind: CitationLocatorKind,
+) -> Result<Option<usize>, ()> {
+    let mut component_end = start;
+    for (relative, character) in text[start..end].char_indices() {
+        if !matches!(
+            character,
+            '0'..='9'
+                | 'i'
+                | 'v'
+                | 'x'
+                | 'l'
+                | 'c'
+                | 'd'
+                | 'm'
+                | 'I'
+                | 'V'
+                | 'X'
+                | 'L'
+                | 'C'
+                | 'D'
+                | 'M'
+                | '-'
+                | '–'
+        ) {
+            break;
+        }
+        component_end = start + relative + character.len_utf8();
+    }
+    if component_end == start {
+        return Ok(None);
+    }
+    let component = &text[start..component_end];
+    if component
+        .bytes()
+        .all(|byte| roman_numeral_value(byte).is_some())
+        && text[component_end..end]
+            .strip_prefix('.')
+            .and_then(|tail| tail.chars().next())
+            .is_some_and(char::is_alphabetic)
+    {
+        return Ok(None);
+    }
+    let valid = match kind {
+        CitationLocatorKind::Page => is_locator_number_or_range(component),
+        CitationLocatorKind::Chapter => is_page_locator_number(component),
+    };
+    if !valid
+        || text[component_end..end]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric)
+    {
+        return Err(());
+    }
+    Ok(Some(component_end))
+}
+
+fn is_locator_number_or_range(value: &str) -> bool {
+    let mut endpoints = value.split(['-', '–']);
+    let Some(first) = endpoints.next() else {
+        return false;
+    };
+    let Some(second) = endpoints.next() else {
+        return is_page_locator_number(first);
+    };
+    endpoints.next().is_none() && is_page_locator_number(first) && is_page_locator_number(second)
+}
+
+fn page_passim_end(text: &str, start: usize, end: usize) -> Option<usize> {
+    let passim_end = start.checked_add("passim".len())?;
+    if passim_end > end || !text.get(start..passim_end)?.eq_ignore_ascii_case("passim") {
+        return None;
+    }
+    if text
+        .get(passim_end..end)?
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_alphanumeric() || character == '_')
+    {
+        return None;
+    }
+    Some(passim_end)
+}
+
+fn is_page_locator_number(value: &str) -> bool {
+    !value.is_empty()
+        && (value.bytes().all(|byte| byte.is_ascii_digit()) || is_well_formed_roman_numeral(value))
+}
+
+fn roman_numeral_value(byte: u8) -> Option<usize> {
+    match byte.to_ascii_uppercase() {
+        b'I' => Some(1),
+        b'V' => Some(5),
+        b'X' => Some(10),
+        b'L' => Some(50),
+        b'C' => Some(100),
+        b'D' => Some(500),
+        b'M' => Some(1_000),
+        _ => None,
+    }
+}
+
+fn is_well_formed_roman_numeral(value: &str) -> bool {
+    let values = value
+        .bytes()
+        .map(roman_numeral_value)
+        .collect::<Option<Vec<_>>>();
+    let Some(values) = values else {
+        return false;
+    };
+    let total = values
+        .iter()
+        .enumerate()
+        .map(|(index, current)| {
+            if values.get(index + 1).is_some_and(|next| next > current) {
+                -(*current as isize)
+            } else {
+                *current as isize
+            }
+        })
+        .sum::<isize>();
+    if total <= 0 {
+        return false;
+    }
+
+    let mut remaining = total as usize;
+    let mut canonical = String::new();
+    for (number, numeral) in [
+        (1_000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while remaining >= number {
+            canonical.push_str(numeral);
+            remaining -= number;
+        }
+    }
+    remaining == 0 && canonical.eq_ignore_ascii_case(value)
+}
+
+fn citation_passim_separator(text: &str) -> String {
+    if text.contains(',') {
+        if text.chars().any(char::is_whitespace) {
+            ", ".to_owned()
+        } else {
+            ",".to_owned()
+        }
+    } else {
+        " ".to_owned()
     }
 }
 
@@ -1604,18 +2010,102 @@ fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
     cursor
 }
 
+fn normalize_citation_affix(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    let mut needs_space = false;
+    let mut output = String::new();
+    while cursor < bytes.len() {
+        let next = skip_citation_space(bytes, cursor);
+        if next > cursor {
+            cursor = next;
+            needs_space = true;
+            continue;
+        }
+        let character = text[cursor..]
+            .chars()
+            .next()
+            .expect("cursor is within the citation affix");
+        if needs_space && !output.is_empty() {
+            output.push(' ');
+        }
+        output.push(character);
+        cursor += character.len_utf8();
+        needs_space = false;
+    }
+    output
+}
+
 fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
     let (end, key) = parse_citation_key(text, start)?;
-    let previous = text[..start].chars().next_back();
-    let follows_markdown_opener = citation_follows_markdown_delimiter(text, start, end);
-    if !follows_markdown_opener
-        && previous.is_some_and(|character| {
-            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
-        })
-    {
+    if !citation_has_boundary(text, start, end) {
         return None;
     }
     Some((end, key))
+}
+
+fn parse_narrative_citation_item(
+    text: &str,
+    start: usize,
+) -> Result<Option<(usize, CitationSourceKey)>, Box<CitationSourceKey>> {
+    let parsed = match parse_citation_item(text, start) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return Ok(None),
+        Err(()) => return Ok(None),
+    };
+    if !citation_has_boundary(text, start, parsed.key_end) {
+        return Ok(None);
+    }
+    let mut end = parsed.key_end;
+    let mut citation = parsed.citation;
+    match parse_bracket_locator(text, end) {
+        Ok(Some((locator_end, locator))) => {
+            citation.locator = Some(locator);
+            end = locator_end;
+        }
+        Ok(None) => {}
+        Err(()) => return Err(Box::new(citation)),
+    }
+    Ok(Some((end, citation)))
+}
+
+fn citation_has_boundary(text: &str, start: usize, end: usize) -> bool {
+    let previous = text[..start].chars().next_back();
+    citation_follows_markdown_delimiter(text, start, end)
+        || !previous.is_some_and(|character| {
+            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
+        })
+}
+
+fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, CitationLocator)>, ()> {
+    let bytes = text.as_bytes();
+    let bracket = skip_citation_space(bytes, start);
+    if bytes.get(bracket) != Some(&b'[') {
+        return Ok(None);
+    }
+    if parse_locator_label(text, bracket + 1)?.is_none() {
+        return Ok(None);
+    }
+    let mut close = bracket + 1;
+    while let Some(byte) = bytes.get(close) {
+        if *byte == b'[' && !is_backslash_escaped(text, close) {
+            return Err(());
+        }
+        if *byte == b']' && !is_backslash_escaped(text, close) {
+            break;
+        }
+        close += 1;
+    }
+    if bytes.get(close) != Some(&b']') {
+        return Err(());
+    }
+    let Some((value_end, locator)) = parse_locator_value(text, bracket + 1, close)? else {
+        return Err(());
+    };
+    if !text[value_end..close].trim().is_empty() {
+        return Err(());
+    }
+    Ok(Some((close + 1, locator)))
 }
 
 fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
@@ -1656,6 +2146,11 @@ fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> 
 }
 
 fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
+    let (end, key) = parse_citation_reference(text, start)?;
+    (!is_paper_reference_prefix(&key)).then_some((end, key))
+}
+
+fn parse_citation_reference(text: &str, start: usize) -> Option<(usize, String)> {
     let bytes = text.as_bytes();
     if bytes.get(start) != Some(&b'@') {
         return None;
@@ -1675,10 +2170,93 @@ fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
     if validate_citation_key(key).is_err() {
         return None;
     }
-    if is_paper_reference_prefix(key) {
-        return None;
-    }
     Some((end, key.to_owned()))
+}
+
+fn citation_affix_has_unsupported_content(text: &str) -> bool {
+    if text.bytes().any(|byte| matches!(byte, b'[' | b']'))
+        || citation_affix_has_backslash_escape(text)
+        || citation_affix_has_inline_markdown(text)
+        || citation_affix_has_character_reference(text)
+    {
+        return true;
+    }
+    for (start, byte) in text.bytes().enumerate() {
+        if byte != b'@' || is_backslash_escaped(text, start) {
+            continue;
+        }
+        let Some((end, _)) = parse_citation_reference(text, start) else {
+            continue;
+        };
+        if citation_has_boundary(text, start, end) {
+            return true;
+        }
+    }
+    false
+}
+
+fn citation_affix_has_backslash_escape(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| *byte == b'\\' && !matches!(bytes.get(index + 1), Some(b'\n' | b'\r')))
+}
+
+fn citation_affix_has_inline_markdown(text: &str) -> bool {
+    Parser::new_ext(text, Options::all()).any(|event| {
+        matches!(
+            event,
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough) | Event::Code(_)
+        )
+    })
+}
+
+fn citation_affix_has_character_reference(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (start, byte) in bytes.iter().enumerate() {
+        if *byte != b'&' {
+            continue;
+        }
+        let mut cursor = start + 1;
+        if bytes.get(cursor) == Some(&b'#') {
+            cursor += 1;
+            let hexadecimal = matches!(bytes.get(cursor), Some(b'x' | b'X'));
+            if hexadecimal {
+                cursor += 1;
+            }
+            let digits_start = cursor;
+            while bytes.get(cursor).is_some_and(|byte| {
+                if hexadecimal {
+                    byte.is_ascii_hexdigit()
+                } else {
+                    byte.is_ascii_digit()
+                }
+            }) {
+                cursor += 1;
+            }
+            if cursor > digits_start && bytes.get(cursor) == Some(&b';') {
+                return true;
+            }
+        } else if bytes.get(cursor).is_some_and(u8::is_ascii_alphabetic) {
+            cursor += 1;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_alphanumeric) {
+                cursor += 1;
+            }
+            if bytes.get(cursor) == Some(&b';') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn citation_affix_has_leading_space(text: &str) -> bool {
+    text.chars().next().is_some_and(char::is_whitespace)
+}
+
+fn citation_affix_has_trailing_space(text: &str) -> bool {
+    text.chars().last().is_some_and(char::is_whitespace)
 }
 
 fn is_key_byte(byte: u8) -> bool {
@@ -1731,7 +2309,10 @@ pub fn render_references(
     let used_keys = unique_keys(used_keys);
     let requests = used_keys
         .iter()
-        .map(|key| (vec![key.clone()], false))
+        .map(|key| CitationRequestSpec {
+            keys: vec![CitationSourceKey::plain(key.clone())],
+            narrative: false,
+        })
         .collect::<Vec<_>>();
     let first_citation_lines = used_keys
         .iter()
@@ -1759,7 +2340,7 @@ fn render_batch(
     entries: &BTreeMap<String, BibliographyEntry>,
     used_keys: &[String],
     first_citation_lines: &BTreeMap<String, usize>,
-    requests: &[(Vec<String>, bool)],
+    requests: &[CitationRequestSpec],
     options: &BibliographyOptions,
 ) -> Result<(Vec<String>, Vec<FormattedReference>), BibliographyError> {
     if options.et_al_after == 0 {
@@ -1794,6 +2375,14 @@ fn render_batch(
         .collect::<BTreeMap<_, _>>();
     let style_xml = style_xml(options);
     let (style, locales) = parse_style(&style_xml)?;
+    let unframed_style_xml = style_xml_with_citation_layout(options, false, false);
+    let (unframed_style, _) = parse_style(&unframed_style_xml)?;
+    let suppressed_author_style = if options.style == CitationStyle::AuthorYear {
+        let xml = style_xml_with_citation_layout(options, false, true);
+        Some(parse_style(&xml)?.0)
+    } else {
+        None
+    };
     let mut driver = BibliographyDriver::new();
     let probe_count = if options.style == CitationStyle::AuthorYear {
         // The CSL engine compares complete citation strings when assigning year suffixes. Probe
@@ -1809,58 +2398,143 @@ fn render_batch(
     } else {
         0
     };
-    for (keys, narrative) in requests {
-        let items = keys
-            .iter()
-            .map(|key| {
-                let Some(index) = positions.get(key.as_str()) else {
-                    return Err(BibliographyError::UnknownUsedKey { key: key.clone() });
+    let mut citation_plans = Vec::with_capacity(requests.len());
+    let mut citation_request_count = 0;
+    for request in requests {
+        if request.keys.iter().any(citation_item_has_metadata) {
+            let prose_narrative = request.narrative
+                && options.style == CitationStyle::AuthorYear
+                && request.keys.len() == 1
+                && !request.keys[0].suppress_author;
+            let mut item_indexes = Vec::with_capacity(request.keys.len());
+            for citation in &request.keys {
+                let Some(index) = positions.get(citation.key.as_str()) else {
+                    return Err(BibliographyError::UnknownUsedKey {
+                        key: citation.key.clone(),
+                    });
                 };
-                let item = CitationItem::with_entry(&adapted[*index]);
-                Ok(
-                    if *narrative && options.style == CitationStyle::AuthorYear {
-                        item.kind(CitePurpose::Prose)
-                    } else {
-                        item
-                    },
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        driver.citation(CitationRequest::from_items(items, &style, &locales));
+                let item_style = if citation.suppress_author
+                    && let Some(suppressed_author_style) = &suppressed_author_style
+                {
+                    suppressed_author_style
+                } else if prose_narrative {
+                    &style
+                } else {
+                    &unframed_style
+                };
+                let item = citation_item(&adapted[*index], citation);
+                let item = if prose_narrative {
+                    item.kind(CitePurpose::Prose)
+                } else {
+                    item
+                };
+                driver.citation(CitationRequest::from_items(
+                    vec![item],
+                    item_style,
+                    &locales,
+                ));
+                item_indexes.push(citation_request_count);
+                citation_request_count += 1;
+            }
+            if prose_narrative {
+                citation_plans.push(CitationRenderPlan::Narrative(item_indexes[0]));
+            } else {
+                citation_plans.push(CitationRenderPlan::Compose(item_indexes));
+            }
+        } else {
+            let items = request
+                .keys
+                .iter()
+                .map(|citation| {
+                    let Some(index) = positions.get(citation.key.as_str()) else {
+                        return Err(BibliographyError::UnknownUsedKey {
+                            key: citation.key.clone(),
+                        });
+                    };
+                    let item = citation_item(&adapted[*index], citation);
+                    Ok(
+                        if request.narrative && options.style == CitationStyle::AuthorYear {
+                            item.kind(CitePurpose::Prose)
+                        } else {
+                            item
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            driver.citation(CitationRequest::from_items(items, &style, &locales));
+            citation_plans.push(CitationRenderPlan::Whole(citation_request_count));
+            citation_request_count += 1;
+        }
     }
     let rendered = driver.finish(BibliographyRequest {
         style: &style,
         locale: None,
         locale_files: &locales,
     });
-    let citations = rendered
+    let raw_citations = rendered
         .citations
         .into_iter()
         .skip(probe_count)
         .map(|citation| format!("{:#}", citation.citation))
         .collect::<Vec<_>>();
-    if citations.len() != requests.len() {
+    if raw_citations.len() != citation_request_count {
         return Err(BibliographyError::Formatting {
             detail: format!(
-                "style emitted {} citation results for {} requests",
-                citations.len(),
-                requests.len()
+                "style emitted {} citation results for {} rendered requests",
+                raw_citations.len(),
+                citation_request_count
             ),
         });
     }
-    let mut citations = citations;
-    for (index, (keys, narrative)) in requests.iter().enumerate() {
-        if !narrative || keys.len() != 1 {
+    let mut citations = Vec::with_capacity(requests.len());
+    for (request, plan) in requests.iter().zip(citation_plans) {
+        match plan {
+            CitationRenderPlan::Whole(index) => citations.push(raw_citations[index].clone()),
+            CitationRenderPlan::Compose(indexes) => {
+                let items = request
+                    .keys
+                    .iter()
+                    .zip(indexes)
+                    .map(|(citation, raw_index)| {
+                        let entry = &adapted[positions[citation.key.as_str()]];
+                        let needs_no_date = options.style == CitationStyle::AuthorYear
+                            && citation.locator.is_some()
+                            && entry.date_any().is_none();
+                        decorate_citation_item(
+                            &raw_citations[raw_index],
+                            citation,
+                            needs_no_date,
+                            false,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                citations.push(wrap_citation_group(items, options.style));
+            }
+            CitationRenderPlan::Narrative(index) => {
+                let citation = &request.keys[0];
+                let entry = &adapted[positions[citation.key.as_str()]];
+                let needs_no_date = options.style == CitationStyle::AuthorYear
+                    && citation.locator.is_some()
+                    && entry.date_any().is_none();
+                citations.push(decorate_citation_item(
+                    &raw_citations[index],
+                    citation,
+                    needs_no_date,
+                    true,
+                ));
+            }
+        }
+    }
+    for (index, request) in requests.iter().enumerate() {
+        if !request.narrative || request.keys.len() != 1 || request.keys[0].suppress_author {
             continue;
         }
-        let record_index = positions[keys[0].as_str()];
+        let key = &request.keys[0].key;
+        let record_index = positions[key.as_str()];
         let entry = &adapted[record_index];
         if options.style == CitationStyle::Numeric && entry_has_author(entry) {
-            let prefix = numeric_narrative_author(
-                &entries[&keys[0]],
-                options,
-                first_citation_lines[&keys[0]],
-            )?;
+            let prefix =
+                numeric_narrative_author(&entries[key], options, first_citation_lines[key])?;
             citations[index] = format!("{prefix} {}", citations[index].trim());
         } else if options.style == CitationStyle::Numeric
             && !entry_has_author(entry)
@@ -1917,6 +2591,128 @@ fn render_batch(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((citations, references))
+}
+
+fn citation_item_has_metadata(citation: &CitationSourceKey) -> bool {
+    !citation.prefix.is_empty()
+        || !citation.suffix.is_empty()
+        || citation.locator.is_some()
+        || citation.suppress_author
+}
+
+fn citation_item<'a>(entry: &'a Entry, citation: &'a CitationSourceKey) -> CitationItem<'a, Entry> {
+    let locator = citation.locator.as_ref().map(|locator| {
+        SpecificLocator(
+            match locator.kind {
+                CitationLocatorKind::Page => Locator::Page,
+                CitationLocatorKind::Chapter => Locator::Chapter,
+            },
+            LocatorPayload::Str(&locator.value),
+        )
+    });
+    CitationItem::new(entry, locator, None, false, None)
+}
+
+fn wrap_citation_group(items: Vec<String>, style: CitationStyle) -> String {
+    let (prefix, suffix, delimiter) = match style {
+        CitationStyle::Numeric => ("[", "]", ", "),
+        CitationStyle::AuthorYear => ("(", ")", "; "),
+    };
+    format!("{prefix}{}{suffix}", items.join(delimiter))
+}
+
+fn decorate_citation_item(
+    text: &str,
+    citation: &CitationSourceKey,
+    needs_no_date: bool,
+    full_narrative: bool,
+) -> String {
+    let mut output = String::new();
+    let prefix = citation.prefix.trim();
+    if !prefix.is_empty() {
+        output.push_str(prefix);
+        if citation.prefix_has_trailing_space {
+            output.push(' ');
+        }
+    }
+    let mut citation_text = citation
+        .locator
+        .as_ref()
+        .map(|locator| apply_authored_locator_label(text, locator))
+        .unwrap_or_else(|| text.to_owned());
+    if needs_no_date
+        && let Some(locator) = citation.locator.as_ref()
+        && let Some((index, _)) = rendered_locator_label(&citation_text, locator)
+    {
+        citation_text.insert_str(index, "n.d., ");
+    }
+    if let Some(locator) = citation.locator.as_ref().filter(|locator| locator.passim) {
+        let separator = &locator.passim_separator;
+        let passim = format!("{separator}passim");
+        if full_narrative && let Some(index) = citation_text.rfind(')') {
+            citation_text.insert_str(index, &passim);
+        } else {
+            citation_text.push_str(&passim);
+        }
+    }
+    let citation_text = if citation.suppress_author && citation_text.trim().is_empty() {
+        "n.d.".to_owned()
+    } else {
+        citation_text
+    };
+    output.push_str(citation_text.trim());
+    let suffix = citation.suffix.trim();
+    if !suffix.is_empty() {
+        if citation.suffix_has_leading_space {
+            output.push(' ');
+        }
+        output.push_str(suffix);
+    }
+    output
+}
+
+fn apply_authored_locator_label(text: &str, locator: &CitationLocator) -> String {
+    let expected = match locator.kind {
+        CitationLocatorKind::Page if locator.plural => "pp.",
+        CitationLocatorKind::Page => "p.",
+        CitationLocatorKind::Chapter => "chap.",
+    };
+    let Some((index, current)) = rendered_locator_label(text, locator) else {
+        return text.to_owned();
+    };
+    if current == expected {
+        return text.to_owned();
+    }
+    format!(
+        "{}{expected}{}",
+        &text[..index],
+        &text[index + current.len()..]
+    )
+}
+
+fn rendered_locator_label(text: &str, locator: &CitationLocator) -> Option<(usize, &'static str)> {
+    let rendered_labels: &[&str] = match locator.kind {
+        CitationLocatorKind::Page => &["p.", "pp."],
+        CitationLocatorKind::Chapter => &["chap.", "chapter", "ch."],
+    };
+    rendered_labels
+        .iter()
+        .flat_map(|label| {
+            text.match_indices(label).filter_map(move |(index, _)| {
+                let has_label_boundary = index == 0
+                    || !text[..index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|character| character.is_ascii_alphabetic());
+                (has_label_boundary
+                    && text[index + label.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace))
+                .then_some((index, *label))
+            })
+        })
+        .max_by_key(|(index, _)| *index)
 }
 
 fn ordered_records<'a>(
@@ -2235,6 +3031,14 @@ fn person_from_literal(name: impl Into<String>) -> Person {
 }
 
 fn style_xml(options: &BibliographyOptions) -> String {
+    style_xml_with_citation_layout(options, true, false)
+}
+
+fn style_xml_with_citation_layout(
+    options: &BibliographyOptions,
+    framed: bool,
+    suppress_author: bool,
+) -> String {
     let name_options = format!(
         "et-al-min=\"{}\" et-al-use-first=\"{}\"",
         options.et_al_after.saturating_add(1),
@@ -2246,6 +3050,11 @@ fn style_xml(options: &BibliographyOptions) -> String {
     let author_citation = format!(
         "<names variable=\"author\"><name form=\"short\" {name_options}/><substitute><names variable=\"editor\"/><text variable=\"title\"/></substitute></names>"
     );
+    let author_citation = if suppress_author {
+        "".to_owned()
+    } else {
+        author_citation
+    };
     let title = if options.english_only {
         "<text variable=\"title\"/>".to_owned()
     } else {
@@ -2261,25 +3070,44 @@ fn style_xml(options: &BibliographyOptions) -> String {
     } else {
         ""
     };
+    // Suppressing names can make distinct authors with the same year look ambiguous. Normal-form
+    // probes still assign real suffixes for same-author works; the suppressed layout must not
+    // create new suffixes just because it omits those names.
+    let year_suffix_disambiguation = if suppress_author { "false" } else { "true" };
     let publication_metadata =
         "<text variable=\"publisher\"/><text variable=\"edition\"/><text variable=\"URL\"/>";
     let citation_delimiter = match options.style {
         CitationStyle::Numeric => ", ",
         CitationStyle::AuthorYear => "; ",
     };
+    let layout_frame = if framed {
+        match options.style {
+            CitationStyle::Numeric => "prefix=\"[\" suffix=\"]\"",
+            CitationStyle::AuthorYear => "prefix=\"(\" suffix=\")\"",
+        }
+    } else {
+        ""
+    };
     let (format, citation) = match options.style {
         CitationStyle::Numeric => (
             "numeric",
             format!(
-                "<citation><layout prefix=\"[\" suffix=\"]\" delimiter=\"{citation_delimiter}\"><text variable=\"citation-number\"/></layout></citation>"
+                "<citation><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \"><text variable=\"citation-number\"/><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
             ),
         ),
         CitationStyle::AuthorYear => (
             "author-date",
             format!(
-                "<citation disambiguate-add-year-suffix=\"true\"><layout prefix=\"(\" suffix=\")\" delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group></group></layout></citation>"
+                "<citation disambiguate-add-year-suffix=\"{year_suffix_disambiguation}\"><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
             ),
         ),
+    };
+    let style_variant = if framed {
+        ""
+    } else if suppress_author {
+        "-suppressed-author"
+    } else {
+        "-unframed"
     };
     let bibliography_year = match options.style {
         CitationStyle::Numeric => "<date variable=\"issued\"><date-part name=\"year\"/></date>",
@@ -2294,7 +3122,7 @@ fn style_xml(options: &BibliographyOptions) -> String {
         }
     };
     format!(
-        "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}</title><id>https://hwp-cli.staix.net/styles/{format}</id><link href=\"https://hwp-cli.staix.net/styles/{format}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
+        "<style xmlns=\"http://purl.org/net/xbiblio/csl\" version=\"1.0.2\" class=\"in-text\"><info><title>Agent HWP {format}{style_variant}</title><id>https://hwp-cli.staix.net/styles/{format}{style_variant}</id><link href=\"https://hwp-cli.staix.net/styles/{format}{style_variant}\" rel=\"self\"/></info><category citation-format=\"{format}\"/>{citation}<bibliography>{bibliography_sort}<layout>{}</layout></bibliography></style>",
         match options.style {
             CitationStyle::Numeric => format!(
                 "<group delimiter=\". \">{author_bibliography}{bibliography_year}{title}<text variable=\"container-title\"/><text variable=\"volume\"/><text variable=\"issue\"/><text variable=\"page\"/>{doi}{publication_metadata}</group>"
@@ -2617,18 +3445,18 @@ mod tests {
 
     #[test]
     fn narrative_key_after_double_underscore_opener_is_accepted() {
-        assert_eq!(
-            parse_narrative_citation("__@en__", 2),
-            Some((5, "en".to_owned()))
-        );
+        let (end, key) = parse_narrative_citation("__@en__", 2)
+            .expect("narrative key inside emphasis should parse");
+        assert_eq!(end, 5);
+        assert_eq!(key, "en");
     }
 
     #[test]
     fn narrative_key_inside_strikethrough_with_following_prose_is_accepted() {
-        assert_eq!(
-            parse_narrative_citation("~~@en reports~~", 2),
-            Some((5, "en".to_owned()))
-        );
+        let (end, key) = parse_narrative_citation("~~@en reports~~", 2)
+            .expect("narrative key inside strikethrough should parse");
+        assert_eq!(end, 5);
+        assert_eq!(key, "en");
     }
 
     #[test]
