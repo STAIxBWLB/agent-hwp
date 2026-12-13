@@ -195,7 +195,7 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
 /// §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then user, prefix and suffix
 /// chars. Printed as decimal with the prefix and suffix chars when they are not 0. `None` for
 /// any other kind or a short payload.
-fn caption_number_text(data: &[u8]) -> Option<String> {
+pub fn caption_number_text(data: &[u8]) -> Option<String> {
     let u16_at = |i: usize| Some(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]));
     let props = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
     if !matches!(props & 0x0f, 3 | 4) {
@@ -215,8 +215,26 @@ fn caption_number_text(data: &[u8]) -> Option<String> {
     ))
 }
 
-fn caption_precedes_object(side: CaptionSide) -> bool {
+/// Whether a caption on `side` reads before its object: Left and Top come first, Right and
+/// Bottom after.
+pub fn caption_precedes_object(side: CaptionSide) -> bool {
     matches!(side, CaptionSide::Left | CaptionSide::Top)
+}
+
+/// One plain-text line per caption paragraph, as `hwp cat` prints them: a figure or table
+/// caption number shows its stored value. Exporters that cannot carry the caption's own
+/// formatting write these lines (#829). Empty paragraphs are left out.
+pub fn caption_lines(caption: &Caption, opts: &TextOptions) -> Vec<String> {
+    caption
+        .paragraphs
+        .iter()
+        .map(|para| {
+            let mut line = String::new();
+            para.extract_into(&mut line, opts);
+            line.trim().replace('\n', " ")
+        })
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 fn extract_caption(caption: &Caption, out: &mut String, opts: &TextOptions) {

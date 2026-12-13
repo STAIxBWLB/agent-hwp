@@ -15,6 +15,7 @@ pub fn to_odt(doc: &Document) -> std::io::Result<Vec<u8>> {
         body: String::new(),
         images: Vec::new(),
         footnote_n: 0,
+        before: String::new(),
     };
     for section in &doc.sections {
         for para in &section.paragraphs {
@@ -68,6 +69,28 @@ struct Builder<'d> {
     body: String,
     images: Vec<ImageItem>,
     footnote_n: u32,
+    /// Caption paragraphs that go before the paragraph being built: a Top or Left caption
+    /// of an inline picture or equation (#829). Each paragraph-level caller takes them.
+    before: String,
+}
+
+/// Caption paragraphs on the `before` side of their object (#829), one per caption line, the
+/// caption number as `hwp cat` shows it.
+fn caption_paragraphs(caption: Option<&hwp_model::Caption>, before: bool) -> String {
+    let Some(caption) =
+        caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)
+    else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for line in hwp_model::text::caption_lines(caption, &hwp_model::TextOptions::default()) {
+        out.push_str("<text:p text:style-name=\"Caption\">");
+        for c in line.chars() {
+            push_escaped(&mut out, c);
+        }
+        out.push_str("</text:p>");
+    }
+    out
 }
 
 impl Builder<'_> {
@@ -83,7 +106,10 @@ impl Builder<'_> {
 
         let mut inline = String::new();
         let mut blocks = String::new();
+        let outer = std::mem::take(&mut self.before);
         self.inline(para, &mut inline, &mut blocks);
+        let before = std::mem::replace(&mut self.before, outer);
+        self.body.push_str(&before);
         let inline = inline.trim_end();
         if inline.is_empty() && blocks.is_empty() {
             return;
@@ -154,6 +180,9 @@ impl Builder<'_> {
         match control {
             Control::SectionDef(_) => {}
             Control::Picture(pic) => {
+                self.before
+                    .push_str(&caption_paragraphs(pic.caption.as_ref(), true));
+                blocks.push_str(&caption_paragraphs(pic.caption.as_ref(), false));
                 if let Some(data) = self.doc.resolve_bin(&pic.bin_ref) {
                     let (ext, mime) = image_kind(data);
                     let idx = self.images.len();
@@ -179,7 +208,11 @@ impl Builder<'_> {
                     ));
                 }
             }
-            Control::Table(table) => self.table(table, blocks),
+            Control::Table(table) => {
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), true));
+                self.table(table, blocks);
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), false));
+            }
             Control::Generic(g) => {
                 // Footnotes/endnotes become text:note (GH-3); note-citation draws the body marker.
                 if code == ctrl_char::FOOTNOTE_ENDNOTE && matches!(&g.ctrl_id, b"fn  " | b"en  ") {
@@ -195,7 +228,10 @@ impl Builder<'_> {
                         for p in &list.paragraphs {
                             let mut inl = String::new();
                             let mut blk = String::new();
+                            let outer = std::mem::take(&mut self.before);
                             self.inline(p, &mut inl, &mut blk);
+                            let before = std::mem::replace(&mut self.before, outer);
+                            note_body.push_str(&before);
                             let inl = inl.trim();
                             if !inl.is_empty() {
                                 note_body.push_str(&format!(
@@ -213,6 +249,13 @@ impl Builder<'_> {
                 }
                 if code == ctrl_char::HEADER_FOOTER || code == ctrl_char::HIDDEN_COMMENT {
                     return;
+                }
+                // A captioned object (an equation, a drawing) writes its caption as paragraphs
+                // on the stored side.
+                if !hwp_model::memo::is_memo_anchor(g) {
+                    self.before
+                        .push_str(&caption_paragraphs(g.caption.as_ref(), true));
+                    blocks.push_str(&caption_paragraphs(g.caption.as_ref(), false));
                 }
                 // Absorb internal paragraph text from text boxes and similar objects into inline content.
                 for list in &g.paragraph_lists {
@@ -285,7 +328,10 @@ impl Builder<'_> {
                 for p in &cell.paragraphs {
                     let mut inl = String::new();
                     let mut blk = String::new();
+                    let outer = std::mem::take(&mut self.before);
                     self.inline(p, &mut inl, &mut blk);
+                    let before = std::mem::replace(&mut self.before, outer);
+                    content.push_str(&before);
                     let inl = inl.trim();
                     if !inl.is_empty() {
                         content
@@ -411,7 +457,10 @@ xmlns:xlink=\"http://www.w3.org/1999/xlink\"";
 /// content.xml: automatic styles and body.
 fn content_xml(body: &str) -> String {
     let heading_sizes = [20, 18, 16, 14, 13, 12];
-    let mut styles = String::from("<style:style style:name=\"Body\" style:family=\"paragraph\"/>");
+    let mut styles = String::from(
+        "<style:style style:name=\"Body\" style:family=\"paragraph\"/>\
+         <style:style style:name=\"Caption\" style:family=\"paragraph\"/>",
+    );
     for (i, sz) in heading_sizes.iter().enumerate() {
         styles.push_str(&format!(
             "<style:style style:name=\"H{}\" style:family=\"paragraph\"><style:text-properties fo:font-size=\"{sz}pt\" fo:font-weight=\"bold\"/></style:style>",

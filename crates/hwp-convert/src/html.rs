@@ -45,6 +45,39 @@ struct Ctx {
     used_para_shapes: std::collections::BTreeSet<u16>,
     /// Cell and note bodies do not carry classes (contract v2 §8.3).
     no_style_class: bool,
+    /// Caption paragraphs that go before the paragraph being built: a Top or Left caption
+    /// of an inline picture or equation (#829). Each paragraph-level caller takes them.
+    before: String,
+}
+
+/// Caption paragraphs on the `before` side of their object (#829), one per caption line, the
+/// caption number as `hwp cat` shows it.
+fn caption_paragraphs(caption: Option<&hwp_model::Caption>, before: bool) -> String {
+    let Some(caption) =
+        caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)
+    else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for line in hwp_model::text::caption_lines(caption, &hwp_model::TextOptions::default()) {
+        out.push_str("<p class=\"caption\">");
+        out.push_str(&escape(&line));
+        out.push_str("</p>\n");
+    }
+    out
+}
+
+/// Runs `render_inline` for one paragraph and returns the caption paragraphs it queued to go
+/// before that paragraph, with its inline content.
+fn render_inline_with_before(
+    doc: &Document,
+    para: &Paragraph,
+    ctx: &mut Ctx,
+    out: &mut String,
+) -> (String, String) {
+    let outer = std::mem::take(&mut ctx.before);
+    let inline = render_inline(doc, para, ctx, out);
+    (std::mem::replace(&mut ctx.before, outer), inline)
 }
 
 /// Serializes the entire IR to a standalone HTML document.
@@ -260,7 +293,8 @@ fn render_paragraph(doc: &Document, para: &Paragraph, ctx: &mut Ctx, out: &mut S
     // paragraph text — preserves the output order paragraph→blocks (same as odt.rs).
     // Previously render_inline wrote blocks directly to out, so tables appeared before <p>.
     let mut blocks = String::new();
-    let body = render_inline(doc, para, ctx, &mut blocks);
+    let (before, body) = render_inline_with_before(doc, para, ctx, &mut blocks);
+    out.push_str(&before);
     let body = body.trim_end();
     if !body.is_empty() {
         ctx.used_para_shapes.insert(para.para_shape.0);
@@ -394,19 +428,28 @@ fn render_control(
 ) {
     match control {
         Control::SectionDef(_) => {}
-        Control::Picture(pic) => match doc.resolve_bin(&pic.bin_ref) {
-            // Self-contained: embeds image bytes as a data URI. Keeps alt as "image".
-            Some(data) => {
-                let (_, mime) = crate::image::image_kind(data);
-                body.push_str("<img alt=\"image\" src=\"data:");
-                body.push_str(mime);
-                body.push_str(";base64,");
-                body.push_str(&crate::base64::encode(data));
-                body.push_str("\"/>");
+        Control::Picture(pic) => {
+            ctx.before
+                .push_str(&caption_paragraphs(pic.caption.as_ref(), true));
+            out.push_str(&caption_paragraphs(pic.caption.as_ref(), false));
+            match doc.resolve_bin(&pic.bin_ref) {
+                // Self-contained: embeds image bytes as a data URI. Keeps alt as "image".
+                Some(data) => {
+                    let (_, mime) = crate::image::image_kind(data);
+                    body.push_str("<img alt=\"image\" src=\"data:");
+                    body.push_str(mime);
+                    body.push_str(";base64,");
+                    body.push_str(&crate::base64::encode(data));
+                    body.push_str("\"/>");
+                }
+                None => body.push_str("<img alt=\"image\"/>"),
             }
-            None => body.push_str("<img alt=\"image\"/>"),
-        },
-        Control::Table(table) => render_table(doc, table, ctx, out),
+        }
+        Control::Table(table) => {
+            out.push_str(&caption_paragraphs(table.caption.as_ref(), true));
+            render_table(doc, table, ctx, out);
+            out.push_str(&caption_paragraphs(table.caption.as_ref(), false));
+        }
         Control::Generic(g) => {
             // Footnote/endnote → in-text `<sup>` anchor marker + definition at document end
             // (replaces absorbing into the body inline, GH-3).
@@ -430,6 +473,13 @@ fn render_control(
             }
             if code == ctrl_char::HEADER_FOOTER || code == ctrl_char::HIDDEN_COMMENT {
                 return;
+            }
+            // A captioned object (an equation, a drawing) writes its caption as paragraphs on
+            // the stored side.
+            if !hwp_model::memo::is_memo_anchor(g) {
+                ctx.before
+                    .push_str(&caption_paragraphs(g.caption.as_ref(), true));
+                out.push_str(&caption_paragraphs(g.caption.as_ref(), false));
             }
             for list in &g.paragraph_lists {
                 for p in &list.paragraphs {
@@ -505,8 +555,8 @@ fn render_cell(doc: &Document, cell: &Cell, ctx: &mut Ctx) -> String {
     let mut content = String::new();
     for p in &cell.paragraphs {
         let mut blocks = String::new();
-        let inline = render_inline(doc, p, ctx, &mut blocks);
-        for fragment in [inline, blocks] {
+        let (before, inline) = render_inline_with_before(doc, p, ctx, &mut blocks);
+        for fragment in [before, inline, blocks] {
             let fragment = fragment.trim();
             if fragment.is_empty() {
                 continue;
@@ -529,8 +579,8 @@ fn note_text(doc: &Document, g: &hwp_model::GenericControl, ctx: &mut Ctx) -> St
     for list in &g.paragraph_lists {
         for p in &list.paragraphs {
             let mut blocks = String::new();
-            let inline = render_inline(doc, p, ctx, &mut blocks);
-            for fragment in [inline, blocks] {
+            let (before, inline) = render_inline_with_before(doc, p, ctx, &mut blocks);
+            for fragment in [before, inline, blocks] {
                 let fragment = fragment.trim();
                 if !fragment.is_empty() {
                     parts.push(fragment.to_string());

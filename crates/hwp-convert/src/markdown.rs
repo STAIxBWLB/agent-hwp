@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 
 use hwp_model::list::ListState;
 use hwp_model::{
-    Cell, CharShape, Control, Document, Equation, GenericControl, HwpChar, Paragraph, Table,
-    TextOptions, ctrl_char,
+    Caption, Cell, CharShape, Control, Document, Equation, GenericControl, HwpChar, Paragraph,
+    Table, TextOptions, ctrl_char,
 };
 
 use crate::segment::{
@@ -137,6 +137,8 @@ pub(crate) fn emit_markdown(
         path: SegmentPath::default(),
         ctrl_index: 0,
         ctrl_style: SegmentStyle::default(),
+        before: Vec::new(),
+        after: Vec::new(),
     };
 
     let mut out = Body::default();
@@ -480,6 +482,11 @@ struct Ctx<'a> {
     /// The two style levels at that control's character position, computed by the walk that has
     /// the containing paragraph in hand.
     ctrl_style: SegmentStyle,
+    /// Caption blocks that go before the paragraph being rendered: a Top or Left caption of an
+    /// inline picture, equation or drawing (#829). [`render_fragments`] puts them first.
+    before: Vec<Body>,
+    /// Bottom or Right caption blocks of those inline objects, put after the paragraph.
+    after: Vec<Body>,
 }
 
 impl Ctx<'_> {
@@ -1266,6 +1273,21 @@ fn list_head(doc: &Document, para: &Paragraph) -> Option<(u8, u8, u16)> {
 
 /// Renders paragraph content as inline/block fragments in document order.
 fn render_fragments(doc: &Document, para: &Paragraph, ctx: &mut Ctx) -> Vec<Fragment> {
+    let outer = (
+        std::mem::take(&mut ctx.before),
+        std::mem::take(&mut ctx.after),
+    );
+    let mut fragments = render_paragraph_fragments(doc, para, ctx);
+    let before = std::mem::replace(&mut ctx.before, outer.0);
+    let after = std::mem::replace(&mut ctx.after, outer.1);
+    if !before.is_empty() {
+        fragments.splice(0..0, before.into_iter().map(Fragment::Block));
+    }
+    fragments.extend(after.into_iter().map(Fragment::Block));
+    fragments
+}
+
+fn render_paragraph_fragments(doc: &Document, para: &Paragraph, ctx: &mut Ctx) -> Vec<Fragment> {
     let mut fragments = Vec::new();
     let mut body = Body::default();
     let mut wchar_pos = 0u32;
@@ -1597,6 +1619,73 @@ fn md_link_dest(url: &str) -> String {
     }
 }
 
+/// The block for `caption` when it sits on the `before` side of its object (#829): one
+/// paragraph per caption line, the caption number as `hwp cat` shows it. It carries no
+/// segments, so the envelope and existing segment ids are unchanged.
+fn caption_block(caption: Option<&Caption>, before: bool, ctx: &Ctx) -> Option<Body> {
+    let caption = caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)?;
+    let opts = TextOptions {
+        include_header_footer: ctx.include_header_footer,
+        include_hidden: ctx.include_hidden,
+    };
+    let lines = hwp_model::text::caption_lines(caption, &opts);
+    if lines.is_empty() {
+        return None;
+    }
+    let s = if ctx.html_mode {
+        lines
+            .iter()
+            .map(|line| {
+                let mut p = String::from("<p>");
+                for c in line.chars() {
+                    push_html_escaped(&mut p, c);
+                }
+                p.push_str("</p>");
+                p
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        lines.join("\n\n")
+    };
+    Some(Body {
+        s,
+        ..Default::default()
+    })
+}
+
+/// Queues the caption blocks of an inline object (a picture, an equation, a drawing): a Top or
+/// Left caption goes before its paragraph, a Bottom or Right one after it.
+fn queue_captions(caption: Option<&Caption>, ctx: &mut Ctx) {
+    if let Some(block) = caption_block(caption, true, ctx) {
+        ctx.before.push(block);
+    }
+    if let Some(block) = caption_block(caption, false, ctx) {
+        ctx.after.push(block);
+    }
+}
+
+/// Pushes the caption block of `caption` on the `before` side, if it has one there.
+#[allow(clippy::too_many_arguments)]
+fn push_caption(
+    caption: Option<&Caption>,
+    before: bool,
+    ctx: &Ctx,
+    body: &mut Body,
+    marks: &mut Marks,
+    fragments: &mut Vec<Fragment>,
+    span: Span,
+) {
+    if let Some(block) = caption_block(caption, before, ctx) {
+        push_block(body, marks, ctx.html_mode, fragments, block, span);
+    }
+}
+
+/// Whether a caption on this object writes a caption block.
+fn has_caption_lines(caption: Option<&Caption>) -> bool {
+    caption.is_some_and(|c| !hwp_model::text::caption_lines(c, &TextOptions::default()).is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_control(
     doc: &Document,
@@ -1611,6 +1700,7 @@ fn render_control(
     match control {
         Control::SectionDef(_) => {}
         Control::Picture(pic) => {
+            queue_captions(pic.caption.as_ref(), ctx);
             let start = body.s.len();
             let data = doc.resolve_bin(&pic.bin_ref);
             match data {
@@ -1647,6 +1737,15 @@ fn render_control(
             }
         }
         Control::Table(table) => {
+            push_caption(
+                table.caption.as_ref(),
+                true,
+                ctx,
+                body,
+                marks,
+                fragments,
+                span,
+            );
             let mut block = Body::default();
             let path = child(&ctx.path, ctx.ctrl_index);
             // Capture this control's style **before recursion**: nested controls such as pictures inside
@@ -1679,10 +1778,20 @@ fn render_control(
                 });
             }
             push_block(body, marks, ctx.html_mode, fragments, block, span);
+            push_caption(
+                table.caption.as_ref(),
+                false,
+                ctx,
+                body,
+                marks,
+                fragments,
+                span,
+            );
         }
         Control::Generic(g) => {
             // Equations preserve their original script between dollar delimiters.
             if let Some(eq) = &g.equation {
+                queue_captions(g.caption.as_ref(), ctx);
                 render_equation(eq, ctx, body, marks, fragments, span);
                 return;
             }
@@ -1727,6 +1836,7 @@ fn render_control(
             {
                 return;
             }
+            queue_captions(g.caption.as_ref(), ctx);
             let base = child(&ctx.path, ctx.ctrl_index);
             let saved = std::mem::replace(&mut ctx.path, base.clone());
             let mut seq = 0usize;
@@ -1864,6 +1974,13 @@ fn has_block_content(table: &Table, ctx: &Ctx) -> bool {
 fn paragraph_has_block(para: &Paragraph, ctx: &Ctx) -> bool {
     para.controls.iter().any(|control| match control {
         Control::Table(_) => true,
+        // A caption is its own block (#829).
+        Control::Picture(pic) => has_caption_lines(pic.caption.as_ref()),
+        Control::Generic(g)
+            if has_caption_lines(g.caption.as_ref()) && !hwp_model::memo::is_memo_anchor(g) =>
+        {
+            true
+        }
         Control::Generic(g) => {
             let excluded = ((g.ctrl_id == *b"head" || g.ctrl_id == *b"foot")
                 && !ctx.include_header_footer)

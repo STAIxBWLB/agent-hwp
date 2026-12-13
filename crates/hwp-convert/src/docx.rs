@@ -25,6 +25,7 @@ pub fn to_docx(doc: &Document) -> std::io::Result<Vec<u8>> {
         endnotes: Vec::new(),
         foot_n: 0,
         end_n: 0,
+        before: String::new(),
     };
     for (i, section) in doc.sections.iter().enumerate() {
         if i > 0 {
@@ -112,6 +113,30 @@ struct Builder<'d> {
     endnotes: Vec<(u32, String)>,
     foot_n: u32,
     end_n: u32,
+    /// Caption paragraphs that go before the paragraph being built: a Top or Left caption
+    /// of an inline picture or equation (#829). Each paragraph-level caller takes them.
+    before: String,
+}
+
+/// Caption paragraphs on the `before` side of their object (#829), one per caption line, the
+/// caption number as `hwp cat` shows it.
+fn caption_paragraphs(caption: Option<&hwp_model::Caption>, before: bool) -> String {
+    let Some(caption) =
+        caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)
+    else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for line in hwp_model::text::caption_lines(caption, &hwp_model::TextOptions::default()) {
+        out.push_str(
+            "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/></w:pPr><w:r><w:t xml:space=\"preserve\">",
+        );
+        for c in line.chars() {
+            push_escaped(&mut out, c);
+        }
+        out.push_str("</w:t></w:r></w:p>");
+    }
+    out
 }
 
 impl Builder<'_> {
@@ -122,7 +147,10 @@ impl Builder<'_> {
     fn paragraph(&mut self, para: &Paragraph) {
         let mut inline = String::new();
         let mut blocks = String::new();
+        let outer = std::mem::take(&mut self.before);
         self.inline(para, &mut inline, &mut blocks);
+        let before = std::mem::replace(&mut self.before, outer);
+        self.body.push_str(&before);
         if inline.is_empty() && blocks.is_empty() {
             return;
         }
@@ -341,6 +369,9 @@ impl Builder<'_> {
         match control {
             Control::SectionDef(_) => {}
             Control::Picture(pic) => {
+                self.before
+                    .push_str(&caption_paragraphs(pic.caption.as_ref(), true));
+                blocks.push_str(&caption_paragraphs(pic.caption.as_ref(), false));
                 if let Some(data) = self.doc.resolve_bin(&pic.bin_ref) {
                     let idx = self.images.len();
                     let (ext, _) = crate::image::image_kind(data);
@@ -369,7 +400,11 @@ impl Builder<'_> {
                     ));
                 }
             }
-            Control::Table(table) => self.table(table, blocks),
+            Control::Table(table) => {
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), true));
+                self.table(table, blocks);
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), false));
+            }
             Control::Generic(g) => {
                 // Footnote/endnote → footnotes.xml/endnotes.xml + reference run.
                 if code == ctrl_char::FOOTNOTE_ENDNOTE && matches!(&g.ctrl_id, b"fn  " | b"en  ") {
@@ -378,7 +413,10 @@ impl Builder<'_> {
                         for p in &list.paragraphs {
                             let mut inl = String::new();
                             let mut blk = String::new();
+                            let outer = std::mem::take(&mut self.before);
                             self.inline(p, &mut inl, &mut blk);
+                            let before = std::mem::replace(&mut self.before, outer);
+                            note_body.push_str(&before);
                             let inl = inl.trim();
                             if !inl.is_empty() {
                                 note_body.push_str(&format!(
@@ -407,6 +445,16 @@ impl Builder<'_> {
                         ));
                     }
                     return;
+                }
+                // A captioned object writes its caption as paragraphs on the stored side.
+                if !crate::field::is_field_ctrl_id(&g.ctrl_id)
+                    && !hwp_model::memo::is_memo_anchor(g)
+                    && code != ctrl_char::HEADER_FOOTER
+                    && code != ctrl_char::HIDDEN_COMMENT
+                {
+                    self.before
+                        .push_str(&caption_paragraphs(g.caption.as_ref(), true));
+                    blocks.push_str(&caption_paragraphs(g.caption.as_ref(), false));
                 }
                 // Equation → the script source as a run (v1 fallback).
                 if let Some(eq) = &g.equation {
@@ -527,7 +575,13 @@ impl Builder<'_> {
                 for p in &cell.paragraphs {
                     let mut inl = String::new();
                     let mut blk = String::new();
+                    let outer = std::mem::take(&mut self.before);
                     self.inline(p, &mut inl, &mut blk);
+                    let before = std::mem::replace(&mut self.before, outer);
+                    if !before.is_empty() {
+                        blocks.push_str(&before);
+                        ends_with_p = true;
+                    }
                     if !inl.trim().is_empty() {
                         blocks.push_str("<w:p>");
                         blocks.push_str(&self.ppr(p));
@@ -859,7 +913,9 @@ fn styles_xml(doc: &Document) -> String {
          <w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\
          <w:rPr><w:sz w:val=\"18\"/></w:rPr></w:style>\
          <w:style w:type=\"character\" w:styleId=\"FootnoteReference\">\
-         <w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>",
+         <w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\
+         <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/></w:style>",
     );
     out.push_str("</w:styles>");
     out
