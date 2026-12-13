@@ -106,6 +106,7 @@ fn attach(para: &mut Paragraph, code: u16, ctrl_id: [u8; 4], control: Control) {
 
 fn table_of(text: &str) -> Control {
     Control::Table(Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,

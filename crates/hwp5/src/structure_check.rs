@@ -317,8 +317,14 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
                     }
                     Control::Generic(generic) => {
                         if let Some(caption) = &generic.caption {
-                            check_caption(&generic.data, caption, "개체", &location, out);
-                            path.push(format!("문단 {index} 개체 캡션"));
+                            // The reader keeps an equation caption here since #831.
+                            let kind = if generic.ctrl_id == *b"eqed" {
+                                "수식"
+                            } else {
+                                "개체"
+                            };
+                            check_caption(&generic.data, caption, kind, &location, out);
+                            path.push(format!("문단 {index} {kind} 캡션"));
                             visit(&caption.paragraphs, section, path, out);
                             path.pop();
                         } else if generic.ctrl_id == *b"eqed" && !generic.paragraph_lists.is_empty()

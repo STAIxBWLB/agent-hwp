@@ -5842,6 +5842,20 @@ fn canonical_document(
             paragraph.char_shape_runs = projected;
         }
         for control in &mut paragraph.controls {
+            // An object id field is writer identity, like the paragraph instance id: a writer
+            // mints one for an object that has none (#831), so it is not semantic.
+            match control {
+                // A table's field is cleared below, after its HWP common data is projected
+                // from it.
+                hwp_model::Control::Table(_) => {}
+                hwp_model::Control::Picture(picture) => picture.instance_id = None,
+                hwp_model::Control::Generic(generic) => {
+                    if let Some(equation) = &mut generic.equation {
+                        equation.instance_id = None;
+                    }
+                }
+                hwp_model::Control::SectionDef(_) => {}
+            }
             if matches!(target, Some(SemanticTarget::Hwp)) {
                 // emit_caption_records writes a full paragraph list, including nested tables.
                 // Apply the same native projection to every caption exactly once.
@@ -5882,6 +5896,7 @@ fn canonical_document(
                         }
                         table.common_data = hwp5::write::synthesized_table_common_data(table);
                     }
+                    table.instance_id = None;
                     if matches!(target, Some(SemanticTarget::Hwpx))
                         && table.common_data.is_empty()
                         && table.placement.is_none()
@@ -6538,6 +6553,14 @@ fn canonical_document(
                 shape.line_spacing_type = 0;
             }
         }
+    }
+    if matches!(target, Some(SemanticTarget::Hwp)) {
+        // The writer assigns collision-free IDs to synthesized tables before emitting their
+        // common data. Apply the same projection to the expected side so verification compares
+        // the exact IDs that the output will contain.
+        let mut id_report = hwp_model::WriteReport::new();
+        hwp5::write::prepare_object_instance_ids(&mut canonical, &mut id_report)
+            .expect("writer object IDs must be preparable for semantic projection");
     }
     let mut generated_charts = std::collections::BTreeSet::new();
     for section in &mut canonical.sections {
@@ -7588,6 +7611,7 @@ mod tests {
                     hwp_model::Control::Table(owner)
                 }
                 "picture" => hwp_model::Control::Picture(hwp_model::Picture {
+                    instance_id: None,
                     common_data: Vec::new(),
                     width: hwp_model::HwpUnit(1200),
                     height: hwp_model::HwpUnit(600),
@@ -7626,6 +7650,9 @@ mod tests {
             };
             base.sections[0].paragraphs[0].controls.push(owner);
             let mut materialized = base.clone();
+            let mut id_report = hwp_model::WriteReport::new();
+            hwp5::write::prepare_object_instance_ids(&mut materialized, &mut id_report)
+                .expect("writer object IDs must be preparable for semantic projection");
             let inner = inner_table(&mut materialized);
             inner.common_data = hwp5::write::synthesized_table_common_data(inner);
             inner.table_tail = vec![0, 0];
@@ -8767,6 +8794,7 @@ mod tests {
             duplicated.sections[0].paragraphs[0]
                 .controls
                 .push(hwp_model::Control::Picture(hwp_model::Picture {
+                    instance_id: None,
                     common_data: Vec::new(),
                     width: hwp_model::HwpUnit(100),
                     height: hwp_model::HwpUnit(100),

@@ -174,7 +174,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// Field command data without ctrl_id: attributes(4), extra(1), length(2), WCHAR[length], ...
-fn field_command(data: &[u8]) -> Option<String> {
+pub(crate) fn field_command(data: &[u8]) -> Option<String> {
     let len = usize::from(u16::from_le_bytes([*data.get(5)?, *data.get(6)?]));
     let bytes = data.get(7..7 + len * 2)?;
     let units: Vec<u16> = bytes
@@ -800,6 +800,7 @@ mod tests {
 
     fn one_cell_table(para: Paragraph) -> Control {
         Control::Table(Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

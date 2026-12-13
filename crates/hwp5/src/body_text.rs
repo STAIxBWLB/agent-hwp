@@ -472,6 +472,7 @@ fn parse_picture_gso(
     let (caption, extras) = take_gso_caption(children, warnings);
 
     Ok(hwp_model::Picture {
+        instance_id: None,
         common_data: common.to_vec(),
         width,
         height,
@@ -630,6 +631,7 @@ fn parse_page_def(data: &[u8]) -> Result<PageDef> {
 
 fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec<String>) -> Table {
     let mut table = Table {
+        instance_id: None,
         common_data,
         placement: None,
         attr: 0,
@@ -882,7 +884,8 @@ pub(crate) fn parse_generic(
     };
     // A direct GSO LIST_HEADER is a caption (table 71, pyhwp
     // GShapeObjectCaption). Keep its range out of ordinary text-box lists.
-    let (caption, caption_range) = if &ctrl_id == b"gso " {
+    // An equation's direct LIST_HEADER is its caption the same way (genuine eqed, #831).
+    let (caption, caption_range) = if &ctrl_id == b"gso " || &ctrl_id == b"eqed" {
         parse_direct_gso_caption(children, warnings)
     } else {
         (None, None)

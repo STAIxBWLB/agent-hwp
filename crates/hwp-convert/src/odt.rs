@@ -682,6 +682,7 @@ mod tests {
     fn table_of(rows: u16, cols: u16, cells: Vec<hwp_model::Cell>) -> hwp_model::Table {
         use hwp_model::BorderFillId;
         hwp_model::Table {
+            instance_id: None,
             common_data: vec![],
             placement: None,
             attr: 0,

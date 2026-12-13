@@ -802,6 +802,7 @@ impl Parser<'_> {
             });
         }
         let table = Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -984,6 +985,7 @@ impl Parser<'_> {
         let ctx = self.ctx();
         let idx = ctx.controls.len() as u32;
         ctx.controls.push(Control::Picture(Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(w.max(1)),
             height: HwpUnit(h.max(1)),

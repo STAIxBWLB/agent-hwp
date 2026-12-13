@@ -17,6 +17,7 @@ const BOX_W: i32 = 30_000;
 /// drawn width measures the line box.
 fn marker_table(fill: BorderFillId, width: i32) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: width < BOX_W,

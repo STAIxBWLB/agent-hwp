@@ -49,6 +49,7 @@ fn front(vert: (u8, u8), horz: (u8, u8)) -> Picture {
 
 fn picture(p: GsoPlacement) -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(SIZE),
         height: HwpUnit(SIZE),
@@ -457,6 +458,7 @@ fn f1_the_next_paragraph_ignores_a_b20_picture() {
 
 fn table(height: i32) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: true,

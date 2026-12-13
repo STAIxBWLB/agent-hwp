@@ -10,6 +10,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Cross-reference fields (HWP 5.0 `%xrf`, HWPX `CROSSREF`), equation numbers (auto number kind
+  5, `EQUATION`) and equation captions survive HWP 5.0 <-> HWPX conversion (#831). Tables,
+  pictures and equations keep the object id a reference names, so HWPX -> HWPX now keeps those ids
+  too. Duplicate source ids are made distinct. During conversion, missing or shared references
+  stay as written and missing targets are reported. During merge, a missing or shared reference
+  gets a fresh unused id when its original id would bind to an object already in the result;
+  supported table, picture and equation references follow remapped objects. Merge, table cloning,
+  and both writers reserve source reference targets when they allocate a fresh object id, so a new
+  object cannot give an unresolved reference an unintended target.
+
 **Fixed**
 
 - `ahwp convert` to docx, odt, md and html, and `ahwp cat --format markdown`, now write figure,
@@ -19,9 +31,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   captioned picture or equation exports to Markdown as an HTML table, so the caption stays in
   its cell. Captions inside footnotes and endnotes stay in the note. Captions are written as
   plain text, without their character formatting. An equation caption shows its number (auto
-  number kind 5) too; equation captions read from HWP and HWPX files appear once the reader
-  change for #831 is in, until then only documents whose model already holds the caption show
-  it.
+  number kind 5) too; equation captions read from HWP 5.0 and HWPX files appear once in the
+  exported document (#831).
 
 ## [2.7.0]
 

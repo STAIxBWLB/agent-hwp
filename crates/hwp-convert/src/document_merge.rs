@@ -49,7 +49,7 @@
 //! non-primary input's dropped singular package-passthrough fields and
 //! superseded metadata are recorded as typed [`MergeLoss`] events (D-14).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hwp_model::{BinRef, BinStream, Control, Document, LANG_COUNT, Paragraph, Section, SectionDef};
 
@@ -102,6 +102,67 @@ pub struct MergeOutcome {
     pub general_path_used: bool,
     /// Typed preservation losses and non-target changes recorded while merging.
     pub losses: Vec<MergeLoss>,
+}
+
+/// Visits every control emitted from paragraph content, including memo bodies, cells and
+/// captions. `memo::nested_paragraph_lists` intentionally omits a memo anchor's own body lists.
+fn visit_controls(paragraphs: &[Paragraph], visit: &mut impl FnMut(&Control)) {
+    for paragraph in paragraphs {
+        for control in &paragraph.controls {
+            visit(control);
+            match control {
+                Control::Table(table) => {
+                    if let Some(caption) = &table.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                    for cell in &table.cells {
+                        visit_controls(&cell.paragraphs, visit);
+                    }
+                }
+                Control::Picture(picture) => {
+                    if let Some(caption) = &picture.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                }
+                Control::Generic(generic) => {
+                    for list in &generic.paragraph_lists {
+                        visit_controls(&list.paragraphs, visit);
+                    }
+                    if let Some(caption) = &generic.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                }
+                Control::SectionDef(_) => {}
+            }
+        }
+    }
+}
+
+fn object_id_counts(sections: &[Section]) -> BTreeMap<u32, usize> {
+    let mut counts = BTreeMap::new();
+    for section in sections {
+        visit_controls(&section.paragraphs, &mut |control| {
+            if let Some(id) = hwp_model::object_instance_id(control) {
+                *counts.entry(id).or_default() += 1;
+            }
+        });
+    }
+    counts
+}
+
+fn cross_reference_ids(sections: &[Section]) -> BTreeSet<u32> {
+    let mut ids = BTreeSet::new();
+    for section in sections {
+        visit_controls(&section.paragraphs, &mut |control| {
+            if let Control::Generic(generic) = control
+                && let Some(reference) = hwp_model::cross_ref::cross_reference(generic)
+                && reference.owpml_ref_type().is_some()
+            {
+                ids.insert(reference.object_id);
+            }
+        });
+    }
+    ids
 }
 
 /// The eight singular package-passthrough fields on [`Document`] that only the
@@ -180,6 +241,10 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
     let mut next_z_order = crate::edit::doc_max_table_z_order(&target)
         .checked_add(1)
         .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
+    let mut source_object_ids = BTreeSet::new();
+    for input in inputs {
+        source_object_ids.extend(hwp_model::used_object_ids(input));
+    }
 
     for (i, input) in rest.iter().enumerate() {
         let input_index = i + 1;
@@ -216,11 +281,41 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             });
         }
 
+        let input_object_counts = object_id_counts(&target.sections[sections_before..]);
+        let unresolved_references = cross_reference_ids(&target.sections[sections_before..])
+            .into_iter()
+            .filter(|id| input_object_counts.get(id).copied().unwrap_or(0) != 1)
+            .collect::<BTreeSet<_>>();
+        let mut renamed = RenamedObjectIds::default();
         let renumbered = renumber_gso_objects(
             &mut target.sections[sections_before..],
             &mut next_object_id,
             &mut next_z_order,
+            &mut renamed,
         )?;
+        // A missing or ambiguous source reference must not acquire a meaning from an object
+        // already present in the merged document. Keep it unresolved under a fresh id; the
+        // writer's existing missing-target warning reports it when the document is saved.
+        let merged_object_counts = object_id_counts(&target.sections);
+        let mut reserved_ids = source_object_ids.clone();
+        reserved_ids.extend(merged_object_counts.keys().copied());
+        reserved_ids.extend(renamed.unique.values().copied());
+        for old_id in unresolved_references {
+            if !merged_object_counts.contains_key(&old_id) {
+                continue;
+            }
+            let fresh_id = loop {
+                let candidate = next_object_id.take()?;
+                if reserved_ids.insert(candidate) {
+                    break candidate;
+                }
+            };
+            renamed.unique.insert(old_id, fresh_id);
+        }
+        // This input's cross-references follow its renumbered objects (#831).
+        for section in &mut target.sections[sections_before..] {
+            crate::field::retarget_cross_references(&mut section.paragraphs, &renamed.unique);
+        }
         if renumbered > 0 {
             losses.push(MergeLoss::GsoObjectIdRenumbered { count: renumbered });
         }
@@ -1190,14 +1285,33 @@ fn renumber_gso_objects(
     sections: &mut [Section],
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
+    renamed: &mut RenamedObjectIds,
 ) -> Result<usize, String> {
     let mut count = 0usize;
     for section in sections {
         for para in &mut section.paragraphs {
-            renumber_gso_objects_in_para(para, next_id, next_z, &mut count)?;
+            renumber_gso_objects_in_para(para, next_id, next_z, &mut count, renamed)?;
         }
     }
     Ok(count)
+}
+
+/// The remapping for one input. An old id seen more than once is ambiguous, so no reference
+/// to it can be retargeted to an arbitrary object.
+#[derive(Default)]
+struct RenamedObjectIds {
+    unique: std::collections::BTreeMap<u32, u32>,
+    seen: std::collections::BTreeSet<u32>,
+}
+
+impl RenamedObjectIds {
+    fn record(&mut self, old: u32, new: u32) {
+        if !self.seen.insert(old) {
+            self.unique.remove(&old);
+        } else if old != new {
+            self.unique.insert(old, new);
+        }
+    }
 }
 
 fn renumber_gso_objects_in_para(
@@ -1205,25 +1319,51 @@ fn renumber_gso_objects_in_para(
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
+    renamed: &mut RenamedObjectIds,
 ) -> Result<(), String> {
     for control in &mut para.controls {
         match control {
-            Control::Table(t) => renumber_table_object_id(t, next_id, next_z, count)?,
+            Control::Table(t) => renumber_table_object_id(t, next_id, next_z, count, renamed)?,
             Control::Picture(pic) => {
+                let old = hwp_model::picture_instance_id(pic);
                 if pic.common_data.len() >= 36 {
                     next_id.assign_picture(pic)?;
                     *count += 1;
+                } else if pic.instance_id.is_some() {
+                    // A kept HWPX id (#831) could collide with an earlier input's.
+                    pic.instance_id = Some(next_id.take()?);
+                    *count += 1;
+                }
+                if let (Some(old), Some(new)) = (old, hwp_model::picture_instance_id(pic)) {
+                    renamed.record(old, new);
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
-                        renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
                     }
                 }
             }
             Control::Generic(g) => {
+                // An equation keeps no id shared with an earlier input either (#831).
+                if let Some(old) = hwp_model::equation_instance_id(g) {
+                    let id = next_id.take()?;
+                    if !hwp_model::set_equation_instance_id(g, id) {
+                        return Err(
+                            "수식 개체 id를 안전하게 바꿀 수 없어 병합을 중단했습니다. 원본 문서를 확인한 뒤 다시 시도하세요"
+                                .to_string(),
+                        );
+                    }
+                    renamed.record(old, id);
+                    *count += 1;
+                }
                 for list in &mut g.paragraph_lists {
                     for p in &mut list.paragraphs {
-                        renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
+                    }
+                }
+                if let Some(cap) = &mut g.caption {
+                    for p in &mut cap.paragraphs {
+                        renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
                     }
                 }
             }
@@ -1238,30 +1378,47 @@ fn renumber_table_object_id(
     next_id: &mut crate::object_id_alloc::ObjectIdAllocator<'_>,
     next_z: &mut i32,
     count: &mut usize,
+    renamed: &mut RenamedObjectIds,
 ) -> Result<(), String> {
+    let old = hwp_model::table_instance_id(table);
     if table.common_data.len() >= 36 {
         let id = next_id.take()?;
         table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         *count += 1;
-    } else if table.common_data.is_empty()
-        && let Some(pl) = &mut table.placement
-    {
-        pl.z_order = *next_z;
-        *next_z = next_z
-            .checked_add(1)
-            .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
-        *count += 1;
+    } else if table.common_data.is_empty() {
+        // A kept HWPX id (#831) is renumbered like a native one.
+        let kept = table.instance_id.is_some();
+        if table.instance_id.is_some() {
+            let id = next_id.take()?;
+            table.instance_id = Some(id);
+        }
+        let bumped = if let Some(pl) = &mut table.placement {
+            pl.z_order = *next_z;
+            *next_z = next_z
+                .checked_add(1)
+                .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
+            true
+        } else {
+            false
+        };
+        if kept || bumped {
+            *count += 1;
+        }
+    }
+    if let Some(old) = old {
+        let new = hwp_model::table_instance_id(table).unwrap_or(old);
+        renamed.record(old, new);
     }
     // A truncated non-empty `common_data` (<36 B) has no writable id field:
     // the object keeps its identity — no id consumed, not counted (#172).
     if let Some(cap) = &mut table.caption {
         for p in &mut cap.paragraphs {
-            renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+            renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
         }
     }
     for cell in &mut table.cells {
         for p in &mut cell.paragraphs {
-            renumber_gso_objects_in_para(p, next_id, next_z, count)?;
+            renumber_gso_objects_in_para(p, next_id, next_z, count, renamed)?;
         }
     }
     Ok(())
@@ -2210,6 +2367,7 @@ mod tests {
 
     fn sample_picture(bin_name: &str) -> hwp_model::Picture {
         hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),
@@ -2609,6 +2767,7 @@ mod tests {
         let mut common_data = vec![0u8; 44];
         common_data[32..36].copy_from_slice(&id.to_le_bytes());
         Control::Table(hwp_model::Table {
+            instance_id: None,
             common_data,
             placement: None,
             attr: 0,
@@ -2751,6 +2910,7 @@ mod tests {
 
     fn with_placement_table(doc: &mut Document, z_order: i32) {
         let table = Control::Table(hwp_model::Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
                 z_order,
@@ -3101,6 +3261,47 @@ mod tests {
         u32::from_le_bytes(g.data[range].try_into().unwrap())
     }
 
+    fn cross_reference_control(object_id: u32) -> Control {
+        cross_reference_control_with_kind(object_id, 0)
+    }
+
+    fn cross_reference_control_with_kind(object_id: u32, kind: u32) -> Control {
+        let mut control = field_control(0, "cross-reference");
+        let Control::Generic(g) = &mut control else {
+            unreachable!()
+        };
+        g.ctrl_id = *b"%xrf";
+        g.data =
+            crate::field::make_field_command_data(b"%xrf", &format!("?#{object_id};{kind};1;0;0;"));
+        g.raw_children.clear();
+        control
+    }
+
+    fn memo_anchor_with(paragraphs: Vec<Paragraph>) -> Control {
+        let mut control = field_control(0, "memo");
+        let Control::Generic(g) = &mut control else {
+            unreachable!()
+        };
+        g.ctrl_id = *b"%unk";
+        let command = hwp_model::memo::build_memo_command(1, None, "author");
+        g.data = crate::field::make_field_command_data(b"%unk", &command);
+        g.raw_children.clear();
+        g.paragraph_lists = vec![hwp_model::ParagraphList {
+            header_data: Vec::new(),
+            paragraphs,
+        }];
+        control
+    }
+
+    fn cross_reference_target(control: &Control) -> u32 {
+        let Control::Generic(g) = control else {
+            panic!("cross-reference control expected")
+        };
+        hwp_model::cross_ref::cross_reference(g)
+            .expect("cross-reference command")
+            .object_id
+    }
+
     fn placement_z(control: &Control) -> i32 {
         let Control::Table(t) = control else {
             panic!("table expected")
@@ -3143,6 +3344,302 @@ mod tests {
         }
         let unique: std::collections::BTreeSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), 3, "inserted tables share an id: {ids:x?}");
+    }
+
+    #[test]
+    fn merge_does_not_retarget_an_ambiguous_source_object_id() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(10));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(77),
+                table_with_common_id(77),
+                cross_reference_control(77),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let table_ids = controls[..2]
+            .iter()
+            .map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+        assert_ne!(
+            table_ids[0], table_ids[1],
+            "merged objects need distinct ids"
+        );
+        assert_eq!(
+            cross_reference_target(&controls[2]),
+            77,
+            "a duplicated source id is ambiguous and must not be mapped to either object"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_a_dangling_reference_unresolved_when_its_id_is_held_by_the_primary() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(77));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(88),
+                table_with_common_id(88),
+                cross_reference_control(77),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let primary_id = merged.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(hwp_model::object_instance_id)
+            .expect("primary table id");
+        let later = &merged.sections[1].paragraphs[0].controls;
+        let reference_id = cross_reference_target(&later[2]);
+        let later_object_ids = later[..2]
+            .iter()
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_ne!(
+            reference_id, primary_id,
+            "the later input's dangling reference must not bind to the primary's object"
+        );
+        assert!(
+            !later_object_ids.contains(&reference_id),
+            "the unresolved reference must not bind to either reminted source object"
+        );
+    }
+
+    #[test]
+    fn merge_fresh_object_id_skips_a_source_cross_reference_target() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(40));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs[0]
+            .controls
+            .extend([table_with_common_id(100), cross_reference_control(41)]);
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let later_controls = &merged.sections[1].paragraphs[0].controls;
+        let object_id = later_controls
+            .iter()
+            .find_map(hwp_model::object_instance_id)
+            .expect("merged table id");
+        let reference_id = later_controls
+            .iter()
+            .find(|control| {
+                matches!(control, Control::Generic(g) if hwp_model::cross_ref::cross_reference(g).is_some())
+            })
+            .map(cross_reference_target)
+            .expect("cross-reference control");
+
+        assert_ne!(
+            object_id, 41,
+            "merge must skip the ID named by a source reference"
+        );
+        assert_ne!(object_id, reference_id, "the reference stays unresolved");
+        assert_eq!(
+            reference_id, 41,
+            "the unresolved source reference stays put"
+        );
+    }
+
+    #[test]
+    fn merge_primary_dangling_reference_is_not_bound_by_a_renumbered_object() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(77), cross_reference_control(78)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(5)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let target = cross_reference_target(&merged.sections[0].paragraphs[0].controls[1]);
+        let ids = merged
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(target, 78, "the primary's dangling reference stays written");
+        assert!(
+            !ids.contains(&target),
+            "a later input must not bind the primary's dangling reference: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn merge_middle_dangling_reference_is_not_bound_by_a_later_object() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(77)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("middle\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(5), cross_reference_control(79)],
+            ..Default::default()
+        }];
+        let mut third = from_markdown("later\n");
+        third.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(6)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second, third]).unwrap().document;
+        let target = cross_reference_target(&merged.sections[1].paragraphs[0].controls[1]);
+        let ids = merged
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            target, 79,
+            "the middle input's dangling reference stays written"
+        );
+        assert!(
+            !ids.contains(&target),
+            "a later input must not bind the middle input's dangling reference: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn merge_leaves_out_of_scope_reference_kinds_unchanged() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(10)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(77),
+                cross_reference_control_with_kind(10, 3),
+                cross_reference_control_with_kind(77, 3),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let references = controls[1..]
+            .iter()
+            .map(|control| {
+                let Control::Generic(generic) = control else {
+                    panic!("cross-reference field expected")
+                };
+                hwp_model::cross_ref::cross_reference(generic).expect("cross-reference command")
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            references.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert_eq!(
+            references.iter().map(|r| r.object_id).collect::<Vec<_>>(),
+            [10, 77],
+            "out-of-scope reference commands are not classified or retargeted"
+        );
+    }
+
+    #[test]
+    fn merge_updates_common_equation_id_when_equation_ir_is_missing() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(10));
+
+        let mut data = vec![0u8; 36];
+        data[32..36].copy_from_slice(&77u32.to_le_bytes());
+        let equation = Control::Generic(hwp_model::GenericControl {
+            ctrl_id: *b"eqed",
+            data,
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        });
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![equation, cross_reference_control(77)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let equation_id = hwp_model::equation_instance_id(match &controls[0] {
+            Control::Generic(generic) => generic,
+            _ => panic!("equation control"),
+        });
+        assert_ne!(equation_id, Some(77), "merge renumbers the equation");
+        assert_eq!(
+            equation_id,
+            Some(cross_reference_target(&controls[1])),
+            "the reference must follow the ID written into the equation common data"
+        );
+    }
+
+    #[test]
+    fn merge_retargets_cross_references_inside_memo_bodies() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(10));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(77),
+                memo_anchor_with(vec![Paragraph {
+                    controls: vec![cross_reference_control(77)],
+                    ..Default::default()
+                }]),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let table_id = hwp_model::object_instance_id(&controls[0]).expect("merged table id");
+        let Control::Generic(memo) = &controls[1] else {
+            panic!("memo anchor expected")
+        };
+        let body_reference = &memo.paragraph_lists[0].paragraphs[0].controls[0];
+        assert_eq!(
+            cross_reference_target(body_reference),
+            table_id,
+            "memo-body references must follow the remapped object in the same input"
+        );
     }
 
     #[test]
@@ -3227,6 +3724,7 @@ mod tests {
             field_control(0, "in-table-caption"),
         ]));
         let picture = hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),

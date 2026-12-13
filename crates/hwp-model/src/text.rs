@@ -336,6 +336,7 @@ mod tests {
 
     fn table_with_caption(side: CaptionSide) -> Control {
         Control::Table(Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -392,6 +393,7 @@ mod tests {
     #[test]
     fn picture_and_generic_captions_are_included() {
         let picture = Control::Picture(Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(100),

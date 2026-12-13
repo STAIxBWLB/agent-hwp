@@ -2221,6 +2221,7 @@ pub fn add_table(doc: &mut Document, anchor: &str, rows: &[Vec<String>]) -> Resu
         }
     }
     let table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,
@@ -2569,7 +2570,7 @@ fn gso_common_instance_id(common: &[u8]) -> Option<u32> {
 /// A table's object identity as the HWP writer will emit it: the preserved
 /// gso common id, or the id synthesized from the hwpx placement z-order.
 fn table_object_id(t: &hwp_model::Table) -> u32 {
-    gso_common_instance_id(&t.common_data).unwrap_or_else(|| {
+    hwp_model::table_instance_id(t).unwrap_or_else(|| {
         t.placement
             .as_ref()
             .map(|pl| synthesized_table_object_id(pl.z_order))
@@ -2626,7 +2627,7 @@ fn object_ids_in_para(para: &Paragraph, visit: &mut dyn FnMut(u32)) {
                 }
             }
             Control::Picture(pic) => {
-                if let Some(id) = gso_common_instance_id(&pic.common_data) {
+                if let Some(id) = hwp_model::picture_instance_id(pic) {
                     visit(id);
                 }
                 if let Some(cap) = &pic.caption {
@@ -2641,6 +2642,10 @@ fn object_ids_in_para(para: &Paragraph, visit: &mut dyn FnMut(u32)) {
                 if g.ctrl_id == *b"gso "
                     && let Some(id) = gso_common_instance_id(&g.data)
                 {
+                    visit(id);
+                }
+                // An equation's id, kept in its data or its `instance_id` (#831).
+                if let Some(id) = hwp_model::equation_instance_id(g) {
                     visit(id);
                 }
                 for list in &g.paragraph_lists {
@@ -2726,7 +2731,15 @@ fn remap_clone_object_ids(
         if table.common_data.len() >= 36 {
             table.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         }
-    } else if let Some(pl) = &mut table.placement {
+    } else {
+        // A kept HWPX id (#831) must not be duplicated by the copy either.
+        if table.instance_id.is_some() {
+            table.instance_id = Some(next_id.take()?);
+        }
+    }
+    if table.common_data.is_empty()
+        && let Some(pl) = &mut table.placement
+    {
         pl.z_order = *next_z;
         *next_z = next_z
             .checked_add(1)
@@ -2757,6 +2770,9 @@ fn remap_clone_object_ids_in_para(
             Control::Picture(pic) => {
                 if pic.common_data.len() >= 36 {
                     next_id.assign_picture(pic)?;
+                } else if pic.instance_id.is_some() {
+                    // A kept HWPX id (#831) gets a fresh one in the copy.
+                    pic.instance_id = Some(next_id.take()?);
                 }
                 if let Some(cap) = &mut pic.caption {
                     for p in &mut cap.paragraphs {
@@ -3854,6 +3870,45 @@ mod tests {
         assert_eq!(ids[0], 7, "source id untouched");
         ids.sort_unstable();
         assert_eq!(ids, vec![7, 8, 9]);
+    }
+
+    #[test]
+    fn cloned_table_id_skips_a_source_cross_reference_target() {
+        let mut doc = clone_test_doc();
+        with_nth_table(&mut doc, 0, |table| {
+            table.common_data = vec![0u8; 44];
+            table.common_data[32..36].copy_from_slice(&10u32.to_le_bytes());
+        });
+        let target = 11;
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"%xrf",
+                data: crate::field::make_field_command_data(
+                    b"%xrf",
+                    &format!("?#{target};0;1;0;0;"),
+                ),
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+
+        clone_table(&mut doc, 0, "끝", CloneTextMode::Keep).unwrap();
+
+        let tables = all_tables(&doc);
+        assert_eq!(tables.len(), 2);
+        let cloned_id = table_object_id(tables[1]);
+        assert_ne!(
+            cloned_id, target,
+            "a clone must not take the ID named by a source reference"
+        );
     }
 
     #[test]

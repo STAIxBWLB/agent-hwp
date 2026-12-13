@@ -7,8 +7,9 @@
 //! writer would then treat a foreign wrap code as the HWP5 writer's own default and stop
 //! reporting its loss. When the next ID would do that, the counter jumps to
 //! [`JUMP_TARGET`], past both the generated instance IDs and the picture record IDs derived
-//! from them, and from then on skips every ID the source documents already hold. Without
-//! such a change every ID is exactly the one the plain counter gives.
+//! from them, and from then on skips every ID the source documents already hold. Source
+//! cross-reference targets are reserved at construction, even before such a jump. Without a
+//! reference collision or range jump every ID is exactly the one the plain counter gives.
 
 use std::collections::BTreeSet;
 
@@ -27,21 +28,29 @@ pub(crate) struct ObjectIdAllocator<'a> {
     /// The documents whose IDs a jumped counter avoids: merge's original inputs (also the ones
     /// not renumbered yet), or the document a clone goes into, as it was before the insert.
     sources: &'a [Document],
-    /// Collected at the jump. `None` until then, so a run without a jump does no extra work.
-    used: Option<BTreeSet<u32>>,
+    /// Source reference targets are reserved immediately; all source object IDs are added only
+    /// when the counter jumps into the generated range.
+    used: BTreeSet<u32>,
+    source_ids_loaded: bool,
 }
 
 impl<'a> ObjectIdAllocator<'a> {
     pub(crate) fn new(next: u32, sources: &'a [Document]) -> Self {
+        let mut used = BTreeSet::new();
+        for doc in sources {
+            used.extend(hwp_model::referenced_object_ids(doc));
+        }
         Self {
             next,
             sources,
-            used: None,
+            used,
+            source_ids_loaded: false,
         }
     }
 
-    /// The next ID for any object: one counter that only moves forward. After a jump it skips
-    /// IDs the sources hold. Running past `u32::MAX` is the existing overflow error.
+    /// The next ID for any object: one counter that only moves forward. It always skips IDs named
+    /// by source references; after a jump it also skips IDs the source objects hold. Running past
+    /// `u32::MAX` is the existing overflow error.
     pub(crate) fn take(&mut self) -> Result<u32, String> {
         loop {
             let id = self.next;
@@ -49,10 +58,21 @@ impl<'a> ObjectIdAllocator<'a> {
                 .next
                 .checked_add(1)
                 .ok_or_else(|| OVERFLOW.to_string())?;
-            if !self.used.as_ref().is_some_and(|used| used.contains(&id)) {
+            if !self.used.contains(&id) {
                 return Ok(id);
             }
         }
+    }
+
+    fn load_source_ids(&mut self) {
+        if self.source_ids_loaded {
+            return;
+        }
+        for doc in self.sources {
+            self.used.extend(hwp_model::used_object_ids(doc));
+            self.used.extend(crate::edit::doc_object_ids(doc));
+        }
+        self.source_ids_loaded = true;
     }
 
     /// Writes the next ID into a picture's header (`common_data` 32..36, which the caller has
@@ -64,14 +84,7 @@ impl<'a> ObjectIdAllocator<'a> {
         if !passed && hwp_model::is_hwp5_generated_floating_picture_header(picture) {
             // A pass needs an ID in the generated range, so the jump always moves forward.
             self.next = self.next.max(JUMP_TARGET);
-            if self.used.is_none() {
-                let mut used = BTreeSet::new();
-                for doc in self.sources {
-                    used.extend(hwp_model::used_object_ids(doc));
-                    used.extend(crate::edit::doc_object_ids(doc));
-                }
-                self.used = Some(used);
-            }
+            self.load_source_ids();
             let id = self.take()?;
             picture.common_data[32..36].copy_from_slice(&id.to_le_bytes());
         }
@@ -89,6 +102,7 @@ pub(crate) mod tests {
     /// because of the ID.
     pub(crate) fn header_picture(id: u32) -> Picture {
         let mut picture = Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(200),
@@ -174,6 +188,23 @@ pub(crate) mod tests {
         doc
     }
 
+    fn doc_with_memo_reference(target: u32) -> Document {
+        let reference = Control::Generic(generic(
+            *b"%xrf",
+            crate::field::make_field_command_data(b"%xrf", &format!("?#{target};0;1;0;0;")),
+            Vec::new(),
+        ));
+        let memo = Control::Generic(generic(
+            *b"memo",
+            Vec::new(),
+            vec![Paragraph {
+                controls: vec![reference],
+                ..Default::default()
+            }],
+        ));
+        doc_with(vec![memo])
+    }
+
     #[test]
     fn the_test_header_passes_only_inside_the_range() {
         assert!(hwp_model::is_hwp5_generated_floating_picture_header(
@@ -198,7 +229,29 @@ pub(crate) mod tests {
             (id_of(&stamp), id_of(&foreign), a.take().unwrap()),
             (0x3000_0005, 0x3000_0006, 0x3000_0007)
         );
-        assert!(a.used.is_none(), "no jump, no scan");
+        assert!(!a.source_ids_loaded, "no jump, no full object scan");
+    }
+
+    #[test]
+    fn source_reference_targets_in_memo_bodies_are_reserved_before_the_jump() {
+        let target = 10;
+        let source = doc_with_memo_reference(target);
+        assert!(
+            hwp_model::used_object_ids(&source).contains(&target),
+            "the used-ID set includes memo-body cross-reference targets"
+        );
+        let sources = [source];
+        let mut a = ObjectIdAllocator::new(target, &sources);
+        assert_eq!(a.take().unwrap(), target + 1);
+    }
+
+    #[test]
+    fn a_u32_max_reference_does_not_advance_or_overflow_the_counter() {
+        let source = doc_with_memo_reference(u32::MAX);
+        assert!(hwp_model::used_object_ids(&source).contains(&u32::MAX));
+        let sources = [source];
+        let mut a = ObjectIdAllocator::new(10, &sources);
+        assert_eq!(a.take().unwrap(), 10);
     }
 
     #[test]

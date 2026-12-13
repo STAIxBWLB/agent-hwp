@@ -2374,6 +2374,7 @@ mod tests {
     fn an_insert_at_a_closed_spans_first_index_pushes_that_span_right() {
         let para = Paragraph::default();
         let table = hwp_model::control::Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

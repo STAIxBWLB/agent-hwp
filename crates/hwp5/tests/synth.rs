@@ -1157,6 +1157,7 @@ fn official_hwp5_rejects_sixteenth_level_two_item_in_writer_visible_subtrees() {
     table_doc.sections[0].paragraphs[0]
         .controls
         .push(hwp_model::Control::Table(hwp_model::Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

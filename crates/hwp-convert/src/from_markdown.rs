@@ -3014,6 +3014,7 @@ impl Builder {
             Ok((data, name, w, h)) => {
                 let idx = self.controls.len() as u32;
                 self.controls.push(Control::Picture(Picture {
+                    instance_id: None,
                     common_data: Vec::new(),
                     width: HwpUnit(w.max(1)),
                     height: HwpUnit(h.max(1)),
@@ -3688,6 +3689,7 @@ fn table_paragraph(
         }
     }
     let mut table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,

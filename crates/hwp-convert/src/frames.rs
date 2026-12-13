@@ -196,6 +196,7 @@ pub(crate) fn frame_table(rows: &[FrameRow]) -> Paragraph {
     }
     let n_rows = rows.len().max(1);
     let table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None,
         attr: 0,

@@ -46,6 +46,7 @@ fn add_picture(doc: &mut Document, rgba: [u8; 4], item: &str) {
     let paragraph = &mut doc.sections[0].paragraphs[0];
     let index = paragraph.controls.len() as u32;
     paragraph.controls.push(Control::Picture(Picture {
+        instance_id: None,
         common_data: vec![],
         width: HwpUnit(1000),
         height: HwpUnit(1000),

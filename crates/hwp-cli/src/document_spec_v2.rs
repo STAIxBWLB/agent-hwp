@@ -1006,6 +1006,7 @@ fn attach_picture(
         });
     }
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(mm_to_hwp(dimensions.width_mm)),
         height: hwp_model::HwpUnit(mm_to_hwp(dimensions.height_mm)),

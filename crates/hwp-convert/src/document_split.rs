@@ -1956,6 +1956,7 @@ mod tests {
         paragraph
             .controls
             .push(Control::Picture(hwp_model::Picture {
+                instance_id: None,
                 common_data: Vec::new(),
                 width: hwp_model::HwpUnit(100),
                 height: hwp_model::HwpUnit(100),

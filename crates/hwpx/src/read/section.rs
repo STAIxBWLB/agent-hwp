@@ -278,7 +278,8 @@ fn parse_paragraph(
                         }
                     }
                     b"tbl" => {
-                        let table = parse_table(reader, e, warnings)?;
+                        let mut table = parse_table(reader, e, warnings)?;
+                        table.instance_id = object_id_attr(e);
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"tbl ");
                         para.controls.push(Control::Table(table));
                     }
@@ -288,7 +289,8 @@ fn parse_paragraph(
                         para.controls.push(Control::Generic(chart));
                     }
                     b"equation" => {
-                        let eq = parse_equation(reader, e, empty)?;
+                        let (mut eq, caption) = parse_equation(reader, e, empty, warnings)?;
+                        eq.instance_id = object_id_attr(e);
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"eqed");
                         para.controls.push(Control::Generic(GenericControl {
                             ctrl_id: *b"eqed",
@@ -299,7 +301,7 @@ fn parse_paragraph(
                             gso_shapes: Vec::new(),
                             equation: Some(Box::new(eq)),
                             column_def: None,
-                            caption: None,
+                            caption,
                             hwpx_raw_xml: None,
                             chart: None,
                             container_box: None,
@@ -320,6 +322,7 @@ fn parse_paragraph(
                         // changes header/body logo stacking.
 
                         picture.z_order = attr_i32(e, "zOrder").unwrap_or(0).max(0) as u32;
+                        picture.instance_id = object_id_attr(e);
                         // textWrap is a pic start-tag attribute. A missing or unknown value
                         // drops the placement, so the writers keep main's output instead of
                         // inventing a wrap the file never had (rule B20, #633).
@@ -785,14 +788,15 @@ fn build_atno() -> Vec<u8> {
 /// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). Only the kinds
 /// with Hancom bytes map: the genuine resave of `issue-672/notes-c.hwpx` gives FOOTNOTE -> 1 and
 /// ENDNOTE -> 2, and genuine Hancom-saved caption numbers give PICTURE -> 3 and TABLE -> 4 (#600
-/// GE-6). PAGE, EQUATION and unknown values return `None` and keep [`build_atno`] until a Hancom
-/// file measures them (#675).
+/// GE-6), and the genuine cross-reference sample gives EQUATION -> 5 (#831). PAGE and unknown
+/// values return `None` and keep [`build_atno`] until a Hancom file measures them (#675).
 fn auto_num_kind(num_type: &str) -> Option<u32> {
     match num_type {
         "FOOTNOTE" => Some(1),
         "ENDNOTE" => Some(2),
         "PICTURE" => Some(3),
         "TABLE" => Some(4),
+        "EQUATION" => Some(5),
         _ => None,
     }
 }
@@ -1263,6 +1267,7 @@ fn parse_table(
         table_attr |= 1 << 3;
     }
     let mut table = Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: None, // Filled as GsoPlacement after the loop.
         attr: table_attr,
@@ -1498,6 +1503,7 @@ fn parse_cell(
 
 fn default_picture() -> hwp_model::Picture {
     hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(0),
         height: HwpUnit(0),
@@ -2213,11 +2219,21 @@ fn parse_chart_control(
     })
 }
 
+/// The object `id` of a table, picture or equation start tag, the id a cross-reference names
+/// (#831). 0 or an unparsable value counts as missing.
+fn object_id_attr(e: &BytesStart<'_>) -> Option<u32> {
+    attr(e, "id")?.parse::<u32>().ok().filter(|&id| id != 0)
+}
+
+/// Parses an `hp:equation` and its `hp:caption`, if any (#831: a captioned equation keeps its
+/// caption in both directions).
 fn parse_equation(
     reader: &mut XmlReader<'_>,
     start: &BytesStart<'_>,
     empty: bool,
-) -> Result<Equation> {
+    warnings: &mut Vec<String>,
+) -> Result<(Equation, Option<Caption>)> {
+    let mut caption = None;
     let mut script = attr(start, "script").unwrap_or_default();
     let (mut width, mut height, mut x, mut y) = (0i32, 0i32, 0i32, 0i32);
     let mut inline = true;
@@ -2313,6 +2329,9 @@ fn parse_equation(
                             }
                             raw_props.push(raw);
                         }
+                        b"caption" if is_start && caption.is_none() => {
+                            caption = Some(parse_caption(reader, e, warnings)?);
+                        }
                         _ => {
                             hwpx_only = true;
                             raw_props.push(capture_element(reader, e, is_empty_el)?);
@@ -2344,7 +2363,8 @@ fn parse_equation(
         }
     });
     hwpx_only |= color == u32::MAX;
-    Ok(Equation {
+    let equation = Equation {
+        instance_id: None,
         script: script.trim().to_string(),
         width,
         height,
@@ -2364,7 +2384,8 @@ fn parse_equation(
         hwpx_only,
         raw_attrs,
         raw_props,
-    })
+    };
+    Ok((equation, caption))
 }
 
 /// Reconstructs raw name="value" attributes from a start tag, excluding skip. Values retain their
@@ -2906,8 +2927,8 @@ mod image_fill_tests {
             r##"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>a</hp:t>{}<hp:ctrl><hp:autoNum numType="PAGE"/></hp:ctrl>{}</hp:run></hp:p></hs:sec>"##,
             auto("FOOTNOTE", 2),
             auto("ENDNOTE", 1),
-            // A numType with no Hancom bytes keeps the old fixed payload (#675, #600).
-            auto("EQUATION", 3),
+            // A numType with no Hancom bytes keeps the old fixed payload (#675, #600, #831).
+            auto("CHART", 3),
         );
         let (section, _) = parse_section(&xml).unwrap();
         let payloads: Vec<String> = section.paragraphs[0]
@@ -2934,8 +2955,8 @@ mod image_fill_tests {
     }
 
     /// #600 GE-6: a figure or table caption number reads to the atno payload measured in genuine
-    /// Hancom files (props 3 or 4, the number, six zero bytes). EQUATION and an unknown numType
-    /// keep the old fixed PAGE payload.
+    /// Hancom files (props 3 or 4, the number, six zero bytes), and an equation number (#831) to
+    /// props 5. An unknown numType keeps the old fixed PAGE payload.
     #[test]
     fn caption_auto_num_keeps_picture_and_table_kinds() {
         let auto = |num_type: &str, num: u16| {
@@ -2966,7 +2987,7 @@ mod image_fill_tests {
             [
                 "030000000700000000000000",
                 "040000000400000000000000",
-                "000000000400000000000000",
+                "050000000200000000000000",
                 "000000000400000000000000",
             ]
         );

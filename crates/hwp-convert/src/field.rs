@@ -93,7 +93,8 @@ pub fn owpml_field_type(ctrl_id: &[u8; 4]) -> &'static str {
         b"%mmg" => "MAIL_MERGE",
         b"%dte" => "DATE",
         b"%ddt" => "DOCUMENT_DATE",
-        b"%xrf" => "CROSS_REF",
+        // Hancom writes CROSSREF (genuine HWPX, #831).
+        b"%xrf" => "CROSSREF",
         b"%bmk" => "BOOKMARK",
         b"%pat" => "PATH",
         b"%smr" => "SUMMARY",
@@ -105,6 +106,8 @@ pub fn owpml_field_type(ctrl_id: &[u8; 4]) -> &'static str {
         _ => "UNKNOWN",
     }
 }
+
+pub use hwp_model::cross_ref::CrossRef;
 
 /// Whether a field control is a memo anchor (`%unk`/`%%me` with a `MEMO/` Command string).
 pub fn is_memo_anchor(g: &GenericControl) -> bool {
@@ -153,7 +156,8 @@ pub fn field_ctrl_id_from_owpml(t: &str) -> [u8; 4] {
         "MAIL_MERGE" => *b"%mmg",
         "DATE" => *b"%dte",
         "DOCUMENT_DATE" => *b"%ddt",
-        "CROSS_REF" | "CROSS_REFERENCE" => *b"%xrf",
+        // CROSSREF is the name Hancom writes (#831); the two older names stay readable.
+        "CROSSREF" | "CROSS_REF" | "CROSS_REFERENCE" => *b"%xrf",
         "BOOKMARK" => *b"%bmk",
         "PATH" | "FILE_PATH" => *b"%pat",
         "SUMMARY" => *b"%smr",
@@ -269,6 +273,64 @@ fn unescape_hlk_url(cmd: &str) -> String {
         }
     }
     out
+}
+
+/// Rewrites supported table, picture and equation cross-references in `paragraphs` (nested lists
+/// included) whose target id is a key of `renamed` to name the mapped id instead (#831): after a
+/// copy or merge gives an object a new id, the references that meant it follow. Other reference
+/// kinds and every other byte of the field data stay as they were.
+pub fn retarget_cross_references(
+    paragraphs: &mut [Paragraph],
+    renamed: &std::collections::BTreeMap<u32, u32>,
+) {
+    if renamed.is_empty() {
+        return;
+    }
+    for para in paragraphs {
+        for control in &mut para.controls {
+            if let Control::Generic(g) = control
+                && g.ctrl_id == *b"%xrf"
+                && let Some(command) = parse_command(&g.data)
+                && let Some(reference) = CrossRef::parse(&command)
+                && reference.owpml_ref_type().is_some()
+                && let Some(&id) = renamed.get(&reference.object_id)
+                && let Some(updated) = CrossRef::command_with_object_id(&command, id)
+                && let Some(data) = replace_command(&g.data, &updated)
+            {
+                g.data = data;
+            }
+            if let Control::Generic(g) = control {
+                // Unlike the shared nested-list projection, this walk includes a memo anchor's
+                // own paragraph lists: those paragraphs are the memo body and can hold refs to
+                // objects renumbered in the same merged input.
+                for list in &mut g.paragraph_lists {
+                    retarget_cross_references(&mut list.paragraphs, renamed);
+                }
+                if let Some(caption) = &mut g.caption {
+                    retarget_cross_references(&mut caption.paragraphs, renamed);
+                }
+            } else {
+                for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                    retarget_cross_references(list, renamed);
+                }
+            }
+        }
+    }
+}
+
+/// Field command data with its Command replaced: attributes(4), extra(1), the new length and
+/// WCHARs, then every byte after the old Command unchanged. `None` for data too short.
+fn replace_command(data: &[u8], command: &str) -> Option<Vec<u8>> {
+    let len = usize::from(u16::from_le_bytes([*data.get(5)?, *data.get(6)?]));
+    let tail = data.get(7 + len * 2..)?;
+    let units: Vec<u16> = command.encode_utf16().collect();
+    let mut out = data[..5].to_vec();
+    out.extend(u16::try_from(units.len()).ok()?.to_le_bytes());
+    for unit in units {
+        out.extend(unit.to_le_bytes());
+    }
+    out.extend_from_slice(tail);
+    Some(out)
 }
 
 /// Read the name and command of a field control.
@@ -755,6 +817,8 @@ pub fn make_field_command_data(ctrl_id: &[u8; 4], command: &str) -> Vec<u8> {
         // blue underline appears but clicking does not navigate (second native verification).
         b"%hlk" => (0x0000_a800, 0),
         b"%fmu" => (0x0000_0000, 0x08),
+        // Genuine %xrf (#831): attributes 0x00000002, extra 0.
+        b"%xrf" => (0x0000_0002, 0),
         _ => (0x0000_0000, 0),
     };
     let mut data = attr.to_le_bytes().to_vec();
@@ -1589,6 +1653,7 @@ mod tests {
         );
 
         let mut picture = hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(100),
             height: hwp_model::HwpUnit(100),

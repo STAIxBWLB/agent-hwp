@@ -10857,6 +10857,7 @@ mod table_width_tests {
 
     fn table(rows: u16, cols: u16, cells: Vec<Cell>) -> Table {
         Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,
@@ -11060,6 +11061,7 @@ mod certification_budget_tests {
             data: vec![0; 1024 * 1024],
         });
         let picture = Control::Picture(Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(100),
@@ -11093,6 +11095,7 @@ mod certification_budget_tests {
             data: vec![0; 16],
         });
         let picture = Control::Picture(Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(100),
@@ -11202,6 +11205,7 @@ mod certification_budget_tests {
             data: vec![0],
         });
         let picture = Control::Picture(Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: HwpUnit(100),
             height: HwpUnit(100_000),

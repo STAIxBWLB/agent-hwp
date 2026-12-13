@@ -1830,6 +1830,7 @@ mod tests {
             paragraphs: vec![p],
         };
         let table = Table {
+            instance_id: None,
             common_data: Vec::new(),
             placement: None,
             attr: 0,

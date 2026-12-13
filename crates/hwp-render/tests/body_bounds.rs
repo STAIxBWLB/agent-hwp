@@ -46,6 +46,7 @@ fn set_text(para: &mut Paragraph, chars: Vec<HwpChar>) {
 /// the next page.
 fn floating_table(rows: u16, row_height: i32) -> Table {
     Table {
+        instance_id: None,
         common_data: Vec::new(),
         placement: Some(GsoPlacement {
             treat_as_char: false,

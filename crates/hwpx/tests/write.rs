@@ -47,6 +47,92 @@ fn append_control(doc: &mut hwp_model::Document, control: hwp_model::Control) {
     para.controls.push(control);
 }
 
+fn cross_reference(target: u32) -> hwp_model::Control {
+    hwp_model::Control::Generic(hwp_model::GenericControl {
+        ctrl_id: *b"%xrf",
+        data: hwp_convert::field::make_field_command_data(b"%xrf", &format!("?#{target};0;1;0;0;")),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    })
+}
+
+#[test]
+fn synthesized_object_id_skips_a_source_reference_target() {
+    let mut doc = hwp_convert::from_markdown("\n| cell |\n|---|\n| value |\n");
+    let table = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("table from Markdown")
+        .clone();
+    assert_eq!(
+        hwp_model::table_instance_id(&table),
+        None,
+        "the writer must synthesize its ID"
+    );
+    let reference_target = 2;
+    doc.sections[0].paragraphs = vec![
+        hwp_model::Paragraph {
+            chars: vec![
+                hwp_model::HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: *b"tbl ",
+                    payload: Vec::new(),
+                    ctrl_index: Some(0),
+                },
+                hwp_model::HwpChar::CharCtrl(13),
+            ],
+            char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+            controls: vec![hwp_model::Control::Table(table)],
+            ..Default::default()
+        },
+        hwp_model::Paragraph {
+            chars: vec![
+                hwp_model::HwpChar::ExtCtrl {
+                    code: 11,
+                    ctrl_id: *b"%xrf",
+                    payload: Vec::new(),
+                    ctrl_index: Some(0),
+                },
+                hwp_model::HwpChar::CharCtrl(13),
+            ],
+            char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+            controls: vec![cross_reference(reference_target)],
+            ..Default::default()
+        },
+    ];
+
+    let out = tmp("fresh-object-id-skips-reference.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let written = hwpx::read_document(&out).unwrap().document;
+    let table_id = written.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Table(table) => hwp_model::table_instance_id(table),
+            _ => None,
+        })
+        .expect("table id written");
+
+    assert_ne!(
+        table_id, reference_target,
+        "a synthesized HWPX object must not take the ID named by a source reference"
+    );
+}
+
 #[test]
 fn typed_report_records_unsupported_control_without_warning_parsing() {
     let mut doc = hwp_convert::from_markdown("본문\n");
@@ -96,6 +182,7 @@ fn typed_report_records_missing_picture_binary_as_asset_loss() {
     append_control(
         &mut doc,
         hwp_model::Control::Picture(hwp_model::Picture {
+            instance_id: None,
             common_data: Vec::new(),
             width: hwp_model::HwpUnit(1000),
             height: hwp_model::HwpUnit(500),
@@ -505,6 +592,7 @@ fn caption_round_trip() {
     // Left picture caption with an explicit width.
     let mut doc = hwp_convert::from_markdown("본문\n");
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),
@@ -3570,6 +3658,7 @@ fn floating_picture_relations_round_trip() {
         ..Default::default()
     };
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),
@@ -3649,6 +3738,7 @@ fn floating_picture_relations_round_trip() {
 fn an_unknown_or_missing_picture_position_name_keeps_mains_output() {
     let mut doc = hwp_convert::from_markdown("본문\n");
     let picture = hwp_model::Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: hwp_model::HwpUnit(1000),
         height: hwp_model::HwpUnit(500),

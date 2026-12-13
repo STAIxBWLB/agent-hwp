@@ -374,6 +374,7 @@ pub fn insert_image(
     let (w, h) = display_size(&data, &size, content_width(doc));
     let name = format!("inserted{}.{ext}", doc.bin_streams.len() + 1);
     let pic = Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(w.max(1)),
         height: HwpUnit(h.max(1)),
@@ -481,6 +482,7 @@ fn insert_seal_in_para(
     // lines is intentional; do not clamp (D-07).
     let vert = (m.line_height - seal_h) / 2;
     let pic = Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(seal_w.max(1)),
         height: HwpUnit(seal_h.max(1)),

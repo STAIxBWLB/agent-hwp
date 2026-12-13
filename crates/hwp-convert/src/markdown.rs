@@ -2666,6 +2666,7 @@ mod tests {
             .chain("뒤".chars().map(HwpChar::Text))
             .collect();
         let table = Table {
+            instance_id: None,
             rows: 1,
             cols: 1,
             row_cell_counts: vec![1],
@@ -2896,6 +2897,7 @@ mod tests {
             }],
         };
         let table = Table {
+            instance_id: None,
             common_data: vec![],
             placement: None,
             attr: 0,
@@ -3293,6 +3295,7 @@ mod tests {
             paragraphs: vec![text_para(txt)],
         };
         Table {
+            instance_id: None,
             common_data: vec![],
             placement: None,
             attr: 0,
@@ -3678,6 +3681,7 @@ mod tests {
     fn one_cell_table(paragraph: Paragraph, cols: u16, col_span: u16) -> Table {
         use hwp_model::{BorderFillId, HwpUnit};
         Table {
+            instance_id: None,
             common_data: vec![],
             placement: None,
             attr: 0,

@@ -374,7 +374,7 @@ attr u16(비트 0-1 종류, 2-9 단 수, 10-11 방향, 12 너비 동일), 간격
 | `%mmg` | 메일머지 | `MAIL_MERGE` | `field.rs:60`·`95` |
 | `%dte` | 날짜 | `DATE` | `field.rs:61`·`96` |
 | `%ddt` | 문서날짜 | `DOCUMENT_DATE` | `field.rs:62`·`97` |
-| `%xrf` | 상호참조 | `CROSS_REF` | `field.rs:63`·`98` |
+| `%xrf` | 표·그림·수식 상호참조(#831): props `02 00 00 00`, extra `00`, Command `?#<개체 id>;<종류>;<내용>;<하이퍼링크>;0;`, 이어서 u32 필드 id와 u32 0 | `CROSSREF`(`CROSS_REF`·`CROSS_REFERENCE`도 읽음) | `field.rs`(`owpml_field_type`, `field_ctrl_id_from_owpml`, `CrossRef`) |
 | `%bmk` | 책갈피(필드) | `BOOKMARK` | `field.rs:64`·`99` |
 | `%pat` | 파일경로 | `PATH` | `field.rs:65`·`100` |
 | `%smr` | 문서요약 | `SUMMARY` | `field.rs:66`·`101` |

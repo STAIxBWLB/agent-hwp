@@ -950,6 +950,7 @@ dependencies = [
  "sha1",
  "thiserror",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

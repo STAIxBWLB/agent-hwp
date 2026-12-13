@@ -37,6 +37,7 @@ fn caption(lines: &[&str]) -> Caption {
 
 fn picture(caption: Option<Caption>) -> Picture {
     Picture {
+        instance_id: None,
         common_data: Vec::new(),
         width: HwpUnit(1000),
         height: HwpUnit(500),
@@ -253,14 +254,13 @@ fn caption_lists_set_bit_31_only_on_the_last_paragraph() {
         match control {
             Control::Table(table) => assert_caption_flags(table.caption.as_ref().unwrap()),
             Control::Picture(picture) => assert_caption_flags(picture.caption.as_ref().unwrap()),
-            Control::Generic(generic) if generic.ctrl_id == *b"gso " => {
+            // Since #831 the reader keeps an equation caption as a caption, like a gso one.
+            Control::Generic(generic) if matches!(&generic.ctrl_id, b"gso " | b"eqed") => {
+                assert!(
+                    generic.paragraph_lists.is_empty(),
+                    "the caption is not also a paragraph list"
+                );
                 assert_caption_flags(generic.caption.as_ref().unwrap())
-            }
-            Control::Generic(generic) if generic.ctrl_id == *b"eqed" => {
-                let [caption] = generic.paragraph_lists.as_slice() else {
-                    panic!("equation caption must be represented by one paragraph list")
-                };
-                assert_caption_paragraph_flags(&caption.paragraphs);
             }
             _ => {}
         }
