@@ -236,6 +236,7 @@ pub struct PaperMarkupOptions<'a> {
     pub caption_placements: &'a HashMap<String, CaptionSide>,
     pub caption_en_layout: CaptionEnglishLayout,
     pub number_by_section: bool,
+    pub native_caption_numbers: bool,
     /// Heading numbering copied from the paper template; `None` keeps the importer default.
     pub section_numbering: Option<[Option<PaperHeadingNumberingPattern>; 4]>,
     /// Number of source lines before this Markdown fragment, such as YAML front matter.
@@ -253,6 +254,7 @@ struct PreparedPaperMarkup {
     markdown: String,
     plan: PaperMarkupPlan,
     equation_numbers: Vec<(String, String)>,
+    warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -424,6 +426,7 @@ fn prepare_paper_markup(
     options: &PaperMarkupOptions<'_>,
     enable_math: bool,
 ) -> Result<PreparedPaperMarkup, String> {
+    let mut warnings = Vec::new();
     let mut lines = markdown.lines().map(str::to_owned).collect::<Vec<_>>();
     let line_starts = markdown_line_starts(markdown);
     let trailing_newline = markdown.ends_with('\n');
@@ -644,17 +647,34 @@ fn prepare_paper_markup(
             let table_number =
                 next_object_number(&mut table_numbers, &section, options.number_by_section);
             let number = display_object_number(options, "table", &table_number, &section);
-            let printed =
-                format_caption_text(&number, text, attribute.english, options.caption_en_layout);
-            caption = Some(make_native_caption(
-                &printed,
-                attribute.english,
-                *options
-                    .caption_placements
-                    .get("table")
-                    .unwrap_or(&CaptionSide::Top),
-                options.caption_en_layout,
-            ));
+            let side = *options
+                .caption_placements
+                .get("table")
+                .unwrap_or(&CaptionSide::Top);
+            caption = if let Some(native_label) =
+                native_caption_label(options, "table", 4, table_number, &section, &mut warnings)
+            {
+                Some(make_native_number_caption(
+                    &native_label,
+                    text,
+                    attribute.english,
+                    side,
+                    options.caption_en_layout,
+                ))
+            } else {
+                let printed = format_caption_text(
+                    &number,
+                    text,
+                    attribute.english,
+                    options.caption_en_layout,
+                );
+                Some(make_native_caption(
+                    &printed,
+                    attribute.english,
+                    side,
+                    options.caption_en_layout,
+                ))
+            };
             insert_paper_label(&mut labels, "tbl", attribute.id, number, source_line)?;
             removed_table_captions.insert(caption_line);
         }
@@ -676,22 +696,35 @@ fn prepare_paper_markup(
         let figure_number =
             next_object_number(&mut figure_numbers, &section, options.number_by_section);
         let display = display_object_number(options, "figure", &figure_number, &section);
-        let caption_text = format_caption_text(
-            &display,
-            &attribute.caption,
-            attribute.english.as_deref(),
-            options.caption_en_layout,
-        );
         let side = *options
             .caption_placements
             .get("figure")
             .unwrap_or(&CaptionSide::Bottom);
-        image_captions.push_back(Some(make_native_caption(
-            &caption_text,
-            attribute.english.as_deref(),
-            side,
-            options.caption_en_layout,
-        )));
+        let caption = if let Some(native_label) =
+            native_caption_label(options, "figure", 3, figure_number, &section, &mut warnings)
+        {
+            make_native_number_caption(
+                &native_label,
+                &attribute.caption,
+                attribute.english.as_deref(),
+                side,
+                options.caption_en_layout,
+            )
+        } else {
+            let caption_text = format_caption_text(
+                &display,
+                &attribute.caption,
+                attribute.english.as_deref(),
+                options.caption_en_layout,
+            );
+            make_native_caption(
+                &caption_text,
+                attribute.english.as_deref(),
+                side,
+                options.caption_en_layout,
+            )
+        };
+        image_captions.push_back(Some(caption));
         insert_paper_label(
             &mut labels,
             "fig",
@@ -836,6 +869,7 @@ fn prepare_paper_markup(
             source_line_offset: options.source_line_offset,
         },
         equation_numbers,
+        warnings,
     })
 }
 
@@ -1023,30 +1057,134 @@ fn format_caption_text(
     text
 }
 
+struct NativeCaptionLabel {
+    kind: u32,
+    number: u16,
+    prefix: String,
+    suffix: String,
+}
+
+fn native_caption_label(
+    options: &PaperMarkupOptions<'_>,
+    role: &str,
+    kind: u32,
+    number: usize,
+    section: &str,
+    warnings: &mut Vec<String>,
+) -> Option<NativeCaptionLabel> {
+    if !options.native_caption_numbers {
+        return None;
+    }
+    if options.number_by_section {
+        push_caption_number_warning(
+            warnings,
+            format!(
+                "Native {role} caption numbers stay as typed text because number_by_section restarts the counters."
+            ),
+        );
+        return None;
+    }
+    let template = options
+        .caption_labels
+        .get(role)
+        .map(String::as_str)
+        .unwrap_or("{n}");
+    let Some(number_start) = template.find("{n}") else {
+        push_caption_number_warning(
+            warnings,
+            format!(
+                "Native {role} caption numbers stay as typed text because the label must contain exactly one {{n}}."
+            ),
+        );
+        return None;
+    };
+    let number_end = number_start + "{n}".len();
+    if template[number_end..].contains("{n}") {
+        push_caption_number_warning(
+            warnings,
+            format!(
+                "Native {role} caption numbers stay as typed text because the label must contain exactly one {{n}}."
+            ),
+        );
+        return None;
+    }
+    let Ok(number) = u16::try_from(number) else {
+        push_caption_number_warning(
+            warnings,
+            format!(
+                "Native {role} caption numbers stay as typed text because the number exceeds the HWP auto-number range."
+            ),
+        );
+        return None;
+    };
+    Some(NativeCaptionLabel {
+        kind,
+        number,
+        prefix: template[..number_start].replace("{section}", section),
+        suffix: template[number_end..].replace("{section}", section),
+    })
+}
+
+fn push_caption_number_warning(warnings: &mut Vec<String>, warning: String) {
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
 fn resolve_caption_references(
     caption: &mut Caption,
     source_line: usize,
     labels: &HashMap<String, PaperLabel>,
 ) -> Result<(), String> {
     for paragraph in &mut caption.paragraphs {
-        let original = paragraph
-            .chars
-            .iter()
-            .filter_map(|character| match character {
-                HwpChar::Text(character) => Some(*character),
-                _ => None,
-            })
-            .collect::<String>();
-        let resolved = replace_paper_references_in_text(&original, source_line, labels, false)?;
-        if resolved != original {
-            paragraph.chars = resolved
-                .chars()
-                .map(HwpChar::Text)
-                .chain(std::iter::once(HwpChar::CharCtrl(13)))
-                .collect();
+        let mut resolved_chars = Vec::with_capacity(paragraph.chars.len());
+        let mut text_run = String::new();
+        let mut changed = false;
+        for character in &paragraph.chars {
+            if let HwpChar::Text(character) = character {
+                text_run.push(*character);
+            } else {
+                resolve_caption_text_run(
+                    &mut resolved_chars,
+                    &mut text_run,
+                    source_line,
+                    labels,
+                    &mut changed,
+                )?;
+                resolved_chars.push(character.clone());
+            }
+        }
+        resolve_caption_text_run(
+            &mut resolved_chars,
+            &mut text_run,
+            source_line,
+            labels,
+            &mut changed,
+        )?;
+        if changed {
+            paragraph.chars = resolved_chars;
             paragraph.char_shape_runs = vec![(0, CharShapeId(0))];
         }
     }
+    Ok(())
+}
+
+fn resolve_caption_text_run(
+    output: &mut Vec<HwpChar>,
+    text_run: &mut String,
+    source_line: usize,
+    labels: &HashMap<String, PaperLabel>,
+    changed: &mut bool,
+) -> Result<(), String> {
+    if text_run.is_empty() {
+        return Ok(());
+    }
+    let resolved = replace_paper_references_in_text(text_run, source_line, labels, false)?;
+    if resolved != *text_run {
+        *changed = true;
+    }
+    output.extend(resolved.chars().map(HwpChar::Text));
+    text_run.clear();
     Ok(())
 }
 
@@ -1056,7 +1194,79 @@ fn make_native_caption(
     side: CaptionSide,
     layout: CaptionEnglishLayout,
 ) -> Caption {
-    let mut paragraphs = vec![caption_paragraph(first_line)];
+    make_native_caption_with_first_paragraph(caption_paragraph(first_line), english, side, layout)
+}
+
+fn make_native_number_caption(
+    label: &NativeCaptionLabel,
+    caption: &str,
+    english: Option<&str>,
+    side: CaptionSide,
+    layout: CaptionEnglishLayout,
+) -> Caption {
+    let (number_char, number_control) = native_caption_atno(label.kind, label.number);
+    let mut chars = label.prefix.chars().map(HwpChar::Text).collect::<Vec<_>>();
+    chars.push(number_char);
+    chars.extend(label.suffix.chars().map(HwpChar::Text));
+    if !caption.trim().is_empty() {
+        chars.push(HwpChar::Text(' '));
+        chars.extend(caption.trim().chars().map(HwpChar::Text));
+    }
+    if layout == CaptionEnglishLayout::SameLineBrackets
+        && let Some(english) = english.filter(|value| !value.trim().is_empty())
+    {
+        chars.extend(" [".chars().map(HwpChar::Text));
+        chars.extend(english.trim().chars().map(HwpChar::Text));
+        chars.push(HwpChar::Text(']'));
+    }
+    chars.push(HwpChar::CharCtrl(13));
+    let paragraph = Paragraph {
+        chars,
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        controls: vec![number_control],
+        ..Paragraph::default()
+    };
+    make_native_caption_with_first_paragraph(paragraph, english, side, layout)
+}
+
+fn native_caption_atno(kind: u32, number: u16) -> (HwpChar, Control) {
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&kind.to_le_bytes());
+    data.extend_from_slice(&number.to_le_bytes());
+    data.extend_from_slice(&[0; 6]);
+    let mut payload = vec![0u8; 12];
+    payload[..4].copy_from_slice(b"onta");
+    (
+        HwpChar::ExtCtrl {
+            code: ctrl_char::AUTO_NUMBER,
+            ctrl_id: *b"atno",
+            payload,
+            ctrl_index: Some(0),
+        },
+        Control::Generic(GenericControl {
+            ctrl_id: *b"atno",
+            data,
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }),
+    )
+}
+
+fn make_native_caption_with_first_paragraph(
+    first_paragraph: Paragraph,
+    english: Option<&str>,
+    side: CaptionSide,
+    layout: CaptionEnglishLayout,
+) -> Caption {
+    let mut paragraphs = vec![first_paragraph];
     if layout == CaptionEnglishLayout::NextLine
         && let Some(english) = english.filter(|value| !value.trim().is_empty())
     {
@@ -1921,20 +2131,26 @@ fn from_paper_manuscript_blocks_report_inner(
     markup: &PaperMarkupOptions<'_>,
     enable_math: bool,
 ) -> Result<PaperManuscriptMathReport, String> {
-    let prepared = prepare_paper_markup(md, markup, enable_math)?;
-    let (mut document, warnings, hard_error, conversions) = from_markdown_inner(
-        &prepared.markdown,
+    let PreparedPaperMarkup {
+        markdown,
+        plan,
+        equation_numbers,
+        warnings: mut markup_warnings,
+    } = prepare_paper_markup(md, markup, enable_math)?;
+    let (mut document, mut warnings, hard_error, conversions) = from_markdown_inner(
+        &markdown,
         opts,
         false,
         Some(HeadingNumbering::Unnumbered),
-        Some(prepared.plan),
+        Some(plan),
         enable_math,
     );
     if let Some(error) = hard_error {
         return Err(error);
     }
+    warnings.append(&mut markup_warnings);
     let mut equation_number_paragraphs = Vec::new();
-    for (marker, number) in prepared.equation_numbers {
+    for (marker, number) in equation_numbers {
         equation_number_paragraphs.push(replace_equation_number_marker(
             &mut document,
             &marker,
@@ -3750,6 +3966,87 @@ fn table_paragraph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolving_a_caption_reference_keeps_an_existing_atno_control_in_place() {
+        let mut payload = vec![0u8; 12];
+        payload[..4].copy_from_slice(b"onta");
+        let mut data = 3u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&[0; 6]);
+        let mut paragraph = Paragraph {
+            chars: "<Fig. ".chars().map(HwpChar::Text).collect(),
+            char_shape_runs: vec![(0, CharShapeId(0))],
+            controls: vec![Control::Generic(GenericControl {
+                ctrl_id: *b"atno",
+                data,
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            })],
+            ..Paragraph::default()
+        };
+        paragraph.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::AUTO_NUMBER,
+            ctrl_id: *b"atno",
+            payload,
+            ctrl_index: Some(0),
+        });
+        paragraph
+            .chars
+            .extend("> See @fig:next".chars().map(HwpChar::Text));
+        paragraph.chars.push(HwpChar::CharCtrl(13));
+        let mut caption = Caption {
+            side: CaptionSide::Bottom,
+            direction: CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![paragraph],
+        };
+        let labels = HashMap::from([(
+            "fig:next".to_owned(),
+            PaperLabel {
+                display: "Fig. 2".to_owned(),
+                source_line: 1,
+            },
+        )]);
+
+        resolve_caption_references(&mut caption, 1, &labels).unwrap();
+
+        let paragraph = &caption.paragraphs[0];
+        let atno_index = paragraph
+            .chars
+            .iter()
+            .position(|character| matches!(character, HwpChar::ExtCtrl { ctrl_id, .. } if ctrl_id == b"atno"))
+            .expect("the existing atno character survives reference resolution");
+        let before = paragraph.chars[..atno_index]
+            .iter()
+            .filter_map(|character| match character {
+                HwpChar::Text(character) => Some(*character),
+                _ => None,
+            })
+            .collect::<String>();
+        let after = paragraph.chars[atno_index + 1..]
+            .iter()
+            .filter_map(|character| match character {
+                HwpChar::Text(character) => Some(*character),
+                _ => None,
+            })
+            .collect::<String>();
+        assert_eq!(before, "<Fig. ");
+        assert_eq!(after, "> See Fig. 2");
+        assert!(paragraph.controls.iter().any(
+            |control| matches!(control, Control::Generic(generic) if generic.ctrl_id == *b"atno")
+        ));
+    }
 
     fn note_numbers(paras: &[Paragraph], out: &mut Vec<(u8, Option<Vec<u8>>, String)>) {
         for p in paras {

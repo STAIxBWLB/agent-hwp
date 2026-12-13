@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::paper_map::{
-    CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole, PaperMap, PaperRole,
+    BodyRange, CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole,
+    PaperMap, PaperRole,
 };
 use hwp_cli::terminal_output::OutputPolicy;
 use hwp_convert::bib::{
@@ -18,8 +19,8 @@ use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
 use hwp_model::{
-    CharShapeId, Control, DocHeader, HwpChar, HwpUnit, ParaShapeId, Paragraph, RawEntry, StyleId,
-    TabDef, TabItem,
+    CharShapeId, Control, DocHeader, Document, GenericControl, HwpChar, HwpUnit, ParaShapeId,
+    Paragraph, RawEntry, StyleId, TabDef, TabItem,
 };
 use serde::Serialize;
 
@@ -156,6 +157,20 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
+        let has_native_caption_number = map.native_caption_numbers
+            && retained_template_has_native_caption_number(&template, body_range);
+        let native_caption_numbers = map.native_caption_numbers && !has_native_caption_number;
+        if has_native_caption_number {
+            let message = match policy.language() {
+                Lang::En => {
+                    "Native figure/table caption numbers stayed as typed text because the retained template already contains a native figure or table number."
+                }
+                Lang::Ko => {
+                    "남겨 둔 양식에 네이티브 그림/표 번호가 있어 원고 캡션 번호는 텍스트로 유지했습니다."
+                }
+            };
+            policy.warning(ReportLabel::DocumentWrite, message);
+        }
         let reference_range = resolved_bibliography
             .as_ref()
             .map(|_| mapped_reference_range(&template, &map, body_range, request.map))
@@ -215,6 +230,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 }
             },
             number_by_section: map.number_by_section,
+            native_caption_numbers,
             section_numbering: Some(numbering.paper_patterns()),
             source_line_offset,
         };
@@ -709,6 +725,81 @@ fn warn_sample_references_kept(policy: &OutputPolicy, error: &anyhow::Error) {
         ),
     };
     policy.warning(ReportLabel::DocumentWrite, &message);
+}
+
+fn retained_template_has_native_caption_number(document: &Document, body: &BodyRange) -> bool {
+    document
+        .sections
+        .iter()
+        .enumerate()
+        .any(|(section_index, section)| {
+            section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .filter(|(paragraph_index, _)| {
+                    section_index != body.section
+                        || !(body.start..body.end_exclusive).contains(paragraph_index)
+                })
+                .any(|(_, paragraph)| paragraph_has_native_caption_number(paragraph))
+        })
+}
+
+fn paragraph_has_native_caption_number(paragraph: &Paragraph) -> bool {
+    paragraph
+        .controls
+        .iter()
+        .any(control_has_native_caption_number)
+}
+
+fn control_has_native_caption_number(control: &Control) -> bool {
+    match control {
+        Control::Picture(picture) => picture
+            .caption
+            .as_ref()
+            .is_some_and(caption_has_native_caption_number),
+        Control::Table(table) => {
+            table
+                .caption
+                .as_ref()
+                .is_some_and(caption_has_native_caption_number)
+                || table.cells.iter().any(|cell| {
+                    cell.paragraphs
+                        .iter()
+                        .any(paragraph_has_native_caption_number)
+                })
+        }
+        Control::Generic(generic) => {
+            generic_has_native_caption_number(generic)
+                || generic
+                    .caption
+                    .as_ref()
+                    .is_some_and(caption_has_native_caption_number)
+                || generic.paragraph_lists.iter().any(|list| {
+                    list.paragraphs
+                        .iter()
+                        .any(paragraph_has_native_caption_number)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn caption_has_native_caption_number(caption: &hwp_model::Caption) -> bool {
+    caption
+        .paragraphs
+        .iter()
+        .any(paragraph_has_native_caption_number)
+}
+
+fn generic_has_native_caption_number(generic: &GenericControl) -> bool {
+    if generic.ctrl_id != *b"atno" {
+        return false;
+    }
+    generic
+        .data
+        .get(..4)
+        .is_some_and(|kind| kind == 3u32.to_le_bytes() || kind == 4u32.to_le_bytes())
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {

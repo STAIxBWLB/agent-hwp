@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `paper build` can emit native figure and table caption numbers with the opt-in
+  `native_caption_numbers` paper-map setting. Hancom updates those numbers when objects move;
+  body references remain typed text and do not update. Built venue lint reads the stored number
+  when matching the mapped label. Unsafe cases keep typed numbers and report a warning.
 - Cross-reference fields (HWP 5.0 `%xrf`, HWPX `CROSSREF`), equation numbers (auto number kind
   5, `EQUATION`) and equation captions survive HWP 5.0 <-> HWPX conversion (#831). Tables,
   pictures and equations keep the object id a reference names, so HWPX -> HWPX now keeps those ids

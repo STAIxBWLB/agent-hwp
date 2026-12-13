@@ -2191,6 +2191,77 @@ Table: After table {#tbl:after}
 }
 
 #[test]
+fn venue_built_native_caption_numbers_keep_caption_language_parity() {
+    let case = BuiltCase::new("venue-built-native-caption-language");
+    let typed_map = case.map_with("typed.json", |map| {
+        map["native_caption_numbers"] = serde_json::json!(false);
+        map["caption_label"]["figure"] = serde_json::json!("그림 {n}");
+        map["caption_label"]["table"] = serde_json::json!("표 {n}");
+    });
+    let native_map = case.map_with("native.json", |map| {
+        map["native_caption_numbers"] = serde_json::json!(true);
+        map["caption_label"]["figure"] = serde_json::json!("그림 {n}");
+        map["caption_label"]["table"] = serde_json::json!("표 {n}");
+    });
+    let profile = profile_with_rule(
+        &case,
+        "caption-language.json",
+        "caption_language",
+        serde_json::json!("english"),
+    );
+    let manuscript = case.manuscript(
+        "native-caption-language.md",
+        r#"---
+title: Fixture
+title_en: Fixture
+abstract: 초록
+abstract_en: An English abstract.
+keywords: [하나, 둘]
+keywords_en: [one, two]
+---
+![English figure caption](figure.png) {#fig:one}
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+Table: English table caption {#tbl:one}
+
+References
+==========
+
+[1] A. Author, Reference title, 2025. 10.1234/example
+"#,
+    );
+    assert_eq!(
+        venue_rules(&manuscript, &profile, None).0,
+        rules(&[]),
+        "the English figure and table captions pass on Markdown"
+    );
+
+    let typed_manuscript = case.manuscript(
+        "native-caption-language-typed.md",
+        &std::fs::read_to_string(&manuscript).unwrap(),
+    );
+    let typed = case.build(&typed_manuscript, &typed_map, "review");
+    assert_eq!(
+        venue_rules(&typed, &profile, Some(&typed_map)).0,
+        rules(&[]),
+        "typed Korean labels are removed before judging English captions"
+    );
+
+    let native_manuscript = case.manuscript(
+        "native-caption-language-enabled.md",
+        &std::fs::read_to_string(&manuscript).unwrap(),
+    );
+    let native = case.build(&native_manuscript, &native_map, "review");
+    assert_eq!(
+        venue_rules(&native, &profile, Some(&native_map)).0,
+        rules(&[]),
+        "native figure and table labels must not become caption-language findings"
+    );
+}
+
+#[test]
 fn venue_built_regression_counts_tabs_in_english_abstract() {
     let case = BuiltCase::new("venue-built-abstract-tabs");
     let profile = profile_with_rule(

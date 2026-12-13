@@ -246,12 +246,17 @@ $$E = mc^2$$ {#eq:energy}
 Table: Results {#tbl:results caption_en="Results"}
 ```
 
-Numbers are text in the output. Captions are native IR captions (tables above and figures below by
-default); `caption_label`, `caption_placement`, and `caption_en_layout` in the paper map can change
-the labels and layout. `number_by_section` restarts object counters under each top-level heading.
-Equation numbers are appended to the equation paragraph after its closing delimiter with a
-right-aligned tab, using the mapped equation style. An undefined reference stops the build and
-reports the label and its source line. Native auto-numbering and `%xrf` fields are not emitted.
+By default, caption numbers are text in the output. Set `native_caption_numbers: true` in the
+paper map to emit native figure and table caption numbers. Hancom updates these caption numbers
+when objects move, but body references remain typed text and do not update. Native numbers fall
+back to typed text when `number_by_section` is enabled, a figure or table label does not contain
+exactly one `{n}`, or the retained template already has a native figure or table number. Captions
+are native IR captions (tables above and figures below by default); `caption_label`,
+`caption_placement`, and `caption_en_layout` in the paper map can change the labels and layout.
+`number_by_section` restarts object counters under each top-level heading. Equation numbers are
+appended to the equation paragraph after its closing delimiter with a right-aligned tab, using the
+mapped equation style. An undefined reference stops the build and reports the label and its source
+line. `%xrf` fields are not emitted.
 
 Both paper build and `ahwp new --from` keep dollar-delimited text literal unless `--math` is
 specified. Use `--math latex` to convert the supported LaTeX subset, or `--math hwp` when the

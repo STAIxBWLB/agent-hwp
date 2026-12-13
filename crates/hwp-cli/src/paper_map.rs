@@ -248,6 +248,8 @@ pub struct PaperMap {
     pub caption_en_layout: CaptionEnglishLayout,
     #[serde(default)]
     pub number_by_section: bool,
+    #[serde(default)]
+    pub native_caption_numbers: bool,
 }
 
 impl PaperMap {
@@ -390,6 +392,7 @@ pub fn inspect(doc: &Document, template_sha256: String) -> PaperMap {
         caption_placement,
         caption_en_layout: CaptionEnglishLayout::NextLine,
         number_by_section: false,
+        native_caption_numbers: false,
     }
 }
 

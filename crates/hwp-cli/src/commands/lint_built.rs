@@ -19,7 +19,8 @@ use hwp_cli::paper_map::{
 use hwp_convert::lint::{
     PaperCaption, PaperLintMaterial, PaperReference, VenueProfile, VenueVariant,
 };
-use hwp_model::{Caption, CaptionSide, Control, Document, Paragraph};
+use hwp_model::text::{caption_number_text, char_text};
+use hwp_model::{Caption, CaptionSide, Control, Document, HwpChar, Paragraph};
 use regex::Regex;
 
 pub(crate) fn material_from_built(
@@ -368,7 +369,7 @@ fn caption_text(
     label: &Regex,
     language: Option<&str>,
 ) -> String {
-    let mut lines = caption.paragraphs.iter().map(Paragraph::own_text);
+    let mut lines = caption.paragraphs.iter().map(caption_paragraph_text);
     let first = lines.next().unwrap_or_default();
     let first = label.replace(first.trim(), "").into_owned();
     let (main, english) = match layout {
@@ -389,6 +390,29 @@ fn caption_text(
         Some(english) if language == Some("english") => english.trim().to_owned(),
         _ => main.trim().to_owned(),
     }
+}
+
+/// Caption text includes an atno number at the character that owns it, while
+/// other extended controls keep the same text-only projection as `own_text`.
+fn caption_paragraph_text(paragraph: &Paragraph) -> String {
+    let mut text = String::new();
+    for character in &paragraph.chars {
+        if let HwpChar::ExtCtrl {
+            ctrl_id,
+            ctrl_index: Some(index),
+            ..
+        } = character
+            && ctrl_id == b"atno"
+            && let Some(Control::Generic(generic)) = paragraph.controls.get(*index as usize)
+            && generic.ctrl_id == *b"atno"
+            && let Some(number) = caption_number_text(&generic.data)
+        {
+            text.push_str(&number);
+        } else {
+            char_text(character, &mut text);
+        }
+    }
+    text
 }
 
 /// Split the final balanced square-bracket group when it follows a space or starts the text.

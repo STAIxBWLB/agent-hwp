@@ -94,6 +94,10 @@
     },
     "number_by_section": {
       "type": "boolean"
+    },
+    "native_caption_numbers": {
+      "type": "boolean",
+      "default": false
     }
   },
   "$defs": {
