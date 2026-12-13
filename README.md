@@ -32,6 +32,23 @@ in [12-feature-gaps](docs/design/12-feature-gaps.md).
 
 The command is `ahwp`. 2.0 removed the 1.x `hwp` compatibility name: replace `hwp` with `ahwp` in scripts and MCP client configurations.
 
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+asuite install ahwp --dry-run
+asuite install ahwp
+command -v ahwp
+ahwp --version
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update ahwp` for the Suite-managed copy.
+
+### Standalone install
+
+Choose one method below and verify it with `ahwp --version`.
+
 ```sh
 # One-line script (macOS / Linux), installs to ~/.local/bin and verifies the .sha256
 curl -fsSL https://raw.githubusercontent.com/STAIxBWLB/agent-hwp/main/scripts/install.sh | sh
@@ -43,9 +60,9 @@ brew install ahwp
 # From source (Rust edition 2024, rust-version 1.100 or newer)
 git clone https://github.com/STAIxBWLB/agent-hwp.git && cd agent-hwp
 cargo install --path crates/hwp-cli
-
-ahwp update            # self-update to the latest release (a brew install delegates to brew)
 ```
+
+For standalone updates, use `ahwp update`. Homebrew installations delegate the update to Homebrew.
 
 Pin a version or install directory for a build step:
 

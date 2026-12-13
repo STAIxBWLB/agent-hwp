@@ -8,6 +8,23 @@ Every way to install `ahwp`, the font setup rendering needs, and how to update o
 
 The command is `ahwp`. 2.0 removed the 1.x `hwp` compatibility name: replace `hwp` with `ahwp` in scripts and MCP client configurations.
 
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+asuite install ahwp --dry-run
+asuite install ahwp
+command -v ahwp
+ahwp --version
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update ahwp` for the Suite-managed copy.
+
+### Standalone install
+
+Choose one of the following methods and verify it with `ahwp --version`.
+
 ### One-line script (macOS / Linux)
 
 Installs a release binary without a Rust toolchain. After installation, `ahwp update` self-updates.
@@ -102,6 +119,8 @@ bytes are not committed. `scripts/fetch-corpus-fonts.sh` downloads them from the
 URL and verifies each against its SHA-256.
 
 ### Updating
+
+Run `asuite update ahwp` for Suite-managed installations. The following self-update commands apply to standalone installations.
 
 ```sh
 ahwp update            # replace itself with the latest release (checksum-verified, atomic)

@@ -29,6 +29,23 @@ Linux/macOS 서버와 CI에서 그대로 돈다.
 
 명령 이름은 `ahwp`다. 2.0에서 1.x의 `hwp` 호환 이름을 제거했으므로 스크립트와 MCP 클라이언트 설정의 `hwp`를 `ahwp`로 바꾼다.
 
+### asuite로 설치
+
+[Agent Suite](https://github.com/STAIxBWLB/agent-suite#install)가 설치된 macOS 또는 Linux에서 다음 명령을 실행한다. 단독 설치와 이 방법 중 하나만 선택한다.
+
+```sh
+asuite install ahwp --dry-run
+asuite install ahwp
+command -v ahwp
+ahwp --version
+```
+
+`$HOME/.local/bin`을 PATH에 추가한다. 기존 실행 파일이 먼저 검색되면 경로를 확인한다. Suite가 관리하는 설치본은 `asuite update ahwp`로 갱신한다.
+
+### 단독 설치
+
+아래에서 한 가지 방법을 선택한 뒤 `ahwp --version`으로 확인한다.
+
 ```sh
 # 한 줄 스크립트 (macOS / Linux). ~/.local/bin에 설치하고 .sha256으로 검증
 curl -fsSL https://raw.githubusercontent.com/STAIxBWLB/agent-hwp/main/scripts/install.sh | sh
@@ -40,9 +57,9 @@ brew install ahwp
 # 소스 빌드 (Rust edition 2024, rust-version 1.100 이상)
 git clone https://github.com/STAIxBWLB/agent-hwp.git && cd agent-hwp
 cargo install --path crates/hwp-cli
-
-ahwp update            # 최신 릴리스로 자체 갱신 (brew 설치본은 brew에 위임)
 ```
+
+단독 설치본은 `ahwp update`로 갱신한다. Homebrew 설치본은 Homebrew에 갱신을 위임한다.
 
 빌드 단계에서는 버전과 설치 위치를 고정한다:
 
