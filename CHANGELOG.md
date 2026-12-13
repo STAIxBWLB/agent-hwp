@@ -15,8 +15,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Cross-reference fields (HWP 5.0 `%xrf`, HWPX `CROSSREF`), equation numbers (auto number kind
   5, `EQUATION`) and equation captions survive HWP 5.0 <-> HWPX conversion (#831). Tables,
   pictures and equations keep the object id a reference names, so HWPX -> HWPX now keeps those ids
-  too. Duplicate source ids are made distinct and a reference to a missing or shared id is kept as
-  written with a warning; copied and merged objects get their own ids and references are retargeted.
+  too. Duplicate source ids are made distinct; missing or shared references stay unresolved, and
+  receive a fresh unused id when their source id would bind to an object in the merged document.
+  Writers report missing targets; copied and merged objects get their own ids and resolvable
+  references are retargeted.
 
 ## [2.7.0]
 

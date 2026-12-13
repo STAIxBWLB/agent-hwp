@@ -49,7 +49,7 @@
 //! non-primary input's dropped singular package-passthrough fields and
 //! superseded metadata are recorded as typed [`MergeLoss`] events (D-14).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hwp_model::{BinRef, BinStream, Control, Document, LANG_COUNT, Paragraph, Section, SectionDef};
 
@@ -102,6 +102,66 @@ pub struct MergeOutcome {
     pub general_path_used: bool,
     /// Typed preservation losses and non-target changes recorded while merging.
     pub losses: Vec<MergeLoss>,
+}
+
+/// Visits every control emitted from paragraph content, including memo bodies, cells and
+/// captions. `memo::nested_paragraph_lists` intentionally omits a memo anchor's own body lists.
+fn visit_controls(paragraphs: &[Paragraph], visit: &mut impl FnMut(&Control)) {
+    for paragraph in paragraphs {
+        for control in &paragraph.controls {
+            visit(control);
+            match control {
+                Control::Table(table) => {
+                    if let Some(caption) = &table.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                    for cell in &table.cells {
+                        visit_controls(&cell.paragraphs, visit);
+                    }
+                }
+                Control::Picture(picture) => {
+                    if let Some(caption) = &picture.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                }
+                Control::Generic(generic) => {
+                    for list in &generic.paragraph_lists {
+                        visit_controls(&list.paragraphs, visit);
+                    }
+                    if let Some(caption) = &generic.caption {
+                        visit_controls(&caption.paragraphs, visit);
+                    }
+                }
+                Control::SectionDef(_) => {}
+            }
+        }
+    }
+}
+
+fn object_id_counts(sections: &[Section]) -> BTreeMap<u32, usize> {
+    let mut counts = BTreeMap::new();
+    for section in sections {
+        visit_controls(&section.paragraphs, &mut |control| {
+            if let Some(id) = hwp_model::object_instance_id(control) {
+                *counts.entry(id).or_default() += 1;
+            }
+        });
+    }
+    counts
+}
+
+fn cross_reference_ids(sections: &[Section]) -> BTreeSet<u32> {
+    let mut ids = BTreeSet::new();
+    for section in sections {
+        visit_controls(&section.paragraphs, &mut |control| {
+            if let Control::Generic(generic) = control
+                && let Some(reference) = hwp_model::cross_ref::cross_reference(generic)
+            {
+                ids.insert(reference.object_id);
+            }
+        });
+    }
+    ids
 }
 
 /// The eight singular package-passthrough fields on [`Document`] that only the
@@ -180,6 +240,10 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
     let mut next_z_order = crate::edit::doc_max_table_z_order(&target)
         .checked_add(1)
         .ok_or_else(|| "개체 z-order 오버플로".to_string())?;
+    let mut source_object_ids = BTreeSet::new();
+    for input in inputs {
+        source_object_ids.extend(hwp_model::used_object_ids(input));
+    }
 
     for (i, input) in rest.iter().enumerate() {
         let input_index = i + 1;
@@ -216,6 +280,11 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             });
         }
 
+        let input_object_counts = object_id_counts(&target.sections[sections_before..]);
+        let unresolved_references = cross_reference_ids(&target.sections[sections_before..])
+            .into_iter()
+            .filter(|id| input_object_counts.get(id).copied().unwrap_or(0) != 1)
+            .collect::<BTreeSet<_>>();
         let mut renamed = RenamedObjectIds::default();
         let renumbered = renumber_gso_objects(
             &mut target.sections[sections_before..],
@@ -223,6 +292,25 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
             &mut next_z_order,
             &mut renamed,
         )?;
+        // A missing or ambiguous source reference must not acquire a meaning from an object
+        // already present in the merged document. Keep it unresolved under a fresh id; the
+        // writer's existing missing-target warning reports it when the document is saved.
+        let merged_object_counts = object_id_counts(&target.sections);
+        let mut reserved_ids = source_object_ids.clone();
+        reserved_ids.extend(merged_object_counts.keys().copied());
+        reserved_ids.extend(renamed.unique.values().copied());
+        for old_id in unresolved_references {
+            if !merged_object_counts.contains_key(&old_id) {
+                continue;
+            }
+            let fresh_id = loop {
+                let candidate = next_object_id.take()?;
+                if reserved_ids.insert(candidate) {
+                    break candidate;
+                }
+            };
+            renamed.unique.insert(old_id, fresh_id);
+        }
         // This input's cross-references follow its renumbered objects (#831).
         for section in &mut target.sections[sections_before..] {
             crate::field::retarget_cross_references(&mut section.paragraphs, &renamed.unique);
@@ -3278,6 +3366,47 @@ mod tests {
             cross_reference_target(&controls[2]),
             77,
             "a duplicated source id is ambiguous and must not be mapped to either object"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_a_dangling_reference_unresolved_when_its_id_is_held_by_the_primary() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(77));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(88),
+                table_with_common_id(88),
+                cross_reference_control(77),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let primary_id = merged.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(hwp_model::object_instance_id)
+            .expect("primary table id");
+        let later = &merged.sections[1].paragraphs[0].controls;
+        let reference_id = cross_reference_target(&later[2]);
+        let later_object_ids = later[..2]
+            .iter()
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_ne!(
+            reference_id, primary_id,
+            "the later input's dangling reference must not bind to the primary's object"
+        );
+        assert!(
+            !later_object_ids.contains(&reference_id),
+            "the unresolved reference must not bind to either reminted source object"
         );
     }
 

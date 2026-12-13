@@ -330,8 +330,29 @@ fn ids_and_targets(doc: &Document) -> (Vec<u32>, Vec<u32>) {
                 {
                     targets.push(reference.object_id);
                 }
-                for list in hwp_model::memo::nested_paragraph_lists(control) {
-                    walk(list, ids, targets);
+                match control {
+                    Control::Table(table) => {
+                        if let Some(caption) = &table.caption {
+                            walk(&caption.paragraphs, ids, targets);
+                        }
+                        for cell in &table.cells {
+                            walk(&cell.paragraphs, ids, targets);
+                        }
+                    }
+                    Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            walk(&caption.paragraphs, ids, targets);
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        for list in &generic.paragraph_lists {
+                            walk(&list.paragraphs, ids, targets);
+                        }
+                        if let Some(caption) = &generic.caption {
+                            walk(&caption.paragraphs, ids, targets);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -539,6 +560,132 @@ fn synthesized_table_ids_avoid_the_z_order_fallback_collision() {
         }
         std::fs::remove_file(output).unwrap();
     }
+}
+
+#[test]
+fn kept_picture_ids_do_not_collide_with_derived_picture_record_ids() {
+    let first_id = 0x3000_0000;
+    let second_id = 0x3010_0000;
+    let second_picture = picture_xml(second_id).replace("zOrder=\"0\"", "zOrder=\"1\"");
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(first_id),
+        second_picture,
+        reference_xml(second_id, 1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let output = tmp("kept-picture-derived-id-collision.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let (ids, targets) = ids_and_targets(&written);
+    assert_eq!(ids.len(), 2, "both pictures are present: {ids:?}");
+    let object_ids: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+    assert!(
+        ids.iter()
+            .all(|id| !object_ids.contains(&(id ^ 0x0010_0000))),
+        "picture record IDs must not collide with any object ID: {ids:x?}"
+    );
+    let second_written_id = written.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) if picture.z_order == 1 => {
+                hwp_model::picture_instance_id(picture)
+            }
+            _ => None,
+        })
+        .expect("second picture id");
+    assert_eq!(
+        targets,
+        [second_written_id],
+        "the reference follows its picture"
+    );
+    std::fs::remove_file(output).unwrap();
+}
+
+fn memo_document_with_table_reference() -> Document {
+    let mut doc = hwp_convert::from_markdown("anchor\n");
+    doc.meta.source_format = "hwpx".to_string();
+    let anchor_paragraph = doc.sections[0].paragraphs.len() - 1;
+    hwp_convert::edit::add_memo(
+        &mut doc,
+        0,
+        &hwp_convert::edit::MemoAnchor {
+            para: anchor_paragraph,
+            start: 16,
+            end: 17,
+        },
+        "author",
+        Some(0),
+        &["placeholder".to_string()],
+    )
+    .unwrap();
+
+    let body = document_from_section(&format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p></hs:sec>"#,
+        table_xml(77, 1),
+        reference_xml(77, 0),
+    ));
+    let body_paragraph = body
+        .sections
+        .into_iter()
+        .next()
+        .expect("section")
+        .paragraphs
+        .into_iter()
+        .last()
+        .expect("body paragraph");
+    let memo = doc.sections[0].paragraphs[anchor_paragraph]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Generic(generic) if hwp_model::memo::is_memo_anchor(generic) => Some(generic),
+            _ => None,
+        })
+        .expect("memo anchor");
+    memo.paragraph_lists[0].paragraphs = vec![body_paragraph];
+    doc
+}
+
+#[test]
+fn memo_body_object_and_reference_survive_merge_and_both_writers() {
+    let primary = document_from_section(&format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        table_xml(100, 1),
+    ));
+    let mut secondary = primary.clone();
+    secondary.sections = memo_document_with_table_reference().sections;
+    let merged = hwp_convert::document_merge::merge_documents(&[primary, secondary])
+        .unwrap()
+        .document;
+    let (ids, targets) = ids_and_targets(&merged);
+    assert_eq!(ids.len(), 2, "primary and memo-body tables: {ids:?}");
+    assert_ne!(ids[0], ids[1], "merge assigns a distinct memo-body id");
+    assert_eq!(targets, [ids[1]], "merge retargets the memo-body reference");
+
+    let hwp = tmp("memo-body-crossref.hwp");
+    let report =
+        hwp5::write_document_with_report(&merged, &hwp, &hwp5::WriteOptions::default()).unwrap();
+    assert!(
+        report.warnings.iter().all(|warning| {
+            !warning.contains("상호참조 대상 개체") || !warning.contains(&ids[1].to_string())
+        }),
+        "HWP 5.0 must count memo-body targets before checking references: {:?}",
+        report.warnings
+    );
+
+    let hwpx = tmp("memo-body-crossref.hwpx");
+    hwpx::write_document(&merged, &hwpx).unwrap();
+    let from_hwpx = hwpx::read_document(&hwpx).unwrap().document;
+    let (ids, targets) = ids_and_targets(&from_hwpx);
+    assert_eq!(targets, [ids[1]], "HWPX keeps the memo-body object target");
+    std::fs::remove_file(hwp).unwrap();
+    std::fs::remove_file(hwpx).unwrap();
 }
 
 /// Ruling 7: a copied table does not keep its source's id, and a reference to the source

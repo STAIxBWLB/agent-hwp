@@ -345,8 +345,32 @@ pub(crate) fn kept_object_ids(doc: &Document) -> std::collections::BTreeSet<u32>
                 if let Some(id) = hwp_model::object_instance_id(control) {
                     *counts.entry(id).or_default() += 1;
                 }
-                for list in hwp_model::memo::nested_paragraph_lists(control) {
-                    walk(list, counts);
+                match control {
+                    Control::Table(table) => {
+                        if let Some(caption) = &table.caption {
+                            walk(&caption.paragraphs, counts);
+                        }
+                        for cell in &table.cells {
+                            walk(&cell.paragraphs, counts);
+                        }
+                    }
+                    Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            walk(&caption.paragraphs, counts);
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        // The standard nested-list projection excludes memo bodies. The HWPX
+                        // writer emits these lists inline, so their object ids must be counted
+                        // before deciding which ids and references can be kept.
+                        for list in &generic.paragraph_lists {
+                            walk(&list.paragraphs, counts);
+                        }
+                        if let Some(caption) = &generic.caption {
+                            walk(&caption.paragraphs, counts);
+                        }
+                    }
+                    Control::SectionDef(_) => {}
                 }
             }
         }

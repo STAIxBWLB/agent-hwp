@@ -2811,11 +2811,13 @@ fn for_each_control_mut(
 
 /// Makes the kept object ids of tables, pictures and equations unique before synthesis
 /// (#831). The first object holding an id keeps it; a later object with the same id in its
-/// `instance_id` field loses the field and gets a fresh id. A cross-reference that names a
-/// missing or shared id is written as it is and reported, never guessed.
+/// `instance_id` field loses the field and gets a fresh id. A synthesized picture whose derived
+/// record id collides with another kept id receives a fresh object id, and its unique references
+/// follow it. Missing or shared reference targets remain unresolved and are reported.
 pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) -> Result<()> {
     let mut used_object_ids = hwp_model::used_object_ids(doc);
     let mut next_synthesized_table_id = 0x5000_0000;
+    let mut picture_ids = InstanceIds::new(doc);
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
     for section in &mut doc.sections {
         for_each_control_mut(&mut section.paragraphs, &mut |control| {
@@ -2827,6 +2829,7 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
     }
     let mut unresolved = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    let mut renamed_pictures = BTreeMap::new();
     for section in &mut doc.sections {
         for_each_control_mut(&mut section.paragraphs, &mut |control| {
             if let Control::Generic(g) = control
@@ -2834,6 +2837,32 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
                 && counts.get(&reference.object_id).copied().unwrap_or(0) != 1
             {
                 unresolved.insert(reference.object_id);
+            }
+            let picture_id = match control {
+                Control::Picture(picture) if picture.extras.is_empty() => {
+                    hwp_model::picture_instance_id(picture)
+                }
+                _ => None,
+            };
+            if let Some(old_id) = picture_id
+                && counts.get(&old_id).copied() == Some(1)
+                && used_object_ids.contains(&(old_id ^ InstanceIds::PICTURE_RECORD_BIT))
+            {
+                if let Some(new_id) = picture_ids.next() {
+                    hwp_model::set_object_instance_id(control, new_id);
+                    used_object_ids.insert(new_id);
+                    used_object_ids.insert(new_id ^ InstanceIds::PICTURE_RECORD_BIT);
+                    picture_ids.used.insert(new_id);
+                    picture_ids
+                        .used
+                        .insert(new_id ^ InstanceIds::PICTURE_RECORD_BIT);
+                    renamed_pictures.insert(old_id, new_id);
+                } else {
+                    // Preserve the existing exhausted-range behavior: this picture will not
+                    // synthesize a record, and its now-missing reference is reported below.
+                    hwp_model::set_object_instance_id(control, 0);
+                    unresolved.insert(old_id);
+                }
             }
             if let Some(id) = hwp_model::object_instance_id(control)
                 && !seen.insert(id)
@@ -2860,12 +2889,50 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
             Ok(())
         })?;
     }
+    if !renamed_pictures.is_empty() {
+        for section in &mut doc.sections {
+            for_each_control_mut(&mut section.paragraphs, &mut |control| {
+                if let Control::Generic(generic) = control
+                    && let Some(reference) = hwp_model::cross_ref::cross_reference(generic)
+                    && let Some(&new_id) = renamed_pictures.get(&reference.object_id)
+                    && let Some(data) = cross_reference_data_with_object_id(&generic.data, new_id)
+                {
+                    generic.data = data;
+                }
+                Ok(())
+            })?;
+        }
+    }
     for id in unresolved {
         report.warning(format!(
             "상호참조 대상 개체 {id}를 하나로 정할 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요"
         ));
     }
     Ok(())
+}
+
+fn cross_reference_data_with_object_id(data: &[u8], object_id: u32) -> Option<Vec<u8>> {
+    let command_len = usize::from(u16::from_le_bytes(data.get(5..7)?.try_into().ok()?));
+    let command_end = 7usize.checked_add(command_len.checked_mul(2)?)?;
+    let (unit_bytes, remainder) = data.get(7..command_end)?.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let units = unit_bytes
+        .iter()
+        .map(|bytes| u16::from_le_bytes(*bytes))
+        .collect::<Vec<_>>();
+    let command = String::from_utf16(&units).ok()?;
+    let updated = hwp_model::cross_ref::CrossRef::command_with_object_id(&command, object_id)?;
+    let updated_units = updated.encode_utf16().collect::<Vec<_>>();
+    let updated_len = u16::try_from(updated_units.len()).ok()?;
+    let mut out = data.get(..5)?.to_vec();
+    out.extend_from_slice(&updated_len.to_le_bytes());
+    for unit in updated_units {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(data.get(command_end..)?);
+    Some(out)
 }
 
 /// Give a synthesized placement table a unique id before its common data is emitted. Keep the
@@ -2950,11 +3017,11 @@ fn next_available_storage_id(
 /// `0x3010_0000..0x3020_0000`) is already held by a picture, table or gso container of the
 /// document, including separate ids in preserved raw picture records. Merge can change a
 /// common id while retaining its raw picture id, so reserving only common ids is insufficient.
-/// The counter only moves forward and every candidate has bit 20 clear, so an id handed out
-/// is never a later candidate and never the derived value of one: only ids the document already holds need avoiding. When the range is
-/// used up the allocator returns `None` instead of stepping past the range edge into another
-/// object's id; the caller leaves that picture unsynthesized and the existing strip step
-/// reports it as removed.
+/// The counter only moves forward and every candidate has bit 20 clear, so an id handed out is
+/// never a later candidate and never the derived value of one. It also avoids IDs reserved while
+/// preparing the document. When the range is used up the allocator returns `None` instead of
+/// stepping past the range edge into another object's id; the caller leaves that picture
+/// unsynthesized and the existing strip step reports it as removed.
 struct InstanceIds {
     used: BTreeSet<u32>,
     next: u32,
