@@ -97,6 +97,9 @@ pub enum Hwp5Error {
     #[error("HWP 원본 보존 재작성 실패: {0}")]
     SourceRewrite(String),
 
+    #[error("개체 id를 더 할당할 수 없습니다. 문서의 표를 줄인 뒤 다시 시도하세요")]
+    ObjectInstanceIdExhausted,
+
     #[error("증거로 확인되지 않은 공식 번호 체계 범위: {0}")]
     UnsupportedOfficialNumberingRange(String),
 

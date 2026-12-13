@@ -1167,9 +1167,7 @@ fn materialize_document(
     let doc = if needs_normalize(doc) || synthesize {
         let mut d = doc.clone();
         restore_legacy_note_xmlns(&mut d);
-        if !source_preserving {
-            prepare_object_instance_ids(&mut d, &mut report);
-        }
+        prepare_object_instance_ids(&mut d, &mut report)?;
         // First synthesize HWP5 shape records (SHAPE_COMPONENT plus picture) for HWPX/Markdown
         // images. Populated extras prevent stripping below.
         if synth_pictures {
@@ -2788,30 +2786,44 @@ fn synthesize_pictures(doc: &mut Document, warnings: &mut WriteReport) {
     }
 }
 
-/// Visits every control of `paragraphs`, nested lists included.
-fn for_each_control_mut(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut Control)) {
+/// Visits every control of `paragraphs`, including a memo anchor's own body lists.
+fn for_each_control_mut(
+    paragraphs: &mut [Paragraph],
+    f: &mut dyn FnMut(&mut Control) -> Result<()>,
+) -> Result<()> {
     for para in paragraphs {
         for control in &mut para.controls {
-            f(control);
+            let memo_anchor =
+                matches!(control, Control::Generic(g) if hwp_model::memo::is_memo_anchor(g));
+            f(control)?;
             for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
-                for_each_control_mut(list, f);
+                for_each_control_mut(list, f)?;
+            }
+            if memo_anchor && let Control::Generic(g) = control {
+                for list in &mut g.paragraph_lists {
+                    for_each_control_mut(&mut list.paragraphs, f)?;
+                }
             }
         }
     }
+    Ok(())
 }
 
 /// Makes the kept object ids of tables, pictures and equations unique before synthesis
 /// (#831). The first object holding an id keeps it; a later object with the same id in its
 /// `instance_id` field loses the field and gets a fresh id. A cross-reference that names a
 /// missing or shared id is written as it is and reported, never guessed.
-fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) {
+pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) -> Result<()> {
+    let mut used_object_ids = hwp_model::used_object_ids(doc);
+    let mut next_synthesized_table_id = 0x5000_0000;
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
     for section in &mut doc.sections {
         for_each_control_mut(&mut section.paragraphs, &mut |control| {
             if let Some(id) = hwp_model::object_instance_id(control) {
                 *counts.entry(id).or_default() += 1;
             }
-        });
+            Ok(())
+        })?;
     }
     let mut unresolved = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -2823,31 +2835,91 @@ fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) {
             {
                 unresolved.insert(reference.object_id);
             }
-            let Some(id) = hwp_model::object_instance_id(control) else {
-                return;
-            };
-            if seen.insert(id) {
-                return;
+            if let Some(id) = hwp_model::object_instance_id(control)
+                && !seen.insert(id)
+            {
+                let field = match control {
+                    Control::Table(t) => Some(&mut t.instance_id),
+                    Control::Picture(p) => Some(&mut p.instance_id),
+                    Control::Generic(g) => g.equation.as_mut().map(|e| &mut e.instance_id),
+                    _ => None,
+                };
+                if let Some(field) = field
+                    && *field == Some(id)
+                {
+                    *field = None;
+                }
             }
-            let field = match control {
-                Control::Table(t) => &mut t.instance_id,
-                Control::Picture(p) => &mut p.instance_id,
-                Control::Generic(g) => match g.equation.as_mut() {
-                    Some(e) => &mut e.instance_id,
-                    None => return,
-                },
-                _ => return,
-            };
-            if *field == Some(id) {
-                *field = None;
+            if let Control::Table(table) = control {
+                assign_missing_synthesized_table_id(
+                    table,
+                    &mut used_object_ids,
+                    &mut next_synthesized_table_id,
+                )?;
             }
-        });
+            Ok(())
+        })?;
     }
     for id in unresolved {
         report.warning(format!(
             "상호참조 대상 개체 {id}를 하나로 정할 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요"
         ));
     }
+    Ok(())
+}
+
+/// Give a synthesized placement table a unique id before its common data is emitted. Keep the
+/// established z-order-derived id when it is free; otherwise take a free nonzero id from the
+/// document-wide used-id set.
+fn assign_missing_synthesized_table_id(
+    table: &mut Table,
+    used: &mut BTreeSet<u32>,
+    next_id: &mut u32,
+) -> Result<()> {
+    if !table.common_data.is_empty()
+        || table.placement.is_none()
+        || hwp_model::table_instance_id(table).is_some()
+    {
+        return Ok(());
+    }
+    let placement = table.placement.as_ref().expect("checked above");
+    let fallback = 0x5000_0000 | (placement.z_order as u32 & 0xffff);
+    let id = if used.insert(fallback) {
+        fallback
+    } else {
+        take_unused_object_id(used, next_id)
+            .ok_or(crate::error::Hwp5Error::ObjectInstanceIdExhausted)?
+    };
+    table.instance_id = Some(id);
+    Ok(())
+}
+
+fn take_unused_object_id(used: &mut BTreeSet<u32>, next_id: &mut u32) -> Option<u32> {
+    let start = (*next_id).max(1);
+    let id = first_unused_object_id(used, start, u32::MAX).or_else(|| {
+        (start > 1)
+            .then(|| first_unused_object_id(used, 1, start - 1))
+            .flatten()
+    })?;
+    used.insert(id);
+    *next_id = id.checked_add(1).unwrap_or(1);
+    Some(id)
+}
+
+fn first_unused_object_id(used: &BTreeSet<u32>, start: u32, end: u32) -> Option<u32> {
+    if start == 0 || start > end {
+        return None;
+    }
+    let mut candidate = start;
+    for id in used.range(start..=end) {
+        if *id > candidate {
+            return Some(candidate);
+        }
+        if *id == candidate {
+            candidate = candidate.checked_add(1)?;
+        }
+    }
+    (candidate <= end).then_some(candidate)
 }
 
 /// Takes the next storage ID whose generated `BIN{ID}.{extension}` name is not already held by

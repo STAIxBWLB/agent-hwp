@@ -492,6 +492,55 @@ fn duplicate_source_ids_get_distinct_ids_and_the_reference_is_reported() {
     );
 }
 
+/// A placement-only table must not fall back to the z-order-derived ID when that ID is already
+/// held by another table, whether its source ID was duplicated or absent.
+#[test]
+fn synthesized_table_ids_avoid_the_z_order_fallback_collision() {
+    let collision_id = 0x5000_002a;
+    let cases = [
+        (
+            "duplicate-table-id.hwp",
+            table_xml(collision_id, 1),
+            table_xml(collision_id, 42),
+        ),
+        (
+            "missing-table-id.hwp",
+            table_xml(collision_id, 1),
+            table_xml(0, 42),
+        ),
+    ];
+
+    for (name, first_table, second_table) in cases {
+        let xml = format!(
+            r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{first_table}{second_table}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+            reference_xml(collision_id, 0),
+        );
+        let doc = document_from_section(&xml);
+        let output = tmp(name);
+        let report = hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+        let written = hwp5::read_document(&output).unwrap().document;
+        let (ids, targets) = ids_and_targets(&written);
+        assert_eq!(ids.len(), 2, "{name}: {ids:?}");
+        assert_ne!(
+            ids[0], ids[1],
+            "{name}: synthesized table ids must be unique"
+        );
+        assert_eq!(ids[0], collision_id, "{name}: preserve the first table id");
+        assert_eq!(
+            targets,
+            [collision_id],
+            "{name}: keep the source reference target"
+        );
+        if name == "duplicate-table-id.hwp" {
+            assert!(
+                report.iter().any(|warning| warning.contains("1342177322")),
+                "{name}: report that the shared source id is ambiguous: {report:?}"
+            );
+        }
+        std::fs::remove_file(output).unwrap();
+    }
+}
+
 /// Ruling 7: a copied table does not keep its source's id, and a reference to the source
 /// still names the source.
 #[test]

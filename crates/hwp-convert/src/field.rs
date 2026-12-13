@@ -298,8 +298,20 @@ pub fn retarget_cross_references(
             {
                 g.data = data;
             }
-            for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
-                retarget_cross_references(list, renamed);
+            if let Control::Generic(g) = control {
+                // Unlike the shared nested-list projection, this walk includes a memo anchor's
+                // own paragraph lists: those paragraphs are the memo body and can hold refs to
+                // objects renumbered in the same merged input.
+                for list in &mut g.paragraph_lists {
+                    retarget_cross_references(&mut list.paragraphs, renamed);
+                }
+                if let Some(caption) = &mut g.caption {
+                    retarget_cross_references(&mut caption.paragraphs, renamed);
+                }
+            } else {
+                for list in hwp_model::memo::nested_paragraph_lists_mut(control) {
+                    retarget_cross_references(list, renamed);
+                }
             }
         }
     }
