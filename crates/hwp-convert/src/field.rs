@@ -275,10 +275,10 @@ fn unescape_hlk_url(cmd: &str) -> String {
     out
 }
 
-/// Rewrites the Command of every cross-reference in `paragraphs` (nested lists included) whose
-/// target id is a key of `renamed` to name the mapped id instead (#831): after a copy or merge
-/// gives an object a new id, the references that meant it follow. Every other byte of the field
-/// data stays as it was.
+/// Rewrites supported table, picture and equation cross-references in `paragraphs` (nested lists
+/// included) whose target id is a key of `renamed` to name the mapped id instead (#831): after a
+/// copy or merge gives an object a new id, the references that meant it follow. Other reference
+/// kinds and every other byte of the field data stay as they were.
 pub fn retarget_cross_references(
     paragraphs: &mut [Paragraph],
     renamed: &std::collections::BTreeMap<u32, u32>,
@@ -292,6 +292,7 @@ pub fn retarget_cross_references(
                 && g.ctrl_id == *b"%xrf"
                 && let Some(command) = parse_command(&g.data)
                 && let Some(reference) = CrossRef::parse(&command)
+                && reference.owpml_ref_type().is_some()
                 && let Some(&id) = renamed.get(&reference.object_id)
                 && let Some(updated) = CrossRef::command_with_object_id(&command, id)
                 && let Some(data) = replace_command(&g.data, &updated)

@@ -2817,7 +2817,6 @@ fn for_each_control_mut(
 /// unresolved and are reported.
 pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) -> Result<()> {
     let mut used_object_ids = hwp_model::used_object_ids(doc);
-    used_object_ids.extend(hwp_model::referenced_object_ids(doc));
     let mut next_synthesized_table_id = 0x5000_0000;
     let mut picture_ids = InstanceIds::new(doc);
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -3041,8 +3040,7 @@ impl InstanceIds {
     }
 
     fn with_range(doc: &Document, base: u32, end: u32) -> Self {
-        let mut used = hwp_model::used_object_ids(doc);
-        used.extend(hwp_model::referenced_object_ids(doc));
+        let used = hwp_model::used_object_ids(doc);
         Self {
             used,
             next: base,
@@ -3154,7 +3152,7 @@ fn synth_pictures_para(
                 // Take the instance id before minting a storage id: when the synthesized range is
                 // used up the picture is left as is (the strip step below reports it removed), and
                 // no BinData item or renamed stream may be left behind for it.
-                let Some(inst_id) = inst.kept_or_next(p.instance_id) else {
+                let Some(inst_id) = inst.kept_or_next(hwp_model::picture_instance_id(p)) else {
                     continue;
                 };
                 let item_id = match assigned[idx] {

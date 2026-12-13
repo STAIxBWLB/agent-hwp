@@ -18,9 +18,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   too. Duplicate source ids are made distinct. During conversion, missing or shared references
   stay as written and missing targets are reported. During merge, a missing or shared reference
   gets a fresh unused id when its original id would bind to an object already in the result;
-  resolvable references follow remapped objects. Merge, table cloning, and both writers reserve
-  source reference targets when they allocate a fresh object id, so a new object cannot give an
-  unresolved reference an unintended target.
+  supported table, picture and equation references follow remapped objects. Merge, table cloning,
+  and both writers reserve source reference targets when they allocate a fresh object id, so a new
+  object cannot give an unresolved reference an unintended target.
 
 ## [2.7.0]
 

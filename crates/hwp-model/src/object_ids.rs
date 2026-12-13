@@ -17,9 +17,10 @@ pub const SHAPE_COMPONENT_PICTURE_TAG: u16 = 0x010 + 69;
 /// instance ID.
 pub const PICTURE_RECORD_ID_BIT: u32 = 0x0010_0000;
 
-/// Every gso instance ID the document holds: the common-header ID of each picture, table,
-/// `gso ` and `eqed` control (bytes 32..36), and the separate ID inside each preserved raw
-/// picture record (bytes 74..78). Captions, cells and paragraph lists are walked.
+/// Every ID a fresh object must avoid: the common-header ID of each picture, table, `gso ` and
+/// `eqed` control (bytes 32..36), the separate ID inside each preserved raw picture record
+/// (bytes 74..78), and every parsed cross-reference target. Captions, cells and paragraph lists,
+/// including memo bodies, are walked.
 pub fn used_object_ids(doc: &Document) -> BTreeSet<u32> {
     let mut used = BTreeSet::new();
     for section in &doc.sections {
@@ -28,12 +29,14 @@ pub fn used_object_ids(doc: &Document) -> BTreeSet<u32> {
             walk(para, &mut used);
         }
     }
+    used.extend(referenced_object_ids(doc));
     used
 }
 
 /// Every target ID named by a parsed cross-reference anywhere in the document, including nested
-/// table cells, captions and generic paragraph lists. Fresh-ID allocators reserve this set so a
-/// newly synthesized object cannot acquire the meaning of a previously unresolved reference.
+/// table cells, captions, generic paragraph lists and memo bodies. Fresh-ID allocators reserve
+/// this set so a newly synthesized object cannot acquire the meaning of a previously unresolved
+/// reference.
 pub fn referenced_object_ids(doc: &Document) -> BTreeSet<u32> {
     let mut referenced = BTreeSet::new();
     for section in &doc.sections {

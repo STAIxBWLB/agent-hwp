@@ -188,6 +188,23 @@ pub(crate) mod tests {
         doc
     }
 
+    fn doc_with_memo_reference(target: u32) -> Document {
+        let reference = Control::Generic(generic(
+            *b"%xrf",
+            crate::field::make_field_command_data(b"%xrf", &format!("?#{target};0;1;0;0;")),
+            Vec::new(),
+        ));
+        let memo = Control::Generic(generic(
+            *b"memo",
+            Vec::new(),
+            vec![Paragraph {
+                controls: vec![reference],
+                ..Default::default()
+            }],
+        ));
+        doc_with(vec![memo])
+    }
+
     #[test]
     fn the_test_header_passes_only_inside_the_range() {
         assert!(hwp_model::is_hwp5_generated_floating_picture_header(
@@ -213,6 +230,28 @@ pub(crate) mod tests {
             (0x3000_0005, 0x3000_0006, 0x3000_0007)
         );
         assert!(!a.source_ids_loaded, "no jump, no full object scan");
+    }
+
+    #[test]
+    fn source_reference_targets_in_memo_bodies_are_reserved_before_the_jump() {
+        let target = 10;
+        let source = doc_with_memo_reference(target);
+        assert!(
+            hwp_model::used_object_ids(&source).contains(&target),
+            "the used-ID set includes memo-body cross-reference targets"
+        );
+        let sources = [source];
+        let mut a = ObjectIdAllocator::new(target, &sources);
+        assert_eq!(a.take().unwrap(), target + 1);
+    }
+
+    #[test]
+    fn a_u32_max_reference_does_not_advance_or_overflow_the_counter() {
+        let source = doc_with_memo_reference(u32::MAX);
+        assert!(hwp_model::used_object_ids(&source).contains(&u32::MAX));
+        let sources = [source];
+        let mut a = ObjectIdAllocator::new(10, &sources);
+        assert_eq!(a.take().unwrap(), 10);
     }
 
     #[test]

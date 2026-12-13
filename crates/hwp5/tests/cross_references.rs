@@ -500,6 +500,79 @@ fn synthesized_picture_id_skips_a_source_cross_reference_target() {
     );
 }
 
+#[test]
+fn synthesized_picture_keeps_its_common_data_id_for_references() {
+    let reference_target = 77;
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(0),
+        reference_xml(reference_target, 1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let picture = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("picture parsed");
+    picture.common_data = vec![0; 40];
+    picture.common_data[32..36].copy_from_slice(&reference_target.to_le_bytes());
+    picture.instance_id = None;
+
+    let output = tmp("synthesized-picture-keeps-common-id.hwp");
+    let report =
+        hwp5::write_document_with_report(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let (ids, targets) = ids_and_targets(&written);
+
+    assert_eq!(
+        ids,
+        [reference_target],
+        "the synthesized picture keeps its ID"
+    );
+    assert_eq!(
+        targets,
+        [reference_target],
+        "the reference still names the picture"
+    );
+    assert!(
+        report.warnings.iter().all(|warning| {
+            !warning.contains("상호참조 대상 개체") || !warning.contains("77")
+        }),
+        "the valid reference has no missing-target warning: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn synthesized_table_id_skips_a_source_cross_reference_target() {
+    let reference_target = 0x5000_0000 | 42;
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        table_xml(0, 42),
+        reference_xml(reference_target, 0),
+    );
+    let doc = document_from_section(&xml);
+    let output = tmp("fresh-table-id-skips-reference.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let (ids, targets) = ids_and_targets(&written);
+
+    assert_eq!(ids.len(), 1, "one synthesized table: {ids:?}");
+    assert_eq!(targets, [reference_target]);
+    assert_ne!(
+        ids[0], reference_target,
+        "a synthesized HWP5 table must not take the ID named by a source reference"
+    );
+}
+
 fn table_xml(id: u32, z: u32) -> String {
     format!(
         r#"<hp:tbl id="{id}" zOrder="{z}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="1000" widthRelTo="ABSOLUTE" height="500" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>c</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl>"#

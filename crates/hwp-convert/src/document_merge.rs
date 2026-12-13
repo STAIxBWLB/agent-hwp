@@ -156,6 +156,7 @@ fn cross_reference_ids(sections: &[Section]) -> BTreeSet<u32> {
         visit_controls(&section.paragraphs, &mut |control| {
             if let Control::Generic(generic) = control
                 && let Some(reference) = hwp_model::cross_ref::cross_reference(generic)
+                && reference.owpml_ref_type().is_some()
             {
                 ids.insert(reference.object_id);
             }
@@ -3261,12 +3262,17 @@ mod tests {
     }
 
     fn cross_reference_control(object_id: u32) -> Control {
+        cross_reference_control_with_kind(object_id, 0)
+    }
+
+    fn cross_reference_control_with_kind(object_id: u32, kind: u32) -> Control {
         let mut control = field_control(0, "cross-reference");
         let Control::Generic(g) = &mut control else {
             unreachable!()
         };
         g.ctrl_id = *b"%xrf";
-        g.data = crate::field::make_field_command_data(b"%xrf", &format!("?#{object_id};0;1;0;0;"));
+        g.data =
+            crate::field::make_field_command_data(b"%xrf", &format!("?#{object_id};{kind};1;0;0;"));
         g.raw_children.clear();
         control
     }
@@ -3449,6 +3455,114 @@ mod tests {
         assert_eq!(
             reference_id, 41,
             "the unresolved source reference stays put"
+        );
+    }
+
+    #[test]
+    fn merge_primary_dangling_reference_is_not_bound_by_a_renumbered_object() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(77), cross_reference_control(78)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(5)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let target = cross_reference_target(&merged.sections[0].paragraphs[0].controls[1]);
+        let ids = merged
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(target, 78, "the primary's dangling reference stays written");
+        assert!(
+            !ids.contains(&target),
+            "a later input must not bind the primary's dangling reference: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn merge_middle_dangling_reference_is_not_bound_by_a_later_object() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(77)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("middle\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(5), cross_reference_control(79)],
+            ..Default::default()
+        }];
+        let mut third = from_markdown("later\n");
+        third.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(6)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second, third]).unwrap().document;
+        let target = cross_reference_target(&merged.sections[1].paragraphs[0].controls[1]);
+        let ids = merged
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(hwp_model::object_instance_id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            target, 79,
+            "the middle input's dangling reference stays written"
+        );
+        assert!(
+            !ids.contains(&target),
+            "a later input must not bind the middle input's dangling reference: {ids:?}"
+        );
+    }
+
+    #[test]
+    fn merge_leaves_out_of_scope_reference_kinds_unchanged() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![table_with_common_id(10)],
+            ..Default::default()
+        }];
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![
+                table_with_common_id(77),
+                cross_reference_control_with_kind(10, 3),
+                cross_reference_control_with_kind(77, 3),
+            ],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let references = controls[1..]
+            .iter()
+            .map(|control| {
+                let Control::Generic(generic) = control else {
+                    panic!("cross-reference field expected")
+                };
+                hwp_model::cross_ref::cross_reference(generic).expect("cross-reference command")
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            references.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [3, 3]
+        );
+        assert_eq!(
+            references.iter().map(|r| r.object_id).collect::<Vec<_>>(),
+            [10, 77],
+            "out-of-scope reference commands are not classified or retargeted"
         );
     }
 
