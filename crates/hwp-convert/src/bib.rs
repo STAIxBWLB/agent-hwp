@@ -221,6 +221,7 @@ struct CitationSourceKey {
 #[derive(Clone, Debug)]
 struct CitationLocator {
     kind: CitationLocatorKind,
+    plural: bool,
     value: String,
 }
 
@@ -1704,23 +1705,10 @@ fn parse_comma_locator(text: &str, start: usize) -> Result<Option<(usize, Citati
     if bytes.get(comma) != Some(&b',') {
         return Ok(None);
     }
-    let mut cursor = skip_citation_space(bytes, comma + 1);
-    let (label_end, kind) = if text[cursor..].starts_with("pp.") {
-        (cursor + 3, CitationLocatorKind::Page)
-    } else if text[cursor..].starts_with("p.") {
-        (cursor + 2, CitationLocatorKind::Page)
-    } else if text[cursor..].starts_with("chap.") {
-        (cursor + 5, CitationLocatorKind::Chapter)
-    } else {
+    let Some((label_end, kind, plural)) = parse_locator_label(text, comma + 1)? else {
         return Ok(None);
     };
-    if bytes
-        .get(label_end)
-        .is_none_or(|byte| !byte.is_ascii_whitespace())
-    {
-        return Err(());
-    }
-    cursor = skip_citation_space(bytes, label_end);
+    let mut cursor = skip_citation_space(bytes, label_end);
     let value_start = cursor;
     while bytes
         .get(cursor)
@@ -1731,7 +1719,34 @@ fn parse_comma_locator(text: &str, start: usize) -> Result<Option<(usize, Citati
         }
         cursor += 1;
     }
-    let value_end = text[value_start..cursor].trim_end().len() + value_start;
+    let mut value_end = text[value_start..cursor].trim_end().len() + value_start;
+    if kind == CitationLocatorKind::Page {
+        loop {
+            let comma = skip_citation_space(bytes, value_end);
+            if bytes.get(comma) != Some(&b',') {
+                break;
+            }
+            let component_start = skip_citation_space(bytes, comma + 1);
+            let mut component_end = component_start;
+            while bytes
+                .get(component_end)
+                .is_some_and(|byte| !matches!(*byte, b',' | b';' | b']'))
+            {
+                if matches!(bytes[component_end], b'[' | b'@') {
+                    return Err(());
+                }
+                component_end += 1;
+            }
+            let trimmed_end =
+                text[component_start..component_end].trim_end().len() + component_start;
+            if component_start == trimmed_end
+                || !is_page_locator_component(&text[component_start..trimmed_end])
+            {
+                break;
+            }
+            value_end = trimmed_end;
+        }
+    }
     if value_start == value_end {
         return Err(());
     }
@@ -1739,9 +1754,64 @@ fn parse_comma_locator(text: &str, start: usize) -> Result<Option<(usize, Citati
         value_end,
         CitationLocator {
             kind,
+            plural,
             value: text[value_start..value_end].to_owned(),
         },
     )))
+}
+
+fn parse_locator_label(
+    text: &str,
+    start: usize,
+) -> Result<Option<(usize, CitationLocatorKind, bool)>, ()> {
+    let bytes = text.as_bytes();
+    let cursor = skip_citation_space(bytes, start);
+    let (label_end, kind, plural) = if text[cursor..].starts_with("pp.") {
+        (cursor + 3, CitationLocatorKind::Page, true)
+    } else if text[cursor..].starts_with("p.") {
+        (cursor + 2, CitationLocatorKind::Page, false)
+    } else if text[cursor..].starts_with("chap.") {
+        (cursor + 5, CitationLocatorKind::Chapter, false)
+    } else {
+        return Ok(None);
+    };
+    if bytes
+        .get(label_end)
+        .is_none_or(|byte| !byte.is_ascii_whitespace())
+    {
+        return Err(());
+    }
+    Ok(Some((label_end, kind, plural)))
+}
+
+fn is_page_locator_component(value: &str) -> bool {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("passim") || value.eq_ignore_ascii_case("and passim") {
+        return true;
+    }
+    let token = value
+        .strip_suffix(" and passim")
+        .or_else(|| value.strip_suffix(" and Passim"))
+        .unwrap_or(value);
+    let mut endpoints = token.split(['-', '–']);
+    let Some(first) = endpoints.next() else {
+        return false;
+    };
+    let Some(second) = endpoints.next() else {
+        return is_page_locator_number(first);
+    };
+    endpoints.next().is_none() && is_page_locator_number(first) && is_page_locator_number(second)
+}
+
+fn is_page_locator_number(value: &str) -> bool {
+    !value.is_empty()
+        && (value.bytes().all(|byte| byte.is_ascii_digit())
+            || value.bytes().all(|byte| {
+                matches!(
+                    byte.to_ascii_lowercase(),
+                    b'i' | b'v' | b'x' | b'l' | b'c' | b'd' | b'm'
+                )
+            }))
 }
 
 fn skip_citation_space(bytes: &[u8], mut cursor: usize) -> usize {
@@ -1847,23 +1917,10 @@ fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, Cita
     if bytes.get(bracket) != Some(&b'[') {
         return Ok(None);
     }
-    let mut cursor = skip_citation_space(bytes, bracket + 1);
-    let (label_end, kind) = if text[cursor..].starts_with("pp.") {
-        (cursor + 3, CitationLocatorKind::Page)
-    } else if text[cursor..].starts_with("p.") {
-        (cursor + 2, CitationLocatorKind::Page)
-    } else if text[cursor..].starts_with("chap.") {
-        (cursor + 5, CitationLocatorKind::Chapter)
-    } else {
+    let Some((label_end, kind, plural)) = parse_locator_label(text, bracket + 1)? else {
         return Ok(None);
     };
-    if bytes
-        .get(label_end)
-        .is_none_or(|byte| !byte.is_ascii_whitespace())
-    {
-        return Err(());
-    }
-    cursor = skip_citation_space(bytes, label_end);
+    let mut cursor = skip_citation_space(bytes, label_end);
     let value_start = cursor;
     while bytes.get(cursor).is_some_and(|byte| *byte != b']') {
         if matches!(bytes[cursor], b'[' | b'@') {
@@ -1882,6 +1939,7 @@ fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, Cita
         cursor + 1,
         CitationLocator {
             kind,
+            plural,
             value: text[value_start..value_end].to_owned(),
         },
     )))
@@ -2167,7 +2225,15 @@ fn render_batch(
     let mut citations = Vec::with_capacity(requests.len());
     for (request, plan) in requests.iter().zip(citation_plans) {
         match plan {
-            CitationRenderPlan::Whole(index) => citations.push(raw_citations[index].clone()),
+            CitationRenderPlan::Whole(index) => {
+                let mut text = raw_citations[index].clone();
+                for citation in &request.keys {
+                    if let Some(locator) = &citation.locator {
+                        text = preserve_citation_locator_label(&text, locator);
+                    }
+                }
+                citations.push(text);
+            }
             CitationRenderPlan::Compose(indexes) => {
                 let items = request
                     .keys
@@ -2284,19 +2350,72 @@ fn decorate_citation_item(text: &str, citation: &CitationSourceKey) -> String {
         output.push_str(prefix);
         output.push(' ');
     }
-    output.push_str(text.trim());
+    let citation_text = citation
+        .locator
+        .as_ref()
+        .map(|locator| preserve_citation_locator_label(text, locator))
+        .unwrap_or_else(|| text.to_owned());
+    let citation_text = if citation.suppress_author && citation_text.trim().is_empty() {
+        "n.d.".to_owned()
+    } else {
+        citation_text
+    };
+    output.push_str(citation_text.trim());
     let suffix = citation.suffix.trim();
     if !suffix.is_empty() {
-        if !suffix
+        if suffix
             .chars()
             .next()
-            .is_some_and(|character| character.is_ascii_punctuation())
+            .is_some_and(citation_suffix_needs_space)
         {
             output.push(' ');
         }
         output.push_str(suffix);
     }
     output
+}
+
+fn preserve_citation_locator_label(text: &str, locator: &CitationLocator) -> String {
+    if locator.kind != CitationLocatorKind::Page {
+        return text.to_owned();
+    }
+    let expected = if locator.plural { "pp." } else { "p." };
+    let found = ["p.", "pp."]
+        .into_iter()
+        .flat_map(|label| {
+            text.match_indices(label).filter_map(move |(index, _)| {
+                let has_label_boundary = index == 0
+                    || !text[..index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|character| character.is_ascii_alphabetic());
+                (has_label_boundary
+                    && text[index + label.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_whitespace))
+                .then_some((index, label))
+            })
+        })
+        .max_by_key(|(index, _)| *index);
+    let Some((index, current)) = found else {
+        return text.to_owned();
+    };
+    if current == expected {
+        return text.to_owned();
+    }
+    format!(
+        "{}{expected}{}",
+        &text[..index],
+        &text[index + current.len()..]
+    )
+}
+
+fn citation_suffix_needs_space(character: char) -> bool {
+    !matches!(
+        character,
+        ',' | '.' | ':' | ';' | '!' | '?' | ')' | ']' | '}'
+    )
 }
 
 fn ordered_records<'a>(

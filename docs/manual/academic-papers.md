@@ -263,6 +263,7 @@ Suppress the author with [-@sample2026, chap. 2].
 
 Citation groups support textual prefixes and suffixes, page locators (`p.`, `pp.`), chapter
 locators (`chap.`), and suppressed authors (`-@key`).
+Other locator-like text is retained as ordinary citation suffix text.
 
 For a Korean narrative citation, separate a bare key from a following particle (`@key 은`) or bracket
 the key (`[@key]은`). Without a separator, Hangul extends the key, so `@key은` looks up a different

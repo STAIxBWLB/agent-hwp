@@ -442,7 +442,8 @@ fn suppressed_author_does_not_create_year_suffixes_for_distinct_authors() {
     let entries = parse_bibliography(
         concat!(
             "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
-            "@article{beta, author={Baker, Bea}, title={Beta}, journal={Journal}, year={2020}}"
+            "@article{beta, author={Brown, Bea}, title={Beta}, journal={Journal}, year={2020}}\n",
+            "@article{gam, author={Clark, Cam}, title={Gamma}, journal={Journal}, year={2021}}"
         ),
         BibliographyFormat::BibTeX,
     )
@@ -452,20 +453,60 @@ fn suppressed_author_does_not_create_year_suffixes_for_distinct_authors() {
         ..BibliographyOptions::default()
     };
 
-    let resolved = resolve_citations("[-@alpha; -@beta]", &entries, &options, 0).unwrap();
+    for source in [
+        "[-@alpha] and [-@beta].",
+        "Adams [-@alpha; -@beta].",
+        "[-@alpha] and [@gam] and [-@beta].",
+    ] {
+        let resolved = resolve_citations(source, &entries, &options, 0).unwrap();
 
-    assert_eq!(resolved.markdown, "\\(2020\\; 2020\\)");
-    assert!(resolved.references.iter().all(|reference| {
-        !reference.text.contains("2020a") && !reference.text.contains("2020b")
-    }));
+        assert!(
+            !resolved.markdown.contains("2020a") && !resolved.markdown.contains("2020b"),
+            "false year suffix in citation body for {source:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.references.iter().all(|reference| {
+                !reference.text.contains("2020a") && !reference.text.contains("2020b")
+            }),
+            "false year suffix in references for {source:?}: {:?}",
+            resolved.references
+        );
+    }
+}
+
+#[test]
+fn suppressed_author_does_not_suffix_distinct_author_references() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Brown, Bea}, title={Beta}, journal={Journal}, year={2020}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@alpha] and [-@beta].", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.references.iter().all(|reference| {
+            !reference.text.contains("2020a") && !reference.text.contains("2020b")
+        }),
+        "false year suffix in references: {:?}",
+        resolved.references
+    );
 }
 
 #[test]
 fn suppressed_author_keeps_suffixes_for_same_author_year_works() {
     let entries = parse_bibliography(
         concat!(
-            "@article{alpha, author={Smith, Jane}, title={Alpha}, journal={Journal}, year={2020}}\n",
-            "@article{beta, author={Smith, Jane}, title={Beta}, journal={Journal}, year={2020}}"
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{alpha2, author={Adams, Amy}, title={Alpha Two}, journal={Journal}, year={2020}}"
         ),
         BibliographyFormat::BibTeX,
     )
@@ -475,11 +516,102 @@ fn suppressed_author_keeps_suffixes_for_same_author_year_works() {
         ..BibliographyOptions::default()
     };
 
-    let resolved = resolve_citations("[-@alpha; -@beta]", &entries, &options, 0).unwrap();
+    let resolved = resolve_citations(
+        "[-@alpha] [-@alpha2] [@alpha, p. 3] @alpha2.",
+        &entries,
+        &options,
+        0,
+    )
+    .unwrap();
 
-    assert_eq!(resolved.markdown, "\\(2020a\\; 2020b\\)");
+    assert!(
+        resolved.markdown.contains("2020a") && resolved.markdown.contains("2020b"),
+        "genuine year suffixes are missing from citation body: {}",
+        resolved.markdown
+    );
+    assert!(
+        resolved.markdown.contains("p\\. 3"),
+        "{}",
+        resolved.markdown
+    );
     assert!(resolved.references[0].text.contains("2020a"));
     assert!(resolved.references[1].text.contains("2020b"));
+}
+
+#[test]
+fn suppressed_author_without_a_date_uses_a_nonempty_label() {
+    let entries = parse_bibliography(
+        "@article{undated, author={Adams, Amy}, title={Undated}, journal={Journal}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@undated]", &entries, &options, 0).unwrap();
+
+    assert_eq!(resolved.markdown, "\\(n\\.d\\.\\)");
+}
+
+#[test]
+fn page_locator_lists_keep_the_plural_label_and_leave_suffix_text() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected_locator) in [
+        (CitationStyle::Numeric, "pp\\. 4\\, 7"),
+        (CitationStyle::AuthorYear, "pp\\. 4\\, 7"),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations(
+            "[@alpha, pp. 4, 7, emphasis added] and [@alpha, pp. iv, 6-8].",
+            &entries,
+            &options,
+            0,
+        )
+        .unwrap();
+
+        assert!(
+            resolved.markdown.contains(expected_locator),
+            "plural page list lost its label for {style:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.markdown.contains("emphasis added"),
+            "suffix after page list was consumed for {style:?}: {}",
+            resolved.markdown
+        );
+        assert!(
+            resolved.markdown.contains("pp\\. iv"),
+            "roman page list lost its plural label for {style:?}: {}",
+            resolved.markdown
+        );
+    }
+}
+
+#[test]
+fn citation_suffix_keeps_space_before_opening_parenthesis() {
+    let entries = sample_entries();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[@en (emphasis added)]", &entries, &options, 0).unwrap();
+
+    assert!(
+        resolved.markdown.contains("2023 \\(emphasis added\\)"),
+        "space before parenthesized suffix was lost: {}",
+        resolved.markdown
+    );
 }
 
 #[test]
