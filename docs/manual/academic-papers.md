@@ -263,13 +263,14 @@ Suppress the author with [-@sample2026, chap. 2].
 
 Citation groups support textual prefixes and suffixes, page locators (`p.`, `pp.`), chapter
 locators (`chap.`), and suppressed authors (`-@key`).
-Page locator values are numbers, ranges, or comma-separated lists in digits or Roman numerals, with
+Page locator values are numbers, ranges, or comma-separated lists in digits or well-formed Roman numerals, with
 an optional final `passim`; `chap.` takes one chapter number. Text after a locator value in a
 bracketed group is suffix text and stays with the citation; authored `p.` and `pp.` labels are
 preserved. After a narrative key, a bracket starting with `p.`, `pp.`, or `chap.` must contain only
 one supported locator; other bracket text stays as ordinary prose. A prefix or suffix containing
-square brackets or another `@` reference, a semicolon-delimited segment without a citation key, or a
-recognized locator label without a valid value is refused with the key and source line.
+square brackets, another `@` reference, inline Markdown formatting, a backslash escape, or a character
+reference is refused with the key and source line. A semicolon-delimited segment without a citation
+key or a recognized locator label without a valid value is also refused.
 
 For a Korean narrative citation, separate a bare key from a following particle (`@key 은`) or bracket
 the key (`[@key]은`). Without a separator, Hangul extends the key, so `@key은` looks up a different

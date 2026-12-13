@@ -23,12 +23,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   object cannot give an unresolved reference an unintended target.
 - `hwp-convert` citation parsing supports Pandoc group prefixes and suffixes, `p.`, `pp.` and
   `chap.` locators passed to CSL, and suppressed-author `-@key` citations in numeric and author-year
-  styles. Page locators accept a number, range or comma-separated list in digits or Roman numerals,
+  styles. Page locators accept a number, range or comma-separated list in digits or well-formed Roman numerals,
   optionally ending in `passim`; a chapter locator takes one number. Narrative locator brackets hold
   only a locator. Text after a locator value in a bracketed group remains suffix text, and authored
-  `p.`/`pp.` labels are preserved. Malformed values, affixes containing square brackets or another
-  `@` reference, and semicolon segments without a citation key are refused with the key and source
-  line (#818).
+  `p.`/`pp.` labels are preserved. Malformed values, affixes containing square brackets, another
+  `@` reference, inline Markdown formatting, backslash escapes, character references, or semicolon
+  segments without a citation key are refused with the key and source line (#818).
 
 **Fixed**
 

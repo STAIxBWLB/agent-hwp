@@ -885,6 +885,7 @@ fn malformed_and_non_locator_narrative_brackets_follow_the_narrowed_scope() {
         "[@en, p.]",
         "@en [p. 4 (table 2)]",
         "@en [p. 4, note]",
+        "@en [p. 4, including table 2]",
         "@en [pp. 4-6 emphasis added]",
     ] {
         let error = resolve_citations(source, &entries, &BibliographyOptions::default(), 0)
@@ -982,6 +983,135 @@ fn passim_after_page_ranges_and_lists_keeps_its_space_in_both_styles() {
 }
 
 #[test]
+fn comma_suffixes_starting_with_roman_letters_or_digits_remain_suffix_text() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let suffixes = [
+        "including table 2",
+        "very relevant",
+        "x-ray results",
+        "literature review",
+        "civil war cases",
+        "discussing X",
+        "mixed methods",
+        "2nd ed.",
+        "5a",
+        "i.e. the table",
+    ];
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let mut mismatches = Vec::new();
+        for suffix in suffixes {
+            let source = format!("[@alpha, p. 4, {suffix}]");
+            let expected = match style {
+                CitationStyle::Numeric => format!("[1, p. 4, {suffix}]"),
+                CitationStyle::AuthorYear => format!("(Adams, 2020, p. 4, {suffix})"),
+            };
+            match resolve_citations(&source, &entries, &options, 0) {
+                Ok(resolved) if resolved.markdown == escape_expected_citation(&expected) => {}
+                Ok(resolved) => mismatches.push(format!(
+                    "comma suffix {suffix:?} changed in {style:?}: {}",
+                    resolved.markdown
+                )),
+                Err(error) => mismatches.push(format!(
+                    "comma suffix {suffix:?} was refused in {style:?}: {error}"
+                )),
+            }
+        }
+
+        for (value, rendered_value) in [("4, 6", "4, 6"), ("4, vi", "4, vi"), ("4, 6-8", "4, 6–8")]
+        {
+            let source = format!("[@alpha, pp. {value}]");
+            let expected = match style {
+                CitationStyle::Numeric => format!("[1, pp. {rendered_value}]"),
+                CitationStyle::AuthorYear => format!("(Adams, 2020, pp. {rendered_value})"),
+            };
+            match resolve_citations(&source, &entries, &options, 0) {
+                Ok(resolved) if resolved.markdown == escape_expected_citation(&expected) => {}
+                Ok(resolved) => mismatches.push(format!(
+                    "valid list continuation {value:?} changed in {style:?}: {}",
+                    resolved.markdown
+                )),
+                Err(error) => mismatches.push(format!(
+                    "valid list continuation {value:?} was refused in {style:?}: {error}"
+                )),
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+}
+
+#[test]
+fn passim_after_a_comma_keeps_the_authored_comma_in_both_styles() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved =
+            resolve_citations("[@alpha, pp. 4, 6, passim]", &entries, &options, 0).unwrap();
+        let expected = match style {
+            CitationStyle::Numeric => "[1, pp. 4, 6, passim]",
+            CitationStyle::AuthorYear => "(Adams, 2020, pp. 4, 6, passim)",
+        };
+        assert_eq!(
+            resolved.markdown,
+            escape_expected_citation(expected),
+            "comma before passim was lost in {style:?}"
+        );
+    }
+}
+
+#[test]
+fn citation_prefix_spacing_matches_the_authored_whitespace() {
+    let entries = sample_entries();
+    for (source, expected) in [("[(@en)]", "[(1)]"), ("[( @en)]", "[( 1)]")] {
+        let resolved =
+            resolve_citations(source, &entries, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(
+            resolved.markdown,
+            escape_expected_citation(expected),
+            "citation prefix spacing changed for {source:?}"
+        );
+    }
+}
+
+#[test]
+fn inline_markdown_escapes_and_character_references_in_affixes_are_refused() {
+    let entries = sample_entries();
+    for source in [
+        "[@en, *emphasis added*]",
+        "[see **Smith** @en]",
+        "[@en, `code span`]",
+        "[@en, 5\\% more]",
+        "[see R&amp;D report, @en]",
+        "[see R&#38;D report, @en]",
+        "[see R&#x26;D report, @en]",
+        "[@en, R&amp;D report]",
+        "[@en, R&#38;D report]",
+        "[@en, R&#x26;D report]",
+    ] {
+        let error = resolve_citations(source, &entries, &BibliographyOptions::default(), 0)
+            .expect_err("unsupported Markdown affix syntax must not be printed literally");
+        assert!(
+            matches!(&error, BibliographyError::UnsupportedCitationForm { key, line } if key == "en" && *line == 1),
+            "unexpected error for affix {source:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn undated_author_year_citations_keep_the_no_date_term_with_locators() {
     let entries = parse_bibliography(
         "@article{und, author={Adams, Amy}, title={Undated}, journal={Journal}}",
@@ -1072,6 +1202,9 @@ fn unsupported_citation_message_explains_narrowed_refusal_rules() {
         "another `@` reference",
         "semicolon-delimited segment",
         "narrative locator brackets",
+        "inline Markdown formatting",
+        "backslash escapes",
+        "character references",
     ] {
         assert!(
             message.contains(required),
