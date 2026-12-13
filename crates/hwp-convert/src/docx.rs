@@ -1648,4 +1648,28 @@ mod tests {
         assert!(zip.by_name("word/media/image1.png").is_ok(), "media 엔트리");
         let _ = std::fs::remove_file(&p);
     }
+
+    #[test]
+    fn a_note_ending_in_a_table_ends_with_a_paragraph() {
+        let t = crate::from_markdown::from_markdown("| A | B |\n|---|---|\n| NOTE_CELL | d |\n");
+        let p = t.sections[0]
+            .paragraphs
+            .iter()
+            .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .unwrap()
+            .clone();
+        let mut doc = crate::from_markdown::from_markdown("본문[^1]\n\n[^1]: NOTE_TEXT\n");
+        for c in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::Generic(g) = c
+                && g.ctrl_id == *b"fn  "
+            {
+                g.paragraph_lists[0].paragraphs.push(p.clone());
+            }
+        }
+        let bytes = to_docx(&doc).unwrap();
+        validate_docx(&bytes);
+        let notes = unzip(&bytes, "word/footnotes.xml").unwrap();
+        assert_eq!(notes.matches("NOTE_CELL").count(), 1, "{notes}");
+        assert!(!notes.contains("</w:tbl></w:footnote>"), "{notes}");
+    }
 }

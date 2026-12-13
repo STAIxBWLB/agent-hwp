@@ -192,9 +192,9 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
 }
 
 /// The stored number of a figure, table or equation caption number (atno kind 3, 4 or 5,
-/// 한글문서파일형식 5.0 §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then user, prefix and suffix
-/// chars. Printed as decimal with the prefix and suffix chars when they are not 0. `None` for
-/// any other kind or a short payload.
+/// 한글문서파일형식 5.0 §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then
+/// user, prefix and suffix chars. Printed as decimal with the prefix and suffix chars when they
+/// are not 0. `None` for any other kind or a short payload.
 pub fn caption_number_text(data: &[u8]) -> Option<String> {
     let u16_at = |i: usize| Some(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]));
     let props = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);

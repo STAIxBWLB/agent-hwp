@@ -3732,4 +3732,75 @@ mod tests {
             .as_nanos();
         std::env::temp_dir().join(format!("{stem}_{uniq}"))
     }
+
+    #[test]
+    fn a_captioned_strip_table_keeps_its_caption() {
+        let mut d = from_markdown("### 1. 추진 배경\n\n본문\n");
+        assert_eq!(crate::report_blocks::apply_section_strips(&mut d), 1);
+        assert!(to_markdown(&d).contains("### 1. 추진 배경"));
+        let Control::Generic(g) = captioned_equation(
+            "x",
+            true,
+            Some((hwp_model::CaptionSide::Bottom, "STRIP_CAP")),
+        ) else {
+            unreachable!()
+        };
+        for p in &mut d.sections[0].paragraphs {
+            for c in &mut p.controls {
+                if let Control::Table(t) = c {
+                    t.caption = g.caption.clone();
+                }
+            }
+        }
+        let md = to_markdown(&d);
+        assert_eq!(md.matches("STRIP_CAP").count(), 1, "{md}");
+        assert!(md.contains("추진 배경"), "{md}");
+    }
+
+    #[test]
+    fn a_hidden_only_caption_in_a_cell_follows_the_options() {
+        let Control::Generic(mut eq) =
+            captioned_equation("x^2", true, Some((hwp_model::CaptionSide::Bottom, "")))
+        else {
+            unreachable!()
+        };
+        let Control::Generic(mut hidden) = captioned_equation("", true, None) else {
+            unreachable!()
+        };
+        hidden.ctrl_id = *b"tcmt";
+        hidden.equation = None;
+        hidden.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![Paragraph {
+                chars: "HIDDEN_CAP".chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        }];
+        let cap = &mut eq.caption.as_mut().unwrap().paragraphs[0];
+        cap.controls.push(Control::Generic(hidden));
+        cap.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::HIDDEN_COMMENT,
+            ctrl_id: *b"tcmt",
+            payload: vec![],
+            ctrl_index: Some(0),
+        });
+        let mut inner = Paragraph::default();
+        inner.controls.push(Control::Generic(eq));
+        inner.chars.push(control_anchor(0, b"eqed"));
+        let mut d = from_markdown("앞\n");
+        insert_table(
+            &mut d.sections[0].paragraphs[0],
+            one_cell_table(inner, 1, 1),
+        );
+        assert!(!to_markdown(&d).contains("HIDDEN_CAP"));
+        let opts = MarkdownOptions {
+            text: TextOptions {
+                include_hidden: true,
+                ..TextOptions::default()
+            },
+            ..MarkdownOptions::default()
+        };
+        let md = to_markdown_with(&d, &opts).unwrap();
+        assert_eq!(md.matches("HIDDEN_CAP").count(), 1, "{md}");
+    }
 }
