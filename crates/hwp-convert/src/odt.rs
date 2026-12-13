@@ -545,8 +545,9 @@ mod tests {
         Some(s)
     }
 
-    /// #829 review: a note whose paragraph holds an inline equation captioned on `side`.
-    fn note_with_captioned_equation(side: hwp_model::CaptionSide) -> Document {
+    /// #829 review: a note (`fn  ` or `en  `) whose paragraph holds an inline equation
+    /// captioned on `side`.
+    fn note_with_captioned_equation(side: hwp_model::CaptionSide, kind: &[u8; 4]) -> Document {
         use hwp_model::{Caption, CaptionDirection, Equation, GenericControl};
         let mut doc = crate::from_markdown::from_markdown("본문[^1]\n\n[^1]: NOTE_TEXT\n");
         let note = doc.sections[0].paragraphs[0]
@@ -557,6 +558,7 @@ mod tests {
                 _ => None,
             })
             .expect("footnote");
+        note.ctrl_id = *kind;
         let para = &mut note.paragraph_lists[0].paragraphs[0];
         let index = para.controls.len() as u32;
         para.controls.push(Control::Generic(GenericControl {
@@ -597,25 +599,29 @@ mod tests {
     }
     #[test]
     fn note_captions_stay_in_the_note() {
-        for side in [hwp_model::CaptionSide::Top, hwp_model::CaptionSide::Bottom] {
-            let bytes = to_odt(&note_with_captioned_equation(side)).unwrap();
+        use hwp_model::CaptionSide::{Bottom, Left, Right, Top};
+        for (side, kind) in [Top, Bottom, Left, Right]
+            .into_iter()
+            .flat_map(|side| [(side, b"fn  "), (side, b"en  ")])
+        {
+            let bytes = to_odt(&note_with_captioned_equation(side, kind)).unwrap();
             let content = unzip(&bytes, "content.xml").unwrap();
             assert_eq!(
                 content.matches("NOTE_CAPTION").count(),
                 1,
-                "{side:?}: {content}"
+                "{side:?} {kind:?}: {content}"
             );
             let body_start = content.find("<text:note-body>").unwrap();
             let body_end = content.find("</text:note-body>").unwrap();
             let caption = content.find("NOTE_CAPTION").unwrap();
             assert!(
                 body_start < caption && caption < body_end,
-                "{side:?}: {content}"
+                "{side:?} {kind:?}: {content}"
             );
             assert_eq!(
                 caption < content.find("NOTE_TEXT").unwrap(),
-                side == hwp_model::CaptionSide::Top,
-                "{side:?}: {content}"
+                hwp_model::text::caption_precedes_object(side),
+                "{side:?} {kind:?}: {content}"
             );
         }
     }

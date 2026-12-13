@@ -1012,7 +1012,11 @@ fn render_paragraph(
                 _ => false,
             })
             && let Some((number, title)) = para.controls.iter().find_map(|c| match c {
-                Control::Table(t) => crate::report_blocks::strip_heading(doc, para, t),
+                // A captioned table is not a strip: the heading line would drop its
+                // caption (#829).
+                Control::Table(t) if t.caption.is_none() => {
+                    crate::report_blocks::strip_heading(doc, para, t)
+                }
                 _ => None,
             })
         {
@@ -1624,11 +1628,7 @@ fn md_link_dest(url: &str) -> String {
 /// segments, so the envelope and existing segment ids are unchanged.
 fn caption_block(caption: Option<&Caption>, before: bool, ctx: &Ctx) -> Option<Body> {
     let caption = caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)?;
-    let opts = TextOptions {
-        include_header_footer: ctx.include_header_footer,
-        include_hidden: ctx.include_hidden,
-    };
-    let lines = hwp_model::text::caption_lines(caption, &opts);
+    let lines = hwp_model::text::caption_lines(caption, &caption_text_options(ctx));
     if lines.is_empty() {
         return None;
     }
@@ -1681,9 +1681,19 @@ fn push_caption(
     }
 }
 
-/// Whether a caption on this object writes a caption block.
-fn has_caption_lines(caption: Option<&Caption>) -> bool {
-    caption.is_some_and(|c| !hwp_model::text::caption_lines(c, &TextOptions::default()).is_empty())
+/// Whether a caption on this object writes a caption block under the active text options,
+/// the same check [`caption_block`] makes.
+fn has_caption_lines(caption: Option<&Caption>, ctx: &Ctx) -> bool {
+    caption
+        .is_some_and(|c| !hwp_model::text::caption_lines(c, &caption_text_options(ctx)).is_empty())
+}
+
+/// The text options captions are read with: the active header/footer and hidden settings.
+fn caption_text_options(ctx: &Ctx) -> TextOptions {
+    TextOptions {
+        include_header_footer: ctx.include_header_footer,
+        include_hidden: ctx.include_hidden,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1975,9 +1985,10 @@ fn paragraph_has_block(para: &Paragraph, ctx: &Ctx) -> bool {
     para.controls.iter().any(|control| match control {
         Control::Table(_) => true,
         // A caption is its own block (#829).
-        Control::Picture(pic) => has_caption_lines(pic.caption.as_ref()),
+        Control::Picture(pic) => has_caption_lines(pic.caption.as_ref(), ctx),
         Control::Generic(g)
-            if has_caption_lines(g.caption.as_ref()) && !hwp_model::memo::is_memo_anchor(g) =>
+            if has_caption_lines(g.caption.as_ref(), ctx)
+                && !hwp_model::memo::is_memo_anchor(g) =>
         {
             true
         }
