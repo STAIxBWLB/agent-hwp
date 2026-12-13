@@ -473,6 +473,7 @@ fn markdown_body_document(
         caption_placements: &caption_placements,
         caption_en_layout: hwp_convert::from_markdown::CaptionEnglishLayout::NextLine,
         number_by_section: false,
+        native_caption_numbers: false,
         section_numbering: None,
         source_line_offset: 0,
     };

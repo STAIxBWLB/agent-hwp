@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::paper_map::{
-    CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole, PaperMap, PaperRole,
+    BodyRange, CaptionEnglishLayout as MapCaptionEnglishLayout, PaperCaptionPlacementRole,
+    PaperMap, PaperRole,
 };
 use hwp_cli::terminal_output::OutputPolicy;
 use hwp_convert::bib::{
@@ -18,8 +19,8 @@ use hwp_convert::paper::{
     PaperFrontMatter, append_correspondence_note, parse_manuscript, replace_imported_body,
 };
 use hwp_model::{
-    CharShapeId, Control, DocHeader, HwpChar, HwpUnit, ParaShapeId, Paragraph, RawEntry, StyleId,
-    TabDef, TabItem,
+    CharShapeId, Control, DocHeader, Document, GenericControl, HwpChar, HwpUnit, ParaShapeId,
+    Paragraph, RawEntry, StyleId, TabDef, TabItem,
 };
 use serde::Serialize;
 
@@ -156,6 +157,20 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
     let report = output::read_private_input_snapshot(request.template, |snapshot, digest| {
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
+        let has_native_caption_number = map.native_caption_numbers
+            && retained_template_has_native_caption_numbering(&template, body_range);
+        let native_caption_numbers = map.native_caption_numbers && !has_native_caption_number;
+        if has_native_caption_number {
+            let message = match policy.language() {
+                Lang::En => {
+                    "Native figure/table captions stayed as typed text because the template has a native figure/table number or counter start or reset that could diverge from generated references. Remove or replace the template's native number or counter start, or set native_caption_numbers to false."
+                }
+                Lang::Ko => {
+                    "양식의 네이티브 그림/표 번호 또는 번호 시작값·재시작 설정이 생성한 참조 번호와 달라질 수 있어 캡션 번호는 텍스트로 유지했습니다. 양식의 네이티브 번호나 번호 시작 설정을 제거하거나 교체하세요. 또는 native_caption_numbers를 false로 설정하세요."
+                }
+            };
+            policy.warning(ReportLabel::DocumentWrite, message);
+        }
         let reference_range = resolved_bibliography
             .as_ref()
             .map(|_| mapped_reference_range(&template, &map, body_range, request.map))
@@ -215,6 +230,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 }
             },
             number_by_section: map.number_by_section,
+            native_caption_numbers,
             section_numbering: Some(numbering.paper_patterns()),
             source_line_offset,
         };
@@ -248,7 +264,11 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         })?;
         for warning in warnings {
-            policy.warning(ReportLabel::DocumentWrite, &warning);
+            if let Some(message) = localize_native_caption_warning(&warning, policy.language()) {
+                policy.warning(ReportLabel::DocumentWrite, &message);
+            } else {
+                policy.warning(ReportLabel::DocumentWrite, &warning);
+            }
         }
 
         let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
@@ -709,6 +729,199 @@ fn warn_sample_references_kept(policy: &OutputPolicy, error: &anyhow::Error) {
         ),
     };
     policy.warning(ReportLabel::DocumentWrite, &message);
+}
+
+fn localize_native_caption_warning(warning: &str, language: Lang) -> Option<String> {
+    if language != Lang::Ko {
+        return None;
+    }
+    let (english_role, korean_role) = if warning.starts_with("Native figure caption numbers") {
+        ("figure", "그림")
+    } else if warning.starts_with("Native table caption numbers") {
+        ("table", "표")
+    } else {
+        return None;
+    };
+    let prefix = format!("Native {english_role} caption numbers stay as typed text because ");
+    let detail = warning.strip_prefix(&prefix)?;
+    let (cause, remedy) = match detail {
+        "number_by_section restarts the counters. Turn off number_by_section or set native_caption_numbers to false." => {
+            (
+                "number_by_section 설정은 섹션마다 번호를 다시 매깁니다.",
+                "number_by_section을 끄거나 native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        "caption_label must contain exactly one {n}. Use exactly one {n} in caption_label or set native_caption_numbers to false." => {
+            (
+                "caption_label에는 {n}이 정확히 한 번 있어야 합니다.",
+                "caption_label에 {n}을 정확히 한 번 사용하거나 native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        "the number exceeds the HWP auto-number range. Set native_caption_numbers to false to keep the number as typed text." => {
+            (
+                "번호가 HWP 자동 번호 범위를 초과했습니다.",
+                "native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "네이티브 {korean_role} 캡션 번호는 텍스트로 유지했습니다. {cause} {remedy}"
+    ))
+}
+
+fn retained_template_has_native_caption_numbering(document: &Document, body: &BodyRange) -> bool {
+    // 0 and 1 both mean that document-level figure/table numbering starts at 1.
+    let document_start_numbers = document.header.properties.start_numbers;
+    if document_start_numbers[3] > 1 || document_start_numbers[4] > 1 {
+        return true;
+    }
+
+    let carried_layout_has_native_caption_number = document
+        .sections
+        .get(body.section)
+        .and_then(|section| section.paragraphs.get(body.start))
+        .is_some_and(paragraph_has_carried_layout_native_caption_number);
+    carried_layout_has_native_caption_number
+        || document
+            .sections
+            .iter()
+            .enumerate()
+            .any(|(section_index, section)| {
+                section
+                    .paragraphs
+                    .iter()
+                    .enumerate()
+                    .filter(|(paragraph_index, _)| {
+                        section_index != body.section
+                            || !(body.start..body.end_exclusive).contains(paragraph_index)
+                    })
+                    .any(|(_, paragraph)| paragraph_has_native_caption_number(paragraph))
+            })
+}
+
+fn paragraph_has_carried_layout_native_caption_number(paragraph: &Paragraph) -> bool {
+    paragraph
+        .controls
+        .iter()
+        .filter(|control| hwp_convert::paper::is_layout_control(control))
+        .any(control_has_native_caption_number)
+}
+
+fn paragraph_has_native_caption_number(paragraph: &Paragraph) -> bool {
+    paragraph
+        .controls
+        .iter()
+        .any(control_has_native_caption_number)
+}
+
+fn control_has_native_caption_number(control: &Control) -> bool {
+    match control {
+        Control::Picture(picture) => picture
+            .caption
+            .as_ref()
+            .is_some_and(caption_has_native_caption_number),
+        Control::Table(table) => {
+            table
+                .caption
+                .as_ref()
+                .is_some_and(caption_has_native_caption_number)
+                || table.cells.iter().any(|cell| {
+                    cell.paragraphs
+                        .iter()
+                        .any(paragraph_has_native_caption_number)
+                })
+        }
+        Control::Generic(generic) => {
+            generic_has_native_caption_number(generic)
+                || generic
+                    .caption
+                    .as_ref()
+                    .is_some_and(caption_has_native_caption_number)
+                || generic.paragraph_lists.iter().any(|list| {
+                    list.paragraphs
+                        .iter()
+                        .any(paragraph_has_native_caption_number)
+                })
+        }
+        Control::SectionDef(section_def) => {
+            section_def_has_native_caption_number_reset(section_def)
+        }
+    }
+}
+
+fn caption_has_native_caption_number(caption: &hwp_model::Caption) -> bool {
+    caption
+        .paragraphs
+        .iter()
+        .any(paragraph_has_native_caption_number)
+}
+
+fn generic_has_native_caption_number(generic: &GenericControl) -> bool {
+    if generic.ctrl_id != *b"atno" && generic.ctrl_id != *b"nwno" {
+        return false;
+    }
+    generic
+        .data
+        .get(..4)
+        .and_then(|props| <[u8; 4]>::try_from(props).ok())
+        .is_some_and(|props| matches!(u32::from_le_bytes(props) & 0x0f, 3 | 4))
+}
+
+fn section_def_has_native_caption_number_reset(section_def: &hwp_model::SectionDef) -> bool {
+    // HWP 5.0 §4.3.10.1, Table 123: after 18 bytes, the section definition stores
+    // picture, table and equation starts as u16 values; 0 continues, nonzero resets.
+    const PICTURE_START: usize = 18;
+    const TABLE_START: usize = 20;
+    let hwp_start = if section_def.data.is_empty() {
+        false
+    } else if section_def.data.len() < TABLE_START + 2 {
+        true
+    } else {
+        [PICTURE_START, TABLE_START].into_iter().any(|offset| {
+            section_def
+                .data
+                .get(offset..offset + 2)
+                .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+                .is_some_and(|bytes| u16::from_le_bytes(bytes) != 0)
+        })
+    };
+    hwp_start
+        || section_def
+            .secpr_raw_children
+            .iter()
+            .any(|child| hwpx_start_num_resets_caption_numbers(child))
+}
+
+fn hwpx_start_num_resets_caption_numbers(raw_child: &str) -> bool {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(raw_child);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element))
+                if element.local_name().as_ref() == "startNum" =>
+            {
+                for attribute in element.attributes().with_checks(false) {
+                    let Ok(attribute) = attribute else {
+                        return true;
+                    };
+                    if !matches!(attribute.key.local_name().as_ref(), "pic" | "tbl") {
+                        continue;
+                    }
+                    let value = attribute.value.parse::<u16>().ok();
+                    if value.is_none_or(|start| start != 0) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            Ok(Event::Eof) => return false,
+            Err(_) if raw_child.contains("startNum") => return true,
+            Err(_) => return false,
+            _ => {}
+        }
+    }
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {

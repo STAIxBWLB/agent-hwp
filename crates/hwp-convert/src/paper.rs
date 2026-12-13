@@ -202,7 +202,8 @@ pub fn replace_imported_body(
     })
 }
 
-fn is_layout_control(control: &hwp_model::Control) -> bool {
+/// Whether a control establishes layout that is carried from the replaced body's first paragraph.
+pub fn is_layout_control(control: &hwp_model::Control) -> bool {
     use hwp_model::Control;
     match control {
         Control::SectionDef(_) => true,

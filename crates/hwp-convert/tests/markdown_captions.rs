@@ -40,11 +40,21 @@ fn markup<'a>(
     placements: &'a HashMap<String, CaptionSide>,
     number_by_section: bool,
 ) -> PaperMarkupOptions<'a> {
+    markup_with_native_numbers(labels, placements, number_by_section, false)
+}
+
+fn markup_with_native_numbers<'a>(
+    labels: &'a HashMap<String, String>,
+    placements: &'a HashMap<String, CaptionSide>,
+    number_by_section: bool,
+    native_caption_numbers: bool,
+) -> PaperMarkupOptions<'a> {
     PaperMarkupOptions {
         caption_labels: labels,
         caption_placements: placements,
         caption_en_layout: CaptionEnglishLayout::NextLine,
         number_by_section,
+        native_caption_numbers,
         section_numbering: None,
         source_line_offset: 0,
     }
@@ -164,6 +174,119 @@ fn paper_labels_number_objects_and_replace_every_reference_with_native_captions(
     )));
     assert_ne!(numbered.style.0, u16::MAX);
     assert_eq!(numbered.own_text(), "\t(1)");
+}
+
+#[test]
+fn native_caption_atno_controls_use_figure_and_table_kinds_and_numbers() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let markdown = "![Figure one](figure.png){#fig:one}\n\n![Figure two](figure.png){#fig:two}\n\n![Figure three](figure.png){#fig:three}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Table one {#tbl:one}\n\n| Item | Value |\n| --- | --- |\n| B | 2 |\nTable: Table two {#tbl:two}\n";
+    let labels = HashMap::from([
+        ("figure".to_owned(), "<Fig. {n}>".to_owned()),
+        ("table".to_owned(), "<Table {n}>".to_owned()),
+    ]);
+    let placements = HashMap::new();
+    let (document, warnings, equation_numbers) = from_paper_manuscript_blocks_report(
+        markdown,
+        &hwp_convert::MarkdownImportOptions {
+            base_dir: Some(&images.0),
+            ..Default::default()
+        },
+        &markup_with_native_numbers(&labels, &placements, false, true),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(equation_numbers.is_empty());
+
+    let (figures, tables) = caption_controls(&document);
+    assert_eq!(figures.len(), 3);
+    assert_eq!(tables.len(), 2);
+    for (captions, kind, expected_numbers, prefix) in [
+        (&figures, 3u32, vec![1u16, 2, 3], "<Fig. "),
+        (&tables, 4u32, vec![1u16, 2], "<Table "),
+    ] {
+        for (caption, expected_number) in captions.iter().zip(expected_numbers) {
+            let atno = caption.paragraphs[0]
+                .controls
+                .iter()
+                .find_map(|control| match control {
+                    Control::Generic(generic) if generic.ctrl_id == *b"atno" => {
+                        Some(generic.data.as_slice())
+                    }
+                    _ => None,
+                })
+                .expect("caption has a native atno control");
+            assert_eq!(atno.len(), 12, "atno payload: {atno:?}");
+            assert_eq!(u32::from_le_bytes(atno[0..4].try_into().unwrap()), kind);
+            assert_eq!(
+                u16::from_le_bytes(atno[4..6].try_into().unwrap()),
+                expected_number
+            );
+            assert_eq!(&atno[6..], &[0; 6]);
+
+            let paragraph = &caption.paragraphs[0];
+            let index = paragraph
+                .chars
+                .iter()
+                .position(|character| matches!(character, HwpChar::ExtCtrl { code: 18, ctrl_id, .. } if ctrl_id == b"atno"))
+                .expect("caption number occupies a native control character");
+            let text_before = paragraph.chars[..index]
+                .iter()
+                .filter_map(|character| match character {
+                    HwpChar::Text(character) => Some(*character),
+                    _ => None,
+                })
+                .collect::<String>();
+            assert_eq!(text_before, prefix);
+            assert!(matches!(
+                paragraph.chars.get(index + 1),
+                Some(HwpChar::Text('>'))
+            ));
+        }
+    }
+}
+
+#[test]
+fn native_caption_numbers_fall_back_for_section_and_unsafe_labels() {
+    let images = TempImageDir::new();
+    images.write_png();
+    let cases = [
+        (true, "<Fig. {n}>", "number_by_section"),
+        (false, "Figure", "exactly one {n}"),
+        (false, "Figure {n}/{n}", "exactly one {n}"),
+    ];
+    for (number_by_section, label, warning_fragment) in cases {
+        let labels = HashMap::from([
+            ("figure".to_owned(), label.to_owned()),
+            ("table".to_owned(), "<Table {n}>".to_owned()),
+        ]);
+        let placements = HashMap::new();
+        let (document, warnings, _) = from_paper_manuscript_blocks_report(
+            "![Figure caption](figure.png){#fig:one}\n",
+            &hwp_convert::MarkdownImportOptions {
+                base_dir: Some(&images.0),
+                ..Default::default()
+            },
+            &markup_with_native_numbers(&labels, &placements, number_by_section, true),
+        )
+        .unwrap();
+        let (figures, _) = caption_controls(&document);
+        let paragraph = &figures[0].paragraphs[0];
+        assert!(
+            paragraph.own_text().contains(&label.replace("{n}", "1")),
+            "typed caption should retain the configured label: {:?}",
+            paragraph.own_text()
+        );
+        assert!(!paragraph.controls.iter().any(
+            |control| matches!(control, Control::Generic(generic) if generic.ctrl_id == *b"atno")
+        ));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains(warning_fragment)),
+            "expected warning containing {warning_fragment:?}: {warnings:?}"
+        );
+    }
 }
 
 #[test]
@@ -836,7 +959,7 @@ fn caption_references_resolve_after_all_labels_are_known() {
             base_dir: Some(&images.0),
             ..Default::default()
         },
-        &markup(&labels, &placements, false),
+        &markup_with_native_numbers(&labels, &placements, false, true),
     )
     .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -848,6 +971,12 @@ fn caption_references_resolve_after_all_labels_are_known() {
             .own_text()
             .contains("See Fig. 1 and §1")
     );
+    assert!(figures[0].paragraphs[0].controls.iter().any(
+        |control| matches!(control, Control::Generic(generic) if generic.ctrl_id == *b"atno")
+    ));
+    assert!(tables[0].paragraphs[0].controls.iter().any(
+        |control| matches!(control, Control::Generic(generic) if generic.ctrl_id == *b"atno")
+    ));
 }
 
 #[test]

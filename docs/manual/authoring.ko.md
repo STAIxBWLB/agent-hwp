@@ -218,12 +218,17 @@ $$E = mc^2$$ {#eq:energy}
 Table: Results {#tbl:results caption_en="Results"}
 ```
 
-번호는 출력 문서에 텍스트로 기록한다. 캡션은 IR의 네이티브 캡션으로 저장하며, 기본 위치는 표 위,
-그림 아래다. paper map의 `caption_label`, `caption_placement`, `caption_en_layout` 설정으로
-라벨과 배치를 바꿀 수 있다. `number_by_section`을 켜면 최상위 제목마다 객체 번호를 다시 시작한다.
+기본적으로 캡션 번호는 출력 문서에 텍스트로 기록한다. paper map에
+`native_caption_numbers: true`를 설정하면 그림·표 캡션 번호를 네이티브 번호로 출력한다. 이 번호는
+개체를 옮기면 Hancom이 갱신하지만 본문 참조는 텍스트라 갱신하지 않는다. `number_by_section`이
+켜져 있거나, 그림·표 라벨에 `{n}`이 정확히 하나 있지 않거나, 남겨 둔 양식의 내용 또는 문서·구역
+설정이 그림·표 번호를 소비하거나 다시 시작하면 캡션 번호는 텍스트로 유지한다. 캡션은 IR의
+네이티브 캡션으로 저장하며 기본 위치는 표 위, 그림 아래다. paper map의 `caption_label`,
+`caption_placement`, `caption_en_layout` 설정으로 라벨과 배치를 바꿀 수 있다.
+`number_by_section`을 켜면 최상위 제목마다 객체 번호를 다시 시작한다.
 수식 번호는 닫는 구분자 뒤에 오른쪽 정렬 탭과 함께 수식 문단에 추가하며, 맵의 수식 스타일을 사용한다.
-정의하지 않은 참조가 있으면 라벨과 원본 줄 번호를 출력하고 빌드를 중단한다. 네이티브 자동 번호와
-`%xrf` 필드는 만들지 않는다.
+정의하지 않은 참조가 있으면 라벨과 원본 줄 번호를 출력하고 빌드를 중단한다. `%xrf` 필드는 만들지
+않는다.
 
 논문 빌드와 `ahwp new --from`은 `--math`를 지정하지 않으면 달러 구분 텍스트를 그대로 둔다.
 지원되는 LaTeX 부분 문법을 변환하려면 `--math latex`를, 구분자 안의 내용이 이미 Hancom 수식 스크립트일
