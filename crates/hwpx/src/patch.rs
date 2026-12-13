@@ -1007,6 +1007,14 @@ pub fn rewrite_document_staged(
     // Fresh object ids avoid the ids the sections left alone keep in the package, and the ids
     // of sections rewritten before this one (#850).
     let mut object_ids = crate::write::section::ObjectIds::outside(doc, &section_indices);
+    {
+        let mut source = HwpxPackage::open_with_limits(input, limits)?;
+        for i in (0..doc.sections.len()).filter(|i| !section_indices.contains(i)) {
+            if let Ok(bytes) = source.read_entry(&format!("Contents/section{i}.xml")) {
+                object_ids.reserve_xml(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
     for &i in &section_indices {
         let Some(section) = doc.sections.get(i) else {
             return Err(HwpxError::PackageIntegrity(format!(

@@ -175,15 +175,81 @@ pub fn write_section_with_report(
     )
 }
 
-/// Table, picture and equation ids held outside the section being written: ids written in
-/// earlier sections, or kept in the package sections a surgical rewrite leaves alone. A fresh
-/// object id skips them, so object ids stay unique across the document (#850).
+/// Drawing-object ids held outside the section being written: ids written in earlier sections
+/// (tables, pictures, equations, shapes, charts and raw captured objects), or held in the package
+/// sections a surgical rewrite leaves alone. A fresh object id skips them, so object ids stay
+/// unique across the document (#850). Field and memo ids are not covered.
 #[derive(Default, Debug, Clone)]
 pub struct ObjectIds {
     taken: BTreeSet<u32>,
 }
 
+/// HWPX elements whose `id` is a drawing-object id: tables, pictures, equations, shapes,
+/// containers, OLE objects, charts and the other `AbstractShapeObject` kinds.
+const OBJECT_ELEMENTS: &[&str] = &[
+    "tbl",
+    "pic",
+    "equation",
+    "rect",
+    "ellipse",
+    "line",
+    "polygon",
+    "curve",
+    "arc",
+    "container",
+    "ole",
+    "chart",
+    "connectLine",
+    "textart",
+    "video",
+];
+
 impl ObjectIds {
+    /// Also avoid the ids of the raw captured objects (`hwpx_raw_xml`) in `section`, which are
+    /// written as they are. A full write reserves those of the sections after the one it writes.
+    pub fn reserve_raw(&mut self, section: &Section) {
+        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds) {
+            for para in paragraphs {
+                for control in &para.controls {
+                    if let Control::Generic(g) = control
+                        && let Some(raw) = &g.hwpx_raw_xml
+                    {
+                        ids.reserve_xml(raw);
+                    }
+                    for list in object_lists(control) {
+                        walk(list, ids);
+                    }
+                }
+            }
+        }
+        walk(&section.paragraphs, self);
+    }
+
+    /// Also avoid every object id written in `section_xml`: the `id` of each element in
+    /// [`OBJECT_ELEMENTS`], raw captured objects included. A surgical rewrite passes the source
+    /// XML of the sections it leaves alone.
+    pub fn reserve_xml(&mut self, section_xml: &str) {
+        let mut rest = section_xml;
+        while let Some(at) = rest.find("<hp:") {
+            rest = &rest[at + 4..];
+            let name_end = rest
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len());
+            if !OBJECT_ELEMENTS.contains(&&rest[..name_end]) {
+                continue;
+            }
+            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+            if let Some(id) = tag
+                .split_whitespace()
+                .find_map(|attr| attr.strip_prefix("id=\""))
+                .and_then(|value| value.split('"').next())
+                .and_then(|value| value.parse::<u32>().ok())
+            {
+                self.taken.insert(id);
+            }
+        }
+    }
+
     /// The object ids of every section of `doc` other than those at `rewritten`, as the model
     /// holds them (the reader keeps each HWPX object `id`).
     pub fn outside(doc: &Document, rewritten: &[usize]) -> Self {
@@ -308,6 +374,8 @@ pub fn write_section_with_object_ids(
     out.push_str("</hs:sec>");
     objects.taken = ids.elsewhere;
     objects.taken.extend(ids.written);
+    // Raw captured objects keep the ids of their source XML; read them from the output.
+    objects.reserve_xml(&out);
     out
 }
 
@@ -385,8 +453,8 @@ struct IdSeq {
     /// IDs already taken by verbatim memo fieldBegins, kept object IDs and source references;
     /// `next` never returns one.
     reserved: std::collections::BTreeSet<u32>,
-    /// Object ids written as they are (held by one object, see [`object_id_counts`]), so a cross-reference keeps
-    /// pointing at its object (#831).
+    /// Object ids written as they are (held by one object, see [`object_id_counts`]), so a
+    /// cross-reference keeps pointing at its object (#831).
     kept: std::collections::BTreeSet<u32>,
     /// Object ids that several objects of the document share; none of them is kept.
     duplicated: std::collections::BTreeSet<u32>,
@@ -991,7 +1059,7 @@ fn write_paragraph(
                             out.push_str(&chart_wrapper(
                                 chart,
                                 &format!("Chart/{key}.xml"),
-                                ids.next(),
+                                ids.object(None),
                             ));
                         } else {
                             report.loss(
@@ -2140,8 +2208,8 @@ fn write_shape_element(
     let _ = write!(
         out,
         r##"<hp:{el} id="{}" zOrder="{zorder}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{}""##,
-        ids.next(),
-        ids.next(),
+        ids.object(None),
+        ids.object(None),
     );
     // Per-shape extra open-tag attributes (measured on genuine files): Rect=ratio, Ellipse=three arc attributes, Arc=type.
     match s.kind {

@@ -123,14 +123,26 @@ fn a_fresh_id_avoids_a_kept_id_in_another_section() {
     assert_distinct(&ids, "kept and fresh ids");
 }
 
-/// AC3: a single-section document writes exactly what the single-section writer wrote before:
-/// the document path now threads one id state through the sections, and for one section that
-/// state starts empty.
+/// Every ` id="N"` attribute of a section XML, in document order: paragraph, field and object
+/// ids alike.
+fn all_ids(xml: &str) -> Vec<u32> {
+    xml.match_indices(" id=\"")
+        .filter_map(|(at, tag)| {
+            let rest = &xml[at + tag.len()..];
+            rest[..rest.find('"').unwrap()].parse().ok()
+        })
+        .collect()
+}
+
+/// AC3: a single-section document writes the ids the code before #850 wrote for it (recorded
+/// on ac26080a), and the document path still matches the single-section writer.
 #[test]
 fn single_section_output_is_unchanged() {
-    let doc = document(&[&[table_xml(0), table_xml(77), reference_xml(77)]]);
+    let doc = document(&[&[table_xml(0), rect_xml(0), table_xml(77), reference_xml(77)]]);
     let out = tmp("single.hwpx");
     hwpx::write_document(&doc, &out).unwrap();
+    let written = entry(&out, "Contents/section0.xml");
+    assert_eq!(all_ids(&written), SINGLE_SECTION_IDS, "{written}");
     let mut bins = hwpx::write::section::BinCollector::default();
     let alone = hwpx::write::section::write_section_with_report(
         &doc,
@@ -139,8 +151,11 @@ fn single_section_output_is_unchanged() {
         &mut bins,
         &mut hwp_model::WriteReport::new(),
     );
-    assert_eq!(entry(&out, "Contents/section0.xml"), alone);
+    assert_eq!(written, alone);
 }
+
+/// The ids ac26080a writes for the document of [`single_section_output_is_unchanged`].
+const SINGLE_SECTION_IDS: &[u32] = &[1, 2, 3, 4, 5, 6, 8, 77, 9, 10, 11];
 
 /// The surgical rewrite of one section gives its fresh object ids values that the sections it
 /// leaves alone do not hold.
@@ -213,4 +228,66 @@ fn shared_and_missing_reference_targets_get_different_warnings() {
     let missing = warning(&missing, "missing-ref.hwpx", "55");
     assert!(shared.contains("하나로 정할 수 없어"), "{shared}");
     assert!(missing.contains("찾을 수 없어"), "{missing}");
+}
+
+/// A top-level rectangle shape whose `id` is `id`.
+fn rect_xml(id: u32) -> String {
+    format!(
+        r##"<hp:rect id="{id}" zOrder="0" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{id}" ratio="0"><hp:sz width="2000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:lineShape color="#000000" width="33" style="SOLID"/></hp:rect>"##
+    )
+}
+
+/// The `id` of every drawing object written in a section XML (tables, pictures, equations
+/// and shapes), in order.
+fn object_ids(xml: &str) -> Vec<u32> {
+    const ELEMENTS: &[&str] = &[
+        "tbl",
+        "pic",
+        "equation",
+        "rect",
+        "ellipse",
+        "line",
+        "polygon",
+        "curve",
+        "arc",
+        "container",
+        "ole",
+        "chart",
+    ];
+    let mut ids = Vec::new();
+    for element in ELEMENTS {
+        let open = format!("<hp:{element} id=\"");
+        for (at, _) in xml.match_indices(&open) {
+            let rest = &xml[at + open.len()..];
+            ids.push(rest[..rest.find('"').unwrap()].parse().unwrap());
+        }
+    }
+    ids
+}
+
+fn package_object_ids(path: &Path, sections: usize) -> Vec<u32> {
+    (0..sections)
+        .flat_map(|i| object_ids(&entry(path, &format!("Contents/section{i}.xml"))))
+        .collect()
+}
+
+fn assert_two_section_ids_distinct(name: &str, first: String, second: String) {
+    let doc = document(&[&[first], &[second]]);
+    let out = tmp(&format!("{name}.hwpx"));
+    hwpx::write_document(&doc, &out).unwrap();
+    let ids = package_object_ids(&out, 2);
+    assert_eq!(ids.len(), 2, "{name}: {ids:?}");
+    assert_distinct(&ids, name);
+}
+
+/// A shape in one section and a table without a stored id in the other get distinct ids.
+#[test]
+fn a_shape_and_a_table_get_distinct_ids_across_sections() {
+    assert_two_section_ids_distinct("shape-table", rect_xml(0), table_xml(0));
+}
+
+/// A shape in each of two sections: each gets its own id.
+#[test]
+fn shapes_get_distinct_ids_across_sections() {
+    assert_two_section_ids_distinct("shape-shape", rect_xml(0), rect_xml(0));
 }
