@@ -21,24 +21,24 @@ class Ahwp < Formula
   # brew style: desc must not begin with the formula name (ahwp).
   desc "Read, convert, render and edit Hangul HWP 5.0 and HWPX documents"
   homepage "https://github.com/STAIxBWLB/agent-hwp"
-  version "2.6.0"
+  version "2.7.0"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_arm do
       url "https://github.com/STAIxBWLB/agent-hwp/releases/download/v#{version}/ahwp-v#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "a747be20dc7eb807b214d265d49d60bfc6ba8da3064a74b082e889b499427a2b"
+      sha256 "3976b7e7257be034a37fdac78533c52e339cfd3e126e1994b94fd3720184c16d"
     end
     on_intel do
       url "https://github.com/STAIxBWLB/agent-hwp/releases/download/v#{version}/ahwp-v#{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "7a4b63a4f10f5fc930d562bacd40b183e7b5ce8a786a6385971563a0ac8babcc"
+      sha256 "b8dad59b3e0d3b33e5639af00692e2d1ee3aade2b9e85c60e94319b36b0b0ebb"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/STAIxBWLB/agent-hwp/releases/download/v#{version}/ahwp-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "13b8986c0d60a86b235e1353efe6157d2ebf1a59731a51770b4e5e07f5d8c5be"
+      sha256 "93ec0e8b00b26ba02b18d0ca9a70869017a6c7490ffc7464b2428500a00f5d19"
     end
   end
 
