@@ -473,6 +473,33 @@ fn reference_follows_the_second_of_two_pictures_through_hwp5() {
     );
 }
 
+#[test]
+fn synthesized_picture_id_skips_a_source_cross_reference_target() {
+    let reference_target = hwp_model::HWP5_GENERATED_PICTURE_INSTANCE_IDS.start;
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(0),
+        reference_xml(reference_target, 1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+
+    let output = tmp("fresh-picture-id-skips-reference.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let (ids, targets) = ids_and_targets(&written);
+
+    assert_eq!(ids.len(), 1, "one synthesized picture: {ids:?}");
+    assert_eq!(targets, [reference_target]);
+    assert_ne!(
+        ids[0], reference_target,
+        "a synthesized HWP5 picture must not take the ID named by a source reference"
+    );
+}
+
 fn table_xml(id: u32, z: u32) -> String {
     format!(
         r#"<hp:tbl id="{id}" zOrder="{z}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="1000" widthRelTo="ABSOLUTE" height="500" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>c</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc></hp:tr></hp:tbl>"#
@@ -604,6 +631,74 @@ fn kept_picture_ids_do_not_collide_with_derived_picture_record_ids() {
         targets,
         [second_written_id],
         "the reference follows its picture"
+    );
+    std::fs::remove_file(output).unwrap();
+}
+
+#[test]
+fn kept_picture_derived_record_id_avoids_a_kept_table_id() {
+    let picture_id = 0x3000_0000;
+    let table_id = picture_id ^ 0x0010_0000;
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(picture_id),
+        table_xml(table_id, 1),
+        reference_xml(picture_id, 1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let output = tmp("kept-picture-derived-id-collides-with-table.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let picture = written.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("picture written");
+    let picture_id = hwp_model::picture_instance_id(picture).expect("picture instance id");
+    let table_id = written.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => hwp_model::table_instance_id(table),
+            _ => None,
+        })
+        .expect("table instance id");
+    fn picture_record_id(records: &[hwp_model::OpaqueRecord]) -> Option<u32> {
+        for record in records {
+            if record.tag == hwp_model::object_ids::SHAPE_COMPONENT_PICTURE_TAG
+                && let Some(bytes) = record.data.get(74..78)
+            {
+                return Some(u32::from_le_bytes(bytes.try_into().ok()?));
+            }
+            if let Some(id) = picture_record_id(&record.children) {
+                return Some(id);
+            }
+        }
+        None
+    }
+    let record_id = picture_record_id(&picture.extras).expect("picture record id");
+    assert_ne!(
+        record_id, table_id,
+        "picture record must not reuse a table id"
+    );
+    let (ids, targets) = ids_and_targets(&written);
+    assert_eq!(
+        targets,
+        [picture_id],
+        "the reference stays with its picture"
+    );
+    assert!(
+        ids.contains(&table_id),
+        "table id remains present: {ids:x?}"
     );
     std::fs::remove_file(output).unwrap();
 }

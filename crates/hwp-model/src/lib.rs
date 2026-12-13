@@ -47,8 +47,8 @@ pub use header::{
 };
 pub use ids::{BinDataId, BorderFillId, CharShapeId, FaceNameId, ParaShapeId, StyleId};
 pub use object_ids::{
-    equation_instance_id, object_instance_id, picture_instance_id, set_equation_instance_id,
-    set_object_instance_id, table_instance_id, used_object_ids,
+    equation_instance_id, object_instance_id, picture_instance_id, referenced_object_ids,
+    set_equation_instance_id, set_object_instance_id, table_instance_id, used_object_ids,
 };
 pub use opaque::OpaqueRecord;
 pub use paragraph::{

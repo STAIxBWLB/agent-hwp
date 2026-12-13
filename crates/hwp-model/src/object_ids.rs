@@ -1,7 +1,7 @@
-//! The gso instance IDs a document already holds (rule B20, #633).
+//! Object IDs and reference targets a document already holds (rule B20, #633; #831).
 //!
-//! One scan shared by the HWP5 writer's picture-ID allocator and by the merge and table-clone
-//! renumbering, so all of them avoid the same set of IDs.
+//! Shared scans used by the HWP5/HWPX writer allocators, merge and table-clone renumbering, so
+//! newly allocated IDs avoid existing object IDs and cross-reference targets.
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,7 @@ use crate::document::Document;
 use crate::opaque::OpaqueRecord;
 use crate::paragraph::Paragraph;
 
-/// HWP5 `HWPTAG_SHAPE_COMPONENT_PICTURE` (`HWPTAG_BEGIN + 69`, 한글문서파일형식 5.0 §4.3.9.4).
+/// HWP5 `HWPTAG_SHAPE_COMPONENT_PICTURE` (`HWPTAG_BEGIN + 69`, HWP 5.0 spec section 4.3.9.4).
 pub const SHAPE_COMPONENT_PICTURE_TAG: u16 = 0x010 + 69;
 
 /// The ID bit the HWP5 writer sets to derive a synthesized picture's record ID from its
@@ -29,6 +29,19 @@ pub fn used_object_ids(doc: &Document) -> BTreeSet<u32> {
         }
     }
     used
+}
+
+/// Every target ID named by a parsed cross-reference anywhere in the document, including nested
+/// table cells, captions and generic paragraph lists. Fresh-ID allocators reserve this set so a
+/// newly synthesized object cannot acquire the meaning of a previously unresolved reference.
+pub fn referenced_object_ids(doc: &Document) -> BTreeSet<u32> {
+    let mut referenced = BTreeSet::new();
+    for section in &doc.sections {
+        for paragraph in &section.paragraphs {
+            collect_referenced_ids(paragraph, &mut referenced);
+        }
+    }
+    referenced
 }
 
 /// The instance id of a table, picture or equation, the id a cross-reference names (#831). One
@@ -64,8 +77,7 @@ pub fn equation_instance_id(g: &GenericControl) -> Option<u32> {
 
 /// Gives a table, picture or equation the instance id `id` in the same place
 /// [`object_instance_id`] reads it: the common data when it holds an id field, otherwise the
-/// `instance_id` field. Returns `false` for any other control, or an equation without
-/// `Equation` data.
+/// `instance_id` field. Returns `false` when the control has no writable id location.
 pub fn set_object_instance_id(control: &mut Control, id: u32) -> bool {
     fn put(common: &mut [u8], field: &mut Option<u32>, id: u32) {
         // The common data holds the id when it is long enough; the field is then cleared,
@@ -87,23 +99,29 @@ pub fn set_object_instance_id(control: &mut Control, id: u32) -> bool {
     true
 }
 
-/// [`set_object_instance_id`] for an equation (`eqed`); `false` for any other generic control
-/// or an equation without `Equation` data.
+/// [`set_object_instance_id`] for an equation (`eqed`). Writes common-header bytes 32..36 when
+/// present, even if no parsed [`Equation`] is attached; otherwise writes the typed equation field.
+/// Returns `false` for a non-equation control or an equation with no writable ID location.
 pub fn set_equation_instance_id(g: &mut GenericControl, id: u32) -> bool {
     if g.ctrl_id != *b"eqed" {
         return false;
     }
-    let Some(equation) = g.equation.as_mut() else {
-        return false;
-    };
     match g.data.get_mut(32..36) {
         Some(bytes) => {
             bytes.copy_from_slice(&id.to_le_bytes());
-            equation.instance_id = None;
+            if let Some(equation) = g.equation.as_mut() {
+                equation.instance_id = None;
+            }
+            true
         }
-        None => equation.instance_id = Some(id),
+        None => {
+            let Some(equation) = g.equation.as_mut() else {
+                return false;
+            };
+            equation.instance_id = Some(id);
+            true
+        }
     }
-    true
 }
 
 fn nonzero(id: Option<u32>) -> Option<u32> {
@@ -114,6 +132,51 @@ fn common_id(common: &[u8]) -> Option<u32> {
     common
         .get(32..36)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn collect_referenced_ids(para: &Paragraph, referenced: &mut BTreeSet<u32>) {
+    for control in &para.controls {
+        match control {
+            Control::Table(table) => {
+                if let Some(caption) = &table.caption {
+                    caption
+                        .paragraphs
+                        .iter()
+                        .for_each(|paragraph| collect_referenced_ids(paragraph, referenced));
+                }
+                for cell in &table.cells {
+                    cell.paragraphs
+                        .iter()
+                        .for_each(|paragraph| collect_referenced_ids(paragraph, referenced));
+                }
+            }
+            Control::Picture(picture) => {
+                if let Some(caption) = &picture.caption {
+                    caption
+                        .paragraphs
+                        .iter()
+                        .for_each(|paragraph| collect_referenced_ids(paragraph, referenced));
+                }
+            }
+            Control::Generic(generic) => {
+                if let Some(reference) = crate::cross_ref::cross_reference(generic) {
+                    referenced.insert(reference.object_id);
+                }
+                for list in &generic.paragraph_lists {
+                    list.paragraphs
+                        .iter()
+                        .for_each(|paragraph| collect_referenced_ids(paragraph, referenced));
+                }
+                if let Some(caption) = &generic.caption {
+                    caption
+                        .paragraphs
+                        .iter()
+                        .for_each(|paragraph| collect_referenced_ids(paragraph, referenced));
+                }
+            }
+            Control::SectionDef(_) => {}
+        }
+    }
 }
 
 fn walk(para: &Paragraph, used: &mut BTreeSet<u32>) {

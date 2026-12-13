@@ -183,6 +183,8 @@ pub fn write_section_with_report(
     // Kept object ids too (#831).
     ids.kept = kept_object_ids(doc);
     ids.reserved.extend(ids.kept.iter().copied());
+    // A fresh object id must not give a previously unresolved cross-reference a target (#831).
+    ids.reserved.extend(hwp_model::referenced_object_ids(doc));
     for (pi, para) in section.paragraphs.iter().enumerate() {
         // Inject a default secPr when the first paragraph has no section definition
         let inject = pi == 0
@@ -276,8 +278,8 @@ fn project_hwp5_memos(section: &Section) -> Option<Section> {
 #[derive(Default)]
 struct IdSeq {
     next: u32,
-    /// Ids already taken by verbatim memo fieldBegins and kept object ids; `next` never
-    /// returns one.
+    /// IDs already taken by verbatim memo fieldBegins, kept object IDs and source references;
+    /// `next` never returns one.
     reserved: std::collections::BTreeSet<u32>,
     /// Object ids written as they are (see [`kept_object_ids`]), so a cross-reference keeps
     /// pointing at its object (#831).

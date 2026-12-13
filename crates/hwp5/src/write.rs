@@ -2813,9 +2813,11 @@ fn for_each_control_mut(
 /// (#831). The first object holding an id keeps it; a later object with the same id in its
 /// `instance_id` field loses the field and gets a fresh id. A synthesized picture whose derived
 /// record id collides with another kept id receives a fresh object id, and its unique references
-/// follow it. Missing or shared reference targets remain unresolved and are reported.
+/// follow it. Fresh IDs avoid parsed reference targets; missing or shared targets remain
+/// unresolved and are reported.
 pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport) -> Result<()> {
     let mut used_object_ids = hwp_model::used_object_ids(doc);
+    used_object_ids.extend(hwp_model::referenced_object_ids(doc));
     let mut next_synthesized_table_id = 0x5000_0000;
     let mut picture_ids = InstanceIds::new(doc);
     let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -3019,9 +3021,10 @@ fn next_available_storage_id(
 /// common id while retaining its raw picture id, so reserving only common ids is insufficient.
 /// The counter only moves forward and every candidate has bit 20 clear, so an id handed out is
 /// never a later candidate and never the derived value of one. It also avoids IDs reserved while
-/// preparing the document. When the range is used up the allocator returns `None` instead of
-/// stepping past the range edge into another object's id; the caller leaves that picture
-/// unsynthesized and the existing strip step reports it as removed.
+/// preparing the document, including IDs named by source cross-references. When the range is used
+/// up the allocator returns `None` instead of stepping past the range edge into another object's
+/// id; the caller leaves that picture unsynthesized and the existing strip step reports it as
+/// removed.
 struct InstanceIds {
     used: BTreeSet<u32>,
     next: u32,
@@ -3038,7 +3041,8 @@ impl InstanceIds {
     }
 
     fn with_range(doc: &Document, base: u32, end: u32) -> Self {
-        let used = hwp_model::used_object_ids(doc);
+        let mut used = hwp_model::used_object_ids(doc);
+        used.extend(hwp_model::referenced_object_ids(doc));
         Self {
             used,
             next: base,

@@ -1346,7 +1346,12 @@ fn renumber_gso_objects_in_para(
                 // An equation keeps no id shared with an earlier input either (#831).
                 if let Some(old) = hwp_model::equation_instance_id(g) {
                     let id = next_id.take()?;
-                    hwp_model::set_equation_instance_id(g, id);
+                    if !hwp_model::set_equation_instance_id(g, id) {
+                        return Err(
+                            "수식 개체 id를 안전하게 바꿀 수 없어 병합을 중단했습니다. 원본 문서를 확인한 뒤 다시 시도하세요"
+                                .to_string(),
+                        );
+                    }
                     renamed.record(old, id);
                     *count += 1;
                 }
@@ -3407,6 +3412,86 @@ mod tests {
         assert!(
             !later_object_ids.contains(&reference_id),
             "the unresolved reference must not bind to either reminted source object"
+        );
+    }
+
+    #[test]
+    fn merge_fresh_object_id_skips_a_source_cross_reference_target() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(40));
+
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs[0]
+            .controls
+            .extend([table_with_common_id(100), cross_reference_control(41)]);
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let later_controls = &merged.sections[1].paragraphs[0].controls;
+        let object_id = later_controls
+            .iter()
+            .find_map(hwp_model::object_instance_id)
+            .expect("merged table id");
+        let reference_id = later_controls
+            .iter()
+            .find(|control| {
+                matches!(control, Control::Generic(g) if hwp_model::cross_ref::cross_reference(g).is_some())
+            })
+            .map(cross_reference_target)
+            .expect("cross-reference control");
+
+        assert_ne!(
+            object_id, 41,
+            "merge must skip the ID named by a source reference"
+        );
+        assert_ne!(object_id, reference_id, "the reference stays unresolved");
+        assert_eq!(
+            reference_id, 41,
+            "the unresolved source reference stays put"
+        );
+    }
+
+    #[test]
+    fn merge_updates_common_equation_id_when_equation_ir_is_missing() {
+        let mut first = from_markdown("primary\n");
+        first.sections[0].paragraphs[0]
+            .controls
+            .push(table_with_common_id(10));
+
+        let mut data = vec![0u8; 36];
+        data[32..36].copy_from_slice(&77u32.to_le_bytes());
+        let equation = Control::Generic(hwp_model::GenericControl {
+            ctrl_id: *b"eqed",
+            data,
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        });
+        let mut second = from_markdown("secondary\n");
+        second.sections[0].paragraphs = vec![Paragraph {
+            controls: vec![equation, cross_reference_control(77)],
+            ..Default::default()
+        }];
+
+        let merged = merge_documents(&[first, second]).unwrap().document;
+        let controls = &merged.sections[1].paragraphs[0].controls;
+        let equation_id = hwp_model::equation_instance_id(match &controls[0] {
+            Control::Generic(generic) => generic,
+            _ => panic!("equation control"),
+        });
+        assert_ne!(equation_id, Some(77), "merge renumbers the equation");
+        assert_eq!(
+            equation_id,
+            Some(cross_reference_target(&controls[1])),
+            "the reference must follow the ID written into the equation common data"
         );
     }
 
