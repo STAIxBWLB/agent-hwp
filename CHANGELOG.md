@@ -10,6 +10,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.7.0]
+
+**Compatibility**
+
+- `ahwp validate` now reports an error for HWP 5.0 files whose captions 2.6.0 or earlier generated,
+  because Hancom treats those files as damaged. Build the file again with 2.7.0. Figures and tables
+  can also be repaired by converting to `.hwpx` and back to `.hwp`; do not use that route for a
+  captioned equation or drawing shape, whose caption is lost or moved to the body
+  ([#830](https://github.com/STAIxBWLB/agent-hwp/issues/830),
+  [#842](https://github.com/STAIxBWLB/agent-hwp/issues/842)).
+- `cat`, preview text and rendering include the stored number of a figure or table caption, so text
+  compared with 2.6.0 output differs for captioned documents
+  ([#600](https://github.com/STAIxBWLB/agent-hwp/issues/600)).
+- `paper build` without `--bib` removes the template's sample reference list when the map locates it
+  safely. An unsafe range keeps the list with a warning, and a map without reference roles leaves it
+  as before
+  ([#826](https://github.com/STAIxBWLB/agent-hwp/issues/826)).
+- Venue rule ids contain a slash (`paper/page-limit`). The `lint-report-v1` schema of 2.6.0 rejects
+  them, so update a stored copy of the schema before validating `ahwp lint --venue` reports
+  ([#604](https://github.com/STAIxBWLB/agent-hwp/issues/604)).
+
 **Added**
 
 - `ahwp lint --venue` reads documents built by `paper build` with `--map <paper-map.json>`, judging
