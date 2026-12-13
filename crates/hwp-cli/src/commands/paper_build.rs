@@ -799,7 +799,8 @@ fn generic_has_native_caption_number(generic: &GenericControl) -> bool {
     generic
         .data
         .get(..4)
-        .is_some_and(|kind| kind == 3u32.to_le_bytes() || kind == 4u32.to_le_bytes())
+        .and_then(|props| <[u8; 4]>::try_from(props).ok())
+        .is_some_and(|props| matches!(u32::from_le_bytes(props) & 0x0f, 3 | 4))
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {

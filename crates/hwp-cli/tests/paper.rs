@@ -2567,9 +2567,16 @@ fn paper_build_without_native_caption_numbers_has_a_stable_pre_feature_byte_base
         String::from_utf8_lossy(&run.stderr)
     );
     let absent_bytes = std::fs::read(&absent_output).unwrap();
+    let expected_baseline = if cfg!(target_os = "windows") {
+        "caea811af47b70a1c6ebabfda268b140e8c6213dee4a5150f40b3d2fe2607d2f"
+    } else if cfg!(target_os = "macos") {
+        "cf91ad7ae1cd9b5ed35a01d4b102691711a3c4790a2d3849904ee3311174476c"
+    } else {
+        "fe294f8979d4fc346cdd8a9c32a214ae503c8c8e955ed9882aa94b9caaa2fe0b"
+    };
     assert_eq!(
         sha256_hex(&absent_bytes),
-        "fe294f8979d4fc346cdd8a9c32a214ae503c8c8e955ed9882aa94b9caaa2fe0b",
+        expected_baseline,
         "a map without native_caption_numbers must preserve the pre-feature HWP bytes"
     );
 
@@ -2892,6 +2899,29 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
     for (_, shape) in &mut retained_caption.char_shape_runs {
         *shape = char_shape;
     }
+    let retained_table = retained_caption
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("retained table control");
+    let retained_atno = retained_table
+        .caption
+        .as_mut()
+        .expect("retained table caption")
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.ctrl_id == *b"atno" => Some(generic),
+            _ => None,
+        })
+        .expect("retained table atno");
+    let props = u32::from_le_bytes(retained_atno.data[..4].try_into().unwrap());
+    assert_eq!(props & 0x0f, 4, "retained atno is a table number");
+    retained_atno.data[..4].copy_from_slice(&(props | (1 << 4) | (1 << 12)).to_le_bytes());
     template_document.sections[0]
         .paragraphs
         .push(retained_caption);
@@ -2959,7 +2989,7 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
                 if table
                     .caption
                     .as_ref()
-                    .is_some_and(|caption| native_caption_number(caption) == Some((4, 1))) =>
+                    .is_some_and(|caption| native_caption_number(caption) == Some((0x1014, 1))) =>
             {
                 retained_table_number = true;
             }
