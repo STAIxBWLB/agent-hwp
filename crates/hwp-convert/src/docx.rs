@@ -423,7 +423,14 @@ impl Builder<'_> {
                                     "<w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>{inl}</w:p>"
                                 ));
                             }
+                            // Block content of a note paragraph, such as the caption of a
+                            // picture in the note (#829), stays in the note.
+                            note_body.push_str(&blk);
                         }
+                    }
+                    // A note, like a cell, must end with a paragraph.
+                    if note_body.ends_with("</w:tbl>") {
+                        note_body.push_str("<w:p/>");
                     }
                     let endnote = g.ctrl_id == *b"en  ";
                     let id = if endnote {
@@ -1445,6 +1452,78 @@ mod tests {
             2,
             "가로 덮임 미방출: {row1}"
         );
+    }
+
+    /// #829 review: a note whose paragraph holds an inline equation captioned on `side`.
+    fn note_with_captioned_equation(side: hwp_model::CaptionSide) -> Document {
+        use hwp_model::{Caption, CaptionDirection, Equation, GenericControl};
+        let mut doc = crate::from_markdown::from_markdown("본문[^1]\n\n[^1]: NOTE_TEXT\n");
+        let note = doc.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|c| match c {
+                Control::Generic(g) if g.ctrl_id == *b"fn  " => Some(g),
+                _ => None,
+            })
+            .expect("footnote");
+        let para = &mut note.paragraph_lists[0].paragraphs[0];
+        let index = para.controls.len() as u32;
+        para.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"eqed",
+            data: vec![],
+            paragraph_lists: vec![],
+            extras: vec![],
+            raw_children: vec![],
+            gso_shapes: vec![],
+            equation: Some(Box::new(Equation {
+                script: "x^2".to_string(),
+                inline: true,
+                ..Equation::default()
+            })),
+            column_def: None,
+            caption: Some(Caption {
+                side,
+                direction: CaptionDirection::Horizontal,
+                gap: 0,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![Paragraph {
+                    chars: "NOTE_CAPTION".chars().map(HwpChar::Text).collect(),
+                    ..Paragraph::default()
+                }],
+            }),
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+        para.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::OBJECT,
+            ctrl_id: *b"eqed",
+            payload: vec![],
+            ctrl_index: Some(index),
+        });
+        doc
+    }
+    #[test]
+    fn note_captions_stay_in_the_note() {
+        for side in [hwp_model::CaptionSide::Top, hwp_model::CaptionSide::Bottom] {
+            let bytes = to_docx(&note_with_captioned_equation(side)).unwrap();
+            validate_docx(&bytes);
+            let notes = unzip(&bytes, "word/footnotes.xml").unwrap();
+            assert_eq!(
+                notes.matches("NOTE_CAPTION").count(),
+                1,
+                "{side:?}: {notes}"
+            );
+            let (caption, text) = (notes.find("NOTE_CAPTION"), notes.find("NOTE_TEXT"));
+            assert_eq!(
+                caption < text,
+                side == hwp_model::CaptionSide::Top,
+                "{side:?}: {notes}"
+            );
+            let document = unzip(&bytes, "word/document.xml").unwrap();
+            assert!(!document.contains("NOTE_CAPTION"), "{side:?}: {document}");
+        }
     }
 
     #[test]
