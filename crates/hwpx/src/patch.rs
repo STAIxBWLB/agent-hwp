@@ -1004,18 +1004,42 @@ pub fn rewrite_document_staged(
     };
     let mut report = WriteReport::new();
     let mut replacements: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for &i in &section_indices {
+    // Fresh object ids avoid the ids the sections left alone keep in the package, and the ids
+    // of sections rewritten before this one (#850).
+    let mut object_ids = crate::write::section::ObjectIds::outside(doc, &section_indices);
+    {
+        let mut source = HwpxPackage::open_with_limits(input, limits)?;
+        for i in (0..doc.sections.len()).filter(|i| !section_indices.contains(i)) {
+            let name = format!("Contents/section{i}.xml");
+            // A section the package does not hold yet has no copied XML; the model ids
+            // `outside` collected are all it has. A held section that cannot be read fails the
+            // rewrite rather than leaving its ids unavoided.
+            if source_entry_names.contains(&name) {
+                let bytes = source.read_entry(&name)?;
+                object_ids.reserve_xml(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+    for (position, &i) in section_indices.iter().enumerate() {
         let Some(section) = doc.sections.get(i) else {
             return Err(HwpxError::PackageIntegrity(format!(
                 "dirty 섹션 인덱스가 문서 범위를 벗어납니다: {i}"
             )));
         };
-        let xml = crate::write::section::write_section_with_report(
+        // Raw captured objects of the sections rewritten after this one keep their ids; avoid
+        // them too, as the full writer does.
+        for &later in &section_indices[position + 1..] {
+            if let Some(later) = doc.sections.get(later) {
+                object_ids.reserve_raw(later);
+            }
+        }
+        let xml = crate::write::section::write_section_with_object_ids(
             doc,
             section,
             false, // Hangul recalculates stale line layouts after edits, avoiding security warnings.
             &mut bins,
             &mut report,
+            &mut object_ids,
         );
         replacements.insert(format!("Contents/section{i}.xml"), xml.into_bytes());
     }

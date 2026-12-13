@@ -32,6 +32,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
+  shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
+  objects and, when a surgical rewrite writes sections into an existing package, every object id
+  of the sections it leaves alone. Field and memo ids still count per section. A single-section
+  document is written byte-identically to before. A cross-reference whose target id several
+  objects share now warns that the target could not be narrowed to one object, apart from the
+  warning for a target no object holds.
+
 - `ahwp convert` to docx, odt, md and html, and `ahwp cat --format markdown`, now write figure,
   table and equation captions instead of dropping them silently (#829). Each caption paragraph
   becomes its own paragraph (an English second line included) on the side the document stores,

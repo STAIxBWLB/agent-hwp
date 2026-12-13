@@ -154,12 +154,167 @@ pub fn write_section(
 }
 
 /// Serializes one section while retaining typed preservation events.
+///
+/// The section is written on its own: fresh object ids are unique within it only. A caller
+/// writing several sections of one document uses [`write_section_with_object_ids`] so they
+/// stay unique across the document (#850).
 pub fn write_section_with_report(
     doc: &Document,
     section: &Section,
     preserve_linesegs: bool,
     bins: &mut BinCollector,
     report: &mut WriteReport,
+) -> String {
+    write_section_with_object_ids(
+        doc,
+        section,
+        preserve_linesegs,
+        bins,
+        report,
+        &mut ObjectIds::default(),
+    )
+}
+
+/// Drawing-object ids held outside the section being written: ids written in earlier sections
+/// (tables, pictures, equations, shapes, charts and raw captured objects), or held in the package
+/// sections a surgical rewrite leaves alone. A fresh object id skips them, so object ids stay
+/// unique across the document (#850). Field and memo ids are not covered.
+#[derive(Default, Debug, Clone)]
+pub struct ObjectIds {
+    taken: BTreeSet<u32>,
+}
+
+/// HWPX elements whose `id` is a drawing-object id: tables, pictures, equations, shapes,
+/// containers, OLE objects, charts and the other `AbstractShapeObject` kinds.
+const OBJECT_ELEMENTS: &[&str] = &[
+    "tbl",
+    "pic",
+    "equation",
+    "rect",
+    "ellipse",
+    "line",
+    "polygon",
+    "curve",
+    "arc",
+    "container",
+    "ole",
+    "chart",
+    "connectLine",
+    "textart",
+    "video",
+];
+
+impl ObjectIds {
+    /// Also avoid the ids of the raw captured objects (`hwpx_raw_xml`) in `section`, which are
+    /// written as they are. A full write reserves those of the sections after the one it writes.
+    pub fn reserve_raw(&mut self, section: &Section) {
+        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds) {
+            for para in paragraphs {
+                for control in &para.controls {
+                    if let Control::Generic(g) = control
+                        && let Some(raw) = &g.hwpx_raw_xml
+                    {
+                        ids.reserve_xml(raw);
+                    }
+                    for list in object_lists(control) {
+                        walk(list, ids);
+                    }
+                }
+            }
+        }
+        walk(&section.paragraphs, self);
+    }
+
+    /// Also avoid every object id written in `section_xml`: the `id` of each element in
+    /// [`OBJECT_ELEMENTS`], raw captured objects included. A surgical rewrite passes the source
+    /// XML of the sections it leaves alone.
+    pub fn reserve_xml(&mut self, section_xml: &str) {
+        let mut rest = section_xml;
+        while let Some(at) = rest.find("<hp:") {
+            rest = &rest[at + 4..];
+            let name_end = rest
+                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                .unwrap_or(rest.len());
+            if !OBJECT_ELEMENTS.contains(&&rest[..name_end]) {
+                continue;
+            }
+            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+            if let Some(id) = tag
+                .split_whitespace()
+                .find_map(|attr| attr.strip_prefix("id=\""))
+                .and_then(|value| value.split('"').next())
+                .and_then(|value| value.parse::<u32>().ok())
+            {
+                self.taken.insert(id);
+            }
+        }
+    }
+
+    /// The object ids of every section of `doc` other than those at `rewritten`, as the model
+    /// holds them (the reader keeps each HWPX object `id`).
+    pub fn outside(doc: &Document, rewritten: &[usize]) -> Self {
+        let mut taken = BTreeSet::new();
+        for (index, section) in doc.sections.iter().enumerate() {
+            if !rewritten.contains(&index) {
+                collect_object_ids(&section.paragraphs, &mut taken);
+            }
+        }
+        Self { taken }
+    }
+}
+
+fn collect_object_ids(paragraphs: &[Paragraph], out: &mut BTreeSet<u32>) {
+    for para in paragraphs {
+        for control in &para.controls {
+            out.extend(hwp_model::object_instance_id(control));
+            for list in object_lists(control) {
+                collect_object_ids(list, out);
+            }
+        }
+    }
+}
+
+/// Every paragraph list the HWPX writer emits inside `control`: captions, cells, and all
+/// generic lists, memo bodies included.
+fn object_lists(control: &Control) -> Vec<&[Paragraph]> {
+    let mut lists: Vec<&[Paragraph]> = Vec::new();
+    match control {
+        Control::Table(table) => {
+            if let Some(caption) = &table.caption {
+                lists.push(&caption.paragraphs);
+            }
+            lists.extend(table.cells.iter().map(|cell| cell.paragraphs.as_slice()));
+        }
+        Control::Picture(picture) => {
+            if let Some(caption) = &picture.caption {
+                lists.push(&caption.paragraphs);
+            }
+        }
+        Control::Generic(generic) => {
+            lists.extend(
+                generic
+                    .paragraph_lists
+                    .iter()
+                    .map(|l| l.paragraphs.as_slice()),
+            );
+            if let Some(caption) = &generic.caption {
+                lists.push(&caption.paragraphs);
+            }
+        }
+        Control::SectionDef(_) => {}
+    }
+    lists
+}
+
+/// [`write_section_with_report`] with the object ids held outside this section; the ids this
+/// section writes are added to `objects` for the next section.
+pub fn write_section_with_object_ids(
+    doc: &Document,
+    section: &Section,
+    preserve_linesegs: bool,
+    bins: &mut BinCollector,
+    report: &mut WriteReport,
+    objects: &mut ObjectIds,
 ) -> String {
     let projected = (doc.meta.source_format == "hwp5")
         .then(|| project_hwp5_memos(section))
@@ -177,11 +332,24 @@ pub fn write_section_with_report(
         out.push_str(decl);
     }
     out.push('>');
-    let mut ids = IdSeq::default();
+    let mut ids = IdSeq {
+        elsewhere: std::mem::take(&mut objects.taken),
+        ..IdSeq::default()
+    };
     // Retained memo fieldBegins keep their saved ids, so fresh ids must avoid them.
     reserve_memo_ids(&section.paragraphs, &mut ids.reserved);
     // Kept object ids too (#831).
-    ids.kept = kept_object_ids(doc);
+    let counts = object_id_counts(doc);
+    ids.kept = counts
+        .iter()
+        .filter(|&(_, &count)| count == 1)
+        .map(|(&id, _)| id)
+        .collect();
+    ids.duplicated = counts
+        .iter()
+        .filter(|&(_, &count)| count > 1)
+        .map(|(&id, _)| id)
+        .collect();
     ids.reserved.extend(ids.kept.iter().copied());
     // A fresh object id must not give a previously unresolved cross-reference a target (#831).
     ids.reserved.extend(hwp_model::referenced_object_ids(doc));
@@ -204,6 +372,10 @@ pub fn write_section_with_report(
         );
     }
     out.push_str("</hs:sec>");
+    objects.taken = ids.elsewhere;
+    objects.taken.extend(ids.written);
+    // Raw captured objects keep the ids of their source XML; read them from the output.
+    objects.reserve_xml(&out);
     out
 }
 
@@ -281,9 +453,15 @@ struct IdSeq {
     /// IDs already taken by verbatim memo fieldBegins, kept object IDs and source references;
     /// `next` never returns one.
     reserved: std::collections::BTreeSet<u32>,
-    /// Object ids written as they are (see [`kept_object_ids`]), so a cross-reference keeps
-    /// pointing at its object (#831).
+    /// Object ids written as they are (held by one object, see [`object_id_counts`]), so a
+    /// cross-reference keeps pointing at its object (#831).
     kept: std::collections::BTreeSet<u32>,
+    /// Object ids that several objects of the document share; none of them is kept.
+    duplicated: std::collections::BTreeSet<u32>,
+    /// Object ids held outside this section ([`ObjectIds`]); a fresh object id skips them.
+    elsewhere: std::collections::BTreeSet<u32>,
+    /// Object ids this section writes.
+    written: std::collections::BTreeSet<u32>,
     /// Footnote/endnote numbers (per kind, starting at 1, used for footNote@number and autoNum@num).
     footnote: u32,
     endnote: u32,
@@ -293,10 +471,17 @@ impl IdSeq {
     /// The `id` of a table, picture or equation: its stored instance id when that id is kept,
     /// otherwise a fresh one.
     fn object(&mut self, instance_id: Option<u32>) -> u32 {
-        match instance_id {
+        let id = match instance_id {
             Some(id) if self.kept.contains(&id) => id,
-            _ => self.next(),
-        }
+            _ => loop {
+                let id = self.next();
+                if !self.elsewhere.contains(&id) {
+                    break id;
+                }
+            },
+        };
+        self.written.insert(id);
+        id
     }
 
     fn next(&mut self) -> u32 {
@@ -337,42 +522,20 @@ fn reserve_memo_ids(paragraphs: &[Paragraph], reserved: &mut std::collections::B
     }
 }
 
-/// Every object instance id that appears exactly once in the document, across all sections and
-/// nested lists. These are written as the HWPX object `id`; a duplicated id gets fresh ids, so
-/// it cannot make two objects share one `id`.
-pub(crate) fn kept_object_ids(doc: &Document) -> std::collections::BTreeSet<u32> {
+/// How many tables, pictures and equations of the document hold each object instance id, across
+/// all sections and every list the writer emits (memo bodies included). An id held once is
+/// written as the HWPX object `id`; an id held more than once is not kept, and those objects get
+/// fresh ids. A fresh id is unique in the document only when every section is written with one
+/// [`ObjectIds`] (#850).
+fn object_id_counts(doc: &Document) -> std::collections::BTreeMap<u32, u32> {
     fn walk(paragraphs: &[Paragraph], counts: &mut std::collections::BTreeMap<u32, u32>) {
         for para in paragraphs {
             for control in &para.controls {
                 if let Some(id) = hwp_model::object_instance_id(control) {
                     *counts.entry(id).or_default() += 1;
                 }
-                match control {
-                    Control::Table(table) => {
-                        if let Some(caption) = &table.caption {
-                            walk(&caption.paragraphs, counts);
-                        }
-                        for cell in &table.cells {
-                            walk(&cell.paragraphs, counts);
-                        }
-                    }
-                    Control::Picture(picture) => {
-                        if let Some(caption) = &picture.caption {
-                            walk(&caption.paragraphs, counts);
-                        }
-                    }
-                    Control::Generic(generic) => {
-                        // The standard nested-list projection excludes memo bodies. The HWPX
-                        // writer emits these lists inline, so their object ids must be counted
-                        // before deciding which ids and references can be kept.
-                        for list in &generic.paragraph_lists {
-                            walk(&list.paragraphs, counts);
-                        }
-                        if let Some(caption) = &generic.caption {
-                            walk(&caption.paragraphs, counts);
-                        }
-                    }
-                    Control::SectionDef(_) => {}
+                for list in object_lists(control) {
+                    walk(list, counts);
                 }
             }
         }
@@ -382,10 +545,6 @@ pub(crate) fn kept_object_ids(doc: &Document) -> std::collections::BTreeSet<u32>
         walk(&section.paragraphs, &mut counts);
     }
     counts
-        .into_iter()
-        .filter(|&(_, count)| count == 1)
-        .map(|(id, _)| id)
-        .collect()
 }
 
 /// The `fieldid` every Hancom-saved cross-reference fieldBegin carries: `0x25787266`, the
@@ -732,9 +891,15 @@ fn write_paragraph(
                         let command = command.expect("guard");
                         let reference =
                             hwp_convert::field::CrossRef::parse(&command).expect("guard");
-                        if !ids.kept.contains(&reference.object_id) {
-                            // Written unchanged: the target is not an object this writer keeps
-                            // under the same id, so Hancom may not find it (#831).
+                        if ids.duplicated.contains(&reference.object_id) {
+                            // Several objects held the target id, so none keeps it (#850).
+                            report.warning(format!(
+                                "상호참조 대상 개체 {}를 하나로 정할 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요",
+                                reference.object_id
+                            ));
+                        } else if !ids.kept.contains(&reference.object_id) {
+                            // Written unchanged: no object holds the target id, so Hancom may
+                            // not find it (#831).
                             report.warning(format!(
                                 "상호참조 대상 개체 {}를 찾을 수 없어 참조를 그대로 기록했습니다. 한글에서 상호참조를 확인하세요",
                                 reference.object_id
@@ -894,7 +1059,7 @@ fn write_paragraph(
                             out.push_str(&chart_wrapper(
                                 chart,
                                 &format!("Chart/{key}.xml"),
-                                ids.next(),
+                                ids.object(None),
                             ));
                         } else {
                             report.loss(
@@ -2043,8 +2208,8 @@ fn write_shape_element(
     let _ = write!(
         out,
         r##"<hp:{el} id="{}" zOrder="{zorder}" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="{}""##,
-        ids.next(),
-        ids.next(),
+        ids.object(None),
+        ids.object(None),
     );
     // Per-shape extra open-tag attributes (measured on genuine files): Rect=ratio, Ellipse=three arc attributes, Arc=type.
     match s.kind {
