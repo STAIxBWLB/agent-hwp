@@ -158,15 +158,15 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         map.verify_template(&fs::read(snapshot)?)?;
         let template = cat::load_document(snapshot)?;
         let has_native_caption_number = map.native_caption_numbers
-            && retained_template_has_native_caption_number(&template, body_range);
+            && retained_template_has_native_caption_numbering(&template, body_range);
         let native_caption_numbers = map.native_caption_numbers && !has_native_caption_number;
         if has_native_caption_number {
             let message = match policy.language() {
                 Lang::En => {
-                    "Native figure/table caption numbers stayed as typed text because the retained template already contains a native figure or table number. Remove or replace the template's native number, or set native_caption_numbers to false."
+                    "Native figure/table captions stayed as typed text because the template has a native figure/table number or counter start or reset that could diverge from generated references. Remove or replace the template's native number or counter start, or set native_caption_numbers to false."
                 }
                 Lang::Ko => {
-                    "남겨 둘 양식에 네이티브 그림/표 번호가 있어 원고 캡션 번호는 텍스트로 유지했습니다. 양식의 네이티브 번호를 제거하거나 교체하세요. 또는 native_caption_numbers를 false로 설정하세요."
+                    "양식의 네이티브 그림/표 번호 또는 번호 시작값·재시작 설정이 생성한 참조 번호와 달라질 수 있어 캡션 번호는 텍스트로 유지했습니다. 양식의 네이티브 번호나 번호 시작 설정을 제거하거나 교체하세요. 또는 native_caption_numbers를 false로 설정하세요."
                 }
             };
             policy.warning(ReportLabel::DocumentWrite, message);
@@ -770,7 +770,13 @@ fn localize_native_caption_warning(warning: &str, language: Lang) -> Option<Stri
     ))
 }
 
-fn retained_template_has_native_caption_number(document: &Document, body: &BodyRange) -> bool {
+fn retained_template_has_native_caption_numbering(document: &Document, body: &BodyRange) -> bool {
+    // 0 and 1 both mean that document-level figure/table numbering starts at 1.
+    let document_start_numbers = document.header.properties.start_numbers;
+    if document_start_numbers[3] > 1 || document_start_numbers[4] > 1 {
+        return true;
+    }
+
     let carried_layout_has_native_caption_number = document
         .sections
         .get(body.section)
@@ -798,21 +804,8 @@ fn paragraph_has_carried_layout_native_caption_number(paragraph: &Paragraph) -> 
     paragraph
         .controls
         .iter()
-        .filter(|control| is_carried_layout_control(control))
+        .filter(|control| hwp_convert::paper::is_layout_control(control))
         .any(control_has_native_caption_number)
-}
-
-// Keep this in sync with hwp-convert::paper::is_layout_control, which carries these controls from
-// the first replaced sample paragraph into the imported body.
-fn is_carried_layout_control(control: &Control) -> bool {
-    match control {
-        Control::SectionDef(_) => true,
-        Control::Generic(generic) => matches!(
-            &generic.ctrl_id,
-            b"cold" | b"pgnp" | b"head" | b"foot" | b"pghd" | b"pgct" | b"nwno"
-        ),
-        _ => false,
-    }
 }
 
 fn paragraph_has_native_caption_number(paragraph: &Paragraph) -> bool {
@@ -851,7 +844,9 @@ fn control_has_native_caption_number(control: &Control) -> bool {
                         .any(paragraph_has_native_caption_number)
                 })
         }
-        _ => false,
+        Control::SectionDef(section_def) => {
+            section_def_has_native_caption_number_reset(section_def)
+        }
     }
 }
 
@@ -863,7 +858,7 @@ fn caption_has_native_caption_number(caption: &hwp_model::Caption) -> bool {
 }
 
 fn generic_has_native_caption_number(generic: &GenericControl) -> bool {
-    if generic.ctrl_id != *b"atno" {
+    if generic.ctrl_id != *b"atno" && generic.ctrl_id != *b"nwno" {
         return false;
     }
     generic
@@ -871,6 +866,62 @@ fn generic_has_native_caption_number(generic: &GenericControl) -> bool {
         .get(..4)
         .and_then(|props| <[u8; 4]>::try_from(props).ok())
         .is_some_and(|props| matches!(u32::from_le_bytes(props) & 0x0f, 3 | 4))
+}
+
+fn section_def_has_native_caption_number_reset(section_def: &hwp_model::SectionDef) -> bool {
+    // HWP 5.0 §4.3.10.1, Table 123: after 18 bytes, the section definition stores
+    // picture, table and equation starts as u16 values; 0 continues, nonzero resets.
+    const PICTURE_START: usize = 18;
+    const TABLE_START: usize = 20;
+    let hwp_start = if section_def.data.is_empty() {
+        false
+    } else if section_def.data.len() < TABLE_START + 2 {
+        true
+    } else {
+        [PICTURE_START, TABLE_START].into_iter().any(|offset| {
+            section_def
+                .data
+                .get(offset..offset + 2)
+                .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
+                .is_some_and(|bytes| u16::from_le_bytes(bytes) != 0)
+        })
+    };
+    hwp_start
+        || section_def
+            .secpr_raw_children
+            .iter()
+            .any(|child| hwpx_start_num_resets_caption_numbers(child))
+}
+
+fn hwpx_start_num_resets_caption_numbers(raw_child: &str) -> bool {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(raw_child);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element))
+                if element.local_name().as_ref() == "startNum" =>
+            {
+                for attribute in element.attributes().with_checks(false) {
+                    let Ok(attribute) = attribute else {
+                        return true;
+                    };
+                    if !matches!(attribute.key.local_name().as_ref(), "pic" | "tbl") {
+                        continue;
+                    }
+                    let value = attribute.value.parse::<u16>().ok();
+                    if value.is_none_or(|start| start != 0) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            Ok(Event::Eof) => return false,
+            Err(_) if raw_child.contains("startNum") => return true,
+            Err(_) => return false,
+            _ => {}
+        }
+    }
 }
 
 fn canonicalize_image_roots(roots: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {

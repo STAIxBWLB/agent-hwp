@@ -250,9 +250,10 @@ By default, caption numbers are text in the output. Set `native_caption_numbers:
 paper map to emit native figure and table caption numbers. Hancom updates these caption numbers
 when objects move, but body references remain typed text and do not update. Native numbers fall
 back to typed text when `number_by_section` is enabled, a figure or table label does not contain
-exactly one `{n}`, or the retained template already has a native figure or table number. Captions
-are native IR captions (tables above and figures below by default); `caption_label`,
-`caption_placement`, and `caption_en_layout` in the paper map can change the labels and layout.
+exactly one `{n}`, or retained template content or document/section settings already consume or
+reset the figure/table counter. Captions are native IR captions (tables above and figures below by
+default); `caption_label`, `caption_placement`, and `caption_en_layout` in the paper map can change
+the labels and layout.
 `number_by_section` restarts object counters under each top-level heading. Equation numbers are
 appended to the equation paragraph after its closing delimiter with a right-aligned tab, using the
 mapped equation style. An undefined reference stops the build and reports the label and its source
