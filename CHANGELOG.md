@@ -21,6 +21,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   supported table, picture and equation references follow remapped objects. Merge, table cloning,
   and both writers reserve source reference targets when they allocate a fresh object id, so a new
   object cannot give an unresolved reference an unintended target.
+- `hwp-convert` citation parsing supports Pandoc group prefixes and suffixes, `p.`, `pp.` and
+  `chap.` locators passed to CSL, and suppressed-author `-@key` citations in numeric and author-year
+  styles. Unsupported forms still report the key and source line rather than partially rewriting
+  the manuscript (#818).
 
 **Fixed**
 

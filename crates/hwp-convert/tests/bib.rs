@@ -377,34 +377,115 @@ fn assert_unsupported_bracketed_citation(
         message.contains(&format!("`{expected_key}` at source line {expected_line}")),
         "error message omits the key or line: {message}"
     );
-    assert!(
-        message.contains("prefixes, suffixes, locators and `-@key` are not supported yet"),
-        "error message omits the unsupported syntax: {message}"
+}
+
+#[test]
+fn bracketed_citation_affixes_and_locators_match_pandoc_golden_output() {
+    // Goldens match Pandoc 3.13 --citeproc with equivalent numeric and author-date CSL layouts.
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n\
+         @article{beta, author={Lee, Bo}, title={Beta}, journal={Journal}, year={2021}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let source = "See [see @alpha, p. 4, emphasis added; compare @beta, pp. 5-7].";
+
+    for (style, expected) in [
+        (
+            CitationStyle::Numeric,
+            "See \\[see 1\\, p\\. 4\\, emphasis added\\, compare 2\\, pp\\. 5–7\\].",
+        ),
+        (
+            CitationStyle::AuthorYear,
+            "See \\(see Adams\\, 2020\\, p\\. 4\\, emphasis added\\; compare Lee\\, 2021\\, pp\\. 5–7\\).",
+        ),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations(source, &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha", "beta"] && resolved.markdown == expected),
+            "Pandoc golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn suppressed_author_locators_match_pandoc_golden_output_in_both_styles() {
+    // Goldens match Pandoc 3.13 --citeproc with equivalent numeric and author-date CSL layouts.
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for (style, expected) in [
+        (CitationStyle::Numeric, "\\[1\\, chap\\. 2\\]."),
+        (CitationStyle::AuthorYear, "\\(2020\\, chap\\. 2\\)."),
+    ] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let resolved = resolve_citations("[-@alpha, chap. 2].", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha"] && resolved.markdown == expected),
+            "Pandoc golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn narrative_citations_share_locator_and_suppressed_author_parsing() {
+    let entries = parse_bibliography(
+        "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n\
+         @article{beta, author={Lee, Bo}, title={Beta}, journal={Journal}, year={2021}}",
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+
+    for style in [CitationStyle::Numeric, CitationStyle::AuthorYear] {
+        let options = BibliographyOptions {
+            style,
+            ..BibliographyOptions::default()
+        };
+        let expected = match style {
+            CitationStyle::Numeric => "Narrative Adams \\[1\\, p\\. 4\\] and \\[2\\].",
+            CitationStyle::AuthorYear => "Narrative Adams \\(2020\\, p\\. 4\\) and \\(2021\\).",
+        };
+        let resolved =
+            resolve_citations("Narrative @alpha [p. 4] and -@beta.", &entries, &options, 0);
+        assert!(
+            matches!(&resolved, Ok(resolved) if resolved.used_keys == ["alpha", "beta"] && resolved.markdown == expected),
+            "Pandoc narrative golden mismatch for {style:?}: {resolved:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_supported_locator_keeps_the_key_and_source_line_refusal() {
+    assert_unsupported_bracketed_citation("\n[@en, p.]", 7, "en", 9);
+}
+
+#[test]
+fn malformed_locator_keeps_a_mixed_citation_group_atomic() {
+    assert_unsupported_bracketed_citation("[see @en; compare @ko, pp.]", 0, "en", 1);
+}
+
+#[test]
+fn prefixed_mixed_citation_group_keeps_first_citation_order() {
+    let resolved = resolve_citations(
+        "\n[see @ko; also @en]",
+        &sample_entries(),
+        &BibliographyOptions::default(),
+        2,
     );
     assert!(
-        message.contains("Use `[@key]` or `[@a; @b]` instead"),
-        "error message omits the supported syntax: {message}"
+        matches!(&resolved, Ok(resolved) if resolved.used_keys == ["ko", "en"]),
+        "prefixed citation group should preserve first-citation order: {resolved:?}"
     );
-}
-
-#[test]
-fn citation_prefix_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("lead\n[see @en]", 4, "en", 6);
-}
-
-#[test]
-fn citation_locator_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("\n\n[@en, p. 4]", 7, "en", 10);
-}
-
-#[test]
-fn suppressed_author_is_rejected_with_its_source_line() {
-    assert_unsupported_bracketed_citation("[-@en]", 3, "en", 4);
-}
-
-#[test]
-fn mixed_prefix_citation_group_reports_the_first_key_and_line() {
-    assert_unsupported_bracketed_citation("\n[@ko; see @en]", 2, "ko", 4);
 }
 
 #[test]

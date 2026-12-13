@@ -256,8 +256,13 @@ Write Pandoc-style citations in the body and provide a matching bibliography fil
 ```markdown
 Prior work reports the same pattern [@sample2026].
 Compare the two studies [@sample2026; @model2025].
-@sample2026 describes the synthetic baseline.
+See [see @sample2026, p. 4; compare @model2025, pp. 5-7, author note].
+Suppress the author with [-@sample2026, chap. 2].
+@sample2026 [p. 4] describes the synthetic baseline.
 ```
+
+Citation groups support textual prefixes and suffixes, page locators (`p.`, `pp.`), chapter
+locators (`chap.`), and suppressed authors (`-@key`).
 
 For a Korean narrative citation, separate a bare key from a following particle (`@key 은`) or bracket
 the key (`[@key]은`). Without a separator, Hangul extends the key, so `@key은` looks up a different
