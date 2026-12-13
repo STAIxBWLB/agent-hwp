@@ -771,21 +771,48 @@ fn localize_native_caption_warning(warning: &str, language: Lang) -> Option<Stri
 }
 
 fn retained_template_has_native_caption_number(document: &Document, body: &BodyRange) -> bool {
-    document
+    let carried_layout_has_native_caption_number = document
         .sections
+        .get(body.section)
+        .and_then(|section| section.paragraphs.get(body.start))
+        .is_some_and(paragraph_has_carried_layout_native_caption_number);
+    carried_layout_has_native_caption_number
+        || document
+            .sections
+            .iter()
+            .enumerate()
+            .any(|(section_index, section)| {
+                section
+                    .paragraphs
+                    .iter()
+                    .enumerate()
+                    .filter(|(paragraph_index, _)| {
+                        section_index != body.section
+                            || !(body.start..body.end_exclusive).contains(paragraph_index)
+                    })
+                    .any(|(_, paragraph)| paragraph_has_native_caption_number(paragraph))
+            })
+}
+
+fn paragraph_has_carried_layout_native_caption_number(paragraph: &Paragraph) -> bool {
+    paragraph
+        .controls
         .iter()
-        .enumerate()
-        .any(|(section_index, section)| {
-            section
-                .paragraphs
-                .iter()
-                .enumerate()
-                .filter(|(paragraph_index, _)| {
-                    section_index != body.section
-                        || !(body.start..body.end_exclusive).contains(paragraph_index)
-                })
-                .any(|(_, paragraph)| paragraph_has_native_caption_number(paragraph))
-        })
+        .filter(|control| is_carried_layout_control(control))
+        .any(control_has_native_caption_number)
+}
+
+// Keep this in sync with hwp-convert::paper::is_layout_control, which carries these controls from
+// the first replaced sample paragraph into the imported body.
+fn is_carried_layout_control(control: &Control) -> bool {
+    match control {
+        Control::SectionDef(_) => true,
+        Control::Generic(generic) => matches!(
+            &generic.ctrl_id,
+            b"cold" | b"pgnp" | b"head" | b"foot" | b"pghd" | b"pgct" | b"nwno"
+        ),
+        _ => false,
+    }
 }
 
 fn paragraph_has_native_caption_number(paragraph: &Paragraph) -> bool {

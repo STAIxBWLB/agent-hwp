@@ -2889,6 +2889,166 @@ fn paper_build_applies_caption_map_and_right_aligns_equation_numbers() {
 }
 
 #[test]
+fn paper_build_falls_back_when_a_carried_layout_has_a_native_caption_number() {
+    let source_template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
+    let (_, initial_map) = parse_map(run_inspect(&source_template, None));
+    let body = initial_map.sample_body.expect("mapped sample body");
+    let mut template_document = hwp5::read_document(&source_template).unwrap().document;
+
+    let mut atno_data = Vec::with_capacity(12);
+    atno_data.extend_from_slice(&3u32.to_le_bytes());
+    atno_data.extend_from_slice(&7u16.to_le_bytes());
+    atno_data.extend_from_slice(&[0; 6]);
+    let atno = GenericControl {
+        ctrl_id: *b"atno",
+        data: atno_data,
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    };
+    let mut header_text = Paragraph {
+        chars: "Carried header".chars().map(HwpChar::Text).collect(),
+        ..Default::default()
+    };
+    add_control(&mut header_text, 18, atno);
+    if let Some(HwpChar::ExtCtrl { payload, .. }) = header_text.chars.first_mut() {
+        payload[..4].copy_from_slice(b"onta");
+    }
+    let header = GenericControl {
+        ctrl_id: *b"head",
+        data: vec![0; 8],
+        paragraph_lists: vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![header_text],
+        }],
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    };
+    let anchor = &mut template_document.sections[body.section].paragraphs[body.start];
+    let control_index = anchor.controls.len() as u32;
+    let insert_at = anchor
+        .chars
+        .iter()
+        .rposition(|character| matches!(character, HwpChar::CharCtrl(13)))
+        .unwrap_or(anchor.chars.len());
+    let mut header_payload = vec![0; 12];
+    header_payload[..4].copy_from_slice(b"daeh");
+    anchor.chars.insert(
+        insert_at,
+        HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::HEADER_FOOTER,
+            ctrl_id: *b"head",
+            payload: header_payload,
+            ctrl_index: Some(control_index),
+        },
+    );
+    anchor.controls.push(Control::Generic(header));
+
+    let template = temp_path::TempPath::new("ahwp-carried-native-caption", "template.hwp");
+    hwp5::write::write_document(&template_document, &template, &Default::default()).unwrap();
+    let map_path = temp_path::TempPath::new("ahwp-carried-native-caption", "map.json");
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
+    map.native_caption_numbers = true;
+    map.caption_label.insert(
+        hwp_cli::paper_map::PaperCaptionRole::Figure,
+        "<Fig. {n}>".into(),
+    );
+    std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
+
+    let assets = temp_path::TempPath::new("ahwp-carried-native-caption", "assets");
+    std::fs::create_dir(&*assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Carried layout fallback\nauthors:\n  - name: Test Author\n---\n\n![New figure](figure.png){#fig:new}\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new("ahwp-carried-native-caption", "built.hwp");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .env("HWP_LANG", "en")
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map_path)
+        .arg("--from")
+        .arg(&manuscript)
+        .args(["--variant", "final", "-o"])
+        .arg(&*output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Remove or replace the template's native number"),
+        "expected fallback for the carried header number: {stderr}"
+    );
+
+    let built = hwp5::read_document(&output).unwrap().document;
+    let mut new_figure_caption = None;
+    let mut carried_header_number = None;
+    for control in built
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+    {
+        let Control::Generic(generic) = control else {
+            if let Control::Picture(picture) = control
+                && picture
+                    .caption
+                    .as_ref()
+                    .is_some_and(|caption| caption.paragraphs[0].own_text().contains("New figure"))
+            {
+                new_figure_caption = picture.caption.as_ref();
+            }
+            continue;
+        };
+        if generic.ctrl_id != *b"head" {
+            continue;
+        }
+        carried_header_number = generic
+            .paragraph_lists
+            .iter()
+            .flat_map(|list| &list.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(|control| match control {
+                Control::Generic(atno) if atno.ctrl_id == *b"atno" => {
+                    let kind = u32::from_le_bytes(atno.data[..4].try_into().unwrap());
+                    let number = u16::from_le_bytes(atno.data[4..6].try_into().unwrap());
+                    Some((kind, number))
+                }
+                _ => None,
+            });
+    }
+    let caption = new_figure_caption.expect("new figure caption");
+    assert!(
+        caption.paragraphs[0]
+            .own_text()
+            .contains("<Fig. 1> New figure")
+    );
+    assert_eq!(native_caption_number(caption), None);
+    assert_eq!(carried_header_number, Some((3, 7)));
+}
+
+#[test]
 fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number() {
     use hwp_convert::from_markdown::{CaptionEnglishLayout, PaperMarkupOptions};
 
