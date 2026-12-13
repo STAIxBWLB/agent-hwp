@@ -23,7 +23,7 @@ v0.8.2 or later` floor stated below still holds.
 | Component | Purpose | Known-good Windows value |
 |---|---|---|
 | `ahwp.exe` | Runs the MCP stdio server | One current binary at a stable absolute path |
-| HWP MCP connector | Exposes the 20 HWP tools | `ahwp.exe mcp ...` |
+| HWP MCP connector | Exposes the 24 HWP tools | `ahwp.exe mcp ...` |
 | HWP skill | Tells the Quick agent when and how to use the tools | `skills/hwp/SKILL.md` in the active Quick profile |
 | Exchange root | Low-integrity file boundary shared with the MCP child | `C:\Users\YOUR_NAME\AppData\LocalLow\hwp-quick-workspace` |
 | Font directory | Supplies Windows fonts for rendering | `C:\Windows\Fonts` |

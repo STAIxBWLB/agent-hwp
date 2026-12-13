@@ -25,6 +25,7 @@ pub fn to_docx(doc: &Document) -> std::io::Result<Vec<u8>> {
         endnotes: Vec::new(),
         foot_n: 0,
         end_n: 0,
+        before: String::new(),
     };
     for (i, section) in doc.sections.iter().enumerate() {
         if i > 0 {
@@ -112,6 +113,30 @@ struct Builder<'d> {
     endnotes: Vec<(u32, String)>,
     foot_n: u32,
     end_n: u32,
+    /// Caption paragraphs that go before the paragraph being built: a Top or Left caption
+    /// of an inline picture or equation (#829). Each paragraph-level caller takes them.
+    before: String,
+}
+
+/// Caption paragraphs on the `before` side of their object (#829), one per caption line, the
+/// caption number as `hwp cat` shows it.
+fn caption_paragraphs(caption: Option<&hwp_model::Caption>, before: bool) -> String {
+    let Some(caption) =
+        caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)
+    else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for line in hwp_model::text::caption_lines(caption, &hwp_model::TextOptions::default()) {
+        out.push_str(
+            "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/></w:pPr><w:r><w:t xml:space=\"preserve\">",
+        );
+        for c in line.chars() {
+            push_escaped(&mut out, c);
+        }
+        out.push_str("</w:t></w:r></w:p>");
+    }
+    out
 }
 
 impl Builder<'_> {
@@ -122,7 +147,10 @@ impl Builder<'_> {
     fn paragraph(&mut self, para: &Paragraph) {
         let mut inline = String::new();
         let mut blocks = String::new();
+        let outer = std::mem::take(&mut self.before);
         self.inline(para, &mut inline, &mut blocks);
+        let before = std::mem::replace(&mut self.before, outer);
+        self.body.push_str(&before);
         if inline.is_empty() && blocks.is_empty() {
             return;
         }
@@ -341,6 +369,9 @@ impl Builder<'_> {
         match control {
             Control::SectionDef(_) => {}
             Control::Picture(pic) => {
+                self.before
+                    .push_str(&caption_paragraphs(pic.caption.as_ref(), true));
+                blocks.push_str(&caption_paragraphs(pic.caption.as_ref(), false));
                 if let Some(data) = self.doc.resolve_bin(&pic.bin_ref) {
                     let idx = self.images.len();
                     let (ext, _) = crate::image::image_kind(data);
@@ -369,7 +400,11 @@ impl Builder<'_> {
                     ));
                 }
             }
-            Control::Table(table) => self.table(table, blocks),
+            Control::Table(table) => {
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), true));
+                self.table(table, blocks);
+                blocks.push_str(&caption_paragraphs(table.caption.as_ref(), false));
+            }
             Control::Generic(g) => {
                 // Footnote/endnote → footnotes.xml/endnotes.xml + reference run.
                 if code == ctrl_char::FOOTNOTE_ENDNOTE && matches!(&g.ctrl_id, b"fn  " | b"en  ") {
@@ -378,14 +413,24 @@ impl Builder<'_> {
                         for p in &list.paragraphs {
                             let mut inl = String::new();
                             let mut blk = String::new();
+                            let outer = std::mem::take(&mut self.before);
                             self.inline(p, &mut inl, &mut blk);
+                            let before = std::mem::replace(&mut self.before, outer);
+                            note_body.push_str(&before);
                             let inl = inl.trim();
                             if !inl.is_empty() {
                                 note_body.push_str(&format!(
                                     "<w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>{inl}</w:p>"
                                 ));
                             }
+                            // Block content of a note paragraph, such as the caption of a
+                            // picture in the note (#829), stays in the note.
+                            note_body.push_str(&blk);
                         }
+                    }
+                    // A note, like a cell, must end with a paragraph.
+                    if note_body.ends_with("</w:tbl>") {
+                        note_body.push_str("<w:p/>");
                     }
                     let endnote = g.ctrl_id == *b"en  ";
                     let id = if endnote {
@@ -407,6 +452,16 @@ impl Builder<'_> {
                         ));
                     }
                     return;
+                }
+                // A captioned object writes its caption as paragraphs on the stored side.
+                if !crate::field::is_field_ctrl_id(&g.ctrl_id)
+                    && !hwp_model::memo::is_memo_anchor(g)
+                    && code != ctrl_char::HEADER_FOOTER
+                    && code != ctrl_char::HIDDEN_COMMENT
+                {
+                    self.before
+                        .push_str(&caption_paragraphs(g.caption.as_ref(), true));
+                    blocks.push_str(&caption_paragraphs(g.caption.as_ref(), false));
                 }
                 // Equation → the script source as a run (v1 fallback).
                 if let Some(eq) = &g.equation {
@@ -527,7 +582,13 @@ impl Builder<'_> {
                 for p in &cell.paragraphs {
                     let mut inl = String::new();
                     let mut blk = String::new();
+                    let outer = std::mem::take(&mut self.before);
                     self.inline(p, &mut inl, &mut blk);
+                    let before = std::mem::replace(&mut self.before, outer);
+                    if !before.is_empty() {
+                        blocks.push_str(&before);
+                        ends_with_p = true;
+                    }
                     if !inl.trim().is_empty() {
                         blocks.push_str("<w:p>");
                         blocks.push_str(&self.ppr(p));
@@ -859,7 +920,9 @@ fn styles_xml(doc: &Document) -> String {
          <w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\
          <w:rPr><w:sz w:val=\"18\"/></w:rPr></w:style>\
          <w:style w:type=\"character\" w:styleId=\"FootnoteReference\">\
-         <w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>",
+         <w:name w:val=\"footnote reference\"/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\
+         <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/></w:style>",
     );
     out.push_str("</w:styles>");
     out
@@ -1392,6 +1455,92 @@ mod tests {
         );
     }
 
+    /// #829 review: a note (`fn  ` or `en  `) whose paragraph holds an inline equation
+    /// captioned on `side`.
+    fn note_with_captioned_equation(side: hwp_model::CaptionSide, kind: &[u8; 4]) -> Document {
+        use hwp_model::{Caption, CaptionDirection, Equation, GenericControl};
+        let mut doc = crate::from_markdown::from_markdown("본문[^1]\n\n[^1]: NOTE_TEXT\n");
+        let note = doc.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|c| match c {
+                Control::Generic(g) if g.ctrl_id == *b"fn  " => Some(g),
+                _ => None,
+            })
+            .expect("footnote");
+        note.ctrl_id = *kind;
+        let para = &mut note.paragraph_lists[0].paragraphs[0];
+        let index = para.controls.len() as u32;
+        para.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"eqed",
+            data: vec![],
+            paragraph_lists: vec![],
+            extras: vec![],
+            raw_children: vec![],
+            gso_shapes: vec![],
+            equation: Some(Box::new(Equation {
+                script: "x^2".to_string(),
+                inline: true,
+                ..Equation::default()
+            })),
+            column_def: None,
+            caption: Some(Caption {
+                side,
+                direction: CaptionDirection::Horizontal,
+                gap: 0,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![Paragraph {
+                    chars: "NOTE_CAPTION".chars().map(HwpChar::Text).collect(),
+                    ..Paragraph::default()
+                }],
+            }),
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+        para.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::OBJECT,
+            ctrl_id: *b"eqed",
+            payload: vec![],
+            ctrl_index: Some(index),
+        });
+        doc
+    }
+    #[test]
+    fn note_captions_stay_in_the_note() {
+        use hwp_model::CaptionSide::{Bottom, Left, Right, Top};
+        for (side, kind) in [Top, Bottom, Left, Right]
+            .into_iter()
+            .flat_map(|side| [(side, b"fn  "), (side, b"en  ")])
+        {
+            let bytes = to_docx(&note_with_captioned_equation(side, kind)).unwrap();
+            validate_docx(&bytes);
+            let part = if kind == b"fn  " {
+                "word/footnotes.xml"
+            } else {
+                "word/endnotes.xml"
+            };
+            let notes = unzip(&bytes, part).unwrap();
+            assert_eq!(
+                notes.matches("NOTE_CAPTION").count(),
+                1,
+                "{side:?} {kind:?}: {notes}"
+            );
+            let (caption, text) = (notes.find("NOTE_CAPTION"), notes.find("NOTE_TEXT"));
+            assert_eq!(
+                caption < text,
+                hwp_model::text::caption_precedes_object(side),
+                "{side:?} {kind:?}: {notes}"
+            );
+            let document = unzip(&bytes, "word/document.xml").unwrap();
+            assert!(
+                !document.contains("NOTE_CAPTION"),
+                "{side:?} {kind:?}: {document}"
+            );
+        }
+    }
+
     #[test]
     fn footnote_hyperlink_and_list() {
         let doc = crate::from_markdown::from_markdown(
@@ -1499,5 +1648,29 @@ mod tests {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
         assert!(zip.by_name("word/media/image1.png").is_ok(), "media 엔트리");
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_note_ending_in_a_table_ends_with_a_paragraph() {
+        let t = crate::from_markdown::from_markdown("| A | B |\n|---|---|\n| NOTE_CELL | d |\n");
+        let p = t.sections[0]
+            .paragraphs
+            .iter()
+            .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .unwrap()
+            .clone();
+        let mut doc = crate::from_markdown::from_markdown("본문[^1]\n\n[^1]: NOTE_TEXT\n");
+        for c in &mut doc.sections[0].paragraphs[0].controls {
+            if let Control::Generic(g) = c
+                && g.ctrl_id == *b"fn  "
+            {
+                g.paragraph_lists[0].paragraphs.push(p.clone());
+            }
+        }
+        let bytes = to_docx(&doc).unwrap();
+        validate_docx(&bytes);
+        let notes = unzip(&bytes, "word/footnotes.xml").unwrap();
+        assert_eq!(notes.matches("NOTE_CELL").count(), 1, "{notes}");
+        assert!(!notes.contains("</w:tbl></w:footnote>"), "{notes}");
     }
 }

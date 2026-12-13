@@ -155,8 +155,8 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
             }
             push_newline(out);
         }
-        // A figure or table caption number (atno kind 3 or 4) prints its stored value (#600
-        // GE-6). Page and note numbers add no text, as before.
+        // A figure, table or equation caption number (atno kind 3, 4 or 5) prints its stored
+        // value (#600 GE-6, #829). Page and note numbers add no text, as before.
         Control::Generic(g) if g.ctrl_id == *b"atno" => {
             if let Some(number) = caption_number_text(&g.data) {
                 out.push_str(&number);
@@ -191,14 +191,14 @@ fn extract_control(control: &Control, out: &mut String, opts: &TextOptions) {
     }
 }
 
-/// The stored number of a figure or table caption number (atno kind 3 or 4, 한글문서파일형식 5.0
-/// §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then user, prefix and suffix
-/// chars. Printed as decimal with the prefix and suffix chars when they are not 0. `None` for
-/// any other kind or a short payload.
-fn caption_number_text(data: &[u8]) -> Option<String> {
+/// The stored number of a figure, table or equation caption number (atno kind 3, 4 or 5,
+/// 한글문서파일형식 5.0 §4.3.10.5): props u32 (kind in bits 0-3), number u16 at offset 4, then
+/// user, prefix and suffix chars. Printed as decimal with the prefix and suffix chars when they
+/// are not 0. `None` for any other kind or a short payload.
+pub fn caption_number_text(data: &[u8]) -> Option<String> {
     let u16_at = |i: usize| Some(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]));
     let props = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
-    if !matches!(props & 0x0f, 3 | 4) {
+    if !matches!(props & 0x0f, 3..=5) {
         return None;
     }
     let number = u16_at(4)?;
@@ -215,8 +215,26 @@ fn caption_number_text(data: &[u8]) -> Option<String> {
     ))
 }
 
-fn caption_precedes_object(side: CaptionSide) -> bool {
+/// Whether a caption on `side` reads before its object: Left and Top come first, Right and
+/// Bottom after.
+pub fn caption_precedes_object(side: CaptionSide) -> bool {
     matches!(side, CaptionSide::Left | CaptionSide::Top)
+}
+
+/// One plain-text line per caption paragraph, as `hwp cat` prints them: a figure or table
+/// caption number shows its stored value. Exporters that cannot carry the caption's own
+/// formatting write these lines (#829). Empty paragraphs are left out.
+pub fn caption_lines(caption: &Caption, opts: &TextOptions) -> Vec<String> {
+    caption
+        .paragraphs
+        .iter()
+        .map(|para| {
+            let mut line = String::new();
+            para.extract_into(&mut line, opts);
+            line.trim().replace('\n', " ")
+        })
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 fn extract_caption(caption: &Caption, out: &mut String, opts: &TextOptions) {
@@ -283,7 +301,10 @@ mod tests {
         assert_eq!(table.plain_text(), "Table 4 Data");
         let decorated = atno_paragraph("", [4, 0, 0, 0, 12, 0, 0, 0, b'(', 0, b')', 0], "");
         assert_eq!(decorated.plain_text(), "(12)");
-        for kind in [0u8, 1, 2, 5] {
+        // An equation number (kind 5, #831) prints its stored value too (#829).
+        let equation = atno_paragraph("Eq. ", [5, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0], "");
+        assert_eq!(equation.plain_text(), "Eq. 2");
+        for kind in [0u8, 1, 2, 6] {
             let other = atno_paragraph("a", [kind, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0], "b");
             assert_eq!(other.plain_text(), "ab", "kind {kind}");
         }
