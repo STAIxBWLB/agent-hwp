@@ -1004,18 +1004,22 @@ pub fn rewrite_document_staged(
     };
     let mut report = WriteReport::new();
     let mut replacements: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // Fresh object ids avoid the ids the sections left alone keep in the package, and the ids
+    // of sections rewritten before this one (#850).
+    let mut object_ids = crate::write::section::ObjectIds::outside(doc, &section_indices);
     for &i in &section_indices {
         let Some(section) = doc.sections.get(i) else {
             return Err(HwpxError::PackageIntegrity(format!(
                 "dirty 섹션 인덱스가 문서 범위를 벗어납니다: {i}"
             )));
         };
-        let xml = crate::write::section::write_section_with_report(
+        let xml = crate::write::section::write_section_with_object_ids(
             doc,
             section,
             false, // Hangul recalculates stale line layouts after edits, avoiding security warnings.
             &mut bins,
             &mut report,
+            &mut object_ids,
         );
         replacements.insert(format!("Contents/section{i}.xml"), xml.into_bytes());
     }

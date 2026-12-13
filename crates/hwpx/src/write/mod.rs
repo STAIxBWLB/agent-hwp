@@ -116,16 +116,20 @@ pub fn write_document_with_report_with_limits(
             );
         }
     }
+    // One object id state for the whole document, so fresh object ids do not repeat across
+    // sections (#850).
+    let mut object_ids = section::ObjectIds::default();
     let sections: Vec<String> = doc
         .sections
         .iter()
         .map(|s| {
-            section::write_section_with_report(
+            section::write_section_with_object_ids(
                 doc,
                 s,
                 opts.preserve_linesegs,
                 &mut bins,
                 &mut report,
+                &mut object_ids,
             )
         })
         .collect();
