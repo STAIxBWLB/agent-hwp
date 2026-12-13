@@ -31,8 +31,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   captioned picture or equation exports to Markdown as an HTML table, so the caption stays in
   its cell. Captions inside footnotes and endnotes stay in the note. Captions are written as
   plain text, without their character formatting. An equation caption shows its number (auto
-  number kind 5) too; equation captions read from HWP and HWPX files appear once in the exported
-  document because the reader change in #831 lands with this exporter change.
+  number kind 5) too; equation captions read from HWP 5.0 and HWPX files appear once in the
+  exported document (#831).
 
 ## [2.7.0]
 

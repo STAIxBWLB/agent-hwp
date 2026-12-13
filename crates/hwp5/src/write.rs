@@ -2835,6 +2835,7 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
         for_each_control_mut(&mut section.paragraphs, &mut |control| {
             if let Control::Generic(g) = control
                 && let Some(reference) = hwp_model::cross_ref::cross_reference(g)
+                && reference.owpml_ref_type().is_some()
                 && counts.get(&reference.object_id).copied().unwrap_or(0) != 1
             {
                 unresolved.insert(reference.object_id);
@@ -2868,6 +2869,11 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
             if let Some(id) = hwp_model::object_instance_id(control)
                 && !seen.insert(id)
             {
+                if matches!(control, Control::Picture(picture) if picture.extras.is_empty()) {
+                    // A synthesized picture may store its ID in common_data. Clear that source
+                    // too so picture_instance_id cannot make a duplicate look kept later.
+                    hwp_model::set_object_instance_id(control, 0);
+                }
                 let field = match control {
                     Control::Table(t) => Some(&mut t.instance_id),
                     Control::Picture(p) => Some(&mut p.instance_id),
@@ -2895,6 +2901,7 @@ pub fn prepare_object_instance_ids(doc: &mut Document, report: &mut WriteReport)
             for_each_control_mut(&mut section.paragraphs, &mut |control| {
                 if let Control::Generic(generic) = control
                     && let Some(reference) = hwp_model::cross_ref::cross_reference(generic)
+                    && reference.owpml_ref_type().is_some()
                     && let Some(&new_id) = renamed_pictures.get(&reference.object_id)
                     && let Some(data) = cross_reference_data_with_object_id(&generic.data, new_id)
                 {

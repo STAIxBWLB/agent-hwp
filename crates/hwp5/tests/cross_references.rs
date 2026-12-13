@@ -311,6 +311,13 @@ fn picture_xml(id: u32) -> String {
     )
 }
 
+fn set_picture_common_id(picture: &mut hwp_model::Picture, id: u32) {
+    picture.extras.clear();
+    picture.common_data = vec![0; 40];
+    picture.common_data[32..36].copy_from_slice(&id.to_le_bytes());
+    picture.instance_id = None;
+}
+
 fn reference_xml(target: u32, kind: u32) -> String {
     let command = format!("?#{target};{kind};1;0;0;");
     let ref_type = KINDS[kind as usize].1;
@@ -522,9 +529,7 @@ fn synthesized_picture_keeps_its_common_data_id_for_references() {
             _ => None,
         })
         .expect("picture parsed");
-    picture.common_data = vec![0; 40];
-    picture.common_data[32..36].copy_from_slice(&reference_target.to_le_bytes());
-    picture.instance_id = None;
+    set_picture_common_id(picture, reference_target);
 
     let output = tmp("synthesized-picture-keeps-common-id.hwp");
     let report =
@@ -548,6 +553,148 @@ fn synthesized_picture_keeps_its_common_data_id_for_references() {
         }),
         "the valid reference has no missing-target warning: {:?}",
         report.warnings
+    );
+}
+
+#[test]
+fn synthesized_pictures_with_duplicate_common_data_ids_get_distinct_ids() {
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(0),
+        picture_xml(1),
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let pictures = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(pictures.len(), 2, "two synthesized pictures");
+    for picture in pictures {
+        set_picture_common_id(picture, 77);
+    }
+    let mut prepared = doc.clone();
+    let mut prepare_report = hwp_model::WriteReport::new();
+    hwp5::write::prepare_object_instance_ids(&mut prepared, &mut prepare_report).unwrap();
+    let prepared_ids = ids_and_targets(&prepared).0;
+    assert_eq!(prepared_ids, [77], "one duplicate keeps the source ID");
+
+    let output = tmp("synthesized-pictures-duplicate-common-ids.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    let (ids, _) = ids_and_targets(&written);
+
+    assert_eq!(ids.len(), 2, "both pictures are written: {ids:?}");
+    assert_ne!(
+        ids[0], ids[1],
+        "duplicate common-data IDs are reminted: {ids:?}"
+    );
+    assert!(ids.contains(&77), "the first picture keeps its ID: {ids:?}");
+}
+
+#[test]
+fn unsupported_reference_kind_uses_generic_field_path_in_both_writers() {
+    let command = "?#77;3;1;0;0;";
+    let mut doc = hwp_convert::from_markdown("x\n");
+    let control = Control::Generic(GenericControl {
+        ctrl_id: *b"%xrf",
+        data: hwp_convert::field::make_field_command_data(b"%xrf", command),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    });
+    let paragraph = &mut doc.sections[0].paragraphs[0];
+    let ctrl_index = paragraph.controls.len() as u32;
+    paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+        code: 11,
+        ctrl_id: *b"%xrf",
+        payload: Vec::new(),
+        ctrl_index: Some(ctrl_index),
+    });
+    paragraph.controls.push(control);
+
+    let hwp_path = tmp("unsupported-reference-kind.hwp");
+    hwp5::write_document(&doc, &hwp_path, &hwp5::WriteOptions::default()).unwrap();
+    let hwp_read = hwp5::read_document(&hwp_path).unwrap().document;
+    assert_eq!(crossref_commands(&hwp_read), [command.to_string()]);
+
+    let hwpx_path = tmp("unsupported-reference-kind.hwpx");
+    hwpx::write_document(&doc, &hwpx_path).unwrap();
+    let xml = section_xml_of(&hwpx_path);
+    assert!(
+        xml.contains(r#"type="CROSSREF""#),
+        "generic field type: {xml}"
+    );
+    assert!(
+        xml.contains(&format!(
+            r#"<hp:stringParam name="Command">{command}</hp:stringParam>"#
+        )),
+        "generic field Command is unchanged: {xml}"
+    );
+    assert!(!xml.contains("<hp:stringParam name=\"RefType\">"), "{xml}");
+    let hwpx_read = hwpx::read_document(&hwpx_path).unwrap().document;
+    assert_eq!(crossref_commands(&hwpx_read), [command.to_string()]);
+}
+
+#[test]
+fn hwp5_picture_id_remap_preserves_unmeasured_reference_kind() {
+    let picture_id = 0x3000_0000;
+    let table_id = picture_id ^ 0x0010_0000;
+    let unsupported_reference = reference_xml(picture_id, 1).replace(
+        &format!("?#{picture_id};1;1;0;0;"),
+        &format!("?#{picture_id};3;1;0;0;"),
+    );
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        picture_xml(picture_id),
+        table_xml(table_id, 1),
+        unsupported_reference,
+    );
+    let mut doc = document_from_section(&xml);
+    doc.bin_streams.push(hwp_model::BinStream {
+        name: "img".to_string(),
+        data: VALID_PNG_1X1.to_vec(),
+    });
+    let before = crossref_commands(&doc);
+    assert_eq!(before, [format!("?#{picture_id};3;1;0;0;")]);
+
+    let output = tmp("unsupported-kind-picture-remap.hwp");
+    hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    let written = hwp5::read_document(&output).unwrap().document;
+    assert_eq!(crossref_commands(&written), before, "kind 3 was retargeted");
+}
+
+#[test]
+fn hwp5_does_not_report_unmeasured_reference_kind_as_unresolved() {
+    let xml = format!(
+        r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
+        reference_xml(5, 1).replace("?#5;1;1;0;0;", "?#5;3;1;0;0;"),
+    );
+    let doc = document_from_section(&xml);
+    let output = tmp("unsupported-kind-no-missing-target-warning.hwp");
+    let report =
+        hwp5::write_document_with_report(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|warning| !warning.contains("상호참조 대상 개체")),
+        "kind 3 is outside the supported object-id reference set: {report:?}"
     );
 }
 
@@ -710,19 +857,29 @@ fn kept_picture_ids_do_not_collide_with_derived_picture_record_ids() {
 
 #[test]
 fn kept_picture_derived_record_id_avoids_a_kept_table_id() {
-    let picture_id = 0x3000_0000;
-    let table_id = picture_id ^ 0x0010_0000;
+    let source_picture_id = 0x3000_0000;
+    let table_id = source_picture_id ^ 0x0010_0000;
     let xml = format!(
         r#"<?xml version="1.0"?><hs:sec><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}{}</hp:run></hp:p><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">{}</hp:run></hp:p></hs:sec>"#,
-        picture_xml(picture_id),
+        picture_xml(source_picture_id),
         table_xml(table_id, 1),
-        reference_xml(picture_id, 1),
+        reference_xml(source_picture_id, 1),
     );
     let mut doc = document_from_section(&xml);
     doc.bin_streams.push(hwp_model::BinStream {
         name: "img".to_string(),
         data: VALID_PNG_1X1.to_vec(),
     });
+    let picture = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("picture parsed");
+    set_picture_common_id(picture, source_picture_id);
     let output = tmp("kept-picture-derived-id-collides-with-table.hwp");
     hwp5::write_document(&doc, &output, &hwp5::WriteOptions::default()).unwrap();
     let written = hwp5::read_document(&output).unwrap().document;
@@ -764,6 +921,9 @@ fn kept_picture_derived_record_id_avoids_a_kept_table_id() {
         "picture record must not reuse a table id"
     );
     let (ids, targets) = ids_and_targets(&written);
+    assert_eq!(ids.len(), 2, "picture and table are present: {ids:?}");
+    assert_ne!(ids[0], ids[1], "picture and table ids are unique: {ids:?}");
+    assert_ne!(picture_id, source_picture_id, "the picture id is reminted");
     assert_eq!(
         targets,
         [picture_id],
