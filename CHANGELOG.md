@@ -10,6 +10,19 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- `ahwp convert` to docx, odt, md and html, and `ahwp cat --format markdown`, now write figure,
+  table and equation captions instead of dropping them silently (#829). Each caption paragraph
+  becomes its own paragraph (an English second line included) on the side the document stores,
+  above or below the object, with the caption number as displayed. A table whose cell holds a
+  captioned picture or equation exports to Markdown as an HTML table, so the caption stays in
+  its cell. Captions inside footnotes and endnotes stay in the note. Captions are written as
+  plain text, without their character formatting. An equation caption shows its number (auto
+  number kind 5) too; equation captions read from HWP and HWPX files appear once the reader
+  change for #831 is in, until then only documents whose model already holds the caption show
+  it.
+
 ## [2.7.0]
 
 **Compatibility**

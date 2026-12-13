@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 
 use hwp_model::list::ListState;
 use hwp_model::{
-    Cell, CharShape, Control, Document, Equation, GenericControl, HwpChar, Paragraph, Table,
-    TextOptions, ctrl_char,
+    Caption, Cell, CharShape, Control, Document, Equation, GenericControl, HwpChar, Paragraph,
+    Table, TextOptions, ctrl_char,
 };
 
 use crate::segment::{
@@ -137,6 +137,8 @@ pub(crate) fn emit_markdown(
         path: SegmentPath::default(),
         ctrl_index: 0,
         ctrl_style: SegmentStyle::default(),
+        before: Vec::new(),
+        after: Vec::new(),
     };
 
     let mut out = Body::default();
@@ -480,6 +482,11 @@ struct Ctx<'a> {
     /// The two style levels at that control's character position, computed by the walk that has
     /// the containing paragraph in hand.
     ctrl_style: SegmentStyle,
+    /// Caption blocks that go before the paragraph being rendered: a Top or Left caption of an
+    /// inline picture, equation or drawing (#829). [`render_fragments`] puts them first.
+    before: Vec<Body>,
+    /// Bottom or Right caption blocks of those inline objects, put after the paragraph.
+    after: Vec<Body>,
 }
 
 impl Ctx<'_> {
@@ -1005,7 +1012,11 @@ fn render_paragraph(
                 _ => false,
             })
             && let Some((number, title)) = para.controls.iter().find_map(|c| match c {
-                Control::Table(t) => crate::report_blocks::strip_heading(doc, para, t),
+                // A captioned table is not a strip: the heading line would drop its
+                // caption (#829).
+                Control::Table(t) if t.caption.is_none() => {
+                    crate::report_blocks::strip_heading(doc, para, t)
+                }
                 _ => None,
             })
         {
@@ -1266,6 +1277,21 @@ fn list_head(doc: &Document, para: &Paragraph) -> Option<(u8, u8, u16)> {
 
 /// Renders paragraph content as inline/block fragments in document order.
 fn render_fragments(doc: &Document, para: &Paragraph, ctx: &mut Ctx) -> Vec<Fragment> {
+    let outer = (
+        std::mem::take(&mut ctx.before),
+        std::mem::take(&mut ctx.after),
+    );
+    let mut fragments = render_paragraph_fragments(doc, para, ctx);
+    let before = std::mem::replace(&mut ctx.before, outer.0);
+    let after = std::mem::replace(&mut ctx.after, outer.1);
+    if !before.is_empty() {
+        fragments.splice(0..0, before.into_iter().map(Fragment::Block));
+    }
+    fragments.extend(after.into_iter().map(Fragment::Block));
+    fragments
+}
+
+fn render_paragraph_fragments(doc: &Document, para: &Paragraph, ctx: &mut Ctx) -> Vec<Fragment> {
     let mut fragments = Vec::new();
     let mut body = Body::default();
     let mut wchar_pos = 0u32;
@@ -1597,6 +1623,79 @@ fn md_link_dest(url: &str) -> String {
     }
 }
 
+/// The block for `caption` when it sits on the `before` side of its object (#829): one
+/// paragraph per caption line, the caption number as `hwp cat` shows it. It carries no
+/// segments, so the envelope and existing segment ids are unchanged.
+fn caption_block(caption: Option<&Caption>, before: bool, ctx: &Ctx) -> Option<Body> {
+    let caption = caption.filter(|c| hwp_model::text::caption_precedes_object(c.side) == before)?;
+    let lines = hwp_model::text::caption_lines(caption, &caption_text_options(ctx));
+    if lines.is_empty() {
+        return None;
+    }
+    let s = if ctx.html_mode {
+        lines
+            .iter()
+            .map(|line| {
+                let mut p = String::from("<p>");
+                for c in line.chars() {
+                    push_html_escaped(&mut p, c);
+                }
+                p.push_str("</p>");
+                p
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        lines.join("\n\n")
+    };
+    Some(Body {
+        s,
+        ..Default::default()
+    })
+}
+
+/// Queues the caption blocks of an inline object (a picture, an equation, a drawing): a Top or
+/// Left caption goes before its paragraph, a Bottom or Right one after it.
+fn queue_captions(caption: Option<&Caption>, ctx: &mut Ctx) {
+    if let Some(block) = caption_block(caption, true, ctx) {
+        ctx.before.push(block);
+    }
+    if let Some(block) = caption_block(caption, false, ctx) {
+        ctx.after.push(block);
+    }
+}
+
+/// Pushes the caption block of `caption` on the `before` side, if it has one there.
+#[allow(clippy::too_many_arguments)]
+fn push_caption(
+    caption: Option<&Caption>,
+    before: bool,
+    ctx: &Ctx,
+    body: &mut Body,
+    marks: &mut Marks,
+    fragments: &mut Vec<Fragment>,
+    span: Span,
+) {
+    if let Some(block) = caption_block(caption, before, ctx) {
+        push_block(body, marks, ctx.html_mode, fragments, block, span);
+    }
+}
+
+/// Whether a caption on this object writes a caption block under the active text options,
+/// the same check [`caption_block`] makes.
+fn has_caption_lines(caption: Option<&Caption>, ctx: &Ctx) -> bool {
+    caption
+        .is_some_and(|c| !hwp_model::text::caption_lines(c, &caption_text_options(ctx)).is_empty())
+}
+
+/// The text options captions are read with: the active header/footer and hidden settings.
+fn caption_text_options(ctx: &Ctx) -> TextOptions {
+    TextOptions {
+        include_header_footer: ctx.include_header_footer,
+        include_hidden: ctx.include_hidden,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_control(
     doc: &Document,
@@ -1611,6 +1710,7 @@ fn render_control(
     match control {
         Control::SectionDef(_) => {}
         Control::Picture(pic) => {
+            queue_captions(pic.caption.as_ref(), ctx);
             let start = body.s.len();
             let data = doc.resolve_bin(&pic.bin_ref);
             match data {
@@ -1647,6 +1747,15 @@ fn render_control(
             }
         }
         Control::Table(table) => {
+            push_caption(
+                table.caption.as_ref(),
+                true,
+                ctx,
+                body,
+                marks,
+                fragments,
+                span,
+            );
             let mut block = Body::default();
             let path = child(&ctx.path, ctx.ctrl_index);
             // Capture this control's style **before recursion**: nested controls such as pictures inside
@@ -1679,10 +1788,20 @@ fn render_control(
                 });
             }
             push_block(body, marks, ctx.html_mode, fragments, block, span);
+            push_caption(
+                table.caption.as_ref(),
+                false,
+                ctx,
+                body,
+                marks,
+                fragments,
+                span,
+            );
         }
         Control::Generic(g) => {
             // Equations preserve their original script between dollar delimiters.
             if let Some(eq) = &g.equation {
+                queue_captions(g.caption.as_ref(), ctx);
                 render_equation(eq, ctx, body, marks, fragments, span);
                 return;
             }
@@ -1727,6 +1846,7 @@ fn render_control(
             {
                 return;
             }
+            queue_captions(g.caption.as_ref(), ctx);
             let base = child(&ctx.path, ctx.ctrl_index);
             let saved = std::mem::replace(&mut ctx.path, base.clone());
             let mut seq = 0usize;
@@ -1864,6 +1984,14 @@ fn has_block_content(table: &Table, ctx: &Ctx) -> bool {
 fn paragraph_has_block(para: &Paragraph, ctx: &Ctx) -> bool {
     para.controls.iter().any(|control| match control {
         Control::Table(_) => true,
+        // A caption is its own block (#829).
+        Control::Picture(pic) => has_caption_lines(pic.caption.as_ref(), ctx),
+        Control::Generic(g)
+            if has_caption_lines(g.caption.as_ref(), ctx)
+                && !hwp_model::memo::is_memo_anchor(g) =>
+        {
+            true
+        }
         Control::Generic(g) => {
             let excluded = ((g.ctrl_id == *b"head" || g.ctrl_id == *b"foot")
                 && !ctx.include_header_footer)
@@ -3452,6 +3580,25 @@ mod tests {
     }
 
     fn equation_control(script: &str, inline: bool) -> Control {
+        captioned_equation(script, inline, None)
+    }
+
+    fn captioned_equation(
+        script: &str,
+        inline: bool,
+        caption: Option<(hwp_model::CaptionSide, &str)>,
+    ) -> Control {
+        let caption = caption.map(|(side, text)| hwp_model::Caption {
+            side,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: text.chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        });
         Control::Generic(GenericControl {
             ctrl_id: *b"eqed",
             data: vec![],
@@ -3469,11 +3616,48 @@ mod tests {
                 ..Equation::default()
             })),
             column_def: None,
-            caption: None,
+            caption,
             hwpx_raw_xml: None,
             chart: None,
             container_box: None,
         })
+    }
+
+    /// #829: an equation caption is written on its stored side, around the equation's
+    /// paragraph for an inline equation, in Markdown and HTML.
+    #[test]
+    fn equation_captions_follow_their_side() {
+        for (side, before) in [
+            (hwp_model::CaptionSide::Top, true),
+            (hwp_model::CaptionSide::Bottom, false),
+        ] {
+            let mut doc = from_markdown("앞 뒤\n");
+            let para = &mut doc.sections[0].paragraphs[0];
+            let index = para.controls.len() as u32;
+            para.controls
+                .push(captioned_equation("x^2", true, Some((side, "EQ_CAPTION"))));
+            para.chars = "EQ_BEFORE "
+                .chars()
+                .map(HwpChar::Text)
+                .chain(std::iter::once(control_anchor(index, b"eqed")))
+                .chain(" EQ_AFTER".chars().map(HwpChar::Text))
+                .collect();
+            for (format, text) in [
+                ("md", to_markdown(&doc)),
+                ("html", crate::html::to_html_fragment(&doc)),
+            ] {
+                assert_eq!(text.matches("EQ_CAPTION").count(), 1, "{format}: {text}");
+                let caption = text.find("EQ_CAPTION").unwrap();
+                if before {
+                    assert!(
+                        caption < text.find("EQ_BEFORE").unwrap(),
+                        "{format}: {text}"
+                    );
+                } else {
+                    assert!(text.find("EQ_AFTER").unwrap() < caption, "{format}: {text}");
+                }
+            }
+        }
     }
 
     fn control_anchor(index: u32, id: &[u8; 4]) -> HwpChar {
@@ -3547,5 +3731,76 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("{stem}_{uniq}"))
+    }
+
+    #[test]
+    fn a_captioned_strip_table_keeps_its_caption() {
+        let mut d = from_markdown("### 1. 추진 배경\n\n본문\n");
+        assert_eq!(crate::report_blocks::apply_section_strips(&mut d), 1);
+        assert!(to_markdown(&d).contains("### 1. 추진 배경"));
+        let Control::Generic(g) = captioned_equation(
+            "x",
+            true,
+            Some((hwp_model::CaptionSide::Bottom, "STRIP_CAP")),
+        ) else {
+            unreachable!()
+        };
+        for p in &mut d.sections[0].paragraphs {
+            for c in &mut p.controls {
+                if let Control::Table(t) = c {
+                    t.caption = g.caption.clone();
+                }
+            }
+        }
+        let md = to_markdown(&d);
+        assert_eq!(md.matches("STRIP_CAP").count(), 1, "{md}");
+        assert!(md.contains("추진 배경"), "{md}");
+    }
+
+    #[test]
+    fn a_hidden_only_caption_in_a_cell_follows_the_options() {
+        let Control::Generic(mut eq) =
+            captioned_equation("x^2", true, Some((hwp_model::CaptionSide::Bottom, "")))
+        else {
+            unreachable!()
+        };
+        let Control::Generic(mut hidden) = captioned_equation("", true, None) else {
+            unreachable!()
+        };
+        hidden.ctrl_id = *b"tcmt";
+        hidden.equation = None;
+        hidden.paragraph_lists = vec![ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: vec![Paragraph {
+                chars: "HIDDEN_CAP".chars().map(HwpChar::Text).collect(),
+                ..Paragraph::default()
+            }],
+        }];
+        let cap = &mut eq.caption.as_mut().unwrap().paragraphs[0];
+        cap.controls.push(Control::Generic(hidden));
+        cap.chars.push(HwpChar::ExtCtrl {
+            code: ctrl_char::HIDDEN_COMMENT,
+            ctrl_id: *b"tcmt",
+            payload: vec![],
+            ctrl_index: Some(0),
+        });
+        let mut inner = Paragraph::default();
+        inner.controls.push(Control::Generic(eq));
+        inner.chars.push(control_anchor(0, b"eqed"));
+        let mut d = from_markdown("앞\n");
+        insert_table(
+            &mut d.sections[0].paragraphs[0],
+            one_cell_table(inner, 1, 1),
+        );
+        assert!(!to_markdown(&d).contains("HIDDEN_CAP"));
+        let opts = MarkdownOptions {
+            text: TextOptions {
+                include_hidden: true,
+                ..TextOptions::default()
+            },
+            ..MarkdownOptions::default()
+        };
+        let md = to_markdown_with(&d, &opts).unwrap();
+        assert_eq!(md.matches("HIDDEN_CAP").count(), 1, "{md}");
     }
 }
