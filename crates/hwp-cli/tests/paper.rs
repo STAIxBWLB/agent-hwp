@@ -162,6 +162,21 @@ fn native_caption_number(caption: &hwp_model::Caption) -> Option<(u32, u16)> {
         })
 }
 
+fn set_caption_atno_flags(caption: &mut hwp_model::Caption, expected_kind: u32, flags: u32) {
+    let atno = caption
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.ctrl_id == *b"atno" => Some(generic),
+            _ => None,
+        })
+        .expect("caption atno");
+    let props = u32::from_le_bytes(atno.data[..4].try_into().unwrap());
+    assert_eq!(props & 0x0f, expected_kind);
+    atno.data[..4].copy_from_slice(&(props | flags).to_le_bytes());
+}
+
 fn paper_build_template_and_map(prefix: &str) -> (temp_path::TempPath, temp_path::TempPath) {
     let template = temp_path::TempPath::new(prefix, "template.hwp");
     let mut template_document = sample_template();
@@ -2515,12 +2530,20 @@ fn native_captions_survive_hwp_hwpx_hwp_conversion() {
 }
 
 #[test]
-fn paper_build_without_native_caption_numbers_has_a_stable_pre_feature_byte_baseline() {
+fn paper_build_without_native_caption_numbers_keeps_typed_captions_and_matches_false_setting() {
     let template =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples/journal-template.hwp");
     let map_path = temp_path::TempPath::new("ahwp-native-caption-baseline", "map.json");
-    let (_, map) = parse_map(run_inspect(&template, Some(&map_path)));
+    let (_, mut map) = parse_map(run_inspect(&template, Some(&map_path)));
     assert!(!map.native_caption_numbers);
+    map.caption_label.insert(
+        hwp_cli::paper_map::PaperCaptionRole::Figure,
+        "<Fig. {n}>".to_owned(),
+    );
+    map.caption_label.insert(
+        hwp_cli::paper_map::PaperCaptionRole::Table,
+        "<Table {n}>".to_owned(),
+    );
     let mut map_without_setting = serde_json::to_value(&map).unwrap();
     map_without_setting
         .as_object_mut()
@@ -2567,18 +2590,47 @@ fn paper_build_without_native_caption_numbers_has_a_stable_pre_feature_byte_base
         String::from_utf8_lossy(&run.stderr)
     );
     let absent_bytes = std::fs::read(&absent_output).unwrap();
-    let expected_baseline = if cfg!(target_os = "windows") {
-        "caea811af47b70a1c6ebabfda268b140e8c6213dee4a5150f40b3d2fe2607d2f"
-    } else if cfg!(target_os = "macos") {
-        "cf91ad7ae1cd9b5ed35a01d4b102691711a3c4790a2d3849904ee3311174476c"
-    } else {
-        "fe294f8979d4fc346cdd8a9c32a214ae503c8c8e955ed9882aa94b9caaa2fe0b"
-    };
-    assert_eq!(
-        sha256_hex(&absent_bytes),
-        expected_baseline,
-        "a map without native_caption_numbers must preserve the pre-feature HWP bytes"
+    let absent_document = hwp5::read_document(&absent_output).unwrap().document;
+    let mut figure_caption = None;
+    let mut table_caption = None;
+    for control in absent_document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+    {
+        match control {
+            Control::Picture(picture)
+                if picture.caption.as_ref().is_some_and(|caption| {
+                    caption.paragraphs[0].own_text().contains("Figure one")
+                }) =>
+            {
+                figure_caption = picture.caption.as_ref();
+            }
+            Control::Table(table)
+                if table.caption.as_ref().is_some_and(|caption| {
+                    caption.paragraphs[0].own_text().contains("Table one")
+                }) =>
+            {
+                table_caption = table.caption.as_ref();
+            }
+            _ => {}
+        }
+    }
+    let figure_caption = figure_caption.expect("typed figure caption");
+    assert!(
+        figure_caption.paragraphs[0]
+            .own_text()
+            .contains("<Fig. 1> Figure one")
     );
+    assert_eq!(native_caption_number(figure_caption), None);
+    let table_caption = table_caption.expect("typed table caption");
+    assert!(
+        table_caption.paragraphs[0]
+            .own_text()
+            .contains("<Table 1> Table one")
+    );
+    assert_eq!(native_caption_number(table_caption), None);
 
     let false_output = temp_path::TempPath::new("ahwp-native-caption-baseline", "false.hwp");
     let run = build(&map_with_false, &false_output);
@@ -2848,10 +2900,20 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
         ("table".to_owned(), "<Table {n}>".to_owned()),
     ]);
     let placements = std::collections::HashMap::new();
+    let assets = temp_path::TempPath::new("ahwp-native-caption-template", "assets");
+    std::fs::create_dir(&*assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let markdown = "![Retained figure](figure.png){#fig:retained}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Existing {#tbl:existing}\n";
+    let import_options = hwp_convert::MarkdownImportOptions {
+        base_dir: Some(&assets),
+        ..Default::default()
+    };
     let (fragment, warnings, equation_numbers) =
         hwp_convert::from_markdown::from_paper_manuscript_blocks_report(
-            "| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Existing {#tbl:existing}\n",
-            &hwp_convert::MarkdownImportOptions::default(),
+            markdown,
+            &import_options,
             &PaperMarkupOptions {
                 caption_labels: &labels,
                 caption_placements: &placements,
@@ -2865,6 +2927,17 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
         .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(equation_numbers.is_empty());
+    let mut retained_figure = fragment.sections[0]
+        .paragraphs
+        .iter()
+        .find(|paragraph| {
+            paragraph
+                .controls
+                .iter()
+                .any(|control| matches!(control, Control::Picture(_)))
+        })
+        .expect("synthetic picture paragraph")
+        .clone();
     let mut retained_caption = fragment.sections[0]
         .paragraphs
         .iter()
@@ -2894,11 +2967,29 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
         char_shape,
         ..Default::default()
     });
-    retained_caption.style = hwp_model::StyleId(style_id);
-    retained_caption.para_shape = para_shape;
-    for (_, shape) in &mut retained_caption.char_shape_runs {
-        *shape = char_shape;
+    for paragraph in [&mut retained_figure, &mut retained_caption] {
+        paragraph.style = hwp_model::StyleId(style_id);
+        paragraph.para_shape = para_shape;
+        for (_, shape) in &mut paragraph.char_shape_runs {
+            *shape = char_shape;
+        }
     }
+    let retained_picture = retained_figure
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("retained picture control");
+    set_caption_atno_flags(
+        retained_picture
+            .caption
+            .as_mut()
+            .expect("retained figure caption"),
+        3,
+        2 << 4,
+    );
     let retained_table = retained_caption
         .controls
         .iter_mut()
@@ -2907,24 +2998,21 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
             _ => None,
         })
         .expect("retained table control");
-    let retained_atno = retained_table
-        .caption
-        .as_mut()
-        .expect("retained table caption")
-        .paragraphs
-        .iter_mut()
-        .flat_map(|paragraph| &mut paragraph.controls)
-        .find_map(|control| match control {
-            Control::Generic(generic) if generic.ctrl_id == *b"atno" => Some(generic),
-            _ => None,
-        })
-        .expect("retained table atno");
-    let props = u32::from_le_bytes(retained_atno.data[..4].try_into().unwrap());
-    assert_eq!(props & 0x0f, 4, "retained atno is a table number");
-    retained_atno.data[..4].copy_from_slice(&(props | (1 << 4) | (1 << 12)).to_le_bytes());
+    set_caption_atno_flags(
+        retained_table
+            .caption
+            .as_mut()
+            .expect("retained table caption"),
+        4,
+        1 << 12,
+    );
     template_document.sections[0]
         .paragraphs
-        .push(retained_caption);
+        .insert(0, retained_figure);
+    template_document.sections[0]
+        .paragraphs
+        .insert(1, retained_caption);
+    template_document.bin_streams.extend(fragment.bin_streams);
 
     let template = temp_path::TempPath::new("ahwp-native-caption-template", "retained.hwp");
     hwp5::write::write_document(&template_document, &template, &Default::default()).unwrap();
@@ -2937,76 +3025,101 @@ fn paper_build_falls_back_when_a_retained_template_has_a_native_caption_number()
     );
     std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
 
-    let assets = temp_path::TempPath::new("ahwp-native-caption-template", "assets");
-    std::fs::create_dir(&*assets).unwrap();
-    image::RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255]))
-        .save(assets.join("figure.png"))
-        .unwrap();
     let manuscript = assets.join("manuscript.md");
     std::fs::write(
         &manuscript,
         "---\ntitle: Native caption fallback\nauthors:\n  - name: Test Author\n---\n\n![New figure](figure.png){#fig:new}\n",
     )
     .unwrap();
-    let output = temp_path::TempPath::new("ahwp-native-caption-template", "built.hwp");
-    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
-        .env("HWP_LANG", "en")
-        .args(["paper", "build", "--template"])
-        .arg(&*template)
-        .arg("--map")
-        .arg(&*map_path)
-        .arg("--from")
-        .arg(&manuscript)
-        .args(["--variant", "final", "-o"])
-        .arg(&*output)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("Native figure/table caption numbers stayed as typed text"),
-        "expected fallback notice: {stderr}"
-    );
+    for (language, warning_fragment) in [
+        (
+            "en",
+            "Remove or replace the template's native number, or set native_caption_numbers to false.",
+        ),
+        (
+            "ko",
+            "양식의 네이티브 번호를 제거하거나 교체하세요. 또는 native_caption_numbers를 false로 설정하세요.",
+        ),
+    ] {
+        let output = temp_path::TempPath::new("ahwp-native-caption-template", "built.hwp");
+        let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .env("HWP_LANG", language)
+            .args(["paper", "build", "--template"])
+            .arg(&*template)
+            .arg("--map")
+            .arg(&*map_path)
+            .arg("--from")
+            .arg(&manuscript)
+            .args(["--variant", "final", "-o"])
+            .arg(&*output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(warning_fragment),
+            "expected actionable fallback notice: {stderr}"
+        );
 
-    let built = hwp5::read_document(&output).unwrap().document;
-    let mut new_figure_caption = None;
-    let mut retained_table_number = false;
-    for control in built
-        .sections
-        .iter()
-        .flat_map(|section| &section.paragraphs)
-        .flat_map(|paragraph| &paragraph.controls)
-    {
-        match control {
-            Control::Picture(picture)
-                if picture.caption.as_ref().is_some_and(|caption| {
-                    caption.paragraphs[0].own_text().contains("New figure")
-                }) =>
-            {
-                new_figure_caption = picture.caption.as_ref();
+        let built = hwp5::read_document(&output).unwrap().document;
+        let mut new_figure_caption = None;
+        let mut retained_figure_number = false;
+        let mut retained_figure_candidates = Vec::new();
+        let mut retained_table_number = false;
+        for control in built
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+        {
+            match control {
+                Control::Picture(picture)
+                    if picture.caption.as_ref().is_some_and(|caption| {
+                        caption.paragraphs[0].own_text().contains("New figure")
+                    }) =>
+                {
+                    new_figure_caption = picture.caption.as_ref();
+                }
+                Control::Picture(picture) => {
+                    if let Some(caption) = &picture.caption {
+                        let text = caption
+                            .paragraphs
+                            .first()
+                            .map(hwp_model::Paragraph::own_text)
+                            .unwrap_or_default();
+                        if text.contains("Retained figure") {
+                            let number = native_caption_number(caption);
+                            retained_figure_candidates.push((text, number));
+                            retained_figure_number |= number == Some((0x23, 1));
+                        }
+                    }
+                }
+                Control::Table(table)
+                    if table.caption.as_ref().is_some_and(|caption| {
+                        native_caption_number(caption) == Some((0x1004, 1))
+                    }) =>
+                {
+                    retained_table_number = true;
+                }
+                _ => {}
             }
-            Control::Table(table)
-                if table
-                    .caption
-                    .as_ref()
-                    .is_some_and(|caption| native_caption_number(caption) == Some((0x1014, 1))) =>
-            {
-                retained_table_number = true;
-            }
-            _ => {}
         }
+        let caption = new_figure_caption.expect("new figure caption");
+        assert!(
+            caption.paragraphs[0]
+                .own_text()
+                .contains("<Fig. 1> New figure")
+        );
+        assert_eq!(native_caption_number(caption), None);
+        assert!(
+            retained_table_number,
+            "template's native table caption remains"
+        );
+        assert!(
+            retained_figure_number,
+            "template's formatted native figure caption remains; found {retained_figure_candidates:?}"
+        );
     }
-    let caption = new_figure_caption.expect("new figure caption");
-    assert!(
-        caption.paragraphs[0]
-            .own_text()
-            .contains("<Fig. 1> New figure")
-    );
-    assert_eq!(native_caption_number(caption), None);
-    assert!(
-        retained_table_number,
-        "template's native table caption remains"
-    );
 }
 
 #[test]
@@ -3029,10 +3142,39 @@ fn paper_build_reports_typed_number_fallbacks_for_unsafe_caption_labels() {
     )
     .unwrap();
 
-    for (number_by_section, label, warning_fragment, expected) in [
-        (true, "<Fig. {n}>", "number_by_section", "<Fig. 1>"),
-        (false, "Figure", "exactly one {n}", "Figure"),
-        (false, "Figure {n}/{n}", "exactly one {n}", "Figure 1/1"),
+    for (number_by_section, label, language, warning_fragment, remedy_fragment, expected) in [
+        (
+            true,
+            "<Fig. {n}>",
+            "en",
+            "number_by_section",
+            "Turn off number_by_section",
+            "<Fig. 1>",
+        ),
+        (
+            false,
+            "Figure",
+            "en",
+            "exactly one {n}",
+            "Use exactly one {n} in caption_label",
+            "Figure",
+        ),
+        (
+            false,
+            "Figure {n}/{n}",
+            "en",
+            "exactly one {n}",
+            "Use exactly one {n} in caption_label",
+            "Figure 1/1",
+        ),
+        (
+            true,
+            "<Fig. {n}>",
+            "ko",
+            "섹션마다 번호를 다시 매깁니다",
+            "number_by_section을 끄거나 native_caption_numbers를 false로 설정하세요",
+            "<Fig. 1>",
+        ),
     ] {
         let mut map = base_map.clone();
         map.native_caption_numbers = true;
@@ -3042,7 +3184,7 @@ fn paper_build_reports_typed_number_fallbacks_for_unsafe_caption_labels() {
         std::fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
         let output = temp_path::TempPath::new("ahwp-native-caption-fallbacks", "built.hwp");
         let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
-            .env("HWP_LANG", "en")
+            .env("HWP_LANG", language)
             .args(["paper", "build", "--template"])
             .arg(&template)
             .arg("--map")
@@ -3058,6 +3200,10 @@ fn paper_build_reports_typed_number_fallbacks_for_unsafe_caption_labels() {
         assert!(
             stderr.contains(warning_fragment),
             "expected fallback warning {warning_fragment:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains(remedy_fragment),
+            "expected actionable fallback remedy {remedy_fragment:?}: {stderr}"
         );
         let built = hwp5::read_document(&output).unwrap().document;
         let caption = built

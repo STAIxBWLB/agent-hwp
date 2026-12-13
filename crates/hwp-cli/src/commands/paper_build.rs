@@ -163,10 +163,10 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         if has_native_caption_number {
             let message = match policy.language() {
                 Lang::En => {
-                    "Native figure/table caption numbers stayed as typed text because the retained template already contains a native figure or table number."
+                    "Native figure/table caption numbers stayed as typed text because the retained template already contains a native figure or table number. Remove or replace the template's native number, or set native_caption_numbers to false."
                 }
                 Lang::Ko => {
-                    "남겨 둔 양식에 네이티브 그림/표 번호가 있어 원고 캡션 번호는 텍스트로 유지했습니다."
+                    "남겨 둘 양식에 네이티브 그림/표 번호가 있어 원고 캡션 번호는 텍스트로 유지했습니다. 양식의 네이티브 번호를 제거하거나 교체하세요. 또는 native_caption_numbers를 false로 설정하세요."
                 }
             };
             policy.warning(ReportLabel::DocumentWrite, message);
@@ -264,7 +264,11 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         })?;
         for warning in warnings {
-            policy.warning(ReportLabel::DocumentWrite, &warning);
+            if let Some(message) = localize_native_caption_warning(&warning, policy.language()) {
+                policy.warning(ReportLabel::DocumentWrite, &message);
+            } else {
+                policy.warning(ReportLabel::DocumentWrite, &warning);
+            }
         }
 
         let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
@@ -725,6 +729,45 @@ fn warn_sample_references_kept(policy: &OutputPolicy, error: &anyhow::Error) {
         ),
     };
     policy.warning(ReportLabel::DocumentWrite, &message);
+}
+
+fn localize_native_caption_warning(warning: &str, language: Lang) -> Option<String> {
+    if language != Lang::Ko {
+        return None;
+    }
+    let (english_role, korean_role) = if warning.starts_with("Native figure caption numbers") {
+        ("figure", "그림")
+    } else if warning.starts_with("Native table caption numbers") {
+        ("table", "표")
+    } else {
+        return None;
+    };
+    let prefix = format!("Native {english_role} caption numbers stay as typed text because ");
+    let detail = warning.strip_prefix(&prefix)?;
+    let (cause, remedy) = match detail {
+        "number_by_section restarts the counters. Turn off number_by_section or set native_caption_numbers to false." => {
+            (
+                "number_by_section 설정은 섹션마다 번호를 다시 매깁니다.",
+                "number_by_section을 끄거나 native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        "caption_label must contain exactly one {n}. Use exactly one {n} in caption_label or set native_caption_numbers to false." => {
+            (
+                "caption_label에는 {n}이 정확히 한 번 있어야 합니다.",
+                "caption_label에 {n}을 정확히 한 번 사용하거나 native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        "the number exceeds the HWP auto-number range. Set native_caption_numbers to false to keep the number as typed text." => {
+            (
+                "번호가 HWP 자동 번호 범위를 초과했습니다.",
+                "native_caption_numbers를 false로 설정하세요.",
+            )
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "네이티브 {korean_role} 캡션 번호는 텍스트로 유지했습니다. {cause} {remedy}"
+    ))
 }
 
 fn retained_template_has_native_caption_number(document: &Document, body: &BodyRange) -> bool {

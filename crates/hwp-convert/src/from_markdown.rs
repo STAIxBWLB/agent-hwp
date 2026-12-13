@@ -1079,7 +1079,7 @@ fn native_caption_label(
         push_caption_number_warning(
             warnings,
             format!(
-                "Native {role} caption numbers stay as typed text because number_by_section restarts the counters."
+                "Native {role} caption numbers stay as typed text because number_by_section restarts the counters. Turn off number_by_section or set native_caption_numbers to false."
             ),
         );
         return None;
@@ -1093,7 +1093,7 @@ fn native_caption_label(
         push_caption_number_warning(
             warnings,
             format!(
-                "Native {role} caption numbers stay as typed text because the label must contain exactly one {{n}}."
+                "Native {role} caption numbers stay as typed text because caption_label must contain exactly one {{n}}. Use exactly one {{n}} in caption_label or set native_caption_numbers to false."
             ),
         );
         return None;
@@ -1103,7 +1103,7 @@ fn native_caption_label(
         push_caption_number_warning(
             warnings,
             format!(
-                "Native {role} caption numbers stay as typed text because the label must contain exactly one {{n}}."
+                "Native {role} caption numbers stay as typed text because caption_label must contain exactly one {{n}}. Use exactly one {{n}} in caption_label or set native_caption_numbers to false."
             ),
         );
         return None;
@@ -1112,7 +1112,7 @@ fn native_caption_label(
         push_caption_number_warning(
             warnings,
             format!(
-                "Native {role} caption numbers stay as typed text because the number exceeds the HWP auto-number range."
+                "Native {role} caption numbers stay as typed text because the number exceeds the HWP auto-number range. Set native_caption_numbers to false to keep the number as typed text."
             ),
         );
         return None;
