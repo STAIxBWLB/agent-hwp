@@ -28,7 +28,7 @@ Windows 절차 자체를 다시 실행하지는 않았다. 아래에 적은 `hwp
 | 폰트 디렉터리 | Windows 렌더링 폰트 공급 | `C:\Windows\Fonts` |
 
 커넥터와 스킬은 서로 별개다. 스킬 설치는 바이너리를 설치하거나 커넥터를 만들지 않는다. 커넥터에
-도구 22개가 표시된 뒤에도 파일 쓰기는 실패할 수 있으므로, 실제 생성·검증 smoke test까지 해야 한다.
+도구 24개가 표시된 뒤에도 파일 쓰기는 실패할 수 있으므로, 실제 생성·검증 smoke test까지 해야 한다.
 
 ## 1. 최신 `ahwp.exe` 하나 설치하고 확인
 
@@ -72,7 +72,7 @@ Quick에도 이 경로를 그대로 입력한다. 다른 터미널의 PATH에 �
 Quick 내장 파일 도구와 로컬 MCP 자식 프로세스는 같은 파일 권한을 받지 않는다. 확인한 Windows
 빌드에서 Quick은 `ahwp.exe`를 Low mandatory integrity(`S-1-16-4096`)로 시작한다. `C:\TEMP`와
 `%LOCALAPPDATA%\Temp` 같은 일반 폴더는 보통 Medium 무결성이다. 이 경로에서는 MCP 커넥터가
-시작하고 도구 22개를 노출해도, `hwp_new`가 private staging 디렉터리를 만드는 첫 쓰기에서
+시작하고 도구 24개를 노출해도, `hwp_new`가 private staging 디렉터리를 만드는 첫 쓰기에서
 `Access is denied (os error 5)`가 발생할 수 있다.
 
 Windows가 기본 제공하는 `LocalLow` 아래에 전용 자식 디렉터리를 만든다. 관리자 권한 없이 Low
