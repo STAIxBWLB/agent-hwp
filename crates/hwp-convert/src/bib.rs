@@ -2654,6 +2654,10 @@ fn style_xml_with_citation_layout(
     } else {
         ""
     };
+    // Suppressing names can make distinct authors with the same year look ambiguous. Normal-form
+    // probes still assign real suffixes for same-author works; the suppressed layout must not
+    // create new suffixes just because it omits those names.
+    let year_suffix_disambiguation = if suppress_author { "false" } else { "true" };
     let publication_metadata =
         "<text variable=\"publisher\"/><text variable=\"edition\"/><text variable=\"URL\"/>";
     let citation_delimiter = match options.style {
@@ -2678,7 +2682,7 @@ fn style_xml_with_citation_layout(
         CitationStyle::AuthorYear => (
             "author-date",
             format!(
-                "<citation disambiguate-add-year-suffix=\"true\"><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
+                "<citation disambiguate-add-year-suffix=\"{year_suffix_disambiguation}\"><layout {layout_frame} delimiter=\"{citation_delimiter}\"><group delimiter=\", \">{author_citation}<group><date variable=\"issued\"><date-part name=\"year\"/></date><text variable=\"year-suffix\"/></group><group><label variable=\"locator\" form=\"short\" suffix=\" \"/><text variable=\"locator\"/></group></group></layout></citation>"
             ),
         ),
     };

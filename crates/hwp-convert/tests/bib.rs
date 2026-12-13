@@ -438,6 +438,51 @@ fn suppressed_author_locators_match_pandoc_golden_output_in_both_styles() {
 }
 
 #[test]
+fn suppressed_author_does_not_create_year_suffixes_for_distinct_authors() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Baker, Bea}, title={Beta}, journal={Journal}, year={2020}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@alpha; -@beta]", &entries, &options, 0).unwrap();
+
+    assert_eq!(resolved.markdown, "\\(2020\\; 2020\\)");
+    assert!(resolved.references.iter().all(|reference| {
+        !reference.text.contains("2020a") && !reference.text.contains("2020b")
+    }));
+}
+
+#[test]
+fn suppressed_author_keeps_suffixes_for_same_author_year_works() {
+    let entries = parse_bibliography(
+        concat!(
+            "@article{alpha, author={Smith, Jane}, title={Alpha}, journal={Journal}, year={2020}}\n",
+            "@article{beta, author={Smith, Jane}, title={Beta}, journal={Journal}, year={2020}}"
+        ),
+        BibliographyFormat::BibTeX,
+    )
+    .unwrap();
+    let options = BibliographyOptions {
+        style: CitationStyle::AuthorYear,
+        ..BibliographyOptions::default()
+    };
+
+    let resolved = resolve_citations("[-@alpha; -@beta]", &entries, &options, 0).unwrap();
+
+    assert_eq!(resolved.markdown, "\\(2020a\\; 2020b\\)");
+    assert!(resolved.references[0].text.contains("2020a"));
+    assert!(resolved.references[1].text.contains("2020b"));
+}
+
+#[test]
 fn narrative_citations_share_locator_and_suppressed_author_parsing() {
     let entries = parse_bibliography(
         "@article{alpha, author={Adams, Amy}, title={Alpha}, journal={Journal}, year={2020}}\n\
