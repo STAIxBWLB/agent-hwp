@@ -13,13 +13,14 @@
 [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install)가 설치된 macOS 또는 Linux에서 다음 명령을 실행한다. 단독 설치와 이 방법 중 하나만 선택한다.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
 asuite install ahwp --dry-run
 asuite install ahwp
 command -v ahwp
 ahwp --version
 ```
 
-`$HOME/.local/bin`을 PATH에 추가한다. 기존 실행 파일이 먼저 검색되면 경로를 확인한다. Suite가 관리하는 설치본은 `asuite update ahwp`로 갱신한다.
+새 셸에서도 `$HOME/.local/bin`이 PATH 앞에 오도록 설정한다. 설치 시 기존 단독 실행 파일이 유지되었다면 경로와 버전이 같아도 Suite가 관리하지 않을 수 있다. 전환하려면 해당 파일을 PATH 밖에 백업한 뒤 `asuite install ahwp`를 다시 실행하고 `ahwp --version`을 `asuite list`의 활성 버전과 대조한다. Suite가 관리하는 설치본은 `asuite update ahwp`로 갱신한다.
 
 ### 단독 설치
 

@@ -8,18 +8,21 @@ Every way to install `ahwp`, the font setup rendering needs, and how to update o
 
 The command is `ahwp`. 2.0 removed the 1.x `hwp` compatibility name: replace `hwp` with `ahwp` in scripts and MCP client configurations.
 
+Choose either Agent Suite or a standalone installation.
+
 ### Install with asuite
 
 With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
 asuite install ahwp --dry-run
 asuite install ahwp
 command -v ahwp
 ahwp --version
 ```
 
-Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update ahwp` for the Suite-managed copy.
+Keep `$HOME/.local/bin` first on `PATH` in new shells. Suite preserves an existing standalone executable, even at the same path and version. To switch, move that standalone file to a backup outside `PATH`, rerun `asuite install ahwp` and compare `ahwp --version` with the active version in `asuite list`. Use `asuite update ahwp` for the Suite-managed copy.
 
 ### Standalone install
 
