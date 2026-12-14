@@ -7618,24 +7618,6 @@ mod tests {
         );
     }
 
-    fn assert_hwp_table_projection_refuses_difference(
-        expected: &hwp_model::Document,
-        written: &hwp_model::Document,
-        label: &str,
-    ) {
-        let output = std::env::temp_dir().join(format!(
-            "hwp871-projection-refusal-{}-{label}.hwp",
-            std::process::id()
-        ));
-        crate::commands::convert::write_hwp_structural(written, &output).unwrap();
-        let verification = verify_document_quiet(&output, expected);
-        let _ = std::fs::remove_file(&output);
-        assert!(
-            verification.is_err(),
-            "a real table {label} difference must remain visible to verification"
-        );
-    }
-
     fn hwp_projection_table() -> hwp_model::Table {
         hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n")
             .sections
@@ -7788,22 +7770,52 @@ mod tests {
     #[test]
     fn hwp_projection_keeps_table_geometry_and_native_payload_differences() {
         fn table(document: &mut hwp_model::Document) -> &mut hwp_model::Table {
-            document.sections[0].paragraphs[0]
-                .controls
+            document
+                .sections
                 .iter_mut()
+                .flat_map(|section| &mut section.paragraphs)
+                .flat_map(|paragraph| &mut paragraph.controls)
                 .find_map(|control| match control {
                     hwp_model::Control::Table(table) => Some(table),
                     _ => None,
                 })
                 .expect("table in document")
         }
-        let mut base =
+        fn verifies(expected: &hwp_model::Document, written: &hwp_model::Document) -> bool {
+            let output = std::env::temp_dir().join(format!(
+                "hwp871-projection-geometry-{}.hwp",
+                std::process::id()
+            ));
+            crate::commands::convert::write_hwp_structural(written, &output).unwrap();
+            let verification = verify_document_quiet(&output, expected);
+            let _ = std::fs::remove_file(&output);
+            verification.is_ok()
+        }
+        // Seed the base from a written and re-read `.hwp`, as the nested-cell test does: a
+        // document straight from Markdown already differs after re-read (column definition,
+        // a character-shape run), so every refusal below would pass for that unrelated reason.
+        let generated =
             hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n");
-        table(&mut base).placement = Some(hwp_model::GsoPlacement {
+        let seed =
+            std::env::temp_dir().join(format!("hwp871-geometry-seed-{}.hwp", std::process::id()));
+        crate::commands::convert::write_hwp_structural(&generated, &seed).unwrap();
+        let mut base = hwp5::read_document(&seed).unwrap().document;
+        let _ = std::fs::remove_file(&seed);
+        let base_table = table(&mut base);
+        base_table.common_data.clear();
+        base_table.placement = Some(hwp_model::GsoPlacement {
             width: 1200,
             height: 600,
             ..Default::default()
         });
+        assert!(
+            verifies(&base, &base),
+            "the unchanged base must verify, or the refusals below prove nothing"
+        );
+
+        // `anchor` is tested through the horizontal relation: HWP has no field for
+        // hold_anchor (the writer stores 0 and the reader returns false), so a hold_anchor
+        // change cannot survive an HWP write at all.
         for (name, mutate) in [
             (
                 "size",
@@ -7820,25 +7832,42 @@ mod tests {
             ),
             (
                 "anchor",
-                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.hold_anchor = true),
+                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.horz_rel_to = 1),
             ),
         ] {
             let mut changed = base.clone();
             mutate(table(&mut changed).placement.as_mut().unwrap());
-            assert_hwp_table_projection_refuses_difference(&base, &changed, name);
+            assert!(
+                !verifies(&base, &changed),
+                "a real table {name} difference must remain visible to verification"
+            );
         }
 
         let mut native = base.clone();
         let native_table = table(&mut native);
         native_table.common_data = hwp5::write::synthesized_table_common_data(native_table);
-        let mut changed_native = base.clone();
-        let changed_native_table = table(&mut changed_native);
-        changed_native_table.common_data = native_table.common_data.clone();
+        assert!(
+            verifies(&native, &native),
+            "native common_data verifies against its own output"
+        );
+        let mut changed_native = native.clone();
         table(&mut changed_native).common_data.push(0x5a);
-        assert_hwp_table_projection_refuses_difference(
-            &base,
-            &changed_native,
-            "native common_data",
+        assert!(
+            !verifies(&native, &changed_native),
+            "a real table native common_data difference must remain visible to verification"
+        );
+
+        // The projection this change adds: an expected table with no placement is compared
+        // with the placement the writer derives, not with whatever the written table carries.
+        let mut unplaced = base.clone();
+        table(&mut unplaced).placement = None;
+        assert!(
+            verifies(&unplaced, &unplaced),
+            "a table without placement verifies against its own output"
+        );
+        assert!(
+            !verifies(&unplaced, &base),
+            "a table without placement must not accept a written 1200 x 600 placement"
         );
     }
 
