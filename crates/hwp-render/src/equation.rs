@@ -296,7 +296,7 @@ impl Parser {
 
 fn parse(script: &str) -> Node {
     Parser {
-        toks: tokenize(script),
+        toks: tokenize(&hwp_model::text::equation_script_for_text(script)),
         i: 0,
         remaining_fraction_links: Parser::MAX_DEPTH,
     }
@@ -872,6 +872,18 @@ mod tests {
             panic!("expected quoted text")
         };
         assert_eq!(text, "&");
+    }
+
+    #[test]
+    fn quoted_equation_tildes_render_as_spaces() {
+        let Node::Row(tokens) = parse(r#"rm "when~x~~y" it"#) else {
+            panic!("expected equation tokens");
+        };
+        assert!(
+            tokens
+                .iter()
+                .any(|token| matches!(token, Node::Literal(text) if text == "when x  y"))
+        );
     }
 
     #[test]
