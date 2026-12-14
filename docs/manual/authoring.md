@@ -161,11 +161,11 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 tables are skipped, and applying it twice produces byte-identical output.
 
 **Table placement and page breaks.** A table made from Markdown, HTML or `edit --add-table` with no
-`--table-placement` is written differently per format. In `.hwp` it is floating, with page break
-CELL and a repeated header row, so a long table continues on the next page. In `.hwpx` it is
-inline (treated as a character) and cannot split. Use `--table-placement floating` for a `.hwpx`
-table that splits. The header row is not marked as a header cell, so it does not repeat on later
-pages in either format.
+`--table-placement` is written differently per format. In `.hwp` it is floating and splits between
+rows at a page break, so a long table continues on the next page. In `.hwpx` it is inline (treated
+as a character) and cannot split. Use `--table-placement floating` for a `.hwpx` table that splits.
+The repeat-header attribute is set, but the first row is not marked as a header cell, so it does
+not repeat on later pages in either format.
 
 ## Report blocks: table of contents and section strips
 
@@ -234,6 +234,13 @@ step: remove the object from the template in Hangul, run `ahwp paper inspect` ag
 or, from an HWP template only, build with `-o <name>.hwp`. One such warning appears
 for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
 timestamps in whole seconds.
+
+Images in the body are sized to the template column. A table wider than the column (Markdown
+tables are made at the 42520 HWPUNIT default body width) is narrowed to exactly the column width,
+in proportion to its column widths: every row adds up to the column width, merged cells keep the
+sum of the columns they span, nested tables fit their cell, and pictures in cells take the new
+cell width. A table that already fits, and the template's own tables, are unchanged. Row heights
+stay minimums, so narrower cells wrap more text and Hangul makes the rows taller.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and
