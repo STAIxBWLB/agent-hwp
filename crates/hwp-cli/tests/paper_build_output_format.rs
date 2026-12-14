@@ -317,3 +317,68 @@ fn paper_build_hwpx_refuses_a_loss_the_writer_reports() {
     assert!(!hwpx.exists(), "no file may be left");
     assert!(stderr.contains("paragraph_range_tag"), "{stderr}");
 }
+
+/// The template's HWPX thumbnail is not the manuscript's: a `.hwpx` build must not publish it,
+/// and the package must not reference it.
+#[test]
+fn paper_build_hwpx_does_not_publish_the_template_thumbnail() {
+    const MARKER: &[u8] = b"\x89PNG\r\n\x1a\nTEMPLATE_THUMBNAIL_MARKER_815";
+    let prefix = "ahwp-paper-format-thumbnail";
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, true, |document| {
+            document.hwpx_preview_image = Some(MARKER.to_vec());
+        });
+    assert_eq!(
+        read_hwpx(&template).hwpx_preview_image.as_deref(),
+        Some(MARKER),
+        "the template must carry the marker thumbnail"
+    );
+    let assets = temp_path::TempPath::new(prefix, "assets");
+    std::fs::create_dir(&assets).unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Thumbnail\nauthors:\n  - name: Test Author\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwpx");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&manuscript)
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert_success(&run, "build .hwpx from an HWPX template with a thumbnail");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !stderr.contains("PrvImage"),
+        "the removal is intended, not a loss: {stderr}"
+    );
+    let bytes = std::fs::read(&*output).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert!(
+        archive.by_name("Preview/PrvImage.png").is_err(),
+        "the template thumbnail was published"
+    );
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+        assert!(
+            !data.windows(MARKER.len()).any(|w| w == MARKER),
+            "{name} carries the template thumbnail bytes"
+        );
+        if name.ends_with(".xml") || name.ends_with(".hpf") || name.ends_with(".rdf") {
+            assert!(
+                !String::from_utf8_lossy(&data).contains("PrvImage"),
+                "{name} references the removed thumbnail"
+            );
+        }
+    }
+}

@@ -316,6 +316,10 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         )
         .map_err(anyhow::Error::msg)?;
         let mut built = imported_body.document;
+        // The template's HWPX thumbnail (`Preview/PrvImage.png`) shows the template, not the
+        // manuscript; publishing it would show the wrong document. Drop it here, not in the
+        // shared writer, so `convert` and `edit` keep a source's thumbnail.
+        built.hwpx_preview_image = None;
         let imported = imported_body.paragraph_count;
         let mut report = Report {
             contract: "paper-build-report-v1",

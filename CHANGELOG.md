@@ -17,6 +17,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   extension picks the format in any letter case; `.hwp` output is unchanged, and any other
   extension, or none, is refused before anything is written. `.hwpx` output refuses a loss the
   HWPX writer itself reports and prints the other losses as warnings, as `ahwp edit` does (#583).
+  It does not publish an HWPX template's preview thumbnail, and font substitution warnings stay
+  `.hwp` only because the HWPX writer computes no line layout.
 - `paper build` can emit native figure and table caption numbers with the opt-in
   `native_caption_numbers` paper-map setting. Hancom updates those numbers when objects move;
   body references remain typed text and do not update. Built venue lint reads the stored number
