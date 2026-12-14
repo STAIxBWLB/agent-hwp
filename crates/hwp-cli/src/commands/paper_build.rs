@@ -508,26 +508,41 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             })
             .filter(|names| !names.is_empty());
 
-        output::write_validated(
+        let reported_losses = output::write_validated(
             request.output,
             None,
             |staged| {
-                let write = match output_format {
-                    PaperOutputFormat::Hwp if template.meta.source_format == "hwp5" => {
-                        convert::write_hwp_preserving_source(
-                            snapshot, &template, &built, staged, true, true,
-                        )?
+                let (write, refusing) = match output_format {
+                    PaperOutputFormat::Hwp => {
+                        let write = if template.meta.source_format == "hwp5" {
+                            convert::write_hwp_preserving_source(
+                                snapshot, &template, &built, staged, true, true,
+                            )?
+                        } else {
+                            convert::write_hwp(&built, staged, true)?
+                        };
+                        let refusing = write.preservation.clone();
+                        (write, refusing)
                     }
-                    PaperOutputFormat::Hwp => convert::write_hwp(&built, staged, true)?,
-                    PaperOutputFormat::Hwpx => convert::write_hwpx_converted(&built, staged)?,
+                    PaperOutputFormat::Hwpx => {
+                        // The #583 rule: refuse on what the HWPX writer itself reported (and
+                        // the two accounting codes that predate it); report the rest, such as
+                        // the HWP 5.0 to HWPX timestamp precision loss, as `edit` does.
+                        let (write, writer_own) = convert::write_hwpx_converted(&built, staged)?;
+                        let refusing = crate::commands::edit::refusing_cross_format_events(
+                            &writer_own,
+                            &write.preservation,
+                        );
+                        (write, refusing)
+                    }
                 };
                 for warning in &write.warnings {
                     policy.warning(ReportLabel::DocumentWrite, warning);
                 }
-                crate::commands::reject_preservation_loss("paper build", &write.preservation)?;
-                Ok(())
+                crate::commands::reject_preservation_loss("paper build", &refusing)?;
+                Ok(write.preservation)
             },
-            |staged, ()| {
+            |staged, _| {
                 let check = validate::validate_json(staged);
                 anyhow::ensure!(
                     check["valid"] == true,
@@ -538,6 +553,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 Ok(())
             },
         )?;
+        crate::commands::preservation::print_report(&reported_losses, policy);
         Ok(report)
     })?;
     if request.report {

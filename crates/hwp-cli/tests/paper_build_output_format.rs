@@ -228,3 +228,92 @@ fn paper_build_refuses_other_output_extensions_before_writing() {
         );
     }
 }
+
+fn samples() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/samples")
+}
+
+/// A template saved by Hangul carries HWP 5.0 timestamps with 100 ns precision; HWPX keeps
+/// seconds, so every such `.hwpx` build reports `metadata_value_removed`. That accounting event
+/// is reported and the build publishes, as `ahwp edit` does under the #583 rule.
+#[test]
+fn paper_build_hwpx_from_hangul_saved_template_reports_metadata_loss_and_publishes() {
+    let prefix = "ahwp-paper-format-hangul";
+    let template = samples().join("journal-template.hwp");
+    let map = temp_path::TempPath::new(prefix, "map.json");
+    let run = paper_template::run_inspect(&template, Some(&map));
+    assert_success(&run, "paper inspect");
+    let output = temp_path::TempPath::new(prefix, "journal.hwpx");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["--lang", "en", "paper", "build", "--template"])
+        .arg(&template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(samples().join("journal-manuscript.md"))
+        .arg("-o")
+        .arg(&*output)
+        .output()
+        .unwrap();
+    assert_success(&run, "build journal-template.hwp -> .hwpx");
+    assert_eq!(magic(&output), ZIP_MAGIC);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("metadata_value_removed"), "{stderr}");
+}
+
+/// A loss the HWPX writer itself reports still refuses and leaves no file. A paragraph range tag
+/// (PARA_RANGE_TAG, no HWPX mapping) on a trailing template paragraph is one; `.hwp` keeps it.
+#[test]
+fn paper_build_hwpx_refuses_a_loss_the_writer_reports() {
+    let prefix = "ahwp-paper-format-writer-loss";
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, false, |document| {
+            // A trailing template paragraph in a style no role uses: kept by the build, so the
+            // range tag reaches the writer.
+            let style = u16::try_from(document.header.styles.len()).unwrap();
+            let mut base = document.sections[0].paragraphs.last().unwrap().clone();
+            document.header.styles.push(hwp_model::Style {
+                name: "Template note".into(),
+                para_shape: base.para_shape,
+                char_shape: base.char_shape_runs[0].1,
+                ..Default::default()
+            });
+            base.style = hwp_model::StyleId(style);
+            paper_template::set_paper_test_paragraph_text(&mut base, "TEMPLATE_NOTE");
+            base.extras.push(hwp_model::OpaqueRecord {
+                tag: 0x10 + 54,
+                data: vec![0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+                children: Vec::new(),
+            });
+            document.sections[0].paragraphs.push(base);
+        });
+    let assets = temp_path::TempPath::new(prefix, "assets");
+    std::fs::create_dir(&assets).unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Writer loss\nauthors:\n  - name: Test Author\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let run_build = |output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["paper", "build", "--template"])
+            .arg(&*template)
+            .arg("--map")
+            .arg(&*map)
+            .arg("--from")
+            .arg(&manuscript)
+            .arg("-o")
+            .arg(output)
+            .output()
+            .unwrap()
+    };
+    let hwp = temp_path::TempPath::new(prefix, "built.hwp");
+    assert_success(&run_build(&hwp), "build .hwp");
+    let hwpx = temp_path::TempPath::new(prefix, "built.hwpx");
+    let run = run_build(&hwpx);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(!hwpx.exists(), "no file may be left");
+    assert!(stderr.contains("paragraph_range_tag"), "{stderr}");
+}

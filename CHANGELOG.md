@@ -15,7 +15,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
   or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`
   extension picks the format in any letter case; `.hwp` output is unchanged, and any other
-  extension, or none, is refused before anything is written.
+  extension, or none, is refused before anything is written. `.hwpx` output refuses a loss the
+  HWPX writer itself reports and prints the other losses as warnings, as `ahwp edit` does (#583).
 - `paper build` can emit native figure and table caption numbers with the opt-in
   `native_caption_numbers` paper-map setting. Hancom updates those numbers when objects move;
   body references remain typed text and do not update. Built venue lint reads the stored number

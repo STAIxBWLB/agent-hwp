@@ -1210,13 +1210,16 @@ fn infer_format(output: &Path) -> anyhow::Result<ConvertFormat> {
 }
 
 /// Writes `doc` as HWPX through the writer `ahwp convert --to hwpx` uses, with the same
-/// preservation checks: the writer's own report, the container assets HWPX cannot carry, and a
-/// re-read of the output compared with `doc` (#815). Line layouts are not carried, as with
+/// preservation accounting: the writer's own report, the container assets HWPX cannot carry, and
+/// a re-read of the output compared with `doc` (#815). Line layouts are not carried, as with
 /// `convert` without `--preserve-layout`.
+///
+/// Returns the full report and, separately, the events the writer itself reported, so a caller
+/// can refuse with `edit::refusing_cross_format_events` (#583) instead of on the whole report.
 pub(crate) fn write_hwpx_converted(
     doc: &hwp_model::Document,
     output: &std::path::Path,
-) -> anyhow::Result<hwp_model::WriteReport> {
+) -> anyhow::Result<(hwp_model::WriteReport, hwp_model::PreservationReport)> {
     let mut report = hwpx::write::write_document_with_report_with(
         doc,
         output,
@@ -1224,6 +1227,7 @@ pub(crate) fn write_hwpx_converted(
             preserve_linesegs: false,
         },
     )?;
+    let writer_own = report.preservation.clone();
     if doc.meta.source_format == "hwp5" {
         report.preservation.extend(
             crate::commands::preservation::inspect_cross_format_container(
@@ -1240,7 +1244,7 @@ pub(crate) fn write_hwpx_converted(
         .extend(crate::commands::preservation::inspect_conversion_semantics(
             doc, &written,
         ));
-    Ok(report)
+    Ok((report, writer_own))
 }
 
 /// Write an HWP binary with a first-page render embedded as PrvImage.

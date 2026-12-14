@@ -217,8 +217,11 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 The `-o` extension picks the written format, in any letter case: `.hwp` writes HWP 5.0 and
 `.hwpx` writes HWPX through the same writer as `ahwp convert --to hwpx`, from an HWP or HWPX
 template. Any other extension, or none, is refused before anything is written. Validation, the
-page count, font warnings and the refusal of preservation losses apply to both formats; losses
-only HWPX has are reported for `.hwpx`.
+page count and font warnings apply to both formats. `.hwp` refuses any preservation loss. `.hwpx`
+follows the `ahwp edit` rule for HWP 5.0 to HWPX saves: a loss the HWPX writer itself reports
+refuses, and the rest is printed as a warning and the file is written. One such warning appears
+for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
+timestamps in whole seconds.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

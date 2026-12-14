@@ -189,8 +189,10 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 
 `-o`의 확장자(대소문자 무관)가 작성 형식을 정한다. `.hwp`는 HWP 5.0을, `.hwpx`는
 `ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
-확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증, 쪽수, 글꼴 경고와 보존 손실 거부는 두 형식에
-모두 적용되며, `.hwpx`에서만 생기는 손실은 `.hwpx` 출력에서 보고한다.
+확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증, 쪽수, 글꼴 경고는 두 형식에 모두 적용된다.
+`.hwp`는 보존 손실이 있으면 거부한다. `.hwpx`는 HWP 5.0에서 HWPX로 저장할 때의 `ahwp edit` 규칙을 따른다:
+HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 한글로 저장한 양식에서는
+HWPX가 시각을 초 단위로 저장하므로 거의 항상 `metadata_value_removed` 경고가 나온다.
 
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
 `@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`
