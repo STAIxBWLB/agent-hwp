@@ -6304,7 +6304,8 @@ fn canonical_document(
                 || hwp5::write::is_materialized_generated_char_shape_tail(shape);
             if generated_tail {
                 shape.tail.clear();
-                shape.border_fill_id = shape.border_fill_id.max(2);
+                shape.border_fill_id =
+                    hwp5::write::generated_char_shape_border_fill_id(shape.border_fill_id);
             }
             if shape.strike {
                 shape.attr |= 1 << 18;
