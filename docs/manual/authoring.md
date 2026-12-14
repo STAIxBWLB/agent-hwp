@@ -161,8 +161,8 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 tables are skipped, and applying it twice produces byte-identical output.
 
 **Table placement and page breaks.** A table made from Markdown, HTML or `edit --add-table` with no
-`--table-placement` is written differently per format. In `.hwp` it is floating and splits between
-rows at a page break, so a long table continues on the next page. In `.hwpx` it is inline (treated
+`--table-placement` is written differently per format. In `.hwp` it is floating and splits at a
+page break, between rows or inside a tall row's cells, so a long table continues on the next page. In `.hwpx` it is inline (treated
 as a character) and cannot split. Use `--table-placement floating` for a `.hwpx` table that splits.
 The repeat-header attribute is set, but the first row is not marked as a header cell, so it does
 not repeat on later pages in either format.
@@ -239,8 +239,11 @@ Images in the body are sized to the template column. A table wider than the colu
 tables are made at the 42520 HWPUNIT default body width) is narrowed to exactly the column width,
 in proportion to its column widths: every row adds up to the column width, merged cells keep the
 sum of the columns they span, nested tables fit their cell, and pictures in cells take the new
-cell width. A table that already fits, and the template's own tables, are unchanged. Row heights
-stay minimums, so narrower cells wrap more text and Hangul makes the rows taller.
+cell width. A narrowed table has no left or right outer margin, so it starts at the column's left
+edge and ends at its right edge. A table that already fits, the tables nested in it, and the
+template's own tables are unchanged. Row heights stay minimums, so narrower cells wrap more text and
+Hangul makes the rows taller. Columns of unequal width are not read from the template, so in such
+a layout tables are not narrowed.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

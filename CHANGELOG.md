@@ -50,8 +50,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   wider than the column (made at the 42520 HWPUNIT default body width) is narrowed to exactly the
   column width in proportion to its columns, so in a two-column template it no longer runs over
   the gutter. Rows add up to the column width, merged cells keep the sum of the columns they span,
-  nested tables fit their cell and pictures in cells take the new cell width. Tables that fit and
-  the template's own tables are unchanged, for `.hwp` and `.hwpx`.
+  nested tables fit their cell and pictures in cells take the new cell width. Every column keeps a
+  positive width. A narrowed table gets an explicit placement: its object width is the column
+  width even when every column is merged in some row, and it has no left or right outer margin,
+  so it stays inside the column. The column width follows a landscape page, using the page-width
+  rule `insert_blocks` uses. Tables that fit, the tables nested in them and the template's own
+  tables are unchanged, for `.hwp` and `.hwpx`.
 - The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
   repeat-header attribute is set, but the first row is not marked as a header cell (#868).
 - `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as

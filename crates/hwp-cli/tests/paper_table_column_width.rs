@@ -35,6 +35,10 @@ authors:
 | PICTURE_A | PICTURE_B |
 | --- | --- |
 | ![cell figure](figure.png) | text |
+
+<table>
+<tr><td>NESTED_OUTER<table><tr><td>NESTED_A</td><td>NESTED_B</td></tr></table></td><td>NESTED_RIGHT</td></tr>
+</table>
 "#;
 
 fn repo(path: &str) -> PathBuf {
@@ -50,13 +54,17 @@ struct Inputs {
 }
 
 fn inputs(prefix: &str, template: &Path) -> Inputs {
+    inputs_with(prefix, template, MANUSCRIPT)
+}
+
+fn inputs_with(prefix: &str, template: &Path, manuscript_text: &str) -> Inputs {
     let dir = temp_path::TempPath::new(prefix, "dir");
     std::fs::create_dir_all(&dir).unwrap();
     image::RgbaImage::from_pixel(40, 20, image::Rgba([30, 30, 240, 255]))
         .save(dir.join("figure.png"))
         .unwrap();
     let manuscript = dir.join("manuscript.md");
-    std::fs::write(&manuscript, MANUSCRIPT).unwrap();
+    std::fs::write(&manuscript, manuscript_text).unwrap();
     let map = dir.join("map.json");
     let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .args(["paper", "inspect"])
@@ -334,5 +342,122 @@ fn paper_build_keeps_tables_that_fit_a_wide_column() {
                 "{extension}: the {marker} table changed in a wide column"
             );
         }
+        // The outer table fits, so the table nested in its cell keeps its import widths too.
+        assert_eq!(
+            nested_widths(&tables, "NESTED_A"),
+            nested_widths(&imported_tables, "NESTED_A"),
+            "{extension}: the nested table changed in a wide column"
+        );
+    }
+}
+
+/// The cell widths of the table nested in a cell of the top-level table that holds `marker`.
+fn nested_widths(tables: &[&Table], marker: &str) -> Vec<i32> {
+    tables
+        .iter()
+        .flat_map(|table| &table.cells)
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table)
+                if table
+                    .cells
+                    .iter()
+                    .any(|cell| cell_text(&cell.paragraphs).contains(marker)) =>
+            {
+                Some(table.cells.iter().map(|cell| cell.width.0).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no nested table with {marker}"))
+}
+
+/// The written left outer margin and object width of a table: `hp:outMargin` and `hp:sz` in
+/// HWPX, the object common attributes (width at bytes 12..16, left outer margin at 24..26) in
+/// HWP 5.0.
+fn object_geometry(table: &Table) -> (i64, i64) {
+    if let Some(placement) = &table.placement {
+        return (
+            i64::from(placement.out_margins[0]),
+            i64::from(placement.width),
+        );
+    }
+    let common = &table.common_data;
+    (
+        i64::from(u16::from_le_bytes([common[24], common[25]])),
+        i64::from(i32::from_le_bytes(common[12..16].try_into().unwrap())),
+    )
+}
+
+fn build_two_column(prefix: &str, manuscript: &str, extension: &str) -> Document {
+    let template = repo("fixtures/samples/journal-template.hwp");
+    let inputs = inputs_with(prefix, &template, manuscript);
+    let output = temp_path::TempPath::new(prefix, &format!("built.{extension}"));
+    build(&template, &inputs, &output);
+    read(&output)
+}
+
+/// A narrowed table starts at the column's left edge: its left outer margin plus its grid fits
+/// the column, so the grid does not run past the column's right edge.
+#[test]
+fn paper_build_keeps_a_fitted_table_inside_the_column() {
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-offset", MANUSCRIPT, extension);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "PLAIN_A");
+        let (left, _) = object_geometry(table);
+        let grid = row_widths(table)[0];
+        assert!(
+            left + grid <= i64::from(COLUMN_WIDTH),
+            "{extension}: left outer margin {left} + grid {grid} > column {COLUMN_WIDTH}"
+        );
+    }
+}
+
+/// A table every column of which is merged in some row (spans [2, 1] and [1, 2]) has its object
+/// width equal to its rows, not to the sum of its single-span columns.
+#[test]
+fn paper_build_writes_the_object_width_of_a_fitted_merged_table() {
+    const MERGED: &str = "---\ntitle: Table width\nauthors:\n  - name: Test Author\n---\n\n# Methods\n\n<table>\n<tr><td colspan=\"2\">SPAN_A</td><td>SPAN_B</td></tr>\n<tr><td>SPAN_C</td><td colspan=\"2\">SPAN_D</td></tr>\n</table>\n";
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-merged-object", MERGED, extension);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "SPAN_A");
+        assert_eq!(
+            row_widths(table),
+            vec![i64::from(COLUMN_WIDTH); 2],
+            "{extension}: rows"
+        );
+        assert_eq!(
+            object_geometry(table).1,
+            i64::from(COLUMN_WIDTH),
+            "{extension}: object width"
+        );
+    }
+}
+
+/// A column the import gives no width (header texts of 1, 1, 1, 20 and 2 characters leave the
+/// last at 0) still gets a positive width, and every row adds up to the column exactly.
+#[test]
+fn paper_build_keeps_every_fitted_column_positive_and_rows_exact() {
+    const NARROW: &str = "---\ntitle: Table width\nauthors:\n  - name: Test Author\n---\n\n# Methods\n\n| A | B | C | TWENTY_CHARACTERS_XX | MW |\n| --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 |\n";
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-minimum", NARROW, extension);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "TWENTY_CHARACTERS_XX");
+        assert_eq!(
+            row_widths(table),
+            vec![i64::from(COLUMN_WIDTH); usize::from(table.rows)],
+            "{extension}: rows {:?}",
+            table
+                .cells
+                .iter()
+                .map(|cell| cell.width.0)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            table.cells.iter().all(|cell| cell.width.0 > 0),
+            "{extension}: a column collapsed"
+        );
     }
 }
