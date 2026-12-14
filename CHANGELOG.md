@@ -46,6 +46,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as
+  `ahwp compose ./spec.yaml` does (#837). A bare file name has an empty parent path, which could
+  not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
+  `template`, `corpus`, certification and the MCP compose and template tools take the same
+  folder rule; asset containment is unchanged.
 - A table made from Markdown, HTML or `edit` with no explicit placement now continues on the next
   page in `.hwp` output (#868). The HWP 5.0 writer synthesizes a floating placement for such a
   table and now also writes its table attribute as page break CELL with repeat header (`0b110`),

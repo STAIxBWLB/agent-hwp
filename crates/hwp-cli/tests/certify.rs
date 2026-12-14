@@ -332,3 +332,34 @@ fn repeated_native_certification_has_identical_artifacts_and_hashes() {
     assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// #837: bare `--policy` and `--report` names, run from their folder.
+#[test]
+fn certify_accepts_bare_policy_and_report_names() {
+    let root = temp_dir("bare-names");
+    write_empty_hwpx(&root.join("input.hwpx"));
+    fs::write(
+        root.join("policy.json"),
+        serde_json::to_vec_pretty(&policy("disabled")).unwrap(),
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&root)
+        .args([
+            "certify",
+            "input.hwpx",
+            "--policy",
+            "policy.json",
+            "--report",
+            "report",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(root.join("report/report.json").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
