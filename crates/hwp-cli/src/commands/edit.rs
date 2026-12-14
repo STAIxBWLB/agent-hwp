@@ -5920,12 +5920,10 @@ fn canonical_document(
                         // placement it synthesizes (#868), and the reader returns that value.
                         table.attr = hwp5::write::written_table_attr(table);
                     }
-                    if matches!(target, Some(SemanticTarget::Hwp))
-                        && table.common_data.is_empty()
-                        && table.placement.is_some()
-                    {
-                        // emit_table materializes this exact table-69 payload from modeled placement;
-                        // retain actual raw bytes (including unknown tails) and compare placement too.
+                    if matches!(target, Some(SemanticTarget::Hwp)) && table.common_data.is_empty() {
+                        // emit_table materializes this table-69 payload from modeled placement or
+                        // defaults; retain the raw bytes and compare the reader's placement too.
+                        let placement_was_missing = table.placement.is_none();
                         let (width, height) = hwp5::write::table_grid_totals(table);
                         if let Some(placement) = table.placement.as_mut()
                             && placement.width <= 0
@@ -5937,6 +5935,10 @@ fn canonical_document(
                             placement.height = height;
                         }
                         table.common_data = hwp5::write::synthesized_table_common_data(table);
+                        if placement_was_missing {
+                            table.placement =
+                                hwp5::body_text::parse_gso_common_placement(&table.common_data);
+                        }
                     }
                     table.instance_id = None;
                     if matches!(target, Some(SemanticTarget::Hwpx))
@@ -7743,6 +7745,273 @@ mod tests {
         assert_eq!(
             semantic_signature_for(&model, Some(SemanticTarget::Hwpx)),
             semantic_signature_for(&written, Some(SemanticTarget::Hwpx)),
+        );
+    }
+
+    fn verify_hwp_table_projection_case(document: &hwp_model::Document, label: &str) {
+        let output = std::env::temp_dir().join(format!(
+            "hwp871-projection-{}-{label}.hwp",
+            std::process::id()
+        ));
+        crate::commands::convert::write_hwp_structural(document, &output).unwrap();
+        let verification = verify_document_quiet(&output, document);
+        let _ = std::fs::remove_file(&output);
+        assert!(
+            verification.is_ok(),
+            "a synthesized table without placement must verify in {label}: {verification:?}"
+        );
+    }
+
+    fn hwp_projection_table() -> hwp_model::Table {
+        hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n")
+            .sections
+            .into_iter()
+            .flat_map(|section| section.paragraphs)
+            .flat_map(|paragraph| paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn hwp_projection_native_table(mut table: hwp_model::Table) -> hwp_model::Table {
+        let (width, height) = hwp5::write::table_grid_totals(&table);
+        table.placement = Some(hwp_model::GsoPlacement {
+            width,
+            height,
+            ..Default::default()
+        });
+        table.common_data = hwp5::write::synthesized_table_common_data(&table);
+        table
+    }
+
+    #[test]
+    fn hwp_projection_derives_missing_placement_for_a_table_in_a_cell() {
+        let generated = hwp_convert::from_html(
+            "<table><tr><td>Outer <table><tr><td>Inner</td></tr></table></td></tr></table>",
+        )
+        .unwrap();
+        let seed =
+            std::env::temp_dir().join(format!("hwp871-nested-seed-{}.hwp", std::process::id()));
+        crate::commands::convert::write_hwp_structural(&generated, &seed).unwrap();
+        let mut document = hwp5::read_document(&seed).unwrap().document;
+        let _ = std::fs::remove_file(&seed);
+        let parent = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("outer table");
+        let child = parent
+            .cells
+            .iter_mut()
+            .flat_map(|cell| &mut cell.paragraphs)
+            .flat_map(|paragraph| &mut paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("table nested in the outer cell");
+        assert!(!child.common_data.is_empty());
+        assert!(child.placement.is_some());
+        child.common_data.clear();
+        child.placement = None;
+        assert!(child.common_data.is_empty());
+        assert!(child.placement.is_none());
+
+        verify_hwp_table_projection_case(&document, "cell");
+    }
+
+    fn hwp_projection_written_table() -> hwp_model::Table {
+        let source =
+            hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n");
+        let output =
+            std::env::temp_dir().join(format!("hwp871-written-table-{}.hwp", std::process::id()));
+        crate::commands::convert::write_hwp_structural(&source, &output).unwrap();
+        let actual = hwp5::read_document(&output).unwrap().document;
+        let _ = std::fs::remove_file(&output);
+        actual.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table.clone()),
+                _ => None,
+            })
+            .expect("written table")
+    }
+
+    #[test]
+    fn hwp_projection_derives_missing_placement_for_a_table_in_a_caption() {
+        let mut owner = hwp_projection_native_table(hwp_projection_table());
+        let mut paragraph =
+            hwp_convert::from_markdown("Caption paragraph.\n").sections[0].paragraphs[0].clone();
+        let caption_table_index = paragraph.controls.len() as u32;
+        paragraph
+            .controls
+            .push(hwp_model::Control::Table(hwp_projection_table()));
+        paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"tbl ",
+            payload: vec![],
+            ctrl_index: Some(caption_table_index),
+        });
+        owner.caption = Some(hwp_model::Caption {
+            side: hwp_model::CaptionSide::Bottom,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 100,
+            width: None,
+            last_width: 1200,
+            paragraphs: vec![paragraph],
+        });
+        let mut document = hwp_convert::from_markdown("Captioned table.\n");
+        let paragraph = &mut document.sections[0].paragraphs[0];
+        let owner_index = paragraph.controls.len() as u32;
+        paragraph.controls.push(hwp_model::Control::Table(owner));
+        paragraph.chars.push(hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::OBJECT,
+            ctrl_id: *b"tbl ",
+            payload: vec![],
+            ctrl_index: Some(owner_index),
+        });
+
+        let mut materialized = document.clone();
+        let inner = materialized.sections[0].paragraphs[0]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => table.caption.as_mut(),
+                _ => None,
+            })
+            .and_then(|caption| caption.paragraphs.first_mut())
+            .and_then(|paragraph| {
+                paragraph
+                    .controls
+                    .iter_mut()
+                    .find_map(|control| match control {
+                        hwp_model::Control::Table(table) => Some(table),
+                        _ => None,
+                    })
+            })
+            .expect("table nested in the caption");
+        let written = hwp_projection_written_table();
+        inner.attr = written.attr;
+        inner.common_data = written.common_data;
+        inner.placement = written.placement;
+        inner.table_tail = written.table_tail;
+
+        assert_eq!(
+            semantic_signature_for(&document, Some(SemanticTarget::Hwp)),
+            semantic_signature_for(&materialized, Some(SemanticTarget::Hwp)),
+            "caption tables without modeled placement must project the reader's writer defaults"
+        );
+    }
+
+    #[test]
+    fn hwp_projection_keeps_table_geometry_and_native_payload_differences() {
+        fn table(document: &mut hwp_model::Document) -> &mut hwp_model::Table {
+            document
+                .sections
+                .iter_mut()
+                .flat_map(|section| &mut section.paragraphs)
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .expect("table in document")
+        }
+        fn verifies(expected: &hwp_model::Document, written: &hwp_model::Document) -> bool {
+            let output = std::env::temp_dir().join(format!(
+                "hwp871-projection-geometry-{}.hwp",
+                std::process::id()
+            ));
+            crate::commands::convert::write_hwp_structural(written, &output).unwrap();
+            let verification = verify_document_quiet(&output, expected);
+            let _ = std::fs::remove_file(&output);
+            verification.is_ok()
+        }
+        // Seed the base from a written and re-read `.hwp`, as the nested-cell test does: a
+        // document straight from Markdown already differs after re-read (column definition,
+        // a character-shape run), so every refusal below would pass for that unrelated reason.
+        let generated =
+            hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n");
+        let seed =
+            std::env::temp_dir().join(format!("hwp871-geometry-seed-{}.hwp", std::process::id()));
+        crate::commands::convert::write_hwp_structural(&generated, &seed).unwrap();
+        let mut base = hwp5::read_document(&seed).unwrap().document;
+        let _ = std::fs::remove_file(&seed);
+        let base_table = table(&mut base);
+        base_table.common_data.clear();
+        base_table.placement = Some(hwp_model::GsoPlacement {
+            width: 1200,
+            height: 600,
+            ..Default::default()
+        });
+        assert!(
+            verifies(&base, &base),
+            "the unchanged base must verify, or the refusals below prove nothing"
+        );
+
+        // `anchor` is tested through the horizontal relation: HWP has no field for
+        // hold_anchor (the writer stores 0 and the reader returns false), so a hold_anchor
+        // change cannot survive an HWP write at all.
+        for (name, mutate) in [
+            (
+                "size",
+                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.width += 1)
+                    as Box<dyn Fn(&mut hwp_model::GsoPlacement)>,
+            ),
+            (
+                "offset",
+                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.vert_offset += 1),
+            ),
+            (
+                "margin",
+                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.out_margins[0] += 1),
+            ),
+            (
+                "anchor",
+                Box::new(|placement: &mut hwp_model::GsoPlacement| placement.horz_rel_to = 1),
+            ),
+        ] {
+            let mut changed = base.clone();
+            mutate(table(&mut changed).placement.as_mut().unwrap());
+            assert!(
+                !verifies(&base, &changed),
+                "a real table {name} difference must remain visible to verification"
+            );
+        }
+
+        let mut native = base.clone();
+        let native_table = table(&mut native);
+        native_table.common_data = hwp5::write::synthesized_table_common_data(native_table);
+        assert!(
+            verifies(&native, &native),
+            "native common_data verifies against its own output"
+        );
+        let mut changed_native = native.clone();
+        table(&mut changed_native).common_data.push(0x5a);
+        assert!(
+            !verifies(&native, &changed_native),
+            "a real table native common_data difference must remain visible to verification"
+        );
+
+        // The projection this change adds: an expected table with no placement is compared
+        // with the placement the writer derives, not with whatever the written table carries.
+        let mut unplaced = base.clone();
+        table(&mut unplaced).placement = None;
+        assert!(
+            verifies(&unplaced, &unplaced),
+            "a table without placement verifies against its own output"
+        );
+        assert!(
+            !verifies(&unplaced, &base),
+            "a table without placement must not accept a written 1200 x 600 placement"
         );
     }
 
