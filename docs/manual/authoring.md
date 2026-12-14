@@ -160,6 +160,13 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
 
+**Table placement and page breaks.** A table made from Markdown, HTML or `edit --add-table` with no
+`--table-placement` is written differently per format. In `.hwp` it is floating, with page break
+CELL and a repeated header row, so a long table continues on the next page. In `.hwpx` it is
+inline (treated as a character) and cannot split. Use `--table-placement floating` for a `.hwpx`
+table that splits. The header row is not marked as a header cell, so it does not repeat on later
+pages in either format.
+
 ## Report blocks: table of contents and section strips
 
 Both are opt-in and leave the output unchanged when absent. They apply to markdown input to

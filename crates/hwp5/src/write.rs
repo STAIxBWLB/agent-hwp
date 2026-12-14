@@ -5723,6 +5723,25 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// The TABLE record attribute `emit_table` writes (#868). A table whose placement the writer
+/// synthesizes (no native `common_data`, no explicit placement) is written floating, and a
+/// floating table with page-break NONE does not continue on the next page in Hangul. Such a table
+/// gets page break CELL and repeat header (`0b110`), the combination Hangul saves for floating
+/// tables, when its own page-break and repeat-header bits are all clear. Every other table, and
+/// every other bit, is written as the model holds it; the model attribute is not changed.
+pub fn written_table_attr(table: &Table) -> u32 {
+    const PAGE_BREAK_AND_REPEAT_HEADER: u32 = 0b111;
+    const PAGE_BREAK_CELL_REPEAT_HEADER: u32 = 0b110;
+    if table.common_data.is_empty()
+        && table.placement.is_none()
+        && table.attr & PAGE_BREAK_AND_REPEAT_HEADER == 0
+    {
+        table.attr | PAGE_BREAK_CELL_REPEAT_HEADER
+    } else {
+        table.attr
+    }
+}
+
 fn emit_table(
     table: &Table,
     synthesize: bool,
@@ -5740,7 +5759,7 @@ fn emit_table(
     }
 
     let mut tw = ByteWriter::new();
-    tw.write_u32(table.attr);
+    tw.write_u32(written_table_attr(table));
     tw.write_u16(table.rows);
     tw.write_u16(table.cols);
     tw.write_u16(table.cell_spacing);
