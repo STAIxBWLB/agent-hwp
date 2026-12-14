@@ -2524,6 +2524,18 @@ fn write_ir_shapes(
     }
 }
 
+/// The `lastWidth` the HWPX writer stores for `caption` on an object `object_width` wide: the
+/// caption's own value, or the object width when the model leaves it unknown (zero), as
+/// generated captions do. Shared with the read-back comparison (#836), which treats a stored
+/// value equal to the object width as that generated default.
+pub fn written_caption_last_width(caption: &Caption, object_width: i64) -> u32 {
+    if caption.last_width > 0 {
+        caption.last_width
+    } else {
+        object_width.clamp(0, i64::from(u32::MAX)) as u32
+    }
+}
+
 /// Writes `<hp:caption>` after `sz`/`pos`/`outMargin`, matching hwpxlib
 /// CaptionWriter/ShapeObjectWriter. Tables place it before `inMargin`/`tr`,
 /// while pictures and shapes place it before `shapeComment`.
@@ -2547,11 +2559,7 @@ fn write_caption(
     };
     let full = u8::from(caption.width.is_none());
     let width = caption.width.unwrap_or(0);
-    let last = if caption.last_width > 0 {
-        caption.last_width
-    } else {
-        obj_width.clamp(0, i64::from(u32::MAX)) as u32
-    };
+    let last = written_caption_last_width(caption, obj_width);
     let text_dir = match caption.direction {
         CaptionDirection::Horizontal => "HORIZONTAL",
         CaptionDirection::Vertical => "VERTICAL",

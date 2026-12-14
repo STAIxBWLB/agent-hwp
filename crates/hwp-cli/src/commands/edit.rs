@@ -5856,9 +5856,10 @@ fn canonical_document(
                 }
                 hwp_model::Control::SectionDef(_) => {}
             }
-            if matches!(target, Some(SemanticTarget::Hwp)) {
-                // emit_caption_records writes a full paragraph list, including nested tables.
-                // Apply the same native projection to every caption exactly once.
+            if target.is_some() {
+                // emit_caption_records (HWP) and write_caption (HWPX, #836) write a full
+                // paragraph list, including nested tables, through the same paragraph writer as
+                // the body. Apply the same target projection to every caption exactly once.
                 let caption = match control {
                     hwp_model::Control::Table(table) => table.caption.as_mut(),
                     hwp_model::Control::Picture(picture) => picture.caption.as_mut(),
@@ -5868,6 +5869,42 @@ fn canonical_document(
                 if let Some(caption) = caption {
                     for paragraph in &mut caption.paragraphs {
                         canonicalize_paragraph(paragraph, target, source_doc, generated_charts);
+                    }
+                }
+            }
+            if matches!(target, Some(SemanticTarget::Hwpx)) {
+                // #836: the HWPX writer stores an unknown (zero) caption `lastWidth` as the
+                // object width, and the reader returns that width. A stored value equal to the
+                // width the writer would generate is that default on both sides; any other
+                // value, explicit or changed, is still compared.
+                let (caption, object_width) = match control {
+                    hwp_model::Control::Table(table) => (
+                        table.caption.as_mut(),
+                        table
+                            .placement
+                            .as_ref()
+                            .map(|placement| i64::from(placement.width)),
+                    ),
+                    hwp_model::Control::Picture(picture) => (
+                        picture.caption.as_mut(),
+                        Some(i64::from(picture.width.0.max(1))),
+                    ),
+                    hwp_model::Control::Generic(generic) => {
+                        let width = generic.equation.as_ref().map(|eq| i64::from(eq.width));
+                        (generic.caption.as_mut(), width)
+                    }
+                    hwp_model::Control::SectionDef(_) => (None, None),
+                };
+                if let (Some(caption), Some(object_width)) = (caption, object_width) {
+                    let mut generated = caption.clone();
+                    generated.last_width = 0;
+                    if caption.last_width
+                        == hwpx::write::section::written_caption_last_width(
+                            &generated,
+                            object_width,
+                        )
+                    {
+                        caption.last_width = 0;
                     }
                 }
             }
@@ -7551,6 +7588,54 @@ mod tests {
             semantic_signature_for(&hwpx_source, Some(SemanticTarget::Hwp)),
             semantic_signature_for(&actual, Some(SemanticTarget::Hwp)),
             "the same explicit HWPX definitions have no compiler-default provenance and must remain compared"
+        );
+    }
+
+    #[test]
+    fn hwpx_caption_last_width_projection_keeps_explicit_widths_compared() {
+        // #836: a generated (zero) lastWidth and the object width the HWPX writer stores for it
+        // project alike; an explicit width that changed still differs.
+        fn with_caption(last_width: u32) -> hwp_model::Document {
+            let mut document =
+                hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | 1 |\n");
+            let table = document
+                .sections
+                .iter_mut()
+                .flat_map(|section| &mut section.paragraphs)
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .unwrap();
+            table.placement = Some(hwp_model::GsoPlacement {
+                width: 14000,
+                height: 2000,
+                ..Default::default()
+            });
+            table.caption = Some(hwp_model::Caption {
+                side: hwp_model::CaptionSide::Bottom,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width,
+                paragraphs: Vec::new(),
+            });
+            document
+        }
+        let signature = |last_width| {
+            semantic_signature_for(&with_caption(last_width), Some(SemanticTarget::Hwpx))
+        };
+        assert_eq!(signature(0), signature(14000), "generated default");
+        assert_ne!(
+            signature(1200),
+            signature(1300),
+            "an explicit change still fails"
+        );
+        assert_ne!(
+            signature(0),
+            signature(1300),
+            "an explicit width is not the default"
         );
     }
 

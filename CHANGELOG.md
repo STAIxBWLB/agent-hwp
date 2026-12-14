@@ -37,6 +37,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose` writes `.hwpx` for a captioned table or image (#836). The HWPX writer stores a
+  generated caption width as the object width, and caption paragraphs lose the HWP paragraph-end
+  character, so the read-back check refused every captioned spec. The check now uses the
+  writer's own width rule and gives caption paragraphs the projection body paragraphs already
+  get. A changed explicit caption width is still refused.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id
