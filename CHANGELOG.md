@@ -46,6 +46,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose` writes `.hwpx` for a captioned table or image (#836). The HWPX writer stores a
+  generated caption width as the object width, and caption paragraphs lose the HWP paragraph-end
+  character, so the read-back check refused every captioned spec. The check now uses the
+  writer's own width rule and gives caption paragraphs the projection body paragraphs already
+  get. A changed explicit caption width is still refused. A table with no placement (or a
+  placement width of 0 or less) takes the width the writer stores, its column grid, in that
+  comparison too.
 - `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as
   `ahwp compose ./spec.yaml` does (#837). A bare file name has an empty parent path, which could
   not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
