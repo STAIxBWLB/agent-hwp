@@ -1045,7 +1045,7 @@ pub enum PaperCmd {
     /// Replace the sample body and populate the mapped journal styles.
     #[command(
         override_usage = "ahwp paper build --template <t> --map <m> --from <md> -o <out> [options]",
-        after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp"
+        after_help = "Examples:\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp\n  ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwpx"
     )]
     Build {
         /// HWP or HWPX journal template
@@ -1063,7 +1063,7 @@ pub enum PaperCmd {
         /// Restrict referenced images to this directory (repeatable; images outside all roots fail)
         #[arg(long, value_name = "dir")]
         root: Vec<PathBuf>,
-        /// Publish the built manuscript
+        /// Publish the built manuscript: .hwp writes HWP 5.0, .hwpx writes HWPX; other extensions are refused
         #[arg(short, long, value_name = "out")]
         output: PathBuf,
         /// Build a review or final copy
