@@ -51,6 +51,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
   `template`, `corpus`, certification and the MCP compose and template tools take the same
   folder rule; asset containment is unchanged.
+- `ahwp edit --add-table --verify` now accepts its own `.hwp` output from both HWP and HWPX input.
+  HWP5 table data and placement are projected only for semantic verification; the written bytes
+  and real differences in size, offset, margin, anchor or native table data remain unchanged.
 - A table made from Markdown, HTML or `edit` with no explicit placement now continues on the next
   page in `.hwp` output (#868). The HWP 5.0 writer synthesizes a floating placement for such a
   table and now also writes its table attribute as page break CELL with repeat header (`0b110`),
