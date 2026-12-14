@@ -242,6 +242,16 @@ fn run_internal(
         let venue = read_venue_profile(venue_path)?;
         let material = match source {
             VenueSource::Markdown => {
+                for (level, text) in markdown_unsupported_headings(&input.markdown, file)? {
+                    output.warning(
+                        ReportLabel::DocumentLint,
+                        &crate::commands::paper_build::unsupported_heading_warning(
+                            level,
+                            &text,
+                            output.language(),
+                        ),
+                    );
+                }
                 material_from_markdown(&input.markdown, &venue, variant, file)?
             }
             VenueSource::Built(map_path) => {
@@ -311,6 +321,25 @@ fn read_venue_profile(path: &Path) -> anyhow::Result<VenueProfile> {
         )
     })?;
     Ok(profile)
+}
+
+/// The level 5 and 6 headings `paper build` would write as body text, so venue lint on the
+/// source warns about them as the build does (#832). Both still count such a heading under
+/// References as an entry, because the built file holds it as a body paragraph.
+fn markdown_unsupported_headings(
+    markdown: &str,
+    source_path: &Path,
+) -> anyhow::Result<Vec<(u16, String)>> {
+    let body = hwp_convert::paper::split_front_matter(markdown)
+        .map(|(_, body)| body)
+        .unwrap_or(markdown);
+    let base_dir = (source_path.as_os_str() != "-")
+        .then(|| source_path.parent())
+        .flatten();
+    let document = markdown_body_document(&strip_non_emitted_paper_content(body), base_dir)?;
+    Ok(crate::commands::paper_build::unsupported_headings(
+        &document,
+    ))
 }
 
 fn material_from_markdown(

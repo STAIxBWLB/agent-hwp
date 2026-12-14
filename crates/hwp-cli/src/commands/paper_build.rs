@@ -305,6 +305,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         }
 
+        for (level, text) in unsupported_headings(&fragment) {
+            policy.warning(
+                ReportLabel::DocumentWrite,
+                &unsupported_heading_warning(level, &text, policy.language()),
+            );
+        }
         let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
@@ -1043,6 +1049,29 @@ fn validate_role_styles(
         }
     }
     Ok(())
+}
+
+/// Level 5 and 6 Markdown headings (`#####`, `######`) in document order, with their text.
+/// `paper build` maps heading levels 1 to 4 only and writes these as body text (#832).
+pub(crate) fn unsupported_headings(fragment: &hwp_model::Document) -> Vec<(u16, String)> {
+    fragment
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .filter(|paragraph| matches!(paragraph.style.0, 5 | 6))
+        .map(|paragraph| (paragraph.style.0, paragraph.own_text().trim().to_owned()))
+        .collect()
+}
+
+pub(crate) fn unsupported_heading_warning(level: u16, text: &str, language: Lang) -> String {
+    match language {
+        Lang::En => format!(
+            "Level {level} heading \"{text}\" is written as body text; paper build supports heading levels 1 to 4"
+        ),
+        Lang::Ko => format!(
+            "{level}단계 제목 \"{text}\"은(는) 본문 텍스트로 작성합니다. paper build는 1~4단계 제목만 지원합니다"
+        ),
+    }
 }
 
 fn body_roles(

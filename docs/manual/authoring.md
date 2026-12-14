@@ -130,7 +130,8 @@ and Reference-role paragraphs in the contiguous mapped range after the Reference
 paragraph without the Reference style closes that range, even when blank; a blank paragraph that
 still has the Reference style remains inside the range but does not count as an entry. Reference-style
 paragraphs outside the range are not entries. Markdown H5/H6 headings under References are emitted by
-`paper build` as body text and count as entries. Builds made after #826 remove a safely mapped
+`paper build` as body text and count as entries in both the source and the built file; lint on the
+source also prints the warning `paper build` gives for each such heading. Builds made after #826 remove a safely mapped
 template sample list when `--bib` is omitted; an unsafe mapped range is retained with a warning. Older built
 documents can still contain sample entries, and lint checks them alongside any authored references.
 Captions are the native table and picture
@@ -215,7 +216,8 @@ usable line caches retain their stored breaks.
 The Markdown subset assigns build-time numbers to figures, tables, equations and labeled headings,
 then replaces `@fig:`, `@tbl:`, `@eq:` and `@sec:` references with the displayed label text.
 Section references use the paper template's heading-number pattern; when a heading is unnumbered,
-the reference uses its title.
+the reference uses its title. Heading levels 1 to 4 (`#` to `####`) map to the Heading1 to Heading4
+roles. A level 5 or 6 heading is written as body text, with a warning naming its text and level.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp

@@ -51,6 +51,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table and now also writes its table attribute as page break CELL with repeat header (`0b110`),
   the combination Hangul saves for floating tables. Tables with native object data or an explicit
   placement, `.hwpx` output and the model attribute are unchanged.
+- `paper build` warns for each level 5 or 6 Markdown heading, naming its text and level: it is
+  written as body text, and heading levels 1 to 4 are supported (#832). Venue lint on the
+  Markdown source prints the same warning. Output for manuscripts using levels 1 to 4 is unchanged.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id

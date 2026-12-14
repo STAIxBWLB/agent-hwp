@@ -113,7 +113,7 @@ Markdown과 빌드 문서는 참고문헌에 같은 문단 순회를 사용한�
 ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 문단을 모두 검사한다. Reference 스타일이 아닌
 문단은 비어 있어도 범위를 닫으며, Reference 스타일을 유지한 빈 문단은 범위 안에 있지만 항목으로 세지 않는다.
 범위 밖의 같은 스타일 문단은 항목이 아니다. References 아래 Markdown H5/H6 제목은 `paper build`에서 본문 텍스트로
-출력되므로 항목으로 센다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
+출력되므로 원고와 빌드한 문서 모두에서 항목으로 센다. 원고 검사는 이런 제목마다 `paper build`와 같은 경고도 출력한다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
 예시 참고문헌 목록을 제거한다. 안전한 범위를 찾지 못하면 목록을 유지하고 경고한다. 이전 빌드 문서에는 예시 항목이
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
@@ -188,6 +188,8 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 지원하는 Markdown 부분 문법은 그림, 표, 수식과 라벨이 붙은 제목에 빌드 시점 번호를 부여한 뒤
 `@fig:`, `@tbl:`, `@eq:`, `@sec:` 참조를 표시할 번호 텍스트로 바꾼다.
 섹션 참조는 paper template의 제목 번호 형식을 따르며, 제목에 번호가 없으면 제목 텍스트를 쓴다.
+제목은 1~4단계(`#`~`####`)가 Heading1~Heading4 역할에 대응한다. 5단계나 6단계 제목은 본문 텍스트로 쓰며,
+제목 텍스트와 단계를 밝힌 경고를 출력한다.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
