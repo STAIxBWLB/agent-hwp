@@ -38,8 +38,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Fixed**
 
 - LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
-  renderer and Markdown/DOCX script exports decode quoted markers as spaces. A literal `~` in
-  `\text{...}` has the same script representation as that marker and is read as a space.
+  renderer and DOCX reading output decode quoted markers as spaces, while Markdown preserves
+  the HWP script markers for `--math hwp` round trips. A literal `~` in `\text{...}` has the same
+  script representation as the marker and is read as a space by reading-only consumers.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id
