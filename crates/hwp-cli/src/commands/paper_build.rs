@@ -375,16 +375,36 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             used: &mut report.roles_used,
         };
         let section = &mut built.sections[body_range.section];
+        let mut unfitted_nested = 0;
         for (paragraph, role) in section.paragraphs[body_range.start..body_range.start + imported]
             .iter_mut()
             .zip(roles)
         {
             style.apply(paragraph, role, true)?;
-            if let Some(width) = column_width {
-                size_pictures(paragraph, width);
-            }
             numbering.apply(paragraph, role);
             style.nested(paragraph)?;
+            // After the styles: fitting may give a table paragraph (in the body or a cell) a
+            // copy of its mapped paragraph shape without margins and indent.
+            if let Some(width) = column_width {
+                let mut fitter = TableFitter {
+                    format: output_format,
+                    para_shapes: &mut style.header.para_shapes,
+                    unfitted_nested: 0,
+                };
+                fitter.paragraph(paragraph, width, true)?;
+                unfitted_nested += fitter.unfitted_nested;
+            }
+        }
+        if unfitted_nested > 0 {
+            let message = match policy.language() {
+                Lang::En => format!(
+                    "{unfitted_nested} nested table(s) could not be fitted into their cell and keep their original width. Use fewer columns in the outer or the nested table"
+                ),
+                Lang::Ko => format!(
+                    "중첩 표 {unfitted_nested}개를 셀 안에 맞출 수 없어 원래 너비로 두었습니다. 바깥 표나 중첩 표의 열 수를 줄이세요"
+                ),
+            };
+            policy.warning(ReportLabel::DocumentWrite, &message);
         }
         let mut body_start = body_range.start;
         let mut body_end = body_range.start + imported;
@@ -1123,13 +1143,9 @@ fn body_roles(
 
 fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i32> {
     let section = map.sections.iter().find(|entry| entry.section == section)?;
-    let page = section.page?;
-    let body_width = page
-        .width
-        .0
-        .checked_sub(page.margin_left.0)?
-        .checked_sub(page.margin_right.0)?
-        .checked_sub(page.gutter.0)?;
+    // The page's horizontal extent follows PAGE_DEF bit 0 (landscape), as `insert_blocks` reads it.
+    let body_width =
+        i32::try_from(hwp_cli::insert_blocks::page_body_width(&section.page?)?).ok()?;
     let Some(column) = section
         .columns
         .iter()
@@ -1147,26 +1163,340 @@ fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i
     (width > 0).then_some(width)
 }
 
-fn size_pictures(paragraph: &mut Paragraph, width: i32) {
-    for control in &mut paragraph.controls {
-        match control {
-            Control::Picture(picture) if picture.width.0 > 0 => {
-                let height =
-                    i64::from(picture.height.0) * i64::from(width) / i64::from(picture.width.0);
-                picture.width = HwpUnit(width);
-                picture.height = HwpUnit(height.clamp(1, i64::from(i32::MAX)) as i32);
-            }
-            Control::Table(table) => {
-                for cell in &mut table.cells {
-                    let cell_width = cell.width.0.clamp(1, width);
-                    for paragraph in &mut cell.paragraphs {
-                        size_pictures(paragraph, cell_width);
+/// How a table met by [`TableFitter`] is fitted: not at all (a table outside a narrowed table,
+/// or a run that sizes pictures only), to a width, or refused because its cell has no positive
+/// inner width.
+#[derive(Clone, Copy)]
+enum TableFit {
+    Keep,
+    To(i32),
+    NoRoom,
+}
+
+/// Ignore the same layout controls that `replace_imported_body` carries onto the first
+/// paragraph. They take no space at an inline table's anchor.
+fn is_table_only(paragraph: &Paragraph) -> bool {
+    let mut content = paragraph
+        .controls
+        .iter()
+        .filter(|control| !hwp_convert::paper::is_layout_control(control));
+    matches!(content.next(), Some(Control::Table(_)))
+        && content.next().is_none()
+        && paragraph
+            .chars
+            .iter()
+            .all(|ch| matches!(ch, HwpChar::ExtCtrl { .. } | HwpChar::CharCtrl(13)))
+}
+
+/// Sizes generated pictures and fits generated tables to the template column (#867).
+///
+/// A table wider than the column is narrowed (see [`fit_table_to_width`]); the pictures in its
+/// cells then take the new cell widths. A nested table is fitted to the inside of its cell, the
+/// new cell width less the cell's left and right margins (`Table::cell_margins`), and only when
+/// the table holding it was narrowed: a table that already fits keeps its nested tables as they
+/// are. A nested table that cannot be fitted (its cell has no positive inner width, or fewer
+/// units than the nested table has columns) keeps its import widths and is counted in
+/// `unfitted_nested`, which the build reports as a warning. Pictures are sized at every depth.
+///
+/// In `.hwpx` a narrowed table is inline, so its paragraph's left and right margins and indent
+/// shift it: a paragraph that holds nothing but a narrowed table gets a copy of its paragraph
+/// shape with those three values at 0 (the same shape when they already are). `.hwp` tables are
+/// floating and placed relative to the column, so their paragraph shape stays.
+struct TableFitter<'a> {
+    format: PaperOutputFormat,
+    para_shapes: &'a mut Vec<hwp_model::ParaShape>,
+    unfitted_nested: usize,
+}
+
+impl TableFitter<'_> {
+    /// Sizes the pictures and fits the tables of a generated body paragraph to `width`; with
+    /// `fit_tables` false only pictures are sized.
+    fn paragraph(
+        &mut self,
+        paragraph: &mut Paragraph,
+        width: i32,
+        fit_tables: bool,
+    ) -> anyhow::Result<()> {
+        let fit = if fit_tables {
+            TableFit::To(width)
+        } else {
+            TableFit::Keep
+        };
+        self.walk(paragraph, width, fit, false)
+    }
+
+    fn walk(
+        &mut self,
+        paragraph: &mut Paragraph,
+        width: i32,
+        fit: TableFit,
+        nested: bool,
+    ) -> anyhow::Result<()> {
+        let mut narrowed_here = false;
+        for control in &mut paragraph.controls {
+            match control {
+                Control::Picture(picture) if picture.width.0 > 0 => {
+                    let height =
+                        i64::from(picture.height.0) * i64::from(width) / i64::from(picture.width.0);
+                    picture.width = HwpUnit(width);
+                    picture.height = HwpUnit(height.clamp(1, i64::from(i32::MAX)) as i32);
+                }
+                Control::Table(table) => {
+                    let fitted = match fit {
+                        TableFit::Keep => false,
+                        TableFit::NoRoom => {
+                            self.unfitted_nested += 1;
+                            false
+                        }
+                        TableFit::To(target) => {
+                            let fitted = fit_generated_table(table, target, self.format);
+                            if !fitted
+                                && nested
+                                && grid_width(table).is_some_and(|total| total > i64::from(target))
+                            {
+                                self.unfitted_nested += 1;
+                            }
+                            fitted
+                        }
+                    };
+                    narrowed_here |= fitted;
+                    let inner_fits: Vec<TableFit> = table
+                        .cells
+                        .iter()
+                        .map(|cell| {
+                            if !fitted {
+                                return TableFit::Keep;
+                            }
+                            let margins = table.cell_margins(cell);
+                            let inner = i64::from(cell.width.0)
+                                - i64::from(margins[0])
+                                - i64::from(margins[1]);
+                            match i32::try_from(inner) {
+                                Ok(inner) if inner > 0 => TableFit::To(inner),
+                                _ => TableFit::NoRoom,
+                            }
+                        })
+                        .collect();
+                    for (cell, inner) in table.cells.iter_mut().zip(inner_fits) {
+                        let cell_width = cell.width.0.clamp(1, width);
+                        for paragraph in &mut cell.paragraphs {
+                            self.walk(paragraph, cell_width, inner, true)?;
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
+        }
+        if narrowed_here && self.format == PaperOutputFormat::Hwpx && is_table_only(paragraph) {
+            let mut shape = self
+                .para_shapes
+                .get(usize::from(paragraph.para_shape.0))
+                .context("표 문단의 문단 모양을 찾을 수 없습니다")?
+                .clone();
+            shape.margin_left = 0;
+            shape.margin_right = 0;
+            shape.indent = 0;
+            paragraph.para_shape = ParaShapeId(shape_id(self.para_shapes, shape)?);
+        }
+        Ok(())
+    }
+}
+
+/// Fits `table` to `width` and returns whether it was narrowed. A table whose placement the
+/// writers synthesize (no placement, no object common data) gets an explicit placement when
+/// it is narrowed: the writers size a synthesized table's object from its single-span columns,
+/// which misses a column every cell of which is merged, and give it a 283-unit outer margin on
+/// every side, which pushes a full-width grid past the column edge. The placement carries the
+/// fitted width, zero left and right outer margins, and otherwise the values the writer for
+/// `format` synthesizes: inline in HWPX, floating in HWP 5.0 (`0x082A2210`), page break CELL
+/// with a repeated header (#868), outer top and bottom 283. Its height is the sum of the row
+/// heights, where a row-spanning cell raises the last row it covers until the rows it spans
+/// reach its own height, so a table whose every cell spans rows still gets a positive height.
+fn fit_generated_table(
+    table: &mut hwp_model::Table,
+    width: i32,
+    format: PaperOutputFormat,
+) -> bool {
+    let synthesized = table.placement.is_none() && table.common_data.is_empty();
+    if !fit_table_to_width(table, width) {
+        return false;
+    }
+    if synthesized {
+        let height = table_height(table);
+        let inline = format == PaperOutputFormat::Hwpx;
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: inline,
+            flow_with_text: true,
+            // PARA (2) vertically in both writers; horizontally PARA (3) in HWPX, COLUMN (2)
+            // in the HWP 5.0 floating attribute 0x082A2210.
+            vert_rel_to: 2,
+            horz_rel_to: if inline { 3 } else { 2 },
+            width,
+            height,
+            out_margins: [0, 0, 283, 283],
+            ..Default::default()
+        });
+        // The writers give a synthesized table page break CELL and a repeated header when its
+        // own bits are clear (#868); an explicit placement keeps the model bits, so set them.
+        if table.attr & 0b111 == 0 {
+            table.attr |= 0b110;
         }
     }
+    true
+}
+
+/// The height of a table's grid: per row the tallest single-row cell, then each row-spanning
+/// cell (shortest span first) raises the last row it covers until its rows reach its height.
+fn table_height(table: &hwp_model::Table) -> i32 {
+    let rows = usize::from(table.rows.max(1));
+    let mut row_heights = vec![0i64; rows];
+    for cell in &table.cells {
+        let row = usize::from(cell.row);
+        if cell.row_span <= 1 && row < rows {
+            row_heights[row] = row_heights[row].max(i64::from(cell.height.0));
+        }
+    }
+    let mut spanning: Vec<&hwp_model::Cell> = table
+        .cells
+        .iter()
+        .filter(|cell| cell.row_span > 1)
+        .collect();
+    spanning.sort_by_key(|cell| cell.row_span);
+    for cell in spanning {
+        let start = usize::from(cell.row).min(rows);
+        let end = (start + usize::from(cell.row_span)).min(rows);
+        if start == end {
+            continue;
+        }
+        let covered: i64 = row_heights[start..end].iter().sum();
+        let deficit = i64::from(cell.height.0) - covered;
+        if deficit > 0 {
+            row_heights[end - 1] += deficit;
+        }
+    }
+    row_heights
+        .iter()
+        .sum::<i64>()
+        .clamp(0, i64::from(i32::MAX)) as i32
+}
+
+/// The column boundaries of a table from its cells: `x[0] = 0`, and each cell ties `x[col]`
+/// and `x[col + span]` by its width, propagated until stable. `None` for a table with no
+/// columns or cells.
+fn column_edges(table: &hwp_model::Table) -> Option<Vec<Option<i64>>> {
+    let columns = usize::from(table.cols);
+    if columns == 0 || table.cells.is_empty() {
+        return None;
+    }
+    let mut edges: Vec<Option<i64>> = vec![None; columns + 1];
+    edges[0] = Some(0);
+    loop {
+        let mut changed = false;
+        for cell in &table.cells {
+            let (start, end) = cell_span(cell);
+            if end > columns {
+                continue;
+            }
+            let cell_width = i64::from(cell.width.0);
+            match (edges[start], edges[end]) {
+                (Some(left), None) => {
+                    edges[end] = Some(left + cell_width);
+                    changed = true;
+                }
+                (None, Some(right)) => {
+                    edges[start] = Some(right - cell_width);
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Some(edges)
+}
+
+fn cell_span(cell: &hwp_model::Cell) -> (usize, usize) {
+    let start = usize::from(cell.col);
+    (start, start + usize::from(cell.col_span.max(1)))
+}
+
+/// The total width of a table's grid, its last column boundary.
+fn grid_width(table: &hwp_model::Table) -> Option<i64> {
+    column_edges(table)?.last().copied().flatten()
+}
+
+/// Narrows a generated table wider than `width` to exactly `width` (#867), in proportion to its
+/// column widths, and returns whether it did. Columns are scaled at their boundaries, not cell
+/// by cell: every cell edge is placed on the scaled boundary, so each row adds up to `width`
+/// exactly and a merged cell keeps the sum of the columns it spans. Every column keeps a
+/// positive width: a boundary that rounds onto its neighbour is moved one unit, so the rows
+/// still add up exactly. A width narrower than one unit per column is refused before any
+/// change. A table that already fits is left alone. Row heights are minimums and
+/// stay as they are. An explicit object width (placement or common data) follows the new total.
+fn fit_table_to_width(table: &mut hwp_model::Table, width: i32) -> bool {
+    let columns = usize::from(table.cols);
+    // A merge can hide a boundary in every row. Each logical column still needs one unit.
+    if width < i32::from(table.cols) {
+        return false;
+    }
+    let Some(edges) = column_edges(table) else {
+        return false;
+    };
+    let Some(total) = edges[columns].filter(|total| *total > 0) else {
+        return false;
+    };
+    let target = i64::from(width);
+    if total <= target {
+        return false;
+    }
+    let mut scaled: Vec<Option<i64>> = edges
+        .iter()
+        .map(|edge| edge.map(|x| x * target / total))
+        .collect();
+    // Keep every known boundary strictly after the one before it and strictly before the one
+    // after it, ending at `target`, so no column (or merged cell) collapses to zero.
+    {
+        let mut previous: Option<i64> = None;
+        for edge in scaled.iter_mut().flatten() {
+            if let Some(previous) = previous {
+                *edge = (*edge).max(previous + 1);
+            }
+            previous = Some(*edge);
+        }
+        // The last boundary is the target itself; pull the ones before it back below it.
+        scaled[columns] = Some(target);
+        let mut next: Option<i64> = None;
+        for edge in scaled.iter_mut().rev().flatten() {
+            if let Some(next) = next {
+                *edge = (*edge).min(next - 1);
+            }
+            next = Some(*edge);
+        }
+    }
+    for cell in &mut table.cells {
+        let (start, end) = cell_span(cell);
+        let fitted = match (
+            scaled.get(start).copied().flatten(),
+            scaled.get(end).copied().flatten(),
+        ) {
+            (Some(left), Some(right)) => right - left,
+            _ => i64::from(cell.width.0) * target / total,
+        };
+        cell.width = HwpUnit(fitted.clamp(1, target) as i32);
+    }
+    if let Some(placement) = table.placement.as_mut()
+        && placement.width > 0
+    {
+        placement.width = width;
+    }
+    if let Some(bytes) = table.common_data.get_mut(12..16)
+        && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) > 0
+    {
+        bytes.copy_from_slice(&width.to_le_bytes());
+    }
+    true
 }
 
 const HEADINGS: [PaperRole; 4] = [
@@ -1753,7 +2083,10 @@ fn hwpx_refusal_next_step(
 
 #[cfg(test)]
 mod tests {
-    use super::{body_roles, ensure_right_tab_stop, hwpx_refusal_next_step};
+    use super::{
+        PaperOutputFormat, body_roles, column_width_at, ensure_right_tab_stop, fit_table_to_width,
+        hwpx_refusal_next_step,
+    };
     use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
@@ -1864,5 +2197,320 @@ mod tests {
             hwpx_refusal_next_step(anyhow::anyhow!(error.clone()), &report, true).to_string();
         assert_eq!(kept, error);
         assert_eq!(kept.matches("해결:").count(), 1, "{kept}");
+    }
+
+    fn markdown_table(markdown: &str) -> hwp_model::Table {
+        hwp_convert::from_markdown(markdown)
+            .sections
+            .into_iter()
+            .flat_map(|section| section.paragraphs)
+            .flat_map(|paragraph| paragraph.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn row_sums(table: &hwp_model::Table) -> Vec<i32> {
+        (0..table.rows)
+            .map(|row| {
+                table
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.row <= row && row < cell.row + cell.row_span.max(1))
+                    .map(|cell| cell.width.0)
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fit_table_to_width_scales_column_boundaries_without_rounding_loss() {
+        let mut table = markdown_table(
+            "<table>\n<tr><td colspan=\"2\">a</td><td>b</td></tr>\n<tr><td rowspan=\"2\">c</td><td>d</td><td>e</td></tr>\n<tr><td>f</td><td>g</td></tr>\n</table>\n",
+        );
+        // Uneven columns, so the scaled boundaries round.
+        for cell in &mut table.cells {
+            cell.width = hwp_model::HwpUnit(match (cell.col, cell.col_span) {
+                (0, 2) => 14_173 + 14_174,
+                (0, _) => 14_173,
+                (1, _) => 14_174,
+                _ => 14_177,
+            });
+        }
+        for width in [23_528, 23_527, 10_001, 1_001] {
+            let mut fitted = table.clone();
+            fit_table_to_width(&mut fitted, width);
+            assert_eq!(row_sums(&fitted), vec![width; 3], "{width}");
+            let by_text = |text: &str| {
+                fitted
+                    .cells
+                    .iter()
+                    .find(|cell| cell.paragraphs.iter().any(|p| p.own_text() == text))
+                    .unwrap()
+                    .width
+                    .0
+            };
+            assert_eq!(by_text("a"), by_text("c") + by_text("d"), "{width}");
+            assert_eq!(by_text("f"), by_text("d"), "{width}");
+            assert_eq!(by_text("g"), by_text("e"), "{width}");
+        }
+    }
+
+    #[test]
+    fn fit_table_to_width_keeps_the_proportions_of_an_uneven_grid() {
+        let mut table = markdown_table("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n");
+        for cell in &mut table.cells {
+            cell.width = hwp_model::HwpUnit([30_000, 10_000, 2_520][usize::from(cell.col)]);
+        }
+        assert!(fit_table_to_width(&mut table, 23_528));
+        for row in 0..table.rows {
+            let widths: Vec<i32> = table
+                .cells
+                .iter()
+                .filter(|cell| cell.row == row)
+                .map(|cell| cell.width.0)
+                .collect();
+            assert_eq!(widths, vec![16_600, 5_533, 1_395], "row {row}");
+        }
+    }
+
+    /// A landscape page (PAGE_DEF attr bit 0) stores the portrait width and height; its body
+    /// runs along `height`, as `insert_blocks` and the renderer read it.
+    #[test]
+    fn column_width_at_follows_a_landscape_page() {
+        let template = hwp5::read_document(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/samples/journal-template.hwp"),
+        )
+        .unwrap()
+        .document;
+        let mut map = hwp_cli::paper_map::inspect(&template, String::new());
+        let entry = map
+            .sections
+            .iter_mut()
+            .find(|entry| entry.page.is_some() && !entry.columns.is_empty())
+            .expect("the template has a page and a column definition");
+        let section = entry.section;
+        let paragraph = entry.columns.last().unwrap().paragraph;
+        let page = entry.page.as_mut().unwrap();
+        assert!(page.height.0 > page.width.0, "a portrait template");
+        page.attr |= 1;
+        let page = *page;
+        let definition = &entry.columns.last().unwrap().definition;
+        assert!(definition.same_width && definition.count == 2);
+        let gap = definition.gap;
+        let body = page.height.0 - page.margin_left.0 - page.margin_right.0 - page.gutter.0;
+        assert_eq!(
+            column_width_at(&map, section, paragraph),
+            Some((body - gap) / 2),
+            "the landscape column follows the page height"
+        );
+    }
+
+    /// The rule is the table's own import width, not the column: a five-column table whose
+    /// header texts make it 44216 wide is narrowed even in a 42520 column.
+    #[test]
+    fn fit_table_to_width_narrows_a_table_wider_than_a_default_width_column() {
+        let mut table = markdown_table(
+            "| A | B | C | TWENTY_CHARACTERS_XX | MW |\n| --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 |\n",
+        );
+        let before = row_sums(&table)[0];
+        assert!(before > 42_520, "import width {before}");
+        assert!(fit_table_to_width(&mut table, 42_520));
+        assert_eq!(row_sums(&table), vec![42_520; usize::from(table.rows)]);
+        assert!(table.cells.iter().all(|cell| cell.width.0 > 0));
+    }
+
+    /// A width with fewer units than the table has columns is refused before any change.
+    #[test]
+    fn fit_table_to_width_refuses_a_width_below_one_unit_per_column() {
+        let table = markdown_table("| a | b | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n");
+        let mut fitted = table.clone();
+        assert!(!fit_table_to_width(&mut fitted, 2));
+        assert_eq!(fitted, table);
+    }
+
+    #[test]
+    fn fit_table_to_width_leaves_a_table_that_fits() {
+        let table = markdown_table("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+        let total = row_sums(&table)[0];
+        for width in [total, total + 1, 60_000] {
+            let mut fitted = table.clone();
+            fit_table_to_width(&mut fitted, width);
+            assert_eq!(fitted, table, "{width}");
+        }
+    }
+
+    #[test]
+    fn fit_table_to_width_keeps_an_explicit_object_width_equal_to_the_total() {
+        let mut table = markdown_table("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+        let total = row_sums(&table)[0];
+        table.placement = Some(hwp_model::GsoPlacement {
+            width: total,
+            ..Default::default()
+        });
+        // Object common attributes: attribute, vertical offset, horizontal offset, width, height.
+        let mut common = vec![0u8; 24];
+        common[12..16].copy_from_slice(&total.to_le_bytes());
+        table.common_data = common;
+        fit_table_to_width(&mut table, 20_000);
+        assert_eq!(table.placement.as_ref().unwrap().width, 20_000);
+        assert_eq!(
+            i32::from_le_bytes(table.common_data[12..16].try_into().unwrap()),
+            20_000
+        );
+        assert_eq!(row_sums(&table), vec![20_000; 2]);
+    }
+
+    /// Fits `paragraph` to `width` as the build does, for `.hwp` output (no paragraph shapes).
+    fn size_pictures(
+        paragraph: &mut hwp_model::Paragraph,
+        width: i32,
+        format: PaperOutputFormat,
+        fit_tables: bool,
+    ) {
+        let mut shapes = Vec::new();
+        super::TableFitter {
+            format,
+            para_shapes: &mut shapes,
+            unfitted_nested: 0,
+        }
+        .paragraph(paragraph, width, fit_tables)
+        .unwrap();
+    }
+
+    /// An explicit cell margin other than the 510 default: the nested table fits the inside of
+    /// its cell by that cell's own left and right margins.
+    #[test]
+    fn size_pictures_fits_a_nested_table_inside_a_cell_with_explicit_margins() {
+        let mut document = hwp_convert::from_markdown(
+            "<table>\n<tr><td>outer<table><tr><td>in_a</td><td>in_b</td></tr></table></td><td>right</td></tr>\n</table>\n",
+        );
+        let paragraph = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| {
+                paragraph
+                    .controls
+                    .iter()
+                    .any(|control| matches!(control, hwp_model::Control::Table(_)))
+            })
+            .unwrap();
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Table(outer) = control {
+                for cell in &mut outer.cells {
+                    cell.margins = [300, 900, 141, 141];
+                }
+            }
+        }
+        size_pictures(paragraph, 20_000, PaperOutputFormat::Hwp, true);
+        let outer = paragraph
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        let (cell, nested) = outer
+            .cells
+            .iter()
+            .find_map(|cell| {
+                cell.paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|control| match control {
+                        hwp_model::Control::Table(table) => Some((cell, table)),
+                        _ => None,
+                    })
+            })
+            .unwrap();
+        let inner = cell.width.0 - 300 - 900;
+        assert_eq!(
+            row_sums(nested),
+            vec![inner; usize::from(nested.rows)],
+            "the nested table fits inside its cell (margins 300 and 900)"
+        );
+        assert_eq!(
+            nested.placement.as_ref().map(|placement| placement.width),
+            Some(inner),
+            "nested object width"
+        );
+    }
+
+    #[test]
+    fn size_pictures_fits_a_nested_table_inside_its_cell() {
+        let mut document = hwp_convert::from_markdown(
+            "<table>\n<tr><td>outer<table><tr><td>in_a</td><td>in_b</td></tr></table></td><td>right</td></tr>\n</table>\n",
+        );
+        let paragraph = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| {
+                paragraph
+                    .controls
+                    .iter()
+                    .any(|control| matches!(control, hwp_model::Control::Table(_)))
+            })
+            .unwrap();
+        let nested_before = |paragraph: &hwp_model::Paragraph| {
+            paragraph
+                .controls
+                .iter()
+                .find_map(|control| match control {
+                    hwp_model::Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .and_then(|outer| {
+                    outer.cells.iter().find_map(|cell| {
+                        cell.paragraphs
+                            .iter()
+                            .flat_map(|paragraph| &paragraph.controls)
+                            .find_map(|control| match control {
+                                hwp_model::Control::Table(table) => Some(row_sums(table)[0]),
+                                _ => None,
+                            })
+                    })
+                })
+                .expect("the HTML import keeps the nested table")
+        };
+        let before = nested_before(paragraph);
+        size_pictures(paragraph, 20_000, PaperOutputFormat::Hwp, true);
+        let outer = paragraph
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(row_sums(outer), vec![20_000; usize::from(outer.rows)]);
+        let (cell, nested) = outer
+            .cells
+            .iter()
+            .find_map(|cell| {
+                cell.paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|control| match control {
+                        hwp_model::Control::Table(table) => Some((cell, table)),
+                        _ => None,
+                    })
+            })
+            .expect("the HTML import keeps the nested table");
+        let nested_total = row_sums(nested)[0];
+        assert!(
+            before > cell.width.0,
+            "the nested table must start wider than its cell"
+        );
+        let margins = outer.cell_margins(cell);
+        let inner = cell.width.0 - i32::from(margins[0]) - i32::from(margins[1]);
+        assert_eq!(nested_total, inner, "the nested table fits inside its cell");
+        assert_eq!(
+            row_sums(nested),
+            vec![nested_total; usize::from(nested.rows)]
+        );
     }
 }

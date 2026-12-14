@@ -46,6 +46,23 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
+  own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
+  its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
+  two-column template it no longer runs over the gutter. Rows add up to the column width, merged
+  cells keep the sum of the columns they span, nested tables fit the inside of their cell (less its
+  left and right margins) and pictures in cells take the new cell width. Every column keeps a
+  positive width. A narrowed table gets an explicit placement: its object width is the column width
+  even when every column is merged in some row, its height is positive even when every cell spans
+  rows, and it has no left or right outer margin, so it stays inside the column. In `.hwpx` the
+  paragraph holding only a narrowed table drops its left and right margins and indent, which would
+  shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
+  warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
+  uses. A table whose own width fits the column, the tables nested in it and the template's own
+  tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
+  can change picture dimensions even inside a table that already fits.
+- The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
+  repeat-header attribute is set, but the first row is not marked as a header cell (#868).
 - LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
   renderer and DOCX reading output decode quoted markers as spaces, while Markdown preserves
   the HWP script markers for `--math hwp` round trips. A literal `~` in `\text{...}` has the same
