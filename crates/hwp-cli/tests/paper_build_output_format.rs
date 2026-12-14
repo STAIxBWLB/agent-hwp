@@ -567,3 +567,66 @@ fn paper_build_hwpx_drops_every_template_preview_slot() {
         );
     }
 }
+
+/// An HWPX template built to `.hwpx` with the same image in two paragraphs publishes: the writer
+/// stores equal bytes once and both pictures resolve, so the `#583` rule refuses nothing.
+#[test]
+fn paper_build_hwpx_from_hwpx_template_with_a_repeated_image_publishes() {
+    let prefix = "ahwp-paper-format-repeated-image";
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, true, |_| {});
+    let assets = temp_path::TempPath::new(prefix, "assets");
+    std::fs::create_dir(&assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Repeated image\nauthors:\n  - name: Test Author\n---\n\nFirst.\n\n![One](figure.png)\n\nSecond.\n\n![Two](figure.png)\n",
+    )
+    .unwrap();
+    let output = temp_path::TempPath::new(prefix, "built.hwpx");
+    let run = build_minimal_with(&template, &map, &manuscript, &output);
+    assert_success(&run, "build .hwpx with a repeated image");
+    let png = std::fs::read(assets.join("figure.png")).unwrap();
+    let document = read_hwpx(&output);
+    let pictures: Vec<_> = document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .filter_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    for picture in pictures {
+        assert_eq!(
+            document.resolve_bin(&picture.bin_ref),
+            Some(png.as_slice()),
+            "{:?} must resolve to the PNG",
+            picture.bin_ref
+        );
+    }
+}
+
+fn build_minimal_with(
+    template: &Path,
+    map: &Path,
+    manuscript: &Path,
+    output: &Path,
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(manuscript)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
