@@ -353,7 +353,7 @@ pub fn run(manifest_path: &Path, report_path: &Path) -> Result<()> {
     let manifest: CorpusManifest =
         serde_json::from_slice(&manifest_bytes).context("corpus manifest JSON rejected")?;
     validate_manifest(&manifest)?;
-    let base = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let base = hwp_cli::asset_snapshot::parent_dir(manifest_path);
     let (_, policy_bytes) = snapshot_pin(base, &manifest.policy, MAX_MANIFEST_BYTES)?;
     let policy: CertificationPolicy =
         serde_json::from_slice(&policy_bytes).context("corpus policy JSON rejected")?;
@@ -2302,9 +2302,7 @@ impl AtomicCorpusDir {
             .file_name()
             .filter(|name| !name.is_empty())
             .context("corpus report directory needs a final component")?;
-        let parent = destination
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
+        let parent = hwp_cli::asset_snapshot::parent_dir(destination)
             .canonicalize()
             .context("corpus report parent directory is unavailable")?;
         if !fs::metadata(&parent)?.is_dir() {

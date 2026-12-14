@@ -160,6 +160,13 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
 
+**Table placement and page breaks.** A table made from Markdown, HTML or `edit --add-table` with no
+`--table-placement` is written differently per format. In `.hwp` it is floating, with page break
+CELL and a repeated header row, so a long table continues on the next page. In `.hwpx` it is
+inline (treated as a character) and cannot split. Use `--table-placement floating` for a `.hwpx`
+table that splits. The header row is not marked as a header cell, so it does not repeat on later
+pages in either format.
+
 ## Report blocks: table of contents and section strips
 
 Both are opt-in and leave the output unchanged when absent. They apply to markdown input to
@@ -213,6 +220,20 @@ the reference uses its title.
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
+
+The `-o` extension picks the written format, in any letter case: `.hwp` writes HWP 5.0 and
+`.hwpx` writes HWPX through the same writer as `ahwp convert --to hwpx`, from an HWP or HWPX
+template. Any other extension, or none, is refused before anything is written. Validation and the
+page count apply to both formats. Font substitution warnings appear for `.hwp` only: they come from
+the line layout the HWP writer computes, and the HWPX writer does not lay out lines. The build does
+not publish an HWPX template's preview images (`Preview/PrvImage.*` and their manifest items), which
+show the template rather than the manuscript. `.hwp` refuses any preservation loss. `.hwpx`
+follows the `ahwp edit` rule for HWP 5.0 to HWPX saves: a loss the HWPX writer itself reports
+refuses, and the rest is printed as a warning and the file is written. A refusal names the next
+step: remove the object from the template in Hangul, run `ahwp paper inspect` again and rebuild,
+or, from an HWP template only, build with `-o <name>.hwp`. One such warning appears
+for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
+timestamps in whole seconds.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

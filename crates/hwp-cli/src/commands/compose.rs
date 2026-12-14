@@ -57,7 +57,7 @@ pub fn run(
         .map(Ok)
         .unwrap_or_else(|| document_spec::infer_input_format(spec_path))
         .map_err(compose_error)?;
-    let base_dir = spec_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_dir = hwp_cli::asset_snapshot::parent_dir(spec_path);
     let report = execute_text_with_source(
         &input,
         format,

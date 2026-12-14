@@ -349,7 +349,11 @@ pub const KO: &[(&str, &str, &str)] = &[
         "root",
         "이미지 참조를 허용할 디렉터리 (반복 가능; 이 밖의 이미지는 거부)",
     ),
-    ("build", "output", "작성한 원고 저장"),
+    (
+        "build",
+        "output",
+        "작성한 원고 저장: .hwp는 HWP 5.0, .hwpx는 HWPX로 작성 (다른 확장자는 거부)",
+    ),
     ("build", "variant", "심사용 또는 최종 원고 선택"),
     (
         "build",

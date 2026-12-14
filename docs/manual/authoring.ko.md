@@ -138,6 +138,12 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
 
+**표 배치와 쪽 나눔.** `--table-placement` 없이 Markdown, HTML 또는 `edit --add-table`로 만든 표는 형식마다
+다르게 쓴다. `.hwp`에서는 글자처럼 취급하지 않는 표로, 쪽 경계에서 셀 단위로 나누고 제목 줄을 반복하도록 써서
+긴 표가 다음 쪽으로 이어진다. `.hwpx`에서는 글자처럼 취급하는 표로 써서 나뉘지 않는다. `.hwpx`에서 나뉘는 표가
+필요하면 `--table-placement floating`을 지정한다. 머리글 행은 제목 셀로 표시되지 않으므로 두 형식 모두 다음
+쪽에서 반복되지 않는다.
+
 ## 보고서 블록: 목차와 절 띠
 
 둘 다 선택 기능이며 지정하지 않으면 출력이 바뀌지 않는다. `ahwp new`의 markdown 입력과
@@ -186,6 +192,17 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
+
+`-o`의 확장자(대소문자 무관)가 작성 형식을 정한다. `.hwp`는 HWP 5.0을, `.hwpx`는
+`ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
+확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증과 쪽수는 두 형식에 모두 적용된다.
+대체 글꼴 경고는 `.hwp`에서만 나온다: HWP 작성기가 계산하는 줄 배치에서 나오는데 HWPX 작성기는 줄 배치를 하지 않는다.
+HWPX 양식의 미리보기 그림(`Preview/PrvImage.*`와 그 매니페스트 항목)은 원고가 아니라 양식을 보여 주므로 결과물에 넣지 않는다.
+`.hwp`는 보존 손실이 있으면 거부한다. `.hwpx`는 HWP 5.0에서 HWPX로 저장할 때의 `ahwp edit` 규칙을 따른다:
+HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 거부할 때는 다음 단계를 알려 준다:
+한글에서 양식의 해당 개체를 제거해 저장한 뒤 `ahwp paper inspect`를 다시 실행하고 다시 빌드하거나, HWP 양식이면
+`-o <이름>.hwp`로 빌드한다. 한글로 저장한 양식에서는
+HWPX가 시각을 초 단위로 저장하므로 거의 항상 `metadata_value_removed` 경고가 나온다.
 
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
 `@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`
