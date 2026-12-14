@@ -2524,6 +2524,24 @@ fn write_ir_shapes(
     }
 }
 
+/// The table width `write_table` stores in `hp:sz` (and gives an unknown caption `lastWidth`):
+/// a positive placement width, otherwise the grid total, the sum over columns of the widest
+/// single-span cell (#836).
+pub fn written_table_width(table: &Table) -> i64 {
+    if let Some(width) = table.placement.as_ref().map(|p| p.width).filter(|&w| w > 0) {
+        return i64::from(width);
+    }
+    let cols = table.cols.max(1) as usize;
+    let mut col_w = vec![0i64; cols];
+    for cell in &table.cells {
+        let c = cell.col as usize;
+        if cell.col_span == 1 && c < cols {
+            col_w[c] = col_w[c].max(i64::from(cell.width.0));
+        }
+    }
+    col_w.iter().sum()
+}
+
 /// The `lastWidth` the HWPX writer stores for `caption` on an object `object_width` wide: the
 /// caption's own value, or the object width when the model leaves it unknown (zero), as
 /// generated captions do. Shared with the read-back comparison (#836), which treats a stored
@@ -2601,7 +2619,6 @@ fn write_table(
             row_h[r] = row_h[r].max(i64::from(cell.height.0));
         }
     }
-    let total_w: i64 = col_w.iter().sum();
     let total_h: i64 = row_h.iter().sum();
 
     let m = table.inner_margins;
@@ -2627,10 +2644,7 @@ fn write_table(
     // sz also keeps the source object width/height (recomputing from row heights overshoots for page-spanning tables).
     // Only synthetic tables (md/synth, placement=None) fall back to inline defaults and recomputation.
     let pl = table.placement.as_ref();
-    let sz_w = pl
-        .map(|p| p.width)
-        .filter(|&w| w > 0)
-        .map_or(total_w, i64::from);
+    let sz_w = written_table_width(table);
     let sz_h = pl
         .map(|p| p.height)
         .filter(|&h| h > 0)
