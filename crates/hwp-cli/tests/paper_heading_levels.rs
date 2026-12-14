@@ -142,11 +142,13 @@ fn write_profile(prefix: &str, body: &str) -> temp_path::TempPath {
     profile
 }
 
-/// Venue lint reads the reference count of a lint run as `--json`: the exit status and the
-/// `paper/` rule ids.
+/// A `lint --strict --json` venue run: the exit status and each `paper/` finding as
+/// `rule_id:severity`.
 fn venue_count(profile: &Path, file: &Path, map: Option<&Path>) -> (Option<i32>, Vec<String>) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
-    command.args(["lint", "--json", "--venue"]).arg(profile);
+    command
+        .args(["lint", "--strict", "--json", "--venue"])
+        .arg(profile);
     if let Some(map) = map {
         command.arg("--map").arg(map);
     }
@@ -157,17 +159,19 @@ fn venue_count(profile: &Path, file: &Path, map: Option<&Path>) -> (Option<i32>,
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|finding| finding["rule_id"].as_str())
-        .filter(|rule| rule.starts_with("paper/"))
-        .map(str::to_owned)
+        .filter_map(|finding| {
+            let rule = finding["rule_id"].as_str()?;
+            rule.starts_with("paper/")
+                .then(|| format!("{rule}:{}", finding["severity"].as_str().unwrap_or("?")))
+        })
         .collect();
     (run.status.code(), rules)
 }
 
 /// Source and built venue lint count the level 5 and 6 text headings under References as
 /// entries alike: two reference paragraphs and two headings are four entries, so `max_count` 4
-/// passes and 3 reports `paper/reference-format` (a warning: exit 0 without `--strict`), on both
-/// sides.
+/// passes (exit 0) and 3 reports the `paper/reference-format` error (exit 1 with `--strict`), on
+/// both sides.
 #[test]
 fn venue_lint_counts_deep_headings_under_references_alike_for_source_and_built() {
     let prefix = "ahwp-paper-heading-count";
@@ -179,7 +183,10 @@ fn venue_lint_counts_deep_headings_under_references_alike_for_source_and_built()
     build(&template, &map, &manuscript, &output, "en");
     for (max_count, expected) in [
         (4, (Some(0), Vec::<String>::new())),
-        (3, (Some(0), vec!["paper/reference-format".to_owned()])),
+        (
+            3,
+            (Some(1), vec!["paper/reference-format:error".to_owned()]),
+        ),
     ] {
         let profile = write_profile(
             prefix,
@@ -345,4 +352,49 @@ fn source_lint_names_the_same_headings_as_paper_build() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(heading_warnings(&stderr), SAME_EXPECTED, "lint: {stderr}");
+}
+
+/// A `{#sec:...}` label and a closing `#` sequence come off in the importer's order (label at the
+/// end of the source line first, then the closing hashes), so the warning names the title the
+/// build writes, in `paper build` and in source lint.
+#[test]
+fn heading_warnings_follow_the_importer_label_and_closer_order() {
+    let prefix = "ahwp-paper-heading-closer";
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, false, |_| {});
+    let manuscript = temp_path::TempPath::new(prefix, "manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Closers\nauthors:\n  - name: Test Author\n---\n\n# Methods\n\n##### Results ### {#sec:results}\n\nBody.\n\n##### Second {#sec:two} ###\n\nBody.\n\n##### {#sec:x} ###\n\nBody.\n",
+    )
+    .unwrap();
+    let titles = ["Results", "Second {#sec:two}", "{#sec:x}"];
+    let expected: Vec<String> = titles
+        .iter()
+        .map(|title| format!("Level 5 heading \"{title}\""))
+        .collect();
+
+    let output = temp_path::TempPath::new(prefix, "built.hwp");
+    let stderr = build(&template, &map, &manuscript, &output, "en");
+    assert_eq!(heading_warnings(&stderr), expected, "build: {stderr}");
+    let written: Vec<String> = hwp5::read_document(&output)
+        .unwrap()
+        .document
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .map(|paragraph| paragraph.own_text().trim().to_owned())
+        .collect();
+    for title in titles {
+        assert!(
+            written.iter().any(|text| text == title),
+            "the build writes {title:?}: {written:?}"
+        );
+    }
+
+    let profile = write_profile(prefix, r#""caption_language": "english""#);
+    let run = lint_venue(&profile, &manuscript, None);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(heading_warnings(&stderr), expected, "lint: {stderr}");
 }

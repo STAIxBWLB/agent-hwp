@@ -2134,13 +2134,14 @@ pub fn deep_headings(markdown: &str) -> Vec<(u16, String)> {
         };
         let line = markdown[range].lines().next().unwrap_or_default().trim();
         let mut text = line.trim_start_matches('#').trim();
+        // In the importer's order: a `{#sec:...}` label at the end of the source line comes off
+        // first (only a label its own parser accepts), then the closing `#` sequence.
+        if let Some(label) = trailing_label_attribute(text, "sec") {
+            text = text[..label.start].trim_end();
+        }
         let closing = text.trim_end_matches('#');
         if closing.len() < text.len() && (closing.is_empty() || closing.ends_with(' ')) {
             text = closing.trim_end();
-        }
-        // Only a label the importer itself takes off (`{#sec:...}`) is not part of the title.
-        if let Some(label) = trailing_label_attribute(text, "sec") {
-            text = text[..label.start].trim_end();
         }
         headings.push((level, text.to_owned()));
     }
