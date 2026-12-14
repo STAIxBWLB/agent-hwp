@@ -531,6 +531,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parent_dir_maps_an_empty_parent_to_the_current_folder() {
+        assert_eq!(parent_dir(Path::new("i.yaml")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("./i.yaml")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("a/b/i.yaml")), Path::new("a/b"));
+        assert_eq!(parent_dir(Path::new("/abs/i.yaml")), Path::new("/abs"));
+        assert_eq!(parent_dir(Path::new("")), Path::new("."));
+    }
+
+    #[test]
     fn path_contract_rejects_ambient_authority() {
         for path in ["", ".", "a/../b", "../secret", "/etc/passwd"] {
             assert!(validate_relative_path(Path::new(path)).is_err(), "{path}");

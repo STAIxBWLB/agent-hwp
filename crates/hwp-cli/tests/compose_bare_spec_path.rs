@@ -80,3 +80,83 @@ fn compose_bare_spec_name_still_refuses_a_link_out_of_the_folder() {
         "{stderr}"
     );
 }
+
+fn assert_ok(run: &std::process::Output, what: &str) {
+    assert!(
+        run.status.success(),
+        "{what}: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// `<root>/work` holding `pixel.gif` and `name` (= `body`).
+fn work_folder(prefix: &str, name: &str, body: &str) -> temp_path::TempPath {
+    let root = temp_path::TempPath::new(prefix, "root");
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("pixel.gif"), GIF).unwrap();
+    std::fs::write(work.join(name), body).unwrap();
+    root
+}
+
+/// `ahwp template t.yaml --data d.json` from the template's folder: the compose document's relative
+/// image resolves against that folder.
+#[test]
+fn template_bare_name_resolves_relative_image() {
+    let template = "version: \"1.0\"\nvariables: {}\nsource:\n  mode: compose\n  document:\n    version: \"1.0\"\n    sections:\n      - blocks:\n          - type: image\n            path: pixel.gif\n            width_mm: 20\n";
+    let root = work_folder("ahwp-837-template", "t.yaml", template);
+    let work = root.join("work");
+    std::fs::write(
+        work.join("d.json"),
+        "{\"version\": \"1.0\", \"values\": {}}",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(&work)
+        .args(["template", "t.yaml", "--data", "d.json", "-o", "out.hwpx"])
+        .output()
+        .unwrap();
+    assert_ok(&run, "template t.yaml");
+    assert!(work.join("out.hwpx").is_file());
+}
+
+/// One MCP `tools/call` over stdio with no `--root` (the default), from `work`.
+fn mcp_call(work: &std::path::Path, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+    use std::io::{BufRead, Write};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(work)
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}
+    });
+    writeln!(child.stdin.as_mut().unwrap(), "{request}").unwrap();
+    drop(child.stdin.take());
+    let mut response = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut response)
+        .unwrap();
+    child.wait().unwrap();
+    serde_json::from_str(&response).unwrap()
+}
+
+/// MCP `hwp_compose` with a bare `spec_path` and no roots: the raw path reaches the base folder.
+#[test]
+fn mcp_compose_bare_spec_path_resolves_relative_image() {
+    let root = work_folder("ahwp-837-mcp-compose", "i.yaml", &spec("pixel.gif"));
+    let work = root.join("work");
+    let response = mcp_call(
+        &work,
+        "hwp_compose",
+        serde_json::json!({"spec_path": "i.yaml", "output": "out.hwpx"}),
+    );
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert!(work.join("out.hwpx").is_file());
+}
