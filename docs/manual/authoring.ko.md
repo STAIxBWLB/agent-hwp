@@ -191,9 +191,11 @@ ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.m
 `ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
 확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증과 쪽수는 두 형식에 모두 적용된다.
 대체 글꼴 경고는 `.hwp`에서만 나온다: HWP 작성기가 계산하는 줄 배치에서 나오는데 HWPX 작성기는 줄 배치를 하지 않는다.
-HWPX 양식의 미리보기 그림(`Preview/PrvImage.png`)은 원고가 아니라 양식을 보여 주므로 결과물에 넣지 않는다.
+HWPX 양식의 미리보기 그림(`Preview/PrvImage.*`와 그 매니페스트 항목)은 원고가 아니라 양식을 보여 주므로 결과물에 넣지 않는다.
 `.hwp`는 보존 손실이 있으면 거부한다. `.hwpx`는 HWP 5.0에서 HWPX로 저장할 때의 `ahwp edit` 규칙을 따른다:
-HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 한글로 저장한 양식에서는
+HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 거부할 때는 다음 단계를 알려 준다:
+한글에서 양식의 해당 개체를 제거해 저장한 뒤 `ahwp paper inspect`를 다시 실행하고 다시 빌드하거나, HWP 양식이면
+`-o <이름>.hwp`로 빌드한다. 한글로 저장한 양식에서는
 HWPX가 시각을 초 단위로 저장하므로 거의 항상 `metadata_value_removed` 경고가 나온다.
 
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형

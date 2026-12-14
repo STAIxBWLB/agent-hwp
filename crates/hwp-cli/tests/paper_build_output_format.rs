@@ -382,3 +382,188 @@ fn paper_build_hwpx_does_not_publish_the_template_thumbnail() {
         }
     }
 }
+
+/// A paper template with one trailing paragraph the build keeps (a style no role uses),
+/// changed by `edit`.
+fn template_with_trailing_note(
+    prefix: &str,
+    hwpx_template: bool,
+    edit: impl FnOnce(&mut Paragraph),
+) -> (temp_path::TempPath, temp_path::TempPath) {
+    paper_template::paper_build_reference_template(prefix, 1, false, hwpx_template, |document| {
+        let style = u16::try_from(document.header.styles.len()).unwrap();
+        let mut base = document.sections[0].paragraphs.last().unwrap().clone();
+        document.header.styles.push(hwp_model::Style {
+            name: "Template note".into(),
+            para_shape: base.para_shape,
+            char_shape: base.char_shape_runs[0].1,
+            ..Default::default()
+        });
+        base.style = hwp_model::StyleId(style);
+        paper_template::set_paper_test_paragraph_text(&mut base, "TEMPLATE_NOTE");
+        edit(&mut base);
+        document.sections[0].paragraphs.push(base);
+    })
+}
+
+fn build_minimal(template: &Path, map: &Path, prefix: &str, output: &Path) -> std::process::Output {
+    let assets = temp_path::TempPath::new(prefix, "assets-min");
+    std::fs::create_dir_all(&assets).unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Minimal\nauthors:\n  - name: Test Author\n---\n\nBody.\n",
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(template)
+        .arg("--map")
+        .arg(map)
+        .arg("--from")
+        .arg(&manuscript)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+/// A `.hwpx` build refused for a code the shared refusal has no remedy for (an opaque control)
+/// still names the next step, and offers `.hwp` only for an HWP template.
+#[test]
+fn paper_build_hwpx_refusal_names_the_next_step() {
+    let prefix = "ahwp-paper-format-next-step";
+    let (template, map) = template_with_trailing_note(prefix, false, |paragraph| {
+        // The cloned paragraph may carry section controls; keep only the opaque one.
+        paragraph.controls.clear();
+        paragraph
+            .chars
+            .retain(|ch| !matches!(ch, hwp_model::HwpChar::ExtCtrl { .. }));
+        let control_index = 0;
+        paragraph
+            .controls
+            .push(hwp_model::Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"zzzz",
+                // A non-empty payload, so the HWP writer keeps the control in the template.
+                data: vec![0; 4],
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        paragraph.chars.insert(
+            0,
+            hwp_model::HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"zzzz",
+                payload: vec![0; 12],
+                ctrl_index: Some(control_index),
+            },
+        );
+    });
+    let hwpx = temp_path::TempPath::new(prefix, "built.hwpx");
+    let run = build_minimal(&template, &map, prefix, &hwpx);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(!hwpx.exists(), "no file may be left");
+    assert!(stderr.contains("opaque_control"), "{stderr}");
+    assert!(
+        stderr.contains("해결:")
+            && stderr.contains("-o <이름>.hwp")
+            && stderr.contains("ahwp paper inspect"),
+        "the refusal must name the next step: {stderr}"
+    );
+}
+
+/// Every thumbnail slot of an HWPX template stays out of the build: a `Preview/PrvImage.bmp`
+/// entry and its `content.hpf` manifest item (the writer emits neither, so the test adds both).
+#[test]
+fn paper_build_hwpx_drops_every_template_preview_slot() {
+    let prefix = "ahwp-paper-format-preview-slots";
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, true, |_| {});
+    let original = std::fs::read(&*template).unwrap();
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(&original)).unwrap();
+    let mut rewritten = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+        if name == "Contents/content.hpf" {
+            let text = String::from_utf8(data).unwrap();
+            let item =
+                "<opf:item id=\"prvbmp\" href=\"Preview/PrvImage.bmp\" media-type=\"image/bmp\"/>";
+            assert!(text.contains("</opf:manifest>"), "{text}");
+            data = text
+                .replacen("</opf:manifest>", &format!("{item}</opf:manifest>"), 1)
+                .into_bytes();
+        }
+        let method = if name == "mimetype" {
+            zip::CompressionMethod::Stored
+        } else {
+            zip::CompressionMethod::Deflated
+        };
+        rewritten
+            .start_file(
+                name.as_str(),
+                zip::write::SimpleFileOptions::default().compression_method(method),
+            )
+            .unwrap();
+        std::io::Write::write_all(&mut rewritten, &data).unwrap();
+    }
+    rewritten
+        .start_file(
+            "Preview/PrvImage.bmp",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    std::io::Write::write_all(&mut rewritten, b"BM_TEMPLATE_PREVIEW_SLOT").unwrap();
+    let rewritten = rewritten.finish().unwrap().into_inner();
+    // The map pins the template by its SHA-256; re-pin it to the rewritten package.
+    let hex = |bytes: &[u8]| hwp_cli::template_spec::sha256_hex(bytes);
+    let map_text = std::fs::read_to_string(&*map).unwrap();
+    assert!(map_text.contains(&hex(&original)), "{map_text}");
+    std::fs::write(&*map, map_text.replace(&hex(&original), &hex(&rewritten))).unwrap();
+    std::fs::write(&*template, rewritten).unwrap();
+    let read_back = read_hwpx(&template);
+    assert!(
+        read_back
+            .hwpx_extra_entries
+            .iter()
+            .any(|(name, _)| name == "Preview/PrvImage.bmp")
+            && read_back
+                .hwpx_opf_extra_items
+                .iter()
+                .any(|(_, href, _)| href == "Preview/PrvImage.bmp"),
+        "the rewritten template must carry the .bmp slot and its manifest item"
+    );
+
+    let output = temp_path::TempPath::new(prefix, "built.hwpx");
+    assert_success(
+        &build_minimal(&template, &map, prefix, &output),
+        "build .hwpx from a template with preview slots",
+    );
+    let bytes = std::fs::read(&*output).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        assert!(
+            !name.starts_with("Preview/PrvImage"),
+            "{name} was published"
+        );
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut data).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&data).contains("PrvImage"),
+            "{name} still names a template preview slot"
+        );
+    }
+}
