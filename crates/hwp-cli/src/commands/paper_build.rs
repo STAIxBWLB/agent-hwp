@@ -1126,16 +1126,27 @@ fn column_width_at(map: &PaperMap, section: usize, paragraph: usize) -> Option<i
     (width > 0).then_some(width)
 }
 
-/// Sizes generated pictures to `width` and fits generated tables to it (#867). A table wider
-/// than `width` is narrowed (see [`fit_table_to_width`]); the pictures in its cells then take
-/// the new cell widths. A nested table is fitted to its cell only when the table holding it was
-/// narrowed (`fit_tables`), so a table that already fits keeps its nested tables as they are.
-/// Pictures are sized at every depth, as before.
+/// Sizes generated pictures to `width` and fits generated tables to `table_width` (#867). A
+/// table wider than `table_width` is narrowed (see [`fit_table_to_width`]); the pictures in its
+/// cells then take the new cell widths. A nested table is fitted to the inside of its cell, the
+/// new cell width less the cell's left and right margins (`Table::cell_margins`), and only when
+/// the table holding it was narrowed: a table that already fits keeps its nested tables as they
+/// are, and so does a cell with no positive inner width. Pictures are
+/// sized at every depth, as before. `fit_tables` false sizes pictures only.
 fn size_pictures(
     paragraph: &mut Paragraph,
     width: i32,
     format: PaperOutputFormat,
     fit_tables: bool,
+) {
+    size_pictures_in(paragraph, width, format, fit_tables.then_some(width));
+}
+
+fn size_pictures_in(
+    paragraph: &mut Paragraph,
+    width: i32,
+    format: PaperOutputFormat,
+    table_width: Option<i32>,
 ) {
     for control in &mut paragraph.controls {
         match control {
@@ -1146,11 +1157,24 @@ fn size_pictures(
                 picture.height = HwpUnit(height.clamp(1, i64::from(i32::MAX)) as i32);
             }
             Control::Table(table) => {
-                let fitted = fit_tables && fit_generated_table(table, width, format);
-                for cell in &mut table.cells {
+                let fitted = table_width
+                    .is_some_and(|table_width| fit_generated_table(table, table_width, format));
+                let inner_widths: Vec<Option<i32>> = table
+                    .cells
+                    .iter()
+                    .map(|cell| {
+                        let margins = table.cell_margins(cell);
+                        let inner =
+                            i64::from(cell.width.0) - i64::from(margins[0]) - i64::from(margins[1]);
+                        i32::try_from(inner)
+                            .ok()
+                            .filter(|&inner| fitted && inner > 0)
+                    })
+                    .collect();
+                for (cell, inner) in table.cells.iter_mut().zip(inner_widths) {
                     let cell_width = cell.width.0.clamp(1, width);
                     for paragraph in &mut cell.paragraphs {
-                        size_pictures(paragraph, cell_width, format, fitted);
+                        size_pictures_in(paragraph, cell_width, format, inner);
                     }
                 }
             }
@@ -2152,8 +2176,67 @@ mod tests {
         assert_eq!(row_sums(&table), vec![20_000; 2]);
     }
 
+    /// An explicit cell margin other than the 510 default: the nested table fits the inside of
+    /// its cell by that cell's own left and right margins.
     #[test]
-    fn size_pictures_fits_a_nested_table_to_its_cell() {
+    fn size_pictures_fits_a_nested_table_inside_a_cell_with_explicit_margins() {
+        let mut document = hwp_convert::from_markdown(
+            "<table>\n<tr><td>outer<table><tr><td>in_a</td><td>in_b</td></tr></table></td><td>right</td></tr>\n</table>\n",
+        );
+        let paragraph = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .find(|paragraph| {
+                paragraph
+                    .controls
+                    .iter()
+                    .any(|control| matches!(control, hwp_model::Control::Table(_)))
+            })
+            .unwrap();
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Table(outer) = control {
+                for cell in &mut outer.cells {
+                    cell.margins = [300, 900, 141, 141];
+                }
+            }
+        }
+        size_pictures(paragraph, 20_000, PaperOutputFormat::Hwp, true);
+        let outer = paragraph
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        let (cell, nested) = outer
+            .cells
+            .iter()
+            .find_map(|cell| {
+                cell.paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|control| match control {
+                        hwp_model::Control::Table(table) => Some((cell, table)),
+                        _ => None,
+                    })
+            })
+            .unwrap();
+        let inner = cell.width.0 - 300 - 900;
+        assert_eq!(
+            row_sums(nested),
+            vec![inner; usize::from(nested.rows)],
+            "the nested table fits inside its cell (margins 300 and 900)"
+        );
+        assert_eq!(
+            nested.placement.as_ref().map(|placement| placement.width),
+            Some(inner),
+            "nested object width"
+        );
+    }
+
+    #[test]
+    fn size_pictures_fits_a_nested_table_inside_its_cell() {
         let mut document = hwp_convert::from_markdown(
             "<table>\n<tr><td>outer<table><tr><td>in_a</td><td>in_b</td></tr></table></td><td>right</td></tr>\n</table>\n",
         );
@@ -2217,7 +2300,9 @@ mod tests {
             before > cell.width.0,
             "the nested table must start wider than its cell"
         );
-        assert_eq!(nested_total, cell.width.0);
+        let margins = outer.cell_margins(cell);
+        let inner = cell.width.0 - i32::from(margins[0]) - i32::from(margins[1]);
+        assert_eq!(nested_total, inner, "the nested table fits inside its cell");
         assert_eq!(
             row_sums(nested),
             vec![nested_total; usize::from(nested.rows)]

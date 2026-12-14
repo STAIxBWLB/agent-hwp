@@ -461,3 +461,35 @@ fn paper_build_keeps_every_fitted_column_positive_and_rows_exact() {
         );
     }
 }
+
+/// A table nested in a narrowed table fits the inside of its cell: the new cell width less the
+/// cell's left and right margins (`Table::cell_margins`), read back in both formats. Its object
+/// width and every row equal that inner width, so it does not cross the cell border.
+#[test]
+fn paper_build_fits_a_nested_table_inside_its_cell() {
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-nested-inner", MANUSCRIPT, extension);
+        let tables = top_level_tables(&written);
+        let outer = table_with(&tables, "NESTED_OUTER");
+        let (cell, nested) = outer
+            .cells
+            .iter()
+            .find_map(|cell| {
+                cell.paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.controls)
+                    .find_map(|control| match control {
+                        Control::Table(table) => Some((cell, table)),
+                        _ => None,
+                    })
+            })
+            .unwrap_or_else(|| panic!("{extension}: no nested table"));
+        let margins = outer.cell_margins(cell);
+        let inner = i64::from(cell.width.0) - i64::from(margins[0]) - i64::from(margins[1]);
+        assert_eq!(
+            (row_widths(nested), object_geometry(nested).1),
+            (vec![inner; usize::from(nested.rows)], inner),
+            "{extension}: nested rows and object width against the cell's inner width"
+        );
+    }
+}

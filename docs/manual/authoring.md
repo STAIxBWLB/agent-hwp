@@ -235,15 +235,15 @@ or, from an HWP template only, build with `-o <name>.hwp`. One such warning appe
 for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
 timestamps in whole seconds.
 
-Images in the body are sized to the template column. A table wider than the column (Markdown
-tables are made at the 42520 HWPUNIT default body width) is narrowed to exactly the column width,
-in proportion to its column widths: every row adds up to the column width, merged cells keep the
-sum of the columns they span, nested tables fit their cell, and pictures in cells take the new
-cell width. A narrowed table has no left or right outer margin, so it starts at the column's left
-edge and ends at its right edge. A table that already fits, the tables nested in it, and the
-template's own tables are unchanged. Row heights stay minimums, so narrower cells wrap more text and
-Hangul makes the rows taller. Columns of unequal width are not read from the template, so in such
-a layout tables are not narrowed.
+Images in the body are sized to the template column. A table wider than the column (Markdown tables
+are made at the 42520 HWPUNIT default body width) is narrowed to exactly the column width, in
+proportion to its column widths: every row adds up to the column width, merged cells keep the sum of
+the columns they span, nested tables fit the inside of their cell (the cell width less its left and
+right margins), and pictures in cells take the new cell width. A narrowed table has no left or right
+outer margin, so it starts at the column's left edge and ends at its right edge. A table that
+already fits, the tables nested in it, and the template's own tables are unchanged. Row heights stay
+minimums, so narrower cells wrap more text and Hangul makes the rows taller. Columns of unequal
+width are not read from the template, so in such a layout tables are not narrowed.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and
