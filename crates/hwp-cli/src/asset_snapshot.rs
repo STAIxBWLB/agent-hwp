@@ -11,6 +11,18 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
+/// The folder a path given on the command line lives in: its parent, or the current folder
+/// (`.`) for a bare file name such as `spec.yaml`, whose parent is the empty path (#837).
+/// `Path::parent` returns `Some("")` there, and the empty path cannot be canonicalized, so every
+/// relative asset of a bare-named spec was refused as `asset_snapshot_base_unavailable`. This only
+/// names the base folder; containment below it is checked exactly as before.
+pub fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetSnapshot {
     pub data: Vec<u8>,

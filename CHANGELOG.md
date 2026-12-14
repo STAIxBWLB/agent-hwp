@@ -37,6 +37,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as
+  `ahwp compose ./spec.yaml` does (#837). A bare file name has an empty parent path, which could
+  not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
+  `template`, `corpus`, certification and the MCP compose and template tools take the same
+  folder rule; asset containment is unchanged.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id
