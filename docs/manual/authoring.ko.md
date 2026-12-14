@@ -138,6 +138,12 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
 
+**표 배치와 쪽 나눔.** `--table-placement` 없이 Markdown, HTML 또는 `edit --add-table`로 만든 표는 형식마다
+다르게 쓴다. `.hwp`에서는 글자처럼 취급하지 않는 표로, 쪽 경계에서 셀 단위로 나누고 제목 줄을 반복하도록 써서
+긴 표가 다음 쪽으로 이어진다. `.hwpx`에서는 글자처럼 취급하는 표로 써서 나뉘지 않는다. `.hwpx`에서 나뉘는 표가
+필요하면 `--table-placement floating`을 지정한다. 머리글 행은 제목 셀로 표시되지 않으므로 두 형식 모두 다음
+쪽에서 반복되지 않는다.
+
 ## 보고서 블록: 목차와 절 띠
 
 둘 다 선택 기능이며 지정하지 않으면 출력이 바뀌지 않는다. `ahwp new`의 markdown 입력과

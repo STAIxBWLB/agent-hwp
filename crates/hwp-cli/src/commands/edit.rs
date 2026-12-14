@@ -5878,6 +5878,11 @@ fn canonical_document(
                         // nonempty tails, including unmodeled region data, remain byte-compared.
                         table.table_tail = vec![0, 0];
                     }
+                    if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // emit_table writes page break CELL and repeat header for a table whose
+                        // placement it synthesizes (#868), and the reader returns that value.
+                        table.attr = hwp5::write::written_table_attr(table);
+                    }
                     if matches!(target, Some(SemanticTarget::Hwp))
                         && table.common_data.is_empty()
                         && table.placement.is_some()
@@ -7551,6 +7556,49 @@ mod tests {
             semantic_signature_for(&hwpx_source, Some(SemanticTarget::Hwp)),
             semantic_signature_for(&actual, Some(SemanticTarget::Hwp)),
             "the same explicit HWPX definitions have no compiler-default provenance and must remain compared"
+        );
+    }
+
+    #[test]
+    fn hwp_projection_takes_the_written_table_page_break_attribute() {
+        // #868: the HWP writer stores page break CELL and repeat header (6) for a table whose
+        // placement it synthesizes, while the model keeps 0, and the reader returns 6. The HWP
+        // projection must give the written value, for top-level and nested tables, so the
+        // expected side matches the re-read side.
+        fn tables_mut(paragraphs: &mut [hwp_model::Paragraph], attr: u32) {
+            for paragraph in paragraphs {
+                for control in &mut paragraph.controls {
+                    if let hwp_model::Control::Table(table) = control {
+                        table.attr = attr;
+                        for cell in &mut table.cells {
+                            tables_mut(&mut cell.paragraphs, attr);
+                        }
+                    }
+                }
+            }
+        }
+        let model = hwp_convert::from_html(
+            "<table><tr><th>Item</th><th>Value</th></tr><tr><td>a</td><td><table><tr><td>inner</td></tr></table></td></tr></table>",
+        )
+        .unwrap();
+        let mut written = model.clone();
+        tables_mut(&mut written.sections[0].paragraphs, 6);
+        assert_eq!(
+            semantic_signature_for(&model, Some(SemanticTarget::Hwp)),
+            semantic_signature_for(&written, Some(SemanticTarget::Hwp)),
+            "model 0 and written 6 must project to the same HWP signature"
+        );
+        // A different stored attribute is still compared.
+        let mut other = model.clone();
+        tables_mut(&mut other.sections[0].paragraphs, 1);
+        assert_ne!(
+            semantic_signature_for(&model, Some(SemanticTarget::Hwp)),
+            semantic_signature_for(&other, Some(SemanticTarget::Hwp)),
+        );
+        // HWPX keeps its own projection (6 for a synthesized table) untouched by this rule.
+        assert_eq!(
+            semantic_signature_for(&model, Some(SemanticTarget::Hwpx)),
+            semantic_signature_for(&written, Some(SemanticTarget::Hwpx)),
         );
     }
 
