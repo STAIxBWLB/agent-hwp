@@ -718,7 +718,7 @@ impl EditReportV1<'_> {
 ///   second precision), so refusing on it would refuse every such edit. Two accounting events
 ///   still refuse because their contracts predate this rule: dropped PARA_RANGE_TAG records
 ///   (#529) and font typeInfo with no native mapping.
-fn refusing_cross_format_events(
+pub(crate) fn refusing_cross_format_events(
     writer_own: &hwp_model::PreservationReport,
     all: &hwp_model::PreservationReport,
 ) -> hwp_model::PreservationReport {

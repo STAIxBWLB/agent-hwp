@@ -690,7 +690,7 @@ ahwp paper inspect journal.hwp -o map.json
 | `--from` | `<md>` |  | YAML 머리말이 있는 마크다운 원고 |
 | `--math` | `latex` \| `hwp` |  | 원고 수식 문법 (미지정 시 달러 구분 텍스트 유지; 지정값: latex 또는 hwp) [가능한 값: latex, hwp] |
 | `--root` | `<dir>` |  | 이미지 참조를 허용할 디렉터리 (반복 가능; 이 밖의 이미지는 거부) |
-| `-o, --output` | `<out>` |  | 작성한 원고 저장 |
+| `-o, --output` | `<out>` |  | 작성한 원고 저장: .hwp는 HWP 5.0, .hwpx는 HWPX로 작성 (다른 확장자는 거부) |
 | `--variant` | `review` \| `final` | `final` | 심사용 또는 최종 원고 선택 [가능한 값: review, final] [기본값: final] |
 | `--bib` | `<bib>` |  | 인용을 확인하고 참고문헌을 작성할 BibTeX 또는 CSL-JSON 파일 |
 | `--report` |  |  | paper-build-report-v1 JSON을 표준 출력에 표시 |
@@ -699,6 +699,7 @@ ahwp paper inspect journal.hwp -o map.json
 
 ```sh
 ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
+ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwpx
 ```
 
 ## `ahwp paper anonymize`

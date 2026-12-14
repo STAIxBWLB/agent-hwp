@@ -46,7 +46,7 @@ pub fn run(
         .map(Ok)
         .unwrap_or_else(|| template_spec::infer_input_format(data_path))
         .map_err(template_error)?;
-    let base_dir = template_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_dir = hwp_cli::asset_snapshot::parent_dir(template_path);
     let sources = [template_path.to_path_buf(), data_path.to_path_buf()];
     let report = execute_text(
         &template_input,

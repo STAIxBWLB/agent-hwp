@@ -112,8 +112,8 @@ Markdown과 빌드 문서는 참고문헌에 같은 문단 순회를 사용한�
 역할을 읽는다: 문단 스타일이 역할의 스타일이면 그 역할이다. 작성한 References 제목 아래의 Body/BodyFirst 문단과
 ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 문단을 모두 검사한다. Reference 스타일이 아닌
 문단은 비어 있어도 범위를 닫으며, Reference 스타일을 유지한 빈 문단은 범위 안에 있지만 항목으로 세지 않는다.
-범위 밖의 같은 스타일 문단은 항목이 아니다. References 아래 Markdown H5/H6 제목은 `paper build`에서 본문 텍스트로
-출력되므로 항목으로 센다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
+범위 밖의 같은 스타일 문단은 항목이 아니다. References 아래 Markdown H5/H6 텍스트 제목은 `paper build`에서 본문 텍스트로
+출력되므로 원고와 빌드한 문서 모두에서 항목으로 센다. 원고 검사는 이런 제목마다 `paper build`와 같은 경고도 출력한다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
 예시 참고문헌 목록을 제거한다. 안전한 범위를 찾지 못하면 목록을 유지하고 경고한다. 이전 빌드 문서에는 예시 항목이
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
@@ -188,10 +188,23 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 지원하는 Markdown 부분 문법은 그림, 표, 수식과 라벨이 붙은 제목에 빌드 시점 번호를 부여한 뒤
 `@fig:`, `@tbl:`, `@eq:`, `@sec:` 참조를 표시할 번호 텍스트로 바꾼다.
 섹션 참조는 paper template의 제목 번호 형식을 따르며, 제목에 번호가 없으면 제목 텍스트를 쓴다.
+제목은 1~4단계(`#`~`####`)가 Heading1~Heading4 역할에 대응한다. 5단계나 6단계 제목은 본문 텍스트로 쓰며,
+제목 텍스트와 단계를 밝힌 경고를 출력한다.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
+
+`-o`의 확장자(대소문자 무관)가 작성 형식을 정한다. `.hwp`는 HWP 5.0을, `.hwpx`는
+`ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
+확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증과 쪽수는 두 형식에 모두 적용된다.
+대체 글꼴 경고는 `.hwp`에서만 나온다: HWP 작성기가 계산하는 줄 배치에서 나오는데 HWPX 작성기는 줄 배치를 하지 않는다.
+HWPX 양식의 미리보기 그림(`Preview/PrvImage.*`와 그 매니페스트 항목)은 원고가 아니라 양식을 보여 주므로 결과물에 넣지 않는다.
+`.hwp`는 보존 손실이 있으면 거부한다. `.hwpx`는 HWP 5.0에서 HWPX로 저장할 때의 `ahwp edit` 규칙을 따른다:
+HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 거부할 때는 다음 단계를 알려 준다:
+한글에서 양식의 해당 개체를 제거해 저장한 뒤 `ahwp paper inspect`를 다시 실행하고 다시 빌드하거나, HWP 양식이면
+`-o <이름>.hwp`로 빌드한다. 한글로 저장한 양식에서는
+HWPX가 시각을 초 단위로 저장하므로 거의 항상 `metadata_value_removed` 경고가 나온다.
 
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
 `@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`

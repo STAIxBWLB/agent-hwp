@@ -71,7 +71,41 @@ struct MathConversionReport {
     inline: bool,
 }
 
+/// The container `paper build` writes, chosen by the `-o` extension (#815).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperOutputFormat {
+    /// `.hwp`: HWP 5.0, as before.
+    Hwp,
+    /// `.hwpx`: HWPX, through the writer `ahwp convert` uses.
+    Hwpx,
+}
+
+/// The output format for `-o`, by its extension in any letter case. Any other extension, or
+/// none, is refused before anything is read or written.
+fn paper_output_format(output: &Path, language: Lang) -> anyhow::Result<PaperOutputFormat> {
+    match output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("hwp") => Ok(PaperOutputFormat::Hwp),
+        Some("hwpx") => Ok(PaperOutputFormat::Hwpx),
+        _ => anyhow::bail!(match language {
+            Lang::En => format!(
+                "paper build writes HWP 5.0 or HWPX, chosen by the output extension: {}. Use -o <name>.hwp or -o <name>.hwpx",
+                output.display()
+            ),
+            Lang::Ko => format!(
+                "paper build는 출력 확장자에 따라 HWP 5.0 또는 HWPX를 씁니다: {}. -o <이름>.hwp 또는 -o <이름>.hwpx로 지정하세요",
+                output.display()
+            ),
+        }),
+    }
+}
+
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
+    let output_format = paper_output_format(request.output, policy.language())?;
     let image_roots = canonicalize_image_roots(&request.image_roots)?;
     let mut input_paths = vec![request.template, request.map, request.manuscript];
     if let Some(bibliography) = request.bibliography {
@@ -271,6 +305,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         }
 
+        for (level, text) in hwp_convert::from_markdown::deep_headings(markdown) {
+            policy.warning(
+                ReportLabel::DocumentWrite,
+                &unsupported_heading_warning(level, &text, policy.language()),
+            );
+        }
         let roles = body_roles(&fragment, &map, &equation_number_paragraphs);
         let actual = hwp_cli::paper_map::inspect(&template, digest.to_owned());
         let column_width = column_width_at(&actual, body_range.section, body_range.start);
@@ -282,6 +322,19 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         )
         .map_err(anyhow::Error::msg)?;
         let mut built = imported_body.document;
+        // The template's HWPX thumbnail (`Preview/PrvImage.png`) shows the template, not the
+        // manuscript; publishing it would show the wrong document. Drop it here, not in the
+        // shared writer, so `convert` and `edit` keep a source's thumbnail.
+        built.hwpx_preview_image = None;
+        // Other preview slots a Hangul-saved HWPX may carry (`Preview/PrvImage.bmp`, ...) and
+        // their manifest items are the template's too; keeping only the item would leave it
+        // pointing at a missing entry.
+        built
+            .hwpx_extra_entries
+            .retain(|(name, _)| !name.starts_with("Preview/PrvImage"));
+        built
+            .hwpx_opf_extra_items
+            .retain(|(_, href, _)| !href.starts_with("Preview/PrvImage"));
         let imported = imported_body.paragraph_count;
         let mut report = Report {
             contract: "paper-build-report-v1",
@@ -474,24 +527,52 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             })
             .filter(|names| !names.is_empty());
 
-        output::write_validated(
+        let reported_losses = output::write_validated(
             request.output,
             None,
             |staged| {
-                let write = if template.meta.source_format == "hwp5" {
-                    convert::write_hwp_preserving_source(
-                        snapshot, &template, &built, staged, true, true,
-                    )?
-                } else {
-                    convert::write_hwp(&built, staged, true)?
+                let (write, refusing) = match output_format {
+                    PaperOutputFormat::Hwp => {
+                        let write = if template.meta.source_format == "hwp5" {
+                            convert::write_hwp_preserving_source(
+                                snapshot, &template, &built, staged, true, true,
+                            )?
+                        } else {
+                            convert::write_hwp(&built, staged, true)?
+                        };
+                        let refusing = write.preservation.clone();
+                        (write, refusing)
+                    }
+                    PaperOutputFormat::Hwpx => {
+                        // The #583 rule: refuse on what the HWPX writer itself reported (and
+                        // the two accounting codes that predate it); report the rest, such as
+                        // the HWP 5.0 to HWPX timestamp precision loss, as `edit` does.
+                        let (write, writer_own) = convert::write_hwpx_converted(&built, staged)?;
+                        let refusing = crate::commands::edit::refusing_cross_format_events(
+                            &writer_own,
+                            &write.preservation,
+                        );
+                        (write, refusing)
+                    }
                 };
                 for warning in &write.warnings {
                     policy.warning(ReportLabel::DocumentWrite, warning);
                 }
-                crate::commands::reject_preservation_loss("paper build", &write.preservation)?;
-                Ok(())
+                let refused = crate::commands::reject_preservation_loss("paper build", &refusing);
+                if output_format == PaperOutputFormat::Hwpx {
+                    refused.map_err(|error| {
+                        hwpx_refusal_next_step(
+                            error,
+                            &refusing,
+                            template.meta.source_format == "hwp5",
+                        )
+                    })?;
+                } else {
+                    refused?;
+                }
+                Ok(write.preservation)
             },
-            |staged, ()| {
+            |staged, _| {
                 let check = validate::validate_json(staged);
                 anyhow::ensure!(
                     check["valid"] == true,
@@ -502,6 +583,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                 Ok(())
             },
         )?;
+        crate::commands::preservation::print_report(&reported_losses, policy);
         Ok(report)
     })?;
     if request.report {
@@ -967,6 +1049,17 @@ fn validate_role_styles(
         }
     }
     Ok(())
+}
+
+pub(crate) fn unsupported_heading_warning(level: u16, text: &str, language: Lang) -> String {
+    match language {
+        Lang::En => format!(
+            "Level {level} heading \"{text}\" is written as body text; paper build supports heading levels 1 to 4"
+        ),
+        Lang::Ko => format!(
+            "{level}단계 제목 \"{text}\"은(는) 본문 텍스트로 작성합니다. paper build는 1~4단계 제목만 지원합니다"
+        ),
+    }
 }
 
 fn body_roles(
@@ -1629,9 +1722,38 @@ fn front_values(
     values
 }
 
+/// The next step for a refused `.hwpx` build (#815). The shared refusal names a remedy only for
+/// a few codes; for any other code it printed only the code and a count. `.hwp` is offered only
+/// for an HWP template: from an HWPX template the `.hwp` branch refuses any loss as well.
+fn hwpx_refusal_next_step(
+    error: anyhow::Error,
+    refusing: &hwp_model::PreservationReport,
+    hwp_template: bool,
+) -> anyhow::Error {
+    use hwp_model::PreservationCode as Code;
+    let has_remedy = |code: &Code| {
+        matches!(
+            code,
+            Code::ParagraphRangeTagUnrepresentable
+                | Code::FontTypeInfoUnrepresentable
+                | Code::TextWrapUnrepresentable
+                | Code::LegacyContentOmitted
+        )
+    };
+    if refusing.events.iter().all(|event| has_remedy(&event.code)) {
+        return error;
+    }
+    let step = if hwp_template {
+        "\n해결: -o <이름>.hwp로 빌드하거나, 한글에서 양식의 해당 개체를 제거해 저장한 뒤 ahwp paper inspect를 다시 실행하고 다시 빌드하세요."
+    } else {
+        "\n해결: 한글에서 양식의 해당 개체를 제거해 저장한 뒤 ahwp paper inspect를 다시 실행하고 다시 빌드하세요."
+    };
+    anyhow::anyhow!("{error}{step}")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{body_roles, ensure_right_tab_stop};
+    use super::{body_roles, ensure_right_tab_stop, hwpx_refusal_next_step};
     use hwp_cli::paper_map::PaperRole;
     use hwp_model::{DocHeader, TabDef, TabItem};
 
@@ -1708,5 +1830,39 @@ mod tests {
             1,
             "inline equations keep their surrounding body role"
         );
+    }
+
+    fn refusal(code: hwp_model::PreservationCode) -> (hwp_model::PreservationReport, String) {
+        let mut report = hwp_model::PreservationReport::new();
+        report.record(hwp_model::PreservationEvent::new(
+            code,
+            hwp_model::PreservationResourceKind::Control,
+            hwp_model::PreservationDisposition::Unrepresentable,
+            1,
+        ));
+        let error = crate::commands::reject_preservation_loss("paper build", &report)
+            .unwrap_err()
+            .to_string();
+        (report, error)
+    }
+
+    #[test]
+    fn hwpx_refusal_next_step_offers_hwp_only_for_an_hwp_template() {
+        use hwp_model::PreservationCode as Code;
+        let (report, error) = refusal(Code::GsoShapeUnrepresentable);
+        let from_hwp =
+            hwpx_refusal_next_step(anyhow::anyhow!(error.clone()), &report, true).to_string();
+        assert!(from_hwp.contains("-o <이름>.hwp"), "{from_hwp}");
+        assert!(from_hwp.contains("ahwp paper inspect"), "{from_hwp}");
+        let from_hwpx = hwpx_refusal_next_step(anyhow::anyhow!(error), &report, false).to_string();
+        assert!(!from_hwpx.contains(".hwp로"), "{from_hwpx}");
+        assert!(from_hwpx.contains("ahwp paper inspect"), "{from_hwpx}");
+
+        // A code the shared refusal already has a remedy for keeps that one remedy only.
+        let (report, error) = refusal(Code::ParagraphRangeTagUnrepresentable);
+        let kept =
+            hwpx_refusal_next_step(anyhow::anyhow!(error.clone()), &report, true).to_string();
+        assert_eq!(kept, error);
+        assert_eq!(kept.matches("해결:").count(), 1, "{kept}");
     }
 }

@@ -2474,10 +2474,7 @@ fn tool_compose(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, Str
                     .map(Ok)
                     .unwrap_or_else(|| hwp_cli::document_spec::infer_input_format(&path))
                     .map_err(|error| error.to_string())?;
-                let base_dir = path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_path_buf();
+                let base_dir = hwp_cli::asset_snapshot::parent_dir(&path).to_path_buf();
                 (input, format, base_dir, Some(path))
             }
         };
@@ -2555,10 +2552,7 @@ fn tool_template(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, St
                     .map(Ok)
                     .unwrap_or_else(|| hwp_cli::template_spec::infer_input_format(&path))
                     .map_err(|error| error.to_string())?;
-                let base = path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_path_buf();
+                let base = hwp_cli::asset_snapshot::parent_dir(&path).to_path_buf();
                 source_paths.push(path);
                 (input, format, base)
             }
