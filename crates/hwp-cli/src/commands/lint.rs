@@ -242,6 +242,16 @@ fn run_internal(
         let venue = read_venue_profile(venue_path)?;
         let material = match source {
             VenueSource::Markdown => {
+                for (level, text) in markdown_unsupported_headings(&input.markdown) {
+                    output.warning(
+                        ReportLabel::DocumentLint,
+                        &crate::commands::paper_build::unsupported_heading_warning(
+                            level,
+                            &text,
+                            output.language(),
+                        ),
+                    );
+                }
                 material_from_markdown(&input.markdown, &venue, variant, file)?
             }
             VenueSource::Built(map_path) => {
@@ -311,6 +321,15 @@ fn read_venue_profile(path: &Path) -> anyhow::Result<VenueProfile> {
         )
     })?;
     Ok(profile)
+}
+
+/// Level 5 and 6 headings of a Markdown manuscript's body, read from the source as `paper build`
+/// reads them (#832): no import, no asset reads.
+fn markdown_unsupported_headings(markdown: &str) -> Vec<(u16, String)> {
+    let body = hwp_convert::paper::split_front_matter(markdown)
+        .map(|(_, body)| body)
+        .unwrap_or(markdown);
+    hwp_convert::from_markdown::deep_headings(body)
 }
 
 fn material_from_markdown(

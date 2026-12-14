@@ -12,6 +12,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
+  or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`
+  extension picks the format in any letter case; `.hwp` output is unchanged, and any other
+  extension, or none, is refused before anything is written. `.hwpx` output refuses a loss the
+  HWPX writer itself reports and prints the other losses as warnings, as `ahwp edit` does (#583).
+  Such a refusal names the next step (remove the object in Hangul and inspect again, or `-o
+  <name>.hwp` from an HWP template).
+  It does not publish an HWPX template's preview images, and font substitution warnings stay
+  `.hwp` only because the HWPX writer computes no line layout.
 - `paper build` can emit native figure and table caption numbers with the opt-in
   `native_caption_numbers` paper-map setting. Hancom updates those numbers when objects move;
   body references remain typed text and do not update. Built venue lint reads the stored number
@@ -41,11 +50,26 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   renderer and DOCX reading output decode quoted markers as spaces, while Markdown preserves
   the HWP script markers for `--math hwp` round trips. A literal `~` in `\text{...}` has the same
   script representation as the marker and is read as a space by reading-only consumers.
+- `ahwp compose` writes `.hwpx` for a captioned table or image (#836). The HWPX writer stores a
+  generated caption width as the object width, and caption paragraphs lose the HWP paragraph-end
+  character, so the read-back check refused every captioned spec. The check now uses the
+  writer's own width rule and gives caption paragraphs the projection body paragraphs already
+  get. A changed explicit caption width is still refused. A table with no placement (or a
+  placement width of 0 or less) takes the width the writer stores, its column grid, in that
+  comparison too.
+- `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as
+  `ahwp compose ./spec.yaml` does (#837). A bare file name has an empty parent path, which could
+  not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
+  `template`, `corpus`, certification and the MCP compose and template tools take the same
+  folder rule; asset containment is unchanged.
 - A table made from Markdown, HTML or `edit` with no explicit placement now continues on the next
   page in `.hwp` output (#868). The HWP 5.0 writer synthesizes a floating placement for such a
   table and now also writes its table attribute as page break CELL with repeat header (`0b110`),
   the combination Hangul saves for floating tables. Tables with native object data or an explicit
   placement, `.hwpx` output and the model attribute are unchanged.
+- `paper build` warns for each level 5 or 6 Markdown heading, naming its text and level: it is
+  written as body text, and heading levels 1 to 4 are supported (#832). Venue lint on the
+  Markdown source prints the same warning. Output for manuscripts using levels 1 to 4 is unchanged.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id

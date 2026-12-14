@@ -748,7 +748,7 @@ Replace the sample body and populate the mapped journal styles.
 | `--from` | `<md>` |  | Markdown manuscript with YAML front matter |
 | `--math` | `latex` \| `hwp` |  | Math syntax in manuscript equations; without this flag dollar-delimited text stays literal |
 | `--root` | `<dir>` |  | Restrict referenced images to this directory (repeatable; images outside all roots fail) |
-| `-o, --output` | `<out>` |  | Publish the built manuscript |
+| `-o, --output` | `<out>` |  | Publish the built manuscript: .hwp writes HWP 5.0, .hwpx writes HWPX; other extensions are refused |
 | `--variant` | `review` \| `final` | `final` | Build a review or final copy |
 | `--bib` | `<bib>` |  | BibTeX or CSL-JSON file used to resolve citations and write references |
 | `--report` |  |  | Print the paper-build-report-v1 JSON on stdout |
@@ -757,6 +757,7 @@ Replace the sample body and populate the mapped journal styles.
 
 ```sh
 ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwp
+ahwp paper build --template t.hwp --map m.json --from p.md -o f.hwpx
 ```
 
 ## `ahwp paper anonymize`
