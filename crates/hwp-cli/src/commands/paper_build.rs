@@ -71,7 +71,41 @@ struct MathConversionReport {
     inline: bool,
 }
 
+/// The container `paper build` writes, chosen by the `-o` extension (#815).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperOutputFormat {
+    /// `.hwp`: HWP 5.0, as before.
+    Hwp,
+    /// `.hwpx`: HWPX, through the writer `ahwp convert` uses.
+    Hwpx,
+}
+
+/// The output format for `-o`, by its extension in any letter case. Any other extension, or
+/// none, is refused before anything is read or written.
+fn paper_output_format(output: &Path, language: Lang) -> anyhow::Result<PaperOutputFormat> {
+    match output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("hwp") => Ok(PaperOutputFormat::Hwp),
+        Some("hwpx") => Ok(PaperOutputFormat::Hwpx),
+        _ => anyhow::bail!(match language {
+            Lang::En => format!(
+                "paper build writes HWP 5.0 or HWPX, chosen by the output extension: {}. Use -o <name>.hwp or -o <name>.hwpx",
+                output.display()
+            ),
+            Lang::Ko => format!(
+                "paper build는 출력 확장자에 따라 HWP 5.0 또는 HWPX를 씁니다: {}. -o <이름>.hwp 또는 -o <이름>.hwpx로 지정하세요",
+                output.display()
+            ),
+        }),
+    }
+}
+
 pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result<()> {
+    let output_format = paper_output_format(request.output, policy.language())?;
     let image_roots = canonicalize_image_roots(&request.image_roots)?;
     let mut input_paths = vec![request.template, request.map, request.manuscript];
     if let Some(bibliography) = request.bibliography {
@@ -478,12 +512,14 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             request.output,
             None,
             |staged| {
-                let write = if template.meta.source_format == "hwp5" {
-                    convert::write_hwp_preserving_source(
-                        snapshot, &template, &built, staged, true, true,
-                    )?
-                } else {
-                    convert::write_hwp(&built, staged, true)?
+                let write = match output_format {
+                    PaperOutputFormat::Hwp if template.meta.source_format == "hwp5" => {
+                        convert::write_hwp_preserving_source(
+                            snapshot, &template, &built, staged, true, true,
+                        )?
+                    }
+                    PaperOutputFormat::Hwp => convert::write_hwp(&built, staged, true)?,
+                    PaperOutputFormat::Hwpx => convert::write_hwpx_converted(&built, staged)?,
                 };
                 for warning in &write.warnings {
                     policy.warning(ReportLabel::DocumentWrite, warning);

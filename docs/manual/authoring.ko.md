@@ -187,6 +187,11 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+`-o`의 확장자(대소문자 무관)가 작성 형식을 정한다. `.hwp`는 HWP 5.0을, `.hwpx`는
+`ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
+확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증, 쪽수, 글꼴 경고와 보존 손실 거부는 두 형식에
+모두 적용되며, `.hwpx`에서만 생기는 손실은 `.hwpx` 출력에서 보고한다.
+
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
 `@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`
 스타일 아래의 맵 참고문헌 예시를 생성된 목록으로 바꾼다. 맵에는 서로 다른

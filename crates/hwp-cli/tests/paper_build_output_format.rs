@@ -1,0 +1,230 @@
+//! `paper build -o` picks the written container by its extension (#815): `.hwp` writes HWP 5.0,
+//! `.hwpx` writes HWPX through the `convert` writer, anything else is refused before writing.
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+#[path = "common/paper_template.rs"]
+mod paper_template;
+
+use std::path::Path;
+use std::process::Command;
+
+use hwp_model::{Control, Document, Paragraph};
+
+const CFB_MAGIC: [u8; 4] = [0xd0, 0xcf, 0x11, 0xe0];
+const ZIP_MAGIC: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
+
+const MANUSCRIPT: &str = "---\ntitle: Output format\nauthors:\n  - name: Test Author\n---\n\n# Methods {#sec:methods}\n\nA body citation [@alpha] with inline $a+b$ math.\n\n![Mapped figure](figure.png){#fig:one}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Mapped table {#tbl:one}\n\n$$x = 1$$ {#eq:one}\n";
+
+const BIBLIOGRAPHY: &str = "@article{alpha, author={Smith, Alice}, title={Alpha Published Reference}, journal={Example Journal}, year={2024}}";
+
+struct Inputs {
+    template: temp_path::TempPath,
+    map: temp_path::TempPath,
+    _assets: temp_path::TempPath,
+    manuscript: std::path::PathBuf,
+    bibliography: temp_path::TempPath,
+}
+
+fn inputs(prefix: &str, hwpx_template: bool) -> Inputs {
+    let (template, map) =
+        paper_template::paper_build_reference_template(prefix, 1, false, hwpx_template, |_| {});
+    let assets = temp_path::TempPath::new(prefix, "assets");
+    std::fs::create_dir(&assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(&manuscript, MANUSCRIPT).unwrap();
+    let bibliography = temp_path::TempPath::new(prefix, "refs.bib");
+    std::fs::write(&bibliography, BIBLIOGRAPHY).unwrap();
+    Inputs {
+        template,
+        map,
+        _assets: assets,
+        manuscript,
+        bibliography,
+    }
+}
+
+fn build(inputs: &Inputs, output: &Path, lang: Option<&str>) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+    if let Some(lang) = lang {
+        command.args(["--lang", lang]);
+    }
+    command
+        .args(["paper", "build", "--template"])
+        .arg(&*inputs.template)
+        .arg("--map")
+        .arg(&*inputs.map)
+        .arg("--from")
+        .arg(&inputs.manuscript)
+        .arg("--bib")
+        .arg(&*inputs.bibliography)
+        .args(["--math", "latex"])
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+fn assert_success(run: &std::process::Output, context: &str) {
+    assert!(
+        run.status.success(),
+        "{context}: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+fn magic(path: &Path) -> [u8; 4] {
+    let bytes = std::fs::read(path).unwrap();
+    bytes[..4].try_into().unwrap()
+}
+
+fn caption_text(caption: &hwp_model::Caption) -> String {
+    caption
+        .paragraphs
+        .iter()
+        .map(Paragraph::own_text)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The content the issue names (body text, images, equations, tables with cells, captions,
+/// references), in document order, independent of container-specific bookkeeping.
+fn content(document: &Document) -> Vec<String> {
+    fn walk(paragraphs: &[Paragraph], out: &mut Vec<String>) {
+        for paragraph in paragraphs {
+            out.push(format!("text:{}", paragraph.own_text()));
+            for control in &paragraph.controls {
+                match control {
+                    Control::Picture(picture) => out.push(format!(
+                        "picture:{}",
+                        picture
+                            .caption
+                            .as_ref()
+                            .map(caption_text)
+                            .unwrap_or_default()
+                    )),
+                    Control::Table(table) => {
+                        out.push(format!(
+                            "table:{}x{}:{}",
+                            table.rows,
+                            table.cols,
+                            table.caption.as_ref().map(caption_text).unwrap_or_default()
+                        ));
+                        for cell in &table.cells {
+                            walk(&cell.paragraphs, out);
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        if let Some(equation) = &generic.equation {
+                            out.push(format!("equation:{}", equation.script));
+                        }
+                    }
+                    Control::SectionDef(_) => {}
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for section in &document.sections {
+        walk(&section.paragraphs, &mut out);
+    }
+    out
+}
+
+fn read_hwpx(path: &Path) -> Document {
+    hwpx::read_document(path).unwrap().document
+}
+
+fn assert_hwpx_matches_convert(prefix: &str, hwpx_template: bool) {
+    let inputs = inputs(prefix, hwpx_template);
+    let hwp = temp_path::TempPath::new(prefix, "built.hwp");
+    assert_success(&build(&inputs, &hwp, None), "build .hwp");
+    assert_eq!(magic(&hwp), CFB_MAGIC, ".hwp stays HWP 5.0");
+
+    let direct = temp_path::TempPath::new(prefix, "built.hwpx");
+    assert_success(&build(&inputs, &direct, None), "build .hwpx");
+    assert_eq!(
+        magic(&direct),
+        ZIP_MAGIC,
+        "paper build -o *.hwpx must write an HWPX (ZIP) package"
+    );
+
+    let converted = temp_path::TempPath::new(prefix, "converted.hwpx");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("convert")
+        .arg(&*hwp)
+        .arg("-o")
+        .arg(&*converted)
+        .output()
+        .unwrap();
+    assert_success(&run, "convert .hwp -> .hwpx");
+
+    let direct_content = content(&read_hwpx(&direct));
+    let converted_content = content(&read_hwpx(&converted));
+    assert_eq!(direct_content, converted_content);
+    for needle in [
+        "picture:",
+        "table:",
+        "equation:",
+        "Alpha Published Reference",
+        "Mapped figure",
+        "Mapped table",
+    ] {
+        assert!(
+            direct_content.iter().any(|entry| entry.contains(needle)),
+            "{needle} missing from the .hwpx build: {direct_content:#?}"
+        );
+    }
+}
+
+#[test]
+fn paper_build_hwpx_output_from_hwp_template_matches_convert() {
+    assert_hwpx_matches_convert("ahwp-paper-format-hwp5", false);
+}
+
+#[test]
+fn paper_build_hwpx_output_from_hwpx_template_matches_convert() {
+    assert_hwpx_matches_convert("ahwp-paper-format-hwpx", true);
+}
+
+#[test]
+fn paper_build_output_extension_is_case_insensitive() {
+    let prefix = "ahwp-paper-format-case";
+    let inputs = inputs(prefix, false);
+    let upper_hwpx = temp_path::TempPath::new(prefix, "BUILT.HWPX");
+    assert_success(&build(&inputs, &upper_hwpx, None), "build .HWPX");
+    assert_eq!(magic(&upper_hwpx), ZIP_MAGIC);
+    let upper_hwp = temp_path::TempPath::new(prefix, "BUILT.Hwp");
+    assert_success(&build(&inputs, &upper_hwp, None), "build .Hwp");
+    assert_eq!(magic(&upper_hwp), CFB_MAGIC);
+}
+
+#[test]
+fn paper_build_refuses_other_output_extensions_before_writing() {
+    let prefix = "ahwp-paper-format-refuse";
+    let inputs = inputs(prefix, false);
+    for name in ["built.docx", "built.pdf", "built", "built.hwp.bak"] {
+        let output = temp_path::TempPath::new(prefix, name);
+        let run = build(&inputs, &output, Some("ko"));
+        assert!(!run.status.success(), "{name} must be refused");
+        assert!(!output.exists(), "{name}: no file may be left");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("-o <이름>.hwp") && stderr.contains("-o <이름>.hwpx"),
+            "{name}: {stderr}"
+        );
+
+        let run = build(&inputs, &output, Some("en"));
+        assert!(!run.status.success(), "{name} must be refused");
+        assert!(!output.exists(), "{name}: no file may be left");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("-o <name>.hwp") && stderr.contains("-o <name>.hwpx"),
+            "{name}: {stderr}"
+        );
+    }
+}

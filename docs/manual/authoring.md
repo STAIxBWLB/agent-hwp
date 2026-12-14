@@ -214,6 +214,12 @@ the reference uses its title.
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
 
+The `-o` extension picks the written format, in any letter case: `.hwp` writes HWP 5.0 and
+`.hwpx` writes HWPX through the same writer as `ahwp convert --to hwpx`, from an HWP or HWPX
+template. Any other extension, or none, is refused before anything is written. Validation, the
+page count, font warnings and the refusal of preservation losses apply to both formats; losses
+only HWPX has are reported for `.hwpx`.
+
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and
 replaces the mapped reference exemplars below the `reference_heading` style with the generated

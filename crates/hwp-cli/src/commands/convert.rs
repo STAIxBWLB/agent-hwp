@@ -1209,6 +1209,40 @@ fn infer_format(output: &Path) -> anyhow::Result<ConvertFormat> {
     }
 }
 
+/// Writes `doc` as HWPX through the writer `ahwp convert --to hwpx` uses, with the same
+/// preservation checks: the writer's own report, the container assets HWPX cannot carry, and a
+/// re-read of the output compared with `doc` (#815). Line layouts are not carried, as with
+/// `convert` without `--preserve-layout`.
+pub(crate) fn write_hwpx_converted(
+    doc: &hwp_model::Document,
+    output: &std::path::Path,
+) -> anyhow::Result<hwp_model::WriteReport> {
+    let mut report = hwpx::write::write_document_with_report_with(
+        doc,
+        output,
+        &hwpx::write::HwpxWriteOptions {
+            preserve_linesegs: false,
+        },
+    )?;
+    if doc.meta.source_format == "hwp5" {
+        report.preservation.extend(
+            crate::commands::preservation::inspect_cross_format_container(
+                doc,
+                crate::format::FileFormat::Hwp5,
+                crate::format::FileFormat::Hwpx,
+            ),
+        );
+    }
+    let written = load_document(output)
+        .with_context(|| format!("변환 문서 재읽기 실패: {}", output.display()))?;
+    report
+        .preservation
+        .extend(crate::commands::preservation::inspect_conversion_semantics(
+            doc, &written,
+        ));
+    Ok(report)
+}
+
 /// Write an HWP binary with a first-page render embedded as PrvImage.
 ///
 /// Synthesized Markdown/HWPX documents need PARA_LINE_SEG for Hangul 5.1.x to render
