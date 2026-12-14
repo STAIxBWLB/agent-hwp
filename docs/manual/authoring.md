@@ -129,7 +129,7 @@ the role's style. The lint checks both Body/BodyFirst paragraphs under an author
 and Reference-role paragraphs in the contiguous mapped range after the ReferenceHeading role. Any
 paragraph without the Reference style closes that range, even when blank; a blank paragraph that
 still has the Reference style remains inside the range but does not count as an entry. Reference-style
-paragraphs outside the range are not entries. Markdown H5/H6 headings under References are emitted by
+paragraphs outside the range are not entries. Markdown H5/H6 text headings under References are emitted by
 `paper build` as body text and count as entries in both the source and the built file; lint on the
 source also prints the warning `paper build` gives for each such heading. Builds made after #826 remove a safely mapped
 template sample list when `--bib` is omitted; an unsafe mapped range is retained with a warning. Older built

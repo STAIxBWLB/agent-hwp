@@ -329,7 +329,7 @@ fn markdown_unsupported_headings(markdown: &str) -> Vec<(u16, String)> {
     let body = hwp_convert::paper::split_front_matter(markdown)
         .map(|(_, body)| body)
         .unwrap_or(markdown);
-    hwp_convert::from_markdown::deep_headings(&strip_non_emitted_paper_content(body))
+    hwp_convert::from_markdown::deep_headings(body)
 }
 
 fn material_from_markdown(

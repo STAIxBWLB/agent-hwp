@@ -2107,13 +2107,25 @@ pub fn from_paper_manuscript_blocks_report(
 ///
 /// Read from the parser events with the importer's options, so a `#####` line inside a code
 /// block, an HTML block or a comment does not count. The text is the heading's source line
-/// without its `#` markers, closing `#` sequence and trailing `{...}` attribute block, so math and
-/// other inline markup read as written. Nothing is imported and no asset is read.
+/// without its `#` markers, closing `#` sequence and a trailing `{#sec:...}` label the importer
+/// takes off, so math and other inline markup read as written. Headings inside footnote
+/// definitions are skipped: those are never written to the body. Nothing is imported and no asset is read.
 pub fn deep_headings(markdown: &str) -> Vec<(u16, String)> {
     let mut headings = Vec::new();
+    let mut footnote_depth = 0usize;
     for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
-        let Event::Start(Tag::Heading { level, .. }) = event else {
-            continue;
+        let level = match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => {
+                footnote_depth += 1;
+                continue;
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                footnote_depth = footnote_depth.saturating_sub(1);
+                continue;
+            }
+            // A footnote definition is never written to the body.
+            Event::Start(Tag::Heading { level, .. }) if footnote_depth == 0 => level,
+            _ => continue,
         };
         let level = match level {
             HeadingLevel::H5 => 5,
@@ -2122,14 +2134,13 @@ pub fn deep_headings(markdown: &str) -> Vec<(u16, String)> {
         };
         let line = markdown[range].lines().next().unwrap_or_default().trim();
         let mut text = line.trim_start_matches('#').trim();
-        if let Some(open) = text.rfind('{')
-            && text.ends_with('}')
-        {
-            text = text[..open].trim_end();
-        }
         let closing = text.trim_end_matches('#');
         if closing.len() < text.len() && (closing.is_empty() || closing.ends_with(' ')) {
             text = closing.trim_end();
+        }
+        // Only a label the importer itself takes off (`{#sec:...}`) is not part of the title.
+        if let Some(label) = trailing_label_attribute(text, "sec") {
+            text = text[..label.start].trim_end();
         }
         headings.push((level, text.to_owned()));
     }

@@ -589,14 +589,27 @@ fn paper_build_hwpx_from_hwpx_template_with_a_repeated_image_publishes() {
     let output = temp_path::TempPath::new(prefix, "built.hwpx");
     let run = build_minimal_with(&template, &map, &manuscript, &output);
     assert_success(&run, "build .hwpx with a repeated image");
-    let pictures = read_hwpx(&output)
+    let png = std::fs::read(assets.join("figure.png")).unwrap();
+    let document = read_hwpx(&output);
+    let pictures: Vec<_> = document
         .sections
         .iter()
         .flat_map(|section| &section.paragraphs)
         .flat_map(|paragraph| &paragraph.controls)
-        .filter(|control| matches!(control, Control::Picture(_)))
-        .count();
-    assert_eq!(pictures, 2);
+        .filter_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    for picture in pictures {
+        assert_eq!(
+            document.resolve_bin(&picture.bin_ref),
+            Some(png.as_slice()),
+            "{:?} must resolve to the PNG",
+            picture.bin_ref
+        );
+    }
 }
 
 fn build_minimal_with(

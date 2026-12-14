@@ -305,7 +305,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         }
 
-        for (level, text) in hwp_convert::from_markdown::deep_headings(import_markdown) {
+        for (level, text) in hwp_convert::from_markdown::deep_headings(markdown) {
             policy.warning(
                 ReportLabel::DocumentWrite,
                 &unsupported_heading_warning(level, &text, policy.language()),
