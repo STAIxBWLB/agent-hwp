@@ -618,19 +618,65 @@ fn paper_build_counts_columns_hidden_by_a_span_in_a_tight_cell() {
 /// the mapped shape.
 #[test]
 fn paper_build_clears_the_margins_of_a_fitted_table_paragraph_in_hwpx() {
-    check_indented_table("ahwp-867-indent", MANUSCRIPT, false);
+    check_indented_table("ahwp-867-indent", false, None);
 }
 
 /// The first paragraph also carries the template's column definition.
 #[test]
 fn paper_build_clears_the_margins_when_the_table_starts_the_body() {
-    let mut manuscript = MANUSCRIPT.replace("# Methods", "");
-    manuscript.push_str("\n# Methods\n");
-    check_indented_table("ahwp-867-first", &manuscript, true);
+    check_indented_table("ahwp-867-first", true, None);
 }
 
-fn check_indented_table(prefix: &str, manuscript: &str, table_first: bool) {
+/// A page-number restart travels with the column definition to the first body paragraph.
+#[test]
+fn paper_build_clears_first_table_margins_with_a_carried_page_restart() {
+    check_indented_table("ahwp-867-restart", true, Some(7));
+}
+
+fn check_indented_table(prefix: &str, table_first: bool, restart: Option<u16>) {
+    let mut manuscript = MANUSCRIPT.to_owned();
+    if table_first {
+        manuscript = manuscript.replace("# Methods", "");
+        manuscript.push_str("\n# Methods\n");
+    }
     let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
+    if let Some(number) = restart {
+        let body = hwp_cli::paper_map::inspect(&document, String::new())
+            .sample_body
+            .unwrap();
+        let anchor = &mut document.sections[body.section].paragraphs[body.start];
+        let mut data = 0u32.to_le_bytes().to_vec(); // Page number kind.
+        data.extend_from_slice(&number.to_le_bytes());
+        let marker = hwp_model::HwpChar::ExtCtrl {
+            code: hwp_model::ctrl_char::PAGE_CONTROL,
+            ctrl_id: *b"nwno",
+            payload: hwp_convert::field::rev_payload(b"nwno"),
+            ctrl_index: Some(anchor.controls.len() as u32),
+        };
+        let end = anchor
+            .chars
+            .iter()
+            .position(|ch| matches!(ch, hwp_model::HwpChar::CharCtrl(13)))
+            .unwrap_or(anchor.chars.len());
+        anchor.chars.insert(end, marker);
+        anchor
+            .controls
+            .push(Control::Generic(hwp_model::GenericControl {
+                ctrl_id: *b"nwno",
+                data,
+                paragraph_lists: Vec::new(),
+                extras: Vec::new(),
+                raw_children: Vec::new(),
+                gso_shapes: Vec::new(),
+                equation: None,
+                column_def: None,
+                caption: None,
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        anchor.line_segs.clear();
+    }
     for shape in &mut document.header.para_shapes {
         shape.margin_left = 1500;
         shape.margin_right = 700;
@@ -638,7 +684,7 @@ fn check_indented_table(prefix: &str, manuscript: &str, table_first: bool) {
     }
     let template = temp_path::TempPath::new(prefix, "template.hwp");
     hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
-    let inputs = inputs_with(prefix, &template, manuscript);
+    let inputs = inputs_with(prefix, &template, &manuscript);
     for extension in ["hwp", "hwpx"] {
         let output = temp_path::TempPath::new(prefix, &format!("built.{extension}"));
         build(&template, &inputs, &output);
@@ -664,6 +710,18 @@ fn check_indented_table(prefix: &str, manuscript: &str, table_first: bool) {
             assert!(table_paragraph.controls.iter().any(|control| matches!(control,
                 Control::Generic(g) if g.ctrl_id == *b"cold" && g.column_def.as_ref().is_some_and(|def| def.count == 2)
             )), "{extension}: the first table lost its column definition");
+        }
+        if let Some(number) = restart {
+            assert!(
+                table_paragraph
+                    .controls
+                    .iter()
+                    .any(|control| matches!(control,
+                        Control::Generic(g) if g.ctrl_id == *b"nwno"
+                            && g.data.get(4..6) == Some(number.to_le_bytes().as_slice())
+                    )),
+                "{extension}: the first table lost its page restart"
+            );
         }
         let text_paragraph = paragraphs
             .iter()

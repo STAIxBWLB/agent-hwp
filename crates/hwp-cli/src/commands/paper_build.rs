@@ -1173,14 +1173,13 @@ enum TableFit {
     NoRoom,
 }
 
-/// The first body paragraph may carry the template's section and column definitions.
-/// They occupy no space at the inline table's anchor.
+/// Ignore the same layout controls that `replace_imported_body` carries onto the first
+/// paragraph. They take no space at an inline table's anchor.
 fn is_table_only(paragraph: &Paragraph) -> bool {
-    let mut content = paragraph.controls.iter().filter(|control| match control {
-        Control::SectionDef(_) => false,
-        Control::Generic(generic) => generic.ctrl_id != *b"cold",
-        _ => true,
-    });
+    let mut content = paragraph
+        .controls
+        .iter()
+        .filter(|control| !hwp_convert::paper::is_layout_control(control));
     matches!(content.next(), Some(Control::Table(_)))
         && content.next().is_none()
         && paragraph
