@@ -221,7 +221,7 @@ fn render_token(token: &MathToken, output: &mut String) {
         MathToken::TextStyle { command, value } => {
             append_word(output, command);
             output.push('"');
-            output.push_str(value);
+            output.push_str(&value.replace(' ', "~"));
             output.push('"');
             append_word(output, "it");
         }
@@ -1011,7 +1011,12 @@ mod tests {
             (r"\lim_{x\to0}", "lim from {x -> 0}"),
             (r"\mathrm{d}x", "rm {d} it x"),
             (r"\mathbf{x}", "rmbold {x} it"),
-            (r"\text{when x > 0}", "rm \"when x > 0\" it"),
+            (r"\text{when x > 0}", "rm \"when~x~>~0\" it"),
+            (r"\text{one   two}", "rm \"one~two\" it"),
+            (r"\text{ leading}", "rm \"leading\" it"),
+            (r"\text{trailing }", "rm \"trailing\" it"),
+            (r"\text{no-space}", "rm \"no-space\" it"),
+            (r"\text{a~b}", "rm \"a~b\" it"),
             ("[0,1]", "[0,1]"),
             ("(0,1]", "(0,1]"),
             ("x_{[i]}", "x_{[i]}"),
@@ -1217,7 +1222,7 @@ mod tests {
         );
         assert_eq!(
             convert(r"\text{literal \{ brace}"),
-            "rm \"literal { brace\" it"
+            "rm \"literal~{~brace\" it"
         );
     }
 }

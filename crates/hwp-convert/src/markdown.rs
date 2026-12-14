@@ -1909,7 +1909,8 @@ fn render_control(
     }
 }
 
-/// Equations: inline `$..$`, block `$$..$$`; original HWP script, not LaTeX.
+/// Equations: inline `$..$` and block `$$..$$`; Markdown preserves HWP script for `--math hwp`
+/// round trips, while HTML table-cell fragments decode quoted Hancom space markers.
 fn render_equation(
     eq: &Equation,
     ctx: &mut Ctx,
@@ -1919,8 +1920,9 @@ fn render_equation(
     span: Span,
 ) {
     if ctx.html_mode && eq.inline {
+        let script = hwp_model::text::equation_script_for_text(&eq.script);
         body.push_str("<code>");
-        for c in eq.script.chars() {
+        for c in script.chars() {
             push_html_escaped(body, c);
         }
         body.push_str("</code>");
@@ -1929,8 +1931,9 @@ fn render_equation(
         body.push_str(&eq.script);
         body.push('$');
     } else if ctx.html_mode {
+        let script = hwp_model::text::equation_script_for_text(&eq.script);
         let mut block = String::from("<div class=\"hwp-equation\"><code>");
-        for c in eq.script.chars() {
+        for c in script.chars() {
             push_html_escaped(&mut block, c);
         }
         block.push_str("</code></div>");
@@ -2613,22 +2616,93 @@ mod tests {
             payload: vec![],
             ctrl_index: Some(idx),
         };
+        fn html_context() -> Ctx<'static> {
+            Ctx {
+                media_dir: None,
+                dir_name: String::new(),
+                img_no: 0,
+                pending_media: Vec::new(),
+                include_header_footer: false,
+                include_hidden: false,
+                html_mode: true,
+                last_was_list: false,
+                list_widths: Vec::new(),
+                list_keys: Vec::new(),
+                notes: Vec::new(),
+                foot_n: 0,
+                end_n: 0,
+                cur_section: 0,
+                cur_para: 0,
+                v2: false,
+                path: SegmentPath::default(),
+                ctrl_index: 0,
+                ctrl_style: SegmentStyle::default(),
+                before: Vec::new(),
+                after: Vec::new(),
+            }
+        }
         let mut doc = from_markdown("인라인 수식: \n");
         let p0 = &mut doc.sections[0].paragraphs[0];
         // Use the index after the first paragraph's injected section-definition control.
         let i0 = p0.controls.len() as u32;
         p0.chars.push(anchor(i0));
-        p0.controls.push(mk("a+b", true, false));
+        p0.controls.push(mk(r#"rm "when~x > 0" it"#, true, false));
         // Add a paragraph containing only a block equation.
         doc.sections[0].paragraphs.push(Paragraph {
             chars: vec![anchor(0)],
-            controls: vec![mk("x^2", false, true)],
+            controls: vec![mk(r#"rm "when~~x" it"#, false, true)],
             ..Paragraph::default()
         });
 
         let md = to_markdown(&doc);
-        assert!(md.contains("$a+b$"), "인라인 수식: {md}");
-        assert!(md.contains("$$\nx^2\n$$"), "블록 수식: {md}");
+        assert!(md.contains(r#"$rm "when~x > 0" it$"#), "인라인 수식: {md}");
+        assert!(md.contains("$$\nrm \"when~~x\" it\n$$"), "블록 수식: {md}");
+        assert!(
+            md.contains('~'),
+            "Markdown keeps the HWP script markers for round trips: {md}"
+        );
+
+        // Exercise the Markdown HTML-table code path directly; the standalone HTML exporter
+        // currently does not emit eqed controls.
+        let inline_equation = Equation {
+            script: r#"rm "when~x > 0" it"#.to_owned(),
+            inline: true,
+            ..Equation::default()
+        };
+        let mut inline_ctx = html_context();
+        let mut inline_body = Body::default();
+        let mut inline_marks = Marks::default();
+        let mut inline_fragments = Vec::new();
+        render_equation(
+            &inline_equation,
+            &mut inline_ctx,
+            &mut inline_body,
+            &mut inline_marks,
+            &mut inline_fragments,
+            Span::default(),
+        );
+        assert_eq!(inline_body.s, "<code>rm \"when x &gt; 0\" it</code>");
+
+        let block_equation = Equation {
+            script: r#"rm "when~~x" it"#.to_owned(),
+            inline: false,
+            ..Equation::default()
+        };
+        let mut block_ctx = html_context();
+        let mut block_fragments = Vec::new();
+        render_equation(
+            &block_equation,
+            &mut block_ctx,
+            &mut Body::default(),
+            &mut Marks::default(),
+            &mut block_fragments,
+            Span::default(),
+        );
+        assert!(matches!(
+            block_fragments.as_slice(),
+            [Fragment::Block(block)]
+                if block.s == "<div class=\"hwp-equation\"><code>rm \"when  x\" it</code></div>"
+        ));
     }
 
     #[test]

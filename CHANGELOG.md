@@ -62,6 +62,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   tables are unchanged, for `.hwp` and `.hwpx`.
 - The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
   repeat-header attribute is set, but the first row is not marked as a header cell (#868).
+- LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
+  renderer and DOCX reading output decode quoted markers as spaces, while Markdown preserves
+  the HWP script markers for `--math hwp` round trips. A literal `~` in `\text{...}` has the same
+  script representation as the marker and is read as a space by reading-only consumers.
 - `ahwp compose` writes `.hwpx` for a captioned table or image (#836). The HWPX writer stores a
   generated caption width as the object width, and caption paragraphs lose the HWP paragraph-end
   character, so the read-back check refused every captioned spec. The check now uses the
