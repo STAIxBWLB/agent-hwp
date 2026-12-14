@@ -86,7 +86,13 @@ fn inputs_with(prefix: &str, template: &Path, manuscript_text: &str) -> Inputs {
 }
 
 fn build(template: &Path, inputs: &Inputs, output: &Path) {
+    build_with_stderr(template, inputs, output);
+}
+
+/// Builds as `build` does, in English, and returns the build's stderr (its warnings).
+fn build_with_stderr(template: &Path, inputs: &Inputs, output: &Path) -> String {
     let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .env("HWP_LANG", "en")
         .args(["paper", "build", "--template"])
         .arg(template)
         .arg("--map")
@@ -102,6 +108,7 @@ fn build(template: &Path, inputs: &Inputs, output: &Path) {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
 fn read(path: &Path) -> Document {
@@ -491,5 +498,178 @@ fn paper_build_fits_a_nested_table_inside_its_cell() {
             (vec![inner; usize::from(nested.rows)], inner),
             "{extension}: nested rows and object width against the cell's inner width"
         );
+    }
+}
+
+const FRONT: &str =
+    "---\ntitle: Table width\nauthors:\n  - name: Test Author\n---\n\n# Methods\n\n";
+
+/// The written object height of a table: `hp:sz` height in HWPX, common-data bytes 16..20 in
+/// HWP 5.0.
+fn object_height(table: &Table) -> i64 {
+    if let Some(placement) = &table.placement {
+        return i64::from(placement.height);
+    }
+    i64::from(i32::from_le_bytes(
+        table.common_data[16..20].try_into().unwrap(),
+    ))
+}
+
+fn nested_table<'a>(outer: &'a Table) -> &'a Table {
+    outer
+        .cells
+        .iter()
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("a nested table")
+}
+
+/// A table every cell of which spans rows (no single-row cell) still gets a positive object
+/// height, and its object width is the column width.
+#[test]
+fn paper_build_writes_a_positive_height_for_a_fitted_row_spanning_table() {
+    let manuscript = format!(
+        "{FRONT}<table>\n<tr><td rowspan=\"2\" colspan=\"2\">SPANA</td><td rowspan=\"2\">SPANB</td></tr>\n<tr></tr>\n</table>\n"
+    );
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-row-span", &manuscript, extension);
+        let tables = top_level_tables(&written);
+        let table = table_with(&tables, "SPANA");
+        let geometry = (object_geometry(table).1, object_height(table) > 0);
+        assert_eq!(
+            geometry,
+            (i64::from(COLUMN_WIDTH), true),
+            "{extension}: object width and positive height (height {})",
+            object_height(table)
+        );
+    }
+}
+
+/// A nested table that cannot be fitted into its cell (23 outer columns leave a cell 2 units
+/// wide inside its margins, fewer than the nested table's 3 columns) keeps its import widths,
+/// its rows add up to its own object width, and the build warns.
+#[test]
+fn paper_build_keeps_and_reports_a_nested_table_too_wide_for_its_cell() {
+    let mut row = String::from(
+        "<td>TIGHT_OUTER<table><tr><td>T1</td><td>T2</td><td>T3</td></tr></table></td>",
+    );
+    for column in 1..23 {
+        row.push_str(&format!("<td>c{column}</td>"));
+    }
+    let manuscript = format!("{FRONT}<table>\n<tr>{row}</tr>\n</table>\n");
+    let imported = hwp_convert::from_markdown(&manuscript);
+    let import_widths: Vec<i32> =
+        nested_table(table_with(&top_level_tables(&imported), "TIGHT_OUTER"))
+            .cells
+            .iter()
+            .map(|cell| cell.width.0)
+            .collect();
+    let template = repo("fixtures/samples/journal-template.hwp");
+    let inputs = inputs_with("ahwp-867-tight", &template, &manuscript);
+    for extension in ["hwp", "hwpx"] {
+        let output = temp_path::TempPath::new("ahwp-867-tight", &format!("built.{extension}"));
+        let stderr = build_with_stderr(&template, &inputs, &output);
+        let written = read(&output);
+        let tables = top_level_tables(&written);
+        let nested = nested_table(table_with(&tables, "TIGHT_OUTER"));
+        let widths: Vec<i32> = nested.cells.iter().map(|cell| cell.width.0).collect();
+        assert_eq!(
+            (
+                widths,
+                row_widths(nested)[0],
+                stderr.contains("could not be fitted into their cell")
+            ),
+            (import_widths.clone(), object_geometry(nested).1, true),
+            "{extension}: nested widths, row sum against object width, warning: {stderr}"
+        );
+    }
+}
+
+/// In `.hwpx` a narrowed table is inline, so a paragraph margin or indent would shift it past
+/// the column: the paragraph holding only the table gets its paragraph shape without them,
+/// while text paragraphs keep theirs. `.hwp` tables are floating and column-relative and keep
+/// the mapped shape.
+#[test]
+fn paper_build_clears_the_margins_of_a_fitted_table_paragraph_in_hwpx() {
+    let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
+    for shape in &mut document.header.para_shapes {
+        shape.margin_left = 1500;
+        shape.margin_right = 700;
+        shape.indent = 600;
+    }
+    let template = temp_path::TempPath::new("ahwp-867-indent", "template.hwp");
+    hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
+    let inputs = inputs("ahwp-867-indent", &template);
+    for extension in ["hwp", "hwpx"] {
+        let output = temp_path::TempPath::new("ahwp-867-indent", &format!("built.{extension}"));
+        build(&template, &inputs, &output);
+        let written = read(&output);
+        let margins = |paragraph: &Paragraph| {
+            let shape = &written.header.para_shapes[usize::from(paragraph.para_shape.0)];
+            (shape.margin_left, shape.margin_right, shape.indent)
+        };
+        let paragraphs: Vec<&Paragraph> = written
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .collect();
+        let table_paragraph = paragraphs
+            .iter()
+            .find(|paragraph| {
+                paragraph.controls.iter().any(|control| {
+                    matches!(control, Control::Table(table) if table.cells.iter().any(|cell| cell_text(&cell.paragraphs).contains("PLAIN_A")))
+                })
+            })
+            .expect("the PLAIN_A table paragraph");
+        let text_paragraph = paragraphs
+            .iter()
+            .find(|paragraph| paragraph.own_text().contains("Methods"))
+            .expect("the Methods heading");
+        let tables = top_level_tables(&written);
+        let expected_table_margins = if extension == "hwpx" {
+            (0, 0, 0)
+        } else {
+            (1500, 700, 600)
+        };
+        assert_eq!(
+            (
+                margins(table_paragraph),
+                margins(text_paragraph),
+                row_widths(table_with(&tables, "PLAIN_A"))[0]
+            ),
+            (
+                expected_table_margins,
+                (1500, 700, 600),
+                i64::from(COLUMN_WIDTH)
+            ),
+            "{extension}: table paragraph margins, text paragraph margins, table width"
+        );
+    }
+}
+
+/// A narrowed top-level table and a narrowed nested table read back with page break CELL, a
+/// repeated header and the placement each format writes: inline in HWPX, floating in HWP 5.0.
+#[test]
+fn paper_build_writes_the_page_break_and_placement_of_fitted_tables() {
+    for extension in ["hwp", "hwpx"] {
+        let written = build_two_column("ahwp-867-bits", MANUSCRIPT, extension);
+        let tables = top_level_tables(&written);
+        let outer = table_with(&tables, "PLAIN_A");
+        let nested = nested_table(table_with(&tables, "NESTED_OUTER"));
+        for (name, table) in [("top-level", outer), ("nested", nested)] {
+            let treat_as_char = match &table.placement {
+                Some(placement) => placement.treat_as_char,
+                None => u32::from_le_bytes(table.common_data[0..4].try_into().unwrap()) & 1 == 1,
+            };
+            assert_eq!(
+                (table.attr & 0b11, (table.attr >> 2) & 1, treat_as_char),
+                (2, 1, extension == "hwpx"),
+                "{extension}: {name} page break, repeat header, treat as character"
+            );
+        }
     }
 }
