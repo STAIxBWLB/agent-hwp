@@ -515,7 +515,7 @@ fn object_height(table: &Table) -> i64 {
     ))
 }
 
-fn nested_table<'a>(outer: &'a Table) -> &'a Table {
+fn nested_table(outer: &Table) -> &Table {
     outer
         .cells
         .iter()
