@@ -673,3 +673,48 @@ fn paper_build_writes_the_page_break_and_placement_of_fitted_tables() {
         }
     }
 }
+
+/// An outer cell paragraph that holds nothing but a narrowed nested table drops its left and
+/// right margins and indent in `.hwpx`, as a body table paragraph does.
+#[test]
+fn paper_build_clears_the_margins_of_a_cell_paragraph_holding_only_a_nested_table() {
+    let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
+    for shape in &mut document.header.para_shapes {
+        shape.margin_left = 1500;
+        shape.margin_right = 700;
+        shape.indent = 600;
+    }
+    let template = temp_path::TempPath::new("ahwp-867-cell-indent", "template.hwp");
+    hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
+    let manuscript = format!(
+        "{FRONT}<table>\n<tr><td><table><tr><td>CELLONLY_A</td><td>CELLONLY_B</td></tr></table></td><td>CELLONLY_RIGHT</td></tr>\n</table>\n"
+    );
+    let inputs = inputs_with("ahwp-867-cell-indent", &template, &manuscript);
+    let output = temp_path::TempPath::new("ahwp-867-cell-indent", "built.hwpx");
+    build(&template, &inputs, &output);
+    let written = read(&output);
+    let tables = top_level_tables(&written);
+    let outer = table_with(&tables, "CELLONLY_RIGHT");
+    let holder = outer
+        .cells
+        .iter()
+        .flat_map(|cell| &cell.paragraphs)
+        .find(|paragraph| {
+            paragraph
+                .controls
+                .iter()
+                .any(|control| matches!(control, Control::Table(_)))
+        })
+        .expect("the cell paragraph holding the nested table");
+    let shape = &written.header.para_shapes[usize::from(holder.para_shape.0)];
+    assert_eq!(
+        (
+            holder.own_text(),
+            shape.margin_left,
+            shape.margin_right,
+            shape.indent
+        ),
+        (String::new(), 0, 0, 0),
+        "the nested table's cell paragraph: text, left and right margins, indent"
+    );
+}
