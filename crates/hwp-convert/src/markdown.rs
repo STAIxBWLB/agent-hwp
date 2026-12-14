@@ -1909,7 +1909,7 @@ fn render_control(
     }
 }
 
-/// Equations: inline `$..$`, block `$$..$$`; original HWP script, not LaTeX.
+/// Equations: inline `$..$`, block `$$..$$`; HWP script, not LaTeX, with quoted spaces decoded.
 fn render_equation(
     eq: &Equation,
     ctx: &mut Ctx,
@@ -1918,19 +1918,20 @@ fn render_equation(
     fragments: &mut Vec<Fragment>,
     span: Span,
 ) {
+    let script = hwp_model::text::equation_script_for_text(&eq.script);
     if ctx.html_mode && eq.inline {
         body.push_str("<code>");
-        for c in eq.script.chars() {
+        for c in script.chars() {
             push_html_escaped(body, c);
         }
         body.push_str("</code>");
     } else if eq.inline {
         body.push('$');
-        body.push_str(&eq.script);
+        body.push_str(&script);
         body.push('$');
     } else if ctx.html_mode {
         let mut block = String::from("<div class=\"hwp-equation\"><code>");
-        for c in eq.script.chars() {
+        for c in script.chars() {
             push_html_escaped(&mut block, c);
         }
         block.push_str("</code></div>");
@@ -1941,7 +1942,7 @@ fn render_equation(
             marks,
             false,
             fragments,
-            format!("$$\n{}\n$$", eq.script).into(),
+            format!("$$\n{}\n$$", script).into(),
             span,
         );
     }
@@ -2618,17 +2619,21 @@ mod tests {
         // Use the index after the first paragraph's injected section-definition control.
         let i0 = p0.controls.len() as u32;
         p0.chars.push(anchor(i0));
-        p0.controls.push(mk("a+b", true, false));
+        p0.controls.push(mk(r#"rm "when~x > 0" it"#, true, false));
         // Add a paragraph containing only a block equation.
         doc.sections[0].paragraphs.push(Paragraph {
             chars: vec![anchor(0)],
-            controls: vec![mk("x^2", false, true)],
+            controls: vec![mk(r#"rm "when~~x" it"#, false, true)],
             ..Paragraph::default()
         });
 
         let md = to_markdown(&doc);
-        assert!(md.contains("$a+b$"), "인라인 수식: {md}");
-        assert!(md.contains("$$\nx^2\n$$"), "블록 수식: {md}");
+        assert!(md.contains(r#"$rm "when x > 0" it$"#), "인라인 수식: {md}");
+        assert!(md.contains("$$\nrm \"when  x\" it\n$$"), "블록 수식: {md}");
+        assert!(
+            !md.contains('~'),
+            "quoted space markers are not exported: {md}"
+        );
     }
 
     #[test]

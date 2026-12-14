@@ -215,6 +215,23 @@ pub fn caption_number_text(data: &[u8]) -> Option<String> {
     ))
 }
 
+/// Decodes Hancom's `~` space marker inside a quoted equation text run for display and export.
+/// Outside quotes, `~` remains part of the equation script and is handled by its parser.
+pub fn equation_script_for_text(script: &str) -> String {
+    let mut in_quoted_run = false;
+    script
+        .chars()
+        .map(|ch| match ch {
+            '"' => {
+                in_quoted_run = !in_quoted_run;
+                ch
+            }
+            '~' if in_quoted_run => ' ',
+            _ => ch,
+        })
+        .collect()
+}
+
 /// Whether a caption on `side` reads before its object: Left and Top come first, Right and
 /// Bottom after.
 pub fn caption_precedes_object(side: CaptionSide) -> bool {
@@ -314,6 +331,17 @@ mod tests {
         let mut out = String::new();
         extract_caption(&picture_caption, &mut out, &TextOptions::default());
         assert_eq!(out, "Fig. 7 Results");
+    }
+
+    #[test]
+    fn equation_text_decodes_quoted_tildes_but_keeps_script_spacing() {
+        assert_eq!(
+            equation_script_for_text(r#"rm "one~two~~three" it ~ outside"#),
+            r#"rm "one two  three" it ~ outside"#
+        );
+        // A literal `~` typed in \text has the same script representation as Hancom's space
+        // marker, so text consumers necessarily read it as a space too.
+        assert_eq!(equation_script_for_text(r#"rm "a~b" it"#), r#"rm "a b" it"#);
     }
 
     fn paragraph(text: &str) -> Paragraph {
