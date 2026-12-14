@@ -37,6 +37,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A table made from Markdown, HTML or `edit` with no explicit placement now continues on the next
+  page in `.hwp` output (#868). The HWP 5.0 writer synthesizes a floating placement for such a
+  table and now also writes its table attribute as page break CELL with repeat header (`0b110`),
+  the combination Hangul saves for floating tables. Tables with native object data or an explicit
+  placement, `.hwpx` output and the model attribute are unchanged.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id
