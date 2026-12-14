@@ -59,7 +59,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
   warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
   uses. A table whose own width fits the column, the tables nested in it and the template's own
-  tables are unchanged, for `.hwp` and `.hwpx`.
+  tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
+  can change picture dimensions even inside a table that already fits.
 - The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
   repeat-header attribute is set, but the first row is not marked as a header cell (#868).
 - LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation

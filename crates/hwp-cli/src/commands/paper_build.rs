@@ -1173,6 +1173,22 @@ enum TableFit {
     NoRoom,
 }
 
+/// The first body paragraph may carry the template's section and column definitions.
+/// They occupy no space at the inline table's anchor.
+fn is_table_only(paragraph: &Paragraph) -> bool {
+    let mut content = paragraph.controls.iter().filter(|control| match control {
+        Control::SectionDef(_) => false,
+        Control::Generic(generic) => generic.ctrl_id != *b"cold",
+        _ => true,
+    });
+    matches!(content.next(), Some(Control::Table(_)))
+        && content.next().is_none()
+        && paragraph
+            .chars
+            .iter()
+            .all(|ch| matches!(ch, HwpChar::ExtCtrl { .. } | HwpChar::CharCtrl(13)))
+}
+
 /// Sizes generated pictures and fits generated tables to the template column (#867).
 ///
 /// A table wider than the column is narrowed (see [`fit_table_to_width`]); the pictures in its
@@ -1217,12 +1233,6 @@ impl TableFitter<'_> {
         fit: TableFit,
         nested: bool,
     ) -> anyhow::Result<()> {
-        let table_only = paragraph.controls.len() == 1
-            && matches!(paragraph.controls[0], Control::Table(_))
-            && !paragraph
-                .chars
-                .iter()
-                .any(|character| matches!(character, HwpChar::Text(_)));
         let mut narrowed_here = false;
         for control in &mut paragraph.controls {
             match control {
@@ -1278,7 +1288,7 @@ impl TableFitter<'_> {
                 _ => {}
             }
         }
-        if narrowed_here && table_only && self.format == PaperOutputFormat::Hwpx {
+        if narrowed_here && self.format == PaperOutputFormat::Hwpx && is_table_only(paragraph) {
             let mut shape = self
                 .para_shapes
                 .get(usize::from(paragraph.para_shape.0))
@@ -1428,7 +1438,8 @@ fn grid_width(table: &hwp_model::Table) -> Option<i64> {
 /// stay as they are. An explicit object width (placement or common data) follows the new total.
 fn fit_table_to_width(table: &mut hwp_model::Table, width: i32) -> bool {
     let columns = usize::from(table.cols);
-    if width <= 0 {
+    // A merge can hide a boundary in every row. Each logical column still needs one unit.
+    if width < i32::from(table.cols) {
         return false;
     }
     let Some(edges) = column_edges(table) else {
@@ -1447,12 +1458,6 @@ fn fit_table_to_width(table: &mut hwp_model::Table, width: i32) -> bool {
         .collect();
     // Keep every known boundary strictly after the one before it and strictly before the one
     // after it, ending at `target`, so no column (or merged cell) collapses to zero.
-    // A width with fewer units than the known boundaries need (one per column) cannot keep
-    // every column positive with exact rows: refuse before any change.
-    let known = scaled.iter().flatten().count() as i64;
-    if target < known - 1 {
-        return false;
-    }
     {
         let mut previous: Option<i64> = None;
         for edge in scaled.iter_mut().flatten() {
@@ -2360,8 +2365,6 @@ mod tests {
         assert_eq!(row_sums(&table), vec![20_000; 2]);
     }
 
-    /// An explicit cell margin other than the 510 default: the nested table fits the inside of
-    /// its cell by that cell's own left and right margins.
     /// Fits `paragraph` to `width` as the build does, for `.hwp` output (no paragraph shapes).
     fn size_pictures(
         paragraph: &mut hwp_model::Paragraph,
@@ -2379,6 +2382,8 @@ mod tests {
         .unwrap();
     }
 
+    /// An explicit cell margin other than the 510 default: the nested table fits the inside of
+    /// its cell by that cell's own left and right margins.
     #[test]
     fn size_pictures_fits_a_nested_table_inside_a_cell_with_explicit_margins() {
         let mut document = hwp_convert::from_markdown(

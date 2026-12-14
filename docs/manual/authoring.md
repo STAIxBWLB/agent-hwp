@@ -237,8 +237,8 @@ or, from an HWP template only, build with `-o <name>.hwp`. One such warning appe
 for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
 timestamps in whole seconds.
 
-Images in the body are sized to the template column. A table whose own width is wider than the
-column (Markdown tables are made at the 42520 HWPUNIT default body width, or wider when their text
+When the column width is known, body images are sized to the template column. A table wider than
+the column (Markdown tables are made at the 42520 HWPUNIT default body width, or wider when their text
 needs it) is narrowed to exactly the column width, in proportion to its column widths: every row
 adds up to the column width, merged cells keep the sum of the columns they span, nested tables fit
 the inside of their cell (the cell width less its left and right margins), and pictures in cells
@@ -246,9 +246,9 @@ take the new cell width. A narrowed table has no left or right outer margin, so 
 column's left edge and ends at its right edge; in `.hwpx` the paragraph that holds only the table
 also drops its left and right margins and indent. A nested table that cannot fit inside its cell
 keeps its width, and the build warns. A table whose own width fits the column, the tables nested in
-it, and the template's own tables are unchanged. Row heights stay minimums, so narrower cells wrap
+it, and the template's own tables keep their widths. Row heights stay minimums, so narrower cells wrap
 more text and Hangul makes the rows taller. Columns of unequal width are not read from the template,
-so in such a layout tables are not narrowed.
+so the build skips both table and picture sizing in that layout.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

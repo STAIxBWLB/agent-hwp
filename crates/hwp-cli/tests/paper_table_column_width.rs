@@ -554,13 +554,7 @@ fn paper_build_writes_a_positive_height_for_a_fitted_row_spanning_table() {
 /// its rows add up to its own object width, and the build warns.
 #[test]
 fn paper_build_keeps_and_reports_a_nested_table_too_wide_for_its_cell() {
-    let mut row = String::from(
-        "<td>TIGHT_OUTER<table><tr><td>T1</td><td>T2</td><td>T3</td></tr></table></td>",
-    );
-    for column in 1..23 {
-        row.push_str(&format!("<td>c{column}</td>"));
-    }
-    let manuscript = format!("{FRONT}<table>\n<tr>{row}</tr>\n</table>\n");
+    let manuscript = tight_table_manuscript("<td>T1</td><td>T2</td><td>T3</td>");
     let imported = hwp_convert::from_markdown(&manuscript);
     let import_widths: Vec<i32> =
         nested_table(table_with(&top_level_tables(&imported), "TIGHT_OUTER"))
@@ -589,23 +583,64 @@ fn paper_build_keeps_and_reports_a_nested_table_too_wide_for_its_cell() {
     }
 }
 
+fn tight_table_manuscript(cells: &str) -> String {
+    let mut row = format!("<td>TIGHT_OUTER<table><tr>{cells}</tr></table></td>");
+    for column in 1..23 {
+        row.push_str(&format!("<td>c{column}</td>"));
+    }
+    format!("{FRONT}<table>\n<tr>{row}</tr>\n</table>\n")
+}
+
+/// Two visible cells still need three logical columns, but the outer cell has only two units.
+#[test]
+fn paper_build_counts_columns_hidden_by_a_span_in_a_tight_cell() {
+    let manuscript = tight_table_manuscript(r#"<td colspan="2">T1</td><td>T3</td>"#);
+    let template = repo("fixtures/samples/journal-template.hwp");
+    let inputs = inputs_with("ahwp-867-tight-span", &template, &manuscript);
+    let imported = hwp_convert::from_markdown(&manuscript);
+    let original = nested_widths(&top_level_tables(&imported), "T1");
+    assert_eq!(original, [28_346, 14_173]);
+    for extension in ["hwp", "hwpx"] {
+        let output = temp_path::TempPath::new("ahwp-867-tight-span", &format!("built.{extension}"));
+        let stderr = build_with_stderr(&template, &inputs, &output);
+        let written = read(&output);
+        let widths = nested_widths(&top_level_tables(&written), "T1");
+        let warnings = stderr
+            .matches("1 nested table(s) could not be fitted into their cell")
+            .count();
+        assert_eq!((&widths, warnings), (&original, 1), "{extension}: {stderr}");
+    }
+}
+
 /// In `.hwpx` a narrowed table is inline, so a paragraph margin or indent would shift it past
 /// the column: the paragraph holding only the table gets its paragraph shape without them,
 /// while text paragraphs keep theirs. `.hwp` tables are floating and column-relative and keep
 /// the mapped shape.
 #[test]
 fn paper_build_clears_the_margins_of_a_fitted_table_paragraph_in_hwpx() {
+    check_indented_table("ahwp-867-indent", MANUSCRIPT, false);
+}
+
+/// The first paragraph also carries the template's column definition.
+#[test]
+fn paper_build_clears_the_margins_when_the_table_starts_the_body() {
+    let mut manuscript = MANUSCRIPT.replace("# Methods", "");
+    manuscript.push_str("\n# Methods\n");
+    check_indented_table("ahwp-867-first", &manuscript, true);
+}
+
+fn check_indented_table(prefix: &str, manuscript: &str, table_first: bool) {
     let mut document = read(&repo("fixtures/samples/journal-template.hwp"));
     for shape in &mut document.header.para_shapes {
         shape.margin_left = 1500;
         shape.margin_right = 700;
         shape.indent = 600;
     }
-    let template = temp_path::TempPath::new("ahwp-867-indent", "template.hwp");
+    let template = temp_path::TempPath::new(prefix, "template.hwp");
     hwp5::write::write_document(&document, &template, &Default::default()).unwrap();
-    let inputs = inputs("ahwp-867-indent", &template);
+    let inputs = inputs_with(prefix, &template, manuscript);
     for extension in ["hwp", "hwpx"] {
-        let output = temp_path::TempPath::new("ahwp-867-indent", &format!("built.{extension}"));
+        let output = temp_path::TempPath::new(prefix, &format!("built.{extension}"));
         build(&template, &inputs, &output);
         let written = read(&output);
         let margins = |paragraph: &Paragraph| {
@@ -625,6 +660,11 @@ fn paper_build_clears_the_margins_of_a_fitted_table_paragraph_in_hwpx() {
                 })
             })
             .expect("the PLAIN_A table paragraph");
+        if table_first {
+            assert!(table_paragraph.controls.iter().any(|control| matches!(control,
+                Control::Generic(g) if g.ctrl_id == *b"cold" && g.column_def.as_ref().is_some_and(|def| def.count == 2)
+            )), "{extension}: the first table lost its column definition");
+        }
         let text_paragraph = paragraphs
             .iter()
             .find(|paragraph| paragraph.own_text().contains("Methods"))
