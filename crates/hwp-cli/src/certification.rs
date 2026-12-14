@@ -641,7 +641,7 @@ pub fn execute(
     validate_policy(&policy)?;
     let normalized_policy = serde_json::to_vec(&policy)?;
     let normalized_policy_sha256 = sha256_hex(&normalized_policy);
-    let policy_base = policy_path.parent().unwrap_or_else(|| Path::new("."));
+    let policy_base = crate::asset_snapshot::parent_dir(policy_path);
 
     let font_dir = stage.root.join(".fonts");
     fs::create_dir(&font_dir)?;
@@ -3297,7 +3297,7 @@ impl AtomicCertificationDir {
             .file_name()
             .filter(|name| !name.is_empty())
             .context("report directory needs a final component")?;
-        let requested_parent = destination.parent().unwrap_or_else(|| Path::new("."));
+        let requested_parent = crate::asset_snapshot::parent_dir(destination);
         let canonical_parent = requested_parent
             .canonicalize()
             .context("report parent directory is unavailable")?;
