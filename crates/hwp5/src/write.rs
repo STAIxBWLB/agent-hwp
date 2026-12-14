@@ -4287,10 +4287,22 @@ pub fn is_materialized_generated_border_fill_tail(fill: &hwp_model::BorderFill) 
 
 /// Whether the writer filled an empty CharShape::tail with the exact six-byte payload.
 pub fn is_materialized_generated_char_shape_tail(shape: &CharShape) -> bool {
-    shape.border_fill_id >= 2
+    shape.border_fill_id != 0
         && shape.tail.len() == 6
         && shape.tail[..2] == shape.border_fill_id.to_le_bytes()
         && shape.tail[2..].iter().all(|byte| *byte == 0)
+}
+
+/// Border-fill reference used when materializing a generated character-shape tail.
+///
+/// Zero has no HWP5 border-fill entry, so use the existing default reference 2. A nonzero
+/// reference is already meaningful and must remain unchanged.
+pub fn generated_char_shape_border_fill_id(border_fill_id: u16) -> u16 {
+    if border_fill_id == 0 {
+        2
+    } else {
+        border_fill_id
+    }
 }
 
 /// Whether the writer filled an empty ParaShape::tail with the exact 5.1.x 16-byte payload.
@@ -4920,7 +4932,7 @@ fn emit_char_shape(cs: &CharShape) -> RecordNode {
     if cs.tail.is_empty() {
         // HWPX/Markdown input: fill the 5.1.x layout, with border-fill ID (5.0.2.1+) and strikeout
         // color (5.0.3.0+).
-        w.write_u16(cs.border_fill_id.max(2));
+        w.write_u16(generated_char_shape_border_fill_id(cs.border_fill_id));
         w.write_u32(0); // Strikeout color.
     } else {
         // HWP5 round-trip: border_fill_id was read from the tail's beginning and remains there.

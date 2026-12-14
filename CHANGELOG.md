@@ -54,6 +54,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   plain text, without their character formatting. An equation caption shows its number (auto
   number kind 5) too; equation captions read from HWP 5.0 and HWPX files appear once in the
   exported document (#831).
+- The HWP 5.0 writer preserves nonzero character-shape border-fill references, including id 1.
+  An empty reference keeps the existing default id 2 (#846).
 
 ## [2.7.0]
 
