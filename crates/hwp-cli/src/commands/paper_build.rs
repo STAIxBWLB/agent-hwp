@@ -305,7 +305,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             }
         }
 
-        for (level, text) in unsupported_headings(&fragment) {
+        for (level, text) in hwp_convert::from_markdown::deep_headings(import_markdown) {
             policy.warning(
                 ReportLabel::DocumentWrite,
                 &unsupported_heading_warning(level, &text, policy.language()),
@@ -1049,18 +1049,6 @@ fn validate_role_styles(
         }
     }
     Ok(())
-}
-
-/// Level 5 and 6 Markdown headings (`#####`, `######`) in document order, with their text.
-/// `paper build` maps heading levels 1 to 4 only and writes these as body text (#832).
-pub(crate) fn unsupported_headings(fragment: &hwp_model::Document) -> Vec<(u16, String)> {
-    fragment
-        .sections
-        .iter()
-        .flat_map(|section| &section.paragraphs)
-        .filter(|paragraph| matches!(paragraph.style.0, 5 | 6))
-        .map(|paragraph| (paragraph.style.0, paragraph.own_text().trim().to_owned()))
-        .collect()
 }
 
 pub(crate) fn unsupported_heading_warning(level: u16, text: &str, language: Lang) -> String {

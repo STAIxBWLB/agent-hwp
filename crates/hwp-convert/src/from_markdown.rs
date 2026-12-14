@@ -2103,6 +2103,39 @@ pub fn from_paper_manuscript_blocks_report(
     from_paper_manuscript_blocks_report_without_math(md, opts, markup)
 }
 
+/// Level 5 and 6 headings of a Markdown body, with each heading's source text (#832).
+///
+/// Read from the parser events with the importer's options, so a `#####` line inside a code
+/// block, an HTML block or a comment does not count. The text is the heading's source line
+/// without its `#` markers, closing `#` sequence and trailing `{...}` attribute block, so math and
+/// other inline markup read as written. Nothing is imported and no asset is read.
+pub fn deep_headings(markdown: &str) -> Vec<(u16, String)> {
+    let mut headings = Vec::new();
+    for (event, range) in Parser::new_ext(markdown, markdown_options(true)).into_offset_iter() {
+        let Event::Start(Tag::Heading { level, .. }) = event else {
+            continue;
+        };
+        let level = match level {
+            HeadingLevel::H5 => 5,
+            HeadingLevel::H6 => 6,
+            _ => continue,
+        };
+        let line = markdown[range].lines().next().unwrap_or_default().trim();
+        let mut text = line.trim_start_matches('#').trim();
+        if let Some(open) = text.rfind('{')
+            && text.ends_with('}')
+        {
+            text = text[..open].trim_end();
+        }
+        let closing = text.trim_end_matches('#');
+        if closing.len() < text.len() && (closing.is_empty() || closing.ends_with(' ')) {
+            text = closing.trim_end();
+        }
+        headings.push((level, text.to_owned()));
+    }
+    headings
+}
+
 /// Import paper markup without enabling Markdown math events. Dollar-delimited text stays literal.
 pub fn from_paper_manuscript_blocks_report_without_math(
     md: &str,
