@@ -431,7 +431,18 @@ pub(crate) fn execute(
         &document,
         source_format == crate::format::FileFormat::Hwpx,
         None,
-    )?;
+    )
+    .map_err(|error| {
+        if pages.is_empty() && range.is_none() {
+            return error;
+        }
+        // Page modes read the saved line layout, which `convert` does not write by default.
+        crate::commands::output::with_covered_row_hint(
+            error,
+            "쪽 단위 분할은 저장된 줄 배치가 필요한데 `ahwp convert`는 기본으로 줄 배치를 쓰지 않습니다. \
+             repaired.hwpx를 한글에서 열어 저장한 뒤, 쪽 범위를 다시 확인하고 분할하세요",
+        )
+    })?;
 
     // The range report is a second output of the same transaction, so it gets the same alias
     // guard the loss report does, before any work.

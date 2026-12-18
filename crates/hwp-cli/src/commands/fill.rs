@@ -108,8 +108,6 @@ pub fn execute(
     forms: bool,
     roots: &[PathBuf],
 ) -> anyhow::Result<FillReport> {
-    // #877: before any value is resolved or any table cell is addressed.
-    crate::commands::output::preflight_covered_rows(input, output)?;
     // A nonempty array of objects under `tables` selects IR table filling.
     // Requiring objects keeps an ordinary placeholder named "tables" (for example, a string
     // array) on the plain-fill path rather than misrouting it into table filling.
@@ -219,8 +217,6 @@ pub fn execute_forms(
     values: &BTreeMap<String, String>,
     allow_partial: bool,
 ) -> anyhow::Result<FillReport> {
-    // #877: before any value is resolved or any table is addressed.
-    crate::commands::output::preflight_covered_rows(input, output)?;
     if values.is_empty() {
         anyhow::bail!("치환 값이 없습니다");
     }
@@ -240,9 +236,9 @@ pub fn execute_forms(
             output.display()
         );
     }
-    // #877: before any value is resolved.
-    crate::commands::output::preflight_covered_rows(input, output)?;
     let original = load_document(input)?;
+    // #877: once, on the loaded source, before any value is resolved (the output is .hwpx).
+    crate::commands::output::refuse_covered_row_document(&original, true, None)?;
     let mut doc = original.clone();
     let fill = hwp_convert::fill_form_fields(&mut doc, values)
         .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
@@ -285,8 +281,6 @@ pub fn execute_values(
     values: &BTreeMap<String, String>,
     allow_partial: bool,
 ) -> anyhow::Result<FillReport> {
-    // #877: before any value is resolved or any table is addressed.
-    crate::commands::output::preflight_covered_rows(input, output)?;
     if values.is_empty() {
         anyhow::bail!("치환 값이 없습니다");
     }
@@ -297,8 +291,9 @@ pub fn execute_values(
         );
     }
 
-    // #877: before any value is resolved.
-    crate::commands::output::preflight_covered_rows(input, output)?;
+    // #877: once, before any value is resolved. The placeholder patch always writes an HWPX
+    // package, whatever the output name (an extensionless `-o review` included).
+    crate::commands::output::refuse_covered_row_path(input, true)?;
     hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
     let mut report_warnings = Vec::new();
     let counts = crate::commands::output::write_validated(
@@ -482,6 +477,13 @@ fn fill_tables_ir(
     allow_partial: bool,
 ) -> anyhow::Result<FillReport> {
     let mut doc = load_document(input)?;
+    // #877: once, on the loaded source, before any table cell is addressed. The IR writer
+    // follows the output suffix (`.hwp` or `.hwpx` only).
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        crate::commands::output::is_hwpx_destination(output),
+        None,
+    )?;
     let original = doc.clone();
     let mut filled = 0usize;
     let mut added = 0usize;
@@ -630,6 +632,8 @@ fn fill_parts_ir(
 ) -> anyhow::Result<FillReport> {
     use crate::format::FileFormat;
     use hwp_cli::cli::ConvertFormat;
+    // #877: once, before any part is resolved. The IR writer follows the output suffix.
+    crate::commands::output::preflight_covered_rows(input, output)?;
 
     let target = match output
         .extension()

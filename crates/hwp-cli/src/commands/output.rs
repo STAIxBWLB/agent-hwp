@@ -768,7 +768,7 @@ impl Drop for ConvertNormalises {
     }
 }
 
-fn is_hwpx_destination(destination: &Path) -> bool {
+pub(crate) fn is_hwpx_destination(destination: &Path) -> bool {
     destination
         .extension()
         .and_then(|ext| ext.to_str())
@@ -870,6 +870,14 @@ impl std::fmt::Display for CoveredRowRefusal {
 }
 
 impl std::error::Error for CoveredRowRefusal {}
+
+/// Appends an operation-specific retry note to a [`CoveredRowRefusal`]; other errors pass as is.
+pub(crate) fn with_covered_row_hint(error: anyhow::Error, hint: &str) -> anyhow::Error {
+    match error.downcast::<CoveredRowRefusal>() {
+        Ok(refusal) => CoveredRowRefusal(format!("{} {hint}", refusal.0)).into(),
+        Err(error) => error,
+    }
+}
 
 /// The refusal for an input that holds such a table: the tables and the `convert` repair.
 pub(crate) fn covered_row_input_message(tables: &[String]) -> String {

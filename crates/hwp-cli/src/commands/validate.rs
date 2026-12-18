@@ -185,7 +185,9 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
     covered_row_locations(doc, true)
         .into_iter()
         .map(|table| {
-            let repair = if table.convertible {
+            let repair = if table.in_captured_xml {
+                "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
+            } else if table.convertible {
                 "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 다른 명령은 이런 표가 있는 .hwpx를 쓰지 않습니다. 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남아 ahwp로 고칠 수 없으니, 그 개체를 만든 원본에서 고쳐 다시 내보내세요"
             } else {
                 "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. 표를 만든 원본에서 다시 만들어 내보내세요"
@@ -206,6 +208,8 @@ pub(crate) struct CoveredRowTable {
     pub(crate) owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
     pub(crate) convertible: bool,
+    /// Inside captured XML the writer copies as is: no repair reaches the table.
+    pub(crate) in_captured_xml: bool,
 }
 
 impl CoveredRowTable {
@@ -271,6 +275,7 @@ pub(crate) fn covered_row_locations(
                                 // Captured XML is copied as is: convert cannot repair it.
                                 convertible: !inside_raw
                                     && hwpx::write::covered_rows::projects(table),
+                                in_captured_xml: inside_raw,
                             });
                         }
                         if let Some(caption) = &table.caption {

@@ -482,8 +482,11 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
     let (valid, errors) = validate(&input);
     assert!(!valid, "validate reports the container table: {errors}");
     assert!(
-        errors.contains("원본에서 다시 만들어") && !errors.contains("ahwp convert"),
-        "a table in captured XML gets the rebuild advice, not convert: {errors}"
+        errors.contains("hp:container")
+            && errors.contains("그대로 복사")
+            && !errors.contains("ahwp convert")
+            && !errors.contains("rowCnt 밖에서"),
+        "a table in captured XML gets the container reason, not convert or the grid reason: {errors}"
     );
 }
 
@@ -1307,4 +1310,112 @@ fn template_covered_row_diagnostic_stays_within_its_budget() {
         &all[..all.len().min(600)]
     );
     assert!(!out.exists());
+}
+
+/// `--split-cell` on a covered-row input: the refusal explains that converting removes a merge
+/// that spans only the dropped row (the retry on repaired.hwpx has nothing to split) and points to
+/// splitting an `.hwp` copy first, which works.
+#[test]
+fn split_cell_refusal_points_to_the_hwp_copy_that_works() {
+    let scratch_dir = scratch("guard-split-cell-retry");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&out)
+        .args(["--split-cell", "0:0:0"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains(".hwp 사본에서 나누세요"),
+        "the split-cell refusal points to the .hwp copy: {stderr}"
+    );
+    // The repair removes the two-row merge, so the retry has nothing to split.
+    let repaired = dir.join("repaired.hwpx");
+    let converted = ahwp()
+        .arg("convert")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&repaired)
+        .output()
+        .unwrap();
+    assert!(converted.status.success(), "{converted:?}");
+    let retry = ahwp()
+        .arg("edit")
+        .arg(&repaired)
+        .arg("-o")
+        .arg(dir.join("retry.hwpx"))
+        .args(["--split-cell", "0:0:0"])
+        .output()
+        .unwrap();
+    assert!(
+        !retry.status.success(),
+        "the merge is gone after convert: {}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    // The advised route: split the .hwp copy, which keeps the row.
+    let hwp = dir.join("split.hwp");
+    let split = ahwp()
+        .arg("edit")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&hwp)
+        .args(["--split-cell", "0:0:0"])
+        .output()
+        .unwrap();
+    assert!(
+        split.status.success(),
+        "splitting an .hwp copy works: {}",
+        String::from_utf8_lossy(&split.stderr)
+    );
+}
+
+/// `split --pages` on a covered-row input: the refusal says page splitting needs saved line
+/// layout, which the default convert does not write, and gives the Hangul re-save step. Section
+/// splitting gets no such note.
+#[test]
+fn split_pages_refusal_gives_the_layout_step() {
+    let scratch_dir = scratch("guard-split-pages");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let run = |extra: &[&str]| {
+        let result = ahwp()
+            .arg("split")
+            .arg(&gap)
+            .arg("--out-dir")
+            .arg(dir.join("parts"))
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        String::from_utf8_lossy(&result.stderr).into_owned()
+    };
+    let pages = run(&["--pages", "1"]);
+    assert!(
+        pages.contains("입력의 표에") && pages.contains("한글에서 열어 저장한 뒤"),
+        "split --pages gets the layout step: {pages}"
+    );
+    let sections = run(&[]);
+    assert!(
+        sections.contains("입력의 표에") && !sections.contains("줄 배치"),
+        "section split gets the plain repair: {sections}"
+    );
+}
+
+/// The default placeholder fill always writes an HWPX package, so an extensionless output is
+/// still checked on the source, with or without matches.
+#[test]
+fn placeholder_fill_to_an_extensionless_output_is_checked() {
+    let scratch_dir = scratch("guard-fill-noext");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "{{name}}");
+    for set in ["missing=x", "name=Kim"] {
+        let out = dir.join("review");
+        let args = os(&[&"fill", &gap, &"--set", &set, &"-o", &out]);
+        assert_refused(&refs(&args), &out, &format!("fill --set {set} -o review"));
+    }
 }
