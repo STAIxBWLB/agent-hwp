@@ -23,13 +23,19 @@ pub fn covered_rows(table: &Table) -> Vec<u16> {
 }
 
 /// Returns `table` without the rows in which no cell starts, or `None` when every row owns a
-/// starting cell, so ordinary tables are written from the original unchanged.
+/// starting cell (ordinary tables are written from the original unchanged) or when the table has
+/// no cells at all (an empty grid is left as it is, so `validate` still reports it).
 ///
 /// Each dropped row shortens the row span of every cell covering it by one and moves the cells
 /// below it up by one row. Cells, their content, widths and heights stay the same, so the visible
-/// cells do not change. `row_cell_counts` is rebuilt for the new row count. Nested tables are not
-/// touched here; [`project_covered_rows`] walks them.
+/// cells do not change. `row_cell_counts` is rebuilt for the new row count. A stored object height
+/// that is not positive is replaced by the sum of the collapsed rows' heights, which is the value
+/// the writer falls back to for such a table, so the projection equals what a reread returns.
+/// Nested tables are not touched here; [`project_covered_rows`] walks them.
 pub fn drop_covered_rows(table: &Table) -> Option<Table> {
+    if table.cells.is_empty() {
+        return None;
+    }
     let covered = covered_rows(table);
     if covered.is_empty() {
         return None;
@@ -50,10 +56,28 @@ pub fn drop_covered_rows(table: &Table) -> Option<Table> {
     let mut counts = vec![0u16; usize::from(out.rows)];
     for cell in &out.cells {
         if let Some(c) = counts.get_mut(usize::from(cell.row)) {
-            *c += 1;
+            *c = c.saturating_add(1);
         }
     }
     out.row_cell_counts = counts;
+    // The writer's height fallback (`write_table`): a non-positive stored height is written as the
+    // sum, per row, of the tallest single-row cell.
+    if let Some(placement) = out.placement.as_mut()
+        && placement.height <= 0
+    {
+        let mut row_h = vec![0i64; usize::from(out.rows.max(1))];
+        for cell in &out.cells {
+            if cell.row_span == 1
+                && let Some(h) = row_h.get_mut(usize::from(cell.row))
+            {
+                *h = (*h).max(i64::from(cell.height.0));
+            }
+        }
+        let total: i64 = row_h.iter().sum();
+        if total > 0 {
+            placement.height = i32::try_from(total).unwrap_or(i32::MAX);
+        }
+    }
     Some(out)
 }
 
@@ -128,4 +152,73 @@ fn project_paragraphs(paragraphs: &mut [Paragraph]) -> usize {
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hwp_model::{BorderFillId, Cell, GsoPlacement, HwpUnit};
+
+    fn cell(row: u16, row_span: u16, height: i32) -> Cell {
+        Cell {
+            list_attr: 0,
+            col: 0,
+            row,
+            col_span: 1,
+            row_span,
+            width: HwpUnit(1000),
+            height: HwpUnit(height),
+            margins: [0; 4],
+            border_fill: BorderFillId(0),
+            header_tail: Vec::new(),
+            paragraphs: Vec::new(),
+        }
+    }
+
+    fn table(rows: u16, cells: Vec<Cell>, placement: Option<GsoPlacement>) -> Table {
+        Table {
+            instance_id: None,
+            common_data: Vec::new(),
+            placement,
+            attr: 0,
+            rows,
+            cols: 1,
+            cell_spacing: 0,
+            inner_margins: [0; 4],
+            row_cell_counts: Vec::new(),
+            border_fill: BorderFillId(0),
+            table_tail: Vec::new(),
+            cells,
+            caption: None,
+            extras: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_grid_is_left_untouched() {
+        let table = table(2, Vec::new(), None);
+        assert!(drop_covered_rows(&table).is_none());
+    }
+
+    #[test]
+    fn row_cell_counts_saturate_instead_of_overflowing() {
+        let mut cells = vec![cell(0, 2, 100); usize::from(u16::MAX) + 2];
+        cells.push(cell(2, 1, 100));
+        let table = table(3, cells, None);
+        let out = drop_covered_rows(&table).unwrap();
+        assert_eq!(out.rows, 2);
+        assert_eq!(out.row_cell_counts, vec![u16::MAX, 1]);
+    }
+
+    #[test]
+    fn a_non_positive_height_takes_the_writer_fallback() {
+        let placement = GsoPlacement {
+            height: 0,
+            ..GsoPlacement::default()
+        };
+        let table = table(2, vec![cell(0, 2, 300), cell(0, 2, 500)], Some(placement));
+        let out = drop_covered_rows(&table).unwrap();
+        assert_eq!(out.rows, 1);
+        assert_eq!(out.placement.unwrap().height, 500);
+    }
 }

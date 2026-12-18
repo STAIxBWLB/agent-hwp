@@ -453,3 +453,170 @@ fn insert_blocks_report_ids_match_the_saved_collapsed_table() {
         }
     }
 }
+
+/// Replaces the first `count` occurrences of `from` in `text` (all when `count` is `usize::MAX`).
+fn replace_n(text: &str, from: &str, to: &str, count: usize) -> String {
+    text.replacen(from, to, count)
+}
+
+/// The pre-#877 all-span shape (what 2.7.0 wrote for `allspan.md`): `rowCnt="2"`, both cells
+/// `rowSpan="2"`, and a table height of 0 because no single-row cell exists.
+fn old_allspan(dir: &Path) -> PathBuf {
+    let fresh = new_from(
+        dir,
+        "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr></table>\n",
+        "fresh-allspan.hwpx",
+    );
+    let old = dir.join("old-allspan.hwpx");
+    rewrite_section(&fresh, &old, |xml| {
+        let xml = xml
+            .replace("rowCnt=\"1\"", "rowCnt=\"2\"")
+            .replace("rowSpan=\"1\"", "rowSpan=\"2\"");
+        // The table's own `<hp:sz>` is the first one after `<hp:tbl`.
+        let at = xml.find("<hp:tbl").unwrap();
+        let (head, tail) = xml.split_at(at);
+        let size = tail.find("<hp:sz ").unwrap();
+        let height = size + tail[size..].find(" height=\"").unwrap() + " height=\"".len();
+        let end = height + tail[height..].find('"').unwrap();
+        format!("{head}{}0{}", &tail[..height], &tail[end..])
+    });
+    assert_eq!(
+        shape(&section0(&old)).row_cnt,
+        2,
+        "built the pre-collapse shape"
+    );
+    old
+}
+
+/// The pre-#877 covered-middle-row shape (what 2.7.0 wrote for `gap.md`): `rowCnt="3"`, the first
+/// row's cells `rowSpan="2"`, the last row at `rowAddr="2"`.
+/// With `author`, the file also carries a custom author (set before the section is rewritten, so
+/// the section keeps the old shape).
+fn old_gap(dir: &Path, author: bool) -> PathBuf {
+    let mut fresh = new_from(
+        dir,
+        "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n",
+        "fresh-gap.hwpx",
+    );
+    if author {
+        let authored = dir.join("fresh-gap-author.hwpx");
+        let status = ahwp()
+            .arg("edit")
+            .arg(&fresh)
+            .arg("-o")
+            .arg(&authored)
+            .args(["--set-meta", "author=Probe"])
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "{status:?}");
+        fresh = authored;
+    }
+    let old = dir.join("old-gap.hwpx");
+    rewrite_section(&fresh, &old, |xml| {
+        replace_n(
+            &xml.replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                .replace("rowAddr=\"1\"", "rowAddr=\"2\""),
+            "rowSpan=\"1\"",
+            "rowSpan=\"2\"",
+            2,
+        )
+    });
+    assert_eq!(
+        shape(&section0(&old)).row_cnt,
+        3,
+        "built the pre-collapse shape"
+    );
+    old
+}
+
+/// #877 review round 2: an unrelated edit with `--verify` on a pre-#877 all-span table. The writer
+/// collapses it and falls back to a derived table height; verification must follow both.
+#[test]
+fn set_meta_verify_accepts_an_old_all_span_table() {
+    let scratch_dir = scratch("old-allspan");
+    let dir: &Path = &scratch_dir;
+    let old = old_allspan(dir);
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&old)
+        .arg("-o")
+        .arg(&out)
+        .args(["--set-meta", "title=probe", "--verify"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "edit --set-meta --verify must accept an old all-span table: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+/// #877 review round 2: `redact --metadata-only --verify` copies the section bytes, so the
+/// covered row stays; verification must not expect the collapse there.
+#[test]
+fn metadata_only_redaction_verify_accepts_a_copied_covered_row() {
+    let scratch_dir = scratch("old-gap-redact");
+    let dir: &Path = &scratch_dir;
+    let authored = old_gap(dir, true);
+    let clean = dir.join("clean.hwpx");
+    let result = ahwp()
+        .arg("redact")
+        .arg(&authored)
+        .arg("-o")
+        .arg(&clean)
+        .args(["--metadata-only", "--verify"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "redact --metadata-only --verify must accept a copied covered row: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        shape(&section0(&clean)).row_cnt,
+        3,
+        "metadata-only redaction copies the section bytes"
+    );
+}
+
+/// #877 review round 2: a covered-row table inside verbatim `hp:container` XML is copied, not
+/// rewritten, so an unrelated edit with `--verify` must not expect the collapse there.
+#[test]
+fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
+    let scratch_dir = scratch("container");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, "Anchor paragraph.\n", "fresh.hwpx");
+    let input = dir.join("container.hwpx");
+    let cell = |row: u32, span: u32, text: &str| {
+        format!(
+            r#"<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="{row}"/><hp:cellSpan colSpan="1" rowSpan="{span}"/><hp:cellSz width="1000" height="500"/><hp:cellMargin left="0" right="0" top="0" bottom="0"/></hp:tc>"#
+        )
+    };
+    let container = format!(
+        r#"<hp:container id="78" zOrder="3"><hp:sz width="2000" height="1000"/><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:tbl id="9" zOrder="0" pageBreak="NONE" repeatHeader="0" rowCnt="3" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="0"><hp:sz width="1000" height="1000"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tr>{}</hp:tr><hp:tr></hp:tr><hp:tr>{}</hp:tr></hp:tbl></hp:run></hp:p></hp:subList></hp:container>"#,
+        cell(0, 2, "Top"),
+        cell(2, 1, "Bottom")
+    );
+    rewrite_section(&fresh, &input, |xml| {
+        xml.replacen("</hp:run>", &format!("{container}</hp:run>"), 1)
+    });
+    assert!(
+        section0(&input).contains("<hp:container"),
+        "built the container"
+    );
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .args(["--set-meta", "title=probe", "--verify"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "an unrelated edit --verify must accept a copied covered row in container XML: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

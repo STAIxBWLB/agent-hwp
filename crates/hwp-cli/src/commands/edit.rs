@@ -7389,18 +7389,22 @@ fn verify_loaded_output_projected(
         {
             verify_composed_hwp_numbering(expected, doc)?;
         }
-        // #877: the HWPX writer drops table rows in which no cell starts. Compare against the same
-        // projection, so a covered row is accepted while any other row or span change still fails.
-        let hwpx_projected;
-        let expected =
-            if matches!(target, Some(SemanticTarget::Hwpx)) && hwpx::has_covered_rows(expected) {
-                let mut copy = expected.clone();
+        // #877: the HWPX writer drops table rows in which no cell starts, but only in tables it
+        // rewrites; copied section bytes (metadata-only redaction, a surgical edit that leaves the
+        // section, verbatim `hp:container` XML) keep them. Project both the expected and the
+        // reread document (height fallback included), so either form compares equal, while a
+        // lost row that owned a cell, or any other row or span change, still differs.
+        let hwpx = matches!(target, Some(SemanticTarget::Hwpx));
+        let project = |document: &hwp_model::Document| {
+            (hwpx && hwpx::has_covered_rows(document)).then(|| {
+                let mut copy = document.clone();
                 hwpx::project_covered_rows(&mut copy);
-                hwpx_projected = copy;
-                &hwpx_projected
-            } else {
-                expected
-            };
+                copy
+            })
+        };
+        let (expected_projection, actual_projection) = (project(expected), project(doc));
+        let expected = expected_projection.as_ref().unwrap_or(expected);
+        let doc = actual_projection.as_ref().unwrap_or(doc);
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (
@@ -7802,8 +7806,17 @@ mod tests {
         table.cells[0].row_span = 2;
         table.cells.remove(1);
         table.row_cell_counts = vec![1, 0];
-        let output =
-            std::env::temp_dir().join(format!("hwp877-verify-{}.hwpx", std::process::id()));
+        // An exclusively created directory (`create_dir` refuses an existing one), removed below.
+        let dir = std::env::temp_dir().join(format!(
+            "hwp877-verify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let output = dir.join("out.hwpx");
         hwpx::write_document(&document, &output).unwrap();
         let accepted = verify_document_quiet(&output, &document);
         let mut other = document.clone();
@@ -7823,7 +7836,7 @@ mod tests {
             table.row_cell_counts = vec![1, 0, 1];
         }
         let refused = verify_document_quiet(&output, &other);
-        let _ = std::fs::remove_file(&output);
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             accepted.is_ok(),
             "the collapsed row must verify: {accepted:?}"

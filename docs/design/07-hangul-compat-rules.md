@@ -646,10 +646,14 @@ into the form Hancom produces natively: drop each such row, reduce by one the ro
 cell that crossed it, renumber the rows below and keep every cell's size and content. Tables in
 which every row owns a starting cell are written from the original unchanged. The `.hwp` writer
 keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds the
-rows that own a cell, which includes the empty `<hp:tr/>` form. Save verification (`--verify`, `compose`, MCP `hwp_edit`) and
-the segment ids an `insert_blocks` report publishes apply the same projection
-(`hwpx::project_covered_rows`), so they match the saved file; any other row or span change still
-fails verification. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
+rows that own a cell, which includes the empty `<hp:tr/>` form. The writer collapses only tables it rewrites; copied section bytes
+(metadata-only redaction, a surgical edit, verbatim `hp:container` XML) keep the row. Save
+verification for an `.hwpx` output therefore applies the same projection
+(`hwpx::project_covered_rows`, which also replaces a non-positive table height with the writer's
+fallback) to both the expected and the reread document, so a rewritten and a copied table both
+compare equal while a lost row that owned a cell, or any other row or span change, still fails. The
+segment ids an `insert_blocks` report publishes come from the same projection. A table with rows
+but no cells is left as it is, so `validate` still reports it. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
 surgical edit does not rewrite the table, and a table inside verbatim `hp:container` XML is kept
 as it is. Unverified: Windows Hancom, and
 columns in which no cell starts.
