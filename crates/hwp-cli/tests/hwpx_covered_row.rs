@@ -131,7 +131,7 @@ fn two_rows_spanned_by_every_cell_collapse_to_one_row() {
     let scratch_dir = scratch("all-span");
     let dir: &Path = &scratch_dir;
     let path = new_from(
-        &dir,
+        dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr></table>\n",
         "out.hwpx",
     );
@@ -145,7 +145,7 @@ fn covered_middle_row_is_dropped_and_spans_shortened() {
     let scratch_dir = scratch("middle");
     let dir: &Path = &scratch_dir;
     let path = new_from(
-        &dir,
+        dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n",
         "out.hwpx",
     );
@@ -159,7 +159,7 @@ fn covered_row_inside_a_longer_span_keeps_the_rest_of_the_span() {
     let scratch_dir = scratch("long-span");
     let dir: &Path = &scratch_dir;
     let path = new_from(
-        &dir,
+        dir,
         "Body.\n\n<table><tr><td rowspan=\"3\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td></tr></table>\n",
         "out.hwpx",
     );
@@ -193,7 +193,7 @@ fn validate_reports_row_count_larger_than_owned_rows() {
     let scratch_dir = scratch("validate");
     let dir: &Path = &scratch_dir;
     let ordinary = new_from(
-        &dir,
+        dir,
         "Body.\n\n<table><tr><td>A</td><td>B</td></tr><tr><td>c</td><td>d</td></tr></table>\n",
         "ordinary.hwpx",
     );
@@ -222,7 +222,7 @@ fn ordinary_merged_tables_are_unchanged() {
     let scratch_dir = scratch("ordinary");
     let dir: &Path = &scratch_dir;
     let path = new_from(
-        &dir,
+        dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td colspan=\"2\">B</td></tr><tr><td>c</td><td>d</td></tr><tr><td colspan=\"3\">e</td></tr></table>\n",
         "out.hwpx",
     );
