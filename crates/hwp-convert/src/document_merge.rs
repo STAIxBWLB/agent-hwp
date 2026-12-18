@@ -941,6 +941,20 @@ struct HeaderOffsets {
     bin_rename: HashMap<String, String>,
 }
 
+/// A paragraph can reference an implicit empty tab slot even when an HWPX file
+/// omits tabPr. Reserve those ids before appending another document's stops (#896).
+fn tab_slot_count(header: &hwp_model::DocHeader) -> usize {
+    let referenced = header
+        .para_shapes
+        .iter()
+        .map(|shape| usize::from(shape.tab_def_id) + 1)
+        .max()
+        .unwrap_or(0);
+    referenced
+        .max(header.tab_defs.len())
+        .max(header.tab_stops.len())
+}
+
 /// Grafts `input`'s header onto `target` with the general (non-palette-fast-path)
 /// offset shift: every DocHeader-referencing id `input` carries is shifted by
 /// that collection's offset, with no shared-base assumption (unlike tier 1's
@@ -964,13 +978,7 @@ fn graft_header_general(
     let para_shape = u16_len(target.header.para_shapes.len())?;
     let style = u16_len(target.header.styles.len())?;
     let border_fill = u16_len(target.header.border_fills.len())?;
-    let tab_def = u16_len(
-        target
-            .header
-            .tab_defs
-            .len()
-            .max(target.header.tab_stops.len()),
-    )?;
+    let tab_def = u16_len(tab_slot_count(&target.header))?;
     let numbering = u16_len(target.header.numbering_levels.len())?;
     let bullet = u16_len(target.header.bullet_chars.len())?;
     let mut face = [0u16; LANG_COUNT];
@@ -1009,6 +1017,12 @@ fn graft_header_general(
     h.tab_stops
         .resize_with(usize::from(tab_def), Default::default);
     h.tab_stops.extend(input.header.tab_stops.iter().cloned());
+    // Materialize implicit slots on the incoming side too. Otherwise the HWPX
+    // writer clamps the final input's reference to the preceding custom stop.
+    h.tab_stops.resize_with(
+        usize::from(tab_def) + tab_slot_count(&input.header),
+        Default::default,
+    );
     // A raw NUMBERING/BULLET record stands for the modeled entry at its index, and the HWP5
     // writer synthesizes records past the raw ones (#377). Append the input's raw records only
     // while both sides are aligned; otherwise they would land on another input's definitions,
