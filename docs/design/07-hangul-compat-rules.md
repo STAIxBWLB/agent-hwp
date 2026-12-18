@@ -665,7 +665,7 @@ Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
 - The same table collapsed by hand into the native form opens with the same visible cells.
 
 Rule: a table row in which no cell starts cannot be carried in HWPX. The creating and converting
-commands (`new --from`, `convert` to `.hwpx`) bring such a table to the form Hancom produces
+commands (`new --from`, `paper build`, `convert` to `.hwpx`) bring such a table to the form Hancom produces
 natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
 verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
 the rows below and keep every cell's size and content (a stored table height of 0 or less takes

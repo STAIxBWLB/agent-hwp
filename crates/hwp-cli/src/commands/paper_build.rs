@@ -546,6 +546,12 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
                     .join(", ")
             })
             .filter(|names| !names.is_empty());
+        // #877: `paper build` creates the document, so a manuscript table row in which no cell
+        // starts is brought to the Hancom-native form once, before the `.hwpx` is written or
+        // verified (as `new --from` and `convert` do; the `.hwp` output keeps the row).
+        if output_format == PaperOutputFormat::Hwpx {
+            hwpx::project_covered_rows(&mut built);
+        }
 
         let reported_losses = output::write_validated(
             request.output,

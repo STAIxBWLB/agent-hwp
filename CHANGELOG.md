@@ -55,7 +55,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - An HWPX table with a row in which no cell starts (a row covered completely by row-spanning
   cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is no longer
-  written as a file Hancom refuses (#877). `new --from` and `convert` to `.hwpx` bring such a table
+  written as a file Hancom refuses (#877). `new --from`, `paper build` and `convert` to `.hwpx` bring such a table
   to the Hancom-native form once (the row dropped, the covering spans shortened), before anything
   is written, reported or verified. Every other command that writes `.hwpx` (`edit` in all modes,
   `redact`, `fill`, form bindings, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`
