@@ -623,3 +623,20 @@ whose `c:spPr` holds that same fill twice, once as the marker's own fill and onc
 Hancom Office on macOS drew the strokes, markers and legend swatches of both kinds in the supplied
 color. Unverified there: whether those exact width, dash and symbol values are required rather
 than sufficient, and how Windows Hancom draws the same parts.
+
+## HWPX tables with a row in which no cell starts (#877)
+
+Hancom Office on macOS refuses an HWPX file whose table has a row in which no cell starts, that
+is, a row covered completely by row-spanning cells from above (`rowCnt` larger than the number of
+rows that own a `cellAddr rowAddr`). Three shapes were refused: two rows with every cell spanning
+both, three rows with a covered middle row, and either of those with an empty `<hp:tr>` added for
+the covered row. The `.hwp` output of the same input opens.
+
+No genuine Hangul-saved file with this shape is held: the local HWPX and HWP 5.0 fixtures (26
+files, 7 tables) have none. So the HWPX container form for such a row is not established and the
+writer does not guess one. Instead `write_table` drops every row in which no cell starts before
+writing, shortens the row span of each cell covering a dropped row by one and moves the rows
+below up. Every cell and its content stay, so the visible cells do not change; a dropped row
+had no height of its own beyond the spanning cells. Tables in which every row owns a starting
+cell are written from the original unchanged. `ahwp validate` reports the shape as an error in
+an existing HWPX file. Unverified: Windows Hancom, and how Hangul itself would store the row.

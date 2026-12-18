@@ -168,9 +168,65 @@ fn validate_hwpx(path: &Path, errors: &mut Vec<String>, warnings: &mut Vec<Strin
     // Structural validation does not load BinData into memory, but it streams every
     // non-directory entry to EOF, so CRC/deflate damage in raw-copied entries is caught too.
     match hwpx::read_structure(path) {
-        Ok(r) => warnings.extend(r.warnings),
+        Ok(r) => {
+            warnings.extend(r.warnings);
+            errors.extend(covered_row_errors(&r.document));
+        }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
     }
+}
+
+/// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a
+/// cell starts (a row covered completely by row-spanning cells, or missing). Walks every table,
+/// including tables nested in cells, captions and object paragraph lists.
+fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
+    use hwp_model::{Control, Paragraph};
+    use std::collections::BTreeSet;
+
+    fn visit(paragraphs: &[Paragraph], section: usize, out: &mut Vec<String>) {
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            for control in &paragraph.controls {
+                match control {
+                    Control::Table(table) => {
+                        let starts: BTreeSet<u16> = table.cells.iter().map(|c| c.row).collect();
+                        let owned = (0..table.rows).filter(|r| starts.contains(r)).count();
+                        if owned < usize::from(table.rows) {
+                            out.push(format!(
+                                "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다 (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). ahwp로 다시 저장하세요",
+                                table.rows
+                            ));
+                        }
+                        if let Some(caption) = &table.caption {
+                            visit(&caption.paragraphs, section, out);
+                        }
+                        for cell in &table.cells {
+                            visit(&cell.paragraphs, section, out);
+                        }
+                    }
+                    Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            visit(&caption.paragraphs, section, out);
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        if let Some(caption) = &generic.caption {
+                            visit(&caption.paragraphs, section, out);
+                        }
+                        for list in &generic.paragraph_lists {
+                            visit(&list.paragraphs, section, out);
+                        }
+                    }
+                    Control::SectionDef(_) => {}
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for (section, body) in doc.sections.iter().enumerate() {
+        visit(&body.paragraphs, section, &mut out);
+    }
+    out
 }
 
 #[cfg(test)]

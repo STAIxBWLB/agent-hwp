@@ -2594,6 +2594,42 @@ fn write_caption(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Rows of `table` (below `rowCnt`) in which no cell starts, ascending.
+fn covered_rows(table: &Table) -> Vec<u16> {
+    let starts: BTreeSet<u16> = table.cells.iter().map(|c| c.row).collect();
+    (0..table.rows).filter(|r| !starts.contains(r)).collect()
+}
+
+/// Returns `table` without the rows in which no cell starts (#877), or `None` when every row owns
+/// a starting cell, so ordinary tables are written from the original unchanged.
+///
+/// Each dropped row shortens the row span of every cell covering it by one and moves the cells
+/// below it up by one row. Cells, their content, widths and heights stay the same, so the visible
+/// cells do not change. `row_cell_counts` is rebuilt for the new row count.
+fn drop_covered_rows(table: &Table) -> Option<Table> {
+    let covered = covered_rows(table);
+    if covered.is_empty() {
+        return None;
+    }
+    let mut out = table.clone();
+    for cell in &mut out.cells {
+        let (start, end) = (cell.row, cell.row.saturating_add(cell.row_span));
+        let inside = covered.iter().filter(|&&r| r > start && r < end).count() as u16;
+        let above = covered.iter().filter(|&&r| r < start).count() as u16;
+        cell.row_span = cell.row_span.saturating_sub(inside).max(1);
+        cell.row -= above;
+    }
+    out.rows = table.rows - covered.len() as u16;
+    let mut counts = vec![0u16; out.rows as usize];
+    for cell in &out.cells {
+        if let Some(c) = counts.get_mut(cell.row as usize) {
+            *c += 1;
+        }
+    }
+    out.row_cell_counts = counts;
+    Some(out)
+}
+
 fn write_table(
     out: &mut String,
     doc: &Document,
@@ -2605,6 +2641,10 @@ fn write_table(
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
+    // #877: Hancom refuses an HWPX table with a row in which no cell starts. No genuine saved file
+    // shows how Hangul stores such a row, so drop it instead (visible cells stay the same).
+    let normalized = drop_covered_rows(table);
+    let table = normalized.as_ref().unwrap_or(table);
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
     // Grid estimation (same rule as the renderer)

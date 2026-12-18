@@ -46,6 +46,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- An HWPX table with a row in which no cell starts (a row covered completely by row-spanning
+  cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is written
+  without that row, with the covering spans shortened, so Hancom opens it with the same visible
+  cells (#877). Before, Hancom refused the file. `ahwp validate` now reports an HWPX table whose
+  `rowCnt` is larger than the number of rows that own a cell. Tables in which every row owns a
+  cell keep their bytes.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
