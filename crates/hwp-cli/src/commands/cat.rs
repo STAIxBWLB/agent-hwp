@@ -470,13 +470,18 @@ pub fn run(
         .map_err(anyhow::Error::new);
     }
 
-    let doc = load_document_with_options(
+    let mut doc = load_document_with_options(
         path,
         &LoadOptions {
             password: password.as_ref(),
         },
     )
     .map_err(anyhow::Error::new)?;
+    if matches!(format, TextFormat::Json) {
+        for section in &mut doc.sections {
+            resolve_json_cell_margins(&mut section.paragraphs);
+        }
+    }
     let opts = hwp_model::TextOptions {
         include_header_footer: with_header_footer,
         include_hidden: with_hidden,
@@ -544,6 +549,35 @@ pub fn run(
         );
     }
     Ok(())
+}
+
+/// Project effective margins only in the CLI inspection view. The readers and the
+/// lossless IR serializer retain the stored margins even when the flag is clear.
+fn resolve_json_cell_margins(paragraphs: &mut [hwp_model::Paragraph]) {
+    use hwp_model::Control;
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let caption = match control {
+            Control::Table(table) => {
+                let defaults = table.default_cell_margins();
+                for cell in &mut table.cells {
+                    cell.margins = cell.resolved_margins(defaults);
+                    resolve_json_cell_margins(&mut cell.paragraphs);
+                }
+                &mut table.caption
+            }
+            Control::Generic(generic) => {
+                for list in &mut generic.paragraph_lists {
+                    resolve_json_cell_margins(&mut list.paragraphs);
+                }
+                &mut generic.caption
+            }
+            Control::Picture(picture) => &mut picture.caption,
+            Control::SectionDef(_) => continue,
+        };
+        if let Some(caption) = caption {
+            resolve_json_cell_margins(&mut caption.paragraphs);
+        }
+    }
 }
 
 fn preview(path: &Path, options: &LoadOptions<'_>) -> Result<(), LoadDocumentError> {

@@ -9683,6 +9683,7 @@ mod cached_equation_flow_tests {
             let cell = &mut table.cells[0];
             cell.height = hwp_model::HwpUnit(stored);
             cell.border_fill = colors[0];
+            cell.list_attr |= hwp_model::Cell::OWN_MARGIN;
             cell.margins = [0, 0, 141, 141];
             let para = &mut cell.paragraphs[0];
             para.line_segs = vec![hwp_model::LineSeg {
@@ -10940,6 +10941,7 @@ mod table_width_tests {
     #[test]
     fn max_cell_margin_is_inherited_without_mutating_the_ir() {
         let mut c = cell(0, 0, 1, 10000);
+        c.list_attr |= Cell::OWN_MARGIN;
         c.margins = [u16::MAX, 0, u16::MAX, u16::MAX];
         let t = table(1, 1, vec![c.clone()]);
         let margins = cell_margins(

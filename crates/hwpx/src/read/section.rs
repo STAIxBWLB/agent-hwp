@@ -1436,11 +1436,12 @@ fn parse_cell(
     let mut cell = Cell {
         // Heading cells set bit18 for repeated table header rows (genuine measurement). vertAlign adds
         // bits5-6 later in subList.
-        list_attr: if attr(start, "header").as_deref() == Some("1") {
-            1 << 18
-        } else {
-            0
-        },
+        list_attr: (u32::from(attr(start, "header").as_deref() == Some("1")) << 18)
+            | if matches!(attr(start, "hasMargin").as_deref(), Some("1" | "true")) {
+                Cell::OWN_MARGIN
+            } else {
+                0
+            },
         col: 0,
         row: 0,
         col_span: 1,

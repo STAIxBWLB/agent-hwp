@@ -96,6 +96,30 @@ keys; HWP/HWPX has no matching payload field, so they are not serialized into th
 Image assets must be PNG, JPEG, GIF, or BMP. When `height_mm` is omitted, the compiler reads the
 pixel dimensions and preserves the intrinsic aspect ratio; invalid or zero-sized headers fail.
 
+### Table formatting (#878)
+
+Tables accept `align` (`left`, `center`, `right`), `outer_margin_mm` and `cell_defaults`.
+Rows accept a minimum `height_mm`, `header` and `cell_defaults`. A cell overrides the row,
+which overrides the table. Each formatting property, including each border side, resolves
+independently. The v1 additions are optional. Older readers reject the new fields, so omit
+them when targeting those readers. Specs without the fields keep their existing bytes.
+
+- `fill` is a solid `#RRGGBB` or `none` to clear inherited shading. `vertical_align` takes
+  `top`, `middle` or `bottom`. Both `padding_mm` and `outer_margin_mm` take a scalar or four
+  values ordered left, right, top, bottom. A cell uses its own margins when its resolved
+  values differ from the table's. See [the native flag rule](07-hangul-compat-rules.md#cell-margin-overrides-878).
+- `borders` accepts `left`, `right`, `top` and `bottom`. Each requires `style` (`solid`, `dotted`,
+  `dashed`, `double` or `none` to remove the line). Optional `width_mm` and `color` default to
+  0.12 and black. Shared edges take the most specific declaration, then the first authored
+  cell in row order. A merged side and all overlapping shorter sides share the decision.
+  Equal border fills reuse a header entry.
+- Only consecutive leading rows may be headers. A span cannot cross the header boundary.
+  Repeating headers require floating placement for pagination. Rows break at their boundaries.
+- Invalid colors, alignments, styles, unsupported line widths and out-of-range dimensions
+  fail at the input path. If padding consumes the combined width of the spanned columns,
+  widen a column or reduce padding at the reported level. A row fully covered by earlier
+  spans is unsupported. Shorten the spans or remove the row and adjust them.
+
 ## Native-first execution contract
 
 `ahwp compose SPEC -o OUTPUT` follows one pipeline for CLI and MCP:
@@ -135,6 +159,6 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-Minor additions require a new explicit schema version if they introduce a field that v1 readers
-would reject. Existing v1 meanings never change. Future versions are separate Rust variants and
+The optional table fields in #878 are an explicit exception to the version rule. Other additions
+that v1 readers would reject require a new explicit schema version. Existing v1 meanings never change. Future versions are separate Rust variants and
 schema files; they do not reuse `"1.0"` with permissive parsing.
