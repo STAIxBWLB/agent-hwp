@@ -438,11 +438,15 @@ fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Resu
     let Some(tables) = crate::commands::output::covered_row_input_locations(reference) else {
         return Ok(());
     };
-    let locations = tables
-        .iter()
+    // Bounded: the first table and a count, so the envelope stays under its diagnostic budget.
+    let first = tables
+        .first()
         .map(crate::commands::validate::CoveredRowTable::english)
-        .collect::<Vec<_>>()
-        .join("; ");
+        .unwrap_or_default();
+    let locations = match tables.len() {
+        0 | 1 => first,
+        n => format!("{first}; and {} more table(s)", n - 1),
+    };
     Err(template_error(TemplateError::single(
         "covered_row_table",
         "/source/reference",

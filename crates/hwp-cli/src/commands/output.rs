@@ -812,8 +812,9 @@ pub(crate) fn covered_row_document_locations(
 /// #877 preflight: refuses, before the command resolves any address, writes any report or ledger
 /// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
 /// `ahwp convert` repairs. `source` names the input when a command has several (merge).
-/// Commands call it right after loading their input; [`refuse_covered_row_input`] in
-/// `StagedOutput::new` stays as the backstop for any path that reaches staging.
+/// Every command that writes `.hwpx` from an existing document calls it once, right after loading
+/// its input, with the format its writer actually uses (not the output suffix). There is no
+/// second source check in staging: it re-read the input per output and keyed on the suffix.
 pub(crate) fn refuse_covered_row_document(
     doc: &hwp_model::Document,
     writes_hwpx: bool,
@@ -881,22 +882,6 @@ pub(crate) fn covered_row_input_message(tables: &[String]) -> String {
     )
 }
 
-/// #877 scope item 3: the one input guard. Every command that writes `.hwpx` from an existing
-/// document (edit in all modes, redact, fill, form bindings, template, paper anonymize, split,
-/// merge, MCP) refuses before it writes when the input holds a table `ahwp convert` repairs.
-/// `StagedOutput::new` runs it for every staged output that names its input; `merge` and
-/// `template` call it for inputs the staging does not see. `convert` turns it off
-/// ([`ConvertNormalises`]) because it normalises the table itself.
-pub(crate) fn refuse_covered_row_input(input: &Path, destination: &Path) -> anyhow::Result<()> {
-    if !is_hwpx_destination(destination) || CONVERT_NORMALISES.with(std::cell::Cell::get) {
-        return Ok(());
-    }
-    match covered_row_input_tables(input) {
-        Some(tables) => Err(CoveredRowRefusal(covered_row_input_message(&tables)).into()),
-        None => Ok(()),
-    }
-}
-
 /// #877: the output guard, for a gap the operation itself creates (the input guard has already
 /// refused an input that held one). It reads the staged bytes after the writer and before any
 /// verifier or publication, lists only tables `covered_rows::projects` accepts, and passes when the
@@ -955,10 +940,6 @@ impl StagedOutput {
                 return Err(InPlaceProtectionRefusal(verdict).into());
             }
         }
-        if let Some(input) = input {
-            refuse_covered_row_input(input, destination)?;
-        }
-
         Self::create_workspace(destination, snapshot)
             .map_err(|error| PathOutputFailure(error).into())
     }

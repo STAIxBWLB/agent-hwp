@@ -1207,3 +1207,130 @@ fn paper_anonymize_map_checks_the_original_before_scrub() {
         "the existing destination is left as it was"
     );
 }
+
+/// The source check uses the format the writer actually writes, not the output suffix: an HWP5
+/// document named `.hwpx` splits into HWP5 fragments (the row stays, Hancom opens it) and its
+/// ledger is written.
+#[test]
+fn split_keys_on_the_written_format_not_the_suffix() {
+    let scratch_dir = scratch("guard-split-suffix");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let hwp = dir.join("gap.hwp");
+    let converted = ahwp()
+        .arg("convert")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&hwp)
+        .output()
+        .unwrap();
+    assert!(converted.status.success(), "{converted:?}");
+    let disguised = dir.join("disguised.hwpx");
+    std::fs::copy(&hwp, &disguised).unwrap();
+    let parts = dir.join("parts");
+    let ledger = dir.join("loss.json");
+    let result = ahwp()
+        .arg("split")
+        .arg(&disguised)
+        .arg("--out-dir")
+        .arg(&parts)
+        .arg("--loss-report")
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "an HWP5 input splits into HWP5 fragments whatever its suffix: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(ledger.exists(), "the ledger is written");
+}
+
+/// `paper anonymize` keys on the input format: an extensionless output of an HWPX manuscript is
+/// still refused on the original, and an existing file there keeps its bytes.
+#[test]
+fn paper_anonymize_extensionless_output_checks_the_original() {
+    let scratch_dir = scratch("guard-paper-noext");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "Hong Gildong");
+    let out = dir.join("review");
+    let before = b"existing destination".to_vec();
+    std::fs::write(&out, &before).unwrap();
+    let result = ahwp()
+        .args(["paper", "anonymize"])
+        .arg(&gap)
+        .args(["--names", "Hong Gildong", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("입력의 표에"),
+        "paper anonymize -o review refuses on the original: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        before,
+        "the file is left as it was"
+    );
+}
+
+/// A reference with many covered-row tables keeps the typed code, the first table and the repair
+/// within the template diagnostic budget, and counts the rest.
+#[test]
+fn template_covered_row_diagnostic_stays_within_its_budget() {
+    let scratch_dir = scratch("guard-template-many");
+    let dir: &Path = &scratch_dir;
+    let table = "<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n\n";
+    let markdown = format!("{{{{기관명}}}}\n\n{}", table.repeat(900));
+    let fresh = new_from(dir, &markdown, "fresh-many.hwpx");
+    let reference = dir.join("reference.hwpx");
+    rewrite_section(&fresh, &reference, |xml| {
+        let mut parts = xml.split("<hp:tbl ");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let part = part
+                .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2);
+            out.push_str("<hp:tbl ");
+            out.push_str(&part);
+        }
+        out
+    });
+    let template = dir.join("t.json");
+    let spec = json!({"version":"1.0","variables":{"institution":{"type":"string","required":true}},
+        "source":{"mode":"reference_hwpx","path":"reference.hwpx","bindings":[{
+            "region":"institution_region","variable":"institution","target":"placeholder","name":"기관명"}]}});
+    std::fs::write(&template, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let data = dir.join("data.json");
+    std::fs::write(
+        &data,
+        r#"{"version":"1.0","values":{"institution":"Probe"}}"#,
+    )
+    .unwrap();
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("template")
+        .arg(&template)
+        .arg("--data")
+        .arg(&data)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(!result.status.success());
+    assert!(
+        all.contains("covered_row_table")
+            && all.contains("ahwp convert")
+            && all.contains("899 more"),
+        "the code, first table, repair and a count survive: {}",
+        &all[..all.len().min(600)]
+    );
+    assert!(!out.exists());
+}
