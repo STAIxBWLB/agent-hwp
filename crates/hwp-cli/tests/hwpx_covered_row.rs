@@ -6,6 +6,15 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "common/fixture_skip.rs"]
+mod fixture_skip;
+
+fn fixture(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(rel)
+}
+
 fn ahwp() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ahwp"));
     command.env("LANG", "en_US.UTF-8");
@@ -208,4 +217,51 @@ fn ordinary_merged_tables_are_unchanged() {
     let s = assert_every_row_owns_a_cell(&path, &["A", "B", "c", "d", "e"]);
     assert_eq!((s.row_cnt, s.cells), (3, 5));
     assert_eq!(s.spans, vec![(0, 2), (0, 1), (1, 1), (1, 1), (2, 1)]);
+}
+
+/// Ground truth (#877, local-only gt877 fixtures): Hancom keeps a covered row in its own `.hwp`
+/// save; converting that file to HWPX must give the collapsed form Hancom builds natively.
+#[test]
+fn hancom_saved_hwp_with_a_covered_row_converts_to_the_collapsed_form() {
+    let src = fixture("hwp5/gt877-covered-row-hangul-saveas.hwp");
+    if fixture_skip::fixture_missing(&src) {
+        return;
+    }
+    let dir = scratch("gt-convert");
+    let out = dir.join("out.hwpx");
+    let status = ahwp()
+        .arg("convert")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let xml = section0(&out);
+    let s = shape(&xml);
+    assert_eq!((s.row_cnt, s.owned_rows, s.tr, s.cells), (2, 2, 2, 4));
+    assert_eq!(s.spans, vec![(0, 1), (0, 1), (1, 1), (1, 1)]);
+    assert!(validate(&out).0);
+}
+
+/// Hancom's own `.hwpx` save of the covered row (`rowCnt="3"`, an empty `<hp:tr/>`) is a file
+/// Hancom refuses to read back; validate reports it. Hancom's native collapse stays valid.
+#[test]
+fn validate_flags_the_hancom_saved_covered_row_and_passes_the_native_collapse() {
+    let saved = fixture("hwpx/gt877-covered-row-hangul-saveas.hwpx");
+    let native = fixture("hwpx/gt877-covered-row-native-collapse.hwpx");
+    let control = fixture("hwpx/gt877-ordinary-merge-hangul-saveas.hwpx");
+    if fixture_skip::fixture_missing(&saved)
+        || fixture_skip::fixture_missing(&native)
+        || fixture_skip::fixture_missing(&control)
+    {
+        return;
+    }
+    let (valid, errors) = validate(&saved);
+    assert!(!valid, "Hancom-saved covered row not reported");
+    assert!(errors.contains("rowCnt 3"), "{errors}");
+    for ok in [&native, &control] {
+        let (valid, errors) = validate(ok);
+        assert!(valid, "{}: {errors}", ok.display());
+    }
 }

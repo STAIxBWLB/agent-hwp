@@ -626,17 +626,25 @@ than sufficient, and how Windows Hancom draws the same parts.
 
 ## HWPX tables with a row in which no cell starts (#877)
 
-Hancom Office on macOS refuses an HWPX file whose table has a row in which no cell starts, that
-is, a row covered completely by row-spanning cells from above (`rowCnt` larger than the number of
-rows that own a `cellAddr rowAddr`). Three shapes were refused: two rows with every cell spanning
-both, three rows with a covered middle row, and either of those with an empty `<hp:tr>` added for
-the covered row. The `.hwp` output of the same input opens.
+Hancom Office on macOS (12.30.0) refuses an HWPX file whose table has a row in which no cell
+starts, that is, a row covered completely by row-spanning cells from above (`rowCnt` larger than
+the number of rows that own a `cellAddr rowAddr`). Adding an empty `<hp:tr/>` for the covered row,
+with or without a matching table height, is refused too. The `.hwp` output of the same table
+opens, and Hancom writes it back to `.hwp` with the covered row kept.
 
-No genuine Hangul-saved file with this shape is held: the local HWPX and HWP 5.0 fixtures (26
-files, 7 tables) have none. So the HWPX container form for such a row is not established and the
-writer does not guess one. Instead `write_table` drops every row in which no cell starts before
-writing, shortens the row span of each cell covering a dropped row by one and moves the rows
-below up. Every cell and its content stay, so the visible cells do not change; a dropped row
-had no height of its own beyond the spanning cells. Tables in which every row owns a starting
-cell are written from the original unchanged. `ahwp validate` reports the shape as an error in
-an existing HWPX file. Unverified: Windows Hancom, and how Hangul itself would store the row.
+Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
+
+- Built in Hancom: merging cells until one row owns no cell makes Hancom remove that row. The saved
+  `.hwpx` and `.hwp` have the row dropped, the spans that crossed it reduced by one, the rows below
+  renumbered, and the merged cells keep their combined height. Both reopen.
+- Hancom's own `.hwpx` save of an `.hwp` with a covered row keeps `rowCnt="3"` with an empty
+  `<hp:tr/>`, and Hancom then refuses that file. It is not a form to copy.
+- The same table collapsed by hand into the native form opens with the same visible cells.
+
+Rule: a table row in which no cell starts cannot be carried in HWPX. `write_table` collapses it
+into the form Hancom produces natively: drop each such row, reduce by one the row span of every
+cell that crossed it, renumber the rows below and keep every cell's size and content. Tables in
+which every row owns a starting cell are written from the original unchanged. The `.hwp` writer
+keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds the
+rows that own a cell, which includes the empty `<hp:tr/>` form. Unverified: Windows Hancom, and
+columns in which no cell starts.
