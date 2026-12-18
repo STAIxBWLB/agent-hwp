@@ -332,6 +332,24 @@ not measure the cell properties dialog or a zero override.
 - HWPX SHA-256 `adeedda7fc61f25a53c061b2f26f4a51e99019bb8a3eb45d6cac8f78685cdc9c`
 - HWP5 SHA-256 `fca152cae29b87102bf8b7f64e77224ad578252364b3c8297cec6827e7413ccd`
 
+### Dashed and dotted HWPX table borders (#892)
+
+On the left, right, top and bottom edges of `hh:borderFill`, Hangul draws `DOT` as dashes
+(HWP5 code 2) and `DASH` as dots (code 3). Apply this pairing on both read and write.
+An HWPX rewrite preserves the names. Diagonals and other line properties need separate evidence.
+
+Hangul 12.30.0 build 6589 on macOS 27.2.1 saved the two directions below. The neighboring
+right and left edges were 0.2 mm wide (HWP5 width index 3) in both pairs. Each SHA-256
+identifies the local file saved by Hangul.
+
+- HWP5 code 3 became HWPX `DASH`.
+  `04cb899feabcda64e61ed6e8f31cf68d56b23a7148b6c6c695d25a292f5a7ce3`
+- HWPX `DOT` became HWP5 `BORDER_FILL` code 2.
+  `108525894e39d8580efaf84e862eb52443c7219d86e2a5a88152ec76b1e4f76a`
+
+Two 0.4 mm bottom borders shown side by side confirmed the appearance.
+Hangul for Windows remains unverified.
+
 ### Native-cache cell-margin sentinel rule (#540 G2, #576)
 
 Native line-cache synthesis resolves only `0xffff` to the table's `inner_margins` on the same
