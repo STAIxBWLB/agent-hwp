@@ -690,12 +690,16 @@ the rows below and keep every cell's size and content (a stored table height of 
 the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
 needs). A table with no cells, or with a cell at or beyond `rowCnt`, is left as it is. Every other
 command that writes `.hwpx` (`edit` in all modes, `redact`, `fill`, form bindings, `template`,
-`paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses before publishing
-when the staged output holds such a table, and names the repair `ahwp convert in.hwpx -o
-repaired.hwpx`; the one check sits in the CLI's output staging (`StagedOutput::sync_file`), so no
-command reports, verifies or certifies a table shape other than the one it writes. The `.hwp`
-writer keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds
-the rows that own a cell, which includes the empty `<hp:tr/>` form, and names the same repair.
+`paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses, before any work,
+an `.hwp` or `.hwpx` input that holds such a table, and names the repair `ahwp convert in.hwpx -o
+repaired.hwpx`. The input check sits in the CLI's output staging (`StagedOutput::new`, plus the
+extra inputs of `merge` and the `template` reference), so no command reports, verifies or certifies
+a table shape other than the one it writes. A second check in `StagedOutput::sync_file` refuses a
+staged output in which the operation itself left such a row (for example a cell merge), with the
+advice to change the merge or write `.hwp`. The `.hwp` writer keeps the row (Hancom opens it).
+`ahwp validate` reports an HWPX table whose `rowCnt` exceeds the rows that own a cell, which
+includes the empty `<hp:tr/>` form; it names the convert repair only when convert repairs that
+table, and otherwise advises rebuilding it at the source.
 Out of scope: a table inside captured `hp:container` XML, which the writer copies as bytes;
 `validate` reports it, the guard does not refuse it and `convert` does not repair it. Unverified:
 Windows Hancom, and columns in which no cell starts.

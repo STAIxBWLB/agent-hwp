@@ -59,9 +59,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   to the Hancom-native form once (the row dropped, the covering spans shortened), before anything
   is written, reported or verified. Every other command that writes `.hwpx` (`edit` in all modes,
   `redact`, `fill`, form bindings, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`
-  and `hwp_redact`) refuses with a non-zero exit, names the table and the repair (`ahwp convert
-  in.hwpx -o repaired.hwpx`) and publishes no output or receipt. `ahwp validate` reports an HWPX
-  table whose `rowCnt` is larger than the number of rows that own a cell and names the same repair.
+  and `hwp_redact`, from an `.hwp` or `.hwpx` input) refuses such an input before any work, with a
+  non-zero exit, the table and the repair (`ahwp convert in.hwpx -o repaired.hwpx`), and publishes
+  no output, report or receipt. When the operation itself leaves such a row (for example
+  `edit --merge-cells`), the output is refused with the advice to change the merge or write `.hwp`.
+  `ahwp validate` reports an HWPX table whose `rowCnt` is larger than the number of rows that own a
+  cell; it names the convert repair only when convert can repair that table.
   `.hwp` output keeps the row. Tables in which every row owns a cell keep their bytes.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when

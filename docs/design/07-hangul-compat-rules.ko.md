@@ -593,10 +593,12 @@ macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 
 대체값, 곧 접은 행 높이의 합을 쓴다. 2.7.0이 쓴 모든 셀 병합 표를 `convert`할 때 필요하다). 셀이 없거나
 `rowCnt` 이상에서 시작하는 셀이 있는 표는 그대로 둔다. `.hwpx`를 쓰는 다른 모든 명령(모든 방식의
 `edit`, `redact`, `fill`, 양식 바인딩, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`와
-`hwp_redact`)은 준비된 출력에 그런 표가 있으면 게시하기 전에 거부하고 복구 방법 `ahwp convert in.hwpx -o
-repaired.hwpx`를 알려 준다. 검사는 CLI 출력 준비 단계(`StagedOutput::sync_file`) 한 곳에 있어, 어떤
-명령도 자신이 쓰는 것과 다른 표 모양을 보고·검증·인증하지 않는다. `.hwp` writer는 그 행을 유지한다(한컴이
-연다). `ahwp validate`는 `rowCnt`가 셀을 가진 행 수보다 큰 HWPX 표를 보고하며(빈 `<hp:tr/>` 형태 포함)
-같은 복구 방법을 알려 준다. 범위 밖: writer가 바이트 그대로 복사하는 `hp:container` XML 안의 표.
+`hwp_redact`)은 그런 표가 있는 `.hwp`·`.hwpx` 입력을 작업 전에 거부하고 복구 방법 `ahwp convert in.hwpx -o
+repaired.hwpx`를 알려 준다. 입력 검사는 CLI 출력 준비 단계(`StagedOutput::new`, 그리고 `merge`의 추가
+입력과 `template` 참조 문서)에 있어, 어떤 명령도 자신이 쓰는 것과 다른 표 모양을 보고·검증·인증하지
+않는다. `StagedOutput::sync_file`의 두 번째 검사는 작업 자체가 그런 행을 남긴 출력(예: 셀 병합)을 거부하고
+병합 범위를 바꾸거나 `.hwp`로 쓰라고 안내한다. `.hwp` writer는 그 행을 유지한다(한컴이 연다).
+`ahwp validate`는 `rowCnt`가 셀을 가진 행 수보다 큰 HWPX 표를 보고하며(빈 `<hp:tr/>` 형태 포함),
+convert가 고칠 수 있는 표에만 convert 복구 방법을 알려 주고 그 밖에는 원본에서 다시 만들라고 안내한다. 범위 밖: writer가 바이트 그대로 복사하는 `hp:container` XML 안의 표.
 `validate`는 보고하지만 가드는 거부하지 않으며 `convert`도 고치지 않는다. 미확인: Windows 한컴, 셀이
 시작하지 않는 열.
