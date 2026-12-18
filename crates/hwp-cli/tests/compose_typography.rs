@@ -1165,3 +1165,74 @@ fn schema_accepts_the_example_and_rejects_bad_stops() {
         );
     }
 }
+
+/// The manual says the budget rows end their amounts on the 110 mm right stop with a dot leader and
+/// their period labels on the 150 mm stop, and that the example's table lines its decimal points up
+/// on a 30 mm decimal stop inside the cell. This measures the shipped example itself, so a change to
+/// its styles or runs that breaks what the manual describes fails here rather than only in a
+/// reader's eyes.
+#[test]
+fn the_shipped_example_lands_its_amounts_on_the_stops_the_manual_describes() {
+    let dir = workspace("example-geometry");
+    let example: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/typography.json"
+    ))
+    .unwrap();
+    let list = render(&dir, &example, "example.hwpx");
+    let lines = lines(&list);
+
+    for (row_text, amount_text, period_text) in [
+        ("인건비", "1025000.00", "상반기"),
+        ("장비비", "7250.50", "하반기"),
+    ] {
+        let line = lines
+            .iter()
+            .find(|line| line.runs.iter().any(|run| run.text == amount_text))
+            .unwrap_or_else(|| panic!("the {period_text} row was not drawn: {lines:?}"));
+        // The stop positions are measured from the paragraph's start, which is the row label's
+        // left edge; `Budget` sets neither a margin nor an indent.
+        let row = line.run(row_text);
+        let amount = line.run(amount_text);
+        let period = line.run(period_text);
+        assert!(
+            ((amount.right - row.left) - mm_to_pt(110.0)).abs() < 0.5,
+            "{row_text}: the amount ends {:.2} pt from the row start, not on the 110 mm stop",
+            amount.right - row.left
+        );
+        assert!(
+            ((period.right - row.left) - mm_to_pt(150.0)).abs() < 0.5,
+            "{row_text}: the period label ends {:.2} pt from the row start, not on the 150 mm stop",
+            period.right - row.left
+        );
+        let strokes = strokes_at(&list, line.baseline);
+        let leader = strokes
+            .iter()
+            .find(|(start, end, _)| {
+                (*start - row.right).abs() < 1.0 && (*end - amount.left).abs() < 1.0
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{row_text}: no leader between {:.2} and {:.2} pt: {strokes:?}",
+                    row.right, amount.left
+                )
+            });
+        assert!(
+            !leader.2.is_empty(),
+            "{row_text}: the 110 mm stop's leader must carry a dot pattern"
+        );
+    }
+
+    for amount_text in ["18.75", "3.5"] {
+        let line = lines
+            .iter()
+            .find(|line| line.runs.iter().any(|run| run.text == amount_text))
+            .unwrap_or_else(|| panic!("{amount_text} was not drawn: {lines:?}"));
+        let run = line.run(amount_text);
+        let point = run.left + Line::offset_of(run, '.') - line.run("합계").left;
+        assert!(
+            (point - mm_to_pt(30.0)).abs() < 0.5,
+            "the {amount_text} decimal point sits {point:.2} pt from the cell edge, \
+             not on the 30 mm stop"
+        );
+    }
+}
