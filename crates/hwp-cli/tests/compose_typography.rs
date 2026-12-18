@@ -458,6 +458,20 @@ fn out_of_range_typography_is_refused_with_its_json_path() {
             json!({"letter_spacing_percent": 51}),
             "$.styles.Ledger.letter_spacing_percent",
         ),
+        // Wider than `i16`: a narrower deserialized type would fail in serde at `$` and never
+        // name the field the user wrote.
+        (
+            json!({"char_width_percent": 32768}),
+            "$.styles.Ledger.char_width_percent",
+        ),
+        (
+            json!({"letter_spacing_percent": 32768}),
+            "$.styles.Ledger.letter_spacing_percent",
+        ),
+        (
+            json!({"letter_spacing_percent": -32769}),
+            "$.styles.Ledger.letter_spacing_percent",
+        ),
         (
             json!({"indent_first_line_mm": 1001}),
             "$.styles.Ledger.indent_first_line_mm",
@@ -521,6 +535,10 @@ fn out_of_range_typography_is_refused_with_its_json_path() {
         (
             json!({"letter_spacing_percent": -60}),
             "$.sections[0].blocks[0].runs[1].letter_spacing_percent",
+        ),
+        (
+            json!({"char_width_percent": 32768}),
+            "$.sections[0].blocks[0].runs[1].char_width_percent",
         ),
     ];
     for (fields, path) in run_cases {

@@ -164,10 +164,13 @@ pub struct StyleSpec {
     pub line_height_percent: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    /// Deserialized as `i64` so a value outside the range still reaches the validator, which
+    /// refuses it with its JSON path; a narrower type would fail in serde at `$` first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub char_width_percent: Option<i16>,
+    pub char_width_percent: Option<i64>,
+    /// `i64` for the same reason: the range check lives in the validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub letter_spacing_percent: Option<i16>,
+    pub letter_spacing_percent: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent_first_line_mm: Option<f32>,
     /// An empty array clears the stops inherited through `based_on`.
@@ -447,10 +450,11 @@ pub struct RunFormatSpec {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// `i64` keeps an out-of-range value reachable by the validator, as in [`StyleSpec`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub char_width_percent: Option<i16>,
+    pub char_width_percent: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub letter_spacing_percent: Option<i16>,
+    pub letter_spacing_percent: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
