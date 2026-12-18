@@ -773,19 +773,36 @@ fn half_width_fits_twice_as_many_characters_per_line() {
     let dir = workspace("wrap");
     let body = "가나다라마바사아자차카타파하".repeat(111);
     // One paragraph per document: the page count is irrelevant to the comparison.
-    let count = |style: Value, file: &str| {
+    let drawn = |style: Value, file: &str| {
         let spec = spec_with(style, vec![paragraph("Body", vec![text(&body)])]);
-        lines(&render(&dir, &spec, file)).len()
+        let list = render(&dir, &spec, file);
+        lines(&list)
     };
-    let wide = count(json!({"Body": {}}), "wide.hwpx");
-    let narrow = count(json!({"Body": {"char_width_percent": 50}}), "narrow.hwpx");
+    let wide = drawn(json!({"Body": {}}), "wide.hwpx");
+    let narrow = drawn(json!({"Body": {"char_width_percent": 50}}), "narrow.hwpx");
+    // How much text one line holds is a host font metric, so the wrap is guarded by comparing the
+    // sample with the capacity the drawn first line reports, never by pinning a line count.
+    let capacity: usize = wide[0]
+        .runs
+        .iter()
+        .map(|run| run.text.chars().count())
+        .sum();
     assert!(
-        wide >= 20,
-        "the sample must wrap many times, got {wide} lines"
+        body.chars().count() > capacity * 2,
+        "the sample spans {} characters, only {capacity} fit one measured line",
+        body.chars().count()
     );
     assert!(
-        (wide as f32 - narrow as f32 * 2.0).abs() <= 2.0,
-        "{narrow} lines at 50 % against {wide} at 100 %"
+        narrow.len() > wide.len(),
+        "{} lines at 50 % did not exceed {} at 100 %",
+        narrow.len(),
+        wide.len()
+    );
+    assert!(
+        (wide.len() as f32 - narrow.len() as f32 * 2.0).abs() <= 2.0,
+        "{} lines at 50 % against {} at 100 %",
+        narrow.len(),
+        wide.len()
     );
 }
 
@@ -911,7 +928,18 @@ fn hanging_indent_keeps_the_continuation_indent() {
         .position(|line| line.runs.iter().any(|run| run.text.contains("짧은")))
         .expect("the flush paragraph must be drawn");
     let hanging = &lines[..end];
-    assert!(hanging.len() >= 3, "the sample must wrap: {lines:?}");
+    // The sample has to wrap for a continuation line to exist. One line's capacity is a host font
+    // metric, so it is measured here rather than assumed from a fixed line count.
+    let capacity: usize = hanging[0]
+        .runs
+        .iter()
+        .map(|run| run.text.chars().count())
+        .sum();
+    assert!(
+        body.chars().count() > capacity,
+        "the sample spans {} characters, only {capacity} fit one measured line: {lines:?}",
+        body.chars().count()
+    );
     let first = hanging[0].runs[0].left;
     let continuation = hanging[1].runs[0].left;
     assert!(
