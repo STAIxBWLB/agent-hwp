@@ -271,6 +271,7 @@ fn approval_and_purchase_grids_preserve_caller_values() {
         let doc = read(&dir, file);
         let ts = tables(&doc);
         assert_eq!(ts.len(), 3);
+        assert_eq!(ts[0]["placement"]["horz_align"], 2, "{file}");
         let contents = |t: &Value| {
             t["cells"]
                 .as_array()
