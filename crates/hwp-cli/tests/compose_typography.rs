@@ -8,7 +8,7 @@ use hwp_render::display::{DisplayList, Item, PathCmd};
 use hwp_render::{FontStore, RenderIssueAccumulator};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command};
+use std::{fs, io::Read, path::Path, process::Command};
 use temp_path::TempPath;
 
 /// Neutral character shape: seven languages at 100 % width and 0 % letter spacing.
@@ -16,11 +16,15 @@ const WIDTH_100: [u8; 7] = [100; 7];
 const SPACING_0: [i8; 7] = [0; 7];
 
 /// `examples/document-spec-v1/basic.json` composed at this change's base (79cfb1f1). A spec that
-/// names no typography field must keep producing the same document: the HWP 5.0 streams (see
-/// `hwp_stream_digest`) and the HWPX package, which stores no rendered preview.
+/// names no typography field must keep producing the same document, so the pins cover what the
+/// document is rather than the container that carries it: the HWP 5.0 streams
+/// (`hwp_stream_digest`) and the HWPX entries (`package_digest`). Each container also holds a byte
+/// the composing host decides (a font-rendered preview PNG in the HWP, the zip `version made by`
+/// system byte in the HWPX package), so neither whole-file digest is portable.
 const BASIC_HWP_STREAMS_SHA256: &str =
     "9eb81826043a6fd7a2c3c74c4c62303ddce9bc5f2eca1c439347150e1ba5b0c1";
-const BASIC_HWPX_SHA256: &str = "69dd51da4889576d061f74654b102f8f637f0aaf82c6c5e9cc8cc4fbfc4c955c";
+const BASIC_HWPX_ENTRIES_SHA256: &str =
+    "3e126e2fd6dc5c0b62f2cab410e3428c5b5dec2aac3108797b2ca350933b6ae0";
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("t882", name);
@@ -71,6 +75,37 @@ fn hwp_stream_digest(file: &Path) -> String {
         hashed += 1;
     }
     assert!(hashed > 0, "{} listed no streams to hash", file.display());
+    hex(&hasher.finalize())
+}
+
+/// Digest of the entries an HWPX package holds, keyed by entry name.
+///
+/// The package around them is not portable: `zip` stamps the system half of `version made by` from
+/// `cfg!(windows)`, so the same document saved on Windows and on Linux differs in that one byte.
+fn package_digest(file: &Path) -> String {
+    let mut archive = zip::ZipArchive::new(fs::File::open(file).unwrap()).unwrap();
+    let count = archive.len();
+    let mut names: Vec<String> = (0..count)
+        .map(|index| {
+            archive
+                .by_index_raw(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    let mut hasher = Sha256::new();
+    for name in &names {
+        let mut entry = archive.by_name(name).unwrap();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        hasher.update(name.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    assert!(count > 0, "{} holds no entries to hash", file.display());
     hex(&hasher.finalize())
 }
 
@@ -632,14 +667,14 @@ fn specs_without_typography_keep_the_base_bytes() {
     fs::write(dir.join("basic.json"), example).unwrap();
     let sources: [(&str, &str); 2] = [
         ("basic.hwp", BASIC_HWP_STREAMS_SHA256),
-        ("basic.hwpx", BASIC_HWPX_SHA256),
+        ("basic.hwpx", BASIC_HWPX_ENTRIES_SHA256),
     ];
     for (file, expected) in sources {
         run(&dir, &["compose", "basic.json", "-o", file]);
         let actual = if file.ends_with(".hwp") {
             hwp_stream_digest(&dir.join(file))
         } else {
-            hex(&Sha256::digest(fs::read(dir.join(file)).unwrap()))
+            package_digest(&dir.join(file))
         };
         assert_eq!(actual, expected, "{file} changed bytes");
 
