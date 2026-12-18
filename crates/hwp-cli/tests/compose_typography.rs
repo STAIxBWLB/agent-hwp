@@ -1,0 +1,881 @@
+//! #882: DocumentSpec v1 typography — character width, letter spacing, first-line indent and tab
+//! stops, from the JSON contract through both native formats to the drawn line.
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+use hwp_render::display::{DisplayList, Item, PathCmd};
+use hwp_render::{FontStore, RenderIssueAccumulator};
+use serde_json::{Value, json};
+use sha2::Digest;
+use std::{fs, path::Path, process::Command};
+use temp_path::TempPath;
+
+/// Neutral character shape: seven languages at 100 % width and 0 % letter spacing.
+const WIDTH_100: [u8; 7] = [100; 7];
+const SPACING_0: [i8; 7] = [0; 7];
+
+/// `examples/document-spec-v1/basic.json` composed at this change's base (79cfb1f1). A spec that
+/// names no typography field must keep producing exactly these bytes.
+const BASIC_HWP_SHA256: &str = "1694a4fd77e25c0afe352022b81afd993fac66f4197d2c01ac95ce952b5ca03c";
+const BASIC_HWPX_SHA256: &str = "69dd51da4889576d061f74654b102f8f637f0aaf82c6c5e9cc8cc4fbfc4c955c";
+
+fn workspace(name: &str) -> TempPath {
+    let dir = TempPath::new("t882", name);
+    fs::create_dir_all(&*dir).unwrap();
+    dir
+}
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_ahwp"))
+}
+
+fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
+    let out = bin().args(args).current_dir(dir).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    out.stdout
+}
+
+fn read(dir: &Path, file: &str) -> Value {
+    serde_json::from_slice(&run(dir, &["cat", file, "--format", "json"])).unwrap()
+}
+
+fn compose_spec(dir: &Path, spec: &Value, file: &str) {
+    fs::write(dir.join("in.json"), spec.to_string()).unwrap();
+    run(dir, &["compose", "in.json", "-o", file]);
+}
+
+fn compose(dir: &Path, spec: &Value, file: &str) -> Value {
+    compose_spec(dir, spec, file);
+    read(dir, file)
+}
+
+fn refused(dir: &Path, spec: &Value, file: &str) -> String {
+    fs::write(dir.join("refused.json"), spec.to_string()).unwrap();
+    let _ = fs::remove_file(dir.join(file));
+    let out = bin()
+        .args(["compose", "refused.json", "-o", file])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!dir.join(file).exists(), "refused spec still wrote {file}");
+    stderr
+}
+
+/// (character shape id, paragraph shape id) of a compiled style.
+fn style_ids(doc: &Value, name: &str) -> (u64, u64) {
+    let style = doc["header"]["styles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap_or_else(|| panic!("style {name} was not compiled"));
+    (
+        style["char_shape"].as_u64().unwrap(),
+        style["para_shape"].as_u64().unwrap(),
+    )
+}
+
+fn char_shape(doc: &Value, id: u64) -> &Value {
+    &doc["header"]["char_shapes"][id as usize]
+}
+
+fn para_shape(doc: &Value, id: u64) -> &Value {
+    &doc["header"]["para_shapes"][id as usize]
+}
+
+/// The paragraph that holds text, skipping the empty section anchor compose starts with.
+fn text_paragraph(doc: &Value) -> &Value {
+    doc["sections"][0]["paragraphs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|para| {
+            para["chars"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|ch| ch["Text"].is_string())
+        })
+        .expect("no paragraph with text")
+}
+
+fn mm_to_hwp(mm: f32) -> i64 {
+    (f64::from(mm) / 25.4 * 7200.0).round() as i64
+}
+
+fn mm_to_pt(mm: f32) -> f32 {
+    mm / 25.4 * 72.0
+}
+
+#[derive(Clone, Debug)]
+struct Drawn {
+    left: f32,
+    right: f32,
+    text: String,
+    advances: Vec<f32>,
+}
+
+#[derive(Debug)]
+struct Line {
+    baseline: f32,
+    runs: Vec<Drawn>,
+}
+
+impl Line {
+    fn run(&self, text: &str) -> &Drawn {
+        self.runs
+            .iter()
+            .find(|run| run.text == text)
+            .unwrap_or_else(|| panic!("run {text:?} is not on this line: {self:?}"))
+    }
+
+    /// Width of the run's glyphs before its end, e.g. the offset of the first `.` in `"12.5"`.
+    fn offset_of(run: &Drawn, needle: char) -> f32 {
+        run.text
+            .chars()
+            .position(|ch| ch == needle)
+            .map(|index| run.advances[..index].iter().sum())
+            .unwrap_or_else(|| panic!("{needle:?} is not in {:?}", run.text))
+    }
+}
+
+fn lines(list: &DisplayList) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    for item in list.pages.iter().flat_map(|page| &page.items) {
+        if let Item::Glyphs { x, y, run } = item {
+            let drawn = Drawn {
+                left: *x,
+                right: x + run.width_pt,
+                text: run.text.clone(),
+                advances: run.glyphs.iter().map(|glyph| glyph.x_advance).collect(),
+            };
+            match lines
+                .iter_mut()
+                .find(|line| (line.baseline - y).abs() < 0.5)
+            {
+                Some(line) => line.runs.push(drawn),
+                None => lines.push(Line {
+                    baseline: *y,
+                    runs: vec![drawn],
+                }),
+            }
+        }
+    }
+    lines.sort_by(|a, b| a.baseline.partial_cmp(&b.baseline).unwrap());
+    for line in &mut lines {
+        line.runs
+            .sort_by(|a, b| a.left.partial_cmp(&b.left).unwrap());
+    }
+    lines
+}
+
+/// (first x, last x, dash pattern) of every stroked path whose endpoints sit on `baseline`.
+fn strokes_at(list: &DisplayList, baseline: f32) -> Vec<(f32, f32, Vec<f32>)> {
+    list.pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| match item {
+            Item::Path {
+                commands, stroke, ..
+            } if stroke.is_some() => {
+                let points: Vec<(f32, f32)> = commands
+                    .iter()
+                    .map(|command| match command {
+                        PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => (*x, *y),
+                        PathCmd::CubicTo(_, _, _, _, x, y) => (*x, *y),
+                        PathCmd::Close => (f32::NAN, f32::NAN),
+                    })
+                    .collect();
+                let on_line = points
+                    .iter()
+                    .all(|(_, y)| y.is_nan() || (y - baseline).abs() < 1.0);
+                if !on_line {
+                    return None;
+                }
+                let xs: Vec<f32> = points
+                    .iter()
+                    .map(|(x, _)| *x)
+                    .filter(|x| !x.is_nan())
+                    .collect();
+                let dash = stroke.as_ref().unwrap().dash.clone();
+                Some((
+                    xs.iter().cloned().fold(f32::INFINITY, f32::min),
+                    xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+                    dash,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn render(dir: &Path, spec: &Value, file: &str) -> DisplayList {
+    let path = dir.join(file);
+    compose_spec(dir, spec, file);
+    let doc = hwpx::read_document(&path).unwrap().document;
+    hwp_render::layout::layout_document(
+        &doc,
+        &mut FontStore::new(),
+        &mut RenderIssueAccumulator::new(),
+    )
+}
+
+fn paragraph(style: &str, runs: Vec<Value>) -> Value {
+    json!({"type": "paragraph", "style": style, "runs": runs})
+}
+
+fn text(body: &str) -> Value {
+    json!({"type": "text", "text": body})
+}
+
+fn spec_with(styles: Value, blocks: Vec<Value>) -> Value {
+    json!({"version": "1.0", "styles": styles, "sections": [{"blocks": blocks}]})
+}
+
+#[test]
+fn style_typography_reads_back_from_both_formats() {
+    let dir = workspace("read-back");
+    let spec = spec_with(
+        json!({
+            "Ledger": {
+                "char_width_percent": 90,
+                "letter_spacing_percent": -5,
+                "indent_first_line_mm": -10,
+                "tab_stops": [{"position_mm": 40, "align": "right", "leader": "dot"}]
+            },
+            "Plain": {"bold": true}
+        }),
+        vec![
+            paragraph("Ledger", vec![text("Item\t12.50")]),
+            paragraph("Plain", vec![text("plain")]),
+        ],
+    );
+
+    let indent = mm_to_hwp(-10.0) * 2;
+    let stop = mm_to_hwp(40.0);
+    for file in ["typography.hwpx", "typography.hwp"] {
+        let doc = compose(&dir, &spec, file);
+
+        let (ledger_char, ledger_para) = style_ids(&doc, "Ledger");
+        assert_eq!(
+            char_shape(&doc, ledger_char)["ratios"],
+            json!([90, 90, 90, 90, 90, 90, 90]),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, ledger_char)["spacings"],
+            json!([-5, -5, -5, -5, -5, -5, -5]),
+            "{file}"
+        );
+        // Paragraph geometry is twice HWPUNIT, so the stored value is twice the millimetres.
+        assert_eq!(
+            para_shape(&doc, ledger_para)["indent"],
+            json!(indent),
+            "{file}"
+        );
+
+        let tab_def_id = para_shape(&doc, ledger_para)["tab_def_id"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            doc["header"]["tab_stops"][tab_def_id as usize]["items"],
+            json!([{"pos": stop, "kind": 1, "fill": 3}]),
+            "{file}: the paragraph must point at its own tab definition"
+        );
+
+        // The documented tab character reaches the output as the inline control code 9.
+        let para = text_paragraph(&doc);
+        assert_eq!(para["char_shape_runs"], json!([[0, ledger_char]]), "{file}");
+        assert!(
+            para["chars"].as_array().unwrap().iter().any(|ch| {
+                ch["InlineCtrl"]["code"] == json!(9) && ch["InlineCtrl"]["payload"].is_string()
+            }),
+            "{file}: tab character missing from the paragraph"
+        );
+
+        // A style that names none of the new fields keeps the defaults.
+        let (plain_char, plain_para) = style_ids(&doc, "Plain");
+        assert_eq!(
+            char_shape(&doc, plain_char)["ratios"],
+            json!(WIDTH_100),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, plain_char)["spacings"],
+            json!(SPACING_0),
+            "{file}"
+        );
+        assert_eq!(para_shape(&doc, plain_para)["indent"], json!(0), "{file}");
+        assert_eq!(
+            para_shape(&doc, plain_para)["tab_def_id"],
+            json!(0),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn run_level_width_and_spacing_get_their_own_shape() {
+    let dir = workspace("runs");
+    let spec = spec_with(
+        json!({"Title": {"bold": true, "char_width_percent": 90, "letter_spacing_percent": -5}}),
+        vec![paragraph(
+            "Title",
+            vec![
+                text("예산 "),
+                json!({"type": "text", "text": "BUDGET",
+                       "char_width_percent": 150, "letter_spacing_percent": 10}),
+                // An explicit 100 / 0 pair resets the inherited 90 / -5 on this run alone.
+                json!({"type": "text", "text": " RESET",
+                       "char_width_percent": 100, "letter_spacing_percent": 0}),
+                text(" 끝"),
+            ],
+        )],
+    );
+
+    let doc = compose(&dir, &spec, "runs.hwpx");
+    let (style_char, _) = style_ids(&doc, "Title");
+    let para = text_paragraph(&doc);
+    let runs = para["char_shape_runs"].as_array().unwrap();
+    assert_eq!(
+        runs.len(),
+        4,
+        "each run format change must open its own span: {runs:?}"
+    );
+    let shape_at = |index: usize| runs[index][1].as_u64().unwrap();
+    let offsets: Vec<u64> = runs.iter().map(|run| run[0].as_u64().unwrap()).collect();
+    assert_eq!(offsets[1], 3, "{offsets:?}");
+    assert_eq!(shape_at(0), style_char);
+    assert_ne!(shape_at(1), style_char);
+    assert_ne!(shape_at(2), style_char);
+    assert_ne!(shape_at(2), shape_at(1));
+    assert_eq!(shape_at(3), style_char);
+    assert_eq!(
+        char_shape(&doc, shape_at(1))["ratios"],
+        json!([150, 150, 150, 150, 150, 150, 150])
+    );
+    assert_eq!(
+        char_shape(&doc, shape_at(1))["spacings"],
+        json!([10, 10, 10, 10, 10, 10, 10])
+    );
+    assert_eq!(char_shape(&doc, shape_at(2))["ratios"], json!(WIDTH_100));
+    assert_eq!(char_shape(&doc, shape_at(2))["spacings"], json!(SPACING_0));
+    assert_eq!(
+        char_shape(&doc, style_char)["ratios"],
+        json!([90, 90, 90, 90, 90, 90, 90])
+    );
+}
+
+#[test]
+fn out_of_range_typography_is_refused_with_its_json_path() {
+    let dir = workspace("refusals");
+    let cases = [
+        (
+            json!({"char_width_percent": 49}),
+            "$.styles.Ledger.char_width_percent",
+        ),
+        (
+            json!({"char_width_percent": 201}),
+            "$.styles.Ledger.char_width_percent",
+        ),
+        (
+            json!({"letter_spacing_percent": -51}),
+            "$.styles.Ledger.letter_spacing_percent",
+        ),
+        (
+            json!({"letter_spacing_percent": 51}),
+            "$.styles.Ledger.letter_spacing_percent",
+        ),
+        (
+            json!({"indent_first_line_mm": 1001}),
+            "$.styles.Ledger.indent_first_line_mm",
+        ),
+        (
+            json!({"indent_first_line_mm": -1001}),
+            "$.styles.Ledger.indent_first_line_mm",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 0}]}),
+            "$.styles.Ledger.tab_stops[0].position_mm",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": -5}]}),
+            "$.styles.Ledger.tab_stops[0].position_mm",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 1001}]}),
+            "$.styles.Ledger.tab_stops[0].position_mm",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 20}, {"position_mm": 0.001}]}),
+            "$.styles.Ledger.tab_stops[1].position_mm",
+        ),
+    ];
+    for (fields, path) in cases {
+        let spec = spec_with(
+            json!({"Ledger": fields}),
+            vec![paragraph("Ledger", vec![text("x")])],
+        );
+        let stderr = refused(&dir, &spec, "refused.hwpx");
+        assert!(stderr.contains(path), "{path} missing from {stderr}");
+        assert!(stderr.contains("invalid_value"), "{path}: {stderr}");
+    }
+
+    // A TAB_DEF names its items with a u16 count, so a 65536th stop has no representation and is
+    // refused at the list path instead of being written short. Positions stay in range so the count
+    // is the only issue the run reports.
+    let too_many: Vec<Value> = (0..65536)
+        .map(|index| json!({"position_mm": f64::from(index % 1000) + 0.01}))
+        .collect();
+    let spec = spec_with(
+        json!({"Ledger": {"tab_stops": too_many}}),
+        vec![paragraph("Ledger", vec![text("x")])],
+    );
+    let stderr = refused(&dir, &spec, "refused.hwpx");
+    assert!(
+        stderr.contains("$.styles.Ledger.tab_stops"),
+        "the stop count must be refused at its list path: {stderr}"
+    );
+    assert!(
+        stderr.contains("invalid_value"),
+        "the count is a range refusal, not a compile failure: {stderr}"
+    );
+
+    let run_cases = [
+        (
+            json!({"char_width_percent": 300}),
+            "$.sections[0].blocks[0].runs[1].char_width_percent",
+        ),
+        (
+            json!({"letter_spacing_percent": -60}),
+            "$.sections[0].blocks[0].runs[1].letter_spacing_percent",
+        ),
+    ];
+    for (fields, path) in run_cases {
+        let mut run = text("y");
+        for (key, value) in fields.as_object().unwrap() {
+            run[key] = value.clone();
+        }
+        let spec = spec_with(
+            json!({}),
+            vec![json!({"type": "paragraph", "runs": [text("x"), run]})],
+        );
+        let stderr = refused(&dir, &spec, "refused.hwpx");
+        assert!(stderr.contains(path), "{path} missing from {stderr}");
+    }
+}
+
+#[test]
+fn tab_stop_align_and_leader_names_are_the_contract_names() {
+    let dir = workspace("enums");
+    for (fields, expected) in [
+        (
+            json!({"tab_stops": [{"position_mm": 20, "align": "middle"}]}),
+            "unknown variant `middle`",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 20, "leader": "stars"}]}),
+            "unknown variant `stars`",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 20, "align": "justify"}]}),
+            "unknown variant `justify`",
+        ),
+    ] {
+        let spec = spec_with(
+            json!({"Ledger": fields}),
+            vec![paragraph("Ledger", vec![text("x")])],
+        );
+        let stderr = refused(&dir, &spec, "refused.hwpx");
+        assert!(
+            stderr.contains(expected),
+            "{expected} missing from {stderr}"
+        );
+    }
+}
+
+#[test]
+fn every_boundary_value_composes_and_reads_back() {
+    let dir = workspace("boundaries");
+    let spec = spec_with(
+        json!({
+            "Narrow": {"char_width_percent": 50, "letter_spacing_percent": -50},
+            "Wide": {"char_width_percent": 200, "letter_spacing_percent": 50},
+            "Flat": {"indent_first_line_mm": 0},
+            "Deep": {"indent_first_line_mm": -1000},
+            "Tall": {"indent_first_line_mm": 1000},
+            "First": {"tab_stops": [{"position_mm": 0.01, "align": "left"}]},
+            "Last": {"tab_stops": [{"position_mm": 1000, "align": "center", "leader": "solid"}]},
+            "Order": {
+                "tab_stops": [
+                    {"position_mm": 60, "align": "right"},
+                    {"position_mm": 20, "align": "left", "leader": "dash"}
+                ]
+            }
+        }),
+        vec![
+            paragraph("Narrow", vec![text("narrow")]),
+            paragraph("Wide", vec![text("wide")]),
+            paragraph("Flat", vec![text("flat")]),
+            paragraph("Deep", vec![text("deep")]),
+            paragraph("Tall", vec![text("tall")]),
+            paragraph("First", vec![text("first")]),
+            paragraph("Last", vec![text("last")]),
+            paragraph("Order", vec![text("a\tb\tc")]),
+        ],
+    );
+
+    for file in ["boundaries.hwpx", "boundaries.hwp"] {
+        let doc = compose(&dir, &spec, file);
+        let expect = |style: &str, ratios: [u8; 7], spacings: [i8; 7], indent: i64| {
+            let (char_id, para_id) = style_ids(&doc, style);
+            assert_eq!(
+                char_shape(&doc, char_id)["ratios"],
+                json!(ratios),
+                "{file} {style}"
+            );
+            assert_eq!(
+                char_shape(&doc, char_id)["spacings"],
+                json!(spacings),
+                "{file} {style}"
+            );
+            assert_eq!(
+                para_shape(&doc, para_id)["indent"],
+                json!(indent),
+                "{file} {style}"
+            );
+        };
+        expect(
+            "Narrow",
+            [50, 50, 50, 50, 50, 50, 50],
+            [-50, -50, -50, -50, -50, -50, -50],
+            0,
+        );
+        expect(
+            "Wide",
+            [200, 200, 200, 200, 200, 200, 200],
+            [50, 50, 50, 50, 50, 50, 50],
+            0,
+        );
+        expect("Flat", WIDTH_100, SPACING_0, 0);
+        expect("Deep", WIDTH_100, SPACING_0, mm_to_hwp(-1000.0) * 2);
+        expect("Tall", WIDTH_100, SPACING_0, mm_to_hwp(1000.0) * 2);
+
+        let stop_of = |style: &str| {
+            let (_, para_id) = style_ids(&doc, style);
+            let id = para_shape(&doc, para_id)["tab_def_id"].as_u64().unwrap();
+            doc["header"]["tab_stops"][id as usize]["items"].clone()
+        };
+        assert_eq!(
+            stop_of("First"),
+            json!([{"pos": mm_to_hwp(0.01), "kind": 0, "fill": 0}]),
+            "{file}"
+        );
+        assert_eq!(
+            stop_of("Last"),
+            json!([{"pos": mm_to_hwp(1000.0), "kind": 2, "fill": 1}]),
+            "{file}"
+        );
+        // Stops are stored in position order whatever order the spec lists them in.
+        assert_eq!(
+            stop_of("Order"),
+            json!([
+                {"pos": mm_to_hwp(20.0), "kind": 0, "fill": 2},
+                {"pos": mm_to_hwp(60.0), "kind": 1, "fill": 0}
+            ]),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn specs_without_typography_keep_the_base_bytes() {
+    let dir = workspace("stability");
+    let example = include_str!("../../../examples/document-spec-v1/basic.json");
+    fs::write(dir.join("basic.json"), example).unwrap();
+    for (file, expected) in [
+        ("basic.hwp", BASIC_HWP_SHA256),
+        ("basic.hwpx", BASIC_HWPX_SHA256),
+    ] {
+        run(&dir, &["compose", "basic.json", "-o", file]);
+        let digest: [u8; 32] = sha2::Sha256::digest(fs::read(dir.join(file)).unwrap()).into();
+        let actual = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(actual, expected, "{file} changed bytes");
+
+        let doc = read(&dir, file);
+        let (char_id, para_id) = style_ids(&doc, "title");
+        assert_eq!(
+            char_shape(&doc, char_id)["ratios"],
+            json!(WIDTH_100),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, char_id)["spacings"],
+            json!(SPACING_0),
+            "{file}"
+        );
+        assert_eq!(para_shape(&doc, para_id)["indent"], json!(0), "{file}");
+        assert_eq!(para_shape(&doc, para_id)["tab_def_id"], json!(0), "{file}");
+    }
+}
+
+#[test]
+fn measured_width_and_spacing_follow_the_percentages() {
+    let dir = workspace("measure");
+    // Same text and font in every paragraph: the widths are compared to each other, never to an
+    // absolute glyph metric, so a substituted system font cannot change the verdict.
+    let body = "Budget2026";
+    let spec = spec_with(
+        json!({
+            "Half": {"char_width_percent": 50},
+            "Normal": {},
+            "Double": {"char_width_percent": 200},
+            "WideSpacing": {"letter_spacing_percent": 50},
+            "TightSpacing": {"letter_spacing_percent": -50}
+        }),
+        vec![
+            paragraph("Half", vec![text(body)]),
+            paragraph("Normal", vec![text(body)]),
+            paragraph("Double", vec![text(body)]),
+            paragraph("WideSpacing", vec![text(body)]),
+            paragraph("TightSpacing", vec![text(body)]),
+        ],
+    );
+
+    let list = render(&dir, &spec, "measure.hwpx");
+    let lines = lines(&list);
+    let width = |index: usize| {
+        let run = &lines[index].runs[0];
+        assert_eq!(run.text, body, "line {index}");
+        run.right - run.left
+    };
+    let normal = width(1);
+    assert!(normal > 0.0, "no glyph width measured");
+    let ratio = |index: usize| width(index) / normal;
+    assert!(
+        (ratio(0) - 0.5).abs() < 0.01,
+        "50 % width measured {:.3} of the baseline",
+        ratio(0)
+    );
+    assert!(
+        (ratio(2) - 2.0).abs() < 0.04,
+        "200 % width measured {:.3} of the baseline",
+        ratio(2)
+    );
+    assert!(
+        (ratio(3) - 1.5).abs() < 0.05,
+        "50 % letter spacing measured {:.3} of the baseline",
+        ratio(3)
+    );
+    assert!(
+        (ratio(4) - 0.5).abs() < 0.05,
+        "-50 % letter spacing measured {:.3} of the baseline",
+        ratio(4)
+    );
+}
+
+#[test]
+fn half_width_fits_twice_as_many_characters_per_line() {
+    let dir = workspace("wrap");
+    let body = "가나다라마바사아자차카타파하".repeat(111);
+    // One paragraph per document: the page count is irrelevant to the comparison.
+    let count = |style: Value, file: &str| {
+        let spec = spec_with(style, vec![paragraph("Body", vec![text(&body)])]);
+        lines(&render(&dir, &spec, file)).len()
+    };
+    let wide = count(json!({"Body": {}}), "wide.hwpx");
+    let narrow = count(json!({"Body": {"char_width_percent": 50}}), "narrow.hwpx");
+    assert!(
+        wide >= 20,
+        "the sample must wrap many times, got {wide} lines"
+    );
+    assert!(
+        (wide as f32 - narrow as f32 * 2.0).abs() <= 2.0,
+        "{narrow} lines at 50 % against {wide} at 100 %"
+    );
+}
+
+#[test]
+fn right_tab_stop_ends_the_segment_and_draws_its_leader() {
+    let dir = workspace("tabs");
+    let spec = spec_with(
+        json!({"Ledger": {"tab_stops": [{"position_mm": 40, "align": "right", "leader": "dot"}]}}),
+        vec![paragraph("Ledger", vec![text("항목\t"), text("12.50")])],
+    );
+
+    let list = render(&dir, &spec, "tabs.hwpx");
+    let lines = lines(&list);
+    let line = &lines[0];
+    assert_eq!(line.runs.len(), 2, "{line:?}");
+    let label = line.run("항목");
+    let amount = line.run("12.50");
+    let stop = mm_to_pt(40.0);
+    let segment_right = amount.right - label.left;
+    assert!(
+        (segment_right - stop).abs() < 0.5,
+        "the right-aligned segment ends at {segment_right:.2} pt, not at the {stop:.2} pt stop"
+    );
+
+    let strokes = strokes_at(&list, line.baseline);
+    let leader = strokes
+        .iter()
+        .find(|(start, end, _)| {
+            (*start - label.right).abs() < 1.0 && (*end - amount.left).abs() < 1.0
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no leader between {:.2} and {:.2} pt on the text line: {strokes:?}",
+                label.right, amount.left
+            )
+        });
+    let (start, end, dash) = leader;
+    assert!(
+        *start < *end && end - start > 10.0,
+        "the leader must reach across the gap: {start:.2}..{end:.2}"
+    );
+    assert!(!dash.is_empty(), "a dot leader must carry a dash pattern");
+}
+
+#[test]
+fn decimal_tab_stop_lines_up_the_points_inside_a_cell() {
+    let dir = workspace("decimal");
+    let table = json!({
+        "type": "table",
+        "columns": [{"width_mm": 60}],
+        "rows": [
+            {"height_mm": 10, "cells": [{"blocks": [
+                paragraph("Money", vec![text("합계\t"), text("12.5")])]}]},
+            {"height_mm": 10, "cells": [{"blocks": [
+                paragraph("Money", vec![text("합계\t"), text("3.25")])]}]}
+        ]
+    });
+    let spec = spec_with(
+        json!({"Money": {"tab_stops": [{"position_mm": 30, "align": "decimal", "leader": "dot"}]}}),
+        vec![table],
+    );
+
+    let list = render(&dir, &spec, "decimal.hwpx");
+    let lines = lines(&list);
+    let dots: Vec<f32> = ["12.5", "3.25"]
+        .iter()
+        .map(|amount| {
+            let line = lines
+                .iter()
+                .find(|line| line.runs.iter().any(|run| run.text == *amount))
+                .unwrap_or_else(|| panic!("{amount} was not drawn: {lines:?}"));
+            let run = line.run(amount);
+            run.left + Line::offset_of(run, '.')
+        })
+        .collect();
+    assert!(
+        (dots[0] - dots[1]).abs() < 0.05,
+        "decimal points at {:.2} and {:.2} pt do not line up",
+        dots[0],
+        dots[1]
+    );
+    // The stop is measured from the cell edge, so the point sits one stop from the label start.
+    let line = lines
+        .iter()
+        .find(|line| line.runs.iter().any(|run| run.text == "합계"))
+        .unwrap();
+    let cell_left = line.run("합계").left;
+    let stop = mm_to_pt(30.0);
+    assert!(
+        (dots[0] - cell_left - stop).abs() < 0.5,
+        "the decimal point is {:.2} pt from the cell edge, not {stop:.2}",
+        dots[0] - cell_left
+    );
+    // The amount must stay inside the 60 mm cell.
+    let amount = line.run("12.5");
+    assert!(
+        amount.right <= cell_left + mm_to_pt(60.0),
+        "the amount crosses the cell edge: {:.2} pt",
+        amount.right - cell_left
+    );
+}
+
+#[test]
+fn hanging_indent_keeps_the_continuation_indent() {
+    let dir = workspace("hanging");
+    let body = "가나다라마바사아자차카타파하".repeat(10);
+    let spec = spec_with(
+        json!({
+            "Hanging": {"indent_first_line_mm": -8, "margin_left_mm": 8},
+            "Flush": {"margin_left_mm": 8}
+        }),
+        vec![
+            paragraph("Hanging", vec![text(&body)]),
+            paragraph("Flush", vec![text("짧은 줄")]),
+        ],
+    );
+
+    let list = render(&dir, &spec, "hanging.hwpx");
+    let lines = lines(&list);
+    // The hanging paragraph comes first; the flush one marks where it ends.
+    let end = lines
+        .iter()
+        .position(|line| line.runs.iter().any(|run| run.text.contains("짧은")))
+        .expect("the flush paragraph must be drawn");
+    let hanging = &lines[..end];
+    assert!(hanging.len() >= 3, "the sample must wrap: {lines:?}");
+    let first = hanging[0].runs[0].left;
+    let continuation = hanging[1].runs[0].left;
+    assert!(
+        (continuation - first - mm_to_pt(8.0)).abs() < 0.5,
+        "the first line starts {:.2} pt left of the continuation, not {:.2}",
+        continuation - first,
+        mm_to_pt(8.0)
+    );
+    for line in &hanging[1..] {
+        assert!(
+            (line.runs[0].left - continuation).abs() < 0.5,
+            "continuation lines drift apart: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn schema_accepts_the_example_and_rejects_bad_stops() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../schemas/document-spec-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let example: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/typography.json"
+    ))
+    .unwrap();
+    assert!(
+        validator.is_valid(&example),
+        "the typography example failed the v1 schema"
+    );
+    for invalid in [
+        json!({"version": "1.0", "styles": {"a": {"char_width_percent": 49}}}),
+        json!({"version": "1.0", "styles": {"a": {"letter_spacing_percent": 51}}}),
+        json!({"version": "1.0", "styles": {"a": {"tab_stops": [{"position_mm": 0}]}}}),
+        json!({"version": "1.0", "styles": {"a": {"tab_stops": [{"align": "right"}]}}}),
+        json!({"version": "1.0", "styles": {"a": {"tab_stops": [{"position_mm": 10, "align": "middle"}]}}}),
+        json!({"version": "1.0", "styles": {"a": {"tab_stops": [{"position_mm": 10, "leader": "stars"}]}}}),
+        json!({"version": "1.0", "sections": [{"blocks": [{"type": "paragraph", "runs": [
+            {"type": "text", "text": "x", "char_width_percent": 201}]}]}]}),
+    ] {
+        assert!(
+            !validator.is_valid(&invalid),
+            "the schema accepted {invalid}"
+        );
+    }
+}

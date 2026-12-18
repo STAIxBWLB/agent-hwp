@@ -25,6 +25,41 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 글자 모양과 탭 정지점
+
+[`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아
+보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 오른쪽
+탭에서 끝나는 예산 행 두 개, 소수점이 같은 정지점에 맞는 두 열 표다.
+
+- `char_width_percent`(50~200)와 `letter_spacing_percent`(-50~50)는 글자 모양의 너비 비율과 자간을
+  지정하고 스타일의 다른 필드는 그대로 둔다. 렌더러는 텍스트를 측정할 때 두 값을 반영하므로 좁힌
+  글자는 한 줄에 더 많이 들어가고 줄바꿈과 쪽 나눔, 쪽 수가 저장된 값을 따라간다. 둘 다 지정하지
+  않은 스타일은 기존 모양을 유지하고, 둘 다 없는 명세는 기존 바이트를 유지한다.
+- `indent_first_line_mm`는 첫 줄만 그 거리만큼 옮기고 나머지 줄은 제자리에 둔다. 따라서 음수는 내어
+  쓰기다. 여러 줄로 줄바꿈되는 문단에도 적용한다.
+- `tab_stops`는 최대 65535개 정지점을 받는다(네이티브 탭 정의가 항목 수를 16비트 필드에 담는다).
+  각 정지점은 `position_mm`(0.01~1000, 문단 왼쪽 가장자리 또는 셀 안쪽 왼쪽 가장자리부터),
+  `align`(`left`, `center`, `right`, `decimal`), `leader`(`none`,
+  `dot`, `dash`, `solid`)로 이루어진다. 명세에 적은 순서와 관계없이 위치 순으로 저장하며, 소수점
+  정지점은 뒤따르는 수의 첫 소수점을 맞춘다. `tab_stops`를 지정한 스타일은 자체 네이티브 탭 정의를
+  받고, 지정하지 않은 스타일은 0번 정의를 유지한다.
+- 탭 문자는 텍스트 런 안에 `\t`로 쓴다. JSON에서는 `"인건비\t"`, YAML에서는 실제 탭 문자다. 네이티브
+  탭 문자로 컴파일되어 다음 정지점으로 이동하고 그 사이에 leader를 그린다.
+- 런이 `char_width_percent`와 `letter_spacing_percent`를 직접 지정할 수 있다. 런의 모양은 그 런에만
+  스타일 값을 대신하고, 스타일과 같은 값을 런에 적으면 원래 모양으로 돌아간다.
+- 범위를 벗어난 값은 종료 코드 1로 거부하며 JSON 경로를 밝힌다. 예를 들어
+  `$.styles.Ledger.char_width_percent`다. 알 수 없는 정렬·leader 이름은 명세를 파싱할 때 거부한다.
+
+두 형식은 같은 정지점을 저장한다. HWPX는 의미론적 탭 정의를 쓰고 HWP는 네이티브 TAB_DEF 레코드를
+다시 직렬화하므로, `ahwp cat --format json`은 어느 파일에서든 같은 `header.tab_stops` 항목을
+보고한다.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
 ### 표 서식 지정하기
 
 [구매 요청서 예제](../../examples/document-spec-v1/table-formatting.yaml)는 직접 편집할 수 있는 표 세 개로

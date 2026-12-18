@@ -164,6 +164,48 @@ pub struct StyleSpec {
     pub line_height_percent: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_width_percent: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing_percent: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent_first_line_mm: Option<f32>,
+    /// An empty array clears the stops inherited through `based_on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_stops: Option<Vec<TabStopSpec>>,
+}
+
+/// One tab stop of a style, measured from the paragraph's text box.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabStopSpec {
+    pub position_mm: f32,
+    #[serde(default)]
+    pub align: TabAlign,
+    #[serde(default)]
+    pub leader: TabLeader,
+}
+
+/// TAB_DEF tab kind: 0 left, 1 right, 2 center, 3 decimal (§4.2.7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Decimal,
+}
+
+/// TAB_DEF fill, shared with the border-line family: 0 none, 1 solid, 2 dash, 3 dot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Dash,
+    Solid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +447,10 @@ pub struct RunFormatSpec {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_width_percent: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing_percent: Option<i16>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1126,6 +1172,52 @@ impl Validator<'_> {
                 "line height must be within 50..=1000 percent",
             );
         }
+        if let Some(value) = style.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be within 50..=200 percent",
+            );
+        }
+        if let Some(value) = style.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be within -50..=50 percent",
+            );
+        }
+        if let Some(value) = style.indent_first_line_mm
+            && (!value.is_finite() || !(-1000.0..=1000.0).contains(&value))
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.indent_first_line_mm"),
+                "indent must be finite and within -1000..=1000 mm",
+            );
+        }
+        if let Some(stops) = &style.tab_stops {
+            // The TAB_DEF count is a u16, so a longer list has no representation in either writer.
+            if stops.len() > usize::from(u16::MAX) {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.tab_stops"),
+                    "a style holds at most 65535 tab stops",
+                );
+            }
+            for (index, stop) in stops.iter().enumerate() {
+                if !stop.position_mm.is_finite() || !(0.01..=1000.0).contains(&stop.position_mm) {
+                    self.issue(
+                        "invalid_value",
+                        format!("{path}.tab_stops[{index}].position_mm"),
+                        "tab stop position must be finite and within 0.01..=1000 mm",
+                    );
+                }
+            }
+        }
         for (name, color) in [
             ("color", style.color.as_deref()),
             ("background", style.background.as_deref()),
@@ -1642,6 +1734,24 @@ impl Validator<'_> {
                 "invalid_value",
                 format!("{path}.font_family"),
                 "font_family must be 1..=256 Unicode scalars",
+            );
+        }
+        if let Some(value) = format.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be within 50..=200 percent",
+            );
+        }
+        if let Some(value) = format.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be within -50..=50 percent",
             );
         }
         for (name, color) in [
@@ -2532,6 +2642,9 @@ impl<'a> BlockCompiler<'a> {
                 .or_else(|| self.document.header.para_shapes.first().cloned())
                 .unwrap_or_default();
             apply_para_style(&mut para_shape, style);
+            if let Some(stops) = &style.tab_stops {
+                para_shape.tab_def_id = push_tab_def(&mut self.document.header, stops, name)?;
+            }
             let para_shape_id = find_or_push_para_shape(&mut self.document.header, para_shape)?;
 
             let style_id = u16::try_from(self.document.header.styles.len()).map_err(|_| {
@@ -3676,6 +3789,10 @@ fn merge_style(target: &mut StyleSpec, own: &StyleSpec) {
     merge!(spacing_after_pt);
     merge!(line_height_percent);
     merge!(keep_with_next);
+    merge!(char_width_percent);
+    merge!(letter_spacing_percent);
+    merge!(indent_first_line_mm);
+    merge!(tab_stops);
 }
 
 fn apply_char_style(
@@ -3713,6 +3830,13 @@ fn apply_char_style(
     if let Some(value) = style.background.as_deref().and_then(parse_color) {
         shape.shade_color = value;
     }
+    // The validator bounds both to a signed byte; clamp so a direct compile caller cannot wrap.
+    if let Some(value) = style.char_width_percent {
+        shape.ratios = [value.clamp(50, 200) as u8; hwp_model::LANG_COUNT];
+    }
+    if let Some(value) = style.letter_spacing_percent {
+        shape.spacings = [value.clamp(-50, 50) as i8; hwp_model::LANG_COUNT];
+    }
 }
 
 fn apply_run_format(
@@ -3729,6 +3853,8 @@ fn apply_run_format(
         strike: format.strike,
         color: format.color.clone(),
         background: format.background.clone(),
+        char_width_percent: format.char_width_percent,
+        letter_spacing_percent: format.letter_spacing_percent,
         ..StyleSpec::default()
     };
     apply_char_style(header, shape, &style);
@@ -3761,6 +3887,11 @@ fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
         shape.line_spacing_type = 0;
         shape.line_spacing = i32::from(value);
         shape.line_spacing_old = i32::from(value);
+    }
+    if let Some(value) = style.indent_first_line_mm {
+        // Paragraph geometry is twice HWPUNIT (`layout::para_geometry` divides by 200), so a
+        // negative value is a hanging indent at the same magnitude.
+        shape.indent = mm_to_hwp(value) * 2;
     }
 }
 
@@ -3831,6 +3962,84 @@ fn find_or_push_para_shape(
     })?;
     header.para_shapes.push(shape);
     Ok(hwp_model::ParaShapeId(id))
+}
+
+/// Catalogues `stops` as one TAB_DEF and returns its id. The semantic table and the raw HWP5
+/// payload are appended together: the hwpx writer reads `tab_stops`, while the hwp5 writer
+/// re-serializes `tab_defs` bytes, so one id has to name the same definition in both.
+fn push_tab_def(
+    header: &mut hwp_model::DocHeader,
+    stops: &[TabStopSpec],
+    style: &str,
+) -> Result<u16, ComposeError> {
+    let id = u16::try_from(header.tab_stops.len().max(header.tab_defs.len())).map_err(|_| {
+        ComposeError::Compile {
+            path: format!("$.styles.{style}.tab_stops"),
+            message: "tab definition table exceeds u16".to_string(),
+        }
+    })?;
+    while header.tab_stops.len() < usize::from(id) {
+        header.tab_stops.push(hwp_model::TabDef::default());
+    }
+    while header.tab_defs.len() < usize::from(id) {
+        header.tab_defs.push(hwp_model::RawEntry::default());
+    }
+    let mut items: Vec<hwp_model::TabItem> = stops
+        .iter()
+        .map(|stop| hwp_model::TabItem {
+            pos: mm_to_hwp(stop.position_mm),
+            kind: tab_align_code(stop.align),
+            fill: tab_leader_code(stop.leader),
+        })
+        .collect();
+    items.sort_by_key(|item| item.pos);
+    let count = u16::try_from(items.len()).map_err(|_| ComposeError::Compile {
+        path: format!("$.styles.{style}.tab_stops"),
+        message: "a tab definition holds at most 65535 stops".to_string(),
+    })?;
+    header.tab_stops.push(hwp_model::TabDef {
+        attr: 0,
+        items: items.clone(),
+    });
+    header.tab_defs.push(hwp_model::RawEntry {
+        data: encode_tab_def(0, count, &items),
+        ..hwp_model::RawEntry::default()
+    });
+    Ok(id)
+}
+
+/// TAB_DEF(§4.2.7) payload: header `[attr u32, count u16, reserved u16]`, then 8 bytes per item
+/// `[position i32 HWPUNIT, kind u8, fill u8, reserved u16]`.
+fn encode_tab_def(attr: u32, count: u16, items: &[hwp_model::TabItem]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(8 + items.len() * 8);
+    data.extend_from_slice(&attr.to_le_bytes());
+    data.extend_from_slice(&count.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    for item in items {
+        data.extend_from_slice(&item.pos.to_le_bytes());
+        data.push(item.kind);
+        data.push(item.fill);
+        data.extend_from_slice(&0u16.to_le_bytes());
+    }
+    data
+}
+
+fn tab_align_code(align: TabAlign) -> u8 {
+    match align {
+        TabAlign::Left => 0,
+        TabAlign::Right => 1,
+        TabAlign::Center => 2,
+        TabAlign::Decimal => 3,
+    }
+}
+
+fn tab_leader_code(leader: TabLeader) -> u8 {
+    match leader {
+        TabLeader::None => 0,
+        TabLeader::Solid => 1,
+        TabLeader::Dash => 2,
+        TabLeader::Dot => 3,
+    }
 }
 
 fn page_def(page: PageSpec) -> hwp_model::PageDef {
@@ -4999,7 +5208,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "0e108009c897c788be663fc52309dd8af136d6ea03ee0505f15e2cdf38acf8e0"
+            "29d250692175d3691110241690af0f8d584aa3b3e66b4c930b582fabe3f88856"
         );
     }
 }

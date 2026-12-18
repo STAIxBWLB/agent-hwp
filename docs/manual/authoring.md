@@ -28,6 +28,46 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Typography and tab stops
+
+[`typography.json`](../../examples/document-spec-v1/typography.json) shows the four fields below on
+one page: a mixed-script title whose middle run widens and loosens, a wrapped paragraph with a
+hanging first line, two budget rows whose amounts end on a right tab, and a two-column table whose
+decimal points line up on one stop.
+
+- `char_width_percent` (50 to 200) and `letter_spacing_percent` (-50 to 50) set the character
+  shape's width ratio and spacing; every other field of the style stays as written. The renderer
+  applies both while it measures text, so narrower text fits more characters per line and the line
+  breaks, page breaks and page count follow from the stored values. A style that names neither
+  keeps the shape it had, and a spec that names neither keeps its bytes.
+- `indent_first_line_mm` moves the first line by that distance and leaves the rest of the paragraph
+  where it was, so a negative value is a hanging indent. It covers a paragraph that wraps.
+- `tab_stops` holds up to 65535 stops (the native tab definition counts its items in a 16-bit
+  field), each with `position_mm` (0.01 to 1000, from the paragraph's left edge or the cell's inner
+  left edge), `align` (`left`, `center`, `right` or `decimal`) and
+  `leader` (`none`, `dot`, `dash` or `solid`). Stops are stored in position order whatever order the
+  spec lists them, and a decimal stop aligns the first point of the number that follows it. A style
+  that sets `tab_stops` gets its own native tab definition; a style that sets none keeps
+  definition 0.
+- Write the tab character as `\t` inside a text run: `"인건비\t"` in JSON, a literal tab in YAML.
+  It compiles to the native tab character, which advances to the next stop and draws the leader
+  across the gap.
+- A run may set `char_width_percent` and `letter_spacing_percent` itself. The run's shape replaces
+  the style's for that run only; writing the style's own values on a run puts it back.
+- A value outside a range exits 1 and names the JSON path, for example
+  `$.styles.Ledger.char_width_percent`. An unknown alignment or leader name is refused while the
+  spec is parsed.
+
+Both formats store the same stops: HWPX writes the semantic tab definitions and HWP re-serializes
+the native TAB_DEF record, so `ahwp cat --format json` reports the same `header.tab_stops` items
+from either file.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
 ### Native table formatting
 
 [The purchase form](../../examples/document-spec-v1/table-formatting.yaml) uses three editable tables.
