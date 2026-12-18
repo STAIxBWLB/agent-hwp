@@ -192,7 +192,7 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
                         let owned = (0..table.rows).filter(|r| starts.contains(r)).count();
                         if owned < usize::from(table.rows) {
                             out.push(format!(
-                                "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다 (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). `ahwp convert <입력> -o <출력>.hwpx`로 표 전체를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. `edit --replace` 같은 부분 편집은 표를 다시 쓰지 않고, 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남으므로 한글에서 그 개체를 다시 저장해야 합니다",
+                                "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다 (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). 한글은 이 파일을 열지 못하므로 한글에서 다시 저장할 수 없습니다. `ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. `edit --replace` 같은 부분 편집은 표를 다시 쓰지 않습니다. 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남아 ahwp로 고칠 수 없으니, 그 개체를 만든 원본에서 고쳐 다시 내보내세요",
                                 table.rows
                             ));
                         }

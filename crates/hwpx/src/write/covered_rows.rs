@@ -4,7 +4,7 @@
 //! starting cell. When Hancom itself merges cells until a row owns no cell, it removes that row
 //! (see `docs/design/07-hangul-compat-rules.md`, "HWPX tables with a row in which no cell
 //! starts"). The writer applies that collapse, and callers that compare the written file with the
-//! document they asked for (save verification, segment id reports) apply the same projection
+//! document they asked for (save verification, segment id reports, redaction hit addresses) apply the same projection
 //! through [`project_covered_rows`], so all of them see one shape.
 
 use hwp_model::{Control, Document, Paragraph, Table};
@@ -22,9 +22,18 @@ pub fn covered_rows(table: &Table) -> Vec<u16> {
         .collect()
 }
 
-/// Returns `table` without the rows in which no cell starts, or `None` when every row owns a
-/// starting cell (ordinary tables are written from the original unchanged) or when the table has
-/// no cells at all (an empty grid is left as it is, so `validate` still reports it).
+/// Whether [`drop_covered_rows`] changes `table`: it has a row in which no cell starts, it has at
+/// least one cell, and every cell starts below `rowCnt`. A table with no cells, or with a cell at
+/// or beyond `rowCnt`, is malformed rather than covered; it is left as it is so `validate` still
+/// reports it (collapsing it could write `rowCnt="0"`).
+pub fn projects(table: &Table) -> bool {
+    !table.cells.is_empty()
+        && table.cells.iter().all(|cell| cell.row < table.rows)
+        && !covered_rows(table).is_empty()
+}
+
+/// Returns `table` without the rows in which no cell starts, or `None` when [`projects`] is false
+/// (ordinary tables are written from the original unchanged).
 ///
 /// Each dropped row shortens the row span of every cell covering it by one and moves the cells
 /// below it up by one row. Cells, their content, widths and heights stay the same, so the visible
@@ -33,13 +42,10 @@ pub fn covered_rows(table: &Table) -> Vec<u16> {
 /// the writer falls back to for such a table, so the projection equals what a reread returns.
 /// Nested tables are not touched here; [`project_covered_rows`] walks them.
 pub fn drop_covered_rows(table: &Table) -> Option<Table> {
-    if table.cells.is_empty() {
+    if !projects(table) {
         return None;
     }
     let covered = covered_rows(table);
-    if covered.is_empty() {
-        return None;
-    }
     let mut out = table.clone();
     for cell in &mut out.cells {
         let start = cell.row;
@@ -100,7 +106,7 @@ pub fn has_covered_rows(doc: &Document) -> bool {
             .flat_map(|p| &p.controls)
             .any(|control| match control {
                 Control::Table(table) => {
-                    !covered_rows(table).is_empty()
+                    projects(table)
                         || table.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
                         || table.cells.iter().any(|cell| any(&cell.paragraphs))
                 }
@@ -198,6 +204,32 @@ mod tests {
     fn an_empty_grid_is_left_untouched() {
         let table = table(2, Vec::new(), None);
         assert!(drop_covered_rows(&table).is_none());
+    }
+
+    #[test]
+    fn a_cell_at_or_beyond_row_count_leaves_the_table_untouched() {
+        let mut beyond = table(2, vec![cell(2, 1, 100)], None);
+        assert!(!projects(&beyond));
+        assert!(drop_covered_rows(&beyond).is_none());
+        beyond.cells.push(cell(0, 1, 100));
+        assert!(
+            drop_covered_rows(&beyond).is_none(),
+            "one stray cell is enough"
+        );
+    }
+
+    #[test]
+    fn the_document_predicate_agrees_for_a_table_with_rows_and_no_cells() {
+        let mut doc = Document::default();
+        let mut paragraph = Paragraph::default();
+        paragraph
+            .controls
+            .push(Control::Table(table(2, Vec::new(), None)));
+        let mut section = hwp_model::Section::default();
+        section.paragraphs.push(paragraph);
+        doc.sections.push(section);
+        assert!(!has_covered_rows(&doc));
+        assert_eq!(project_covered_rows(&mut doc), 0);
     }
 
     #[test]

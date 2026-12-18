@@ -273,6 +273,11 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
+    // #877: masking rewrites every HWPX section, and the writer drops table rows in which no cell
+    // starts. Mask the collapsed shape, so every hit's row and cell address the written file.
+    if content && output_format == FileFormat::Hwpx {
+        hwpx::project_covered_rows(&mut doc);
+    }
     let outcome = if content {
         redact_document(&mut doc, &request.options)
     } else {

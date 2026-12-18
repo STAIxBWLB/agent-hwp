@@ -675,8 +675,10 @@ verification for an `.hwpx` output therefore applies the same projection
 (`hwpx::project_covered_rows`, which also replaces a non-positive table height with the writer's
 fallback) to both the expected and the reread document, so a rewritten and a copied table both
 compare equal while a lost row that owned a cell, or any other row or span change, still fails. The
-segment ids an `insert_blocks` report publishes come from the same projection. A table with rows
-but no cells is left as it is, so `validate` still reports it. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
+segment ids an `insert_blocks` report publishes come from the same projection, and `redact` masks
+the projected document when it rewrites an `.hwpx` output, so every reported row and cell
+addresses the saved file. A table with no cells, or with a cell at or beyond `rowCnt`, is left as
+it is, so `validate` still reports it. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
 surgical edit does not rewrite the table, and a table inside verbatim `hp:container` XML is kept
 as it is. Unverified: Windows Hancom, and
 columns in which no cell starts.

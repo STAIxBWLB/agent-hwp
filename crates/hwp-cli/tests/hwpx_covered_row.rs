@@ -493,9 +493,16 @@ fn old_allspan(dir: &Path) -> PathBuf {
 /// With `author`, the file also carries a custom author (set before the section is rewritten, so
 /// the section keeps the old shape).
 fn old_gap(dir: &Path, author: bool) -> PathBuf {
+    old_gap_with(dir, author, "c")
+}
+
+/// [`old_gap`] with `last` as the text of the last row's first cell.
+fn old_gap_with(dir: &Path, author: bool, last: &str) -> PathBuf {
     let mut fresh = new_from(
         dir,
-        "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n",
+        &format!(
+            "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>{last}</td><td>d</td></tr></table>\n"
+        ),
         "fresh-gap.hwpx",
     );
     if author {
@@ -618,5 +625,63 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
         result.status.success(),
         "an unrelated edit --verify must accept a copied covered row in container XML: {}",
         String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+/// The text of the cell at (`row`, `col`) in the first table of `xml`, from its `cellAddr`.
+fn cell_text_at(xml: &str, row: u64, col: u64) -> Option<String> {
+    let addr = format!("<hp:cellAddr colAddr=\"{col}\" rowAddr=\"{row}\"/>");
+    xml.split("<hp:tc ").skip(1).find_map(|tc| {
+        tc.contains(&addr).then(|| {
+            tc.split("<hp:t")
+                .skip(1)
+                .filter_map(|t| {
+                    t.split_once('>')
+                        .and_then(|(_, rest)| rest.split("</hp:t>").next())
+                })
+                .collect::<String>()
+        })
+    })
+}
+
+/// #877 review round 3: a redaction hit below a covered row reports the row and cell of the
+/// written (collapsed) table, so reading that address back from the output finds the masked cell.
+#[test]
+fn redact_hit_below_a_covered_row_addresses_the_written_table() {
+    let scratch_dir = scratch("redact-row");
+    let dir: &Path = &scratch_dir;
+    let email = "probe.person@example.com";
+    let input = old_gap_with(dir, false, email);
+    let out = dir.join("red.hwpx");
+    let report_path = dir.join("red.json");
+    let result = ahwp()
+        .arg("redact")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .arg("--report")
+        .arg(&report_path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    let hit = report["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit.get("row").is_some())
+        .unwrap_or_else(|| panic!("a table cell hit is reported: {report}"));
+    let (row, col) = (hit["row"].as_u64().unwrap(), hit["col"].as_u64().unwrap());
+    let xml = section0(&out);
+    let text = cell_text_at(&xml, row, col);
+    assert!(
+        text.as_deref()
+            .is_some_and(|t| !t.contains(email) && t.ends_with("@example.com")),
+        "reported row {row} col {col} must address the masked cell of the written table, found {text:?} (rowCnt {})",
+        shape(&xml).row_cnt
     );
 }
