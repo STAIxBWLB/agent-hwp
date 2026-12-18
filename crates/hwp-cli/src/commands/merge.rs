@@ -195,6 +195,10 @@ pub(crate) fn execute(
     options: &LoadOptions<'_>,
 ) -> anyhow::Result<hwp_model::WriteReport> {
     reject_unsupported_inputs(inputs)?;
+    // #877: the staged merge sees no single input, so every input passes the shared guard here.
+    for input in inputs {
+        crate::commands::output::refuse_covered_row_input(input, output)?;
+    }
 
     let format = infer_merge_format(output)?;
     let target_format = format.target_format();

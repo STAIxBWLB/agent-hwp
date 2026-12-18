@@ -121,6 +121,13 @@ impl DocumentPhase {
         if let Some(refusal) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
             return safe_diagnostic(refusal.to_string());
         }
+        // #877: content-free (table locations and the repair only).
+        if let Some(refusal) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<super::output::CoveredRowRefusal>())
+        {
+            return safe_diagnostic(refusal.to_string());
+        }
         if let Some(message) = error.downcast_ref::<RedactDiagnostic>() {
             return safe_diagnostic(message.0.clone());
         }

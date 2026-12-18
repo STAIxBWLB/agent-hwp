@@ -731,13 +731,18 @@ fn execute_with_preloaded_document(
             (doc, None, losses)
         }
     };
-    // #877: a table row in which no cell starts cannot be carried in HWPX. Converting to `.hwpx`
+    // #877: a table row in which no cell starts cannot be carried in HWPX. `convert` to `.hwpx`
     // brings every such table to the Hancom-native form once, before anything is written,
     // reported or verified, so the output and every report describe the same table.
+    // Only `convert` itself normalises; `fill` reaches this path with `PreservationContext::Fill`
+    // and is refused by the shared input guard instead.
     let mut doc = doc;
-    if matches!(target, ConvertFormat::Hwpx) {
+    let _normalises = (matches!(target, ConvertFormat::Hwpx)
+        && matches!(preservation_context, PreservationContext::Convert))
+    .then(|| {
         hwpx::project_covered_rows(&mut doc);
-    }
+        crate::commands::output::ConvertNormalises::enter()
+    });
     let doc = doc;
     if strict && !legacy_losses.is_lossless() {
         // Refuse before any output exists, leaving the ledger as decision evidence.

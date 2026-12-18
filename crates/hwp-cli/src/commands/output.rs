@@ -747,24 +747,109 @@ struct StagedOutput {
     covered_rows_checked: std::cell::Cell<bool>,
 }
 
-/// #877: the one guard for every `.hwpx` a command writes. Hancom refuses a table with a row in
-/// which no cell starts. `new` and `convert` bring such a table to the Hancom-native form before
-/// writing; every other command (edit, redact, fill, form bindings, template, paper, merge, split,
-/// MCP) refuses here, after its writer and before any verifier or publication, so no output and no
-/// receipt is published and nothing reports or verifies a table shape other than the one written.
-/// It reads the staged bytes, so byte-copying paths (surgical patches, verbatim copies) are covered
-/// too. Tables inside captured XML the writer copies as is (`hp:container`) are not checked here;
-/// `validate` reports them.
-fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
-    let is_hwpx = destination
+thread_local! {
+    /// #877: set while `convert` (the only command that normalises an existing document) writes.
+    static CONVERT_NORMALISES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// #877: keeps the covered-row input guard off while `convert` writes, because `convert` brings
+/// such a table to the Hancom-native form itself. Dropping the value turns the guard back on.
+pub(crate) struct ConvertNormalises(bool);
+
+impl ConvertNormalises {
+    pub(crate) fn enter() -> Self {
+        Self(CONVERT_NORMALISES.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for ConvertNormalises {
+    fn drop(&mut self) {
+        CONVERT_NORMALISES.with(|flag| flag.set(self.0));
+    }
+}
+
+fn is_hwpx_destination(destination: &Path) -> bool {
+    destination
         .extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"));
-    if !is_hwpx {
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"))
+}
+
+/// #877: the tables of the document at `input` that `ahwp convert` would change (a row in which no
+/// cell starts, `covered_rows::projects`), as content-free locations. The format is detected from
+/// the bytes, not the suffix. `None` when the input is not an HWP or HWPX document, cannot be read
+/// (the command's own reader reports that), or holds no such table.
+pub(crate) fn covered_row_input_tables(input: &Path) -> Option<Vec<String>> {
+    let tables: Vec<String> = covered_row_input_locations(input)?
+        .iter()
+        .map(super::validate::CoveredRowTable::korean)
+        .collect();
+    Some(tables)
+}
+
+/// [`covered_row_input_tables`] as structured, content-free locations.
+pub(crate) fn covered_row_input_locations(
+    input: &Path,
+) -> Option<Vec<super::validate::CoveredRowTable>> {
+    let doc = match crate::format::detect(input).ok()? {
+        crate::format::FileFormat::Hwpx => hwpx::read_structure(input).ok()?.document,
+        crate::format::FileFormat::Hwp5 => hwp5::read_document(input).ok()?.document,
+    };
+    let tables: Vec<_> = super::validate::covered_row_locations(&doc, false)
+        .into_iter()
+        .filter(|table| table.convertible)
+        .collect();
+    (!tables.is_empty()).then_some(tables)
+}
+
+/// #877: a covered-row refusal. Its text holds only table locations and the repair, never document
+/// content, so commands that hide error details (redact) can show it as is.
+#[derive(Debug)]
+pub(crate) struct CoveredRowRefusal(pub(crate) String);
+
+impl std::fmt::Display for CoveredRowRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CoveredRowRefusal {}
+
+/// The refusal for an input that holds such a table: the tables and the `convert` repair.
+pub(crate) fn covered_row_input_message(tables: &[String]) -> String {
+    format!(
+        "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. \
+         먼저 `ahwp convert <입력> -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
+         (.hwp 출력은 이 행을 그대로 둡니다)",
+        tables.join("; ")
+    )
+}
+
+/// #877 scope item 3: the one input guard. Every command that writes `.hwpx` from an existing
+/// document (edit in all modes, redact, fill, form bindings, template, paper anonymize, split,
+/// merge, MCP) refuses before it writes when the input holds a table `ahwp convert` repairs.
+/// `StagedOutput::new` runs it for every staged output that names its input; `merge` and
+/// `template` call it for inputs the staging does not see. `convert` turns it off
+/// ([`ConvertNormalises`]) because it normalises the table itself.
+pub(crate) fn refuse_covered_row_input(input: &Path, destination: &Path) -> anyhow::Result<()> {
+    if !is_hwpx_destination(destination) || CONVERT_NORMALISES.with(std::cell::Cell::get) {
         return Ok(());
     }
-    // An unreadable package is the verifier's finding, not this guard's: a read failure passes,
-    // so the guard never turns a file that publishes on main into a refusal.
+    match covered_row_input_tables(input) {
+        Some(tables) => Err(CoveredRowRefusal(covered_row_input_message(&tables)).into()),
+        None => Ok(()),
+    }
+}
+
+/// #877: the output guard, for a gap the operation itself creates (the input guard has already
+/// refused an input that held one). It reads the staged bytes after the writer and before any
+/// verifier or publication, lists only tables `covered_rows::projects` accepts, and passes when the
+/// staged package cannot be read (the verifier decides then, as on main). Tables inside captured
+/// XML the writer copies as is (`hp:container`) are not checked; `validate` reports them.
+fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
+    if !is_hwpx_destination(destination) {
+        return Ok(());
+    }
     let Ok(read) = hwpx::read_structure(staged) else {
         return Ok(());
     };
@@ -772,12 +857,13 @@ fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> 
     if tables.is_empty() {
         return Ok(());
     }
-    anyhow::bail!(
-        "출력을 쓰지 않았습니다: {} (셀이 시작하지 않는 행이 있는 표는 한글이 열지 못하는 .hwpx가 됩니다). \
-         먼저 `ahwp convert <입력>.hwpx -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
-         (.hwp 출력은 이 행을 그대로 둡니다)",
+    Err(CoveredRowRefusal(format!(
+        "이 작업이 셀이 시작하지 않는 행을 남겨 .hwpx 출력을 쓰지 않았습니다: {} \
+         (한글은 그런 표가 있는 .hwpx를 열지 못합니다). 모든 행에 셀이 시작하도록 병합 범위를 바꾸거나, \
+         출력을 .hwp로 지정하세요",
         tables.join("; ")
-    )
+    ))
+    .into())
 }
 
 /// Fixed helper diagnostics shared by all callers, including binding commands.
@@ -812,6 +898,9 @@ impl StagedOutput {
             if !verdict.writable() {
                 return Err(InPlaceProtectionRefusal(verdict).into());
             }
+        }
+        if let Some(input) = input {
+            refuse_covered_row_input(input, destination)?;
         }
 
         Self::create_workspace(destination, snapshot)

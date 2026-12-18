@@ -481,7 +481,7 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
 }
 
 /// Runs `ahwp` with `args` and asserts the #877 guard refused: non-zero exit, the repair named,
-/// and no file at `out`.
+/// keyed on the input, and no file at `out`.
 fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
     let result = ahwp().args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -492,6 +492,10 @@ fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
     assert!(
         stderr.contains("ahwp convert") && stderr.contains("rowCnt"),
         "{what}: the refusal names the table and the convert repair: {stderr}"
+    );
+    assert!(
+        stderr.contains("입력의 표에"),
+        "{what}: the refusal keys on the input, before any work: {stderr}"
     );
     assert!(!out.exists(), "{what}: no output is published");
 }
@@ -524,24 +528,52 @@ fn edit_refuses_a_covered_row_input() {
     assert_refused(&refs(&args), &out, "edit --set-meta --verify");
 }
 
-/// `edit` that itself leaves a row with no starting cell (merging a whole column) refuses too:
-/// no command writes a table shape other than the one it reports.
+/// `edit` that itself leaves a row with no starting cell (merging a whole column) is refused by the
+/// output guard with its own advice (change the merge or write `.hwp`), never the `convert` advice,
+/// which cannot repair a gap the operation creates. The advice works: the same merge to `.hwp`
+/// succeeds.
 #[test]
 fn edit_refuses_a_merge_that_leaves_a_covered_row() {
     let scratch_dir = scratch("guard-merge");
     let dir: &Path = &scratch_dir;
     let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
     let out = dir.join("out.hwpx");
-    let args = os(&[
-        &"edit",
-        &input,
-        &"-o",
-        &out,
-        &"--merge-cells",
-        &"0:0:0:1:0",
-        &"--verify",
-    ]);
-    assert_refused(&refs(&args), &out, "edit --merge-cells");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .args(["--merge-cells", "0:0:0:1:0", "--verify"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success(),
+        "the merge must be refused: {stderr}"
+    );
+    assert!(
+        !stderr.contains("ahwp convert"),
+        "no convert advice for a gap the edit creates: {stderr}"
+    );
+    assert!(
+        stderr.contains(".hwp로"),
+        "the advice names the .hwp output: {stderr}"
+    );
+    assert!(!out.exists());
+    let hwp = dir.join("out.hwp");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&hwp)
+        .args(["--merge-cells", "0:0:0:1:0", "--verify"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }
 
 fn insert_table_ops(dir: &Path) -> PathBuf {
@@ -789,7 +821,12 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
     rewrite_section(&fresh, &stray, |xml| {
         xml.replace("rowAddr=\"1\"", "rowAddr=\"5\"")
     });
-    assert!(!validate(&stray).0, "validate reports the stray cell");
+    let (valid, errors) = validate(&stray);
+    assert!(!valid, "validate reports the stray cell");
+    assert!(
+        !errors.contains("ahwp convert") && errors.contains("원본에서 다시 만들어"),
+        "validate gives the rebuild advice, not convert, for a grid convert leaves alone: {errors}"
+    );
     let out = dir.join("out.hwpx");
     let result = ahwp()
         .arg("edit")
@@ -805,4 +842,201 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         "no convert hint for a grid convert cannot fix: {stderr}"
     );
     assert!(result.status.success(), "{stderr}");
+}
+
+/// #877 round 5 (A, B): an input that holds a covered row is refused even when the edit fills the
+/// gap before staging (`--split-cell`), with the repair, with or without `--verify`.
+#[test]
+fn split_cell_on_a_covered_row_input_is_refused_at_the_input() {
+    let scratch_dir = scratch("guard-split-cell");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let out = dir.join("out.hwpx");
+    let args = os(&[&"edit", &gap, &"-o", &out, &"--split-cell", &"0:0:0"]);
+    assert_refused(&refs(&args), &out, "edit --split-cell (gap)");
+    let all = old_allspan(dir);
+    let args = os(&[
+        &"edit",
+        &all,
+        &"-o",
+        &out,
+        &"--split-cell",
+        &"0:0:0",
+        &"--verify",
+    ]);
+    assert_refused(&refs(&args), &out, "edit --split-cell --verify (all-span)");
+}
+
+/// #877 round 5 (D): `fill` from an `.hwp` that holds a covered row to `.hwpx` is refused, with
+/// zero matches (the unchanged-publish path) and with matching data alike; it does not normalise.
+#[test]
+fn cross_format_fill_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-fill-cross");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "{{name}}");
+    let hwp = dir.join("gap.hwp");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&hwp)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let data = dir.join("empty.json");
+    std::fs::write(&data, r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"unrelated":"x"}}"#).unwrap();
+    let out = dir.join("out.hwpx");
+    let args = os(&[
+        &"fill",
+        &hwp,
+        &"-o",
+        &out,
+        &"--data",
+        &data,
+        &"--allow-partial",
+    ]);
+    assert_refused(&refs(&args), &out, "fill .hwp -> .hwpx with zero matches");
+    let matching = dir.join("matching.json");
+    std::fs::write(&matching, r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"name":"Kim"}}"#).unwrap();
+    let args = os(&[&"fill", &hwp, &"-o", &out, &"--data", &matching]);
+    assert_refused(&refs(&args), &out, "fill .hwp -> .hwpx with matching data");
+}
+
+/// `merge` writes `.hwpx` from existing documents and refuses such an input. (`split` stages its
+/// fragments with the input named, so `StagedOutput::new` runs the same guard; a synthetic input
+/// has no stored line layout, which `split --pages` needs, so it has no CLI test here.)
+#[test]
+fn merge_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-split-merge");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let other = new_from(dir, "Other.\n", "other.hwpx");
+    let out = dir.join("merged.hwpx");
+    let args = os(&[&"merge", &other, &gap, &"-o", &out]);
+    assert_refused(&refs(&args), &out, "merge");
+}
+
+/// Form bindings refuse such an input before any receipt is staged.
+#[test]
+fn form_bindings_refuse_a_covered_row_input_without_a_receipt() {
+    let scratch_dir = scratch("guard-bindings");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "{{ allocation }}");
+    let discovery = ahwp()
+        .args(["slots", "--json", "--forms", "--occurrences"])
+        .arg(&gap)
+        .output()
+        .unwrap();
+    assert!(
+        discovery.status.success(),
+        "{}",
+        String::from_utf8_lossy(&discovery.stderr)
+    );
+    let catalogue: Value = serde_json::from_slice(&discovery.stdout).unwrap();
+    let targets: Vec<Value> = catalogue["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "placeholder")
+        .map(|item| json!({"occurrence_id":item["id"],"copies":[0],"max_chars":100,"allow_reflow":true}))
+        .collect();
+    assert!(
+        !targets.is_empty(),
+        "the placeholder is discovered: {catalogue}"
+    );
+    let receipt = dir.join("receipt.json");
+    let op = json!([{"op":"apply_form_bindings","plan":{
+        "version":1,"source_sha256":catalogue["source_sha256"],"structural_sha256":catalogue["structural_sha256"],
+        "bindings":[{"key":"allocation","targets":targets}],"repeats":[],"constraints":[]},
+        "values":{"allocation":"Value"},"receipt":receipt,"preview":dir.join("preview.json")}]);
+    let ops = dir.join("ops.json");
+    std::fs::write(&ops, serde_json::to_vec(&op).unwrap()).unwrap();
+    let out = dir.join("bound.hwpx");
+    let args = os(&[&"edit", &gap, &"--ops", &ops, &"-o", &out, &"--verify"]);
+    assert_refused(&refs(&args), &out, "apply_form_bindings");
+    assert!(!receipt.exists(), "no receipt is published");
+}
+
+fn template_reference(dir: &Path, mode: &str) -> (PathBuf, PathBuf) {
+    let reference = old_gap_with(dir, false, "{{기관명}}");
+    std::fs::rename(&reference, dir.join("reference.hwpx")).unwrap();
+    let template = dir.join(format!("{mode}.json"));
+    let source = if mode == "reference_hwpx" {
+        json!({"mode":"reference_hwpx","path":"reference.hwpx","bindings":[{
+            "region":"institution_region","variable":"institution","target":"placeholder","name":"기관명"}]})
+    } else {
+        json!({"mode":"reference_regenerate","path":"reference.hwpx","strict_unsupported_objects":true,
+            "document":{"version":"1.0","sections":[{"blocks":[{"type":"paragraph","runs":[{
+                "type":"text","text":{"node":"value","pointer":"/values/institution","as":"text"}}]}]}]}})
+    };
+    let spec = json!({"version":"1.0","variables":{"institution":{"type":"string","required":true}},"source":source});
+    std::fs::write(&template, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let data = dir.join("data.json");
+    std::fs::write(
+        &data,
+        r#"{"version":"1.0","values":{"institution":"Probe"}}"#,
+    )
+    .unwrap();
+    (template, data)
+}
+
+/// `template` (both reference modes, normal and dry run) and MCP `hwp_template` refuse such a
+/// reference inside the `template_spec` envelope, naming the table and the repair.
+#[test]
+fn template_refuses_a_covered_row_reference_in_its_envelope() {
+    for mode in ["reference_hwpx", "reference_regenerate"] {
+        let scratch_dir = scratch(&format!("guard-template-{mode}"));
+        let dir: &Path = &scratch_dir;
+        let (template, data) = template_reference(dir, mode);
+        let out = dir.join("out.hwpx");
+        for dry in [false, true] {
+            let mut command = ahwp();
+            command
+                .arg("template")
+                .arg(&template)
+                .arg("--data")
+                .arg(&data)
+                .arg("-o")
+                .arg(&out);
+            if dry {
+                command.arg("--dry-run");
+            }
+            let result = command.output().unwrap();
+            let all = format!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(!result.status.success(), "{mode} dry={dry}: {all}");
+            assert!(
+                all.contains("covered_row_table"),
+                "{mode} dry={dry}: typed code: {all}"
+            );
+            assert!(
+                all.contains("ahwp convert") && all.contains("section 0"),
+                "{mode} dry={dry}: {all}"
+            );
+            assert!(
+                !all.contains("Probe") && !all.contains("기관명"),
+                "{mode} dry={dry}: content-free: {all}"
+            );
+            assert!(!out.exists());
+        }
+        let response = mcp_call(
+            dir,
+            "hwp_template",
+            json!({"template_path":template,"data_path":data,"output":out}),
+        );
+        let text = response.to_string();
+        assert_eq!(response["result"]["isError"], true, "{mode}: {response}");
+        assert!(
+            text.contains("covered_row_table") && text.contains("ahwp convert"),
+            "{mode}: {text}"
+        );
+        assert!(!out.exists());
+    }
 }
