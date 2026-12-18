@@ -4,9 +4,9 @@
 //! starting cell. When Hancom itself merges cells until a row owns no cell, it removes that row
 //! (see `docs/design/07-hangul-compat-rules.md`, "HWPX tables with a row in which no cell
 //! starts"). The writer writes tables as given; the creating and converting commands (`new`,
-//! `convert` to `.hwpx`) apply [`project_covered_rows`] to the document once, before anything is
-//! written, reported or verified. Every other command refuses to write such a table (the guard in
-//! the CLI's output staging).
+//! `paper build`, `convert` to `.hwpx`) apply [`project_covered_rows`] to the document once,
+//! before anything is written, reported or verified. Every other command writes such a table as
+//! before; issue #904 tracks them.
 
 use hwp_model::{Control, Document, Paragraph, Table};
 
@@ -97,37 +97,6 @@ pub fn project_covered_rows(doc: &mut Document) -> usize {
         changed += project_paragraphs(&mut section.paragraphs);
     }
     changed
-}
-
-/// Whether [`project_covered_rows`] would change `doc`, without copying it.
-pub fn has_covered_rows(doc: &Document) -> bool {
-    fn any(paragraphs: &[Paragraph]) -> bool {
-        paragraphs
-            .iter()
-            .flat_map(|p| &p.controls)
-            .any(|control| match control {
-                Control::Table(table) => {
-                    projects(table)
-                        || table.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
-                        || table.cells.iter().any(|cell| any(&cell.paragraphs))
-                }
-                Control::Picture(picture) => {
-                    picture.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
-                }
-                // The writer copies captured XML as is: no projection reaches it.
-                Control::Generic(generic)
-                    if super::section::writes_hwpx_raw_xml(generic).is_some() =>
-                {
-                    false
-                }
-                Control::Generic(generic) => {
-                    generic.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
-                        || generic.paragraph_lists.iter().any(|l| any(&l.paragraphs))
-                }
-                Control::SectionDef(_) => false,
-            })
-    }
-    doc.sections.iter().any(|section| any(&section.paragraphs))
 }
 
 fn project_paragraphs(paragraphs: &mut [Paragraph]) -> usize {
@@ -230,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn the_document_predicate_agrees_for_a_table_with_rows_and_no_cells() {
+    fn a_table_with_rows_and_no_cells_is_left_as_it_is() {
         let mut doc = Document::default();
         let mut paragraph = Paragraph::default();
         paragraph
@@ -239,7 +208,6 @@ mod tests {
         let mut section = hwp_model::Section::default();
         section.paragraphs.push(paragraph);
         doc.sections.push(section);
-        assert!(!has_covered_rows(&doc));
         assert_eq!(project_covered_rows(&mut doc), 0);
     }
 
