@@ -1184,28 +1184,31 @@ fn paper_anonymize_map_checks_the_original_before_scrub() {
     value["unmapped"] = json!([]);
     value["roles"] = json!({"author":{"style":normal,"confidence":"high","evidence":"reviewed"}});
     std::fs::write(&map, serde_json::to_vec(&value).unwrap()).unwrap();
-    let out = dir.join("anon.hwpx");
-    let before = b"existing destination".to_vec();
-    std::fs::write(&out, &before).unwrap();
-    let result = ahwp()
-        .args(["paper", "anonymize"])
-        .arg(&gap)
-        .arg("--map")
-        .arg(&map)
-        .args(["--names", "Hong Gildong", "-o"])
-        .arg(&out)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        !result.status.success() && stderr.contains("입력의 표에"),
-        "paper anonymize --map refuses on the original: {stderr}"
-    );
-    assert_eq!(
-        std::fs::read(&out).unwrap(),
-        before,
-        "the existing destination is left as it was"
-    );
+    // The writer keeps the input format, so an extensionless name is still an HWPX write.
+    for name in ["anon.hwpx", "review"] {
+        let out = dir.join(name);
+        let before = b"existing destination".to_vec();
+        std::fs::write(&out, &before).unwrap();
+        let result = ahwp()
+            .args(["paper", "anonymize"])
+            .arg(&gap)
+            .arg("--map")
+            .arg(&map)
+            .args(["--names", "Hong Gildong", "-o"])
+            .arg(&out)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains("입력의 표에"),
+            "paper anonymize --map -o {name} refuses on the original: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            before,
+            "-o {name}: the existing destination is left as it was"
+        );
+    }
 }
 
 /// The source check uses the format the writer actually writes, not the output suffix: an HWP5
@@ -1244,35 +1247,6 @@ fn split_keys_on_the_written_format_not_the_suffix() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(ledger.exists(), "the ledger is written");
-}
-
-/// `paper anonymize` keys on the input format: an extensionless output of an HWPX manuscript is
-/// still refused on the original, and an existing file there keeps its bytes.
-#[test]
-fn paper_anonymize_extensionless_output_checks_the_original() {
-    let scratch_dir = scratch("guard-paper-noext");
-    let dir: &Path = &scratch_dir;
-    let gap = old_gap_with(dir, false, "Hong Gildong");
-    let out = dir.join("review");
-    let before = b"existing destination".to_vec();
-    std::fs::write(&out, &before).unwrap();
-    let result = ahwp()
-        .args(["paper", "anonymize"])
-        .arg(&gap)
-        .args(["--names", "Hong Gildong", "-o"])
-        .arg(&out)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        !result.status.success() && stderr.contains("입력의 표에"),
-        "paper anonymize -o review refuses on the original: {stderr}"
-    );
-    assert_eq!(
-        std::fs::read(&out).unwrap(),
-        before,
-        "the file is left as it was"
-    );
 }
 
 /// A reference with many covered-row tables keeps the typed code, the first table and the repair
