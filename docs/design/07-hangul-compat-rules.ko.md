@@ -595,7 +595,8 @@ macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 
 `edit`, `redact`, `fill`, 양식 바인딩, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`와
 `hwp_redact`)은 그런 표가 있는 `.hwp`·`.hwpx` 입력을 작업 전에 거부하고 복구 방법 `ahwp convert in.hwpx -o
 repaired.hwpx`를 알려 준다(변환은 아래 행 번호를 당기므로 셀 주소와 양식 discovery는 고친 파일에서 다시
-해야 한다). 하나의 판정(`output::refuse_covered_row_document`)이 각 명령이 입력을 읽은(암호를 푼) 직후,
+해야 한다. `split --pages`에는 기본 변환이 줄 배치를 쓰지 않으므로 고친 파일을 한글에서 다시 저장하라고,
+`--split-cell`에는 그 행에만 걸친 병합이 변환으로 사라질 수 있으므로 .hwp 사본에서 나누라고 안내한다). 하나의 판정(`output::refuse_covered_row_document`)이 각 명령이 입력을 읽은(암호를 푼) 직후,
 주소를 해석하거나 보고서·원장을 쓰거나 `paper anonymize`가 지우기 전에 실행되며, 출력 이름의 확장자가
 아니라 명령의 writer가 실제로 쓰는 형식(출력이 입력 형식을 따르면 입력 바이트로 판별)을 기준으로 한다. 따라서 어떤 명령도 자신이 쓰는 것과 다른 표 모양을 보고·검증·인증하지
 않는다. `StagedOutput::sync_file`의 두 번째 검사는 작업 자체가 그런 행을 남긴 출력(예: 셀 병합)을 거부하고

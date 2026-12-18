@@ -693,7 +693,9 @@ command that writes `.hwpx` (`edit` in all modes, `redact`, `fill`, form binding
 `paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses, before any work,
 an `.hwp` or `.hwpx` input that holds such a table, and names the repair `ahwp convert in.hwpx -o
 repaired.hwpx` (which renumbers the rows below, so cell addresses and form discovery must be redone
-on the repaired file). The one predicate (`output::refuse_covered_row_document`) runs on the
+on the repaired file; `split --pages` is told that the default convert writes no line layout, so
+the repaired file needs a Hangul re-save first, and `--split-cell` that dropping the row can remove
+a merge that spanned only that row, so the split belongs on an `.hwp` copy). The one predicate (`output::refuse_covered_row_document`) runs on the
 loaded, unlocked source right after each command loads it, before any address resolves, any report
 or ledger is written or `paper anonymize` scrubs, keyed on the format the command's writer uses
 (detected from the input bytes where the output follows the input), not the output suffix. So

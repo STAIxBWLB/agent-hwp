@@ -62,7 +62,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and `hwp_redact`, from an `.hwp` or `.hwpx` input, password-protected inputs included) refuses
   such an input before it resolves any cell address or changes anything, with a non-zero exit, the
   table and the repair (`ahwp convert in.hwpx -o repaired.hwpx`, which renumbers the rows below the
-  dropped one, so re-read cell addresses and redo form discovery before retrying). It publishes no
+  dropped one, so re-read cell addresses and redo form discovery before retrying; `split --pages`
+  adds that page splitting then needs a re-save in Hangul, and `--split-cell` that the repair can
+  remove the merge, so the split belongs on an `.hwp` copy). It publishes no
   output, receipt, `redact` report or `split` ledger and leaves existing ones as they were;
   `edit --report` writes its refused-run report, as for any refused edit. When the operation itself leaves such a row (for example
   `edit --merge-cells`), the output is refused with the advice to change the merge or write `.hwp`.
