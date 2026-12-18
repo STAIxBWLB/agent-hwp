@@ -8,11 +8,11 @@
 //!
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
-use hwp_model::{Control, Document, LineSeg, Paragraph, Table};
+use hwp_model::{Control, Document, HwpChar, LineSeg, Paragraph, Table};
 
 use crate::fonts::FontStore;
 use crate::issues::RenderIssueAccumulator;
-use crate::layout::TAB_INTERVAL_PT;
+use crate::layout::tab_advance;
 use crate::shape::{InlineItem, glyph_source_sequences, shape_range, source_has_no_break_space};
 
 /// Contexts excluded from the plain-body section-start spacing rule.
@@ -848,10 +848,10 @@ fn synthesize_linesegs_inner(
                         .saturating_sub(shape.margin_left.max(0) / 2)
                         .saturating_sub(shape.margin_right.max(0) / 2)
                 });
-                compute_linesegs(
+                synthesize_paragraph(
                     store,
                     &snap,
-                    src,
+                    &mut doc.sections[si].paragraphs[pi],
                     line_width,
                     Some(content_h),
                     &mut v_pos,
@@ -1186,7 +1186,7 @@ fn fill_list(
         past_seam = true;
         // Do not paginate inside lists (content_h=MAX); synthesize_linesegs handles overflow
         // at the table/object level.
-        let segs = compute_box_linesegs(store, snap, para, width, &mut v, warnings);
+        let segs = synthesize_paragraph(store, snap, para, width, None, &mut v, warnings);
         para.line_segs = segs;
     }
 }
@@ -1347,7 +1347,40 @@ pub(crate) fn compute_linesegs(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items)
+    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items).0
+}
+
+/// Only install new tab controls when rebuilding this paragraph's line cache.
+/// Native paragraphs whose existing lines are kept or translated bypass this path.
+fn synthesize_paragraph(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &mut Paragraph,
+    line_width: i32,
+    body_height: Option<i32>,
+    v_pos: &mut i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<LineSeg> {
+    let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
+    let (lines, tabs) =
+        compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items);
+    // shape_range emits one Tab per inline tab in source order. Replacing
+    // eight WCHARs with eight WCHARs leaves every text and style offset intact.
+    if !tabs.is_empty() {
+        let controls = para.chars.iter_mut().filter(|ch| {
+            matches!(
+                ch,
+                HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    ..
+                }
+            )
+        });
+        for (control, tab) in controls.zip(tabs) {
+            *control = tab;
+        }
+    }
+    lines
 }
 
 fn compute_linesegs_from_items(
@@ -1357,7 +1390,7 @@ fn compute_linesegs_from_items(
     body_height: Option<i32>,
     v_pos: &mut i32,
     items: &[InlineItem],
-) -> Vec<LineSeg> {
+) -> (Vec<LineSeg>, Vec<HwpChar>) {
     // Preserve the measured height/baseline formula and the paragraph's line spacing.
     let metrics = paragraph_metrics(doc, para);
     let base = metrics.height;
@@ -1415,7 +1448,8 @@ fn compute_linesegs_from_items(
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
     let tabs = crate::tab::tab_stops(doc, para);
     let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
-    let starts = synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words);
+    let (starts, controls) =
+        synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words);
     let mut segs = Vec::with_capacity(starts.len());
     for start in starts {
         place(&mut segs, v_pos, start);
@@ -1431,17 +1465,18 @@ fn compute_linesegs_from_items(
     for seg in segs.iter_mut() {
         seg.col_start = ml_hu;
     }
-    segs
+    (segs, controls)
 }
 
-/// Find WCHAR line origins from shaped advances. Nested-list synthesis uses
+/// Find WCHAR line origins and tab controls from the same shaped advances. Nested-list synthesis uses
 /// the existing glyph rule, while measured body BREAK_WORD can look ahead.
 fn synthesized_line_starts(
     items: &[InlineItem],
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
     wrap_hangul_words: bool,
-) -> Vec<u32> {
+) -> (Vec<u32>, Vec<HwpChar>) {
+    let mut controls = Vec::new();
     let word_widths = wrap_hangul_words.then(|| crate::shape::hangul_word_widths(items));
     let mut starts = vec![0];
     let mut acc = 0.0f32;
@@ -1480,7 +1515,11 @@ fn synthesized_line_starts(
                 // Saved line-cache synthesis uses shape_range, which excludes render-only boxes.
             }
             InlineItem::Tab => {
-                acc = crate::tab::next_tab(tabs, acc, TAB_INTERVAL_PT);
+                let (target, stop) = tab_advance(tabs, acc, &items[item_index + 1..]);
+                let width = ((target - acc) * 100.0).round() as u32;
+                let (leader, kind) = stop.map_or((0, 1), |s| (s.fill, s.kind.saturating_add(1)));
+                controls.push(HwpChar::tab(width, leader, kind));
+                acc = target;
                 content = true;
                 previous_no_break = false;
             }
@@ -1493,7 +1532,7 @@ fn synthesized_line_starts(
             }
         }
     }
-    starts
+    (starts, controls)
 }
 
 #[cfg(test)]
@@ -1595,7 +1634,7 @@ mod advance_tests {
         ] {
             let attr = &mut doc.header.para_shapes[shape].attr1;
             *attr = (*attr & !(1 << 7)) | bit;
-            let lines =
+            let (lines, _) =
                 super::compute_linesegs_from_items(&doc, &para, 2500, body_height, &mut 0, &items);
             let starts: Vec<_> = lines.iter().map(|line| line.text_start).collect();
             assert_eq!(starts, expected, "bit {bit}, body height {body_height:?}");
@@ -1605,7 +1644,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true),
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true).0,
             [0, 3]
         );
     }

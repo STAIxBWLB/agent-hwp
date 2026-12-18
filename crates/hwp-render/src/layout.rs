@@ -8752,25 +8752,7 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
             InlineItem::Equation(eq) => x += eq.width,
             InlineItem::Table { width, .. } => x += width,
             InlineItem::Tab => {
-                let (position, stop) = crate::tab::next_tab_at(tabs, x, TAB_INTERVAL_PT);
-                x = match stop {
-                    // Same kind-aware offset rule as place_wrapped, so estimation and
-                    // placement always agree (explicit_tab_stops_match_width_estimation_and_placement).
-                    Some(stop) => {
-                        let segment_width = tab_segment_width(items, idx + 1);
-                        let decimal_offset = (stop.kind == 3)
-                            .then(|| first_run_decimal_offset(items, idx + 1))
-                            .flatten();
-                        crate::tab::tab_segment_offset(
-                            stop.kind,
-                            stop.pos_pt,
-                            segment_width,
-                            decimal_offset,
-                        )
-                        .max(x)
-                    }
-                    None => position,
-                };
+                x = tab_advance(tabs, x, &items[idx + 1..]).0;
             }
             InlineItem::LineBreak(_) => x = 0.0, // Start a new line.
         }
@@ -10244,31 +10226,10 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                let (position, stop) = crate::tab::next_tab_at(tabs, x - x0, TAB_INTERVAL_PT);
-                let next_x = match stop {
-                    Some(stop) => {
-                        let segment_width = tab_segment_width(&items, idx + 1);
-                        let decimal_offset = (stop.kind == 3)
-                            .then(|| first_run_decimal_offset(&items, idx + 1))
-                            .flatten();
-                        // Clamp so a crafted stop position or an oversized segment can never
-                        // push text backwards — never before the current x (T-1-08).
-                        (x0 + crate::tab::tab_segment_offset(
-                            stop.kind,
-                            stop.pos_pt,
-                            segment_width,
-                            decimal_offset,
-                        ))
-                        .max(x)
-                    }
-                    // Default grid: no kind-aware placement, unchanged from before this plan.
-                    None => x0 + position,
-                };
-                // Leader line: only when the landed stop declares one (fill != 0). The fill
-                // code is HWPX leader numbering, not dash_pattern's — hwp5_line_style bridges
-                // the two families (see shape_draw.rs's own cross-reference comment). The
-                // leader spans to `next_x`, the point where the following text actually
-                // begins — not to the raw stop position.
+                let (target, stop) = tab_advance(tabs, x - x0, &items[idx + 1..]);
+                let next_x = (x0 + target).max(x);
+                // Draw the leader up to the start of the aligned segment.
+                // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
                 if let Some(stop) = stop
                     && stop.fill != 0
                     && warnings.charge_display_items(1)
@@ -10401,14 +10362,37 @@ fn shift_wrapped_line(
     }
 }
 
+/// Resolve the pen position relative to the line origin and the stop used to
+/// reach it. Width estimation, placement and HWP5 cache synthesis must agree
+/// on the gap, including the alignment of the text following the tab (#902).
+pub(crate) fn tab_advance(
+    tabs: &[TabStop],
+    rel: f32,
+    following: &[InlineItem],
+) -> (f32, Option<TabStop>) {
+    let (position, stop) = crate::tab::next_tab_at(tabs, rel, TAB_INTERVAL_PT);
+    let Some(stop) = stop else {
+        return (position, None);
+    };
+    let decimal = (stop.kind == 3)
+        .then(|| first_run_decimal_offset(following))
+        .flatten();
+    let target = crate::tab::tab_segment_offset(
+        stop.kind,
+        stop.pos_pt,
+        tab_segment_width(following),
+        decimal,
+    );
+    // A segment wider than the available gap cannot push the pen backwards.
+    (target.max(rel), Some(stop))
+}
+
 /// Natural width of the inline items following a tab, up to but excluding the next
 /// `InlineItem::Tab` or `InlineItem::LineBreak` (or the end of `items`). Used so right,
 /// center and decimal placement can look ahead at the segment before it is placed. Zero when
 /// the segment is empty.
-fn tab_segment_width(items: &[InlineItem], from: usize) -> f32 {
+fn tab_segment_width(items: &[InlineItem]) -> f32 {
     items
-        .get(from..)
-        .unwrap_or(&[])
         .iter()
         .take_while(|item| !matches!(item, InlineItem::Tab | InlineItem::LineBreak(_)))
         .map(|item| match item {
@@ -10421,11 +10405,11 @@ fn tab_segment_width(items: &[InlineItem], from: usize) -> f32 {
 }
 
 /// The accumulated `x_advance` up to (not including) the first glyph whose source contains a
-/// decimal separator (`.`), in the first run of the segment starting at `from`. `None` when
+/// decimal separator (`.`), in the first run of the segment. `None` when
 /// that run has no separator, or the segment doesn't start with a run at all — the tab arm
 /// then falls back to right-tab placement, per a decimal tab with no decimal value.
-fn first_run_decimal_offset(items: &[InlineItem], from: usize) -> Option<f32> {
-    let InlineItem::Run(run) = items.get(from)? else {
+fn first_run_decimal_offset(items: &[InlineItem]) -> Option<f32> {
+    let InlineItem::Run(run) = items.first()? else {
         return None;
     };
     let sources = crate::shape::glyph_source_sequences(run);

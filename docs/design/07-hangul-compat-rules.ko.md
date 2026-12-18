@@ -67,7 +67,7 @@ code, resource class, disposition은 닫힌 enum이며 개수만 집계한다. �
 | A9 | 왕복 hwp "손상" (도형 포함 문서) | gso `SHAPE_COMPONENT` 중첩이 LIST_HEADER/문단을 잃고 형제로 hoist돼 레코드 트리 파괴 | `GenericControl.raw_children`로 원본 자식 서브트리 무손실 보존·재방출 (이후 ㉕에서 안전 저하로 전환) | 왕복본 손상 지배 원인 | `hwp-model/src/control.rs`, `hwp5/src/write.rs` (75fb581) |
 | A10 | 손상 유발 잔가지 | PARA_HEADER `ctrl_mask`에 CharCtrl(문단끝13 등 문자형) 포함 → 잘못된 bit13; ID_MAPPINGS 무조건 18패딩(구버전=16); secd에 FOOTNOTE_SHAPE×2·PAGE_BORDER_FILL×3 누락; TAB_DEF/NUMBERING dangling ref | ctrl_mask에서 CharCtrl 제외, 버전별 ID_MAPPINGS(5.0.2.x=16/5.0.3.2+=18), secd 필수 자식 합성, TAB 3개+NUMBERING 1개 기본값 합성 | 정품 hello_world 실측 바이트 | `hwp5/src/write.rs` (75fb581, 1f0139b) |
 | A11 | **hwpx** 문서를 열면 한글 전체 **먹통(무한 행)** — 팝업조차 없음 | **★원인 확정(2026-07-18, Phase 2 감사 C15)**: 본문 탭이 IR에서 `Text('\t')`로 모델링돼 `<hp:t>` 안에 **raw 0x09 바이트**가 그대로 방출됨 — 한글은 hp:t 내 raw 제어문자를 만나면 먹통. 탭 정의(tabPr)는 완전 무죄(E/F/G 이분탐색: 탭 수술 없는 베이스 F1도 먹통, 실문서 왕복 E1은 정상 — 베이스에만 탭 문자 존재). 1차 가설(naked tabItem)은 반증됐으나 그때 확립한 `hp:switch>case(HWPUNIT, pos=X)/default(pos=2X)` 구조는 정품 실측 사실로 유지 | 탭은 항상 `InlineCtrl(9)`→`<hp:tab/>` 불변식: from_markdown 유입 차단 + write 방어선(제어문자 정화) + read 정규화(오염 파일 하위호환) | 실기 3회 이분탐색(D3→E→F/G) + F1↔C1 전 파트 diff + 정품 삼각 대조 | `hwp-convert/from_markdown.rs`, `hwpx/write/section.rs·templates.rs(esc)`, `read/section.rs` |
-| A12 | **hwpx** 본문 탭이 **폭 0으로 무시**(텍스트 밀착 — 파일은 정상 열림) | `<hp:tab/>`을 `<hp:t>` **밖** 형제로, 속성 없이 방출. 한글은 **`<hp:t>` 안 mixed content** 탭만 인식: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | `hp:t` 안에 탭을 쓰고 `type`은 종류 코드 + 1, `leader`는 채움 바이트 그대로 기록한다(#896). 한글이 폭을 다시 계산하므로 `width`는 4000을 쓴다. | 실기(D3 폭0 밀착) → 정품 " .hwpx" 인라인 탭 91개 전수 역산(type2/leader3=RIGHT/DASH 51개, type1/leader0=기본 40개) | `hwpx/src/write/section.rs`(tab_xml), `read/section.rs`(in-t tab arm) |
+| A12 | **hwpx** 본문 탭이 **폭 0으로 무시**(텍스트 밀착 — 파일은 정상 열림) | `<hp:tab/>`을 `<hp:t>` **밖** 형제로, 속성 없이 방출. 한글은 **`<hp:t>` 안 mixed content** 탭만 인식: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | `hp:t` 안에 탭을 쓰고 `type`은 종류 코드 + 1, `leader`는 채움 바이트 그대로 기록한다(#896). 줄 캐시 없는 HWPX에서는 `width` 4000으로 정상 표시됐다(#902). | 실기(D3 폭0 밀착) → 정품 " .hwpx" 인라인 탭 91개 전수 역산(type2/leader3=RIGHT/DASH 51개, type1/leader0=기본 40개) | `hwpx/src/write/section.rs`(tab_xml), `read/section.rs`(in-t tab arm) |
 | A13 | **hwp** 첫 입력 뒤에 **hwpx** 입력을 합친 `hwp merge` **hwp** 출력이 "손상"(HWPX끼리, HWP5끼리 합친 출력은 열림) | 병합 문서는 첫 입력의 원본 형식을 이어받아 원본 보존 쓰기를 탔고, 이 경로는 합성 경로의 문단 정규화를 건너뛴다. hwpx 입력의 문단이 그대로 쓰였다: `0x0d` 종결자 없음, 마지막 문단 bit31 없음(B4), 구역 첫 문단 break_type 0, instance_id 0(A8) | 병합 입력 중 하나라도 HWP5가 아니면 병합 쓰기(`write_hwp_merged`)의 구조 경로로 쓴다. HWP5끼리의 병합은 합성 없이 쓰되 아래의 병합 전용 ID 정규화를 적용한다 | 거부된 `merge a.hwp h.hwpx`와 열리는 `merge a.hwp h.hwp`는 BodyText/Section1만 다르고, 그 네 필드만 고치면 바이트까지 같아진다. 한글 실기(Mac, 2026-09-27): v1.2.0 출력은 거부, 수정본의 네 조합은 열림 | `hwp-cli/commands/merge.rs` (#381) |
 
 **병합 구현 후속 조치(#390/#393):** 문단 모양 변환 기본값은 graft 전에 HWP5가 아닌
@@ -110,7 +110,7 @@ HWPX `hp:case`는 30000 HWPUNIT, `hp:default`와 HWP5 `TAB_DEF`(§4.2.7)는 6000
 | `leader="THICK_SLIM"` | fill 10 | `leader="10"` | 위가 굵고 아래가 가늘음 |
 | `leader="SLIM_THICK_SLIM"` | fill 11 | `leader="11"` | 삼중선 |
 
-한글은 인라인 폭 4000을 11708~21988로 다시 계산했다. 이전 버전, 0 이외의 속성,
+한글은 다시 저장할 때 인라인 폭 4000을 11708~21988로 바꿨다. 이전 버전, 0 이외의 속성,
 한 정의 안의 여러 탭과 셀 안의 탭은 실측 범위에 포함하지 않았다.
 
 HWP5를 쓸 때는 ID별로 원본 레코드가 우선한다. 같은 ID의 모델 값이 달라져도
@@ -119,6 +119,38 @@ HWP5를 쓸 때는 ID별로 원본 레코드가 우선한다. 같은 ID의 모�
 레코드가 없는 ID를 표시해 그 자리만 모델에서 만들어 쓴다. HWPX에 탭 정의 표가
 없으면 HWP5 검증 시 A10의 기본 탭 3개를 반영한다. 측정 범위 밖의 채움 코드는
 HWPX에서 기존대로 `DASH`로 쓴다.
+
+### HWP5를 처음 열 때의 인라인 탭 (#902)
+
+2026-12-19에 macOS 27.2.1에서 한컴오피스 한글 12.30.0(빌드 6589)으로
+측정했다. 탭 종류별 시험 문서와 한글 저장본의 해시는 #902에 있다.
+10개 문단 모두 HWP5의 탭 폭, 채움선, 종류가 한글이 저장한 HWPX의
+`hp:tab` 속성과 일치했다. 첫 왼쪽 탭은 30000 위치까지 21948 HWPUNIT만큼
+이동했다.
+
+`PARA_LINE_SEG` 캐시가 있으면 한글은 문서를 처음 열 때 `PARA_TEXT`에
+기록한 값으로 탭을 그린다. 한글이 저장한 HWP에서 `BodyText/Section0`만
+바꾼 다음 다섯 파일은 모두 경고 없이 열렸다.
+
+| 구분 | 변경 내용 | 처음 열었을 때 표시 |
+|---|---|---|
+| A | 탭 데이터 12바이트를 모두 0으로 설정 | 간격과 채움선 모두 없음 |
+| B | 폭만 0으로 설정 | 간격과 채움선 모두 없음 |
+| C | 채움선과 종류만 0으로 설정 | 원래 간격 유지, 채움선 없음 |
+| D | 폭을 4000으로 설정 | 간격 4000 HWPUNIT, 원래 채움선 유지 |
+| E | A에서 모든 줄 캐시 제거 | 원래 간격과 채움선 유지 |
+
+문단 배치를 유지할 때는 HWP5 탭도 원본대로 둔다. 줄을 다시 배치할 때는
+실제 이동 폭(HWPUNIT), 선택한 탭의 채움 바이트, 종류 코드에 1을 더한 값,
+공백 3개를 순서대로 기록한다. 기본 간격에서는 채움선 0, 종류 1을 쓴다.
+HWPX를 읽을 때 세 속성을 보존해 줄 캐시가 유지되면 원래 값이 남도록 한다.
+B2에 따라 줄 캐시를 계속 기록한다. E에서는 모든 캐시를 한꺼번에 제거했다.
+
+폭이 4000이고 `linesegarray`가 없는 HWPX 시험 문서는 정상 표시됐다.
+캐시와 임시 폭이 함께 있는 HWPX, Windows, 중첩 문단, 기본 간격,
+여러 탭과 자동 줄바꿈은 측정 범위 밖이다. 본문, 셀, 캡션, 글상자의
+줄 캐시를 만들 때 해당 배치 계산에서 얻은 폭을 쓴다. 글꼴이 다르면
+한글이 산출한 폭과 다를 수 있다.
 
 **A 계층 교훈 — 왜 정적분석이 아니라 실기였나:**
 - pyhwp/olefile은 **관대한 파서**라 V4 컨테이너·nparas=0·PARA_TEXT=[0x0d]·시작번호 0을 전부 통과시킨다. 외부 검증 통과가 곧 한글 통과를 의미하지 않는다는 것을 A1(CFB V3)에서 뼈저리게 확인.

@@ -16,7 +16,7 @@ use hwp_model::{
 
 use crate::write::templates::{color_attr, esc};
 
-// HWP5 range-tag record id (한글문서파일형식 5.0 §4.3.5); the payload has no verified HWPX mapping.
+// HWP5 range-tag record id (HWP 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
 
 /// How the section writer emits a Generic whose `hwpx_raw_xml` is set (rule B20, #633),
@@ -723,7 +723,7 @@ fn write_paragraph(
             }
             HwpChar::CharCtrl(code) => match *code {
                 // Forced line break: genuine Hangul puts <hp:lineBreak/> **inside** <hp:t>
-                // (`<hp:t>앞<hp:lineBreak/>뒤</hp:t>`). Outside t, Hangul does not treat it as a line
+                // (`<hp:t>before<hp:lineBreak/>after</hp:t>`). Outside t, Hangul does not treat it as a line
                 // break (hardware-confirmed). Push a '\n' sentinel into the buffer and flush_text turns it
                 // into <hp:lineBreak/> inside <hp:t> (normal text has no '\n').
                 10 => {
@@ -1155,9 +1155,8 @@ pub(super) fn tab_leader_attr(fill: u8) -> u8 {
     }
 }
 
-/// Default inline tab width (HWPUNIT), measured genuine default 4000. Hangul **recomputes** tab
-/// widths from rendered text on open (genuine TOC tab width is inversely proportional to title length:
-/// short "개요" 33718 vs long "현황 및 문제점" 24718), so this value is an approximate placeholder.
+/// HWPX placeholder in HWPUNIT. Hangul lays out tabs on opening the
+/// cacheless HWPX probes. Cached HWPX was not measured (#902).
 const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
@@ -1486,7 +1485,7 @@ fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
 }
 
 /// The text margins an HWP5 text box stores in its text LIST_HEADER (@8/@10/@12/@14 left,
-/// right, top, bottom; 한글문서파일형식 5.0 §4.3.9), the same fields the renderer lays the text out
+/// right, top, bottom; HWP 5.0 §4.3.9), the same fields the renderer lays the text out
 /// inside (rule B19, #672). `None` for a header too short to hold them.
 fn hwp5_list_text_margins(g: &GenericControl) -> Option<[u16; 4]> {
     let h = &g.paragraph_lists.first()?.header_data;

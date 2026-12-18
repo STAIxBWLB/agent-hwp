@@ -5792,6 +5792,22 @@ fn canonical_document(
     ) {
         // Line layout and PARA_HEADER caches are nonsemantic state recalculated after edits.
         paragraph.line_segs.clear();
+        // Only the output projection ignores a tab's twelve layout bytes (#902).
+        // HWP5 reflow recomputes the gap and resolved stop. HWPX writes its
+        // placeholder and ordinal stop. The tab itself, its position and the
+        // paragraph's tab definitions still participate in verification.
+        if target.is_some() {
+            for ch in &mut paragraph.chars {
+                if let hwp_model::HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    payload,
+                } = ch
+                    && payload.len() == 12
+                {
+                    payload.fill(0);
+                }
+            }
+        }
         paragraph.header.chars_flags = 0;
         paragraph.header.ctrl_mask = 0;
         paragraph.header.instance_id = 0;
