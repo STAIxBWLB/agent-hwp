@@ -348,7 +348,7 @@ XML 파트**(`hp:chart chartIDRef`가 가리키는 `Chart/chartN.xml`)여서, �
 | GC-1 | **세로쓰기 미지원** — 방향이 항상 가로로 고정 방출 | hwpx `write/header.rs:335`(`textDir="LTR"` 상수), `write/section.rs:460`(`textDirection="HORIZONTAL"` 상수) | OWPML `secPr@textDirection`, `paraPr@textDir` | 근사(가로 고정) | 합성·렌더 | M |
 | GC-2 | **쪽 테두리/배경 미반영** — 2026-07-19 조사로 재정의: 레이아웃(14B)은 정품 714레코드 전수로 확정·코드 왕복 이미 올바름(08 "반증" 이력 종결). 실질 갭 = ①hwp5→hwpx 교차변환 손실(상수 대체) ②렌더 전무. hwpx↔hwpx는 GC-5 pass-through로 이미 무손실 | 정답지: 제안요청서_11.19 hwp(BOTH=id7 실테두리, BF#7=4면 실선 0.4mm 검정) | §4.3.10.1.3(표135 길이 선언 오기 — TODO §1.4) | ✅ **해소·실기 확정(2026-07-19)** — raw 병행(extras=identity 정본 유지)+출처별 단일 방출(hwpx 원문→hwp5 raw 해석→상수 3단), 쪽 테두리 렌더 신규(정답지 4변 수치 일치·이중 독립 검증). J1 실기: 34쪽 전 쪽 테두리 표시·무손상 확인. 잔여: hwpx 직접 렌더 미표시(read enrich 후속), EVEN/ODD·본문기준(정품 표본 부재) | 합성(hwp5→hwpx)·렌더 | S~M |
 | GC-3 | **각주/미주 모양 미반영** — 2026-07-19 조사로 재정의: 레이아웃(28B, 구분선 길이 4B)은 정품 476레코드 전수 확정. **코퍼스 전수에서 attr 커스텀 0건 + 현 렌더 하드코딩이 이미 모든 정품과 일치** → 렌더는 후순위 타당. 실질 갭 = hwp5→hwpx 교차변환 손실뿐 | 정품 5개 고유값 전부 기본형 | §4.3.10.1.2(구분선 길이 자료형 오기 — TODO §1.4) | ✅ **해소(2026-07-19)** — 각주/미주 모양 raw 병행+hwpx 방출(28B 해석). 렌더는 후순위 유지(현 하드코딩이 정품 전수와 일치). ✅ **hwpx→hwp(#690)**: 합성 구역의 `footNotePr`/`endNotePr` `autoNumFormat`을 #677 프로브의 한글 기본 HWP 다른 이름으로 저장 바이트가 확정한 필드만 두 주석 모양에 옮김(번호 모양 DIGIT 0 / ROMAN_SMALL 3은 비트 0-7, 위첨자는 비트 12, 앞·뒤 장식 문자는 바이트 6·8: `(i)`는 `03 10 00 00 00 00 28 00 29 00`). 그 밖의 값(다른 모양, 사용자 문자, 구분선·간격·번호 매기기·위치 설정)은 기본값을 유지하고 보고함. hwp5 출신 구역은 raw 레코드를 그대로 유지 | 합성(hwp5→hwpx, hwpx→hwp) | S |
-| GC-4 | **탭 정의 손실**(사용자 탭 위치·채움문자) | IR `TabDef/TabItem` 신설, hwp5 `parse_tab_def`(§4.2.7, raw 병행 보존·identity 불변), hwpx `tabPr/tabItem` 왕복 — ★1차 실기에서 naked tabItem이 **한글 먹통** 유발 → 정품 `hp:switch` 구조로 교정([07](07-hangul-compat-rules.ko.md) **A11**) | §4.2.7 `TAB_DEF` / `hh:tabPr` | ✅ **해소·실기 확정(2026-07-18, 4차)** — 실기 결함 2건을 이분탐색·정답지 대조로 해소: raw 0x09 먹통([07](07-hangul-compat-rules.ko.md) **A11**)과 bare 탭 폭0 무시(**A12** in-t 방출·속성 유도). 렌더 반영은 잔존 | 왕복(hwpx만)·렌더 | S |
+| GC-4 | **탭 정의 손실**(사용자 탭 위치·채움문자) | IR `TabDef/TabItem` 신설, hwp5 `parse_tab_def`(§4.2.7, raw 병행 보존·identity 불변), hwpx `tabPr/tabItem` 왕복으로 보존. 한글은 각 `tabItem`을 `hp:switch`로 감싼다. 이분 탐색으로 본문에 그대로 들어간 탭 문자가 멈춤의 원인임을 확인했다([07](07-hangul-compat-rules.ko.md) **A11**) | §4.2.7 `TAB_DEF` / `hh:tabPr` | ✅ **해소·실기 확정(2026-07-18, 4차)** — 실기 결함 2건을 이분탐색·정답지 대조로 해소: raw 0x09 먹통([07](07-hangul-compat-rules.ko.md) **A11**)과 bare 탭 폭0 무시(**A12** in-t 방출·속성 유도). 렌더 반영은 잔존 | 왕복(hwpx만)·렌더 | S |
 > **GC-4 렌더 범위:** 탭 위치·채움의 구조적 방출은 **2026-08-19 해소**됐지만, 종류별 배치 기하(우측/가운데/소수점)는 한글 출력과 비교하지 않아 미검증이다. 리더 방식도 한글의 TJ 반복 글리프와 다르며 렌더 리듬만 측정 확인했다.
 
 | GC-5 | **구역 속성 skip**(grid/startNum/visibility/lineNumberShape) | hwpx `parse_sec_pr`가 미해석 자식 **원문 XML pass-through**(`secpr_raw_children`+pagePr 센티넬), write는 원문 재방출(없으면 기존 상수) | OWPML `secPr` 자식 | ✅ **해소(2026-07-15 3차)** — 의미 파싱이 아닌 원문 보존 | 왕복(hwpx만)·합성 | S |
@@ -765,6 +765,11 @@ GA-1·GA-3·GA-4는 미해소 가치 매트릭스에서 제거했다. 암호 입
 항목이다(추측 조판 금지). 나머지(특히 GE-α·GH·GL·GC 국소·렌더 국소)는 정답지 없이 자료구조/렌더
 만으로 진행 가능하다.
 
+- **HWPX 선 이름 (#892)**. 표 테두리는 `hh:borderFill` 네 변의 `DOT`와 `DASH`를 측정했다.
+  대각선, 밑줄과 취소선(0부터 시작하는 파생 코드 포함), 단 구분선, 도형의 `lineShape`에는
+  각각 한글에서 두 형식으로 저장한 파일이 필요하다. 테두리의 `DASH_DOT`, `DASH_DOT_DOT`,
+  `LONG_DASH`, `CIRCLE`과 복합선도 이번 측정 범위 밖이다. 탭 채움선은 별도 실측(#896)에서
+  `DOT`가 fill 2, `DASH`가 fill 3에 대응했다. 탭 읽기·쓰기와 인라인 채움선 수정은 #896에서 다룬다.
 - **GB-1~GB-7, GB-10**: 차트·OLE·동영상·글맵시·양식·묶음·메모·바탕쪽 — 해당 개체를 담은 정품 파일
 - **GC-1, GC-2, GC-3**: 세로쓰기·쪽테두리·각주모양 — 해당 조판을 쓴 정품 파일
 - **GD-1~GD-3**: 행렬·큰연산자·복잡 구분자를 포함한 정품 수식
