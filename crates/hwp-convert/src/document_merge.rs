@@ -955,6 +955,21 @@ fn tab_slot_count(header: &hwp_model::DocHeader) -> usize {
         .max(header.tab_stops.len())
 }
 
+/// A modeled slot before a later native record must keep its id. An empty
+/// RawEntry is itself a possible native TAB_DEF, so mark the gap with a child
+/// whose tag is outside HWP5's ten-bit tag space. This marker exists only in
+/// memory and is consumed by hwp5::write::tab_defs_for_write (#896).
+fn modeled_tab_slot() -> hwp_model::RawEntry {
+    hwp_model::RawEntry {
+        data: Vec::new(),
+        children: vec![hwp_model::OpaqueRecord {
+            tag: u16::MAX,
+            data: Vec::new(),
+            children: Vec::new(),
+        }],
+    }
+}
+
 /// Grafts `input`'s header onto `target` with the general (non-palette-fast-path)
 /// offset shift: every DocHeader-referencing id `input` carries is shifted by
 /// that collection's offset, with no shared-base assumption (unlike tier 1's
@@ -1006,12 +1021,11 @@ fn graft_header_general(
         .border_fills
         .extend(input.header.border_fills.iter().cloned());
     // HWPX supplies only modeled tabs. Keep the two id spaces aligned even when
-    // native records follow an HWPX input. An empty raw slot asks the HWP5 writer
-    // to encode the modeled definition at that id (#896).
+    // native records follow an HWPX input. Mark only the newly inserted gaps.
     let h = &mut target.header;
     if !input.header.tab_defs.is_empty() {
         h.tab_defs
-            .resize_with(usize::from(tab_def), Default::default);
+            .resize_with(usize::from(tab_def), modeled_tab_slot);
         h.tab_defs.extend(input.header.tab_defs.iter().cloned());
     }
     h.tab_stops

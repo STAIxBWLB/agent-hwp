@@ -73,6 +73,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
   and `DASH` draws dots. Merged paragraphs keep their tab definitions, and `paper build`
   writes the right tab for equation numbers in the native HWP position unit.
+  `edit --verify` accepts HWPX inputs that omit the tab table when saving as HWP.
 - Dashed and dotted table borders now keep their appearance when composing, converting
   or rendering HWPX files (#892). For the four edges of `hh:borderFill`, Hangul draws
   `DOT` as dashes and `DASH` as dots. Earlier versions wrote the two names in reverse.

@@ -6293,41 +6293,26 @@ fn canonical_document(
                 .cmp(&right.name)
                 .then_with(|| left.data.cmp(&right.data))
         });
-        let default_hwpx_tab = canonical.header.tab_defs.is_empty()
-            && ((canonical.header.tab_stops.len() == 1
-                && canonical.header.tab_stops[0].attr == 0
-                && canonical.header.tab_stops[0].items.is_empty()
-                && canonical
-                    .header
-                    .para_shapes
+        // The writer supplies native defaults for both omitted and unconfigured HWPX
+        // tab tables. Fill only missing modeled slots before comparing the two views.
+        // Retain every supplied item and native payload, even when they disagree (#896).
+        // Encoding failures stop the write before verification, so leave those inputs intact.
+        if let Ok(records) = hwp5::write::tab_defs_for_write(&canonical.header) {
+            let stops = &mut canonical.header.tab_stops;
+            stops.extend(
+                records
                     .iter()
-                    .all(|shape| shape.tab_def_id == 0))
-                || (canonical.header.tab_stops.len() == 3
-                    && canonical
-                        .header
-                        .para_shapes
-                        .iter()
-                        .all(|shape| shape.tab_def_id < 3)
-                    && canonical
-                        .header
-                        .tab_stops
-                        .iter()
-                        .enumerate()
-                        .all(|(index, tab)| tab.attr == index as u32 && tab.items.is_empty())));
-        // emit_doc_info expands the single unconfigured HWPX tab slot to three native defaults;
-        // references to custom/auto tabs and every item/leader/position remain significant.
-        if default_hwpx_tab
-            || hwp5::write::is_materialized_default_tab_defs(
-                &canonical.header.tab_defs,
-                &canonical.header.tab_stops,
-            )
-        {
+                    .skip(stops.len())
+                    .map(|record| hwp5::doc_info::parse_tab_def(&record.data)),
+            );
+            canonical.header.tab_defs = records;
+        }
+        if hwp5::write::is_materialized_default_tab_defs(
+            &canonical.header.tab_defs,
+            &canonical.header.tab_stops,
+        ) {
             canonical.header.tab_defs.clear();
             canonical.header.tab_stops.clear();
-        } else if let Ok(records) = hwp5::write::tab_defs_for_write(&canonical.header) {
-            // Compare the exact records synthesized for HWPX and merged inputs (#896).
-            // The writer preserves existing payloads. Modeled stops remain significant.
-            canonical.header.tab_defs = records;
         }
         canonicalize_hwp_numberings(&mut canonical, &doc.meta.source_format);
         if !canonical.header.bullets.is_empty() {

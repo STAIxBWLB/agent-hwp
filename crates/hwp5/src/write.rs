@@ -4569,7 +4569,7 @@ pub fn referenced_numbering_levels(doc: &Document) -> BTreeSet<(usize, usize)> {
 pub fn encode_tab_def(def: &hwp_model::TabDef) -> Result<RawEntry> {
     let count =
         u16::try_from(def.items.len()).map_err(|_| crate::Hwp5Error::StructureLimitExceeded {
-            resource: "탭 위치 수".into(),
+            resource: "한 탭 정의에 지정한 탭 위치 수를 줄여 주세요".into(),
             limit: u16::MAX.into(),
         })?;
     let mut w = ByteWriter::new();
@@ -4594,7 +4594,15 @@ pub fn encode_tab_def(def: &hwp_model::TabDef) -> Result<RawEntry> {
     })
 }
 
-/// A native record owns its id, including reserved bytes, odd positions and children.
+/// Only document_merge::modeled_tab_slot can supply this marker. HWP5 tags are
+/// ten bits, so no native record (including an empty TAB_DEF) can match it.
+fn is_modeled_tab_slot(raw: &RawEntry) -> bool {
+    raw.data.is_empty()
+        && matches!(raw.children.as_slice(), [child]
+            if child.tag == u16::MAX && child.data.is_empty() && child.children.is_empty())
+}
+
+/// A native record owns its id, including empty payloads, reserved bytes, odd positions and children.
 /// A mixed merge can leave empty slots before the next native record. Encode those
 /// slots and any modeled suffix, keeping paragraph references and ID_MAPPINGS aligned.
 pub fn tab_defs_for_write(h: &hwp_model::DocHeader) -> Result<Vec<RawEntry>> {
@@ -4615,7 +4623,7 @@ pub fn tab_defs_for_write(h: &hwp_model::DocHeader) -> Result<Vec<RawEntry>> {
     (0..count)
         .map(|id| {
             if let Some(raw) = h.tab_defs.get(id)
-                && (!raw.data.is_empty() || !raw.children.is_empty())
+                && !is_modeled_tab_slot(raw)
             {
                 return Ok(raw.clone());
             }

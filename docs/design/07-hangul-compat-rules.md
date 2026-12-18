@@ -128,8 +128,10 @@ The probes did not measure older versions, nonzero attributes, multiple stops pe
 or stops in cells.
 
 For HWP5 output, a native record takes precedence at its own id even if the modeled stop
-changes. This preserves odd positions, reserved bytes and children. To change such a stop,
-reference a new id or replace the raw record. Encode ids without records from the model.
+changes. This preserves odd positions, reserved bytes, children and even zero-length
+payloads. To change such a stop, reference a new id or replace the raw record. Merge marks
+ids that lack a native record so the writer encodes only those slots from the model.
+When HWPX omits the tab table, HWP5 verification accounts for the three defaults in A10.
 HWPX retains the previous `DASH` fallback outside the measured fill range.
 
 **Lesson for layer A: why testing beat static analysis**
