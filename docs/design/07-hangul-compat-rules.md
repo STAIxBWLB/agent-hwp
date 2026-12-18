@@ -646,5 +646,10 @@ into the form Hancom produces natively: drop each such row, reduce by one the ro
 cell that crossed it, renumber the rows below and keep every cell's size and content. Tables in
 which every row owns a starting cell are written from the original unchanged. The `.hwp` writer
 keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds the
-rows that own a cell, which includes the empty `<hp:tr/>` form. Unverified: Windows Hancom, and
+rows that own a cell, which includes the empty `<hp:tr/>` form. Save verification (`--verify`, `compose`, MCP `hwp_edit`) and
+the segment ids an `insert_blocks` report publishes apply the same projection
+(`hwpx::project_covered_rows`), so they match the saved file; any other row or span change still
+fails verification. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
+surgical edit does not rewrite the table, and a table inside verbatim `hp:container` XML is kept
+as it is. Unverified: Windows Hancom, and
 columns in which no cell starts.

@@ -2585,6 +2585,7 @@ fn execute_with_policy(
             to_target_current_path.as_ref(),
             doc_before_typed_ops.as_mut(),
             &mut doc,
+            output_format == OutputFormat::Hwpx,
         );
         let pieces_touched = match operation {
             TypedEditOperation::InsertBlocks { request, .. } => request.blocks.len(),
@@ -3346,6 +3347,7 @@ fn report_changed_ids(
     to_target_current_path: Option<&hwp_convert::SegmentPath>,
     doc_before_typed_ops: Option<&mut hwp_model::Document>,
     doc: &mut hwp_model::Document,
+    hwpx_output: bool,
 ) -> Vec<IdPair> {
     let Some(target) = target_before else {
         return Vec::new();
@@ -3373,8 +3375,16 @@ fn report_changed_ids(
                 anchor_idx + 1
             };
             let parent = &anchor_path.indices[..anchor_path.indices.len() - 1];
+            // #877: an HWPX output drops table rows in which no cell starts, which changes the
+            // table and cell ids. Read the segments of that same projection, so the ids equal
+            // a fresh `cat --segments v2` of the saved file. Paragraph paths do not move.
+            let hwpx_projected = (hwpx_output && hwpx::has_covered_rows(doc)).then(|| {
+                let mut copy = doc.clone();
+                hwpx::project_covered_rows(&mut copy);
+                copy
+            });
             let Ok((_, segments)) = hwp_convert::to_markdown_with_segments_v2(
-                doc,
+                hwpx_projected.as_ref().unwrap_or(doc),
                 &hwp_convert::MarkdownOptions::default(),
             ) else {
                 return Vec::new();
@@ -7379,6 +7389,18 @@ fn verify_loaded_output_projected(
         {
             verify_composed_hwp_numbering(expected, doc)?;
         }
+        // #877: the HWPX writer drops table rows in which no cell starts. Compare against the same
+        // projection, so a covered row is accepted while any other row or span change still fails.
+        let hwpx_projected;
+        let expected =
+            if matches!(target, Some(SemanticTarget::Hwpx)) && hwpx::has_covered_rows(expected) {
+                let mut copy = expected.clone();
+                hwpx::project_covered_rows(&mut copy);
+                hwpx_projected = copy;
+                &hwpx_projected
+            } else {
+                expected
+            };
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (
@@ -7759,6 +7781,56 @@ mod tests {
         assert!(
             verification.is_ok(),
             "a synthesized table without placement must verify in {label}: {verification:?}"
+        );
+    }
+
+    /// #877: an HWPX output verifies against the covered-row projection the writer applies, and a
+    /// row change the projection does not explain (a row that owned a cell, gone) still fails.
+    #[test]
+    fn hwpx_verify_accepts_the_covered_row_projection_only() {
+        let mut document = hwp_convert::from_markdown("| A |\n| --- |\n| B |\n");
+        let table = document.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| paragraph.controls.iter_mut())
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(table.rows, 2);
+        table.cells[0].row_span = 2;
+        table.cells.remove(1);
+        table.row_cell_counts = vec![1, 0];
+        let output =
+            std::env::temp_dir().join(format!("hwp877-verify-{}.hwpx", std::process::id()));
+        hwpx::write_document(&document, &output).unwrap();
+        let accepted = verify_document_quiet(&output, &document);
+        let mut other = document.clone();
+        if let Some(hwp_model::Control::Table(table)) = other.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|paragraph| paragraph.controls.iter_mut())
+            .find(|control| matches!(control, hwp_model::Control::Table(_)))
+        {
+            // Three rows, the covered one in the middle and a real third row the file lacks.
+            let mut third = table.cells[0].clone();
+            third.row = 2;
+            third.row_span = 1;
+            table.cells[0].row_span = 2;
+            table.cells.push(third);
+            table.rows = 3;
+            table.row_cell_counts = vec![1, 0, 1];
+        }
+        let refused = verify_document_quiet(&output, &other);
+        let _ = std::fs::remove_file(&output);
+        assert!(
+            accepted.is_ok(),
+            "the collapsed row must verify: {accepted:?}"
+        );
+        assert!(
+            refused.is_err(),
+            "a lost row that owned a cell must not verify"
         );
     }
 

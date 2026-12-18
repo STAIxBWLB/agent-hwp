@@ -50,8 +50,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is written
   without that row, with the covering spans shortened, so Hancom opens it with the same visible
   cells (#877). Before, Hancom refused the file. `ahwp validate` now reports an HWPX table whose
-  `rowCnt` is larger than the number of rows that own a cell. Tables in which every row owns a
-  cell keep their bytes.
+  `rowCnt` is larger than the number of rows that own a cell and names the repair (a full
+  `ahwp convert` to `.hwpx`, then `validate` again). Save verification (`edit --verify`, `compose`,
+  MCP `hwp_edit`) and the table and cell ids an `insert_blocks` report publishes use the same
+  projection, so they accept the collapsed table and match a fresh `cat --segments v2` of the
+  saved file; any other row or span change still fails verification. Tables in which every row
+  owns a cell keep their bytes.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a

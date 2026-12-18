@@ -4,7 +4,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
 
 #[path = "common/fixture_skip.rs"]
 mod fixture_skip;
@@ -24,9 +26,14 @@ fn ahwp() -> Command {
     command
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ahwp-877-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+/// A fresh directory for one test, created exclusively (`create_dir` fails if it already exists)
+/// and removed when the test passes.
+fn scratch(name: &str) -> temp_path::TempPath {
+    let dir = temp_path::TempPath::new("ahwp-877", name);
+    std::fs::create_dir(&dir).unwrap();
     dir
 }
 
@@ -121,7 +128,8 @@ fn assert_every_row_owns_a_cell(path: &Path, texts: &[&str]) -> Shape {
 
 #[test]
 fn two_rows_spanned_by_every_cell_collapse_to_one_row() {
-    let dir = scratch("all-span");
+    let scratch_dir = scratch("all-span");
+    let dir: &Path = &scratch_dir;
     let path = new_from(
         &dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr></table>\n",
@@ -134,7 +142,8 @@ fn two_rows_spanned_by_every_cell_collapse_to_one_row() {
 
 #[test]
 fn covered_middle_row_is_dropped_and_spans_shortened() {
-    let dir = scratch("middle");
+    let scratch_dir = scratch("middle");
+    let dir: &Path = &scratch_dir;
     let path = new_from(
         &dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n",
@@ -147,7 +156,8 @@ fn covered_middle_row_is_dropped_and_spans_shortened() {
 
 #[test]
 fn covered_row_inside_a_longer_span_keeps_the_rest_of_the_span() {
-    let dir = scratch("long-span");
+    let scratch_dir = scratch("long-span");
+    let dir: &Path = &scratch_dir;
     let path = new_from(
         &dir,
         "Body.\n\n<table><tr><td rowspan=\"3\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td></tr></table>\n",
@@ -180,7 +190,8 @@ fn rewrite_section(src: &Path, dst: &Path, edit: impl Fn(&str) -> String) {
 
 #[test]
 fn validate_reports_row_count_larger_than_owned_rows() {
-    let dir = scratch("validate");
+    let scratch_dir = scratch("validate");
+    let dir: &Path = &scratch_dir;
     let ordinary = new_from(
         &dir,
         "Body.\n\n<table><tr><td>A</td><td>B</td></tr><tr><td>c</td><td>d</td></tr></table>\n",
@@ -208,7 +219,8 @@ fn validate_reports_row_count_larger_than_owned_rows() {
 
 #[test]
 fn ordinary_merged_tables_are_unchanged() {
-    let dir = scratch("ordinary");
+    let scratch_dir = scratch("ordinary");
+    let dir: &Path = &scratch_dir;
     let path = new_from(
         &dir,
         "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td colspan=\"2\">B</td></tr><tr><td>c</td><td>d</td></tr><tr><td colspan=\"3\">e</td></tr></table>\n",
@@ -227,7 +239,8 @@ fn hancom_saved_hwp_with_a_covered_row_converts_to_the_collapsed_form() {
     if fixture_skip::fixture_missing(&src) {
         return;
     }
-    let dir = scratch("gt-convert");
+    let scratch_dir = scratch("gt-convert");
+    let dir: &Path = &scratch_dir;
     let out = dir.join("out.hwpx");
     let status = ahwp()
         .arg("convert")
@@ -263,5 +276,180 @@ fn validate_flags_the_hancom_saved_covered_row_and_passes_the_native_collapse() 
     for ok in [&native, &control] {
         let (valid, errors) = validate(ok);
         assert!(valid, "{}: {errors}", ok.display());
+    }
+}
+
+/// Markdown for a two-row, one-column table (`A` over `B`).
+const TWO_ROWS_ONE_COL: &str = "| A |\n|---|\n| B |\n";
+
+/// #877 review: `edit --merge-cells --verify` that leaves a row owning no cell must verify against
+/// the collapsed table the writer writes (2.7.0 accepted it; the first #877 head refused it).
+#[test]
+fn edit_merge_cells_verify_accepts_the_collapsed_row() {
+    let scratch_dir = scratch("edit-verify");
+    let dir: &Path = &scratch_dir;
+    let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .args(["--merge-cells", "0:0:0:1:0", "--verify"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "edit --merge-cells --verify must accept the collapsed row: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let shape = assert_every_row_owns_a_cell(&out, &["A", "B"]);
+    assert_eq!(shape.row_cnt, 1);
+}
+
+fn compose_spec(dir: &Path) -> PathBuf {
+    let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
+    let spec = json!({"version":"1.0","sections":[{"blocks":[
+        para("Before"),
+        {"type":"table","columns":[{"width_mm":40},{"width_mm":40}],"rows":[
+            {"cells":[{"row_span":2,"blocks":[para("A")]},{"row_span":2,"blocks":[para("B")]}]},
+            {"cells":[]},
+            {"cells":[{"blocks":[para("c")]},{"blocks":[para("d")]}]}
+        ]}
+    ]}]});
+    let path = dir.join("spec.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
+    path
+}
+
+/// #877 review: compose (the editor's path) of a spec with a fully spanned row writes the
+/// collapsed table and passes its own semantic verification.
+#[test]
+fn compose_accepts_a_fully_spanned_row() {
+    let scratch_dir = scratch("compose");
+    let dir: &Path = &scratch_dir;
+    let spec = compose_spec(dir);
+    let out = dir.join("c.hwpx");
+    let result = ahwp()
+        .arg("compose")
+        .arg(&spec)
+        .arg("-o")
+        .arg(&out)
+        .arg("--report")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "compose must write a fully spanned row: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let shape = assert_every_row_owns_a_cell(&out, &["A", "B", "c", "d"]);
+    assert_eq!(shape.row_cnt, 2);
+}
+
+/// #877 review: the MCP `hwp_edit` path verifies the same projection as the CLI.
+#[test]
+fn mcp_hwp_edit_merge_cells_verify_accepts_the_collapsed_row() {
+    let scratch_dir = scratch("mcp");
+    let dir: &Path = &scratch_dir;
+    let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
+    let out = dir.join("mcp.hwpx");
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"hwp_edit","arguments":{"input":input,"output":out,
+            "merge_cells":[{"table":0,"r1":0,"c1":0,"r2":1,"c2":0}],"verify":true}}});
+    let mut child = ahwp()
+        .arg("mcp")
+        .arg("--root")
+        .arg(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    serde_json::to_writer(&mut stdin, &request).unwrap();
+    writeln!(stdin).unwrap();
+    drop(stdin);
+    let response = child.wait_with_output().unwrap();
+    let response: Value = serde_json::from_slice(&response.stdout).unwrap();
+    assert_eq!(
+        response["result"]["isError"], false,
+        "MCP hwp_edit --verify must accept the collapsed row: {response}"
+    );
+    let shape = assert_every_row_owns_a_cell(&out, &["A", "B"]);
+    assert_eq!(shape.row_cnt, 1);
+}
+
+fn segment_ids(path: &Path, kind: &str) -> Vec<String> {
+    let out = ahwp()
+        .arg("cat")
+        .arg(path)
+        .args(["--format", "json", "--with-segments", "--segments", "v2"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
+    envelope["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == kind)
+        .map(|s| s["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// #877 review: `insert_blocks` of a table with a fully spanned row reports table and cell ids
+/// equal to a fresh `cat --segments v2` of the saved HWPX file.
+#[test]
+fn insert_blocks_report_ids_match_the_saved_collapsed_table() {
+    let scratch_dir = scratch("insert-ids");
+    let dir: &Path = &scratch_dir;
+    let input = new_from(dir, "Anchor\n", "in.hwpx");
+    let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
+    let ops = json!([{"op":"insert_blocks","address":{"at":{"section":0,"paragraph":0}},
+        "position":"after","blocks":[{"type":"table",
+            "columns":[{"width_mm":40},{"width_mm":40}],"rows":[
+                {"cells":[{"row_span":2,"blocks":[para("A")]},{"row_span":2,"blocks":[para("B")]}]},
+                {"cells":[]},
+                {"cells":[{"blocks":[para("c")]},{"blocks":[para("d")]}]}]}]}]);
+    let ops_path = dir.join("ops.json");
+    std::fs::write(&ops_path, serde_json::to_vec(&ops).unwrap()).unwrap();
+    let out = dir.join("out.hwpx");
+    let report_path = dir.join("report.json");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .arg("--ops")
+        .arg(&ops_path)
+        .arg("--report")
+        .arg(&report_path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    let reported: Vec<String> = report["ops"][0]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|pair| pair["after"].as_str().map(str::to_owned))
+        .collect();
+    for kind in ["table", "cell"] {
+        let saved = segment_ids(&out, kind);
+        assert!(
+            !saved.is_empty(),
+            "the saved file publishes {kind} segments"
+        );
+        for id in &saved {
+            assert!(
+                reported.contains(id),
+                "reported ids must include the saved {kind} id {id}: {reported:?}"
+            );
+        }
     }
 }

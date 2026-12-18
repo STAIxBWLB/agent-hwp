@@ -3,6 +3,7 @@
 //! 패키지 규칙: `mimetype`이 **첫 엔트리이며 무압축(stored)**, 나머지는
 //! deflate. 항목 구성은 한글 저장 기준 표본을 따른다.
 
+pub mod covered_rows;
 pub mod header;
 pub mod section;
 pub(crate) mod templates;
