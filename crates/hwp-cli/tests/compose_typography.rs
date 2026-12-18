@@ -966,6 +966,62 @@ fn right_tab_stop_ends_the_segment_and_draws_its_leader() {
     assert!(!dash.is_empty(), "a dot leader must carry a dash pattern");
 }
 
+/// The display list above says where the leader goes; this reads the rasterized page that `ahwp
+/// render` actually writes.
+///
+/// The tab is the paragraph's first character, so the leader starts at the text area's left edge
+/// and runs to the stop: its length depends on the text width alone, and the stop sits far enough
+/// right that any substituted font still leaves a long gap. Rendering the same document with
+/// `leader: "none"` therefore differs by the leader's paint, and the two pixel counts compare
+/// without a recorded font set, which this repository keeps local-only and out of CI assertions.
+#[test]
+fn rendered_page_paints_the_dot_leader_up_to_the_stop() {
+    let dir = workspace("render-crop");
+    let spec = |leader: &str| {
+        spec_with(
+            json!({"Lead": {
+                "tab_stops": [{"position_mm": 100, "align": "right", "leader": leader}]
+            }}),
+            vec![paragraph("Lead", vec![text("\t12.50")])],
+        )
+    };
+    let ink = |file: &str, leader: &str| {
+        compose_spec(&dir, &spec(leader), file);
+        let png = format!("{file}.png");
+        run(
+            &dir,
+            &[
+                "render",
+                file,
+                "--pages",
+                "1",
+                "--dpi",
+                "144",
+                "-o",
+                png.as_str(),
+            ],
+        );
+        let page = image::open(dir.join(&png)).unwrap().into_rgb8();
+        // The leader is a 0.5 pt stroke, one device pixel at 144 dpi, so its row alignment decides
+        // whether one row is covered or two share the coverage; half a mark must count as paint.
+        let painted = page
+            .pixels()
+            .filter(|pixel| pixel.0.iter().all(|&channel| channel < 0xa0))
+            .count();
+        (page.dimensions(), painted)
+    };
+
+    let (dot_size, dot_ink) = ink("leader-dot.hwpx", "dot");
+    let (none_size, none_ink) = ink("leader-none.hwpx", "none");
+    assert_eq!(dot_size, none_size, "both renders paint one page");
+    assert!(none_ink > 0, "the text itself must reach the page");
+    assert!(
+        dot_ink >= none_ink + 20,
+        "a dot leader across 100 mm at 144 dpi must add paint to the page: \
+         {dot_ink} painted pixels against {none_ink} without a leader"
+    );
+}
+
 #[test]
 fn decimal_tab_stop_lines_up_the_points_inside_a_cell() {
     let dir = workspace("decimal");
