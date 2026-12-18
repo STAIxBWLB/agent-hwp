@@ -888,7 +888,11 @@ fn cross_format_fill_refuses_a_covered_row_input() {
         String::from_utf8_lossy(&result.stderr)
     );
     let data = dir.join("empty.json");
-    std::fs::write(&data, r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"unrelated":"x"}}"#).unwrap();
+    std::fs::write(
+        &data,
+        r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"unrelated":"x"}}"#,
+    )
+    .unwrap();
     let out = dir.join("out.hwpx");
     let args = os(&[
         &"fill",
@@ -901,7 +905,11 @@ fn cross_format_fill_refuses_a_covered_row_input() {
     ]);
     assert_refused(&refs(&args), &out, "fill .hwp -> .hwpx with zero matches");
     let matching = dir.join("matching.json");
-    std::fs::write(&matching, r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"name":"Kim"}}"#).unwrap();
+    std::fs::write(
+        &matching,
+        r#"{"tables":[{"table":0,"start_row":1,"rows":[]}],"fields":{"name":"Kim"}}"#,
+    )
+    .unwrap();
     let args = os(&[&"fill", &hwp, &"-o", &out, &"--data", &matching]);
     assert_refused(&refs(&args), &out, "fill .hwp -> .hwpx with matching data");
 }
