@@ -25,6 +25,45 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 표 서식 지정하기
+
+[구매 요청서 예제](../../examples/document-spec-v1/table-formatting.yaml)는 직접 편집할 수 있는 표 세 개로
+구성한다. 빈 결재 칸에는 나중에 내용을 입력할 수 있다. 단가·금액·합계는 호출자가 계산해 문자열로
+전달한다. 금액을 오른쪽에 맞추려면 문단 스타일에 `align: right`를 지정한다.
+
+- 표와 행에는 `cell_defaults`를 지정한다. 같은 속성은 셀, 행, 표 순으로 우선한다.
+  `fill`에 `"#RRGGBB"`를 지정하고 상속한 배경색을 지울 때는 `none`을 쓴다.
+  `vertical_align`은 `top`, `middle`, `bottom` 중 하나다.
+- 셀 안쪽 여백은 `padding_mm`, 표 바깥쪽 여백은 `outer_margin_mm`이다. 값 하나 또는 왼쪽, 오른쪽,
+  위, 아래 순의 값 네 개를 쓴다. 병합한 셀은 해당 열의 너비를 더한 뒤 좌우 여백을 뺀 공간에 내용을
+  배치한다. 표의 `align`은 `left`, `center`, `right` 중 하나로 파일에 저장한다. 현재 미리보기는
+  글자처럼 취급하는 표를 본문 왼쪽에 표시하며, 안쪽 여백 네 값이 모두 0이면 기본 여백을 적용한다.
+- `borders`의 `left`, `right`, `top`, `bottom`을 각각 지정한다. 각 변의 `style`은 `solid`, `dashed`,
+  `dotted`, `double`, `none`(선 지우기) 중 하나다. 선은 기본적으로 검은색 0.12 mm다.
+  `width_mm`은 [스키마](../../schemas/document-spec-v1.schema.json)에 있는 한글 선 굵기 중에서 고른다.
+  공유 경계는 셀, 행, 표 순으로 우선하고 같은 우선순위에서는 행 순서상 먼저 나온 셀을 따른다.
+  병합 셀의 긴 변과 맞닿은 짧은 변에는 모두 같은 선을 적용한다.
+- 행의 최소 높이는 `height_mm`로 지정한다. 처음부터 연속된 머리행에는 `header: true`를 쓴다.
+  머리행과 본문을 가로질러 셀을 합치지 않는다. 각 행에서 시작하는 셀이 하나 이상 있어야 한다.
+  긴 표는 v1 문서를 v2로 감싸고 `tables.placement`를 `floating`으로 설정하면 다음 쪽에도
+  머리행이 나타나고 행과 행 사이에서 쪽이 나뉜다. 글자처럼 취급하는 표는 한 덩어리로 유지된다.
+
+두 형식으로 직접 합성할 수 있다. 재사용할 HWPX 빈 양식은 먼저 자리표시자를 조회한 뒤
+[예제 데이터](../../examples/document-spec-v1/table-values.json)로 채운다.
+
+```sh
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwp
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwpx
+ahwp compose examples/document-spec-v1/table-spans.json -o spans.hwpx
+ahwp compose examples/document-spec-v1/table-blank.yaml -o blank.hwpx
+ahwp slots blank.hwpx --json
+ahwp fill blank.hwpx --data examples/document-spec-v1/table-values.json -o filled.hwpx
+ahwp validate filled.hwpx
+ahwp lint --strict filled.hwpx
+ahwp cat filled.hwpx --format json
+ahwp render filled.hwpx -o filled.png
+```
+
 ## 공문서 작성하기
 
 한국 공문서는 표기법과 배치가 정해져 있다. 이 계층은 프롬프트에 맡기지 않고 바이너리에 내장했다.

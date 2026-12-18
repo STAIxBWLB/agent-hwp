@@ -1,0 +1,31 @@
+version: "1.0"
+sections:
+  - blocks:
+      - type: paragraph
+        runs: [{type: text, text: "{{문서제목}}"}]
+      - type: paragraph
+        runs: [{type: text, text: "요청 사항: {{요청사항}}"}]
+      - type: table
+        columns: [{width_mm: 40}, {width_mm: 95}, {width_mm: 25}]
+        cell_defaults: {padding_mm: 2}
+        rows:
+          - header: true
+            height_mm: 12
+            cell_defaults:
+              fill: "#D2EDE4"
+              borders:
+                bottom: {style: solid, width_mm: 0.5, color: "#126B58"}
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 구분}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 요청 내용}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 수량}]}]
+          - height_mm: 10
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 교재}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: "{{표2-11}}"}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: "12"}]}]
+          - height_mm: 10
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 비품}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 필기구}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: "0"}]}]

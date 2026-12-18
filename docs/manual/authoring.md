@@ -28,6 +28,47 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Native table formatting
+
+[The purchase form](../../examples/document-spec-v1/table-formatting.yaml) uses three editable tables.
+Its empty approval cells remain writable. The caller supplies each price, amount and total as text.
+Use a paragraph style with `align: right` for amounts.
+
+- Set `cell_defaults` on a table or row. A cell overrides the row, which overrides the table.
+  Set `fill` to `"#RRGGBB"` or `none` to clear inherited shading. Use `vertical_align` with
+  `top`, `middle` or `bottom`.
+- Set `padding_mm` inside the cell and `outer_margin_mm` on the table. Both take one value or
+  four in left, right, top, bottom order. Padding reduces the available width across spanned
+  columns. Table `align` accepts `left`, `center` and `right`. The native files store this
+  alignment. The preview currently draws inline tables at the left of the text area and
+  treats four zero padding values as inherited margins.
+- A `borders` object sets `left`, `right`, `top` and `bottom` independently. Each side takes a
+  `style` of `solid`, `dashed`, `dotted`, `double` or `none` (clear). The defaults for a visible
+  line are black and 0.12 mm. Choose `width_mm` from the native widths in the
+  [schema](../../schemas/document-spec-v1.schema.json). For a shared edge, the most specific
+  declaration wins. Equal priorities use the first cell in row order. A merged edge shares that
+  decision with all shorter edges along it.
+- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
+  Keep spans inside the header group and start at least one cell on each row. For a long table,
+  wrap the v1 document in v2 and set `tables.placement` to `floating` so the header can repeat
+  across pages. The table breaks between rows. Inline tables stay together.
+
+Compose both formats directly. For a reusable HWPX blank, discover the literal placeholders
+and fill them with the [sample data](../../examples/document-spec-v1/table-values.json).
+
+```sh
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwp
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwpx
+ahwp compose examples/document-spec-v1/table-spans.json -o spans.hwpx
+ahwp compose examples/document-spec-v1/table-blank.yaml -o blank.hwpx
+ahwp slots blank.hwpx --json
+ahwp fill blank.hwpx --data examples/document-spec-v1/table-values.json -o filled.hwpx
+ahwp validate filled.hwpx
+ahwp lint --strict filled.hwpx
+ahwp cat filled.hwpx --format json
+ahwp render filled.hwpx -o filled.png
+```
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary

@@ -12,6 +12,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- DocumentSpec v1 tables support cell and row defaults, solid fills, per-side borders,
+  padding, vertical alignment, minimum row heights, repeating headers, table alignment and
+  outer margins (#878). The authoring manual includes editable approval and purchase tables
+  and a reusable HWPX blank. Rows entirely covered by spans are refused with their path.
+
 - `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
   or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`
   extension picks the format in any letter case; `.hwp` output is unchanged, and any other

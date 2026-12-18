@@ -1,0 +1,80 @@
+{
+  "version": "1.0",
+  "styles": {"metric": {"align": "left"}},
+  "sections": [{
+    "blocks": [
+      {
+        "type": "table",
+        "columns": [{"width_mm": 12}, {"width_mm": 60}],
+        "rows": [
+          {"cells": [
+            {"row_span": 2, "fill": "#AABBCC", "blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "결재"}]}]},
+            {}
+          ]},
+          {"cells": [{"borders": {"left": {"style": "dotted", "width_mm": 0.2}}}]}
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [{"width_mm": 40}, {"width_mm": 40}, {"width_mm": 40}, {"width_mm": 40}],
+        "rows": [{
+          "cell_defaults": {"fill": "#EDF7F3"},
+          "cells": [
+            {"blocks": [{"type": "paragraph", "style": "metric", "runs": [
+              {"type": "text", "text": "12.50", "bold": true}, {"type": "text", "text": " kg"},
+              {"type": "line_break"}, {"type": "text", "text": "순중량"}
+            ]}]},
+            {"blocks": [{"type": "paragraph", "style": "metric", "runs": [
+              {"type": "text", "text": "3.25", "bold": true}, {"type": "text", "text": " kg"},
+              {"type": "line_break"}, {"type": "text", "text": "포장재"}
+            ]}]},
+            {"blocks": [{"type": "paragraph", "style": "metric", "runs": [
+              {"type": "text", "text": "15.75", "bold": true}, {"type": "text", "text": " kg"},
+              {"type": "line_break"}, {"type": "text", "text": "총중량"}
+            ]}]},
+            {"blocks": [{"type": "paragraph", "style": "metric", "runs": [
+              {"type": "text", "text": "20.00", "bold": true}, {"type": "text", "text": " kg"},
+              {"type": "line_break"}, {"type": "text", "text": "허용량"}
+            ]}]}
+          ]
+        }]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12},
+          {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12},
+          {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12}, {"width_mm": 12}
+        ],
+        "rows": [{"cells": [
+          {}, {}, {"fill": "#5599BB"}, {"fill": "#5599BB"}, {"fill": "#5599BB"}, {"fill": "#5599BB"},
+          {}, {}, {}, {}, {}, {}
+        ]}]
+      },
+      {
+        "type": "table",
+        "columns": [{"width_mm": 40}, {"width_mm": 60}, {"width_mm": 60}],
+        "rows": [
+          {"header": true, "height_mm": 12, "cell_defaults": {"fill": "#D2EDE4"}, "cells": [
+            {"row_span": 2, "blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "구분"}]}]},
+            {"col_span": 2, "padding_mm": 3, "vertical_align": "middle",
+              "borders": {
+                "left": {"style": "none"}, "right": {"style": "none"},
+                "bottom": {"style": "solid", "width_mm": 0.5, "color": "#126B58"}
+              },
+              "blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "참여 인원"}]}]}
+          ]},
+          {"header": true, "height_mm": 10, "cell_defaults": {"fill": "#EDF7F3"}, "cells": [
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "계획"}]}]},
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "실적"}]}]}
+          ]},
+          {"height_mm": 10, "cells": [
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "교육"}]}]},
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "40"}]}]},
+            {"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "38"}]}]}
+          ]}
+        ]
+      }
+    ]
+  }]
+}
