@@ -308,14 +308,37 @@ against the remaining body height and draws the fragment border down to about 75
 from the page top, while Hancom closes the fragment at about 733 pt. The probe does
 not establish Hancom's criterion for ending the fragment there.
 
+### Cell margin overrides (#878)
+
+Hangul uses a cell's stored margins only when HWPX `hp:tc@hasMargin` is 1 or the HWP5 cell
+`LIST_HEADER` attribute has bit 16 set (`0x00010000`). The model keeps this bit in
+`Cell::list_attr`. A clear flag selects the table's inner margins even if the stored cell
+numbers differ. Compare the four rounded HWPUNIT values with the table defaults when
+authoring a new cell. Preserve the flag and raw numbers when reading and rewriting.
+
+The preview and `cat --format json` use the same resolved values. A flagged zero is explicit
+and a flagged `0xffff` inherits that side. The all-zero table default still uses the legacy
+fallback. The native line-cache synthesis rule below is independent.
+
+**Evidence.** In Hangul 12.30.0 build 6589 on macOS 27.2.1, a 3 x 2 grid had a cell spanning
+two rows. With the cell margins held at 2835/510/1417/141 (left/right/top/bottom), changing
+only the HWPX flag from 0 to 1 moved its text right and down. A conversion that lost the
+flag displayed the default position. Hangul saved the enabled file in both formats. Only
+that cell had `hasMargin="1"` and `0x00010020`. The other four had `hasMargin="0"` and
+`0x00000020`, with the same 510/510/141/141 as the table. All five were vertically centered.
+The initial flag was edited in XML before opening and saving in Hangul. The experiment did
+not measure the cell properties dialog or a zero override.
+
+- HWPX SHA-256 `adeedda7fc61f25a53c061b2f26f4a51e99019bb8a3eb45d6cac8f78685cdc9c`
+- HWP5 SHA-256 `fca152cae29b87102bf8b7f64e77224ad578252364b3c8297cec6827e7413ccd`
+
 ### Native-cache cell-margin sentinel rule (#540 G2, #576)
 
 Native line-cache synthesis resolves only `0xffff` to the table's `inner_margins` on the same
 side. Every other cell value, including explicit zero and an all-zero array, is used as stored.
 `fill_nested` subtracts resolved left/right margins from cell width; `table_height` uses the
 resolved top/bottom margins. Raw IR margins remain unchanged for identity serialization.
-This is separate from the render rule `Table::cell_margins`, whose all-zero fallback is not
-used here. `layout.rs` and `Table::cell_margins` are unchanged.
+The preview resolves the own-margin flag separately through `Table::cell_margins` (#878).
 
 **Evidence and limits:** horizontal inheritance is evidenced. Vertical inheritance uses the
 same per-side rule by inference: only the absence of a 65535 term is evidenced by saved table

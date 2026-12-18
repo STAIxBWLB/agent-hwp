@@ -542,3 +542,160 @@ fn insertion_and_template_expansion_share_formatting() {
         }
     }
 }
+
+fn padding_spec() -> Value {
+    document(json!({
+        "type":"table", "columns":[{"width_mm":35},{"width_mm":35},{"width_mm":35}],
+        "cell_defaults":{"padding_mm":1},
+        "rows":[
+            {"header":true,"cells":[{},{"padding_mm":3},{"padding_mm":1}]},
+            {"cell_defaults":{"padding_mm":2},"cells":[{},{"padding_mm":0},{"padding_mm":1}]}
+        ]
+    }))
+}
+
+fn assert_padding(doc: &Value) {
+    let table = tables(doc)[0];
+    assert_eq!(table["inner_margins"], json!(vec![283; 4]));
+    for (index, (units, owned)) in [
+        (283, false),
+        (850, true),
+        (283, false),
+        (567, true),
+        (0, true),
+        (283, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cell = &table["cells"][index];
+        let attr = cell["list_attr"].as_u64().unwrap();
+        assert_eq!(attr & 0x10000 != 0, owned, "cell {index} own-margin bit");
+        assert_eq!(attr & 0x40060, if index < 3 { 0x40020 } else { 0x20 });
+        assert_eq!(
+            cell["margins"],
+            json!(vec![units; 4]),
+            "cell {index} margins"
+        );
+    }
+}
+
+#[test]
+fn hwpx_marks_only_overrides_and_carries_them_into_hwp() {
+    use std::io::Read;
+    let dir = workspace("margin-x");
+    let doc = compose(&dir, &padding_spec(), "margin.hwpx");
+    let file = dir.join("margin.hwpx");
+    let mut zip = zip::ZipArchive::new(fs::File::open(&file).unwrap()).unwrap();
+    let mut xml = String::new();
+    zip.by_name("Contents/section0.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let flags: Vec<_> = xml
+        .split("<hp:tc ")
+        .skip(1)
+        .map(|tc| {
+            let (attrs, _) = tc.split_once('>').unwrap();
+            let (_, value) = attrs.split_once("hasMargin=\"").unwrap();
+            value.split_once('"').unwrap().0
+        })
+        .collect();
+    assert_eq!(flags, ["0", "1", "0", "1", "1", "0"]);
+    assert_padding(&doc);
+    let native = hwpx::read_document(&file).unwrap().document;
+    hwp5::write::write_document(&native, &dir.join("converted.hwp"), &Default::default()).unwrap();
+    assert_padding(&read(&dir, "converted.hwp"));
+}
+
+#[test]
+fn hwp_marks_only_overrides_and_carries_them_into_hwpx() {
+    let dir = workspace("margin-b");
+    assert_padding(&compose(&dir, &padding_spec(), "margin.hwp"));
+    let native = hwp5::read_document(&dir.join("margin.hwp"))
+        .unwrap()
+        .document;
+    hwpx::write::write_document(&native, &dir.join("converted.hwpx")).unwrap();
+    assert_padding(&read(&dir, "converted.hwpx"));
+}
+
+#[test]
+fn unflagged_raw_margins_are_ignored_in_cat_and_preview() {
+    let dir = workspace("inherited");
+    let mut source = hwp_convert::from_markdown("| A | B |\n|---|---|\n| C | D |\n");
+    let table = first_table_mut(&mut source);
+    table.inner_margins = [510, 510, 141, 141];
+    table.cells[0].list_attr &= !0x10000;
+    table.cells[0].margins = [2835, 510, 1417, 141];
+    hwpx::write::write_document(&source, &dir.join("raw.hwpx")).unwrap();
+    hwp5::write::write_document(&source, &dir.join("raw.hwp"), &Default::default()).unwrap();
+    for file in ["raw.hwpx", "raw.hwp"] {
+        let doc = read(&dir, file);
+        let t = tables(&doc)[0];
+        assert_eq!(t["cells"][0]["margins"], t["inner_margins"], "{file}");
+    }
+    // Use empty cells so only the flag can change the minimum painted row height.
+    let table = first_table_mut(&mut source);
+    assert_eq!(table.cells[0].margins, [2835, 510, 1417, 141]);
+    assert_eq!(table.cell_margins(&table.cells[0]), table.inner_margins);
+    for cell in &mut table.cells {
+        cell.paragraphs.clear();
+        cell.height = hwp_model::HwpUnit(1700);
+    }
+    table.cells[0].margins[2] = 5000;
+    let row_height = |doc: &hwp_model::Document| {
+        let layout = hwp_render::layout::layout_document(
+            doc,
+            &mut FontStore::new(),
+            &mut RenderIssueAccumulator::new(),
+        );
+        layout.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Rect { h, .. } => Some(*h),
+                _ => None,
+            })
+            .expect("shaded header row")
+    };
+    let inherited = row_height(&source);
+    first_table_mut(&mut source).cells[0].list_attr |= 0x10000;
+    assert!(row_height(&source) > inherited);
+}
+
+fn first_table_mut(doc: &mut hwp_model::Document) -> &mut hwp_model::Table {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            hwp_model::Control::Table(t) => Some(t),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn refusals_explain_inherited_padding_and_covered_row_repairs() {
+    let dir = workspace("advice");
+    let mut spec = document(json!({"type":"table","columns":[{"width_mm":3}],
+        "rows":[{"cells":[{"fill":"#FFCC00"}]}]}));
+    refused(&dir, &spec, "inherited default");
+    refused(&dir, &spec, "widen");
+    spec["sections"][0]["blocks"][0]["cell_defaults"] = json!({"padding_mm":2});
+    refused(
+        &dir,
+        &spec,
+        "$.sections[0].blocks[0].cell_defaults.padding_mm",
+    );
+    spec["sections"][0]["blocks"][0]["rows"][0]["cell_defaults"] = json!({"padding_mm":3});
+    refused(
+        &dir,
+        &spec,
+        "$.sections[0].blocks[0].rows[0].cell_defaults.padding_mm",
+    );
+    let covered = document(json!({"type":"table","columns":[{"width_mm":30}],
+        "rows":[{"cells":[{"row_span":2}]},{"cells":[]}]}));
+    refused(&dir, &covered, "shorten");
+    refused(&dir, &covered, "drop");
+}

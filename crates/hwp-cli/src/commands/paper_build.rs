@@ -2401,6 +2401,7 @@ mod tests {
         for control in &mut paragraph.controls {
             if let hwp_model::Control::Table(outer) = control {
                 for cell in &mut outer.cells {
+                    cell.list_attr |= hwp_model::Cell::OWN_MARGIN;
                     cell.margins = [300, 900, 141, 141];
                 }
             }

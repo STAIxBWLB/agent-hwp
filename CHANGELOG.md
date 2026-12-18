@@ -16,6 +16,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   padding, vertical alignment, minimum row heights, repeating headers, table alignment and
   outer margins (#878). The authoring manual includes editable approval and purchase tables
   and a reusable HWPX blank. Rows entirely covered by spans are refused with their path.
+  HWPX and HWP preserve cell margin overrides during conversion. JSON inspection and the
+  preview use the table margins when a cell inherits them.
 
 - `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
   or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`

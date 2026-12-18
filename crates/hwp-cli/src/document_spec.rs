@@ -1741,16 +1741,19 @@ impl Validator<'_> {
         span: &[TableColumnSpec],
         left: u16,
         right: u16,
-        path: &str,
+        source: impl FnOnce() -> (String, &'static str),
     ) -> f32 {
         // Round each column and each margin separately, just as the writer does.
         let width: i64 = span.iter().map(|c| i64::from(mm_to_hwp(c.width_mm))).sum();
         let usable = width - i64::from(left) - i64::from(right);
         if usable <= 0 {
+            let (path, source) = source();
+            let left_mm = hwpunit_to_mm_f32(i32::from(left));
+            let right_mm = hwpunit_to_mm_f32(i32::from(right));
             self.issue(
                 "invalid_dimension",
-                format!("{path}.padding_mm"),
-                "padding leaves no writable width in the cell",
+                path,
+                format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
             );
         }
         hwpunit_to_mm_f32(usable.clamp(0, i64::from(i32::MAX)) as i32)
@@ -1778,7 +1781,7 @@ impl Validator<'_> {
                 self.issue(
                     "invalid_table",
                     &row_path,
-                    "each row must have a starting cell, even when covered by spans",
+                    "rows with no starting cells are unsupported. For a row fully covered by spans, shorten the covering row_span values or drop the row and adjust the spans",
                 );
             }
         }
@@ -1970,7 +1973,25 @@ impl Validator<'_> {
                 let span = &columns[cursor..col_end];
                 let content_width_mm = if formatted {
                     let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
-                    self.padded_cell_width(span, left, right, &cell_path)
+                    self.padded_cell_width(span, left, right, || {
+                        if cell.format.padding_mm.is_some() {
+                            (format!("{cell_path}.padding_mm"), "cell")
+                        } else if row
+                            .cell_defaults
+                            .as_ref()
+                            .and_then(|f| f.padding_mm)
+                            .is_some()
+                        {
+                            (
+                                format!("{path}.rows[{row_index}].cell_defaults.padding_mm"),
+                                "row",
+                            )
+                        } else if cell_defaults.as_ref().and_then(|f| f.padding_mm).is_some() {
+                            (format!("{path}.cell_defaults.padding_mm"), "table")
+                        } else {
+                            (cell_path.clone(), "inherited default")
+                        }
+                    })
                 } else if self.body_width_override.is_some() {
                     // Preserve the original insertion threshold for specs without formatting.
                     let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
@@ -3243,6 +3264,10 @@ impl<'a> BlockCompiler<'a> {
             unreachable!()
         };
         let defaults = cell_defaults.as_deref();
+        let inner_margins = defaults.and_then(|f| f.padding_mm).map_or(
+            hwp_model::control::DEFAULT_CELL_MARGINS,
+            TableMargins::units,
+        );
         let mut paint = Vec::new();
         let heights: Vec<_> = rows
             .iter()
@@ -3287,15 +3312,20 @@ impl<'a> BlockCompiler<'a> {
                 } else {
                     1700_i32.saturating_mul(paragraph_count.max(1))
                 };
+                let margins = cell.margins(row, defaults);
+                let mut list_attr = cell.list_attr(row, defaults);
+                if margins != inner_margins {
+                    list_attr |= hwp_model::Cell::OWN_MARGIN;
+                }
                 cells.push(hwp_model::Cell {
-                    list_attr: cell.list_attr(row, defaults),
+                    list_attr,
                     col: u16::try_from(cursor).expect("validated table column"),
                     row: u16::try_from(row_index).expect("validated table row"),
                     col_span: cell.col_span,
                     row_span: cell.row_span,
                     width: hwp_model::HwpUnit(width),
                     height: hwp_model::HwpUnit(height),
-                    margins: cell.margins(row, defaults),
+                    margins,
                     border_fill: self.defaults.border_fill,
                     header_tail: Vec::new(),
                     paragraphs,
@@ -3338,10 +3368,7 @@ impl<'a> BlockCompiler<'a> {
             rows: u16::try_from(rows.len()).expect("validated table rows"),
             cols: u16::try_from(columns.len()).expect("validated table columns"),
             cell_spacing: 0,
-            inner_margins: defaults.and_then(|f| f.padding_mm).map_or(
-                hwp_model::control::DEFAULT_CELL_MARGINS,
-                TableMargins::units,
-            ),
+            inner_margins,
             row_cell_counts,
             border_fill: self.defaults.border_fill,
             table_tail: Vec::new(),

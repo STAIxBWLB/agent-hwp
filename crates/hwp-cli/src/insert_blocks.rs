@@ -1276,6 +1276,9 @@ mod tests {
         let cell = &mut table.cells[0];
         cell.width = hwp_model::HwpUnit(width);
         cell.margins = cell_margins;
+        if cell_margins != [0; 4] {
+            cell.list_attr |= hwp_model::Cell::OWN_MARGIN;
+        }
         (
             doc,
             SegmentPath {

@@ -37,7 +37,9 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 - 셀 안쪽 여백은 `padding_mm`, 표 바깥쪽 여백은 `outer_margin_mm`이다. 값 하나 또는 왼쪽, 오른쪽,
   위, 아래 순의 값 네 개를 쓴다. 병합한 셀은 해당 열의 너비를 더한 뒤 좌우 여백을 뺀 공간에 내용을
   배치한다. 표의 `align`은 `left`, `center`, `right` 중 하나로 파일에 저장한다. 현재 미리보기는
-  글자처럼 취급하는 표를 본문 왼쪽에 표시하며, 안쪽 여백 네 값이 모두 0이면 기본 여백을 적용한다.
+  글자처럼 취급하는 표를 본문 왼쪽에 표시한다(#890). 표에 지정한 여백을 행이나 셀에서
+  `padding_mm: 0`으로 지울 수 있다. 표 자체의 기본 여백 네 값이 모두 0이면 미리보기와 JSON에서
+  기존 기본 여백을 적용한다. 쓸 수 있는 너비가 남지 않으면 열을 넓히거나 여백을 줄인다.
 - `borders`의 `left`, `right`, `top`, `bottom`을 각각 지정한다. 각 변의 `style`은 `solid`, `dashed`,
   `dotted`, `double`, `none`(선 지우기) 중 하나다. 선은 기본적으로 검은색 0.12 mm다.
   `width_mm`은 [스키마](../../schemas/document-spec-v1.schema.json)에 있는 한글 선 굵기 중에서 고른다.

@@ -40,8 +40,10 @@ Use a paragraph style with `align: right` for amounts.
 - Set `padding_mm` inside the cell and `outer_margin_mm` on the table. Both take one value or
   four in left, right, top, bottom order. Padding reduces the available width across spanned
   columns. Table `align` accepts `left`, `center` and `right`. The native files store this
-  alignment. The preview currently draws inline tables at the left of the text area and
-  treats four zero padding values as inherited margins.
+  alignment. The preview draws inline tables at the left margin (#890).
+  A row or cell can override nonzero table padding with `padding_mm: 0`. Setting all four
+  table defaults to zero still selects the legacy default margins in the preview and JSON.
+  If padding leaves no usable width, widen the column or reduce the padding.
 - A `borders` object sets `left`, `right`, `top` and `bottom` independently. Each side takes a
   `style` of `solid`, `dashed`, `dotted`, `double` or `none` (clear). The defaults for a visible
   line are black and 0.12 mm. Choose `width_mm` from the native widths in the
