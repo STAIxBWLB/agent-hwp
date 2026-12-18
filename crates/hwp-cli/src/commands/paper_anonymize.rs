@@ -124,13 +124,6 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             .flatten()
             .collect();
         crate::commands::output::reject_output_aliases(output, &inputs)?;
-        // #877: on the original, before scrub deletes mapped paragraphs (which could drop the
-        // table's host) and before anything is written.
-        // The writer keeps the input format (from the bytes), whatever the output name.
-        crate::commands::output::refuse_covered_row_path(
-            request.input,
-            format == crate::format::FileFormat::Hwpx,
-        )?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
             output,

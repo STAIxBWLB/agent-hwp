@@ -182,7 +182,6 @@ fn execute_expanded(
         } => {
             require_hwpx_output(output)?;
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::ValidateOnly
             } else {
@@ -222,7 +221,6 @@ fn execute_expanded(
                 )));
             }
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::PlanOnly
             } else {
@@ -421,41 +419,6 @@ fn recheck_reference(path: &Path, base_dir: &Path, roots: &[PathBuf]) -> anyhow:
         return Err(sanitized_downstream("invalid_reference", "/source/path"));
     }
     Ok(())
-}
-
-/// #877: the shared input guard, inside the `template_spec` error envelope. A reference document
-/// with a table `ahwp convert` repairs is refused before anything is staged, in a normal run and a
-/// dry run alike, with content-free locations and the repair.
-fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Result<()> {
-    // #877 is HWPX-only: an `.hwp` destination keeps its previous gate outcome.
-    if !output
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwpx"))
-    {
-        return Ok(());
-    }
-    let Some(tables) = crate::commands::output::covered_row_input_locations(reference) else {
-        return Ok(());
-    };
-    // Bounded: the first table and a count, so the envelope stays under its diagnostic budget.
-    let first = tables
-        .first()
-        .map(crate::commands::validate::CoveredRowTable::english)
-        .unwrap_or_default();
-    let locations = match tables.len() {
-        0 | 1 => first,
-        n => format!("{first}; and {} more table(s)", n - 1),
-    };
-    Err(template_error(TemplateError::single(
-        "covered_row_table",
-        "/source/reference",
-        format!(
-            "the reference document has a table with a row in which no cell starts ({locations}); \
-             Hancom cannot open such an .hwpx. Repair it with `ahwp convert <reference> -o repaired.hwpx` \
-             and point the template at repaired.hwpx"
-        ),
-    )))
 }
 
 fn require_hwpx_output(output: &Path) -> anyhow::Result<()> {

@@ -1540,34 +1540,6 @@ fn execute_with_policy(
             legacy.edit_hint()
         );
     }
-    // #877: before any address is resolved, any report or receipt is prepared or the document
-    // changes (every mode: IR flags, --ops, form bindings, package-preserving replace, MCP).
-    crate::commands::output::refuse_covered_row_path(
-        input,
-        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx),
-    )
-    .map_err(|error| {
-        let splits = plan
-            .operations
-            .iter()
-            .any(|op| matches!(op, EditOperation::SplitCell(_)))
-            || plan
-                .typed_operations
-                .iter()
-                .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
-        if splits {
-            // Dropping the covered row also shortens the spans that crossed it, so a cell
-            // merged only across that row is no longer merged and has nothing to split.
-            crate::commands::output::with_covered_row_hint(
-                error,
-                "변환은 빈 행을 가로지른 병합도 줄이므로, 그 행에만 걸친 병합 셀은 변환 뒤 나눌 셀이 없습니다. \
-                 원래의 셀 나누기가 필요하면 변환 전에 .hwp 사본에서 나누세요 \
-                 (`ahwp edit <입력> -o split.hwp --split-cell ...`, .hwp는 그 행을 유지합니다)",
-            )
-        } else {
-            error
-        }
-    })?;
     if plan
         .typed_operations
         .iter()

@@ -683,28 +683,17 @@ Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
 - The same table collapsed by hand into the native form opens with the same visible cells.
 
 Rule: a table row in which no cell starts cannot be carried in HWPX. The creating and converting
-commands (`new --from`, `paper build`, `convert` to `.hwpx`) bring such a table to the form Hancom produces
-natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
+commands (`new --from`, `paper build`, `convert` to `.hwpx`) bring such a table to the form Hancom
+produces natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
 verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
 the rows below and keep every cell's size and content (a stored table height of 0 or less takes
 the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
-needs). A table with no cells, or with a cell at or beyond `rowCnt`, is left as it is. Every other
-command that writes `.hwpx` (`edit` in all modes, `redact`, `fill`, form bindings, `template`,
-`paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses, before any work,
-an `.hwp` or `.hwpx` input that holds such a table, and names the repair `ahwp convert in.hwpx -o
-repaired.hwpx` (which renumbers the rows below, so cell addresses and form discovery must be redone
-on the repaired file; `split --pages` is told that the default convert writes no line layout, so
-the repaired file needs a Hangul re-save first, and `--split-cell` that dropping the row can remove
-a merge that spanned only that row, so the split belongs on an `.hwp` copy). The one predicate (`output::refuse_covered_row_document`) runs on the
-loaded, unlocked source right after each command loads it, before any address resolves, any report
-or ledger is written or `paper anonymize` scrubs, keyed on the format the command's writer uses
-(detected from the input bytes where the output follows the input), not the output suffix. So
-no command reports, verifies or certifies a table shape other than the one it writes. A second check in `StagedOutput::sync_file` refuses a
-staged output in which the operation itself left such a row (for example a cell merge), with the
-advice to change the merge or write `.hwp`. The `.hwp` writer keeps the row (Hancom opens it).
-`ahwp validate` reports an HWPX table whose `rowCnt` exceeds the rows that own a cell, which
-includes the empty `<hp:tr/>` form; it names the convert repair only when convert repairs that
-table, and otherwise advises rebuilding it at the source.
-Out of scope: a table inside captured `hp:container` XML, which the writer copies as bytes;
-`validate` reports it, the guard does not refuse it and `convert` does not repair it. Unverified:
+needs). `convert` warns that rows were renumbered. A table with no cells, with a cell at or beyond
+`rowCnt`, or inside captured XML the writer copies as is (`hp:container`) is left as it is. The
+`.hwp` writer keeps the row (Hancom opens it). `ahwp validate` (and MCP `hwp_validate`) reports an
+HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
+form, located by its owning body paragraph and a content-free cell or object path; it names the
+convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
+source. The validation that other commands run before publishing does not include this check, and
+those commands write such a table as before: how they should treat it is issue #904. Unverified:
 Windows Hancom, and columns in which no cell starts.

@@ -53,26 +53,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
-- An HWPX table with a row in which no cell starts (a row covered completely by row-spanning
-  cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is no longer
-  written as a file Hancom refuses (#877). `new --from`, `paper build` and `convert` to `.hwpx` bring such a table
-  to the Hancom-native form once (the row dropped, the covering spans shortened), before anything
-  is written, reported or verified. Every other command that writes `.hwpx` (`edit` in all modes,
-  `redact`, `fill`, form bindings, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`
-  and `hwp_redact`, from an `.hwp` or `.hwpx` input, password-protected inputs included) refuses
-  such an input before it resolves any cell address or changes anything, with a non-zero exit, the
-  table and the repair (`ahwp convert in.hwpx -o repaired.hwpx`, which renumbers the rows below the
-  dropped one, so re-read cell addresses and redo form discovery before retrying; `split --pages`
-  adds that page splitting then needs a re-save in Hangul, and `--split-cell` that the repair can
-  remove the merge, so the split belongs on an `.hwp` copy). It publishes no
-  output, receipt, `redact` report or `split` ledger and leaves existing ones as they were;
-  `edit --report` writes its refused-run report, as for any refused edit. When the operation itself leaves such a row (for example
-  `edit --merge-cells`), the output is refused with the advice to change the merge or write `.hwp`.
-  `ahwp validate` reports an HWPX table whose `rowCnt` is larger than the number of rows that own a
-  cell; it names the convert repair only when convert can repair that table. A table convert cannot
-  repair (a cell at or beyond `rowCnt`, or inside captured `hp:container` XML) is not refused by
-  these checks, but commands that validate before publishing (`fill`) still refuse it.
-  `.hwp` output keeps the row. Tables in which every row owns a cell keep their bytes.
+- `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
+  no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
+  `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom
+  itself saves, once, before anything is written, reported or verified: the row is dropped, the
+  spans that crossed it are shortened and the rows below are renumbered, which `convert` states in
+  a warning. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
+  the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
+  keep their bytes, and every other command writes such a table as before (#904 tracks them).
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a

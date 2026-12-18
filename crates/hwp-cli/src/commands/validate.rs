@@ -16,6 +16,18 @@ use crate::format::{FileFormat, detect};
 /// `process::exit`).
 /// `{file, format, valid, errors, warnings}`.
 pub fn validate_json(path: &Path) -> Value {
+    validate_json_with(path, false)
+}
+
+/// [`validate_json`] plus the #877 covered-row finding: the `ahwp validate` command and MCP
+/// `hwp_validate`. The commands that validate a file before publishing it (fill, template, paper
+/// anonymize, corpus) keep [`validate_json`], so they accept the same files as before; issue #904
+/// decides their behavior.
+pub(crate) fn validate_report(path: &Path) -> Value {
+    validate_json_with(path, true)
+}
+
+fn validate_json_with(path: &Path, covered_rows: bool) -> Value {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut format = "unknown";
@@ -25,7 +37,7 @@ pub fn validate_json(path: &Path) -> Value {
         Ok(FileFormat::Hwpx) => {
             format = "hwpx";
             package_limits = Some(json!(hwpx::NATIVE_PACKAGE_LIMITS_PROFILE));
-            validate_hwpx(path, &mut errors, &mut warnings);
+            validate_hwpx(path, &mut errors, &mut warnings, covered_rows);
         }
         Ok(FileFormat::Hwp5) => {
             format = "hwp5";
@@ -65,7 +77,7 @@ pub fn validate_json(path: &Path) -> Value {
 }
 
 pub fn run(path: &Path, json: bool, output: &OutputPolicy) -> anyhow::Result<()> {
-    let result = validate_json(path);
+    let result = validate_report(path);
     let valid = result["valid"].as_bool().unwrap_or(false);
 
     if json {
@@ -130,7 +142,12 @@ fn human_validation_message(message: &str, lang: Lang) -> String {
     }
 }
 
-fn validate_hwpx(path: &Path, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+fn validate_hwpx(
+    path: &Path,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+    covered_rows: bool,
+) {
     let mut pkg = match hwpx::HwpxPackage::open(path) {
         Ok(p) => p,
         Err(e) => {
@@ -170,7 +187,9 @@ fn validate_hwpx(path: &Path, errors: &mut Vec<String>, warnings: &mut Vec<Strin
     match hwpx::read_structure(path) {
         Ok(r) => {
             warnings.extend(r.warnings);
-            errors.extend(covered_row_errors(&r.document));
+            if covered_rows {
+                errors.extend(covered_row_errors(&r.document));
+            }
         }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
     }
@@ -179,16 +198,17 @@ fn validate_hwpx(path: &Path, errors: &mut Vec<String>, warnings: &mut Vec<Strin
 /// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a
 /// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
 /// table with the repair that works for it: `ahwp convert` for a table it brings to the native
-/// form (`covered_rows::projects`), a rebuild at the source for any other grid (no cells, or a cell
-/// at or beyond `rowCnt`), which `convert` leaves as it is.
+/// form (`covered_rows::projects`); a rebuild at the source for a table inside captured XML (the
+/// writer copies that XML as is) and for any other grid (no cells, or a cell at or beyond
+/// `rowCnt`), which `convert` leaves as it is.
 fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
-    covered_row_locations(doc, true)
+    covered_row_locations(doc)
         .into_iter()
         .map(|table| {
             let repair = if table.in_captured_xml {
                 "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
             } else if table.convertible {
-                "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 다른 명령은 이런 표가 있는 .hwpx를 쓰지 않습니다. 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남아 ahwp로 고칠 수 없으니, 그 개체를 만든 원본에서 고쳐 다시 내보내세요"
+                "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 변환은 그 행을 지우고 아래 행 번호를 당기므로, 행 번호로 셀을 지정하는 작업은 출력에서 주소를 다시 읽으세요"
             } else {
                 "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. 표를 만든 원본에서 다시 만들어 내보내세요"
             };
@@ -201,62 +221,55 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
 }
 
 /// One table found by [`covered_row_locations`], content-free.
-pub(crate) struct CoveredRowTable {
-    pub(crate) section: usize,
-    pub(crate) paragraph: usize,
-    pub(crate) rows: u16,
-    pub(crate) owned: usize,
+struct CoveredRowTable {
+    section: usize,
+    /// The body paragraph that owns the table, directly or through cells, captions and objects.
+    paragraph: usize,
+    /// Content-free path from that body paragraph to a nested table; empty for a body table.
+    path: String,
+    rows: u16,
+    owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
-    pub(crate) convertible: bool,
+    convertible: bool,
     /// Inside captured XML the writer copies as is: no repair reaches the table.
-    pub(crate) in_captured_xml: bool,
+    in_captured_xml: bool,
 }
 
 impl CoveredRowTable {
-    pub(crate) fn korean(&self) -> String {
+    fn korean(&self) -> String {
         format!(
-            "구역 {} 문단 {} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
-            self.section, self.paragraph, self.rows, self.owned
+            "구역 {} 문단 {}{} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
+            self.section, self.paragraph, self.path, self.rows, self.owned
         )
     }
-
-    pub(crate) fn english(&self) -> String {
-        format!(
-            "section {} paragraph {} table: rowCnt {} exceeds the {} rows in which a cell starts",
-            self.section, self.paragraph, self.rows, self.owned
-        )
-    }
-}
-
-/// [`covered_row_locations`] as Korean location strings (the output guards' form).
-pub(crate) fn covered_row_tables(doc: &hwp_model::Document, include_verbatim: bool) -> Vec<String> {
-    covered_row_locations(doc, include_verbatim)
-        .iter()
-        .filter(|table| include_verbatim || table.convertible)
-        .map(CoveredRowTable::korean)
-        .collect()
 }
 
 /// Every table of `doc` whose `rowCnt` is larger than the number of rows in which a cell starts,
-/// walking nested tables, captions and object paragraph lists. `validate` passes
-/// `include_verbatim` true. The guards pass false, which skips a Generic whose captured XML the
-/// writer copies as is (`hp:container` and the like), and keep only `convertible` tables
-/// ([`covered_row_tables`]), so they refuse exactly what `ahwp convert` repairs.
-pub(crate) fn covered_row_locations(
-    doc: &hwp_model::Document,
-    include_verbatim: bool,
-) -> Vec<CoveredRowTable> {
+/// walking nested tables, captions and object paragraph lists, captured XML included. Each table
+/// is located by its owning body paragraph and a content-free path below it.
+fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
     use hwp_model::{Control, Paragraph};
+
+    struct Walk<'o> {
+        section: usize,
+        out: &'o mut Vec<CoveredRowTable>,
+    }
 
     fn visit(
         paragraphs: &[Paragraph],
-        section: usize,
-        verbatim: bool,
+        walk: &mut Walk<'_>,
+        host: Option<usize>,
+        path: &str,
         inside_raw: bool,
-        out: &mut Vec<CoveredRowTable>,
     ) {
         for (index, paragraph) in paragraphs.iter().enumerate() {
-            for control in &paragraph.controls {
+            let body = host.unwrap_or(index);
+            let here = if host.is_some() {
+                format!("{path} 문단 {index}")
+            } else {
+                String::new()
+            };
+            for (ordinal, control) in paragraph.controls.iter().enumerate() {
                 match control {
                     Control::Table(table) => {
                         let mut starts = vec![false; usize::from(table.rows)];
@@ -267,9 +280,10 @@ pub(crate) fn covered_row_locations(
                         }
                         let owned = starts.iter().filter(|&&s| s).count();
                         if owned < usize::from(table.rows) {
-                            out.push(CoveredRowTable {
-                                section,
-                                paragraph: index,
+                            walk.out.push(CoveredRowTable {
+                                section: walk.section,
+                                paragraph: body,
+                                path: here.clone(),
                                 rows: table.rows,
                                 owned,
                                 // Captured XML is copied as is: convert cannot repair it.
@@ -279,28 +293,33 @@ pub(crate) fn covered_row_locations(
                             });
                         }
                         if let Some(caption) = &table.caption {
-                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
+                            let below = format!("{here} > 개체 {ordinal} 캡션");
+                            visit(&caption.paragraphs, walk, Some(body), &below, inside_raw);
                         }
                         for cell in &table.cells {
-                            visit(&cell.paragraphs, section, verbatim, inside_raw, out);
+                            let below = format!(
+                                "{here} > 개체 {ordinal} 셀(행 {}, 열 {})",
+                                cell.row, cell.col
+                            );
+                            visit(&cell.paragraphs, walk, Some(body), &below, inside_raw);
                         }
                     }
                     Control::Picture(picture) => {
                         if let Some(caption) = &picture.caption {
-                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
+                            let below = format!("{here} > 개체 {ordinal} 캡션");
+                            visit(&caption.paragraphs, walk, Some(body), &below, inside_raw);
                         }
                     }
                     Control::Generic(generic) => {
-                        let raw = hwpx::write::section::writes_hwpx_raw_xml(generic).is_some();
-                        if !verbatim && raw {
-                            continue;
-                        }
-                        let inside_raw = inside_raw || raw;
+                        let inside_raw = inside_raw
+                            || hwpx::write::section::writes_hwpx_raw_xml(generic).is_some();
                         if let Some(caption) = &generic.caption {
-                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
+                            let below = format!("{here} > 개체 {ordinal} 캡션");
+                            visit(&caption.paragraphs, walk, Some(body), &below, inside_raw);
                         }
-                        for list in &generic.paragraph_lists {
-                            visit(&list.paragraphs, section, verbatim, inside_raw, out);
+                        for (list_index, list) in generic.paragraph_lists.iter().enumerate() {
+                            let below = format!("{here} > 개체 {ordinal} 목록 {list_index}");
+                            visit(&list.paragraphs, walk, Some(body), &below, inside_raw);
                         }
                     }
                     Control::SectionDef(_) => {}
@@ -311,7 +330,11 @@ pub(crate) fn covered_row_locations(
 
     let mut out = Vec::new();
     for (section, body) in doc.sections.iter().enumerate() {
-        visit(&body.paragraphs, section, include_verbatim, false, &mut out);
+        let mut walk = Walk {
+            section,
+            out: &mut out,
+        };
+        visit(&body.paragraphs, &mut walk, None, "", false);
     }
     out
 }

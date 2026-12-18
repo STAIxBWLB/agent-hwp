@@ -735,14 +735,15 @@ fn execute_with_preloaded_document(
     // brings every such table to the Hancom-native form once, before anything is written,
     // reported or verified, so the output and every report describe the same table.
     // Only `convert` itself normalises; `fill` reaches this path with `PreservationContext::Fill`
-    // and is refused by the shared input guard instead.
+    // and writes as on main.
     let mut doc = doc;
-    let _normalises = (matches!(target, ConvertFormat::Hwpx)
-        && matches!(preservation_context, PreservationContext::Convert))
-    .then(|| {
-        hwpx::project_covered_rows(&mut doc);
-        crate::commands::output::ConvertNormalises::enter()
-    });
+    let renumbered_tables = if matches!(target, ConvertFormat::Hwpx)
+        && matches!(preservation_context, PreservationContext::Convert)
+    {
+        hwpx::project_covered_rows(&mut doc)
+    } else {
+        0
+    };
     let doc = doc;
     if strict && !legacy_losses.is_lossless() {
         // Refuse before any output exists, leaving the ledger as decision evidence.
@@ -995,8 +996,17 @@ fn execute_with_preloaded_document(
             verify_staged,
         )?
     };
+    let mut warnings = write_report.warnings;
+    if renumbered_tables > 0 {
+        // Cell addresses below a dropped row change: callers that address cells by row must
+        // read them again from the output.
+        warnings.push(format!(
+            "표 {renumbered_tables}개에서 셀이 시작하지 않는 행을 지우고 그 아래 행 번호를 당겼습니다 \
+             (한글이 그런 행이 있는 .hwpx를 열지 못함). 행 번호로 셀을 지정하는 작업은 출력에서 주소를 다시 읽으세요"
+        ));
+    }
     Ok(ConvertReport {
-        warnings: write_report.warnings,
+        warnings,
         preservation: write_report.preservation,
     })
 }
