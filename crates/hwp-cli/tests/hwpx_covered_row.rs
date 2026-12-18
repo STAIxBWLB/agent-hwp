@@ -322,10 +322,11 @@ fn compose_spec(dir: &Path) -> PathBuf {
     path
 }
 
-/// #877 review: compose (the editor's path) of a spec with a fully spanned row writes the
-/// collapsed table and passes its own semantic verification.
+/// A DocumentSpec row with no starting cell is refused by spec validation since #891, so compose
+/// (the editor's path) never reaches the writer's collapse with one; it must refuse cleanly and
+/// write nothing rather than fail verification.
 #[test]
-fn compose_accepts_a_fully_spanned_row() {
+fn compose_refuses_a_fully_spanned_row_spec_cleanly() {
     let scratch_dir = scratch("compose");
     let dir: &Path = &scratch_dir;
     let spec = compose_spec(dir);
@@ -335,16 +336,16 @@ fn compose_accepts_a_fully_spanned_row() {
         .arg(&spec)
         .arg("-o")
         .arg(&out)
-        .arg("--report")
         .output()
         .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "the spec row must be refused");
+    assert!(stderr.contains("invalid_table"), "{stderr}");
     assert!(
-        result.status.success(),
-        "compose must write a fully spanned row: {}",
-        String::from_utf8_lossy(&result.stderr)
+        !stderr.contains("의미 검증"),
+        "refused by the spec, not by verification: {stderr}"
     );
-    let shape = assert_every_row_owns_a_cell(&out, &["A", "B", "c", "d"]);
-    assert_eq!(shape.row_cnt, 2);
+    assert!(!out.exists(), "a refused compose writes nothing");
 }
 
 /// #877 review: the MCP `hwp_edit` path verifies the same projection as the CLI.
@@ -398,20 +399,20 @@ fn segment_ids(path: &Path, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// #877 review: `insert_blocks` of a table with a fully spanned row reports table and cell ids
-/// equal to a fresh `cat --segments v2` of the saved HWPX file.
+/// #877 review: `insert_blocks` into a document that holds a covered-row table (which the HWPX
+/// writer collapses) reports table and cell ids a fresh `cat --segments v2` of the saved file
+/// publishes. Since #891 a DocumentSpec table cannot itself carry a covered row.
 #[test]
-fn insert_blocks_report_ids_match_the_saved_collapsed_table() {
+fn insert_blocks_report_ids_match_the_saved_file_next_to_a_collapsed_table() {
     let scratch_dir = scratch("insert-ids");
     let dir: &Path = &scratch_dir;
-    let input = new_from(dir, "Anchor\n", "in.hwpx");
+    let input = old_gap(dir, false);
     let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
     let ops = json!([{"op":"insert_blocks","address":{"at":{"section":0,"paragraph":0}},
         "position":"after","blocks":[{"type":"table",
             "columns":[{"width_mm":40},{"width_mm":40}],"rows":[
-                {"cells":[{"row_span":2,"blocks":[para("A")]},{"row_span":2,"blocks":[para("B")]}]},
-                {"cells":[]},
-                {"cells":[{"blocks":[para("c")]},{"blocks":[para("d")]}]}]}]}]);
+                {"cells":[{"blocks":[para("x")]},{"blocks":[para("y")]}]},
+                {"cells":[{"blocks":[para("z")]},{"blocks":[para("w")]}]}]}]}]);
     let ops_path = dir.join("ops.json");
     std::fs::write(&ops_path, serde_json::to_vec(&ops).unwrap()).unwrap();
     let out = dir.join("out.hwpx");
@@ -425,12 +426,18 @@ fn insert_blocks_report_ids_match_the_saved_collapsed_table() {
         .arg(&ops_path)
         .arg("--report")
         .arg(&report_path)
+        .arg("--verify")
         .output()
         .unwrap();
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        shape(&section0(&out)).row_cnt,
+        2,
+        "the old table was collapsed"
     );
     let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
     let reported: Vec<String> = report["ops"][0]["changed"]
@@ -439,18 +446,16 @@ fn insert_blocks_report_ids_match_the_saved_collapsed_table() {
         .iter()
         .filter_map(|pair| pair["after"].as_str().map(str::to_owned))
         .collect();
-    for kind in ["table", "cell"] {
-        let saved = segment_ids(&out, kind);
+    let saved: Vec<String> = ["para", "run", "table", "cell"]
+        .iter()
+        .flat_map(|kind| segment_ids(&out, kind))
+        .collect();
+    assert!(!reported.is_empty());
+    for id in &reported {
         assert!(
-            !saved.is_empty(),
-            "the saved file publishes {kind} segments"
+            saved.contains(id),
+            "reported id {id} is not in the saved file: {saved:?}"
         );
-        for id in &saved {
-            assert!(
-                reported.contains(id),
-                "reported ids must include the saved {kind} id {id}: {reported:?}"
-            );
-        }
     }
 }
 
