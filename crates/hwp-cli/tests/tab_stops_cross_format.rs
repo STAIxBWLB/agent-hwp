@@ -400,6 +400,94 @@ fn unrepresentable_stops_are_refused_before_writing() {
 }
 
 #[test]
+fn omitted_tab_table_verifies_like_the_native_defaults() {
+    let dir = workspace("omitted-table");
+    let input = dir.join("in.hwpx");
+    let output = dir.join("out.hwp");
+    hwpx::write_document(&hwp_convert::from_markdown("Probe"), &input).unwrap();
+    let name = "Contents/header.xml";
+    let mut header = xml(&input, name);
+    let start = header.find("<hh:tabProperties ").unwrap();
+    let end = header.find("</hh:tabProperties>").unwrap() + "</hh:tabProperties>".len();
+    header.replace_range(start..end, "");
+    hwpx::patch::replace_entry(&input, name, header.as_bytes()).unwrap();
+    let source = hwpx::read_document(&input).unwrap().document;
+    assert!(source.header.tab_stops.is_empty() && source.header.tab_defs.is_empty());
+
+    let edit = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("edit")
+        .arg(&input)
+        .args(["--set-meta", "title=Probe", "-o"])
+        .arg(&output)
+        .arg("--verify")
+        .output()
+        .unwrap();
+    assert!(
+        edit.status.success(),
+        "omitted tabProperties must verify: {}",
+        String::from_utf8_lossy(&edit.stderr)
+    );
+    let h = hwp5::read_document(&output).unwrap().document.header;
+    assert!(hwp5::write::is_materialized_default_tab_defs(
+        &h.tab_defs,
+        &h.tab_stops
+    ));
+}
+
+#[test]
+fn empty_native_tab_record_survives_write_and_mixed_merge() {
+    use hwp5::record::{RecordNode, tag};
+    // Build the input independently of the writer under test. The parser retains
+    // the zero-length payload even though its modeled view is an empty definition.
+    let mappings = RecordNode {
+        tag: tag::ID_MAPPINGS,
+        data: [vec![0; 40], 1u32.to_le_bytes().to_vec()].concat(),
+        children: vec![RecordNode {
+            tag: tag::TAB_DEF,
+            data: vec![],
+            children: vec![],
+        }],
+    };
+    let (parsed, _) = hwp5::doc_info::parse_doc_info(&[mappings]);
+    let mut native = probe();
+    native.header.tab_defs = parsed.tab_defs;
+    native.header.tab_stops = parsed.tab_stops;
+    assert_eq!(native.header.tab_defs, [RawEntry::default()]);
+    let dir = workspace("empty-native");
+    let saved = hwp(&native, &dir.join("native.hwp"));
+    assert_eq!(
+        saved.header.tab_defs, native.header.tab_defs,
+        "a parsed zero-length TAB_DEF must remain byte-identical"
+    );
+
+    let mut modeled = probe();
+    modeled.header.tab_stops.push(TabDef::default());
+    let merged = hwp_convert::document_merge::merge_documents(&[modeled, native])
+        .unwrap()
+        .document;
+    let saved = hwp(&merged, &dir.join("merged.hwp"));
+    assert_eq!(saved.header.tab_defs[0], record(60_000, 0, 0));
+    assert_eq!(saved.header.tab_defs[1].data, [0; 8]);
+    assert_eq!(saved.header.tab_defs[2], RawEntry::default());
+}
+
+#[test]
+fn excessive_tab_count_explains_how_to_fit_the_record() {
+    let mut doc = probe();
+    let items = &mut doc.header.tab_stops[0].items;
+    items.resize(usize::from(u16::MAX) + 1, items[0]);
+    let file = TempPath::new("ahwp-tabs", "excessive-count.hwp");
+    let error = hwp5::write_document(&doc, &file, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("65535") && error.contains("줄여"),
+        "name the limit and tell the user to reduce the tab count: {error}"
+    );
+    assert!(!file.exists());
+}
+
+#[test]
 fn verified_metadata_edit_preserves_a_representable_stop() {
     let dir = workspace("edit");
     let source = dir.join("source.hwpx");
