@@ -32,8 +32,9 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 
 [`typography.json`](../../examples/document-spec-v1/typography.json) shows the four fields below on
 one page: a mixed-script title whose middle run widens and loosens, a wrapped paragraph with a
-hanging first line, two budget rows whose amounts end on a right tab, and a two-column table whose
-decimal points line up on one stop.
+hanging first line, two budget rows whose amounts end on a right tab with a dot leader and whose
+period labels end on the 150 mm right stop, and a two-column table whose decimal points line up on
+one stop.
 
 - `char_width_percent` (50 to 200) and `letter_spacing_percent` (-50 to 50) set the character
   shape's width ratio and spacing; every other field of the style stays as written. The renderer

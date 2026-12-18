@@ -28,8 +28,9 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 ### 글자 모양과 탭 정지점
 
 [`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아
-보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 오른쪽
-탭에서 끝나는 예산 행 두 개, 소수점이 같은 정지점에 맞는 두 열 표다.
+보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 점선
+지시선을 두른 오른쪽 탭에서 끝나고 시기 라벨이 150 mm 오른쪽 정지점에서 끝나는 예산 행 두 개,
+소수점이 같은 정지점에 맞는 두 열 표다.
 
 - `char_width_percent`(50~200)와 `letter_spacing_percent`(-50~50)는 글자 모양의 너비 비율과 자간을
   지정하고 스타일의 다른 필드는 그대로 둔다. 렌더러는 텍스트를 측정할 때 두 값을 반영하므로 좁힌

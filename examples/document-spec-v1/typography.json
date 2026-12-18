@@ -13,8 +13,7 @@
     },
     "Budget": {
       "tab_stops": [
-        { "position_mm": 30, "align": "left" },
-        { "position_mm": 110, "align": "decimal", "leader": "dot" },
+        { "position_mm": 110, "align": "right", "leader": "dot" },
         { "position_mm": 150, "align": "right" }
       ]
     },
