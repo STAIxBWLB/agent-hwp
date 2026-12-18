@@ -472,15 +472,25 @@ fn based_on_inherits_typography_and_an_empty_array_clears_the_stops() {
             cleared_tab, inherited_tab,
             "{file}: the cleared style must not point at the base's stops"
         );
-        assert_eq!(
-            doc["header"]["tab_stops"][cleared_tab as usize]["items"],
-            json!([]),
-            "{file}: an empty array must clear the inherited stop"
+        // The model elides an empty item list, so a cleared definition serialises without `items`.
+        let cleared_def = &doc["header"]["tab_stops"][cleared_tab as usize];
+        let cleared_items = cleared_def.get("items").and_then(Value::as_array);
+        assert!(
+            cleared_items.is_none_or(|items| items.is_empty()),
+            "{file}: an empty array must clear the inherited stop, got {cleared_def}"
         );
+        // Each style gets its own definition, so the base is compared by content, not by id.
+        let base_tab = para_shape(&doc, ledger_para)["tab_def_id"]
+            .as_u64()
+            .unwrap();
         assert_eq!(
-            para_shape(&doc, ledger_para)["tab_def_id"],
-            json!(inherited_tab),
-            "{file}: the base itself keeps its stop"
+            doc["header"]["tab_stops"][base_tab as usize],
+            doc["header"]["tab_stops"][inherited_tab as usize],
+            "{file}: the inheriting style must carry the base's stop unchanged"
+        );
+        assert_ne!(
+            base_tab, cleared_tab,
+            "{file}: clearing the stops must not reach the base"
         );
         assert_eq!(
             para_shape(&doc, ledger_para)["indent"],
@@ -902,10 +912,10 @@ fn half_width_fits_twice_as_many_characters_per_line() {
         body.chars().count()
     );
     assert!(
-        narrow.len() > wide.len(),
-        "{} lines at 50 % did not exceed {} at 100 %",
-        narrow.len(),
-        wide.len()
+        wide.len() > narrow.len(),
+        "halving the character width must draw fewer lines: {} at 100 % against {} at 50 %",
+        wide.len(),
+        narrow.len()
     );
     assert!(
         (wide.len() as f32 - narrow.len() as f32 * 2.0).abs() <= 2.0,
