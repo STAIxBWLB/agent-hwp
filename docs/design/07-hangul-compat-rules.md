@@ -664,21 +664,20 @@ Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
   `<hp:tr/>`, and Hancom then refuses that file. It is not a form to copy.
 - The same table collapsed by hand into the native form opens with the same visible cells.
 
-Rule: a table row in which no cell starts cannot be carried in HWPX. `write_table` collapses it
-into the form Hancom produces natively: drop each such row, reduce by one the row span of every
-cell that crossed it, renumber the rows below and keep every cell's size and content. Tables in
-which every row owns a starting cell are written from the original unchanged. The `.hwp` writer
-keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds the
-rows that own a cell, which includes the empty `<hp:tr/>` form. The writer collapses only tables it rewrites; copied section bytes
-(metadata-only redaction, a surgical edit, verbatim `hp:container` XML) keep the row. Save
-verification for an `.hwpx` output therefore applies the same projection
-(`hwpx::project_covered_rows`, which also replaces a non-positive table height with the writer's
-fallback) to both the expected and the reread document, so a rewritten and a copied table both
-compare equal while a lost row that owned a cell, or any other row or span change, still fails. The
-segment ids an `insert_blocks` report publishes come from the same projection, and `redact` masks
-the projected document when it rewrites an `.hwpx` output, so every reported row and cell
-addresses the saved file. A table with no cells, or with a cell at or beyond `rowCnt`, is left as
-it is, so `validate` still reports it. The repair `validate` names is a full rewrite (`ahwp convert` to `.hwpx`); a
-surgical edit does not rewrite the table, and a table inside verbatim `hp:container` XML is kept
-as it is. Unverified: Windows Hancom, and
-columns in which no cell starts.
+Rule: a table row in which no cell starts cannot be carried in HWPX. The creating and converting
+commands (`new --from`, `convert` to `.hwpx`) bring such a table to the form Hancom produces
+natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
+verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
+the rows below and keep every cell's size and content (a stored table height of 0 or less takes
+the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
+needs). A table with no cells, or with a cell at or beyond `rowCnt`, is left as it is. Every other
+command that writes `.hwpx` (`edit` in all modes, `redact`, `fill`, form bindings, `template`,
+`paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses before publishing
+when the staged output holds such a table, and names the repair `ahwp convert in.hwpx -o
+repaired.hwpx`; the one check sits in the CLI's output staging (`StagedOutput::sync_file`), so no
+command reports, verifies or certifies a table shape other than the one it writes. The `.hwp`
+writer keeps the row (Hancom opens it). `ahwp validate` reports an HWPX table whose `rowCnt` exceeds
+the rows that own a cell, which includes the empty `<hp:tr/>` form, and names the same repair.
+Out of scope: a table inside captured `hp:container` XML, which the writer copies as bytes;
+`validate` reports it, the guard does not refuse it and `convert` does not repair it. Unverified:
+Windows Hancom, and columns in which no cell starts.

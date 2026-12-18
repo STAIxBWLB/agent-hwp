@@ -743,6 +743,40 @@ struct StagedOutput {
     staged: PathBuf,
     snapshot: DestinationSnapshot,
     preserve_workspace: bool,
+    /// #877: set once the staged `.hwpx` passed [`refuse_covered_rows`].
+    covered_rows_checked: std::cell::Cell<bool>,
+}
+
+/// #877: the one guard for every `.hwpx` a command writes. Hancom refuses a table with a row in
+/// which no cell starts. `new` and `convert` bring such a table to the Hancom-native form before
+/// writing; every other command (edit, redact, fill, form bindings, template, paper, merge, split,
+/// MCP) refuses here, after its writer and before any verifier or publication, so no output and no
+/// receipt is published and nothing reports or verifies a table shape other than the one written.
+/// It reads the staged bytes, so byte-copying paths (surgical patches, verbatim copies) are covered
+/// too. Tables inside captured XML the writer copies as is (`hp:container`) are not checked here;
+/// `validate` reports them.
+fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
+    let is_hwpx = destination
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"));
+    if !is_hwpx {
+        return Ok(());
+    }
+    // An unreadable package is the verifier's finding, not this guard's.
+    let Ok(read) = hwpx::read_structure(staged) else {
+        return Ok(());
+    };
+    let tables = super::validate::covered_row_tables(&read.document, false);
+    if tables.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "출력을 쓰지 않았습니다: {} (셀이 시작하지 않는 행이 있는 표는 한글이 열지 못하는 .hwpx가 됩니다). \
+         먼저 `ahwp convert <입력>.hwpx -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
+         (.hwp 출력은 이 행을 그대로 둡니다)",
+        tables.join("; ")
+    )
 }
 
 /// Fixed helper diagnostics shared by all callers, including binding commands.
@@ -812,6 +846,7 @@ impl StagedOutput {
                         staged,
                         snapshot,
                         preserve_workspace: false,
+                        covered_rows_checked: std::cell::Cell::new(false),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -836,6 +871,10 @@ impl StagedOutput {
     }
 
     fn sync_file(&self) -> anyhow::Result<()> {
+        if !self.covered_rows_checked.get() {
+            refuse_covered_rows(&self.staged, &self.destination)?;
+            self.covered_rows_checked.set(true);
+        }
         let metadata = fs::symlink_metadata(&self.staged).map_err(|_| {
             output_helper_error("임시 출력 동기화", "파일 정보를 확인할 수 없습니다")
         })?;

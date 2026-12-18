@@ -279,33 +279,7 @@ fn validate_flags_the_hancom_saved_covered_row_and_passes_the_native_collapse() 
     }
 }
 
-/// Markdown for a two-row, one-column table (`A` over `B`).
 const TWO_ROWS_ONE_COL: &str = "| A |\n|---|\n| B |\n";
-
-/// #877 review: `edit --merge-cells --verify` that leaves a row owning no cell must verify against
-/// the collapsed table the writer writes (2.7.0 accepted it; the first #877 head refused it).
-#[test]
-fn edit_merge_cells_verify_accepts_the_collapsed_row() {
-    let scratch_dir = scratch("edit-verify");
-    let dir: &Path = &scratch_dir;
-    let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
-    let out = dir.join("out.hwpx");
-    let result = ahwp()
-        .arg("edit")
-        .arg(&input)
-        .arg("-o")
-        .arg(&out)
-        .args(["--merge-cells", "0:0:0:1:0", "--verify"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "edit --merge-cells --verify must accept the collapsed row: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let shape = assert_every_row_owns_a_cell(&out, &["A", "B"]);
-    assert_eq!(shape.row_cnt, 1);
-}
 
 fn compose_spec(dir: &Path) -> PathBuf {
     let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
@@ -348,39 +322,6 @@ fn compose_refuses_a_fully_spanned_row_spec_cleanly() {
     assert!(!out.exists(), "a refused compose writes nothing");
 }
 
-/// #877 review: the MCP `hwp_edit` path verifies the same projection as the CLI.
-#[test]
-fn mcp_hwp_edit_merge_cells_verify_accepts_the_collapsed_row() {
-    let scratch_dir = scratch("mcp");
-    let dir: &Path = &scratch_dir;
-    let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
-    let out = dir.join("mcp.hwpx");
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-        "name":"hwp_edit","arguments":{"input":input,"output":out,
-            "merge_cells":[{"table":0,"r1":0,"c1":0,"r2":1,"c2":0}],"verify":true}}});
-    let mut child = ahwp()
-        .arg("mcp")
-        .arg("--root")
-        .arg(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    serde_json::to_writer(&mut stdin, &request).unwrap();
-    writeln!(stdin).unwrap();
-    drop(stdin);
-    let response = child.wait_with_output().unwrap();
-    let response: Value = serde_json::from_slice(&response.stdout).unwrap();
-    assert_eq!(
-        response["result"]["isError"], false,
-        "MCP hwp_edit --verify must accept the collapsed row: {response}"
-    );
-    let shape = assert_every_row_owns_a_cell(&out, &["A", "B"]);
-    assert_eq!(shape.row_cnt, 1);
-}
-
 fn segment_ids(path: &Path, kind: &str) -> Vec<String> {
     let out = ahwp()
         .arg("cat")
@@ -397,66 +338,6 @@ fn segment_ids(path: &Path, kind: &str) -> Vec<String> {
         .filter(|s| s["kind"] == kind)
         .map(|s| s["id"].as_str().unwrap().to_owned())
         .collect()
-}
-
-/// #877 review: `insert_blocks` into a document that holds a covered-row table (which the HWPX
-/// writer collapses) reports table and cell ids a fresh `cat --segments v2` of the saved file
-/// publishes. Since #891 a DocumentSpec table cannot itself carry a covered row.
-#[test]
-fn insert_blocks_report_ids_match_the_saved_file_next_to_a_collapsed_table() {
-    let scratch_dir = scratch("insert-ids");
-    let dir: &Path = &scratch_dir;
-    let input = old_gap(dir, false);
-    let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
-    let ops = json!([{"op":"insert_blocks","address":{"at":{"section":0,"paragraph":0}},
-        "position":"after","blocks":[{"type":"table",
-            "columns":[{"width_mm":40},{"width_mm":40}],"rows":[
-                {"cells":[{"blocks":[para("x")]},{"blocks":[para("y")]}]},
-                {"cells":[{"blocks":[para("z")]},{"blocks":[para("w")]}]}]}]}]);
-    let ops_path = dir.join("ops.json");
-    std::fs::write(&ops_path, serde_json::to_vec(&ops).unwrap()).unwrap();
-    let out = dir.join("out.hwpx");
-    let report_path = dir.join("report.json");
-    let result = ahwp()
-        .arg("edit")
-        .arg(&input)
-        .arg("-o")
-        .arg(&out)
-        .arg("--ops")
-        .arg(&ops_path)
-        .arg("--report")
-        .arg(&report_path)
-        .arg("--verify")
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        shape(&section0(&out)).row_cnt,
-        2,
-        "the old table was collapsed"
-    );
-    let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
-    let reported: Vec<String> = report["ops"][0]["changed"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|pair| pair["after"].as_str().map(str::to_owned))
-        .collect();
-    let saved: Vec<String> = ["para", "run", "table", "cell"]
-        .iter()
-        .flat_map(|kind| segment_ids(&out, kind))
-        .collect();
-    assert!(!reported.is_empty());
-    for id in &reported {
-        assert!(
-            saved.contains(id),
-            "reported id {id} is not in the saved file: {saved:?}"
-        );
-    }
 }
 
 /// Replaces the first `count` occurrences of `from` in `text` (all when `count` is `usize::MAX`).
@@ -541,59 +422,25 @@ fn old_gap_with(dir: &Path, author: bool, last: &str) -> PathBuf {
     old
 }
 
-/// #877 review round 2: an unrelated edit with `--verify` on a pre-#877 all-span table. The writer
-/// collapses it and falls back to a derived table height; verification must follow both.
-#[test]
-fn set_meta_verify_accepts_an_old_all_span_table() {
-    let scratch_dir = scratch("old-allspan");
-    let dir: &Path = &scratch_dir;
-    let old = old_allspan(dir);
-    let out = dir.join("out.hwpx");
-    let result = ahwp()
-        .arg("edit")
-        .arg(&old)
-        .arg("-o")
-        .arg(&out)
-        .args(["--set-meta", "title=probe", "--verify"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "edit --set-meta --verify must accept an old all-span table: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+/// The text of the cell at (`row`, `col`) in the first table of `xml`, from its `cellAddr`.
+fn cell_text_at(xml: &str, row: u64, col: u64) -> Option<String> {
+    let addr = format!("<hp:cellAddr colAddr=\"{col}\" rowAddr=\"{row}\"/>");
+    xml.split("<hp:tc ").skip(1).find_map(|tc| {
+        tc.contains(&addr).then(|| {
+            tc.split("<hp:t")
+                .skip(1)
+                .filter_map(|t| {
+                    t.split_once('>')
+                        .and_then(|(_, rest)| rest.split("</hp:t>").next())
+                })
+                .collect::<String>()
+        })
+    })
 }
 
-/// #877 review round 2: `redact --metadata-only --verify` copies the section bytes, so the
-/// covered row stays; verification must not expect the collapse there.
-#[test]
-fn metadata_only_redaction_verify_accepts_a_copied_covered_row() {
-    let scratch_dir = scratch("old-gap-redact");
-    let dir: &Path = &scratch_dir;
-    let authored = old_gap(dir, true);
-    let clean = dir.join("clean.hwpx");
-    let result = ahwp()
-        .arg("redact")
-        .arg(&authored)
-        .arg("-o")
-        .arg(&clean)
-        .args(["--metadata-only", "--verify"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "redact --metadata-only --verify must accept a copied covered row: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        shape(&section0(&clean)).row_cnt,
-        3,
-        "metadata-only redaction copies the section bytes"
-    );
-}
-
-/// #877 review round 2: a covered-row table inside verbatim `hp:container` XML is copied, not
-/// rewritten, so an unrelated edit with `--verify` must not expect the collapse there.
+/// #877 review round 2: a covered-row table inside verbatim `hp:container` XML is copied as bytes,
+/// which the issue leaves out of scope (`validate` reports it), so the guard does not refuse an
+/// unrelated edit with `--verify` there.
 #[test]
 fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
     let scratch_dir = scratch("container");
@@ -633,39 +480,244 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
     );
 }
 
-/// The text of the cell at (`row`, `col`) in the first table of `xml`, from its `cellAddr`.
-fn cell_text_at(xml: &str, row: u64, col: u64) -> Option<String> {
-    let addr = format!("<hp:cellAddr colAddr=\"{col}\" rowAddr=\"{row}\"/>");
-    xml.split("<hp:tc ").skip(1).find_map(|tc| {
-        tc.contains(&addr).then(|| {
-            tc.split("<hp:t")
-                .skip(1)
-                .filter_map(|t| {
-                    t.split_once('>')
-                        .and_then(|(_, rest)| rest.split("</hp:t>").next())
-                })
-                .collect::<String>()
-        })
-    })
+/// Runs `ahwp` with `args` and asserts the #877 guard refused: non-zero exit, the repair named,
+/// and no file at `out`.
+fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
+    let result = ahwp().args(args).output().unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success(),
+        "{what} must refuse a covered-row table: {stderr}"
+    );
+    assert!(
+        stderr.contains("ahwp convert") && stderr.contains("rowCnt"),
+        "{what}: the refusal names the table and the convert repair: {stderr}"
+    );
+    assert!(!out.exists(), "{what}: no output is published");
 }
 
-/// #877 review round 3: a redaction hit below a covered row reports the row and cell of the
-/// written (collapsed) table, so reading that address back from the output finds the masked cell.
+fn os(items: &[&dyn AsRef<std::ffi::OsStr>]) -> Vec<std::ffi::OsString> {
+    items.iter().map(|item| item.as_ref().to_owned()).collect()
+}
+
+fn refs(items: &[std::ffi::OsString]) -> Vec<&std::ffi::OsStr> {
+    items.iter().map(|item| item.as_os_str()).collect()
+}
+
+/// #877 scope decision: `edit` (flags) refuses to write `.hwpx` from an input that holds a
+/// covered-row table, with `--verify` or without.
 #[test]
-fn redact_hit_below_a_covered_row_addresses_the_written_table() {
-    let scratch_dir = scratch("redact-row");
+fn edit_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-edit");
+    let dir: &Path = &scratch_dir;
+    let old = old_allspan(dir);
+    let out = dir.join("out.hwpx");
+    let args = os(&[
+        &"edit",
+        &old,
+        &"-o",
+        &out,
+        &"--set-meta",
+        &"title=probe",
+        &"--verify",
+    ]);
+    assert_refused(&refs(&args), &out, "edit --set-meta --verify");
+}
+
+/// `edit` that itself leaves a row with no starting cell (merging a whole column) refuses too:
+/// no command writes a table shape other than the one it reports.
+#[test]
+fn edit_refuses_a_merge_that_leaves_a_covered_row() {
+    let scratch_dir = scratch("guard-merge");
+    let dir: &Path = &scratch_dir;
+    let input = new_from(dir, TWO_ROWS_ONE_COL, "in.hwpx");
+    let out = dir.join("out.hwpx");
+    let args = os(&[
+        &"edit",
+        &input,
+        &"-o",
+        &out,
+        &"--merge-cells",
+        &"0:0:0:1:0",
+        &"--verify",
+    ]);
+    assert_refused(&refs(&args), &out, "edit --merge-cells");
+}
+
+fn insert_table_ops(dir: &Path) -> PathBuf {
+    let para = |text: &str| json!({"type":"paragraph","runs":[{"type":"text","text":text}]});
+    let ops = json!([{"op":"insert_blocks","address":{"at":{"section":0,"paragraph":0}},
+        "position":"after","blocks":[{"type":"table",
+            "columns":[{"width_mm":40},{"width_mm":40}],"rows":[
+                {"cells":[{"blocks":[para("x")]},{"blocks":[para("y")]}]},
+                {"cells":[{"blocks":[para("z")]},{"blocks":[para("w")]}]}]}]}]);
+    let path = dir.join("ops.json");
+    std::fs::write(&path, serde_json::to_vec(&ops).unwrap()).unwrap();
+    path
+}
+
+/// `edit --ops` refuses as well, and publishes no report.
+#[test]
+fn edit_ops_refuses_a_covered_row_input_without_a_report() {
+    let scratch_dir = scratch("guard-ops");
+    let dir: &Path = &scratch_dir;
+    let old = old_gap(dir, false);
+    let ops = insert_table_ops(dir);
+    let out = dir.join("out.hwpx");
+    let report = dir.join("report.json");
+    let args = os(&[
+        &"edit",
+        &old,
+        &"-o",
+        &out,
+        &"--ops",
+        &ops,
+        &"--report",
+        &report,
+    ]);
+    assert_refused(&refs(&args), &out, "edit --ops");
+    if report.exists() {
+        let value: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+        assert_ne!(
+            value["ok"], true,
+            "a report, if any, must not claim success: {value}"
+        );
+    }
+}
+
+/// `redact` refuses in content mode and in metadata-only mode.
+#[test]
+fn redact_refuses_a_covered_row_input_in_both_modes() {
+    let scratch_dir = scratch("guard-redact");
+    let dir: &Path = &scratch_dir;
+    let old = old_gap_with(dir, true, "probe.person@example.com");
+    let out = dir.join("red.hwpx");
+    let args = os(&[&"redact", &old, &"-o", &out]);
+    assert_refused(&refs(&args), &out, "redact");
+    let args = os(&[
+        &"redact",
+        &old,
+        &"-o",
+        &out,
+        &"--metadata-only",
+        &"--verify",
+    ]);
+    assert_refused(&refs(&args), &out, "redact --metadata-only");
+}
+
+/// `fill` (byte-level placeholder patch) refuses.
+#[test]
+fn fill_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-fill");
+    let dir: &Path = &scratch_dir;
+    let old = old_gap_with(dir, false, "{{name}}");
+    let out = dir.join("filled.hwpx");
+    let args = os(&[&"fill", &old, &"-o", &out, &"--set", &"name=Kim"]);
+    assert_refused(&refs(&args), &out, "fill");
+}
+
+/// `paper anonymize` refuses.
+#[test]
+fn paper_anonymize_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-paper");
+    let dir: &Path = &scratch_dir;
+    let old = old_gap_with(dir, false, "Hong Gildong");
+    let out = dir.join("anon.hwpx");
+    let args = os(&[
+        &"paper",
+        &"anonymize",
+        &old,
+        &"--names",
+        &"Hong Gildong",
+        &"-o",
+        &out,
+    ]);
+    assert_refused(&refs(&args), &out, "paper anonymize");
+}
+
+fn mcp_call(root: &Path, name: &str, arguments: Value) -> Value {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":name,"arguments":arguments}});
+    let mut child = ahwp()
+        .arg("mcp")
+        .arg("--root")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    serde_json::to_writer(&mut stdin, &request).unwrap();
+    writeln!(stdin).unwrap();
+    drop(stdin);
+    let response = child.wait_with_output().unwrap();
+    serde_json::from_slice(&response.stdout).unwrap()
+}
+
+/// MCP `hwp_edit` and `hwp_redact` refuse through the same guard.
+#[test]
+fn mcp_edit_and_redact_refuse_a_covered_row_input() {
+    let scratch_dir = scratch("guard-mcp");
+    let dir: &Path = &scratch_dir;
+    let old = old_gap_with(dir, false, "probe.person@example.com");
+    let out = dir.join("mcp-edit.hwpx");
+    let response = mcp_call(
+        dir,
+        "hwp_edit",
+        json!({"input":old,"output":out,"set_meta":[{"key":"title","value":"probe"}],"verify":true}),
+    );
+    assert_eq!(response["result"]["isError"], true, "hwp_edit: {response}");
+    assert!(response.to_string().contains("ahwp convert"), "{response}");
+    assert!(!out.exists(), "hwp_edit publishes nothing");
+    let out = dir.join("mcp-red.hwpx");
+    let response = mcp_call(dir, "hwp_redact", json!({"input":old,"output":out}));
+    assert_eq!(
+        response["result"]["isError"], true,
+        "hwp_redact: {response}"
+    );
+    assert!(response.to_string().contains("ahwp convert"), "{response}");
+    assert!(!out.exists(), "hwp_redact publishes nothing");
+}
+
+/// The repair: after `ahwp convert`, the same commands succeed with `--verify`, and every reported
+/// row, cell address and id matches a fresh read of the saved file.
+#[test]
+fn after_convert_edit_and_redact_verify_and_report_the_written_table() {
+    let scratch_dir = scratch("after-convert");
     let dir: &Path = &scratch_dir;
     let email = "probe.person@example.com";
-    let input = old_gap_with(dir, false, email);
-    let out = dir.join("red.hwpx");
-    let report_path = dir.join("red.json");
+    let old = old_gap_with(dir, false, email);
+    let repaired = dir.join("repaired.hwpx");
     let result = ahwp()
-        .arg("redact")
-        .arg(&input)
+        .arg("convert")
+        .arg(&old)
+        .arg("-o")
+        .arg(&repaired)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(validate(&repaired).0, "convert repairs the table");
+    assert_eq!(shape(&section0(&repaired)).row_cnt, 2);
+
+    // edit --ops --verify: every reported id is published by a fresh `cat --segments v2`.
+    let ops = insert_table_ops(dir);
+    let out = dir.join("edited.hwpx");
+    let report_path = dir.join("report.json");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&repaired)
         .arg("-o")
         .arg(&out)
+        .arg("--ops")
+        .arg(&ops)
         .arg("--report")
         .arg(&report_path)
+        .arg("--verify")
         .output()
         .unwrap();
     assert!(
@@ -674,6 +726,43 @@ fn redact_hit_below_a_covered_row_addresses_the_written_table() {
         String::from_utf8_lossy(&result.stderr)
     );
     let report: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    let reported: Vec<String> = report["ops"][0]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|pair| pair["after"].as_str().map(str::to_owned))
+        .collect();
+    let saved: Vec<String> = ["para", "run", "table", "cell"]
+        .iter()
+        .flat_map(|kind| segment_ids(&out, kind))
+        .collect();
+    assert!(!reported.is_empty());
+    for id in &reported {
+        assert!(
+            saved.contains(id),
+            "reported id {id} is not in the saved file: {saved:?}"
+        );
+    }
+
+    // redact --verify: the hit's row and cell address the masked cell of the saved file.
+    let red = dir.join("red.hwpx");
+    let red_report = dir.join("red.json");
+    let result = ahwp()
+        .arg("redact")
+        .arg(&repaired)
+        .arg("-o")
+        .arg(&red)
+        .arg("--report")
+        .arg(&red_report)
+        .arg("--verify")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&std::fs::read(&red_report).unwrap()).unwrap();
     let hit = report["hits"]
         .as_array()
         .unwrap()
@@ -681,12 +770,10 @@ fn redact_hit_below_a_covered_row_addresses_the_written_table() {
         .find(|hit| hit.get("row").is_some())
         .unwrap_or_else(|| panic!("a table cell hit is reported: {report}"));
     let (row, col) = (hit["row"].as_u64().unwrap(), hit["col"].as_u64().unwrap());
-    let xml = section0(&out);
-    let text = cell_text_at(&xml, row, col);
+    let text = cell_text_at(&section0(&red), row, col);
     assert!(
         text.as_deref()
             .is_some_and(|t| !t.contains(email) && t.ends_with("@example.com")),
-        "reported row {row} col {col} must address the masked cell of the written table, found {text:?} (rowCnt {})",
-        shape(&xml).row_cnt
+        "reported row {row} col {col} must address the masked cell, found {text:?}"
     );
 }

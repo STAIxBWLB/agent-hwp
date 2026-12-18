@@ -54,20 +54,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 **Fixed**
 
 - An HWPX table with a row in which no cell starts (a row covered completely by row-spanning
-  cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is written
-  without that row, with the covering spans shortened, so Hancom opens it with the same visible
-  cells (#877). Before, Hancom refused the file. `ahwp validate` now reports an HWPX table whose
-  `rowCnt` is larger than the number of rows that own a cell and names the repair (a full
-  `ahwp convert` to `.hwpx`, nested tables included, then `validate` again; Hancom cannot open the
-  file to re-save it). Save verification (`edit --verify`, `compose`,
-  MCP `hwp_edit`, `redact`, `fill`) applies the same projection to the expected and the reread
-  document, so it accepts both a collapsed table and one whose section bytes were copied
-  (`redact --metadata-only`, verbatim container XML), including a table written by 2.7.0; a lost
-  row that owned a cell, or any other row or span change, still fails. The table and cell ids an
-  `insert_blocks` report publishes, and the row and cell of every `redact` hit (CLI and MCP
-  `hwp_redact`), address the saved file. A table with no cells, or with a cell at or beyond its
-  `rowCnt`, is left as it is, so `validate` still reports it. Tables in which every row owns a cell
-  keep their bytes.
+  cells, for example `ahwp new --from` with an empty `<tr>` under `rowspan` cells) is no longer
+  written as a file Hancom refuses (#877). `new --from` and `convert` to `.hwpx` bring such a table
+  to the Hancom-native form once (the row dropped, the covering spans shortened), before anything
+  is written, reported or verified. Every other command that writes `.hwpx` (`edit` in all modes,
+  `redact`, `fill`, form bindings, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`
+  and `hwp_redact`) refuses with a non-zero exit, names the table and the repair (`ahwp convert
+  in.hwpx -o repaired.hwpx`) and publishes no output or receipt. `ahwp validate` reports an HWPX
+  table whose `rowCnt` is larger than the number of rows that own a cell and names the same repair.
+  `.hwp` output keeps the row. Tables in which every row owns a cell keep their bytes.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a

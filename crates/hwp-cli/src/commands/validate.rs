@@ -177,43 +177,66 @@ fn validate_hwpx(path: &Path, errors: &mut Vec<String>, warnings: &mut Vec<Strin
 }
 
 /// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a
-/// cell starts (a row covered completely by row-spanning cells, or missing). Walks every table,
-/// including tables nested in cells, captions and object paragraph lists.
+/// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
+/// table with the repair.
 fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
-    use hwp_model::{Control, Paragraph};
-    use std::collections::BTreeSet;
+    covered_row_tables(doc, true)
+        .into_iter()
+        .map(|table| {
+            format!(
+                "{table} (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). 한글은 이 파일을 열지 못하므로 한글에서 다시 저장할 수 없습니다. `ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 다른 명령은 이런 표가 있는 .hwpx를 쓰지 않습니다. 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남아 ahwp로 고칠 수 없으니, 그 개체를 만든 원본에서 고쳐 다시 내보내세요"
+            )
+        })
+        .collect()
+}
 
-    fn visit(paragraphs: &[Paragraph], section: usize, out: &mut Vec<String>) {
+/// Every table of `doc` whose `rowCnt` is larger than the number of rows in which a cell starts,
+/// as "구역 S 문단 P 표: rowCnt R이 셀이 시작하는 행 수 O보다 큽니다". Walks nested tables, captions and
+/// object paragraph lists. With `include_verbatim` false, a Generic whose captured XML the writer
+/// copies as is (`hp:container` and the like) is skipped: its bytes are not the writer's.
+pub(crate) fn covered_row_tables(doc: &hwp_model::Document, include_verbatim: bool) -> Vec<String> {
+    use hwp_model::{Control, Paragraph};
+
+    fn visit(paragraphs: &[Paragraph], section: usize, verbatim: bool, out: &mut Vec<String>) {
         for (index, paragraph) in paragraphs.iter().enumerate() {
             for control in &paragraph.controls {
                 match control {
                     Control::Table(table) => {
-                        let starts: BTreeSet<u16> = table.cells.iter().map(|c| c.row).collect();
-                        let owned = (0..table.rows).filter(|r| starts.contains(r)).count();
+                        let mut starts = vec![false; usize::from(table.rows)];
+                        for cell in &table.cells {
+                            if let Some(slot) = starts.get_mut(usize::from(cell.row)) {
+                                *slot = true;
+                            }
+                        }
+                        let owned = starts.iter().filter(|&&s| s).count();
                         if owned < usize::from(table.rows) {
                             out.push(format!(
-                                "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다 (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). 한글은 이 파일을 열지 못하므로 한글에서 다시 저장할 수 없습니다. `ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. `edit --replace` 같은 부분 편집은 표를 다시 쓰지 않습니다. 원본 XML로 보존된 개체(hp:container) 안의 표는 변환해도 그대로 남아 ahwp로 고칠 수 없으니, 그 개체를 만든 원본에서 고쳐 다시 내보내세요",
+                                "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다",
                                 table.rows
                             ));
                         }
                         if let Some(caption) = &table.caption {
-                            visit(&caption.paragraphs, section, out);
+                            visit(&caption.paragraphs, section, verbatim, out);
                         }
                         for cell in &table.cells {
-                            visit(&cell.paragraphs, section, out);
+                            visit(&cell.paragraphs, section, verbatim, out);
                         }
                     }
                     Control::Picture(picture) => {
                         if let Some(caption) = &picture.caption {
-                            visit(&caption.paragraphs, section, out);
+                            visit(&caption.paragraphs, section, verbatim, out);
                         }
                     }
                     Control::Generic(generic) => {
+                        if !verbatim && hwpx::write::section::writes_hwpx_raw_xml(generic).is_some()
+                        {
+                            continue;
+                        }
                         if let Some(caption) = &generic.caption {
-                            visit(&caption.paragraphs, section, out);
+                            visit(&caption.paragraphs, section, verbatim, out);
                         }
                         for list in &generic.paragraph_lists {
-                            visit(&list.paragraphs, section, out);
+                            visit(&list.paragraphs, section, verbatim, out);
                         }
                     }
                     Control::SectionDef(_) => {}
@@ -224,7 +247,7 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
 
     let mut out = Vec::new();
     for (section, body) in doc.sections.iter().enumerate() {
-        visit(&body.paragraphs, section, &mut out);
+        visit(&body.paragraphs, section, include_verbatim, &mut out);
     }
     out
 }

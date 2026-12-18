@@ -2605,11 +2605,6 @@ fn write_table(
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
-    // #877: Hancom refuses an HWPX table with a row in which no cell starts, and Hancom's own
-    // saves drop such a row (07-hangul-compat-rules.md). Write that collapsed form; verification
-    // and segment reports apply the same `covered_rows::project_covered_rows`.
-    let normalized = super::covered_rows::drop_covered_rows(table);
-    let table = normalized.as_ref().unwrap_or(table);
     let cols = table.cols.max(1) as usize;
     let rows = table.rows.max(1) as usize;
     // Grid estimation (same rule as the renderer)

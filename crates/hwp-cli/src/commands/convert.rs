@@ -731,6 +731,14 @@ fn execute_with_preloaded_document(
             (doc, None, losses)
         }
     };
+    // #877: a table row in which no cell starts cannot be carried in HWPX. Converting to `.hwpx`
+    // brings every such table to the Hancom-native form once, before anything is written,
+    // reported or verified, so the output and every report describe the same table.
+    let mut doc = doc;
+    if matches!(target, ConvertFormat::Hwpx) {
+        hwpx::project_covered_rows(&mut doc);
+    }
+    let doc = doc;
     if strict && !legacy_losses.is_lossless() {
         // Refuse before any output exists, leaving the ledger as decision evidence.
         if let Some(report_path) = loss_report {

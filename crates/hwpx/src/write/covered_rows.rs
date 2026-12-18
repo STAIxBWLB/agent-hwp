@@ -1,11 +1,12 @@
-//! #877: the HWPX projection of a table row in which no cell starts.
+//! #877: the HWPX-native form of a table row in which no cell starts.
 //!
 //! Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows that own a
 //! starting cell. When Hancom itself merges cells until a row owns no cell, it removes that row
 //! (see `docs/design/07-hangul-compat-rules.md`, "HWPX tables with a row in which no cell
-//! starts"). The writer applies that collapse, and callers that compare the written file with the
-//! document they asked for (save verification, segment id reports, redaction hit addresses) apply the same projection
-//! through [`project_covered_rows`], so all of them see one shape.
+//! starts"). The writer writes tables as given; the creating and converting commands (`new`,
+//! `convert` to `.hwpx`) apply [`project_covered_rows`] to the document once, before anything is
+//! written, reported or verified. Every other command refuses to write such a table (the guard in
+//! the CLI's output staging).
 
 use hwp_model::{Control, Document, Paragraph, Table};
 
