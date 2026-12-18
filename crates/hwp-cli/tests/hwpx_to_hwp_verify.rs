@@ -407,7 +407,9 @@ fn genuinely_unmapped_hwpx_properties_still_refuse_publication() {
                 source.header.tab_stops = vec![hwp_model::TabDef {
                     attr: 0,
                     items: vec![hwp_model::TabItem {
-                        pos: 1234,
+                        // The case position fits HWPUNIT, but doubling it exceeds a signed
+                        // TAB_DEF position. Representable custom stops now survive (#896).
+                        pos: i32::MAX / 2 + 1,
                         kind: 1,
                         fill: 2,
                     }],
@@ -477,7 +479,12 @@ fn genuinely_unmapped_hwpx_properties_still_refuse_publication() {
         let result = metadata_edit(&input, &output);
         assert!(!result.status.success(), "genuine {kind} loss must refuse");
         let message = String::from_utf8_lossy(&result.stderr);
-        if kind == "font-info" {
+        if kind == "tab" {
+            assert!(
+                message.contains("탭 위치") && message.contains("1073741824"),
+                "unrepresentable TAB_DEF must name the offending position: {message}"
+            );
+        } else if kind == "font-info" {
             assert!(
                 message.contains("font_type_info_unrepresentable") && message.contains(".hwpx"),
                 "font loss needs its code and remedy: {message}"
