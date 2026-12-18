@@ -156,7 +156,7 @@ size 비트필드 == 0xFFF 이면 다음 u32 LE가 실제 크기 (헤더 8바이
 | 0x13 | FACE_NAME | +3 | 4.2.4 | attr u8 + 이름 + [대체글꼴·PANOSE 10B·기본글꼴] + tail | 부분파싱+raw | `doc_info.rs:167` |
 | 0x14 | BORDER_FILL | +4 | 4.2.5 | attr u16 + 4변(종류/굵기/색 각 6B) + 대각선 6B + 채우기 u32 + [배경색] + tail | 부분파싱+raw | `doc_info.rs:325` |
 | 0x15 | CHAR_SHAPE | +5 | 4.2.6 | 68B prefix(글꼴ID×7·장평·자간·상대크기·글자위치·기준크기·attr·색×4) + tail | 부분파싱+raw | `doc_info.rs:206` |
-| 0x16 | TAB_DEF | +6 | 4.2.7 | raw 보존 + 속성 u32·탭항목(위치 i32/종류 u8/채움 u8) 의미 파싱(`tab_stops`, 2026-07-15 GC-4) | 부분파싱+raw | `doc_info.rs:112`, `parse_tab_def` |
+| 0x16 | TAB_DEF | +6 | 4.2.7 | 속성 u32, 개수 u16, 예약 u16. 각 항목은 HWPUNIT의 2배 위치 i32, 종류 u8, 채움 u8, 예약 u16. 원본이 없는 ID는 모델에서 생성(#896) | 의미 파싱 + 원본 보존 | `parse_tab_def`, `encode_tab_def` |
 | 0x17 | NUMBERING | +7 | 4.2.8 | raw 보존 + 렌더용 7수준 형식 템플릿(`^1.` 등) 파싱 | 부분파싱+raw | `doc_info.rs:113`, `:401` |
 | 0x18 | BULLET | +8 | 4.2.9 | raw 보존; 오프셋 8의 WCHAR만 글머리 글리프로 추출(제어문자면 `•`) | raw보존 | `doc_info.rs:120` |
 | 0x19 | PARA_SHAPE | +9 | 4.2.10 | 42B prefix(attr1·여백·들여쓰기·간격·탭/번호/테두리 ID·오프셋×4) + tail(줄간격) | 부분파싱+raw | `doc_info.rs:260` |

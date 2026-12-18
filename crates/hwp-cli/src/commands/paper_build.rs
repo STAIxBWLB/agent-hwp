@@ -20,7 +20,7 @@ use hwp_convert::paper::{
 };
 use hwp_model::{
     CharShapeId, Control, DocHeader, Document, GenericControl, HwpChar, HwpUnit, ParaShapeId,
-    Paragraph, RawEntry, StyleId, TabDef, TabItem,
+    Paragraph, StyleId, TabDef, TabItem,
 };
 use serde::Serialize;
 
@@ -1837,7 +1837,9 @@ fn ensure_right_tab_stop(header: &mut DocHeader, position: i32) -> anyhow::Resul
             fill: 0,
         }],
     };
-    header.tab_defs.push(encode_tab_definition(&definition)?);
+    header
+        .tab_defs
+        .push(hwp5::write::encode_tab_def(&definition)?);
     header.tab_stops.push(definition);
     Ok(index)
 }
@@ -1849,74 +1851,24 @@ fn synchronize_tab_tables(header: &mut DocHeader) -> anyhow::Result<()> {
                 attr,
                 items: Vec::new(),
             };
-            header.tab_defs.push(encode_tab_definition(&definition)?);
+            header
+                .tab_defs
+                .push(hwp5::write::encode_tab_def(&definition)?);
             header.tab_stops.push(definition);
         }
         return Ok(());
     }
-    if header.tab_defs.is_empty() {
-        header.tab_defs = header
-            .tab_stops
-            .iter()
-            .map(encode_tab_definition)
-            .collect::<anyhow::Result<Vec<_>>>()?;
-    } else if header.tab_stops.is_empty() {
-        header.tab_stops = header.tab_defs.iter().map(decode_tab_definition).collect();
-    }
     while header.tab_defs.len() < header.tab_stops.len() {
-        header.tab_defs.push(encode_tab_definition(
+        header.tab_defs.push(hwp5::write::encode_tab_def(
             &header.tab_stops[header.tab_defs.len()],
         )?);
     }
     while header.tab_stops.len() < header.tab_defs.len() {
-        header.tab_stops.push(decode_tab_definition(
-            &header.tab_defs[header.tab_stops.len()],
+        header.tab_stops.push(hwp5::doc_info::parse_tab_def(
+            &header.tab_defs[header.tab_stops.len()].data,
         ));
     }
     Ok(())
-}
-
-fn encode_tab_definition(definition: &TabDef) -> anyhow::Result<RawEntry> {
-    let count = u16::try_from(definition.items.len()).context("탭 위치가 너무 많습니다")?;
-    let mut data = Vec::with_capacity(8 + definition.items.len() * 8);
-    data.extend_from_slice(&definition.attr.to_le_bytes());
-    data.extend_from_slice(&count.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    for item in &definition.items {
-        data.extend_from_slice(&item.pos.to_le_bytes());
-        data.push(item.kind);
-        data.push(item.fill);
-        data.extend_from_slice(&0u16.to_le_bytes());
-    }
-    Ok(RawEntry {
-        data,
-        children: Vec::new(),
-    })
-}
-
-fn decode_tab_definition(raw: &RawEntry) -> TabDef {
-    let Some(bytes) = raw.data.get(..4) else {
-        return TabDef::default();
-    };
-    let attr = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    let count = raw
-        .data
-        .get(4..6)
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-        .unwrap_or(0);
-    let mut items = Vec::new();
-    for index in 0..usize::from(count) {
-        let start = 8 + index * 8;
-        let Some(item) = raw.data.get(start..start + 8) else {
-            break;
-        };
-        items.push(TabItem {
-            pos: i32::from_le_bytes([item[0], item[1], item[2], item[3]]),
-            kind: item[4],
-            fill: item[5],
-        });
-    }
-    TabDef { attr, items }
 }
 
 fn shape_id<T: PartialEq>(shapes: &mut Vec<T>, shape: T) -> anyhow::Result<u16> {

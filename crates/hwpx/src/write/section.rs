@@ -1142,28 +1142,16 @@ fn write_paragraph(
     out.push_str("</hp:p>");
 }
 
-/// `type` attribute of inline `<hp:tab>` = hwp5 tab kind code + 1.
-///
-/// Measured on genuine files (confirmed against ground truth): left tab (kind 0) to `type="1"`, right tab (kind 1) to `type="2"`.
-/// Unlike the string kinds (LEFT/RIGHT/…) of header `tabItem`, OWPML inline tabs use a 1-based
-/// integer enum. Center (2) to 3 and decimal (3) to 4 extrapolate the same +1 rule.
+/// Hangul writes LEFT, RIGHT, CENTER and DECIMAL as inline types 1 through 4 (#896).
 fn tab_type_attr(kind: u8) -> u8 {
     kind.saturating_add(1)
 }
 
-/// `leader` attribute of inline `<hp:tab>`: fill (leader) code to OWPML inline leader enum.
-///
-/// Measured on genuine files: none (fill 0) to `leader="0"`, DASH (fill 2) to `leader="3"`. The inline leader
-/// enum differs in order from the Table 25 border line kinds (DASH is 3), so it cannot be used directly. SOLID (1) to 1 and
-/// DOT (3) to 2 are a self-consistent approximation (unverified) that agrees with both measurements. Other codes
-/// are demoted to the observed DASH (3), same philosophy as write/header `tab_leader_name`: never emit
-/// a value not verified to be accepted by Hangul as a tab leader.
-fn tab_leader_attr(fill: u8) -> u8 {
+/// The inline leader is the native fill byte. Unknown fills still use DASH (#896).
+pub(super) fn tab_leader_attr(fill: u8) -> u8 {
     match fill {
-        0 => 0, // none (measured)
-        1 => 1, // solid (approx.)
-        3 => 2, // dot (approx.)
-        _ => 3, // DASH (measured) + unverified codes demoted
+        0..=11 => fill,
+        _ => 3,
     }
 }
 
@@ -1175,7 +1163,7 @@ const DEFAULT_TAB_WIDTH: i32 = 4000;
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
 /// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
-/// char shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
+/// shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
 /// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
 /// Attribute order (width, leader, type) also matches genuine output.
 fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {

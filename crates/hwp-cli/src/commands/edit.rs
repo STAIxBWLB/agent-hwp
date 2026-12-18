@@ -6324,6 +6324,10 @@ fn canonical_document(
         {
             canonical.header.tab_defs.clear();
             canonical.header.tab_stops.clear();
+        } else if let Ok(records) = hwp5::write::tab_defs_for_write(&canonical.header) {
+            // Compare the exact records synthesized for HWPX and merged inputs (#896).
+            // The writer preserves existing payloads. Modeled stops remain significant.
+            canonical.header.tab_defs = records;
         }
         canonicalize_hwp_numberings(&mut canonical, &doc.meta.source_format);
         if !canonical.header.bullets.is_empty() {
