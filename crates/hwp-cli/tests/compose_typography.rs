@@ -7,7 +7,7 @@ mod temp_path;
 use hwp_render::display::{DisplayList, Item, PathCmd};
 use hwp_render::{FontStore, RenderIssueAccumulator};
 use serde_json::{Value, json};
-use sha2::Digest;
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 use temp_path::TempPath;
 
@@ -16,8 +16,10 @@ const WIDTH_100: [u8; 7] = [100; 7];
 const SPACING_0: [i8; 7] = [0; 7];
 
 /// `examples/document-spec-v1/basic.json` composed at this change's base (79cfb1f1). A spec that
-/// names no typography field must keep producing exactly these bytes.
-const BASIC_HWP_SHA256: &str = "1694a4fd77e25c0afe352022b81afd993fac66f4197d2c01ac95ce952b5ca03c";
+/// names no typography field must keep producing the same document: the HWP 5.0 streams (see
+/// `hwp_stream_digest`) and the HWPX package, which stores no rendered preview.
+const BASIC_HWP_STREAMS_SHA256: &str =
+    "9eb81826043a6fd7a2c3c74c4c62303ddce9bc5f2eca1c439347150e1ba5b0c1";
 const BASIC_HWPX_SHA256: &str = "69dd51da4889576d061f74654b102f8f637f0aaf82c6c5e9cc8cc4fbfc4c955c";
 
 fn workspace(name: &str) -> TempPath {
@@ -43,6 +45,33 @@ fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
 
 fn read(dir: &Path, file: &str) -> Value {
     serde_json::from_slice(&run(dir, &["cat", file, "--format", "json"])).unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Digest of the HWP 5.0 streams a composed document carries, minus `/PrvImage`.
+///
+/// `PrvImage` is a PNG preview rendered with the fonts installed on the composing host, so it is
+/// the one stream whose bytes are not a property of the input spec. Every other stream is.
+fn hwp_stream_digest(file: &Path) -> String {
+    let mut container = hwp5::Hwp5Container::open(file).unwrap();
+    let streams = container.list_streams();
+    let mut hasher = Sha256::new();
+    let mut hashed = 0;
+    for stream in &streams {
+        if stream.path == "/PrvImage" {
+            continue;
+        }
+        let bytes = container.read_stream_raw(&stream.path).unwrap();
+        hasher.update(stream.path.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+        hashed += 1;
+    }
+    assert!(hashed > 0, "{} listed no streams to hash", file.display());
+    hex(&hasher.finalize())
 }
 
 fn compose_spec(dir: &Path, spec: &Value, file: &str) {
@@ -601,16 +630,17 @@ fn specs_without_typography_keep_the_base_bytes() {
     let dir = workspace("stability");
     let example = include_str!("../../../examples/document-spec-v1/basic.json");
     fs::write(dir.join("basic.json"), example).unwrap();
-    for (file, expected) in [
-        ("basic.hwp", BASIC_HWP_SHA256),
+    let sources: [(&str, &str); 2] = [
+        ("basic.hwp", BASIC_HWP_STREAMS_SHA256),
         ("basic.hwpx", BASIC_HWPX_SHA256),
-    ] {
+    ];
+    for (file, expected) in sources {
         run(&dir, &["compose", "basic.json", "-o", file]);
-        let digest: [u8; 32] = sha2::Sha256::digest(fs::read(dir.join(file)).unwrap()).into();
-        let actual = digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let actual = if file.ends_with(".hwp") {
+            hwp_stream_digest(&dir.join(file))
+        } else {
+            hex(&Sha256::digest(fs::read(dir.join(file)).unwrap()))
+        };
         assert_eq!(actual, expected, "{file} changed bytes");
 
         let doc = read(&dir, file);
