@@ -670,7 +670,9 @@ impl<'a> Parser<'a> {
             common_data: Vec::new(),
             attr: 0,
             cell_spacing: 0,
-            inner_margins: [0; 4],
+            // HWP 3.0 stores no table inner margins, so the table states Hangul's defaults
+            // rather than a zero the model would read back as a stated zero (#893).
+            inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
             border_fill: BorderFillId(0),
             table_tail: Vec::new(),
             extras: Vec::new(),

@@ -41,9 +41,10 @@ Use a paragraph style with `align: right` for amounts.
   four in left, right, top, bottom order. Padding reduces the available width across spanned
   columns. Table `align` accepts `left`, `center` and `right`. The native files store this
   alignment. The preview draws inline tables at the left margin (#890).
-  A row or cell can override nonzero table padding with `padding_mm: 0`. Setting all four
-  table defaults to zero still selects the legacy default margins in the preview and JSON.
-  If padding leaves no usable width, widen the column or reduce the padding.
+  A row or cell can override nonzero table padding with `padding_mm: 0`. Padding is written into
+  the file as stated: leaving `padding_mm` out stores Hancom's default padding (1.80 mm left and
+  right, 0.50 mm top and bottom), and four zeros stay zero in the preview and in the JSON view
+  (#893). If padding leaves no usable width, widen the column or reduce the padding.
 - A `borders` object sets `left`, `right`, `top` and `bottom` independently. Each side takes a
   `style` of `solid`, `dashed`, `dotted`, `double` or `none` (clear). The defaults for a visible
   line are black and 0.12 mm. Choose `width_mm` from the native widths in the

@@ -10954,11 +10954,19 @@ mod table_width_tests {
         assert_eq!(margins, (7.0, 0.0, 9.0, 10.0));
         assert_eq!(c.margins, [u16::MAX, 0, u16::MAX, u16::MAX]);
 
-        let defaults = Table {
+        // A table that states the 0xffff sentinel inherits Hangul's default per side.
+        let inherited = Table {
+            inner_margins: [u16::MAX; 4],
+            ..t.clone()
+        };
+        assert_eq!(cell_margins(&inherited, &c), (5.1, 0.0, 1.41, 1.41));
+
+        // A stated all-zero table margin stays zero (#893).
+        let zeroed = Table {
             inner_margins: [0; 4],
             ..t
         };
-        assert_eq!(cell_margins(&defaults, &c), (5.1, 0.0, 1.41, 1.41));
+        assert_eq!(cell_margins(&zeroed, &c), (0.0, 0.0, 0.0, 0.0));
     }
 }
 

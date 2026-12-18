@@ -1274,8 +1274,9 @@ fn parse_table(
         rows: attr_u16(start, "rowCnt").unwrap_or(0),
         cols: attr_u16(start, "colCnt").unwrap_or(0),
         cell_spacing: attr_u16(start, "cellSpacing").unwrap_or(0),
-        // Cell inner margins come from hp:inMargin in the loop below; default zero.
-        inner_margins: [0; 4],
+        // hp:inMargin in the loop below replaces these. An absent element states Hangul's
+        // defaults, never a zero, so a zero the model reports is a stated zero (#893).
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: Vec::new(),
         border_fill: hwp_model::BorderFillId(attr_u16(start, "borderFillIDRef").unwrap_or(0)),
         table_tail: Vec::new(),
