@@ -248,6 +248,7 @@ pub(crate) fn covered_row_locations(
         paragraphs: &[Paragraph],
         section: usize,
         verbatim: bool,
+        inside_raw: bool,
         out: &mut Vec<CoveredRowTable>,
     ) {
         for (index, paragraph) in paragraphs.iter().enumerate() {
@@ -267,31 +268,34 @@ pub(crate) fn covered_row_locations(
                                 paragraph: index,
                                 rows: table.rows,
                                 owned,
-                                convertible: hwpx::write::covered_rows::projects(table),
+                                // Captured XML is copied as is: convert cannot repair it.
+                                convertible: !inside_raw
+                                    && hwpx::write::covered_rows::projects(table),
                             });
                         }
                         if let Some(caption) = &table.caption {
-                            visit(&caption.paragraphs, section, verbatim, out);
+                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
                         }
                         for cell in &table.cells {
-                            visit(&cell.paragraphs, section, verbatim, out);
+                            visit(&cell.paragraphs, section, verbatim, inside_raw, out);
                         }
                     }
                     Control::Picture(picture) => {
                         if let Some(caption) = &picture.caption {
-                            visit(&caption.paragraphs, section, verbatim, out);
+                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
                         }
                     }
                     Control::Generic(generic) => {
-                        if !verbatim && hwpx::write::section::writes_hwpx_raw_xml(generic).is_some()
-                        {
+                        let raw = hwpx::write::section::writes_hwpx_raw_xml(generic).is_some();
+                        if !verbatim && raw {
                             continue;
                         }
+                        let inside_raw = inside_raw || raw;
                         if let Some(caption) = &generic.caption {
-                            visit(&caption.paragraphs, section, verbatim, out);
+                            visit(&caption.paragraphs, section, verbatim, inside_raw, out);
                         }
                         for list in &generic.paragraph_lists {
-                            visit(&list.paragraphs, section, verbatim, out);
+                            visit(&list.paragraphs, section, verbatim, inside_raw, out);
                         }
                     }
                     Control::SectionDef(_) => {}
@@ -302,7 +306,7 @@ pub(crate) fn covered_row_locations(
 
     let mut out = Vec::new();
     for (section, body) in doc.sections.iter().enumerate() {
-        visit(&body.paragraphs, section, include_verbatim, &mut out);
+        visit(&body.paragraphs, section, include_verbatim, false, &mut out);
     }
     out
 }

@@ -114,6 +114,12 @@ pub fn has_covered_rows(doc: &Document) -> bool {
                 Control::Picture(picture) => {
                     picture.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
                 }
+                // The writer copies captured XML as is: no projection reaches it.
+                Control::Generic(generic)
+                    if super::section::writes_hwpx_raw_xml(generic).is_some() =>
+                {
+                    false
+                }
                 Control::Generic(generic) => {
                     generic.caption.as_ref().is_some_and(|c| any(&c.paragraphs))
                         || generic.paragraph_lists.iter().any(|l| any(&l.paragraphs))
@@ -146,6 +152,10 @@ fn project_paragraphs(paragraphs: &mut [Paragraph]) -> usize {
                         changed += project_paragraphs(&mut caption.paragraphs);
                     }
                 }
+                // The writer copies captured XML as is: projecting the model would report a change
+                // the written file does not carry.
+                Control::Generic(generic)
+                    if super::section::writes_hwpx_raw_xml(generic).is_some() => {}
                 Control::Generic(generic) => {
                     if let Some(caption) = &mut generic.caption {
                         changed += project_paragraphs(&mut caption.paragraphs);

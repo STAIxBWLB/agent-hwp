@@ -278,6 +278,12 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     let original = read_document(request.input, input_format, "입력")
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
+    // #877: before any hit is computed or any report is written.
+    crate::commands::output::refuse_covered_row_document(
+        &original,
+        output_format == FileFormat::Hwpx,
+        None,
+    )?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
     let outcome = if content {

@@ -108,6 +108,8 @@ pub fn execute(
     forms: bool,
     roots: &[PathBuf],
 ) -> anyhow::Result<FillReport> {
+    // #877: before any value is resolved or any table cell is addressed.
+    crate::commands::output::preflight_covered_rows(input, output)?;
     // A nonempty array of objects under `tables` selects IR table filling.
     // Requiring objects keeps an ordinary placeholder named "tables" (for example, a string
     // array) on the plain-fill path rather than misrouting it into table filling.
@@ -217,6 +219,8 @@ pub fn execute_forms(
     values: &BTreeMap<String, String>,
     allow_partial: bool,
 ) -> anyhow::Result<FillReport> {
+    // #877: before any value is resolved or any table is addressed.
+    crate::commands::output::preflight_covered_rows(input, output)?;
     if values.is_empty() {
         anyhow::bail!("치환 값이 없습니다");
     }
@@ -236,6 +240,8 @@ pub fn execute_forms(
             output.display()
         );
     }
+    // #877: before any value is resolved.
+    crate::commands::output::preflight_covered_rows(input, output)?;
     let original = load_document(input)?;
     let mut doc = original.clone();
     let fill = hwp_convert::fill_form_fields(&mut doc, values)
@@ -279,6 +285,8 @@ pub fn execute_values(
     values: &BTreeMap<String, String>,
     allow_partial: bool,
 ) -> anyhow::Result<FillReport> {
+    // #877: before any value is resolved or any table is addressed.
+    crate::commands::output::preflight_covered_rows(input, output)?;
     if values.is_empty() {
         anyhow::bail!("치환 값이 없습니다");
     }
@@ -289,6 +297,8 @@ pub fn execute_values(
         );
     }
 
+    // #877: before any value is resolved.
+    crate::commands::output::preflight_covered_rows(input, output)?;
     hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
     let mut report_warnings = Vec::new();
     let counts = crate::commands::output::write_validated(

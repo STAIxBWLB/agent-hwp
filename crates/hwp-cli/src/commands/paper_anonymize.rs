@@ -124,6 +124,9 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             .flatten()
             .collect();
         crate::commands::output::reject_output_aliases(output, &inputs)?;
+        // #877: on the original, before scrub deletes mapped paragraphs (which could drop the
+        // table's host) and before anything is written.
+        crate::commands::output::preflight_covered_rows(request.input, output)?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
             output,

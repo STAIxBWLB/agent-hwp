@@ -692,9 +692,11 @@ needs). A table with no cells, or with a cell at or beyond `rowCnt`, is left as 
 command that writes `.hwpx` (`edit` in all modes, `redact`, `fill`, form bindings, `template`,
 `paper anonymize`, `merge`, `split`, MCP `hwp_edit` and `hwp_redact`) refuses, before any work,
 an `.hwp` or `.hwpx` input that holds such a table, and names the repair `ahwp convert in.hwpx -o
-repaired.hwpx`. The input check sits in the CLI's output staging (`StagedOutput::new`, plus the
-extra inputs of `merge` and the `template` reference), so no command reports, verifies or certifies
-a table shape other than the one it writes. A second check in `StagedOutput::sync_file` refuses a
+repaired.hwpx` (which renumbers the rows below, so cell addresses and form discovery must be redone
+on the repaired file). The one predicate (`output::refuse_covered_row_document`) runs on the
+loaded, unlocked source right after each command loads it, before any address resolves, any report
+or ledger is written or `paper anonymize` scrubs; `StagedOutput::new` repeats it as a backstop. So
+no command reports, verifies or certifies a table shape other than the one it writes. A second check in `StagedOutput::sync_file` refuses a
 staged output in which the operation itself left such a row (for example a cell merge), with the
 advice to change the merge or write `.hwp`. The `.hwp` writer keeps the row (Hancom opens it).
 `ahwp validate` reports an HWPX table whose `rowCnt` exceeds the rows that own a cell, which

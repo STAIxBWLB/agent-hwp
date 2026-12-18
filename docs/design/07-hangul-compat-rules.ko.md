@@ -594,8 +594,10 @@ macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 
 `rowCnt` 이상에서 시작하는 셀이 있는 표는 그대로 둔다. `.hwpx`를 쓰는 다른 모든 명령(모든 방식의
 `edit`, `redact`, `fill`, 양식 바인딩, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`와
 `hwp_redact`)은 그런 표가 있는 `.hwp`·`.hwpx` 입력을 작업 전에 거부하고 복구 방법 `ahwp convert in.hwpx -o
-repaired.hwpx`를 알려 준다. 입력 검사는 CLI 출력 준비 단계(`StagedOutput::new`, 그리고 `merge`의 추가
-입력과 `template` 참조 문서)에 있어, 어떤 명령도 자신이 쓰는 것과 다른 표 모양을 보고·검증·인증하지
+repaired.hwpx`를 알려 준다(변환은 아래 행 번호를 당기므로 셀 주소와 양식 discovery는 고친 파일에서 다시
+해야 한다). 하나의 판정(`output::refuse_covered_row_document`)이 각 명령이 입력을 읽은(암호를 푼) 직후,
+주소를 해석하거나 보고서·원장을 쓰거나 `paper anonymize`가 지우기 전에 실행되고, `StagedOutput::new`가
+같은 검사를 한 번 더 한다. 따라서 어떤 명령도 자신이 쓰는 것과 다른 표 모양을 보고·검증·인증하지
 않는다. `StagedOutput::sync_file`의 두 번째 검사는 작업 자체가 그런 행을 남긴 출력(예: 셀 병합)을 거부하고
 병합 범위를 바꾸거나 `.hwp`로 쓰라고 안내한다. `.hwp` writer는 그 행을 유지한다(한컴이 연다).
 `ahwp validate`는 `rowCnt`가 셀을 가진 행 수보다 큰 HWPX 표를 보고하며(빈 `<hp:tr/>` 형태 포함),

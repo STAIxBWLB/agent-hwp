@@ -795,11 +795,66 @@ pub(crate) fn covered_row_input_locations(
         crate::format::FileFormat::Hwpx => hwpx::read_structure(input).ok()?.document,
         crate::format::FileFormat::Hwp5 => hwp5::read_document(input).ok()?.document,
     };
-    let tables: Vec<_> = super::validate::covered_row_locations(&doc, false)
+    covered_row_document_locations(&doc)
+}
+
+/// [`covered_row_input_locations`] for a document the command has already loaded (and unlocked).
+pub(crate) fn covered_row_document_locations(
+    doc: &hwp_model::Document,
+) -> Option<Vec<super::validate::CoveredRowTable>> {
+    let tables: Vec<_> = super::validate::covered_row_locations(doc, false)
         .into_iter()
         .filter(|table| table.convertible)
         .collect();
     (!tables.is_empty()).then_some(tables)
+}
+
+/// #877 preflight: refuses, before the command resolves any address, writes any report or ledger
+/// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
+/// `ahwp convert` repairs. `source` names the input when a command has several (merge).
+/// Commands call it right after loading their input; [`refuse_covered_row_input`] in
+/// `StagedOutput::new` stays as the backstop for any path that reaches staging.
+pub(crate) fn refuse_covered_row_document(
+    doc: &hwp_model::Document,
+    writes_hwpx: bool,
+    source: Option<&str>,
+) -> anyhow::Result<()> {
+    if !writes_hwpx || CONVERT_NORMALISES.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    match covered_row_document_locations(doc) {
+        Some(tables) => {
+            let mut tables: Vec<String> = tables
+                .iter()
+                .map(super::validate::CoveredRowTable::korean)
+                .collect();
+            if let Some(source) = source {
+                tables = tables
+                    .into_iter()
+                    .map(|t| format!("{source}: {t}"))
+                    .collect();
+            }
+            Err(CoveredRowRefusal(covered_row_input_message(&tables)).into())
+        }
+        None => Ok(()),
+    }
+}
+
+/// [`refuse_covered_row_path`] for a command whose output format follows the `output` suffix.
+pub(crate) fn preflight_covered_rows(input: &Path, output: &Path) -> anyhow::Result<()> {
+    refuse_covered_row_path(input, is_hwpx_destination(output))
+}
+
+/// [`refuse_covered_row_document`] for a command that has not loaded its input yet: reads it with
+/// default options (an encrypted input is left to the command, which unlocks and checks it).
+pub(crate) fn refuse_covered_row_path(input: &Path, writes_hwpx: bool) -> anyhow::Result<()> {
+    if !writes_hwpx || CONVERT_NORMALISES.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    match covered_row_input_tables(input) {
+        Some(tables) => Err(CoveredRowRefusal(covered_row_input_message(&tables)).into()),
+        None => Ok(()),
+    }
 }
 
 /// #877: a covered-row refusal. Its text holds only table locations and the repair, never document
@@ -820,7 +875,8 @@ pub(crate) fn covered_row_input_message(tables: &[String]) -> String {
     format!(
         "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. \
          먼저 `ahwp convert <입력> -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
-         (.hwp 출력은 이 행을 그대로 둡니다)",
+         (.hwp 출력은 이 행을 그대로 둡니다). 변환은 빈 행을 지우고 그 아래 행 번호를 당기므로, 다시 실행하기 전에 \
+         repaired.hwpx에서 셀 주소(행 번호)를 다시 읽고, 양식 바인딩은 discovery와 계획 검토를 새로 하세요",
         tables.join("; ")
     )
 }

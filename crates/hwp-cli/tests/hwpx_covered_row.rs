@@ -478,6 +478,13 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
         "an unrelated edit --verify must accept a copied covered row in container XML: {}",
         String::from_utf8_lossy(&result.stderr)
     );
+    // `validate` reports it with the rebuild advice only: convert cannot reach captured XML.
+    let (valid, errors) = validate(&input);
+    assert!(!valid, "validate reports the container table: {errors}");
+    assert!(
+        errors.contains("원본에서 다시 만들어") && !errors.contains("ahwp convert"),
+        "a table in captured XML gets the rebuild advice, not convert: {errors}"
+    );
 }
 
 /// Runs `ahwp` with `args` and asserts the #877 guard refused: non-zero exit, the repair named,
@@ -496,6 +503,10 @@ fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
     assert!(
         stderr.contains("입력의 표에"),
         "{what}: the refusal keys on the input, before any work: {stderr}"
+    );
+    assert!(
+        stderr.contains("행 번호를 당기므로") && stderr.contains("discovery"),
+        "{what}: the refusal warns that convert renumbers rows: {stderr}"
     );
     assert!(!out.exists(), "{what}: no output is published");
 }
@@ -590,7 +601,7 @@ fn insert_table_ops(dir: &Path) -> PathBuf {
 
 /// `edit --ops` refuses as well, and publishes no report.
 #[test]
-fn edit_ops_refuses_a_covered_row_input_without_a_report() {
+fn edit_ops_refuses_a_covered_row_input_with_a_refused_report() {
     let scratch_dir = scratch("guard-ops");
     let dir: &Path = &scratch_dir;
     let old = old_gap(dir, false);
@@ -608,13 +619,19 @@ fn edit_ops_refuses_a_covered_row_input_without_a_report() {
         &report,
     ]);
     assert_refused(&refs(&args), &out, "edit --ops");
-    if report.exists() {
-        let value: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-        assert_ne!(
-            value["ok"], true,
-            "a report, if any, must not claim success: {value}"
-        );
-    }
+    // `edit --report` writes its refused-run report by contract (agent-conventions, "Classify a
+    // refused edit"): it must carry the refusal and apply nothing.
+    let value: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert!(
+        value["refusal"].is_object(),
+        "the edit report records the refusal: {value}"
+    );
+    assert!(
+        value["ops"]
+            .as_array()
+            .is_none_or(|ops| ops.iter().all(|op| op["status"] != "applied")),
+        "the refused edit applies nothing: {value}"
+    );
 }
 
 /// `redact` refuses in content mode and in metadata-only mode.
@@ -811,7 +828,8 @@ fn after_convert_edit_and_redact_verify_and_report_the_written_table() {
 }
 
 /// The guard refuses exactly what `convert` repairs: a grid the projection leaves alone (a cell
-/// starting at or beyond `rowCnt`) is written as on main, and stays a `validate` finding.
+/// starting at or beyond `rowCnt`) is not refused by the #877 guards and stays a `validate`
+/// finding; commands that validate before publishing (fill) refuse it through that check.
 #[test]
 fn guard_leaves_a_grid_the_projection_does_not_change() {
     let scratch_dir = scratch("guard-stray");
@@ -842,6 +860,22 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         "no convert hint for a grid convert cannot fix: {stderr}"
     );
     assert!(result.status.success(), "{stderr}");
+    // Narrowed claim: commands that run `validate` before publishing (fill, the template
+    // reference gate) refuse such a grid through that check, with the rebuild advice only.
+    let out = dir.join("filled.hwpx");
+    let result = ahwp()
+        .arg("fill")
+        .arg(&stray)
+        .arg("-o")
+        .arg(&out)
+        .args(["--set", "unrelated=x", "--allow-partial"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !stderr.contains("ahwp convert") && !stderr.contains("입력의 표에"),
+        "fill gives no convert hint for a grid convert cannot fix: {stderr}"
+    );
 }
 
 /// #877 round 5 (A, B): an input that holds a covered row is refused even when the edit fills the
@@ -1047,4 +1081,129 @@ fn template_refuses_a_covered_row_reference_in_its_envelope() {
         );
         assert!(!out.exists());
     }
+}
+
+/// Requests that address a cell by row are refused before the address resolves: on the 2.7.0 gap
+/// table row 1 has no starting cell, so without the preflight they failed as a missing cell
+/// without the repair.
+#[test]
+fn row_addressed_requests_are_refused_before_the_address_resolves() {
+    let scratch_dir = scratch("guard-preflight");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let out = dir.join("cell.hwpx");
+    let args = os(&[&"edit", &gap, &"-o", &out, &"--set-cell", &"0:1:0=X"]);
+    assert_refused(&refs(&args), &out, "edit --set-cell on the covered row");
+    let data = dir.join("rows.json");
+    std::fs::write(&data, r#"{"tables":[{"table":0,"rows":[["X","Y"]]}]}"#).unwrap();
+    let out = dir.join("filled.hwpx");
+    let args = os(&[&"fill", &gap, &"-o", &out, &"--data", &data]);
+    assert_refused(
+        &refs(&args),
+        &out,
+        "fill with one data row at the default start_row",
+    );
+}
+
+/// A refusal leaves existing report and ledger files as they were (redact `--report`, split
+/// `--loss-report`).
+#[test]
+fn refusal_leaves_existing_reports_untouched() {
+    let scratch_dir = scratch("guard-reports");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "probe.person@example.com");
+    let before = b"previous report bytes".to_vec();
+
+    let report = dir.join("redact-report.json");
+    std::fs::write(&report, &before).unwrap();
+    let out = dir.join("red.hwpx");
+    let args = os(&[&"redact", &gap, &"-o", &out, &"--report", &report]);
+    assert_refused(&refs(&args), &out, "redact --report");
+    assert_eq!(
+        std::fs::read(&report).unwrap(),
+        before,
+        "redact leaves an existing report as it was"
+    );
+
+    let ledger = dir.join("loss.json");
+    std::fs::write(&ledger, &before).unwrap();
+    let parts = dir.join("parts");
+    let result = ahwp()
+        .arg("split")
+        .arg(&gap)
+        .arg("--out-dir")
+        .arg(&parts)
+        .arg("--loss-report")
+        .arg(&ledger)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("입력의 표에"),
+        "split refuses at the input: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&ledger).unwrap(),
+        before,
+        "split leaves an existing ledger as it was"
+    );
+    let published = std::fs::read_dir(&parts).map_or(0, |entries| entries.count());
+    assert_eq!(published, 0, "split publishes no fragment");
+}
+
+/// `paper anonymize --map` checks the original: deleting the mapped author paragraph that hosts
+/// the only covered-row table must not let the scrubbed copy publish over an existing file.
+#[test]
+fn paper_anonymize_map_checks_the_original_before_scrub() {
+    let scratch_dir = scratch("guard-paper-map");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "Hong Gildong");
+    let map = dir.join("map.json");
+    let inspect = ahwp()
+        .args(["paper", "inspect"])
+        .arg(&gap)
+        .arg("-o")
+        .arg(&map)
+        .output()
+        .unwrap();
+    assert!(
+        inspect.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+    // The table host is the second `바탕글` paragraph; the first carries the section definition
+    // and stays, so scrub deletes the host (and the table) and leaves an ordinary paragraph.
+    let normal = value["unmapped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|style| style["id"] == 0)
+        .cloned()
+        .unwrap();
+    value["unmapped"] = json!([]);
+    value["roles"] = json!({"author":{"style":normal,"confidence":"high","evidence":"reviewed"}});
+    std::fs::write(&map, serde_json::to_vec(&value).unwrap()).unwrap();
+    let out = dir.join("anon.hwpx");
+    let before = b"existing destination".to_vec();
+    std::fs::write(&out, &before).unwrap();
+    let result = ahwp()
+        .args(["paper", "anonymize"])
+        .arg(&gap)
+        .arg("--map")
+        .arg(&map)
+        .args(["--names", "Hong Gildong", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("입력의 표에"),
+        "paper anonymize --map refuses on the original: {stderr}"
+    );
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        before,
+        "the existing destination is left as it was"
+    );
 }

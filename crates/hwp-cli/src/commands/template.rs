@@ -182,7 +182,7 @@ fn execute_expanded(
         } => {
             require_hwpx_output(output)?;
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path)?;
+            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::ValidateOnly
             } else {
@@ -222,7 +222,7 @@ fn execute_expanded(
                 )));
             }
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path)?;
+            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::PlanOnly
             } else {
@@ -426,7 +426,15 @@ fn recheck_reference(path: &Path, base_dir: &Path, roots: &[PathBuf]) -> anyhow:
 /// #877: the shared input guard, inside the `template_spec` error envelope. A reference document
 /// with a table `ahwp convert` repairs is refused before anything is staged, in a normal run and a
 /// dry run alike, with content-free locations and the repair.
-fn refuse_covered_row_reference(reference: &Path) -> anyhow::Result<()> {
+fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Result<()> {
+    // #877 is HWPX-only: an `.hwp` destination keeps its previous gate outcome.
+    if !output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwpx"))
+    {
+        return Ok(());
+    }
     let Some(tables) = crate::commands::output::covered_row_input_locations(reference) else {
         return Ok(());
     };

@@ -59,12 +59,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   to the Hancom-native form once (the row dropped, the covering spans shortened), before anything
   is written, reported or verified. Every other command that writes `.hwpx` (`edit` in all modes,
   `redact`, `fill`, form bindings, `template`, `paper anonymize`, `merge`, `split`, MCP `hwp_edit`
-  and `hwp_redact`, from an `.hwp` or `.hwpx` input) refuses such an input before any work, with a
-  non-zero exit, the table and the repair (`ahwp convert in.hwpx -o repaired.hwpx`), and publishes
-  no output, report or receipt. When the operation itself leaves such a row (for example
+  and `hwp_redact`, from an `.hwp` or `.hwpx` input, password-protected inputs included) refuses
+  such an input before it resolves any cell address or changes anything, with a non-zero exit, the
+  table and the repair (`ahwp convert in.hwpx -o repaired.hwpx`, which renumbers the rows below the
+  dropped one, so re-read cell addresses and redo form discovery before retrying). It publishes no
+  output, receipt, `redact` report or `split` ledger and leaves existing ones as they were;
+  `edit --report` writes its refused-run report, as for any refused edit. When the operation itself leaves such a row (for example
   `edit --merge-cells`), the output is refused with the advice to change the merge or write `.hwp`.
   `ahwp validate` reports an HWPX table whose `rowCnt` is larger than the number of rows that own a
-  cell; it names the convert repair only when convert can repair that table.
+  cell; it names the convert repair only when convert can repair that table. A table convert cannot
+  repair (a cell at or beyond `rowCnt`, or inside captured `hp:container` XML) is not refused by
+  these checks, but commands that validate before publishing (`fill`) still refuse it.
   `.hwp` output keeps the row. Tables in which every row owns a cell keep their bytes.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when

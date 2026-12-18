@@ -1540,6 +1540,12 @@ fn execute_with_policy(
             legacy.edit_hint()
         );
     }
+    // #877: before any address is resolved, any report or receipt is prepared or the document
+    // changes (every mode: IR flags, --ops, form bindings, package-preserving replace, MCP).
+    crate::commands::output::refuse_covered_row_path(
+        input,
+        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx),
+    )?;
     if plan
         .typed_operations
         .iter()

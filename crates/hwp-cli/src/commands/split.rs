@@ -425,6 +425,13 @@ pub(crate) fn execute(
             String::new(),
         )
     };
+    // #877: on the unlocked document, before any range is selected or any ledger is written.
+    // Fragments take the source format (detected from the bytes, whatever the suffix).
+    crate::commands::output::refuse_covered_row_document(
+        &document,
+        source_format == crate::format::FileFormat::Hwpx,
+        None,
+    )?;
 
     // The range report is a second output of the same transaction, so it gets the same alias
     // guard the loss report does, before any work.
