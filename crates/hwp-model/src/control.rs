@@ -648,7 +648,7 @@ pub struct Table {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
-    /// LIST_HEADER 속성 비트 (hwp5 왕복 보존)
+    /// Raw LIST_HEADER attribute bits, preserved on HWP5 round trips.
     #[serde(default)]
     pub list_attr: u32,
     pub col: u16,
@@ -657,7 +657,7 @@ pub struct Cell {
     pub row_span: u16,
     pub width: HwpUnit,
     pub height: HwpUnit,
-    /// 셀 안쪽 여백 (왼/오른/위/아래, HWPUNIT)
+    /// Stored left, right, top and bottom margins. Use Table::cell_margins for layout.
     pub margins: [u16; 4],
     pub border_fill: BorderFillId,
     /// LIST_HEADER 페이로드 중 미해석 부분
@@ -720,29 +720,32 @@ impl Table {
 
     /// The margins `cell` actually has inside this table (HWPUNIT: left, right, top, bottom).
     ///
-    /// HWP5 stores `0xffff` in a cell's LIST_HEADER to mean "use the table default", and an
-    /// all-zero array is the older IR convention for an omitted cell margin. The sentinel stays
-    /// in the IR so an hwp5 -> hwp5 round trip is lossless; it is resolved only where a width
-    /// or position is computed, and this is the one place that rule lives (the renderer and
-    /// `insert_blocks` both call it).
+    /// A clear own-margin flag ignores even nonzero stored margins (#878). With the
+    /// flag set, only 0xffff inherits a side. Preserve the raw values for identity writes.
     pub fn cell_margins(&self, cell: &Cell) -> [u16; 4] {
-        let table_default = self.default_cell_margins();
-        let raw = if cell.margins.iter().all(|&v| v == 0) {
-            table_default
-        } else {
-            cell.margins
-        };
-        std::array::from_fn(|i| {
-            if raw[i] == u16::MAX {
-                table_default[i]
-            } else {
-                raw[i]
-            }
-        })
+        cell.resolved_margins(self.default_cell_margins())
     }
 }
 
 impl Cell {
+    /// HWP5 cell LIST_HEADER attribute bit 16, HWPX hp:tc@hasMargin (#878).
+    pub const OWN_MARGIN: u32 = 1 << 16;
+
+    pub fn has_own_margin(&self) -> bool {
+        self.list_attr & Self::OWN_MARGIN != 0
+    }
+
+    /// Apply the cell's margin policy to the table's resolved defaults.
+    pub fn resolved_margins(&self, defaults: [u16; 4]) -> [u16; 4] {
+        if !self.has_own_margin() {
+            return defaults;
+        }
+        std::array::from_fn(|i| match self.margins[i] {
+            u16::MAX => defaults[i],
+            value => value,
+        })
+    }
+
     /// Returns whether this is a header cell (`list_attr` bit 18).
     pub fn is_header(&self) -> bool {
         self.list_attr & (1 << 18) != 0
@@ -1319,7 +1322,11 @@ mod tests {
 
     fn margin_cell(margins: [u16; 4]) -> Cell {
         Cell {
-            list_attr: 0,
+            list_attr: if margins == [0; 4] {
+                0
+            } else {
+                Cell::OWN_MARGIN
+            },
             col: 0,
             row: 0,
             col_span: 1,
@@ -1333,12 +1340,18 @@ mod tests {
         }
     }
 
-    /// A cell states its own margin, inherits the table's for `0xffff`, and an all-zero array
-    /// means "omitted": the table's, or the Hangul default when the table states none.
+    /// An unflagged cell inherits all sides. A flagged cell can explicitly clear them
+    /// or inherit individual sides via 0xffff.
     #[test]
     fn cell_margins_resolve_cell_then_table_then_default() {
         let max = u16::MAX;
         let table = margin_table([700, 800, 900, 1000]);
+        let mut cell = margin_cell([1, 2, 3, 4]);
+        cell.list_attr = 0x20;
+        assert_eq!(table.cell_margins(&cell), table.inner_margins);
+        cell.list_attr |= Cell::OWN_MARGIN;
+        cell.margins = [0; 4];
+        assert_eq!(table.cell_margins(&cell), [0; 4]);
         assert_eq!(table.cell_margins(&margin_cell([1, 2, 3, 4])), [1, 2, 3, 4]);
         assert_eq!(
             table.cell_margins(&margin_cell([max, 0, max, max])),

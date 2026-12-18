@@ -1,0 +1,67 @@
+version: "1.0"
+styles:
+  center: {align: center}
+  amount: {align: right}
+sections:
+  - blocks:
+      - type: paragraph
+        runs: [{type: text, text: 구매 요청서}]
+      - type: table
+        align: right
+        columns: [{width_mm: 32}, {width_mm: 32}, {width_mm: 32}]
+        cell_defaults: {padding_mm: 1, vertical_align: middle}
+        rows:
+          - height_mm: 9
+            cell_defaults: {fill: "#DAE9F4"}
+            cells:
+              - blocks: [{type: paragraph, style: center, runs: [{type: text, text: 담당}]}]
+              - blocks: [{type: paragraph, style: center, runs: [{type: text, text: 검토}]}]
+              - blocks: [{type: paragraph, style: center, runs: [{type: text, text: 승인}]}]
+          - height_mm: 15
+            cells: [{}, {}, {}]
+      - type: table
+        columns: [{width_mm: 35}, {width_mm: 125}]
+        rows:
+          - height_mm: 10
+            cells:
+              - fill: "#EEF3F7"
+                blocks: [{type: paragraph, runs: [{type: text, text: 신청일}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: "2026-12-18"}]}]
+          - height_mm: 10
+            cells:
+              - fill: "#EEF3F7"
+                blocks: [{type: paragraph, runs: [{type: text, text: 재고 수량}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: "0"}]}]
+      - type: table
+        columns: [{width_mm: 55}, {width_mm: 25}, {width_mm: 40}, {width_mm: 40}]
+        cell_defaults: {padding_mm: [2, 2, 1, 1], vertical_align: middle}
+        rows:
+          - height_mm: 12
+            header: true
+            cell_defaults:
+              fill: "#D2EDE4"
+              borders:
+                bottom: {style: solid, width_mm: 0.5, color: "#126B58"}
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 품목}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 수량}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 단가}]}]
+              - blocks: [{type: paragraph, runs: [{type: text, text: 금액}]}]
+          - height_mm: 10
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 실습 교재}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "12"}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "18,000"}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "216,000"}]}]
+          - height_mm: 10
+            cells:
+              - blocks: [{type: paragraph, runs: [{type: text, text: 필기구}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "12"}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "3,000"}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "36,000"}]}]
+          - height_mm: 10
+            cell_defaults: {fill: "#EDF7F3"}
+            cells:
+              - col_span: 3
+                blocks: [{type: paragraph, runs: [{type: text, text: 합계}]}]
+              - blocks: [{type: paragraph, style: amount, runs: [{type: text, text: "252,000"}]}]
