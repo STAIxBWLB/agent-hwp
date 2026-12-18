@@ -695,7 +695,8 @@ an `.hwp` or `.hwpx` input that holds such a table, and names the repair `ahwp c
 repaired.hwpx` (which renumbers the rows below, so cell addresses and form discovery must be redone
 on the repaired file). The one predicate (`output::refuse_covered_row_document`) runs on the
 loaded, unlocked source right after each command loads it, before any address resolves, any report
-or ledger is written or `paper anonymize` scrubs; `StagedOutput::new` repeats it as a backstop. So
+or ledger is written or `paper anonymize` scrubs, keyed on the format the command's writer uses
+(detected from the input bytes where the output follows the input), not the output suffix. So
 no command reports, verifies or certifies a table shape other than the one it writes. A second check in `StagedOutput::sync_file` refuses a
 staged output in which the operation itself left such a row (for example a cell merge), with the
 advice to change the merge or write `.hwp`. The `.hwp` writer keeps the row (Hancom opens it).
