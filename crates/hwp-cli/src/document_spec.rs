@@ -3964,9 +3964,9 @@ fn find_or_push_para_shape(
     Ok(hwp_model::ParaShapeId(id))
 }
 
-/// Catalogues `stops` as one TAB_DEF and returns its id. The semantic table and the raw HWP5
-/// payload are appended together: the hwpx writer reads `tab_stops`, while the hwp5 writer
-/// re-serializes `tab_defs` bytes, so one id has to name the same definition in both.
+/// Catalogues `stops` as one TAB_DEF and returns its id. Only the semantic table is appended:
+/// the hwpx writer reads `tab_stops`, and the hwp5 writer generates the record for an id that
+/// has no raw payload (`hwp5::write::tab_defs_for_write`), so no native bytes are minted here.
 fn push_tab_def(
     header: &mut hwp_model::DocHeader,
     stops: &[TabStopSpec],
@@ -3981,9 +3981,6 @@ fn push_tab_def(
     while header.tab_stops.len() < usize::from(id) {
         header.tab_stops.push(hwp_model::TabDef::default());
     }
-    while header.tab_defs.len() < usize::from(id) {
-        header.tab_defs.push(hwp_model::RawEntry::default());
-    }
     let mut items: Vec<hwp_model::TabItem> = stops
         .iter()
         .map(|stop| hwp_model::TabItem {
@@ -3993,35 +3990,14 @@ fn push_tab_def(
         })
         .collect();
     items.sort_by_key(|item| item.pos);
-    let count = u16::try_from(items.len()).map_err(|_| ComposeError::Compile {
-        path: format!("$.styles.{style}.tab_stops"),
-        message: "a tab definition holds at most 65535 stops".to_string(),
-    })?;
-    header.tab_stops.push(hwp_model::TabDef {
-        attr: 0,
-        items: items.clone(),
-    });
-    header.tab_defs.push(hwp_model::RawEntry {
-        data: encode_tab_def(0, count, &items),
-        ..hwp_model::RawEntry::default()
-    });
-    Ok(id)
-}
-
-/// TAB_DEF(§4.2.7) payload: header `[attr u32, count u16, reserved u16]`, then 8 bytes per item
-/// `[position i32 HWPUNIT, kind u8, fill u8, reserved u16]`.
-fn encode_tab_def(attr: u32, count: u16, items: &[hwp_model::TabItem]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(8 + items.len() * 8);
-    data.extend_from_slice(&attr.to_le_bytes());
-    data.extend_from_slice(&count.to_le_bytes());
-    data.extend_from_slice(&0u16.to_le_bytes());
-    for item in items {
-        data.extend_from_slice(&item.pos.to_le_bytes());
-        data.push(item.kind);
-        data.push(item.fill);
-        data.extend_from_slice(&0u16.to_le_bytes());
+    if items.len() > usize::from(u16::MAX) {
+        return Err(ComposeError::Compile {
+            path: format!("$.styles.{style}.tab_stops"),
+            message: "a tab definition holds at most 65535 stops".to_string(),
+        });
     }
-    data
+    header.tab_stops.push(hwp_model::TabDef { attr: 0, items });
+    Ok(id)
 }
 
 fn tab_align_code(align: TabAlign) -> u8 {
