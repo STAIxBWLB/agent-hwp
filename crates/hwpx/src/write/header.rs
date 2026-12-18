@@ -16,7 +16,7 @@ const LANG_NAMES: [&str; LANG_COUNT] = [
     "HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER",
 ];
 
-/// Shared line names. Only the four borderFill edges override codes 2 and 3 (#892).
+/// Shared line names. Border edges and tab leaders have a separate measured pairing.
 pub(crate) fn line_type_name(code: u8) -> &'static str {
     match code {
         0 => "NONE",
@@ -152,8 +152,8 @@ fn write_fontfaces(out: &mut String, header: &DocHeader) {
     out.push_str("</hh:fontfaces>");
 }
 
-/// Inverse of border_fill_line_code for the four measured edge elements (#892).
-fn border_fill_line_name(code: u8) -> &'static str {
+/// Inverse of edge_and_leader_code for border edges (#892) and tab leaders (#896).
+fn edge_and_leader_name(code: u8) -> &'static str {
     match code {
         2 => "DOT",
         3 => "DASH",
@@ -217,7 +217,7 @@ fn write_border_fills(out: &mut String, header: &DocHeader, report: &mut WriteRe
             .iter()
             .zip(&bf.sides)
         {
-            write_border_line(out, el, line, border_fill_line_name);
+            write_border_line(out, el, line, edge_and_leader_name);
         }
         write_border_line(out, "diagonal", &bf.diagonal, line_type_name);
         if let Some(g) = &bf.gradient
@@ -410,16 +410,9 @@ fn tab_kind_name(kind: u8) -> &'static str {
     }
 }
 
-/// Keep the existing tab leader mapping separate from borderFill edges.
-/// The measured tab mappings and the remaining corrections are tracked in #896.
+/// Preserve the legacy DASH fallback outside the twelve measured leaders (#896).
 fn tab_leader_name(fill: u8) -> &'static str {
-    match fill {
-        0 => "NONE",
-        1 => "SOLID",
-        3 => "DOT",
-        // Code 2 and the legacy fallback both emit DASH.
-        _ => "DASH",
-    }
+    edge_and_leader_name(super::section::tab_leader_attr(fill))
 }
 
 fn write_tab_properties(out: &mut String, header: &DocHeader) {

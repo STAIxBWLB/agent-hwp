@@ -250,7 +250,11 @@ pub fn merge_documents(inputs: &[Document]) -> Result<MergeOutcome, String> {
         let input_index = i + 1;
         let sections_before = target.sections.len();
 
-        let dropped_bin_data = if palette_compatible(&target.header, &input.header) {
+        // The palette signature checks only the tab count. Sharing ids also requires
+        // identical stops, otherwise the second input silently adopts the first's tabs.
+        let dropped_bin_data = if palette_compatible(&target.header, &input.header)
+            && target.header.tab_stops == input.header.tab_stops
+        {
             graft_palette_compatible(&mut target, input, &missing_bin_name, &unresolved_primary)
                 .map_err(|e| name_short_picture_input(e, input_index + 1))?
         } else {
@@ -937,6 +941,35 @@ struct HeaderOffsets {
     bin_rename: HashMap<String, String>,
 }
 
+/// A paragraph can reference an implicit empty tab slot even when an HWPX file
+/// omits tabPr. Reserve those ids before appending another document's stops (#896).
+fn tab_slot_count(header: &hwp_model::DocHeader) -> usize {
+    let referenced = header
+        .para_shapes
+        .iter()
+        .map(|shape| usize::from(shape.tab_def_id) + 1)
+        .max()
+        .unwrap_or(0);
+    referenced
+        .max(header.tab_defs.len())
+        .max(header.tab_stops.len())
+}
+
+/// A modeled slot before a later native record must keep its id. An empty
+/// RawEntry is itself a possible native TAB_DEF, so mark the gap with a child
+/// whose tag is outside HWP5's ten-bit tag space. This marker exists only in
+/// memory and is consumed by hwp5::write::tab_defs_for_write (#896).
+fn modeled_tab_slot() -> hwp_model::RawEntry {
+    hwp_model::RawEntry {
+        data: Vec::new(),
+        children: vec![hwp_model::OpaqueRecord {
+            tag: u16::MAX,
+            data: Vec::new(),
+            children: Vec::new(),
+        }],
+    }
+}
+
 /// Grafts `input`'s header onto `target` with the general (non-palette-fast-path)
 /// offset shift: every DocHeader-referencing id `input` carries is shifted by
 /// that collection's offset, with no shared-base assumption (unlike tier 1's
@@ -960,7 +993,7 @@ fn graft_header_general(
     let para_shape = u16_len(target.header.para_shapes.len())?;
     let style = u16_len(target.header.styles.len())?;
     let border_fill = u16_len(target.header.border_fills.len())?;
-    let tab_def = u16_len(target.header.tab_defs.len())?;
+    let tab_def = u16_len(tab_slot_count(&target.header))?;
     let numbering = u16_len(target.header.numbering_levels.len())?;
     let bullet = u16_len(target.header.bullet_chars.len())?;
     let mut face = [0u16; LANG_COUNT];
@@ -987,19 +1020,27 @@ fn graft_header_general(
         .header
         .border_fills
         .extend(input.header.border_fills.iter().cloned());
-    target
-        .header
-        .tab_defs
-        .extend(input.header.tab_defs.iter().cloned());
-    target
-        .header
-        .tab_stops
-        .extend(input.header.tab_stops.iter().cloned());
+    // HWPX supplies only modeled tabs. Keep the two id spaces aligned even when
+    // native records follow an HWPX input. Mark only the newly inserted gaps.
+    let h = &mut target.header;
+    if !input.header.tab_defs.is_empty() {
+        h.tab_defs
+            .resize_with(usize::from(tab_def), modeled_tab_slot);
+        h.tab_defs.extend(input.header.tab_defs.iter().cloned());
+    }
+    h.tab_stops
+        .resize_with(usize::from(tab_def), Default::default);
+    h.tab_stops.extend(input.header.tab_stops.iter().cloned());
+    // Materialize implicit slots on the incoming side too. Otherwise the HWPX
+    // writer clamps the final input's reference to the preceding custom stop.
+    h.tab_stops.resize_with(
+        usize::from(tab_def) + tab_slot_count(&input.header),
+        Default::default,
+    );
     // A raw NUMBERING/BULLET record stands for the modeled entry at its index, and the HWP5
     // writer synthesizes records past the raw ones (#377). Append the input's raw records only
     // while both sides are aligned; otherwise they would land on another input's definitions,
     // and the input's definitions get synthesized records like an HWPX input's do.
-    let h = &mut target.header;
     if h.numberings.len() == h.numbering_levels.len()
         && input.header.numberings.len() == input.header.numbering_levels.len()
     {
@@ -1171,7 +1212,7 @@ const PAGE_BORDER_FILL_TAG: u16 = 0x0010 + 59;
 /// border-fill offset so they resolve against the merged header instead of
 /// the primary's border-fill table (#171). Covers both representations: the
 /// hwp5 raw records (`page_border_fills_raw`, plus their parallel `extras`
-/// copies — the hwp5 re-serialization 정본) and the hwpx
+/// copies — the authoritative copies for HWP5 reserialization) and the hwpx
 /// `<hp:pageBorderFill>` raw-XML passthrough in `secpr_raw_children`.
 /// Returns the number of non-numeric `borderFillIDRef` attributes that
 /// could not be shifted (#180).

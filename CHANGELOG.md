@@ -68,6 +68,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses. A table whose own width fits the column, the tables nested in it and the template's own
   tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
+- Tab stops keep their positions, alignment and all twelve leader styles when converting
+  between HWP and HWPX (#896). HWP previews used to place stops twice as far from the
+  margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
+  and `DASH` draws dots. Merged paragraphs keep their tab definitions, and `paper build`
+  writes the right tab for equation numbers in the native HWP position unit.
+  `edit --verify` accepts HWPX inputs that omit the tab table when saving as HWP.
 - Dashed and dotted table borders now keep their appearance when composing, converting
   or rendering HWPX files (#892). For the four edges of `hh:borderFill`, Hangul draws
   `DOT` as dashes and `DASH` as dots. Earlier versions wrote the two names in reverse.
