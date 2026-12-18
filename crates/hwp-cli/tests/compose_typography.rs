@@ -387,6 +387,115 @@ fn style_typography_reads_back_from_both_formats() {
 }
 
 #[test]
+fn based_on_inherits_typography_and_an_empty_array_clears_the_stops() {
+    let dir = workspace("inherit");
+    let spec = spec_with(
+        json!({
+            "Ledger": {
+                "char_width_percent": 80,
+                "letter_spacing_percent": -4,
+                "indent_first_line_mm": -8,
+                "tab_stops": [{"position_mm": 30, "align": "right", "leader": "dot"}]
+            },
+            // Names none of the typography fields: every one comes through `based_on`.
+            "LedgerInherit": {"based_on": "Ledger"},
+            // Overrides width and spacing, keeps the indent, and drops the inherited stops.
+            "LedgerCleared": {
+                "based_on": "Ledger",
+                "char_width_percent": 120,
+                "letter_spacing_percent": 6,
+                "tab_stops": []
+            }
+        }),
+        vec![
+            paragraph("Ledger", vec![text("a")]),
+            paragraph("LedgerInherit", vec![text("b")]),
+            paragraph("LedgerCleared", vec![text("c")]),
+        ],
+    );
+
+    let indent = mm_to_hwp(-8.0) * 2;
+    let stop = mm_to_hwp(30.0);
+    for file in ["inherit.hwpx", "inherit.hwp"] {
+        let doc = compose(&dir, &spec, file);
+        let (ledger_char, ledger_para) = style_ids(&doc, "Ledger");
+        let (inherit_char, inherit_para) = style_ids(&doc, "LedgerInherit");
+        let (cleared_char, cleared_para) = style_ids(&doc, "LedgerCleared");
+
+        // A style that only names `based_on` reads back exactly like its base.
+        assert_eq!(
+            char_shape(&doc, inherit_char)["ratios"],
+            json!([80, 80, 80, 80, 80, 80, 80]),
+            "{file}: char_width_percent did not inherit"
+        );
+        assert_eq!(
+            char_shape(&doc, inherit_char)["spacings"],
+            json!([-4, -4, -4, -4, -4, -4, -4]),
+            "{file}: letter_spacing_percent did not inherit"
+        );
+        assert_eq!(
+            para_shape(&doc, inherit_para)["indent"],
+            json!(indent),
+            "{file}: indent_first_line_mm did not inherit"
+        );
+        let inherited_tab = para_shape(&doc, inherit_para)["tab_def_id"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            doc["header"]["tab_stops"][inherited_tab as usize]["items"],
+            json!([{"pos": stop, "kind": 1, "fill": 3}]),
+            "{file}: tab_stops did not inherit"
+        );
+
+        // Own values override the base, the unnamed field still inherits.
+        assert_eq!(
+            char_shape(&doc, cleared_char)["ratios"],
+            json!([120, 120, 120, 120, 120, 120, 120]),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, cleared_char)["spacings"],
+            json!([6, 6, 6, 6, 6, 6, 6]),
+            "{file}"
+        );
+        assert_eq!(
+            para_shape(&doc, cleared_para)["indent"],
+            json!(indent),
+            "{file}: the indent is still inherited"
+        );
+
+        // The documented empty array clears the stops instead of inheriting them.
+        let cleared_tab = para_shape(&doc, cleared_para)["tab_def_id"]
+            .as_u64()
+            .unwrap();
+        assert_ne!(
+            cleared_tab, inherited_tab,
+            "{file}: the cleared style must not point at the base's stops"
+        );
+        assert_eq!(
+            doc["header"]["tab_stops"][cleared_tab as usize]["items"],
+            json!([]),
+            "{file}: an empty array must clear the inherited stop"
+        );
+        assert_eq!(
+            para_shape(&doc, ledger_para)["tab_def_id"],
+            json!(inherited_tab),
+            "{file}: the base itself keeps its stop"
+        );
+        assert_eq!(
+            para_shape(&doc, ledger_para)["indent"],
+            json!(indent),
+            "{file}: the base keeps its indent"
+        );
+        assert_eq!(
+            char_shape(&doc, ledger_char)["ratios"],
+            json!([80, 80, 80, 80, 80, 80, 80]),
+            "{file}: the base keeps its width"
+        );
+    }
+}
+
+#[test]
 fn run_level_width_and_spacing_get_their_own_shape() {
     let dir = workspace("runs");
     let spec = spec_with(
