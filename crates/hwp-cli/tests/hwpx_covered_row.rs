@@ -777,3 +777,32 @@ fn after_convert_edit_and_redact_verify_and_report_the_written_table() {
         "reported row {row} col {col} must address the masked cell, found {text:?}"
     );
 }
+
+/// The guard refuses exactly what `convert` repairs: a grid the projection leaves alone (a cell
+/// starting at or beyond `rowCnt`) is written as on main, and stays a `validate` finding.
+#[test]
+fn guard_leaves_a_grid_the_projection_does_not_change() {
+    let scratch_dir = scratch("guard-stray");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, TWO_ROWS_ONE_COL, "fresh.hwpx");
+    let stray = dir.join("stray.hwpx");
+    rewrite_section(&fresh, &stray, |xml| {
+        xml.replace("rowAddr=\"1\"", "rowAddr=\"5\"")
+    });
+    assert!(!validate(&stray).0, "validate reports the stray cell");
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&stray)
+        .arg("-o")
+        .arg(&out)
+        .args(["--set-meta", "title=probe"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !stderr.contains("ahwp convert"),
+        "no convert hint for a grid convert cannot fix: {stderr}"
+    );
+    assert!(result.status.success(), "{stderr}");
+}

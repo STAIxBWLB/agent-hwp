@@ -192,8 +192,12 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
 
 /// Every table of `doc` whose `rowCnt` is larger than the number of rows in which a cell starts,
 /// as "구역 S 문단 P 표: rowCnt R이 셀이 시작하는 행 수 O보다 큽니다". Walks nested tables, captions and
-/// object paragraph lists. With `include_verbatim` false, a Generic whose captured XML the writer
-/// copies as is (`hp:container` and the like) is skipped: its bytes are not the writer's.
+/// object paragraph lists. `validate` passes `include_verbatim` true and reports every such table.
+/// The output guard passes false: a Generic whose captured XML the writer copies as is
+/// (`hp:container` and the like) is skipped, and a table is listed only when
+/// `hwpx::write::covered_rows::projects` holds for it, so the guard refuses exactly what
+/// `ahwp convert` repairs (a grid with no cells or a cell at or beyond `rowCnt` stays a `validate`
+/// finding only).
 pub(crate) fn covered_row_tables(doc: &hwp_model::Document, include_verbatim: bool) -> Vec<String> {
     use hwp_model::{Control, Paragraph};
 
@@ -209,7 +213,12 @@ pub(crate) fn covered_row_tables(doc: &hwp_model::Document, include_verbatim: bo
                             }
                         }
                         let owned = starts.iter().filter(|&&s| s).count();
-                        if owned < usize::from(table.rows) {
+                        let listed = if verbatim {
+                            owned < usize::from(table.rows)
+                        } else {
+                            hwpx::write::covered_rows::projects(table)
+                        };
+                        if listed {
                             out.push(format!(
                                 "구역 {section} 문단 {index} 표: rowCnt {}이 셀이 시작하는 행 수 {owned}보다 큽니다",
                                 table.rows

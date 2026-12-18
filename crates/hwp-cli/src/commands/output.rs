@@ -763,7 +763,8 @@ fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> 
     if !is_hwpx {
         return Ok(());
     }
-    // An unreadable package is the verifier's finding, not this guard's.
+    // An unreadable package is the verifier's finding, not this guard's: a read failure passes,
+    // so the guard never turns a file that publishes on main into a refusal.
     let Ok(read) = hwpx::read_structure(staged) else {
         return Ok(());
     };
