@@ -434,8 +434,12 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 |---|---|---|---|
 | 도형 선종류(lineShape `style`) | SOLID=0, DASH=1, DOT=2, DASH_DOT=3, DASH_DOT_DOT=4, LONG_DASH=5 | `line_style_code` :1195 | `line_style_name` :594 |
 | 화살촉(head/tailStyle) | NORMAL/NONE/""=0, 그 외=1 | `arrow_code` :1207 | `arrow_name` :604 |
-| 테두리선(borderFill `type`) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` `header.rs:17` | `line_type_name` `write/header.rs:16` |
+| `hh:borderFill` 네 변의 `type` | NONE=0, SOLID=1, DOT=2, DASH=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `border_fill_line_code` | `border_fill_line_name` |
 | 테두리 굵기 | 16단계 mm 테이블(0.1…5.0mm)의 최근접 인덱스 | `width_index` `header.rs:36` | `width_mm_attr` `write/header.rs:34` |
+
+한글에서 양방향으로 저장한 파일을 대조하면 네 변에서 `DOT`는 파선(2), `DASH`는 점선(3)이다.
+대각선과 다른 선 속성은 기존 매핑을 유지한다. [호환 규칙 07](07-hangul-compat-rules.ko.md)의
+#892에 측정 결과와 파일 해시를 기록했다.
 
 ### 문자·문단 (header)
 

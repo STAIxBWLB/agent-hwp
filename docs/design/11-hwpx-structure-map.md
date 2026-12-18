@@ -449,8 +449,12 @@ function (code → OWPML string). Evidence is the corresponding function in `rea
 |---|---|---|---|
 | shape line style (lineShape `style`) | SOLID=0, DASH=1, DOT=2, DASH_DOT=3, DASH_DOT_DOT=4, LONG_DASH=5 | `line_style_code` :1195 | `line_style_name` :594 |
 | arrowheads (head/tailStyle) | NORMAL/NONE/"" = 0, otherwise 1 | `arrow_code` :1207 | `arrow_name` :604 |
-| border line (borderFill `type`) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` `header.rs:17` | `line_type_name` `write/header.rs:16` |
+| `type` on the four `hh:borderFill` edges | NONE=0, SOLID=1, DOT=2, DASH=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `border_fill_line_code` | `border_fill_line_name` |
 | border thickness | the nearest index in a 16-step mm table (0.1 to 5.0mm) | `width_index` `header.rs:36` | `width_mm_attr` `write/header.rs:34` |
+
+In Hangul Save As pairs, `DOT` draws dashes (2) and `DASH` draws dots (3) on the four edges.
+Diagonals and other line properties retain their existing mappings. See #892 in
+[compatibility rules 07](07-hangul-compat-rules.md) for the measurements and file hashes.
 
 ### Characters and paragraphs (header)
 
