@@ -76,6 +76,7 @@
         "spacing_after_pt": { "$ref": "#/$defs/nonNegativeDimension" },
         "line_height_percent": { "type": "integer", "minimum": 50, "maximum": 1000 },
         "keep_with_next": { "type": "boolean" },
+        "keep_lines": { "type": "boolean" },
         "char_width_percent": { "type": "integer", "minimum": 50, "maximum": 200 },
         "letter_spacing_percent": { "type": "integer", "minimum": -50, "maximum": 50 },
         "indent_first_line_mm": { "type": "number", "minimum": -1000, "maximum": 1000 },
@@ -198,6 +199,7 @@
           }
         },
         "keep_with_next": { "type": "boolean" },
+        "keep_lines": { "type": "boolean" },
         "runs": {
           "type": "array",
           "minItems": 1,
@@ -319,6 +321,8 @@
       "required": ["type", "columns", "rows"],
       "properties": {
         "type": { "const": "table" },
+        "placement": { "enum": ["inline", "floating"], "description": "Overrides the document default. Omitted without a default means inline." },
+        "keep_with_next": { "type": "boolean", "description": "Keep this inline table with the next paragraph." },
         "cell_defaults": { "$ref": "#/$defs/cellDefaults" },
         "align": { "enum": ["left", "center", "right"] },
         "outer_margin_mm": { "$ref": "#/$defs/tableMargins" },

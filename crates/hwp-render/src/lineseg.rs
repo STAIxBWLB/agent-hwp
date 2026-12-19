@@ -66,12 +66,11 @@ pub(crate) fn body_box(page: &hwp_model::PageDef, paper_height_hu: i32) -> BodyB
 }
 
 /// Synthesize line layout for the whole authored document, including body and table-cell paragraphs.
-/// Native HWP5 sources keep the base cursor path, so native edits do not mix
-/// cacheless fragment anchors/page-start flags with restored genuine caches. The base path
+/// Native HWP5 sources without keep constraints retain their base cursor path. The base path
 /// still restarts its cursor at an explicit page break, as genuine caches do.
 /// To match Hangul's line breaks, store must have HCR Batang loaded.
 ///
-/// A floating-table section reads its anchors from the prepass. If that pass did not finish
+/// Floating tables and kept groups read their anchors from the prepass. If that pass did not finish
 /// (a page or display-item budget stop, or a paragraph it never visited), the section is laid
 /// out by the base cursor path instead and reports `anchor_prepass_incomplete`: default zero
 /// anchors are never published as measured positions (#426).
@@ -595,25 +594,24 @@ fn synthesize_linesegs_inner(
         ListCaches::Recompute
     };
     let use_fragment_flow = doc.meta.source_format != "hwp5";
-    let floating_sections: Vec<bool> = doc
+    // The cache must start each kept group in the region chosen by layout.
+    // Existing native records still go through the unchanged-cache checks below.
+    let flow_sections: Vec<bool> = doc
         .sections
         .iter()
         .map(|section| {
-            section
-                .paragraphs
-                .iter()
-                .flat_map(|p| &p.controls)
-                .any(|c| {
-                    matches!(c,
-            Control::Table(t) if t.placement.as_ref().is_some_and(|p| !p.treat_as_char))
+            if crate::layout::section_has_keeps(doc, section) {
+                return true;
+            }
+            use_fragment_flow
+                && section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| {
+                    matches!(c, Control::Table(t) if t.placement.as_ref().is_some_and(|p| !p.treat_as_char))
                 })
         })
         .collect();
-    // Floating-table sections reuse the renderer's legal row/cell fragment flow.
-    // Other sections keep their measured Hancom inline-table advance.
-    let flow_anchors = if use_fragment_flow && floating_sections.iter().any(|floating| *floating) {
+    let flow_anchors = if flow_sections.iter().any(|&needs_flow| needs_flow) {
         for (si, section) in doc.sections.iter_mut().enumerate() {
-            if !floating_sections[si] {
+            if !flow_sections[si] {
                 continue;
             }
             let width = section
@@ -641,13 +639,13 @@ fn synthesize_linesegs_inner(
     } else {
         None
     };
-    for (si, floating) in floating_sections.iter().copied().enumerate() {
+    for (si, needs_flow) in flow_sections.iter().copied().enumerate() {
         // An incomplete prepass must not publish its default entries as measured anchors:
         // that section keeps the base cursor path and reports the fallback once.
         let section_anchors = flow_anchors
             .as_ref()
-            .filter(|prepass| floating && prepass.section_complete(si));
-        if floating && flow_anchors.is_some() && section_anchors.is_none() {
+            .filter(|prepass| needs_flow && prepass.section_complete(si));
+        if needs_flow && flow_anchors.is_some() && section_anchors.is_none() {
             warnings.push(
                 crate::issues::RenderIssueCode::AnchorPrepassIncomplete,
                 format!("section={si}"),
@@ -772,7 +770,7 @@ fn synthesize_linesegs_inner(
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {
                 v_pos = v_pos.saturating_add(sp_top);
             }
-            // Floating-table measurement already populated nested caches.
+            // The body-anchor prepass already populated nested caches.
             if section_anchors.is_none() {
                 fill_nested(
                     &mut doc.sections[si].paragraphs[pi],

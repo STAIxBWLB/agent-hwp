@@ -287,6 +287,28 @@ pub fn set_para_align_at(doc: &mut Document, path: &SegmentPath, align: u8) -> b
     applied
 }
 
+/// Apply only the supplied paragraph-shape flags (rule J2). Shared by editing and composition.
+pub fn apply_keep_flags(
+    shape: &mut ParaShape,
+    keep_with_next: Option<bool>,
+    keep_lines: Option<bool>,
+    break_before_shape: Option<bool>,
+) {
+    for (bit, value) in [
+        (17, keep_with_next),
+        (18, keep_lines),
+        (19, break_before_shape),
+    ] {
+        if let Some(on) = value {
+            if on {
+                shape.attr1 |= 1 << bit;
+            } else {
+                shape.attr1 &= !(1 << bit);
+            }
+        }
+    }
+}
+
 /// Set supplied paragraph-shape flags, verified in Hangul 12.30.0 (#540 G4, rule J2).
 /// Uses the same body/nested paragraph address scope as `set_para_align_at` and never
 /// changes the paragraph header's independent `break_type`. Unspecified bits stay intact.
@@ -305,19 +327,7 @@ pub fn set_keep_together_at(
             .cloned()
             .unwrap_or_default();
         let prior = shape.attr1;
-        for (bit, value) in [
-            (17, keep_with_next),
-            (18, keep_lines),
-            (19, break_before_shape),
-        ] {
-            if let Some(on) = value {
-                if on {
-                    shape.attr1 |= 1 << bit;
-                } else {
-                    shape.attr1 &= !(1 << bit);
-                }
-            }
-        }
+        apply_keep_flags(&mut shape, keep_with_next, keep_lines, break_before_shape);
         if shape.attr1 == prior {
             false
         } else {

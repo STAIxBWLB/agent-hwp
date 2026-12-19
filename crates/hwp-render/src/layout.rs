@@ -1373,6 +1373,189 @@ fn holds_unsized_inline_equation(control: &Control) -> bool {
     })
 }
 
+fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
+    doc.header
+        .para_shapes
+        .get(usize::from(para.para_shape.0))
+        .map_or((false, false), |shape| {
+            (shape.keep_with_next(), shape.keep_lines())
+        })
+}
+
+pub(crate) fn section_has_keeps(doc: &Document, section: &Section) -> bool {
+    section
+        .paragraphs
+        .iter()
+        .any(|p| keep_flags(doc, p) != (false, false))
+}
+
+/// Avoid loading fonts or making a second layout pass for ordinary documents.
+pub fn has_body_keeps(doc: &Document) -> bool {
+    doc.sections.iter().any(|s| section_has_keeps(doc, s))
+}
+
+/// Height needed before committing a group to a region. A floating grid only
+/// reserves its first legal band (including its repeated header). An ordinary
+/// trailing paragraph may continue after its first line unless protected.
+fn kept_extent(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &PageList,
+    para: &Paragraph,
+    width: f32,
+    whole: bool,
+) -> f32 {
+    let geom = para_geometry(doc, para);
+    if let Some(t) = para.controls.iter().find_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    }) {
+        let (cols, heights, stored, _) = table_grid(t, width);
+        let (rows, _, _) = measure_table_rows(
+            doc,
+            store,
+            page,
+            t,
+            &cols,
+            &stored,
+            heights,
+            false,
+            &[],
+            &[],
+            None,
+        );
+        let total: f32 = rows.iter().sum();
+        let caption = t.caption.as_ref().map_or(0.0, |c| {
+            measure_caption_height(doc, store, page, c, cols.iter().sum(), None).0
+        });
+        let height = if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
+            let line = if whole {
+                advance
+            } else {
+                crate::lineseg::inline_table_line_height(para).unwrap_or(advance)
+            };
+            total.max(line as f32 / 100.0)
+        } else if t.page_break_policy() == hwp_model::TablePageBreak::None
+            && total + caption <= page.height_pt
+        {
+            total
+        } else {
+            let (headers, legal) = table_bands(t, rows.len(), cols.len());
+            let end = legal
+                .iter()
+                .enumerate()
+                .skip(headers + 1)
+                .find_map(|(index, &ok)| ok.then_some(index))
+                .unwrap_or(rows.len());
+            rows[..end].iter().sum()
+        };
+        return geom.spacing_top + height + caption;
+    }
+    let (_, lines, size) = measured_wrap(
+        store,
+        doc,
+        para,
+        width,
+        crate::shape::wraps_at_hangul_words(doc, para),
+    );
+    let line = if whole { lines.last() } else { lines.first() };
+    geom.spacing_top
+        + line.map_or_else(
+            || crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0,
+            |l| l.baseline + l.descent(size),
+        )
+}
+
+// Each paragraph is visited at most once. Stop at a hard boundary, even if
+// the previous paragraph would normally bind to its successor.
+fn keep_groups(
+    doc: &Document,
+    section: &Section,
+    store: &mut FontStore,
+    width: f32,
+    height: f32,
+) -> Vec<(usize, f32)> {
+    let paras = &section.paragraphs;
+    let page = PageList {
+        width_pt: width,
+        height_pt: height,
+        items: Vec::new(),
+    };
+    let mut groups = Vec::new();
+    let mut start = 0;
+    while start < paras.len() {
+        let p = &paras[start];
+        if !p.line_segs.is_empty() || keep_flags(doc, p) == (false, false) {
+            start += 1;
+            continue;
+        }
+        let mut index = start;
+        let mut needed = 0.0;
+        loop {
+            let current = &paras[index];
+            let (bind, protect) = keep_flags(doc, current);
+            let continues = bind
+                && paras.get(index + 1).is_some_and(|next| {
+                    next.header.break_type & 0x0c == 0
+                        && next.line_segs.is_empty()
+                        && !doc
+                            .header
+                            .para_shapes
+                            .get(next.para_shape.0 as usize)
+                            .is_some_and(|s| s.page_break_before())
+                });
+            if index > start || continues || protect {
+                needed += kept_extent(doc, store, &page, current, width, continues || protect);
+            }
+            index += 1;
+            if !continues {
+                break;
+            }
+            needed += para_geometry(doc, current).spacing_bottom;
+        }
+        if needed > 0.0 {
+            groups.push((start, needed));
+        }
+        start = index;
+    }
+    groups
+}
+
+/// First keep constraint that cannot fit even in an empty section body.
+/// The native compiler uses the same measurements as the layout pass, and
+/// can refuse before publishing either format. Indices address the native IR.
+pub fn oversized_keep_group(doc: &Document, store: &mut FontStore) -> Option<(usize, usize)> {
+    store.measured_cells.clear();
+    for (si, section) in doc.sections.iter().enumerate() {
+        if !section_has_keeps(doc, section) {
+            continue;
+        }
+        let pg = section
+            .section_def()
+            .and_then(|d| d.page)
+            .unwrap_or_else(default_page);
+        let (w, h) = if pg.attr & 1 == 0 {
+            (pg.width.0, pg.height.0)
+        } else {
+            (pg.height.0, pg.width.0)
+        };
+        let width = w
+            .saturating_sub(pg.margin_left.0)
+            .saturating_sub(pg.margin_right.0) as f32
+            / 100.0;
+        let height = crate::lineseg::body_box(&pg, h).height_hu as f32 / 100.0;
+        if let Some((pi, _)) = keep_groups(doc, section, store, width, height)
+            .into_iter()
+            .find(|(_, needed)| *needed > height)
+        {
+            store.measured_cells.clear();
+            return Some((si, pi));
+        }
+    }
+    store.measured_cells.clear();
+    None
+}
+
 fn layout_document_pages(
     doc: &Document,
     store: &mut FontStore,
@@ -1541,6 +1724,20 @@ fn layout_document_pages(
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
+        let kept = section_has_keeps(doc, section);
+        let groups = if kept {
+            keep_groups(
+                doc,
+                section,
+                store,
+                body_width,
+                body_box.height_hu as f32 / 100.0,
+            )
+        } else {
+            Vec::new()
+        };
+        let mut groups = groups.into_iter().peekable();
+
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             skipped_controls += para
                 .controls
@@ -1577,9 +1774,23 @@ fn layout_document_pages(
             // Body overflow: open a page when previous content passed the body bottom.
             // This is the default pagination for generated documents without linesegs.
             let explicit_page = para.header.break_type & 0x04 != 0;
-            let body_overflow = content_bottom > body_bottom
-                && paras_on_page > 0
-                && (!switched_columns || (para.line_segs.is_empty() && !explicit_page));
+            let explicit_column = kept && para.header.break_type & 0x08 != 0;
+            let mut move_group = false;
+            if let Some((_, needed)) = groups.next_if(|(start, _)| *start == para_index) {
+                let origin = band_origin_on(switch_top, pages.len());
+                move_group = has_flow_in_current_band
+                    && !explicit_page
+                    && needed <= body_bottom - origin
+                    && content_bottom + needed > body_bottom;
+            }
+            // Reuse the normal band transition once at the group head. A group
+            // larger than an empty body is rejected by compose, never retried.
+            let body_overflow = move_group
+                || (explicit_column && has_flow_in_current_band && !explicit_page)
+                || (content_bottom > body_bottom
+                    && paras_on_page > 0
+                    && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
+            let keep_starts_page = move_group && !(switched_columns && col_band == 0);
             if body_overflow && switched_columns && col_band == 0 {
                 col_band = 1;
                 content_bottom = band_origin_on(switch_top, pages.len());
@@ -1808,7 +2019,7 @@ fn layout_document_pages(
             if let Some(anchors) = anchors.as_deref_mut() {
                 anchors[section_index][para_index] = Some(BodyAnchor {
                     v_pos: ((content_bottom + geom.spacing_top - body_top) * 100.0).round() as i32,
-                    starts_page: false,
+                    starts_page: keep_starts_page,
                 });
             }
             let measured_lines = if has_inline_equation {
@@ -2034,7 +2245,7 @@ fn layout_document_pages(
                                 - body_top)
                                 * 100.0)
                                 .round() as i32,
-                            starts_page: first_opens_page.is_some(),
+                            starts_page: keep_starts_page || first_opens_page.is_some(),
                         });
                     }
                     let para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
@@ -6041,12 +6252,14 @@ fn cell_equation_cache(
     Some(adjusted)
 }
 
-fn reflow_equation_cell_lines(
+/// Measure one unpaginated paragraph with the normal wrapping and inline-object rules.
+fn measured_wrap(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     width: f32,
-) -> Vec<hwp_model::LineSeg> {
+    wrap_words: bool,
+) -> (PageList, Vec<WrappedLine>, f32) {
     let mut warnings = RenderIssueAccumulator::new();
     let mut scratch = PageList {
         width_pt: width,
@@ -6078,7 +6291,7 @@ fn reflow_equation_cell_lines(
         available,
         advance,
         1,
-        false,
+        wrap_words,
         &crate::tab::tab_stops(doc, para),
         first.min(available * 0.8),
         rest.min(available * 0.8),
@@ -6087,6 +6300,20 @@ fn reflow_equation_cell_lines(
         &mut warnings,
     );
     reserve_inline_lines(&mut scratch, &mut lines, size);
+    (scratch, lines, size)
+}
+
+fn reflow_equation_cell_lines(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &Paragraph,
+    width: f32,
+) -> Vec<hwp_model::LineSeg> {
+    let (scratch, lines, size) = measured_wrap(store, doc, para, width, false);
+    let geom = para_geometry(doc, para);
+    let available = (width - geom.left - geom.right).max(4.0);
+    let advance =
+        crate::lineseg::paragraph_advance(doc, para, (size * 100.0).round() as i32) as f32 / 100.0;
     let hu = |pt: f32| (pt * 100.0).round() as i32;
     lines
         .iter()
@@ -6121,6 +6348,72 @@ fn reflow_equation_cell_lines(
             })
         })
         .collect()
+}
+
+/// The same row spans and repeated headers constrain both lookahead and drawing.
+fn table_bands(table: &Table, rows: usize, cols: usize) -> (usize, Vec<bool>) {
+    // Count the leading all-header block and include rows covered by a header
+    // cell's row span. A mixed row inside that span is unsafe to replay.
+    let header_rows = if table.repeat_header() {
+        let mut row = 0usize;
+        let mut end = 0usize;
+        let mut valid = true;
+        while row < rows {
+            let mut any = false;
+            let mut all_header = true;
+            for cell in &table.cells {
+                if cell.row as usize == row && (cell.col as usize) < cols {
+                    any = true;
+                    if !cell.is_header() {
+                        all_header = false;
+                        break;
+                    }
+                }
+            }
+            if !any {
+                if row < end {
+                    row += 1;
+                    continue;
+                }
+                break;
+            }
+            if !all_header {
+                valid = row >= end;
+                break;
+            }
+            for cell in &table.cells {
+                if cell.row as usize == row && (cell.col as usize) < cols {
+                    end = end.max((row + (cell.row_span as usize).max(1)).min(rows));
+                }
+            }
+            row += 1;
+        }
+        if !valid || end >= rows { 0 } else { end }
+    } else {
+        0
+    };
+
+    // A boundary is legal only when it does not cut through a row-spanning
+    // cell. Keep the complete header block together as well, otherwise a
+    // continuation could both replay and render the same header row.
+    let mut legal_boundary = vec![true; rows + 1];
+    for cell in &table.cells {
+        let start = cell.row as usize;
+        if start >= rows {
+            continue;
+        }
+        let end = (start + (cell.row_span as usize).max(1)).min(rows);
+        for allowed in &mut legal_boundary[start + 1..end] {
+            *allowed = false;
+        }
+    }
+    if header_rows > 1 {
+        for allowed in &mut legal_boundary[1..header_rows] {
+            *allowed = false;
+        }
+    }
+
+    (header_rows, legal_boundary)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6198,66 +6491,7 @@ fn layout_table<'s>(
         }
     }
 
-    // Count the leading all-header block and include rows covered by a header
-    // cell's row span. A mixed row inside that span is unsafe to replay.
-    let header_rows = if table.repeat_header() {
-        let mut row = 0usize;
-        let mut end = 0usize;
-        let mut valid = true;
-        while row < rows {
-            let mut any = false;
-            let mut all_header = true;
-            for cell in &table.cells {
-                if cell.row as usize == row && (cell.col as usize) < cols {
-                    any = true;
-                    if !cell.is_header() {
-                        all_header = false;
-                        break;
-                    }
-                }
-            }
-            if !any {
-                if row < end {
-                    row += 1;
-                    continue;
-                }
-                break;
-            }
-            if !all_header {
-                valid = row >= end;
-                break;
-            }
-            for cell in &table.cells {
-                if cell.row as usize == row && (cell.col as usize) < cols {
-                    end = end.max((row + (cell.row_span as usize).max(1)).min(rows));
-                }
-            }
-            row += 1;
-        }
-        if !valid || end >= rows { 0 } else { end }
-    } else {
-        0
-    };
-
-    // A boundary is legal only when it does not cut through a row-spanning
-    // cell. Keep the complete header block together as well, otherwise a
-    // continuation could both replay and render the same header row.
-    let mut legal_boundary = vec![true; rows + 1];
-    for cell in &table.cells {
-        let start = cell.row as usize;
-        if start >= rows {
-            continue;
-        }
-        let end = (start + (cell.row_span as usize).max(1)).min(rows);
-        for allowed in &mut legal_boundary[start + 1..end] {
-            *allowed = false;
-        }
-    }
-    if header_rows > 1 {
-        for allowed in &mut legal_boundary[1..header_rows] {
-            *allowed = false;
-        }
-    }
+    let (header_rows, legal_boundary) = table_bands(table, rows, cols);
 
     let final_note_reserve = split.as_deref().map_or(0.0, |ctx| {
         let reserve = page_notes_reservation_height(
