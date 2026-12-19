@@ -251,17 +251,22 @@ look passed, so the default interval won.
 Everything the probe does not measure keeps the origin every tab had before #898, the line start:
 a tab on the second and later lines of a wrapped paragraph (a wrapped line's rest indent is not a
 column edge), a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a
-right, centre or decimal stop, and the default interval. `autoTabRight` is not synthesized at all,
+right, centre or decimal stop, and the default interval. Box content the probe never opened - a
+caption, a text box, a header, a footer and a note - keeps it too: the probe measured the body and
+a table cell, and every other container shares the cell's layout path without being one, so it
+stays outside the scope. `autoTabRight` is not synthesized at all,
 so a tab under it already lands on the default interval. `tab_origin: Option<f32>` carries the
 edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
-the paragraph's two terms, the callers hold "first line of the paragraph", and
+the paragraph's two terms, the callers hold "a cell's first line of the paragraph", and
 `next_tab_at_inset` re-selects a non-left stop from the line start.
 
 In the measured scope a definition whose `attr` bit0 (§4.2.7 table 37, `autoTabLeft`) is set also
 stops where a hanging indent's body starts, `margin_left - indent` from the edge, as a LEFT stop
 with leader 0. That automatic stop comes after the declared ones, so a declared stop at the same
 position wins and the stable sort keeps it first. P03 declares no stop and its tab lands on the
-automatic 160 pt.
+automatic 160 pt. The stop is not declared, so it carries `auto` and `next_tab_at_inset` skips it
+at inset 0: a second line, a centred or right-aligned paragraph and a paragraph with a right
+margin never reach it and keep the default interval they had before the stop existed.
 
 Only a synthesized advance moves, and only in the measured cases; the preview image the writer
 regenerates follows the corrected layout. A same-format conversion stays

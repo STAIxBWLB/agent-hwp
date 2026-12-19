@@ -84,13 +84,22 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
   36.52, 76.52, 36.52 and 17.28 pt, their own inset less that width, and the `autoTabLeft`
   paragraph fell 43.48 pt short of it, the 40 pt from its grid stop to the automatic one plus
-  the same 3.48 pt.
+  the same 3.48 pt. The automatic stop is not declared by the tab definition, so it exists only
+  on that measured line and every other line falls back to the default interval it had before:
+  it carries no declaration and is skipped wherever the line start is the origin. A caption, a
+  text box, a header, a footer and a note keep the line-start origin too - the probe measured the
+  body and a table cell, and those containers share the cell's layout path without being one - as
+  does a paragraph with a right margin.
   Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
   image regenerated from the corrected layout: a retained line cache, an inline tab control and
   HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one
   changes Section0's five `PARA_TEXT` payloads and its preview image (6510 to 6562 bytes) while
   DocInfo, PrvText and the script streams stay identical, and the save-as changes only PrvImage
-  (6497 to 6566 bytes). Other fonts and base sizes, captions, text boxes and Windows are
+  (6497 to 6566 bytes). A tab whose segment width the layout reserves instead of drawing, a
+  plain page-number field after a right stop among them, now caches its gap from a pen and a stop
+  position that are both measured from the line start: the pen was taken from the column edge, so
+  that gap came out short by the distance between the two, and the same paragraph with and
+  without a left margin cached two different gaps. Other fonts and base sizes, and Windows, are
   unmeasured.
 - An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
   band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified
