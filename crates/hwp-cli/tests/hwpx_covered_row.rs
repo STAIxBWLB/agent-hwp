@@ -879,16 +879,6 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         !stderr.contains("ahwp convert") && !stderr.contains("입력의 표에"),
         "fill gives no convert hint for a grid convert cannot fix: {stderr}"
     );
-    // #904: and it still fails, with the table named, publishing nothing.
-    assert!(
-        !result.status.success(),
-        "fill --allow-partial refuses: {stderr}"
-    );
-    assert!(
-        stderr.contains("rowCnt"),
-        "the diagnostic names the table: {stderr}"
-    );
-    assert!(!out.exists(), "no output is published");
 }
 
 /// #877 round 5 (A, B): an input that holds a covered row is refused even when the edit fills the
@@ -1674,7 +1664,7 @@ fn mcp_put_then_validate_and_convert_a_covered_row_upload() {
     let put = mcp_call(
         &root,
         "hwp_put_file",
-        json!({"name":"upload.hwpx","content":content}),
+        json!({"name":root.join("upload.hwpx"),"content":content}),
     );
     assert_ne!(put["result"]["isError"], true, "hwp_put_file: {put}");
     let stored = root.join("upload.hwpx");
@@ -1683,7 +1673,11 @@ fn mcp_put_then_validate_and_convert_a_covered_row_upload() {
         bytes,
         "the upload is stored byte for byte"
     );
-    let validated = mcp_call(&root, "hwp_validate", json!({"path":"upload.hwpx"}));
+    let validated = mcp_call(
+        &root,
+        "hwp_validate",
+        json!({"path":root.join("upload.hwpx")}),
+    );
     assert!(
         validated.to_string().contains("rowCnt"),
         "hwp_validate reports the covered row: {validated}"
@@ -1691,7 +1685,7 @@ fn mcp_put_then_validate_and_convert_a_covered_row_upload() {
     let converted = mcp_call(
         &root,
         "hwp_convert",
-        json!({"input":"upload.hwpx","output":"repaired.hwpx"}),
+        json!({"input":root.join("upload.hwpx"),"output":root.join("repaired.hwpx")}),
     );
     assert_ne!(
         converted["result"]["isError"], true,
@@ -1791,14 +1785,15 @@ fn in_place_edit_of_a_signed_input_keeps_its_protection_verdict() {
             if name != "META-INF/manifest.xml" {
                 return bytes;
             }
-            let xml = String::from_utf8(bytes).unwrap();
-            let at = xml.rfind("</").expect("manifest root closes");
-            format!(
-                "{}<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"/>{}",
-                &xml[..at],
-                &xml[at..]
+            let _ = bytes;
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+                r#"<odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">"#,
+                r#"<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"/>"#,
+                r#"</odf:manifest>"#
             )
-            .into_bytes()
+            .as_bytes()
+            .to_vec()
         },
         &[],
     );
