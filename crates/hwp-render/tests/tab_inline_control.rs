@@ -252,3 +252,123 @@ fn native_edit_keeps_the_saved_prefix_and_refreshes_the_changed_paragraph() {
     assert_eq!(payloads(&paras[0]), [[77u8; 12]]);
     check(&paras[1], expected, 1);
 }
+
+fn generic(ctrl_id: [u8; 4]) -> GenericControl {
+    GenericControl {
+        ctrl_id,
+        data: vec![0; 12],
+        paragraph_lists: vec![],
+        extras: vec![],
+        raw_children: vec![],
+        gso_shapes: vec![],
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }
+}
+
+fn anchor(para: &mut Paragraph, code: u16, control: Control) -> HwpChar {
+    let ctrl_id = control.ctrl_id();
+    let ctrl_index = Some(para.controls.len() as u32);
+    para.controls.push(control);
+    HwpChar::ExtCtrl {
+        code,
+        ctrl_id,
+        payload: vec![0; 12],
+        ctrl_index,
+    }
+}
+
+#[test]
+fn right_tab_in_furniture_uses_the_visible_page_number() {
+    let mut fonts = FontStore::new();
+    for id in [*b"head", *b"foot"] {
+        let mut doc = body(1);
+        doc.header.properties.start_numbers[0] = 123;
+        let para = &mut doc.sections[0].paragraphs[0];
+        para.chars
+            .retain(|ch| matches!(ch, HwpChar::ExtCtrl { .. }));
+        let mut line = Paragraph {
+            char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+            ..Default::default()
+        };
+        let number = anchor(&mut line, 18, Control::Generic(generic(*b"atno")));
+        line.chars = vec![tab(), number];
+        let mut furniture = generic(id);
+        furniture.paragraph_lists.push(ParagraphList {
+            header_data: vec![],
+            paragraphs: vec![line],
+        });
+        para.controls.push(Control::Generic(furniture));
+        lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let expected = leader_width(&doc, &mut fonts);
+        let Control::Generic(furniture) = doc.sections[0].paragraphs[0].controls.last().unwrap()
+        else {
+            panic!()
+        };
+        check(&furniture.paragraph_lists[0].paragraphs[0], expected, 1);
+    }
+}
+
+fn aligned_object(kind: u8, object: Control) {
+    let mut doc = body(kind);
+    let para = &mut doc.sections[0].paragraphs[0];
+    let ch = anchor(para, 11, object);
+    // A decimal tab without a leading number uses the whole segment.
+    let at = para.chars.iter().position(|ch| *ch == tab()).unwrap();
+    para.chars.truncate(at + 1);
+    para.chars.extend([ch, HwpChar::Text('B')]);
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let expected = leader_width(&doc, &mut fonts);
+    check(&doc.sections[0].paragraphs[0], expected, kind);
+}
+
+#[test]
+fn centered_tab_measures_the_unsized_inline_equation() {
+    let mut equation = generic(*b"eqed");
+    equation.equation = Some(Box::new(hwp_model::Equation {
+        script: "x+y".into(),
+        inline: true,
+        width: 0,
+        height: 0,
+        ..hwp_model::Equation::authored()
+    }));
+    aligned_object(2, Control::Generic(equation));
+}
+
+#[test]
+fn decimal_tab_measures_the_eligible_inline_table() {
+    let mut source = hwp_convert::from_markdown("| A |\n| --- |\n| B |");
+    let mut table = source
+        .sections
+        .remove(0)
+        .paragraphs
+        .into_iter()
+        .flat_map(|p| p.controls)
+        .find_map(|c| {
+            if let Control::Table(t) = c {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    table.rows = 1;
+    table.row_cell_counts.truncate(1);
+    table.cells.truncate(1);
+    table.cells[0].paragraphs.clear();
+    table.cells[0].width.0 = 3500;
+    table.cells[0].height.0 = 500;
+    table.inner_margins = [0; 4];
+    table.cells[0].margins = [0; 4];
+    table.placement = Some(hwp_model::GsoPlacement {
+        treat_as_char: true,
+        height: 500,
+        ..Default::default()
+    });
+    aligned_object(3, Control::Table(table));
+}
