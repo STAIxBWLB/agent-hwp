@@ -765,3 +765,60 @@ fn insert_table_ops(dir: &Path) -> PathBuf {
     std::fs::write(&path, serde_json::to_vec(&ops).unwrap()).unwrap();
     path
 }
+
+/// A formula field addresses cells by row, so renumbering the rows of its table would point it at
+/// other cells. `convert` (from `.hwp` and from `.hwpx`) refuses such a table before writing
+/// anything; `convert` to `.hwp` keeps the row and still writes it.
+#[test]
+fn convert_refuses_a_covered_row_table_holding_a_formula() {
+    let scratch_dir = scratch("convert-formula");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "FMLCELL");
+    let src = dir.join("gap-formula.hwpx");
+    rewrite_section(&gap, &src, |xml| {
+        xml.replacen(
+            "<hp:t>FMLCELL</hp:t>",
+            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
+            1,
+        )
+    });
+    assert!(
+        section0(&src).contains("type=\"FORMULA\""),
+        "built the input"
+    );
+    // The `.hwp` form keeps the row, so this conversion still succeeds.
+    let hwp = dir.join("gap-formula.hwp");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&src)
+        .arg("-o")
+        .arg(&hwp)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for (input, name) in [(&hwp, "from-hwp.hwpx"), (&src, "from-hwpx.hwpx")] {
+        let out = dir.join(name);
+        let result = ahwp()
+            .arg("convert")
+            .arg(input)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success(),
+            "convert {} refuses the formula table: {stderr}",
+            input.display()
+        );
+        assert!(
+            stderr.contains("계산식") && stderr.contains("구역 0 문단 1"),
+            "names the cause and the table: {stderr}"
+        );
+        assert!(!out.exists(), "nothing is written: {}", out.display());
+    }
+}

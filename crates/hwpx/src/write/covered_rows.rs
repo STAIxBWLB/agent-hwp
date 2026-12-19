@@ -88,15 +88,99 @@ pub fn drop_covered_rows(table: &Table) -> Option<Table> {
     Some(out)
 }
 
+/// A table [`project_covered_rows`] would renumber holds a formula field (`%fmu`) in one of its
+/// cells. Formula commands address cells by row (`=SUM(A3,B3)`), so renumbering the rows would
+/// silently point the formula at other cells; the commands refuse such a document instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoveredRowFormula {
+    /// Section index of the body paragraph that owns the table.
+    pub section: usize,
+    /// Index of that body paragraph within its section.
+    pub paragraph: usize,
+}
+
+impl std::fmt::Display for CoveredRowFormula {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "셀이 시작하지 않는 행이 있는 표에 계산식 필드가 있어 HWPX로 쓸 수 없습니다 (구역 {} 문단 {}의 표): \
+             행 번호를 당기면 계산식이 다른 셀을 가리킵니다\n\
+             해결: 한글에서 그 표의 셀 병합을 풀거나 행이 사라지도록 다시 병합해 저장한 뒤 다시 실행하세요",
+            self.section, self.paragraph
+        )
+    }
+}
+
+impl std::error::Error for CoveredRowFormula {}
+
 /// Applies [`drop_covered_rows`] in place to every table of `doc` the HWPX writer writes, nested
 /// tables, captions and object paragraph lists included. Returns the number of tables changed.
 /// A document in which every row owns a starting cell is left untouched.
-pub fn project_covered_rows(doc: &mut Document) -> usize {
+///
+/// Refuses, leaving `doc` untouched, when a table it would change holds a formula field in one of
+/// its own cells ([`CoveredRowFormula`]).
+pub fn project_covered_rows(doc: &mut Document) -> Result<usize, CoveredRowFormula> {
+    for (s, section) in doc.sections.iter().enumerate() {
+        for (p, paragraph) in section.paragraphs.iter().enumerate() {
+            if formula_in_projected_table(std::slice::from_ref(paragraph)) {
+                return Err(CoveredRowFormula {
+                    section: s,
+                    paragraph: p,
+                });
+            }
+        }
+    }
     let mut changed = 0;
     for section in &mut doc.sections {
         changed += project_paragraphs(&mut section.paragraphs);
     }
-    changed
+    Ok(changed)
+}
+
+/// Whether `paragraphs` (and everything [`project_paragraphs`] walks below them) hold a table that
+/// [`projects`] and that has a formula field directly in one of its cells' paragraphs. A formula
+/// in a table nested inside a cell addresses that nested table, which is checked on its own.
+fn formula_in_projected_table(paragraphs: &[Paragraph]) -> bool {
+    paragraphs.iter().any(|paragraph| {
+        paragraph.controls.iter().any(|control| match control {
+            Control::Table(table) => {
+                (projects(table)
+                    && table.cells.iter().any(|cell| {
+                        cell.paragraphs.iter().any(|p| {
+                            p.controls
+                                .iter()
+                                .any(|c| matches!(c, Control::Generic(g) if &g.ctrl_id == b"%fmu"))
+                        })
+                    }))
+                    || table
+                        .caption
+                        .as_ref()
+                        .is_some_and(|c| formula_in_projected_table(&c.paragraphs))
+                    || table
+                        .cells
+                        .iter()
+                        .any(|cell| formula_in_projected_table(&cell.paragraphs))
+            }
+            Control::Picture(picture) => picture
+                .caption
+                .as_ref()
+                .is_some_and(|c| formula_in_projected_table(&c.paragraphs)),
+            Control::Generic(generic) if super::section::writes_hwpx_raw_xml(generic).is_some() => {
+                false
+            }
+            Control::Generic(generic) => {
+                generic
+                    .caption
+                    .as_ref()
+                    .is_some_and(|c| formula_in_projected_table(&c.paragraphs))
+                    || generic
+                        .paragraph_lists
+                        .iter()
+                        .any(|l| formula_in_projected_table(&l.paragraphs))
+            }
+            Control::SectionDef(_) => false,
+        })
+    })
 }
 
 fn project_paragraphs(paragraphs: &mut [Paragraph]) -> usize {
@@ -208,7 +292,7 @@ mod tests {
         let mut section = hwp_model::Section::default();
         section.paragraphs.push(paragraph);
         doc.sections.push(section);
-        assert_eq!(project_covered_rows(&mut doc), 0);
+        assert_eq!(project_covered_rows(&mut doc), Ok(0));
     }
 
     #[test]

@@ -740,7 +740,7 @@ fn execute_with_preloaded_document(
     let renumbered_tables = if matches!(target, ConvertFormat::Hwpx)
         && matches!(preservation_context, PreservationContext::Convert)
     {
-        hwpx::project_covered_rows(&mut doc)
+        hwpx::project_covered_rows(&mut doc)?
     } else {
         0
     };

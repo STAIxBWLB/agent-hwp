@@ -550,7 +550,7 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         // starts is brought to the Hancom-native form once, before the `.hwpx` is written or
         // verified (as `new --from` and `convert` do; the `.hwp` output keeps the row).
         if output_format == PaperOutputFormat::Hwpx {
-            hwpx::project_covered_rows(&mut built);
+            hwpx::project_covered_rows(&mut built)?;
         }
 
         let reported_losses = output::write_validated(
