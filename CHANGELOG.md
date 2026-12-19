@@ -60,6 +60,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
   the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
   text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
+- `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
+  no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
+  `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom
+  itself saves, once, before anything is written, reported or verified: the row is dropped, the
+  spans that crossed it are shortened and the rows below are renumbered, which `convert` states in
+  a warning. When such a table holds a formula field in one of its cells, they refuse before
+  writing anything (batch `convert` checks every input first) and name the table, because
+  renumbering the rows would point the formula at other cells. Since Hancom cannot open the `.hwpx`
+  form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
+  row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
+  `paper build`, fix the source grid. In such a document `validate` gives that route for every
+  covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
+  the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
+  keep their bytes, and every other command writes such a table as before (#904 tracks them).
 - `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
   `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
   twice the HWPUNIT that the specification states, and the style was written into the shape at

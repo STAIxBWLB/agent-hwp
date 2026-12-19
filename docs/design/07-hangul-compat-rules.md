@@ -708,3 +708,45 @@ whose `c:spPr` holds that same fill twice, once as the marker's own fill and onc
 Hancom Office on macOS drew the strokes, markers and legend swatches of both kinds in the supplied
 color. Unverified there: whether those exact width, dash and symbol values are required rather
 than sufficient, and how Windows Hancom draws the same parts.
+
+## HWPX tables with a row in which no cell starts (#877)
+
+Hancom Office on macOS (12.30.0) refuses an HWPX file whose table has a row in which no cell
+starts, that is, a row covered completely by row-spanning cells from above (`rowCnt` larger than
+the number of rows that own a `cellAddr rowAddr`). Adding an empty `<hp:tr/>` for the covered row,
+with or without a matching table height, is refused too. The `.hwp` output of the same table
+opens, and Hancom writes it back to `.hwp` with the covered row kept.
+
+Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
+
+- Built in Hancom: merging cells until one row owns no cell makes Hancom remove that row. The saved
+  `.hwpx` and `.hwp` have the row dropped, the spans that crossed it reduced by one, the rows below
+  renumbered, and the merged cells keep their combined height. Both reopen.
+- Hancom's own `.hwpx` save of an `.hwp` with a covered row keeps `rowCnt="3"` with an empty
+  `<hp:tr/>`, and Hancom then refuses that file. It is not a form to copy.
+- The same table collapsed by hand into the native form opens with the same visible cells.
+
+Rule: a table row in which no cell starts cannot be carried in HWPX. The creating and converting
+commands (`new --from`, `paper build`, `convert` to `.hwpx`) bring such a table to the form Hancom
+produces natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
+verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
+the rows below and keep every cell's size and content (a stored table height of 0 or less takes
+the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
+needs). `convert` warns that rows were renumbered. When a table it would change holds a formula
+field (`%fmu`) in one of its own cells, the command refuses before writing anything (batch
+`convert` checks every input first) and names the table: formula commands address cells by row, so
+renumbering would point them at other cells. Hancom cannot open the `.hwpx` form of such a table,
+so the refusal and `validate` give the route that works: `ahwp convert` to `.hwp` (the `.hwp`
+keeps the row and Hancom opens it), fix the merge and check the formula in Hangul, save, and
+convert that `.hwp` to `.hwpx`; for `new --from` and `paper build`, fix the source grid. Because
+`convert` refuses the whole document, `validate` gives that route for every covered-row table of
+such a document, pointing at the formula table. A table
+with no cells, with a cell at or beyond
+`rowCnt`, or inside captured XML the writer copies as is (`hp:container`) is left as it is. The
+`.hwp` writer keeps the row (Hancom opens it). `ahwp validate` (and MCP `hwp_validate`) reports an
+HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
+form, located by its owning body paragraph and a content-free cell or object path; it names the
+convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
+source. The validation that other commands run before publishing does not include this check, and
+those commands write such a table as before: how they should treat it is issue #904. Unverified:
+Windows Hancom, and columns in which no cell starts.
