@@ -1373,6 +1373,28 @@ fn holds_unsized_inline_equation(control: &Control) -> bool {
     })
 }
 
+fn section_allows_equations(section: &Section, col_count: usize) -> bool {
+    col_count == 1
+        && section
+            .paragraphs
+            .iter()
+            .all(|para| para.header.break_type & 0x08 == 0)
+}
+
+// Both passes count visible list entries in source order, including those
+// preceding the first keep group. An empty uncached paragraph consumes none.
+fn body_marker(
+    state: &mut crate::list::ListState,
+    doc: &Document,
+    para: &Paragraph,
+) -> Option<String> {
+    if para.line_segs.is_empty() && para.chars.is_empty() {
+        None
+    } else {
+        state.marker_for_render(doc, para)
+    }
+}
+
 fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
     doc.header
         .para_shapes
@@ -1417,16 +1439,19 @@ fn kept_extent(
     store: &mut FontStore,
     page: &PageList,
     para: &Paragraph,
-    width: f32,
     whole: bool,
+    marker: Option<&str>,
+    measure_equations: bool,
 ) -> f32 {
+    let width = page.width_pt;
     let geom = para_geometry(doc, para);
     if let Some(t) = para.controls.iter().find_map(|c| match c {
         Control::Table(t) => Some(t),
         _ => None,
     }) {
         let (cols, heights, stored, _) = table_grid(t, width);
-        let (rows, _, _) = measure_table_rows(
+        let original_grid = (measure_equations && has_equation_cells(t)).then(|| heights.clone());
+        let (mut rows, _, _) = measure_table_rows(
             doc,
             store,
             page,
@@ -1439,6 +1464,23 @@ fn kept_extent(
             &[],
             None,
         );
+        if let Some(grid) = original_grid {
+            let caches = table_equation_caches(doc, store, t, &cols, &rows, Some(page.height_pt));
+            rows = measure_table_rows(
+                doc,
+                store,
+                page,
+                t,
+                &cols,
+                &stored,
+                grid,
+                true,
+                &caches,
+                &[],
+                None,
+            )
+            .0;
+        }
         let total: f32 = rows.iter().sum();
         let caption = t.caption.as_ref().map_or(0.0, |c| {
             measure_caption_height(doc, store, page, c, cols.iter().sum(), None).0
@@ -1475,6 +1517,8 @@ fn kept_extent(
         para,
         width,
         crate::shape::wraps_at_hangul_words(doc, para),
+        marker,
+        measure_equations,
     );
     let line = if whole { lines.last() } else { lines.first() };
     geom.spacing_top
@@ -1492,49 +1536,56 @@ fn keep_groups(
     store: &mut FontStore,
     width: f32,
     height: f32,
+    column_switch: Option<(usize, f32)>,
+    section_measures_equations: bool,
 ) -> Vec<(usize, f32)> {
     let paras = &section.paragraphs;
-    let page = PageList {
+    let mut page = PageList {
         width_pt: width,
         height_pt: height,
         items: Vec::new(),
     };
+    let mut list = crate::list::ListState::default();
     let mut groups = Vec::new();
     let mut start = 0;
-    while start < paras.len() {
-        let p = &paras[start];
-        if !p.line_segs.is_empty() || keep_flags(doc, p) == (false, false) {
-            start += 1;
-            continue;
+    let mut needed = 0.0;
+    for (index, current) in paras.iter().enumerate() {
+        // Only a switch admitted by the body pass narrows cacheless text.
+        let switched = column_switch.filter(|&(at, _)| index >= at);
+        page.width_pt = switched.map_or(width, |(_, gap)| (width - gap) / 2.0);
+        let marker = body_marker(&mut list, doc, current);
+        let (bind, protect) = keep_flags(doc, current);
+        let continues = bind
+            && current.line_segs.is_empty()
+            && paras.get(index + 1).is_some_and(|next| {
+                next.header.break_type & 0x0c == 0
+                    && next.line_segs.is_empty()
+                    && !doc
+                        .header
+                        .para_shapes
+                        .get(next.para_shape.0 as usize)
+                        .is_some_and(|s| s.page_break_before())
+            });
+        if current.line_segs.is_empty() && (index > start || continues || protect) {
+            needed += kept_extent(
+                doc,
+                store,
+                &page,
+                current,
+                continues || protect,
+                marker.as_deref(),
+                section_measures_equations && switched.is_none(),
+            );
         }
-        let mut index = start;
-        let mut needed = 0.0;
-        loop {
-            let current = &paras[index];
-            let (bind, protect) = keep_flags(doc, current);
-            let continues = bind
-                && paras.get(index + 1).is_some_and(|next| {
-                    next.header.break_type & 0x0c == 0
-                        && next.line_segs.is_empty()
-                        && !doc
-                            .header
-                            .para_shapes
-                            .get(next.para_shape.0 as usize)
-                            .is_some_and(|s| s.page_break_before())
-                });
-            if index > start || continues || protect {
-                needed += kept_extent(doc, store, &page, current, width, continues || protect);
-            }
-            index += 1;
-            if !continues {
-                break;
-            }
+        if continues {
             needed += para_geometry(doc, current).spacing_bottom;
+        } else {
+            if needed > 0.0 {
+                groups.push((start, needed));
+            }
+            start = index + 1;
+            needed = 0.0;
         }
-        if needed > 0.0 {
-            groups.push((start, needed));
-        }
-        start = index;
     }
     groups
 }
@@ -1562,9 +1613,23 @@ pub fn oversized_keep_group(doc: &Document, store: &mut FontStore) -> Option<(us
             .saturating_sub(pg.margin_right.0) as f32
             / 100.0;
         let height = crate::lineseg::body_box(&pg, h).height_hu as f32 / 100.0;
-        if let Some((pi, _)) = keep_groups(doc, section, store, width, height)
-            .into_iter()
-            .find(|(_, needed)| *needed > height)
+        let column_switch = measured_two_column_switch(section).filter(|&(_, gap)| gap < width);
+        let col_count = section
+            .paragraphs
+            .iter()
+            .find_map(body_column_definition)
+            .map_or(1, |c| usize::from(c.count).max(1));
+        if let Some((pi, _)) = keep_groups(
+            doc,
+            section,
+            store,
+            width,
+            height,
+            column_switch,
+            section_allows_equations(section, col_count),
+        )
+        .into_iter()
+        .find(|(_, needed)| *needed > height)
         {
             store.measured_cells.clear();
             return Some((si, pi));
@@ -1649,11 +1714,7 @@ fn layout_document_pages(
         // each v_pos reset advances a band and every colCount-th band starts a page.
         let col_def = section.paragraphs.iter().find_map(body_column_definition);
         let mut col_count = col_def.map_or(1, |c| (c.count as usize).max(1));
-        let section_measures_equations = col_count == 1
-            && section
-                .paragraphs
-                .iter()
-                .all(|para| para.header.break_type & 0x08 == 0);
+        let section_measures_equations = section_allows_equations(section, col_count);
         // Rules B20 and B23 (#633): floating objects take the measured placement only while the
         // section is still one column (design row P19), or after #713's measured one-to-two
         // switch (`switched_columns`, phase B row Q8), where paragraphs in either column get an
@@ -1750,6 +1811,8 @@ fn layout_document_pages(
                 store,
                 body_width,
                 body_box.height_hu as f32 / 100.0,
+                column_switch,
+                section_measures_equations,
             )
         } else {
             Vec::new()
@@ -1971,12 +2034,7 @@ fn layout_document_pages(
                 geom.spacing_top = 0.0;
             }
             let links = crate::shape::hyperlink_ranges(para);
-            // Do not consume a list counter for a paragraph that has no visible line at all.
-            let marker = if para.line_segs.is_empty() && para.chars.is_empty() {
-                None
-            } else {
-                list_state.marker_for_render(doc, para)
-            };
+            let marker = body_marker(&mut list_state, doc, para);
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
@@ -6287,6 +6345,8 @@ fn measured_wrap(
     para: &Paragraph,
     width: f32,
     wrap_words: bool,
+    marker: Option<&str>,
+    measure_equations: bool,
 ) -> (PageList, Vec<WrappedLine>, f32) {
     let mut warnings = RenderIssueAccumulator::new();
     let mut scratch = PageList {
@@ -6301,13 +6361,23 @@ fn measured_wrap(
         (0, para.wchar_len()),
         &std::collections::HashMap::new(),
         None,
-        true,
+        measure_equations,
         &mut warnings,
     );
     let size = items_max_size(&items).unwrap_or(10.0);
     let geom = para_geometry(doc, para);
     let available = (width - geom.left - geom.right).max(4.0);
-    let (first, rest) = line_indents(&geom, 0.0);
+    let marker_advance = marker.map_or(0.0, |text| {
+        render_list_marker(
+            &mut scratch,
+            store,
+            doc,
+            text,
+            (geom.left, size * 1.2, size),
+            &mut warnings,
+        )
+    });
+    let (first, rest) = line_indents(&geom, marker_advance);
     let advance =
         crate::lineseg::paragraph_advance(doc, para, (size * 100.0).round() as i32) as f32 / 100.0;
     let mut lines = Vec::new();
@@ -6337,7 +6407,7 @@ fn reflow_equation_cell_lines(
     para: &Paragraph,
     width: f32,
 ) -> Vec<hwp_model::LineSeg> {
-    let (scratch, lines, size) = measured_wrap(store, doc, para, width, false);
+    let (scratch, lines, size) = measured_wrap(store, doc, para, width, false, None, true);
     let geom = para_geometry(doc, para);
     let available = (width - geom.left - geom.right).max(4.0);
     let advance =
@@ -6444,6 +6514,65 @@ fn table_bands(table: &Table, rows: usize, cols: usize) -> (usize, Vec<bool>) {
     (header_rows, legal_boundary)
 }
 
+fn has_equation_cells(table: &Table) -> bool {
+    table.cells.iter().any(|cell| {
+        cell.paragraphs
+            .iter()
+            .any(crate::shape::has_unsized_inline_equation)
+    })
+}
+
+/// Keep measurement and the table draw pass must project the same cached
+/// equation lines before measuring the final row heights.
+fn table_equation_caches(
+    doc: &Document,
+    store: &mut FontStore,
+    table: &Table,
+    col_w: &[f32],
+    row_h: &[f32],
+    body_height: Option<f32>,
+) -> Vec<Option<ProjectedCellLines>> {
+    let has_cached_equations = table.cells.iter().any(|cell| {
+        cell.paragraphs.iter().any(|para| {
+            !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
+        })
+    });
+    let mut equation_caches: Vec<_> = if has_cached_equations {
+        table
+            .cells
+            .iter()
+            .map(|cell| {
+                let left = usize::from(cell.col).min(col_w.len());
+                let right = (left + usize::from(cell.col_span)).min(col_w.len());
+                let width: f32 = col_w[left..right].iter().sum();
+                let (ml, mr, _, _) = cell_margins(table, cell);
+                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // A single row bigger than the entire page uses the existing split/overflow rule.
+    // Do not hand an adjusted cache to the legacy split planner.
+    if equation_caches.iter().any(Option::is_some)
+        && let Some(limit) = body_height
+        && equation_caches
+            .iter()
+            .zip(&table.cells)
+            .any(|(projection, cell)| {
+                let top = usize::from(cell.row).min(row_h.len());
+                let end = (top + usize::from(cell.row_span.max(1))).min(row_h.len());
+                let stored: f32 = row_h[top..end].iter().sum();
+                let (_, _, mt, mb) = cell_margins(table, cell);
+                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
+                stored.max(extent) > limit
+            })
+    {
+        equation_caches.clear();
+    }
+    equation_caches
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_table<'s>(
     doc: &Document,
@@ -6483,13 +6612,7 @@ fn layout_table<'s>(
         );
     }
 
-    let equation_cells = measure_equations
-        && table.cells.iter().any(|cell| {
-            cell.paragraphs
-                .iter()
-                .any(crate::shape::has_unsized_inline_equation)
-        });
-    let original_grid = equation_cells.then(|| row_h.clone());
+    let original_grid = (measure_equations && has_equation_cells(table)).then(|| row_h.clone());
     let (mut row_h, mut content_h_by_cell, mut overflow) = measure_table_rows(
         doc,
         store,
@@ -6593,46 +6716,16 @@ fn layout_table<'s>(
         return (result.0, result.1, result.2, false, 0.0);
     }
 
-    let has_cached_equations = equation_cells
-        && table.cells.iter().any(|cell| {
-            cell.paragraphs.iter().any(|para| {
-                !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
-            })
-        });
-    let mut equation_caches: Vec<_> = if has_cached_equations {
-        table
-            .cells
-            .iter()
-            .map(|cell| {
-                let left = usize::from(cell.col).min(col_w.len());
-                let right = (left + usize::from(cell.col_span)).min(col_w.len());
-                let width: f32 = col_w[left..right].iter().sum();
-                let (ml, mr, _, _) = cell_margins(table, cell);
-                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // A single row bigger than the entire page uses the existing split/overflow rule.
-    // Do not hand an adjusted cache to the legacy split planner.
-    if equation_caches.iter().any(Option::is_some)
-        && let Some(ctx) = split.as_deref()
-        && equation_caches
-            .iter()
-            .zip(&table.cells)
-            .any(|(projection, cell)| {
-                let top = usize::from(cell.row).min(rows);
-                let end = (top + usize::from(cell.row_span.max(1))).min(rows);
-                let stored: f32 = row_h[top..end].iter().sum();
-                let (_, _, mt, mb) = cell_margins(table, cell);
-                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
-                stored.max(extent) > ctx.body_bottom - ctx.body_top
-            })
-    {
-        equation_caches.clear();
-    }
+    let mut equation_caches = Vec::new();
     if let Some(original_grid) = original_grid {
+        equation_caches = table_equation_caches(
+            doc,
+            store,
+            table,
+            &col_w,
+            &row_h,
+            split.as_deref().map(|ctx| ctx.body_bottom - ctx.body_top),
+        );
         (row_h, content_h_by_cell, overflow) = measure_table_rows(
             doc,
             store,
@@ -9802,8 +9895,10 @@ mod cached_equation_flow_tests {
             divider: None,
         };
         columns.column_def = Some(definition(1));
-        let mut first = Paragraph::default();
-        first.controls = std::mem::take(&mut paras[0].controls);
+        let mut first = Paragraph {
+            controls: std::mem::take(&mut paras[0].controls),
+            ..Default::default()
+        };
         first.controls.push(Control::Generic(columns.clone()));
         columns.column_def = Some(definition(2));
         paras[0].controls.push(Control::Generic(columns));

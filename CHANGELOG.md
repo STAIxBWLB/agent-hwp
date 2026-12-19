@@ -16,8 +16,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph using `keep_lines` and `keep_with_next` (#884). Set either to `false` to
   override a style. An inline table can stay with its signature, while a floating table
   can continue across pages with its header rows. Each table can override the v2 placement
-  default. If a group cannot fit on an empty page, `compose` names the section and paragraph
-  in a `keep_group_too_tall` error before writing the file.
+  default. The renderer accounts for narrower lines after a switch to two columns,
+  list markers and rows that grow to fit inline equations when deciding where a group
+  starts. If a group cannot fit on an empty page, `compose` names the section and
+  paragraph in a `keep_group_too_tall` error before writing the file.
 
 - DocumentSpec v1 tables support cell and row defaults, solid fills, per-side borders,
   padding, vertical alignment, minimum row heights, repeating headers, table alignment and
