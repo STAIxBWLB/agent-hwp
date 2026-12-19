@@ -32,7 +32,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
   refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
   writer rebuilds. A table kept as captured HWPX XML, or one with no cells or a cell starting at or
-  beyond its row count, is written as it was, and `validate` points it back to its source
+  beyond its row count, is written as it was, and `validate` points it back to its source when a
+  declared row has no starting cell. `validate` reports a covered row as an error (JSON
+  `valid: false`, exit 1), so a script that gates on it can stop on a file that passed in 2.7.0
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
 - A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
   it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
@@ -177,7 +179,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
   the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
-  keep their bytes, and every other command writes such a table as before (#904 tracks them).
+  keep their bytes, and every other command writes such a table as before (#904 tracks them). A
+  table kept as captured HWPX XML, or one with no cells or a cell starting at or beyond its row
+  count, is neither renumbered nor refused; `validate` points it back to its source when a
+  declared row has no starting cell.
 - `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
   `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
   twice the HWPUNIT that the specification states, and the style was written into the shape at
@@ -201,8 +206,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph holding only a narrowed table drops its left and right margins and indent, which would
   shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
   warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
-  uses. A table whose own width fits the column, the tables nested in it and the template's own
-  tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
+  uses. A column narrower than one unit per grid column leaves the table at its own width. A
+  table whose own width fits the column and the tables nested in it keep their widths in `.hwp`
+  and `.hwpx`, and the fitter skips the template's own tables. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
 - When ahwp writes a new line layout to `.hwp`, Hangul now shows first-line
   and hanging indents on the intended lines (#910). The paragraph's left
