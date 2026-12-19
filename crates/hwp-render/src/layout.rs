@@ -9715,6 +9715,163 @@ mod cached_equation_flow_tests {
         para
     }
 
+    // Keep these boundaries independent of the host fonts. The isolated layout
+    // face gives each A a 5.4 pt advance at 10 pt. A spacer leaves 24 pt for
+    // the kept paragraph, enough for one line but not two.
+    fn keep_boundary(width: i32, space_after: i32, flags: u32, letters: usize) -> Document {
+        let mut doc = hwp_convert::from_markdown("A");
+        let first = &mut doc.sections[0].paragraphs[0];
+        let Control::SectionDef(def) = &mut first.controls[0] else {
+            panic!("missing page setup");
+        };
+        let page = def.page.as_mut().unwrap();
+        page.width.0 = page.margin_left.0 + width + page.margin_right.0;
+        page.height.0 = page.margin_top.0
+            + page.margin_header.0
+            + 9000
+            + page.margin_bottom.0
+            + page.margin_footer.0;
+        doc.header.char_shapes[0].base_size = 1000;
+        let mut spacer = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        spacer.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+        doc.header.para_shapes.push(hwp_model::ParaShape {
+            spacing_bottom: space_after * 200,
+            line_spacing: 160,
+            ..Default::default()
+        });
+        let kept = Paragraph {
+            para_shape: hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16),
+            chars: vec![HwpChar::Text('A'); letters],
+            ..Default::default()
+        };
+        doc.header.para_shapes.push(hwp_model::ParaShape {
+            attr1: flags,
+            line_spacing: 160,
+            ..Default::default()
+        });
+        spacer.controls = std::mem::take(&mut first.controls);
+        doc.sections[0].paragraphs = vec![spacer, kept];
+        doc
+    }
+
+    fn kept_position(doc: &mut Document) -> (usize, f32) {
+        let mut fonts = crate::fonts::tests::isolated_layout_font(doc);
+        let (_, map) =
+            layout_document_with_segments(doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let index = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| keep_flags(doc, p) != (false, false))
+            .unwrap();
+        let id = crate::segment_id::paragraph_id(
+            &crate::segment_id::SegmentPath {
+                section: 0,
+                indices: vec![index],
+            },
+            &doc.sections[0].paragraphs[index],
+        );
+        let row = map.rows.iter().find(|r| r.id == id).unwrap();
+        (row.page, row.bbox.unwrap().x0)
+    }
+
+    #[test]
+    fn keep_lookahead_uses_the_switched_column_width() {
+        // 15 letters fit in the 120 pt body but wrap inside each 55 pt column.
+        let mut doc = keep_boundary(12000, 50, 1 << 18, 15);
+        let left = doc.sections[0]
+            .section_def()
+            .unwrap()
+            .page
+            .unwrap()
+            .margin_left
+            .to_pt() as f32;
+        let paras = &mut doc.sections[0].paragraphs;
+        let Control::Generic(mut columns) = paras[0].controls.pop().unwrap() else {
+            panic!("missing column setup");
+        };
+        let definition = |count| hwp_model::ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 1000,
+            widths: Vec::new(),
+            divider: None,
+        };
+        columns.column_def = Some(definition(1));
+        let mut first = Paragraph::default();
+        first.controls = std::mem::take(&mut paras[0].controls);
+        first.controls.push(Control::Generic(columns.clone()));
+        columns.column_def = Some(definition(2));
+        paras[0].controls.push(Control::Generic(columns));
+        paras[0].header.break_type = 4;
+        paras.insert(0, first);
+        let (_, x) = kept_position(&mut doc);
+        assert!(
+            (x - left - 65.0).abs() < 0.1,
+            "kept paragraph must start in the right column: x={x}, left={left}"
+        );
+    }
+
+    #[test]
+    fn keep_lookahead_includes_the_numbering_marker() {
+        // 54 pt of text fits a 55 pt line only without the marker.
+        let mut doc = keep_boundary(5500, 50, 1 << 18, 10);
+        assert_eq!(kept_position(&mut doc).0, 0);
+        doc.header.para_shapes.last_mut().unwrap().attr1 |= 2 << 23;
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the numbered paragraph must start on the next page"
+        );
+    }
+
+    #[test]
+    fn keep_lookahead_includes_equation_row_growth() {
+        // Leave 60 pt for a heading and two short rows. The matrix makes
+        // the first row too tall to fit the group in that space.
+        let mut doc = keep_boundary(20000, 14, 1 << 17, 1);
+        let table_doc = hwp_convert::from_markdown("| A |\n|---|\n| A |\n");
+        let mut host = table_doc.sections[0]
+            .paragraphs
+            .iter()
+            .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .unwrap()
+            .clone();
+        host.controls.retain(|c| matches!(c, Control::Table(_)));
+        host.chars = vec![HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        }];
+        let Control::Table(table) = &mut host.controls[0] else {
+            unreachable!()
+        };
+        for cell in &mut table.cells {
+            cell.height = HwpUnit(1700);
+            cell.width = HwpUnit(18000);
+            cell.paragraphs = vec![Paragraph {
+                chars: vec![HwpChar::Text('A')],
+                ..Default::default()
+            }];
+        }
+        doc.sections[0].paragraphs.push(host);
+        assert_eq!(kept_position(&mut doc).0, 0);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[2].controls[0] else {
+            unreachable!()
+        };
+        table.cells[0].paragraphs[0] = source_paragraph(&[true], "matrix{A # A # A # A}");
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "heading must move with the grown equation row"
+        );
+    }
+
     #[test]
     fn cacheless_cell_marker_moves_with_the_first_equation_line() {
         let mut doc = hwp_convert::from_markdown("1. A");
