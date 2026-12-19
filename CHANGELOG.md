@@ -63,8 +63,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and a 10 mm paragraph left margin narrows the band to 30..190 mm (30.0/70.0/110.0). Shapes no
   probe reached keep their previous position: a text box or any other carrier than the body and a
   cell, a paragraph right margin, a left margin together with outer margins, a first-line indent,
-  a grid as wide as the band, "divide" alignment, floating tables and a paragraph mixing text and
-  an inline table.
+  a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
+  an inline table, a paragraph holding a second table, and a column of a switched multi-column
+  body, where the band to fill would be the column rather than the body.
 - `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
   column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
   zero (#895). The writer stores such a table at the sum of its row heights, as it already did

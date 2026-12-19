@@ -2241,7 +2241,9 @@ fn layout_document_pages(
                         measure_equations,
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
-                        true, // A body paragraph is a band the rule applies to.
+                        // A band the B25 rule applies to: the body, unless a switched two-column
+                        // body steps `x` by the column instead (unmeasured, so fail closed).
+                        !switched_columns,
                     );
                 store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
@@ -2678,7 +2680,9 @@ fn layout_document_pages(
                 measure_equations,
                 &notes,
                 inline_table.as_ref().map(|table| table.index),
-                true, // A body paragraph is a band the rule applies to.
+                // Same band as the cached call above: the body, unless a switched two-column body
+                // steps `x` by the column instead.
+                !switched_columns,
             );
             store.switched_top_para = None;
             content_bottom = objects_bottom;
@@ -4209,9 +4213,11 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// right 110.0); a 60 mm grid in a 170 mm cell with a 5 mm padding reads 24.9/75.0/125.1 mm.
 ///
 /// Fail-closed: every shape no probe reached keeps the previous position - a text box or any other
-/// carrier than the body and a cell, a paragraph right margin, a left margin together with outer
-/// margins (both band terms unmeasured in one paragraph), a first-line indent, a grid as wide as
-/// the band, and "divide" alignment.
+/// carrier than the body and a cell, a column of a switched multi-column body (the band there is
+/// the column, not the body the probes measured; the caller passes `band_align` false), a paragraph
+/// that shares the table with text or carries a second table, a paragraph right margin, a left
+/// margin together with outer margins (both band terms unmeasured in one paragraph), a first-line
+/// indent, a grid as wide as the band, and "divide" alignment.
 fn inline_table_band_shift(
     doc: &Document,
     para: &Paragraph,
@@ -4221,6 +4227,22 @@ fn inline_table_band_shift(
     band_align: bool,
 ) -> f32 {
     if !band_align {
+        return 0.0;
+    }
+    // The probes held the table alone in its anchor paragraph. Text beside it or a second table
+    // combines flows no probe did, and `inline_table_in_text` places the mixed shapes it accepts
+    // itself (#674), so the ones it declines keep the previous position here too.
+    let has_text = para
+        .chars
+        .iter()
+        .any(|ch| matches!(ch, HwpChar::Text(c) if !c.is_whitespace()));
+    let second_table = para
+        .controls
+        .iter()
+        .filter(|control| matches!(control, Control::Table(_)))
+        .count()
+        > 1;
+    if has_text || second_table {
         return 0.0;
     }
     let Some(shape) = doc.header.para_shapes.get(para.para_shape.0 as usize) else {
