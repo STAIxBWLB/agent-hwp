@@ -82,7 +82,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
   against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
   and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
-  their own inset and the `autoTabLeft` paragraph fell 43.48 pt short of it.
+  36.52, 76.52, 36.52 and 17.28 pt, their own inset less that width, and the `autoTabLeft`
+  paragraph fell 43.48 pt short of it, the 40 pt from its grid stop to the automatic one plus
+  the same 3.48 pt.
   Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
   image regenerated from the corrected layout: a retained line cache, an inline tab control and
   HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one

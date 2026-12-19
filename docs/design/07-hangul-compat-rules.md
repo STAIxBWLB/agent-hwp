@@ -266,10 +266,10 @@ automatic 160 pt.
 Only a synthesized advance moves, and only in the measured cases; the preview image the writer
 regenerates follows the corrected layout. A same-format conversion stays
 byte-identical for every fixture, so a file's own HWP5 line cache and inline tab control survive a
-round trip, and every HWPX conversion is unchanged in both directions; the renderer writes the
-corrected advance into the #902 payload only for a paragraph it lays out again, and a cached line
-reads its inset from the stored `col_start` plus the line's indent, so Hangul's own cache (with
-`col_start` at the left margin) needs no conversion. A base-versus-head sweep over
+round trip, and every conversion to HWPX is unchanged whatever its input format; the renderer
+writes the corrected advance into the #902 payload only for a paragraph it lays out again, and a
+cached line reads its inset from the stored `col_start` plus the line's indent, so Hangul's own
+cache (with `col_start` at the left margin) needs no conversion. A base-versus-head sweep over
 `fixtures/{hwp5,hwpx,samples}`, same-format and cross-format, differs in two `hwpx` to `hwp5`
 conversions only: this probe's, where Section0 changes in five `PARA_TEXT` payloads - each tab
 control's advance, the four explicit stops smaller by that paragraph's own first-line inset and
@@ -288,10 +288,11 @@ files, beside Section0 in the raw probe and alone in the save-as.
 | C10 | cell, left 20, stop 120 | 81.28 | 61.28 | 64.00 |
 
 Each advance is in points, from the pen to the stop. Four of the changes are the paragraph's own
-first-line inset taken out of the advance, because under the old origin its 200 pt stop sat that
-far past the pen: P01 and P05 lose 40 pt, P02 80 pt and the cell C10 20 pt. P03 moves the other
+first-line inset taken out of the advance, because the stop is measured from the edge and the old
+pen from the line start, so the advance was that far too large: P01 and P05 lose 40 pt, P02 80 pt
+and the cell C10 20 pt (the body stops sit at 200 pt, C10's at 120 pt). P03 moves the other
 way, 1.32 to 41.32 pt, and it is the one case where the change is not the inset: its first line
-starts on the edge at 80 pt and its body at 160 pt, which is where `autoTabLeft` puts the
+starts 80 pt in from the edge and its body at 160 pt, which is where `autoTabLeft` puts the
 automatic stop, while the old pen fell just short of the first 40 pt default grid stop (120 pt),
 so reaching 160 pt lengthens the advance by 40 pt against an inset of 80. Every paragraph whose
 first line starts on the edge keeps its bytes (P00, P04, C00, C01, C11).
@@ -300,8 +301,9 @@ The head is 3.48 pt short of Hangul on every left body tab, including the untouc
 shaped label's width. The two right tabs (P04's second, C11) have inset 0, did not move and differ
 by 0.13 pt and 2.39 pt. Before the change the same five differed from Hangul by +36.52, +76.52,
 -43.48, +36.52 and +17.28 pt: the four explicit stops overshot by their own inset less the shaped
-label's 3.48 pt in the body and 2.72 pt in a cell, and P03 alone fell short, by the 43.48 pt
-between its grid stop and the automatic one.
+label's 3.48 pt in the body and 2.72 pt in a cell, and P03 alone fell short, by 43.48 pt - the
+40 pt from its grid stop up to the automatic one (160 - 120) plus the same 3.48 pt the pen ends
+short by.
 
 Measured for LEFT stops only, on the first line of a justified or left-aligned paragraph with no
 right margin: an explicit left stop in the body and in a cell, and the automatic left stop. The
