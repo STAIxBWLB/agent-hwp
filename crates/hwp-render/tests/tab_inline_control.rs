@@ -282,34 +282,120 @@ fn anchor(para: &mut Paragraph, code: u16, control: Control) -> HwpChar {
     }
 }
 
-#[test]
-fn right_tab_in_furniture_uses_the_visible_page_number() {
-    let mut fonts = FontStore::new();
-    for id in [*b"head", *b"foot"] {
-        let mut doc = body(1);
-        doc.header.properties.start_numbers[0] = 123;
-        let para = &mut doc.sections[0].paragraphs[0];
-        para.chars
-            .retain(|ch| matches!(ch, HwpChar::ExtCtrl { .. }));
-        let mut line = Paragraph {
-            char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
-            ..Default::default()
-        };
+fn page_line(
+    host: &[u8; 4],
+    kind: u8,
+    start: u16,
+    sizes: &[i32],
+    before: &str,
+    after: &str,
+) -> (Document, usize) {
+    let mut doc = body(kind);
+    doc.header.properties.start_numbers[0] = start;
+    let mut line = Paragraph {
+        chars: vec![tab()],
+        char_shape_runs: vec![(0, hwp_model::CharShapeId(0))],
+        ..Default::default()
+    };
+    line.chars.extend(before.chars().map(HwpChar::Text));
+    for &size in sizes {
+        let mut shape = doc.header.char_shapes[0].clone();
+        shape.base_size = size;
+        let id = hwp_model::CharShapeId(doc.header.char_shapes.len() as u16);
+        doc.header.char_shapes.push(shape);
+        line.char_shape_runs.push((line.wchar_len(), id));
         let number = anchor(&mut line, 18, Control::Generic(generic(*b"atno")));
-        line.chars = vec![tab(), number];
-        let mut furniture = generic(id);
+        line.chars.push(number);
+    }
+    line.char_shape_runs
+        .push((line.wchar_len(), hwp_model::CharShapeId(0)));
+    line.chars.extend(after.chars().map(HwpChar::Text));
+    let first = &mut doc.sections[0].paragraphs[0];
+    first
+        .chars
+        .retain(|ch| matches!(ch, HwpChar::ExtCtrl { .. }));
+    let index = first.controls.len();
+    if host == b"body" {
+        doc.sections[0].paragraphs.push(line);
+    } else {
+        let mut furniture = generic(*host);
         furniture.paragraph_lists.push(ParagraphList {
             header_data: vec![],
             paragraphs: vec![line],
         });
-        para.controls.push(Control::Generic(furniture));
-        lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
-        let expected = leader_width(&doc, &mut fonts);
-        let Control::Generic(furniture) = doc.sections[0].paragraphs[0].controls.last().unwrap()
-        else {
-            panic!()
-        };
-        check(&furniture.paragraph_lists[0].paragraphs[0], expected, 1);
+        first.controls.push(Control::Generic(furniture));
+    }
+    (doc, index)
+}
+
+fn page_gap(doc: &mut Document, index: usize, fonts: &mut FontStore) -> u32 {
+    lineseg::synthesize_linesegs(doc, fonts, &mut RenderIssueAccumulator::new());
+    let paras = &doc.sections[0].paragraphs;
+    let line = if let Some(Control::Generic(g)) = paras[0].controls.get(index) {
+        &g.paragraph_lists[0].paragraphs[0]
+    } else {
+        &paras[1]
+    };
+    u32::from_le_bytes(payloads(line)[0][..4].try_into().unwrap())
+}
+
+fn check_number_em(host: &[u8; 4]) {
+    let mut fonts = FontStore::new();
+    for kind in [1, 2, 3] {
+        for start in [100, 1] {
+            for sizes in [&[1000][..], &[1800], &[1000, 1800]] {
+                let (mut doc, index) = page_line(host, kind, start, sizes, "", "");
+                let em = sizes.iter().sum::<i32>() as u32;
+                let gap = page_gap(&mut doc, index, &mut fonts);
+                assert_eq!(
+                    gap,
+                    18_000 - if kind == 2 { em / 2 } else { em },
+                    "one em per page number, host {host:?}, kind {kind}, page {start}, sizes {sizes:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn body_page_numbers_use_one_em_per_control() {
+    check_number_em(b"body");
+}
+
+#[test]
+fn header_page_numbers_use_one_em_per_control() {
+    check_number_em(b"head");
+}
+
+#[test]
+fn footer_page_numbers_use_one_em_per_control() {
+    check_number_em(b"foot");
+}
+
+#[test]
+fn page_number_tab_counts_text_and_leading_space_but_ignores_trailing_space() {
+    let mut fonts = FontStore::new();
+    let gap = |fonts: &mut FontStore, before: &str, after: &str| {
+        let (mut doc, index) = page_line(b"body", 1, 100, &[1000], before, after);
+        page_gap(&mut doc, index, fonts)
+    };
+    assert_eq!(gap(&mut fonts, "", " "), 17_000, "ignore trailing space");
+    for text in ["X", " "] {
+        let (mut plain, index) = page_line(b"body", 1, 100, &[], text, "");
+        let actual = page_gap(&mut plain, index, &mut fonts);
+        assert!(actual < 18_000);
+        assert_eq!(
+            gap(&mut fonts, text, ""),
+            actual - 1000,
+            "text before the number"
+        );
+        if text == "X" {
+            assert_eq!(
+                gap(&mut fonts, "", text),
+                actual - 1000,
+                "text after the number"
+            );
+        }
     }
 }
 
