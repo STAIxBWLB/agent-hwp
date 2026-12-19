@@ -233,6 +233,126 @@ the tab's line. A decimal point in the leading text run remains the
 alignment point even if a field follows. These cases have synthetic
 tests and no Hangul measurement.
 
+### Tab stops measured from the column edge (#898)
+
+Measured on 2026-12-19 with Hancom Office HWP for macOS 12.30.0 (build 6589) on macOS 27.2.1.
+Hangul opened `gt882-tab-layout-probe.hwpx` and saved it as HWP and HWPX. Six body paragraphs and
+four cell paragraphs vary the left margin and the first-line or hanging indent against one or two
+stops. Issue #898 lists the local files and the acceptance.
+
+The measured scope is one line and one stop kind: the first line of a justified or left-aligned
+paragraph with no right margin and no list marker, and a LEFT stop. There a tab stop is measured
+from the column's left edge, and in a cell from the cell content's left edge; the paragraph's left
+margin and its indent do not move the stop. A line starts `col_start` (that left margin) plus its
+own indent past the edge, so a stop at `pos` lands the pen at `pos` on the column whatever that
+inset is.
+Comparing a pen read from the edge with a stop measured from the edge made a stop inside the inset
+look passed, so the default interval won.
+
+Everything the probe does not measure keeps the line-start origin:
+a tab on the second and later lines of a wrapped paragraph (a wrapped line's rest indent is not a
+column edge), a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a
+stop in a paragraph that carries a list marker (outline, number or bullet), a right, centre or
+decimal stop, and the default interval. A marker paragraph is left out whole: the renderer paints
+the marker left of the first line and shifts that line by its advance, so the advance would land
+inside the measured inset while the synthesized advance is stored from the line start, and
+Hangul's tab position beside a marker is unmeasured. The renderer frames every line at its own
+start, measured or not, so a first-line indent or a marker's advance does not move a stop relative
+to the line it sits on: a right, centre or decimal stop and the default interval read that start on
+a measured first line too, where the cached renderer and the synthesized cache already read them,
+and only a left stop keeps the column edge's position.
+Box content the probe never opened - a caption, a text box, a header, a footer and a note - keeps
+it too: the probe measured the body and
+a table cell, and every other container shares the cell's layout path without being one, so it
+stays outside the scope. `autoTabRight` is not synthesized at all,
+so a tab under it already lands on the default interval. `tab_origin: Option<f32>` carries the
+edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
+the paragraph's three terms, the callers hold "the first line of a body or table-cell paragraph", and
+`next_tab_at_inset` measures each stop from its own origin before taking the nearest one past the
+pen, so a non-left stop needs no re-selection. The synthesized cache asks the same question of the
+list it is filling rather than of the paragraph: `lineseg::CacheArea::measures_tab_origin` is true
+for the body and for a table cell's `Cell` list and false for `Nested` and `HeaderFooter` - a
+caption, a text box, another generic list or a note, and a header or a footer - because a cell
+shares `Nested`'s bookkeeping path with the captions and text boxes and only the list itself tells
+them apart, so a conversion stores the advance the renderer draws.
+
+In the measured scope a definition whose `attr` bit0 (§4.2.7 table 37, `autoTabLeft`) is set also
+stops where a hanging indent's body starts, `margin_left - indent` from the edge, as a LEFT stop
+with leader 0. That automatic stop comes after the declared ones, so a declared stop at the same
+position wins and the stable sort keeps it first. P03 declares no stop and its tab lands on the
+automatic 160 pt. The stop is not declared, so it carries `auto` and `next_tab_at_inset` skips it
+on an unmeasured line: a second line, a centred or right-aligned paragraph, a paragraph with a
+right margin and a paragraph that carries a list marker never reach it and keep the default
+interval they had before the stop existed. Being
+measured is a flag, not a distance - `Option<f32>` where `None` is the line's own start and
+`Some(distance)` the measured line's inset - because a measured first line can start exactly on the
+edge (a hanging indent with no left margin) and keeps the automatic stop there.
+
+What moves is where a measured stop lands and the advance it synthesizes; the preview image the
+writer regenerates follows the corrected layout. A paragraph the scope excludes keeps the
+line-start origin in the renderer too, so its stop never follows the edge: it sits the stop's own
+distance past the line's start, which a first-line indent or a marker's advance has already moved,
+the frame the cached renderer and the synthesized cache use. A same-format conversion stays
+byte-identical for every fixture, so a file's own HWP5 line cache and inline tab control survive a
+round trip, and every conversion to HWPX is unchanged whatever its input format; the renderer
+writes the corrected advance into the #902 payload only for a paragraph it lays out again, and a
+cached line reads its inset from the stored `col_start` plus the line's indent, so Hangul's own
+cache (with `col_start` at the left margin) needs no conversion. The one path that lays cached cell
+lines out again, `reflow_equation_cell_lines` for a cell paragraph whose stored line overflows and
+carries an inline equation, hands that same edge to its wrap as the tab frame's origin when the
+paragraph is measured, through the one `column_edge_paragraph` decision the cached draw and the
+overflow measurement read, so the break it picks is the break the draw of those lines takes. It
+read the line start before, so a 200 pt LEFT stop under a 40 pt margin sat 240 pt from the line
+start instead of 160 pt and the line broke early.
+A forced break inside a stored line starts its next line on that line's own origin, so the width
+estimate the overflow decision reads (`items_width`) clears the inset at that break too: a tab
+after it is measured from the same start the draw uses.
+A base-versus-head sweep over
+`fixtures/{hwp5,hwpx,samples}`, same-format and cross-format, differs in two `hwpx` to `hwp5`
+conversions only: this probe's, where Section0 changes in five `PARA_TEXT` payloads - each tab
+control's advance, the four explicit stops smaller by that paragraph's own first-line inset and
+the automatic one larger (below) - and the preview image is redrawn as well (6510 to 6562 bytes)
+while DocInfo, PrvText and the script streams do not, and the save-as of the same probe, where
+only PrvImage changes (6497 to 6566 bytes). The preview image is the one stream redrawn in both
+files, beside Section0 in the raw probe and alone in the save-as.
+
+| Case | Paragraph | Before | After | Hangul |
+|---|---|---:|---:|---:|
+| P00 | left 0, indent 0, stop 200 | 161.32 | 161.32 | 164.80 |
+| P01 | left 40, indent 0, stop 200 | 161.32 | 121.32 | 124.80 |
+| P02 | left 80, indent -80, stop 200 | 161.32 | 81.32 | 84.80 |
+| P03 | left 80, indent -80, `autoTabLeft`, no stop | 1.32 | 41.32 | 44.80 |
+| P05 | left 0, indent 40, stop 200 | 161.32 | 121.32 | 124.80 |
+| C10 | cell, left 20, stop 120 | 81.28 | 61.28 | 64.00 |
+
+Each advance is in points, from the pen to the stop. Four of the changes are the paragraph's own
+first-line inset taken out of the advance, because the stop is measured from the edge and the old
+pen from the line start, so the advance was that far too large: P01 and P05 lose 40 pt, P02 80 pt
+and the cell C10 20 pt (the body stops sit at 200 pt, C10's at 120 pt). P03 moves the other
+way, 1.32 to 41.32 pt, and it is the one case where the change is not the inset: its first line
+starts 80 pt in from the edge and its body at 160 pt, which is where `autoTabLeft` puts the
+automatic stop, while the old pen fell just short of the first 40 pt default grid stop (120 pt),
+so reaching 160 pt lengthens the advance by 40 pt against an inset of 80. Every paragraph whose
+first line starts on the edge keeps its bytes (P00, P04, C00, C01, C11).
+The head is 3.48 pt short of Hangul on every left body tab, including the untouched P00, and
+2.72 pt short on every left cell tab, including the untouched C00 and C01, so what remains is the
+shaped label's width. The two right tabs (P04's second, C11) have inset 0, did not move and differ
+by 0.13 pt and 2.39 pt. Before the change the same five differed from Hangul by +36.52, +76.52,
+-43.48, +36.52 and +17.28 pt: the four explicit stops overshot by their own inset less the shaped
+label's 3.48 pt in the body and 2.72 pt in a cell, and P03 alone fell short, by 43.48 pt - the
+40 pt from its grid stop up to the automatic one (160 - 120) plus the same 3.48 pt the pen ends
+short by.
+
+Measured for LEFT stops only, on the first line of a justified or left-aligned paragraph with no
+right margin and no list marker: an explicit left stop in the body and in a cell, and the
+automatic left stop. The classes listed above are unmeasured and keep the line-start origin, and
+`crates/hwp-render/tests/tab_origin.rs` pins each of them at that position, with and without a
+synthesized line cache. Other fonts and base sizes, captions and text boxes, and Windows are
+unmeasured. The inset is carried by `hwp-render/tab.rs:next_tab_at_inset`,
+`layout.rs:cached_tab_advance` and `items_width`; the first-line gate by `layout.rs:place_wrapped`,
+`measure_cached_equation_lines` and the cached body and cell paths; and the cache gate by
+`lineseg.rs:compute_linesegs_from_items`.
+
 **Lesson for layer A: why testing beat static analysis**
 
 - pyhwp and olefile are **lenient parsers**: they accept V4 containers, nparas=0, PARA_TEXT=[0x0d]
