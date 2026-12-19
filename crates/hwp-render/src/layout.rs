@@ -1941,7 +1941,7 @@ fn layout_document_pages(
                             .para_shapes
                             .get(para.para_shape.0 as usize)
                             .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align))
-                            .then(|| body_left + entry_band as f32 * body_column_stride),
+                            .then_some(body_left + entry_band as f32 * body_column_stride),
                         baseline_y,
                         avail,
                         line_advance,
