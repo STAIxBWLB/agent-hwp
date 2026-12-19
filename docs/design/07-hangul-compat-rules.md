@@ -852,7 +852,7 @@ route when convert refuses the document for a formula field (#904). The check ke
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
 refuses a gap the operation itself creates. Operation notes: `split --pages` adds the Hancom re-save
 step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
-`--split-cell` points to a `.hwp` copy, and an encrypted input names `--password-stdin` (MCP: the
+`--split-cell` points to a `.hwp` copy, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
 per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an
 in-place edit of a protected document gets its protection refusal first, and form bindings apply
 their 64 MiB input limit before the check. A byte copy is not a document writer: MCP

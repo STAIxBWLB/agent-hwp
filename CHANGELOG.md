@@ -59,7 +59,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   cannot open, instead of writing it (#904). The refusal names the tables and the repair:
   `ahwp convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before
   any address is resolved or any report is written. `.hwp` output is unchanged. Encrypted inputs
-  get the password route for the repair. An in-place edit of a protected document still gets its
+  that `split` and `merge` unlock get the password route for the repair. An in-place edit of a protected document still gets its
   protection refusal first, and form bindings keep their 64 MiB input limit first. MCP
   `hwp_put_file` still stores such an upload, so `hwp_validate` and `hwp_convert` can reach it.
 
