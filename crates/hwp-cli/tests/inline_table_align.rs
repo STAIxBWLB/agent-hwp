@@ -656,17 +656,39 @@ fn unmeasured_cases_keep_the_pen() {
 /// Asserts that the single 80 mm grid of `doc` keeps the pen the rule never measured it for: the
 /// anchor's own left edge, 20 mm, not the band shift the body cases above assert.
 fn keeps_the_old_pen(dir: &Path, doc: &Path, label: &str, shape: &str) {
+    keeps_the_pen_at(dir, doc, label, shape, BODY_LEFT_MM, BODY_GRID_MM);
+}
+
+/// [`keeps_the_old_pen`] for a carrier that does not start at the body's left edge: the single grid
+/// of `grid_mm` keeps the pen the table had before the rule, `start_mm` - the container's content
+/// edge.
+fn keeps_the_pen_at(dir: &Path, doc: &Path, label: &str, shape: &str, start_mm: f64, grid_mm: f64) {
     let rows = layout_rows(dir, doc);
-    let tables = tables_of_width(&rows, GRID_80_MM);
-    assert_eq!(tables.len(), 1, "{label}: one 80 mm grid");
+    let width = grid_mm * PT_PER_MM + 2.0 * STROKE_HALF;
+    let tables = tables_of_width(&rows, width);
+    assert_eq!(tables.len(), 1, "{label}: one {grid_mm:.0} mm grid");
     let (x0, _) = tables[0];
     let pen = x0 + STROKE_HALF;
-    let expected = BODY_LEFT_MM * PT_PER_MM;
+    let expected = start_mm * PT_PER_MM;
     assert!(
         (pen - expected).abs() < TOLERANCE_PT,
         "{label}: grid pen at {pen:.3} pt ({:.2} mm), {shape} keeps today's {expected:.3} pt",
         pen / PT_PER_MM,
     );
+}
+
+/// Gives `para`'s own paragraph shape a left margin of `hu` HWPUNIT, on a private clone so the
+/// other paragraphs sharing the composed shape keep theirs: the DocumentSpec this suite composes
+/// has no property for the anchor paragraph's left margin.
+fn set_left_margin(
+    para: &mut hwp_model::Paragraph,
+    shapes: &mut Vec<hwp_model::ParaShape>,
+    hu: i32,
+) {
+    let mut shape = shapes[para.para_shape.0 as usize].clone();
+    shape.margin_left = hu;
+    shapes.push(shape);
+    para.para_shape = hwp_model::ParaShapeId((shapes.len() - 1) as u16);
 }
 
 /// A body shape the probe did not measure and this writer cannot compose, so it is built by
@@ -883,5 +905,74 @@ fn captioned_table_keeps_the_pen() {
         &captioned,
         "C2 centre, caption above",
         "a table carrying a caption above it",
+    );
+}
+
+/// A body shape the probe did not measure and this writer cannot compose: a negative paragraph
+/// left margin. The paragraph's own text geometry clamps it to zero, so what the band becomes is
+/// unmeasured - read as it stands the band would grow past the column and a left-aligned grid
+/// would start left of it. The table keeps the pen it had before the rule.
+#[test]
+fn negative_left_margin_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "negative-margin");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(body_case(&BodyCase {
+            label: "M6 centre under a -5 mm paragraph left margin",
+            align: "center",
+            outer_mm: 0,
+            indent_mm: 0,
+            pen_mm: 20.0,
+        })),
+    );
+    let negative = rewritten(&dir, "negative.hwpx", &composed, |doc| {
+        set_left_margin(
+            &mut doc.sections[0].paragraphs[2],
+            &mut doc.header.para_shapes,
+            -1000,
+        )
+    });
+    keeps_the_old_pen(
+        &dir,
+        &negative,
+        "M6 centre under a -5 mm paragraph left margin",
+        "a negative paragraph left margin",
+    );
+}
+
+/// The same unmeasured shape one level down: a table cell's paragraph carrying a left margin of
+/// its own. The cell probe's paragraphs had none, and a body reading does not establish a nested
+/// rule, so the inner 60 mm grid keeps the pen it had before the rule - the cell's content edge.
+#[test]
+fn cell_paragraph_margin_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "cell-margin");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(nested_case(
+            "M7 centre in a cell, 5 mm paragraph margin",
+            "center",
+        )),
+    );
+    let margined = rewritten(&dir, "cell-margin.hwpx", &composed, |doc| {
+        let (sections, shapes) = (&mut doc.sections, &mut doc.header.para_shapes);
+        let para = sections[0].paragraphs[2]
+            .controls
+            .iter_mut()
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table) => table.cells[0].paragraphs.get_mut(1),
+                _ => None,
+            })
+            .expect("the anchor holds the parent table whose cell holds the inner one");
+        set_left_margin(para, shapes, 1000);
+    });
+    keeps_the_pen_at(
+        &dir,
+        &margined,
+        "M7 centre in a cell, 5 mm paragraph margin",
+        "a cell paragraph carrying its own left margin",
+        NESTED_LEFT_MM,
+        NESTED_GRID_MM,
     );
 }

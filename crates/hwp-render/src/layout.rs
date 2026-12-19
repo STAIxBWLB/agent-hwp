@@ -2246,7 +2246,11 @@ fn layout_document_pages(
                         // and any other multi-column body keeps main's object placement, so both
                         // fail closed - the band to fill there is the column, not the body the
                         // probes measured.
-                        !switched_columns && single_column,
+                        if !switched_columns && single_column {
+                            BandCarrier::Body
+                        } else {
+                            BandCarrier::Off
+                        },
                     );
                 store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
@@ -2686,7 +2690,11 @@ fn layout_document_pages(
                 // Same band as the cached call above: the body, and only while the body is one
                 // column here. A switched two-column body steps `x` by the column, and any other
                 // multi-column body keeps main's object placement.
-                !switched_columns && single_column,
+                if !switched_columns && single_column {
+                    BandCarrier::Body
+                } else {
+                    BandCarrier::Off
+                },
             );
             store.switched_top_para = None;
             content_bottom = objects_bottom;
@@ -4204,6 +4212,20 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
     }
 }
 
+/// Which carrier of an inline table's anchor paragraph a caller measured a band for (rule B25,
+/// #890). The body column and a table cell were both probed; a caller that passes `Off` keeps the
+/// previous position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BandCarrier {
+    /// No measured band: a text box, header, footer, note, caption or container, and any column of
+    /// a multi-column body.
+    Off,
+    /// The one-column body column the probes measured.
+    Body,
+    /// A table cell, whose probes carried no paragraph margin of their own.
+    Cell,
+}
+
 /// Alignment shift the anchor paragraph puts on an inline (treat-as-char) table's grid (rule B25,
 /// #890).
 ///
@@ -4217,24 +4239,26 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// right 110.0); a 60 mm grid in a 170 mm cell with a 5 mm padding reads 24.9/75.0/125.1 mm.
 ///
 /// Fail-closed: every shape no probe reached keeps the previous position - a text box or any other
-/// carrier than the body and a cell, a column of a multi-column body, switched or plain (the band
-/// there is the column, not the body the probes measured; the caller passes `band_align` false), an
-/// anchor paragraph that carries anything beside its table other than the invisible markers a save
-/// leaves there and the HWP5 paragraph break (text, whitespace on either side of the table, a
-/// second table, a picture, an equation, a drawing), a table carrying a caption (no probe table had
-/// one, and a side caption is drawn beside the object rectangle, outside the grid the band
-/// aligns), a paragraph right margin, a left margin together with outer margins (both band terms
-/// unmeasured in one paragraph), a first-line indent, a grid as wide as the band, and "divide"
-/// alignment.
+/// carrier than the body and a cell (the caller passes [`BandCarrier::Off`]), a column of a
+/// multi-column body, switched or plain (the band there is the column, not the body the probes
+/// measured), an anchor paragraph that carries anything beside its table other than the invisible
+/// markers a save leaves there and the HWP5 paragraph break (text, whitespace on either side of
+/// the table, a second table, a picture, an equation, a drawing), a table carrying a caption (no
+/// probe table had one, and a side caption is drawn beside the object rectangle, outside the grid
+/// the band aligns), a paragraph right margin, a left margin together with outer margins (both
+/// band terms unmeasured in one paragraph), a negative left margin (the paragraph's own text
+/// geometry clamps it to zero, so what it does to the band is unmeasured), a left margin in a cell
+/// (the cell probes carried none of their own, and body readings do not establish a nested rule),
+/// a first-line indent, a grid as wide as the band, and "divide" alignment.
 fn inline_table_band_shift(
     doc: &Document,
     para: &Paragraph,
     table: &Table,
     avail_width: f32,
     grid_width: f32,
-    band_align: bool,
+    carrier: BandCarrier,
 ) -> f32 {
-    if !band_align {
+    if carrier == BandCarrier::Off {
         return 0.0;
     }
     // A caption is laid out beside the object rectangle (`place_caption_items`), so a side caption
@@ -4280,10 +4304,13 @@ fn inline_table_band_shift(
     let right = shape.margin_right as f32 / 200.0;
     let outer_left = inline_table_left_margin(table).unwrap_or(0.0);
     let outer_right = inline_table_right_margin_hu(table).map_or(0.0, |hu| f32::from(hu) / 100.0);
-    if right != 0.0
-        || shape.indent != 0
-        || (left != 0.0 && (outer_left != 0.0 || outer_right != 0.0))
-    {
+    // A negative left margin is clamped to zero by the paragraph's own text geometry
+    // (`margin_left.max(0)`), and a cell's paragraph carries no margin of its own in the probes -
+    // neither reaches this rule from a reading.
+    let unmeasured_left = left < 0.0
+        || (left != 0.0
+            && (outer_left != 0.0 || outer_right != 0.0 || carrier == BandCarrier::Cell));
+    if right != 0.0 || shape.indent != 0 || unmeasured_left {
         return 0.0;
     }
     let band = avail_width - left - right - outer_left - outer_right;
@@ -5066,7 +5093,7 @@ fn layout_para_objects<'s>(
     inline_table_index: Option<usize>,
     // Rule B25 (#890) applies: an inline table's grid is aligned over the band its anchor leaves.
     // Measured in the body and in a table cell; every other carrier keeps the previous position.
-    band_align: bool,
+    band_carrier: BandCarrier,
 ) -> (f32, bool, bool, f32) {
     let mut anchor = anchor;
     // Rule B23 (#633): each floating table's resolved origin, decided once before any object is
@@ -5235,7 +5262,7 @@ fn layout_para_objects<'s>(
                 // paragraph's own margins shift it and its alignment decides where in the band it
                 // sits. `margin_dx` already carries the table's left outer margin.
                 let align_dx = if inline {
-                    inline_table_band_shift(doc, para, table, avail_width, grid_width, band_align)
+                    inline_table_band_shift(doc, para, table, avail_width, grid_width, band_carrier)
                 } else {
                     0.0
                 };
@@ -8547,7 +8574,11 @@ fn layout_box_para_iter<'a>(
                 inline_table.as_ref().map(|table| table.index),
                 // The nested probe measured a cell; a text box's inner band is unmeasured, so
                 // headers, footers, notes, captions and containers keep today's placement.
-                matches!(text_kind, BoxTextKind::Cell),
+                if matches!(text_kind, BoxTextKind::Cell) {
+                    BandCarrier::Cell
+                } else {
+                    BandCarrier::Off
+                },
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {

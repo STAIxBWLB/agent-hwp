@@ -64,7 +64,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   30.0/65.0/100.0 mm with 10 mm on each side, and a 10 mm paragraph left margin narrows the band
   to 30..190 mm (30.0/70.0/110.0). Shapes no probe reached keep their previous position: a text
   box or any other carrier than the body and a
-  cell, a paragraph right margin, a left margin together with outer margins, a first-line indent,
+  cell, a paragraph right margin, a left margin together with outer margins, a negative paragraph
+  left margin, which the paragraph's own text geometry clamps to zero, a paragraph left margin in
+  a table cell, whose probe carried none, a first-line indent,
   a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
   an inline table, where whitespace on either side of the table counts as text, a paragraph
   carrying a picture, an equation, a drawing or a second table beside
