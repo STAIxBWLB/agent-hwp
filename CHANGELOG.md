@@ -123,6 +123,61 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- On the first line of a justified or left-aligned paragraph with no right margin, a LEFT tab
+  stop is measured from the column's left edge, and in a table cell from the cell content's left
+  edge, so a line start moved by that paragraph's left margin or first-line indent reaches the
+  stop where Hancom puts it (#898). The renderer compared a pen taken from the edge with a stop
+  measured from the edge, which made a stop inside that inset look already passed, so the default
+  interval won. In the same scope, a tab definition with `autoTabLeft` set also stops where a
+  hanging indent's body starts, `margin_left - indent` from the edge. Every other case keeps the
+  line-start origin: a tab on the second or later line of a wrapped paragraph,
+  a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a stop in a
+  paragraph that carries a list marker (outline, number or bullet), a right, centre
+  or decimal stop, and the default interval, which is where every tab under `autoTabRight` already
+  lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
+  issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
+  against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
+  and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
+  36.52, 76.52, 36.52 and 17.28 pt, their own inset less that width, and the `autoTabLeft`
+  paragraph fell 43.48 pt short of it, the 40 pt from its grid stop to the automatic one plus
+  the same 3.48 pt. The automatic stop is not declared by the tab definition, so it exists only
+  on that measured line and every other line falls back to the default interval it had before:
+  it carries no declaration, and being the measured line is a flag rather than a distance, so a
+  first line that starts exactly on the edge keeps it. A caption, a
+  text box, a header, a footer and a note keep the line-start origin too - the probe measured the
+  body and a table cell, and those containers share the cell's layout path without being one - as
+  does a paragraph with a right margin. A list marker is left out whole rather than counted in
+  that inset: the renderer paints it left of the first line and shifts that line by its advance,
+  so the advance lands inside the measured inset while the synthesized advance is stored from the
+  line start, and Hancom's tab position beside a marker is unmeasured. Both renderers frame every
+  line at that line's own start, so neither a first-line indent nor a marker's advance moves a stop
+  relative to the line it sits on: the cached renderer already began there, and a paragraph without
+  a line cache now agrees with it. Base placed a cacheless line at the rest line's start instead,
+  so a first line carrying a first-line or hanging indent moved off it in this change, for every
+  stop kind: a right, centre or decimal stop and the default interval now read that start on a
+  measured first line too, where the cached renderer and the synthesized cache already read them,
+  and only a left stop keeps the column edge's position, whether or not the tab definition is
+  measured. Over the 75 local
+  documents, 150 same-format and cross-format conversions, that exclusion and that frame change no
+  document's written bytes or rendered line placement (`render --layout-json` on all 75). The
+  synthesized cache takes that split from the list it
+  fills, not from the paragraph shape: a table cell's list measures and a caption, text box, other
+  generic list, note, header or footer does not, so a conversion stores the advance the renderer
+  draws instead of one measured from an edge the renderer never uses there.
+  Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
+  image regenerated from the corrected layout: a retained line cache, an inline tab control and
+  HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one
+  changes Section0's five `PARA_TEXT` payloads and its preview image (6510 to 6562 bytes) while
+  DocInfo, PrvText and the script streams stay identical, and the save-as changes only PrvImage
+  (6497 to 6566 bytes). A tab whose segment width the layout reserves instead of drawing, a
+  plain page-number field after a right stop among them, caches its gap from the same origin as
+  the drawn line: the pen and the stop position are both measured from the line start, so a
+  paragraph with and without a left margin caches one gap. The one path that lays cached cell
+  lines out again - a cell paragraph whose stored line overflows and carries an inline equation,
+  re-wrapped before it is drawn - frames its first line at the cell content's edge for a measured
+  paragraph too, the frame the draw of those lines uses, so the break it picks is the one that
+  draw takes. Other fonts and base sizes, and Windows, are
+  unmeasured.
 - An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
   band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified
   and distributed anchors, at the centre of what is left over for a centred one, and at its end
