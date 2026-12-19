@@ -1709,7 +1709,10 @@ fn split_range_refusal_reselects_anchors_and_refreshes_the_hash() {
     let scratch_dir = scratch("guard-split-range");
     let dir: &Path = &scratch_dir;
     let gap = old_gap(dir, false);
-    let hash = format!("{:x}", sha2::Sha256::digest(std::fs::read(&gap).unwrap()));
+    let hash: String = sha2::Sha256::digest(std::fs::read(&gap).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let parts = dir.join("parts");
     let result = ahwp()
         .arg("split")
