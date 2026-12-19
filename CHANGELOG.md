@@ -25,21 +25,26 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#892](https://github.com/STAIxBWLB/agent-hwp/issues/892)).
 - `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
   that ends in neither `.hwp` nor `.hwpx` is refused
-  ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Tables generated from the manuscript
-  that are wider than a template column of known width are narrowed to it; tables the template
-  already holds are left as they are ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
+  ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Top-level body tables generated from
+  the manuscript that are wider than a template column of known width are narrowed to it; tables
+  the template already holds are left as they are
+  ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
-  refuse such a table when one of its cells holds a formula. This applies to tables the writer
-  rebuilds; a table kept as captured HWPX XML is written as it was, and `validate` reports it
+  refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
+  writer rebuilds. A table kept as captured HWPX XML, or one with no cells or a cell starting at or
+  beyond its row count, is written as it was, and `validate` points it back to its source
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
 - A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
-  it, so its bytes differ from 2.7.0 output for paragraphs with tabs or indents
+  it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
   ([#902](https://github.com/STAIxBWLB/agent-hwp/issues/902),
   [#910](https://github.com/STAIxBWLB/agent-hwp/issues/910)). Previews measure HWP tab stops at
   their stored distance and align standalone inline tables to their paragraph the way the measured
   Hangul files do, so rendered pages can differ from 2.7.0
   ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
   [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)).
+- `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
+  `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
+  the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
 
 **Added**
 
@@ -228,7 +233,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   or rendering HWPX files (#892). For the four edges of `hh:borderFill`, Hangul draws
   `DOT` as dashes and `DASH` as dots. Earlier versions wrote the two names in reverse.
   Existing files keep their stored names, so previews and conversions now follow what
-  Hangul displays. Recompose from the original spec to restore the intended styles.
+  Hangul displays. To restore an `.hwpx` that an earlier version converted from an `.hwp`, convert
+  the original `.hwp` again.
 - The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
   repeat-header attribute is set, but the first row is not marked as a header cell (#868).
 - LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
