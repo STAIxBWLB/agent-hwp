@@ -1937,6 +1937,11 @@ fn layout_document_pages(
                         &mut scratch,
                         items,
                         left,
+                        doc.header
+                            .para_shapes
+                            .get(para.para_shape.0 as usize)
+                            .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align))
+                            .then(|| body_left + entry_band as f32 * body_column_stride),
                         baseline_y,
                         avail,
                         line_advance,
@@ -2521,8 +2526,6 @@ fn layout_document_pages(
                     items.pop();
                 }
                 crate::shape::apply_link_style(&mut items, &links);
-                let natural_width =
-                    cached_line_width(&mut items, &tabs, i + 1 < para.line_segs.len());
 
                 // Alignment uses width after subtracting indent, so compute it below after resolving indent.
                 let seg_width_pt = seg.seg_width as f32 / 100.0;
@@ -2531,6 +2534,13 @@ fn layout_document_pages(
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(0, |ps| ps.alignment());
+                // #898 measures a tab stop from the column edge in the paragraph's first line of
+                // a left-aligned or justified paragraph only.
+                let column_edge = doc
+                    .header
+                    .para_shapes
+                    .get(para.para_shape.0 as usize)
+                    .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
 
                 let baseline_gap_pt = ascent;
                 let line_height_pt = height;
@@ -2583,6 +2593,16 @@ fn layout_document_pages(
                 // col_start contains only the left margin; apply first-line/hanging indent here.
                 let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
                 let indent = if i == 0 { first_indent } else { rest_indent };
+                // A tab stop is measured from the column's left edge, and this line starts
+                // `col_start` plus its own indent past that edge (#898) - on the paragraph's
+                // first line only, every later line keeping the line-start origin.
+                let tab_inset = if i == 0 && column_edge {
+                    seg.col_start as f32 / 100.0 + indent
+                } else {
+                    0.0
+                };
+                let natural_width =
+                    cached_line_width(&mut items, &tabs, i + 1 < para.line_segs.len(), tab_inset);
                 // Align and wrap within the post-indent width so the right edge does not move.
                 let text_width = (seg_width_pt - indent).max(1.0);
                 let shift = align_line(
@@ -2611,6 +2631,7 @@ fn layout_document_pages(
                     &mut page,
                     items,
                     x,
+                    (i == 0 && column_edge).then_some(body_left + col_x),
                     baseline_y,
                     wrap_width,
                     line_advance,
@@ -6223,6 +6244,7 @@ fn reflow_equation_cell_lines(
         &mut scratch,
         items,
         geom.left,
+        None,
         size * 1.2,
         available,
         advance,
@@ -8074,9 +8096,21 @@ fn cacheless_cell_fragment_lines(
                 &marks,
                 warnings,
             );
-            let (indent, _) = line_indents(&para_geometry(doc, para), 0.0);
+            let geom = para_geometry(doc, para);
+            let (indent, _) = line_indents(&geom, 0.0);
             let available = ((line.seg_width as f32 / 100.0).min(width) - indent).max(1.0);
-            if cached_line_width(&mut items, &crate::tab::tab_stops(doc, para), false) > available {
+            // The projection is one line, so the first-line term is already met; the other two
+            // are the paragraph's (#898). Anything else keeps the line-start origin.
+            let align = shape.map_or(0, |shape| shape.alignment());
+            let inset =
+                if shape.is_some_and(|shape| crate::tab::column_edge_paragraph(shape, align)) {
+                    geom.left + indent
+                } else {
+                    0.0
+                };
+            if cached_line_width(&mut items, &crate::tab::tab_stops(doc, para), false, inset)
+                > available
+            {
                 return None;
             }
         }
@@ -8286,6 +8320,11 @@ fn layout_box_para_iter<'a>(
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(1, |p| p.alignment());
+                let column_edge = doc
+                    .header
+                    .para_shapes
+                    .get(para.para_shape.0 as usize)
+                    .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
                 let mut lines = Vec::new();
                 let record_lines = inline_table.is_some()
                     || (measure_equations && crate::shape::has_unsized_inline_equation(para));
@@ -8293,6 +8332,7 @@ fn layout_box_para_iter<'a>(
                     page,
                     items,
                     left,
+                    column_edge.then_some(origin_x),
                     baseline_y,
                     avail,
                     max_size * 1.6,
@@ -8425,7 +8465,6 @@ fn layout_box_para_iter<'a>(
                     warnings,
                 );
                 fit_cached_equations(&mut items, gap_pt, seg.line_height as f32 / 100.0 - gap_pt);
-                let natural_width = cached_line_width(&mut items, &tabs, i + 1 < line_segs.len());
 
                 // Alignment uses width after subtracting indent, so compute it below after resolving indent.
                 let seg_width_pt = (seg.seg_width as f32 / 100.0).min(width);
@@ -8434,6 +8473,13 @@ fn layout_box_para_iter<'a>(
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(0, |ps| ps.alignment());
+                // #898 measures a tab stop from the cell content's edge in the paragraph's first
+                // line of a left-aligned or justified paragraph only.
+                let column_edge = doc
+                    .header
+                    .para_shapes
+                    .get(para.para_shape.0 as usize)
+                    .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
 
                 let first_selected = match &selection {
                     BoxParaSelection::All => i == 0,
@@ -8466,6 +8512,16 @@ fn layout_box_para_iter<'a>(
                 let geom = para_geometry(doc, para);
                 let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
                 let indent = if i == 0 { first_indent } else { rest_indent };
+                // A tab stop is measured from the cell content's left edge, and this line starts
+                // `col_start` plus its own indent past that edge (#898) - on the paragraph's
+                // first line only, every later line keeping the line-start origin.
+                let tab_inset = if i == 0 && column_edge {
+                    seg.col_start as f32 / 100.0 + indent
+                } else {
+                    0.0
+                };
+                let natural_width =
+                    cached_line_width(&mut items, &tabs, i + 1 < line_segs.len(), tab_inset);
                 // Align and wrap within the post-indent width so the right edge does not move.
                 let text_width = (seg_width_pt - indent).max(1.0);
                 let shift = align_line(
@@ -8498,6 +8554,7 @@ fn layout_box_para_iter<'a>(
                     page,
                     items,
                     x,
+                    (i == 0 && column_edge).then_some(origin_x),
                     baseline_y,
                     wrap_width,
                     line_advance,
@@ -8941,7 +8998,12 @@ fn fit_cached_equations(items: &mut [InlineItem], ascent: f32, descent: f32) {
     }
 }
 
-fn cached_line_width(items: &mut [InlineItem], tabs: &[TabStop], has_next_line: bool) -> f32 {
+fn cached_line_width(
+    items: &mut [InlineItem],
+    tabs: &[TabStop],
+    has_next_line: bool,
+    inset: f32,
+) -> f32 {
     let visible_len = items
         .iter()
         .rposition(|item| !matches!(item, InlineItem::LineBreak(_)))
@@ -8951,10 +9013,12 @@ fn cached_line_width(items: &mut [InlineItem], tabs: &[TabStop], has_next_line: 
     if has_next_line || ends_with_break {
         trim_trailing_spaces(visible);
     }
-    items_width(visible, tabs)
+    items_width(visible, tabs, inset)
 }
 
-fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
+/// Natural width of one line, from its start. `inset` is how far that start sits from the
+/// column's left edge, so a tab lands where placement puts it (#898).
+fn items_width(items: &[InlineItem], tabs: &[TabStop], inset: f32) -> f32 {
     let mut x = 0.0f32;
     let mut idx = 0usize;
     while idx < items.len() {
@@ -8963,7 +9027,7 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
             InlineItem::Equation(eq) => x += eq.width,
             InlineItem::Table { width, .. } => x += width,
             InlineItem::Tab => {
-                x = tab_advance(tabs, x, &items[idx + 1..]).0;
+                x = cached_tab_advance(tabs, x, &items[idx + 1..], 0, 0, inset).0;
             }
             InlineItem::LineBreak(_) => x = 0.0, // Start a new line.
         }
@@ -9361,6 +9425,13 @@ fn measure_cached_equation_lines(
 ) -> Vec<CachedEquationLine> {
     let geom = para_geometry(doc, para);
     let (first, rest) = line_indents(&geom, 0.0);
+    // #898 measures a tab stop from the column edge on a left-aligned or justified paragraph's
+    // first line only; every other line keeps the line-start origin.
+    let measured_first_line = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, ps.alignment()));
     let mut scratch = RenderIssueAccumulator::new();
     para.line_segs
         .iter()
@@ -9394,9 +9465,17 @@ fn measure_cached_equation_lines(
                     line.measured_ascent + line.measured_descent > seg.line_height as f32 / 100.0;
                 let inset = if index == 0 { first } else { rest };
                 let width = (seg.seg_width as f32 / 100.0 - inset).max(1.0);
-                line.overflows =
-                    cached_line_width(&mut items, tabs, index + 1 < para.line_segs.len())
-                        > width + 0.01;
+                let tab_inset = if index == 0 && measured_first_line {
+                    seg.col_start as f32 / 100.0 + first
+                } else {
+                    0.0
+                };
+                line.overflows = cached_line_width(
+                    &mut items,
+                    tabs,
+                    index + 1 < para.line_segs.len(),
+                    tab_inset,
+                ) > width + 0.01;
             }
             line
         })
@@ -9485,6 +9564,7 @@ mod cached_equation_flow_tests {
             &mut page,
             items,
             10.0,
+            None,
             14.0,
             30.0,
             16.0,
@@ -10059,11 +10139,16 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
 /// Places a cacheless paragraph in both cacheless contexts (body and nested lists). A right or
 /// center aligned paragraph aligns each visual line on its own, soft wrap or forced break alike,
 /// within that line's indented box and by its visible width (#662, #668).
+///
+/// `tab_origin` is the x of the column's left edge when #898 measures this paragraph's tab stops
+/// from it, and `None` when it does not: a centred or right-aligned paragraph, or one whose right
+/// margin or first line the issue does not cover.
 #[allow(clippy::too_many_arguments)]
 fn place_cacheless_paragraph(
     page: &mut PageList,
     items: Vec<InlineItem>,
     left: f32,
+    tab_origin: Option<f32>,
     baseline: f32,
     available: f32,
     line_advance: f32,
@@ -10105,6 +10190,7 @@ fn place_cacheless_paragraph(
                 page,
                 span,
                 x,
+                None,
                 baseline,
                 wrap_width,
                 line_advance,
@@ -10128,6 +10214,7 @@ fn place_cacheless_paragraph(
         page,
         items,
         left + rest_indent,
+        tab_origin,
         baseline,
         (available - rest_indent).max(1.0),
         line_advance,
@@ -10153,11 +10240,17 @@ fn place_cacheless_paragraph(
 /// fallback band's mid-paragraph page break (#282) - can slice them without re-deriving the
 /// wrap. Every other caller passes `None` rather than a throwaway `Vec`: this runs once per
 /// cell paragraph.
+///
+/// `tab_origin` is the x of the column's left edge (a cell content's left edge in a cell) when
+/// #898 measures this paragraph's tab stops from it; `None` keeps every tab on the line start,
+/// the origin before that issue. Even when it is given, the measurement applies to the first
+/// line only.
 #[allow(clippy::too_many_arguments)]
 fn place_wrapped(
     page: &mut PageList,
     mut items: Vec<InlineItem>,
     x0: f32,
+    tab_origin: Option<f32>,
     first_baseline_y: f32,
     max_width: f32,
     line_advance: f32,
@@ -10170,6 +10263,9 @@ fn place_wrapped(
     align_each_line: Option<f32>,
 ) -> f32 {
     let limit = x0 + max_width;
+    // #898's measured origin for the first line only: cleared as soon as the pen starts another
+    // line, which keeps the line-start origin every later line had before that issue.
+    let mut tab_inset = tab_origin.map_or(0.0, |edge| x0 - edge);
     let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));
@@ -10323,6 +10419,7 @@ fn place_wrapped(
                         acc = 0.0;
                         start = i;
                         space_overflowed = false;
+                        tab_inset = 0.0;
                     }
                     acc += g.x_advance;
                     if !is_space {
@@ -10377,6 +10474,7 @@ fn place_wrapped(
                     }
                     line_left = x0;
                     x = x0;
+                    tab_inset = 0.0;
                 } else if x == line_left
                     && line_left > x0
                     && x + width > limit
@@ -10429,6 +10527,7 @@ fn place_wrapped(
                     line_left = x0;
                     x = x0;
                     visible_end = x0;
+                    tab_inset = 0.0;
                 }
                 previous_no_break = false;
                 space_overflowed = false;
@@ -10437,10 +10536,11 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                let (target, stop) = tab_advance(tabs, x - x0, &items[idx + 1..]);
+                let (target, stop) =
+                    cached_tab_advance(tabs, x - x0, &items[idx + 1..], 0, 0, tab_inset);
                 let next_x = (x0 + target).max(x);
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.placed(x - x0, next_x - x, stop);
+                    capture.placed(x - tab_origin.unwrap_or(x0), next_x - x, stop);
                 }
                 // Draw the leader up to the start of the aligned segment.
                 // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
@@ -10486,6 +10586,7 @@ fn place_wrapped(
                 line_left = x0;
                 x = x0;
                 visible_end = x0;
+                tab_inset = 0.0;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
@@ -10579,30 +10680,24 @@ fn shift_wrapped_line(
 /// Resolve the pen position relative to the line origin and the stop used to
 /// reach it. The preview uses the displayed digits. A native cache can
 /// reserve a fixed field width instead (see cached_tab_advance, #902).
-pub(crate) fn tab_advance(
-    tabs: &[TabStop],
-    rel: f32,
-    following: &[InlineItem],
-) -> (f32, Option<TabStop>) {
-    cached_tab_advance(tabs, rel, following, 0, 0)
-}
-
-/// Native cache shaping omits plain page numbers and inline tables.
-/// Include their advances in the contexts measured for #902.
+///
+/// `inset` is how far the line start sits from the column's left edge; explicit stops are
+/// measured from that edge (#898).
 pub(crate) fn cached_tab_advance(
     tabs: &[TabStop],
     rel: f32,
     following: &[InlineItem],
     extra_hu: u32,
     trailing_spaces: usize,
+    inset: f32,
 ) -> (f32, Option<TabStop>) {
-    let (position, stop) = crate::tab::next_tab_at(tabs, rel, TAB_INTERVAL_PT);
+    let (position, stop) = crate::tab::next_tab_at_inset(tabs, rel, inset, TAB_INTERVAL_PT);
     let Some(stop) = stop else {
         return (position, None);
     };
     let (width, decimal) =
         tab_segment_metrics(following, extra_hu, trailing_spaces, stop.kind == 3);
-    let target = crate::tab::tab_segment_offset(stop.kind, stop.pos_pt, width, decimal);
+    let target = crate::tab::tab_segment_offset(stop.kind, position, width, decimal);
     // A segment wider than the available gap cannot push the pen backwards.
     (target.max(rel), Some(stop))
 }
@@ -11641,6 +11736,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             vec![dummy_glyph_run("a"), fw_space_run_item()],
             0.0,
+            None,
             100.0,
             15.0,
             16.0,
@@ -11707,6 +11803,7 @@ pub(crate) mod tab_width_tests {
                 &mut page,
                 items,
                 0.0,
+                None,
                 100.0,
                 15.0,
                 16.0,
@@ -11752,6 +11849,7 @@ pub(crate) mod tab_width_tests {
                 &mut page,
                 items,
                 0.0,
+                None,
                 100.0,
                 15.0,
                 16.0,
@@ -11805,6 +11903,7 @@ pub(crate) mod tab_width_tests {
                 &mut page,
                 items,
                 0.0,
+                None,
                 100.0,
                 25.0,
                 16.0,
@@ -11839,6 +11938,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             vec![dummy_glyph_run_with_widths("가나다", &[10.0, 10.0, 10.0])],
             0.0,
+            None,
             100.0,
             25.0,
             16.0,
@@ -11867,7 +11967,7 @@ pub(crate) mod tab_width_tests {
                 };
                 let expected_break_offset = if trailing_spaces { 4 } else { 2 };
                 let mut items = vec![run, InlineItem::LineBreak(expected_break_offset)];
-                let natural = cached_line_width(&mut items, &[], true);
+                let natural = cached_line_width(&mut items, &[], true, 0.0);
                 let shift = align_line(&mut items, align, 100.0, natural, false);
                 assert!(
                     (85.04 + shift - expected).abs() < 0.0001,
@@ -11890,7 +11990,7 @@ pub(crate) mod tab_width_tests {
             dummy_glyph_run(" "),
             InlineItem::LineBreak(4),
         ];
-        assert_eq!(cached_line_width(&mut items, &[], false), 20.0);
+        assert_eq!(cached_line_width(&mut items, &[], false, 0.0), 20.0);
         assert!(matches!(&items[1], InlineItem::Run(run) if run.width_pt == 10.0));
         assert!(matches!(&items[2], InlineItem::Run(run) if run.width_pt == 0.0));
         assert!(matches!(items.last(), Some(InlineItem::LineBreak(4))));
@@ -11907,6 +12007,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             vec![dummy_glyph_run_with_widths("ก", &[10.0, 2.0])],
             0.0,
+            None,
             100.0,
             50.0,
             16.0,
@@ -11951,6 +12052,7 @@ pub(crate) mod tab_width_tests {
                     &mut page,
                     items,
                     85.04,
+                    None,
                     100.0,
                     425.2,
                     16.0,
@@ -12005,6 +12107,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run_with_widths("Z", &[5.0]),
             ],
             10.0,
+            None,
             100.0,
             18.0,
             16.0,
@@ -12051,6 +12154,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run_with_widths("FGHI", &[8.0; 4]),
             ],
             10.0,
+            None,
             100.0,
             30.0,
             16.0,
@@ -12112,6 +12216,7 @@ pub(crate) mod tab_width_tests {
                 &mut page,
                 items,
                 10.0,
+                None,
                 100.0,
                 available,
                 16.0,
@@ -12152,6 +12257,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run_with_widths("CCC", &[10.0, 10.0, 10.0]),
             ],
             10.0,
+            None,
             100.0,
             40.0,
             16.0,
@@ -12211,6 +12317,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run_with_widths("BB", &[10.0, 10.0]),
             ],
             10.0,
+            None,
             100.0,
             50.0,
             16.0,
@@ -12259,6 +12366,7 @@ pub(crate) mod tab_width_tests {
                 underlined("CCC", &[10.0, 10.0, 10.0]),
             ],
             10.0,
+            None,
             100.0,
             40.0,
             16.0,
@@ -12312,6 +12420,7 @@ pub(crate) mod tab_width_tests {
                 &mut page,
                 vec![dummy_glyph_run_with_widths("W", &[40.0])],
                 10.0,
+                None,
                 100.0,
                 50.0,
                 16.0,
@@ -12361,6 +12470,7 @@ pub(crate) mod tab_width_tests {
                     dummy_glyph_run_with_widths("B", &[30.0]),
                 ],
                 10.0,
+                None,
                 100.0,
                 50.0,
                 16.0,
@@ -12436,6 +12546,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             items,
             0.0,
+            None,
             100.0,
             f32::INFINITY,
             16.0,
@@ -12470,7 +12581,7 @@ pub(crate) mod tab_width_tests {
         let make_items = || vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
 
         // Width estimate: 10 + tab to 150 + 20 = 170.
-        let natural = items_width(&make_items(), &tabs);
+        let natural = items_width(&make_items(), &tabs, 0.0);
         assert!((natural - 170.0).abs() < 0.01, "natural={natural}");
 
         // Placement uses the same explicit stop at x=150.
@@ -12484,6 +12595,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             make_items(),
             0.0,
+            None,
             100.0,
             f32::INFINITY,
             16.0,
@@ -12508,8 +12620,51 @@ pub(crate) mod tab_width_tests {
         // The estimated and placed positions after the tab match exactly.
         assert!((xs[1] - (natural - 20.0)).abs() < 0.01);
 
+        // Measured from the column edge (#898): a 20 pt left margin and a 20 pt first-line
+        // indent put this line's start 40 pt past the edge, so the stop sits 110 pt from the
+        // line start. Both sides read the stop from the same origin and still agree.
+        let natural_inset = items_width(&make_items(), &tabs, 20.0);
+        assert!(
+            (natural_inset - 150.0).abs() < 0.01,
+            "natural={natural_inset}"
+        );
+        let mut page = PageList {
+            width_pt: 600.0,
+            height_pt: 800.0,
+            items: Vec::new(),
+        };
+        let mut warns = RenderIssueAccumulator::new();
+        place_wrapped(
+            &mut page,
+            make_items(),
+            20.0,
+            Some(0.0),
+            100.0,
+            f32::INFINITY,
+            16.0,
+            false,
+            &tabs,
+            20.0,
+            &[],
+            None,
+            &mut warns,
+            None,
+        );
+        let xs: Vec<f32> = page
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Glyphs { x, .. } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 2);
+        // 20 pt margin plus the stop's 130 pt from the line's x0, on the column-edge position.
+        assert!((xs[1] - 150.0).abs() < 0.01, "x after tab={}", xs[1]);
+        assert!((xs[1] - 20.0 - (natural_inset - 20.0)).abs() < 0.01);
+
         // With no explicit stop, retain the existing 40 pt fallback interval.
-        let natural_default = items_width(&make_items(), &[]);
+        let natural_default = items_width(&make_items(), &[], 0.0);
         assert!((natural_default - (40.0 + 20.0)).abs() < 0.01);
     }
 
@@ -12529,6 +12684,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run("b"),
             ],
             0.0,
+            None,
             100.0,
             15.0,
             16.0,
@@ -12570,6 +12726,7 @@ pub(crate) mod tab_width_tests {
                 dummy_glyph_run("b"),
             ],
             0.0,
+            None,
             100.0,
             15.0,
             16.0,
@@ -12617,6 +12774,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             vec![dummy_glyph_run_with_widths("a b", &[10.0, 10.0, 10.0])],
             0.0,
+            None,
             100.0,
             15.0,
             16.0,
@@ -12668,6 +12826,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             items,
             0.0,
+            None,
             100.0,
             f32::INFINITY,
             16.0,
@@ -12740,6 +12899,7 @@ pub(crate) mod tab_width_tests {
             &mut page,
             items,
             0.0,
+            None,
             100.0,
             f32::INFINITY,
             16.0,
@@ -13385,10 +13545,12 @@ mod cell_render_cache_tests {
         let plain_width = items_width(
             &crate::shape::shape_range(&mut fonts, &doc, para, range, &mut warnings),
             &[],
+            0.0,
         );
         let marked_width = items_width(
             &crate::shape::shape_range_notes(&mut fonts, &doc, para, range, &marks, &mut warnings),
             &[],
+            0.0,
         );
         assert!(plain_width >= 4.0 && marked_width > plain_width + 0.02);
         let label = std::slice::from_ref(para);

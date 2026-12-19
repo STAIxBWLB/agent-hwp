@@ -4,8 +4,13 @@
 //! definition for the same `tab_def_id` is empty — the case where an hwp5 document's semantic
 //! parse (`hwp5::doc_info::parse_tab_def`) failed but the raw record still carries the data. Each
 //! stop carries its kind and leader (fill) code alongside its position.
+//!
+//! A definition's automatic left tab (`autoTabLeft`) adds a stop where a hanging-indent
+//! paragraph's body starts. Inside #898's measured scope - the first line of a justified or
+//! left-aligned paragraph with no right margin, a LEFT stop - Hangul measures this and every
+//! other stop from the column edge; elsewhere it keeps the line start.
 
-use hwp_model::{Document, Paragraph};
+use hwp_model::{Document, ParaShape, Paragraph};
 
 /// One tab stop: position in points, tab kind, and leader (fill) code.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,12 +25,10 @@ pub struct TabStop {
 
 /// A paragraph's explicit tab stops (pt, ascending). Empty means "use the default interval".
 pub fn tab_stops(doc: &Document, para: &Paragraph) -> Vec<TabStop> {
-    let pid = doc
-        .header
-        .para_shapes
-        .get(para.para_shape.0 as usize)
-        .map_or(0, |p| p.tab_def_id);
-    let mut stops: Vec<TabStop> = match doc.header.tab_stops.get(pid as usize) {
+    let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
+    let pid = shape.map_or(0, |p| p.tab_def_id);
+    let def = doc.header.tab_stops.get(pid as usize);
+    let mut stops: Vec<TabStop> = match def {
         Some(def) if !def.items.is_empty() => def
             .items
             .iter()
@@ -44,12 +47,83 @@ pub fn tab_stops(doc: &Document, para: &Paragraph) -> Vec<TabStop> {
             None => Vec::new(),
         },
     };
+    let attr = tab_attr(doc, para);
+    if let Some(shape) = shape
+        && let Some(stop) = auto_left_stop(shape, attr)
+    {
+        // Pushed last so the stable sort keeps a declared stop at the same position first.
+        stops.push(stop);
+    }
     stops.sort_by(|a, b| {
         a.pos_pt
             .partial_cmp(&b.pos_pt)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     stops
+}
+
+/// A paragraph's raw `TAB_DEF` attribute word: the semantic definition's, or — when that
+/// definition is missing — the hwp5-only raw record's.
+fn tab_attr(doc: &Document, para: &Paragraph) -> u32 {
+    let pid = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |p| p.tab_def_id);
+    match doc.header.tab_stops.get(pid as usize) {
+        Some(def) => def.attr,
+        None => doc
+            .header
+            .tab_defs
+            .get(pid as usize)
+            .map_or(0, |entry| parse_tab_attr(&entry.data)),
+    }
+}
+
+/// Whether a tab landing in this paragraph measures its stop from the column's left edge (#898),
+/// or keeps the line-start origin every tab had before that issue.
+///
+/// The measured case has three terms, and each lives where it can be decided: this function
+/// holds the paragraph's (`justified or left-aligned`, `no right margin`), the caller holds
+/// "first line of the paragraph", and `next_tab_at_inset` holds "a left stop".
+///
+/// Base behaviour, unmeasured by #898 and therefore unchanged: a tab on the second and later
+/// lines of a wrapped paragraph, a centred or right-aligned paragraph, the default tab grid with
+/// no explicit stop (where an automatic right tab lands too — this crate has no `autoTabRight`
+/// handling), a right, centre or decimal stop, and any stop in a paragraph with a right margin.
+///
+/// ponytail: the rest of #898's "Not measured yet" list is the upgrade path — a tab on the
+/// second and later lines of a wrapped paragraph, a stop reached from a centred or right-aligned
+/// paragraph, the default grid, the automatic right tab, and a stop with a right margin. Each
+/// needs its own Hangul measurement before it can join this rule; until then this function
+/// returns `false` for it and the tab keeps the line-start origin.
+pub(crate) fn column_edge_paragraph(shape: &ParaShape, align: u8) -> bool {
+    (align == 0 || align == 1) && shape.margin_right == 0
+}
+
+/// The automatic left tab (`autoTabLeft`, `TAB_DEF` attr bit0) of a hanging-indent paragraph:
+/// Hangul puts a left stop where the paragraph's body starts, `margin_left - indent` from the
+/// column edge, and a tab there lands on that start (#898, probe P03).
+fn auto_left_stop(shape: &ParaShape, tab_attr: u32) -> Option<TabStop> {
+    // Only a hanging indent moves the body right of the left margin.
+    if tab_attr & 0x1 == 0 || shape.indent >= 0 {
+        return None;
+    }
+    // Both fields are stored at twice HWPUNIT, so one point is 200.
+    let pos_pt = (shape.margin_left - shape.indent) as f32 / 200.0;
+    (pos_pt > 0.0).then_some(TabStop {
+        pos_pt,
+        kind: 0,
+        fill: 0,
+    })
+}
+
+/// The raw `TAB_DEF` attribute word, used only when the semantic definition is missing.
+fn parse_tab_attr(raw: &[u8]) -> u32 {
+    match raw.get(..4) {
+        Some(bytes) => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        None => 0,
+    }
 }
 
 /// The TAB_DEF header contains u32 attributes, a u16 count and a reserved word.
@@ -91,15 +165,37 @@ fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
 ///
 /// Explicit stops win: the first stop strictly greater than `rel` (with the existing epsilon) is
 /// selected, so a tab landing exactly on a stop advances past it rather than standing still.
-pub fn next_tab_at(tabs: &[TabStop], rel: f32, default_interval: f32) -> (f32, Option<TabStop>) {
-    if let Some(&stop) = tabs.iter().find(|t| t.pos_pt > rel + 0.01) {
-        (stop.pos_pt, Some(stop))
+///
+/// `inset` is how far the line start sits from the column's left edge (the paragraph's left
+/// margin plus that line's indent). A left stop is measured from that edge (#898), so this
+/// function shifts it to the line's own coordinates; the default grid stays on the line start,
+/// its origin before #898.
+///
+/// Only a left stop was measured: a right, centre or decimal stop reached with a non-zero
+/// `inset` is re-selected from the line start, which is its origin before #898. That keeps the
+/// other stop kinds on the base behaviour without every caller having to know the stop.
+pub(crate) fn next_tab_at_inset(
+    tabs: &[TabStop],
+    rel: f32,
+    inset: f32,
+    default_interval: f32,
+) -> (f32, Option<TabStop>) {
+    if let Some(&stop) = tabs.iter().find(|t| t.pos_pt - inset > rel + 0.01) {
+        if inset != 0.0 && stop.kind != 0 {
+            return next_tab_at_inset(tabs, rel, 0.0, default_interval);
+        }
+        (stop.pos_pt - inset, Some(stop))
     } else {
         (
             (rel / default_interval).floor() * default_interval + default_interval,
             None,
         )
     }
+}
+
+/// `next_tab_at_inset` for a line that starts on the column edge.
+pub fn next_tab_at(tabs: &[TabStop], rel: f32, default_interval: f32) -> (f32, Option<TabStop>) {
+    next_tab_at_inset(tabs, rel, 0.0, default_interval)
 }
 
 /// Current position `rel` (pt, relative to line start) -> next tab position. Explicit stops win,
@@ -192,6 +288,28 @@ mod tests {
         assert_eq!(next_tab(&tabs, 250.0, 40.0), 280.0); // floor(250/40)*40+40
         // No explicit stops -> default interval throughout.
         assert_eq!(next_tab(&[], 10.0, 40.0), 40.0);
+    }
+
+    /// Only a left stop is measured from the column edge (#898); a right, centre or decimal stop
+    /// reached with an inset is re-selected from the line start, its origin before that issue.
+    #[test]
+    fn non_left_stop_keeps_the_line_start_origin() {
+        let left = TabStop {
+            pos_pt: 300.0,
+            kind: 0,
+            fill: 0,
+        };
+        let center = TabStop {
+            pos_pt: 120.0,
+            kind: 2,
+            fill: 0,
+        };
+        // A 60 pt inset measures the left stop from the column edge: 240 pt from the line start.
+        assert_eq!(next_tab_at_inset(&[left], 10.0, 60.0, 40.0).0, 240.0);
+        // The centre stop keeps its 120 pt position from the line start.
+        let (position, stop) = next_tab_at_inset(&[center, left], 10.0, 60.0, 40.0);
+        assert_eq!(position, 120.0);
+        assert_eq!(stop, Some(center));
     }
 
     /// An HWPX-origin document (semantic tab_stops populated, tab_defs never touched) yields

@@ -1759,10 +1759,29 @@ fn compute_linesegs_from_items(
 
     // Wrap within the available width recorded in each segment, as in place_wrapped.
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
+    // A tab stop is measured from the column's left edge, which a line starts `col_start` plus
+    // its own indent past (#898), so the synthesis needs that offset as well as the wrap width.
+    // Only the paragraph's first line is measured, and only in a left-aligned or justified
+    // paragraph without a right margin; every other line keeps the line-start origin.
+    let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
+    let line_inset_pt = |committed: usize| {
+        let measured = committed == 0
+            && ps.is_some_and(|p| crate::tab::column_edge_paragraph(p, p.alignment()));
+        if !measured {
+            return 0.0;
+        }
+        (ml_hu + first_indent_hu) as f32 / 100.0
+    };
     let tabs = crate::tab::tab_stops(doc, para);
     let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
-    let (starts, controls) =
-        synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words, fields);
+    let (starts, controls) = synthesized_line_starts(
+        items,
+        &tabs,
+        line_limit_pt,
+        line_inset_pt,
+        wrap_hangul_words,
+        fields,
+    );
     let mut segs = Vec::with_capacity(starts.len());
     for start in starts {
         place(&mut segs, v_pos, start);
@@ -1771,7 +1790,6 @@ fn compute_linesegs_from_items(
     // Hangul marks indented lines with bit 20 without moving or narrowing their
     // line box (rule B13 and #910). The first line is relative to the paragraph,
     // even if a page break resets v_pos. Shape margins use twice HWPUNIT.
-    let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
     let indent = ps.map_or(0, |p| p.indent);
     for (i, seg) in segs.iter_mut().enumerate() {
         seg.col_start = ml_hu;
@@ -1783,11 +1801,13 @@ fn compute_linesegs_from_items(
 }
 
 /// Find WCHAR line origins and tab controls from the same shaped advances. Nested-list synthesis uses
-/// the existing glyph rule, while measured body BREAK_WORD can look ahead.
+/// the existing glyph rule, while measured body BREAK_WORD can look ahead. `line_inset_pt` is how far
+/// a line's start sits from the column's left edge, where a tab stop is measured from (#898).
 fn synthesized_line_starts(
     items: &[InlineItem],
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
+    line_inset_pt: impl Fn(usize) -> f32,
     wrap_hangul_words: bool,
     fields: &mut [TabSegment],
 ) -> (Vec<u32>, Vec<HwpChar>) {
@@ -1852,8 +1872,14 @@ fn synthesized_line_starts(
                         TabPlacement::FromPen { width, decimal }
                     };
                 }
-                let (target, stop) =
-                    cached_tab_advance(tabs, acc, following, field.extra_hu, field.trailing_spaces);
+                let (target, stop) = cached_tab_advance(
+                    tabs,
+                    acc,
+                    following,
+                    field.extra_hu,
+                    field.trailing_spaces,
+                    line_inset_pt(starts.len() - 1),
+                );
                 aligned_tab = stop
                     .is_some_and(|s| matches!(s.kind, 1..=3))
                     .then_some(controls.len());
@@ -1993,7 +2019,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true, &mut []).0,
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, |_| 0.0, true, &mut []).0,
             [0, 3]
         );
     }
