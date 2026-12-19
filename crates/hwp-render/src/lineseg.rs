@@ -1597,7 +1597,7 @@ impl TabPlacements {
         self.active = None;
     }
 
-    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<crate::tab::TabStop>) {
+    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<(f32, crate::tab::TabStop)>) {
         if let Some((key, next)) = &mut self.active {
             let tabs = self.paragraphs.get_mut(key).expect("registered paragraph");
             if let Some(tab) = tabs.get_mut(*next)
@@ -1605,12 +1605,15 @@ impl TabPlacements {
             {
                 tab.replacement = match (tab.placement, stop) {
                     (TabPlacement::Cached, _) => None,
-                    (TabPlacement::FromPen { width, decimal }, Some(s)) => {
+                    // `position` is the stop as the measurement chose it, in the line-start
+                    // frame `pen` is recorded in; the stop's own `pos_pt` is a column-edge
+                    // coordinate and would move a right, centre or decimal tab by the inset.
+                    (TabPlacement::FromPen { width, decimal }, Some((position, landed))) => {
                         let target =
-                            crate::tab::tab_segment_offset(s.kind, s.pos_pt, width, decimal);
-                        Some(tab_control((target - pen).max(0.0), stop))
+                            crate::tab::tab_segment_offset(landed.kind, position, width, decimal);
+                        Some(tab_control((target - pen).max(0.0), Some(landed)))
                     }
-                    _ => Some(tab_control(gap, stop)),
+                    _ => Some(tab_control(gap, stop.map(|(_, landed)| landed))),
                 };
             }
             *next += 1;
@@ -1872,7 +1875,7 @@ fn synthesized_line_starts(
                         TabPlacement::FromPen { width, decimal }
                     };
                 }
-                let (target, stop) = cached_tab_advance(
+                let (target, chosen) = cached_tab_advance(
                     tabs,
                     acc,
                     following,
@@ -1880,10 +1883,10 @@ fn synthesized_line_starts(
                     field.trailing_spaces,
                     line_inset_pt(starts.len() - 1),
                 );
-                aligned_tab = stop
-                    .is_some_and(|s| matches!(s.kind, 1..=3))
+                aligned_tab = chosen
+                    .is_some_and(|(_, s)| matches!(s.kind, 1..=3))
                     .then_some(controls.len());
-                controls.push(tab_control(target - acc, stop));
+                controls.push(tab_control(target - acc, chosen.map(|(_, s)| s)));
                 // The runs omit these controls. Include them once so
                 // a later tab starts from the end of the whole segment.
                 acc = target + field.extra_hu as f32 / 100.0;

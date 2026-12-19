@@ -8182,7 +8182,9 @@ fn layout_box_para_iter<'a>(
     // captions, containers, and cells of a table that splits or moves).
     anchor: Option<&crate::gso::AnchorCtx>,
 ) -> f32 {
-    let cacheless_cells = matches!(text_kind, BoxTextKind::Cell);
+    // A cell's paragraphs are the only box content whose tabs #898 measures from the column
+    // edge; a text box, a caption, a header, a footer and a note keep the line-start origin.
+    let cell_paragraphs = matches!(text_kind, BoxTextKind::Cell);
     let mut content_bottom = origin_y;
     // Only flow-placed content raises this floor; saved cache positions stay authoritative.
     let mut flow_floor = origin_y;
@@ -8190,7 +8192,7 @@ fn layout_box_para_iter<'a>(
     // A mixed list still uses its saved cache and existing flow-floor contract.
     // Only wholly cache-less lists receive ephemeral synthesized geometry.
     let synthesize_uncached =
-        cacheless_cells && paras.clone().all(|(para, _)| para.line_segs.is_empty());
+        cell_paragraphs && paras.clone().all(|(para, _)| para.line_segs.is_empty());
     // Enumerated before the `Empty` skip: the index is the paragraph's own position in the
     // cell, which is what the envelope's path component for it is.
     for (para_index, (para, selection)) in paras.enumerate() {
@@ -8225,7 +8227,7 @@ fn layout_box_para_iter<'a>(
         let was_uncached = para.line_segs.is_empty();
         // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
         // geometry is outside the measured body/cell cases.
-        let measure_equations = measure_equations && (cacheless_cells || was_uncached);
+        let measure_equations = measure_equations && (cell_paragraphs || was_uncached);
         let line_segs = if let Some(lines) = projected_lines {
             lines.as_slice()
         } else if synthesize_uncached
@@ -8320,11 +8322,15 @@ fn layout_box_para_iter<'a>(
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(1, |p| p.alignment());
-                let column_edge = doc
-                    .header
-                    .para_shapes
-                    .get(para.para_shape.0 as usize)
-                    .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
+                // #898 measures a tab stop from the column's left edge in a table cell's first
+                // line of a left-aligned or justified paragraph only. A caption, a text box, a
+                // header, a footer and a note keep the line-start origin every tab had before it.
+                let column_edge = cell_paragraphs
+                    && doc
+                        .header
+                        .para_shapes
+                        .get(para.para_shape.0 as usize)
+                        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
                 let mut lines = Vec::new();
                 let record_lines = inline_table.is_some()
                     || (measure_equations && crate::shape::has_unsized_inline_equation(para));
@@ -8473,13 +8479,15 @@ fn layout_box_para_iter<'a>(
                     .para_shapes
                     .get(para.para_shape.0 as usize)
                     .map_or(0, |ps| ps.alignment());
-                // #898 measures a tab stop from the cell content's edge in the paragraph's first
-                // line of a left-aligned or justified paragraph only.
-                let column_edge = doc
-                    .header
-                    .para_shapes
-                    .get(para.para_shape.0 as usize)
-                    .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
+                // #898 measures a tab stop from the cell content's edge in a cell paragraph's
+                // first line of a left-aligned or justified paragraph only. A caption, a text
+                // box, a header, a footer and a note keep the line-start origin.
+                let column_edge = cell_paragraphs
+                    && doc
+                        .header
+                        .para_shapes
+                        .get(para.para_shape.0 as usize)
+                        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
 
                 let first_selected = match &selection {
                     BoxParaSelection::All => i == 0,
@@ -10536,11 +10544,14 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                let (target, stop) =
+                let (target, chosen) =
                     cached_tab_advance(tabs, x - x0, &items[idx + 1..], 0, 0, tab_inset);
                 let next_x = (x0 + target).max(x);
+                let stop = chosen.map(|(_, stop)| stop);
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.placed(x - tab_origin.unwrap_or(x0), next_x - x, stop);
+                    // `pen` and `chosen`'s position are both offsets from `x0`, the origin
+                    // `cached_tab_advance` selected the stop against.
+                    capture.placed(x - x0, next_x - x, chosen);
                 }
                 // Draw the leader up to the start of the aligned segment.
                 // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
@@ -10683,6 +10694,10 @@ fn shift_wrapped_line(
 ///
 /// `inset` is how far the line start sits from the column's left edge; explicit stops are
 /// measured from that edge (#898).
+///
+/// The second element carries the stop landed on together with the line-start position it was
+/// measured from - the frame `rel` is in - because a caller that recomputes the offset with the
+/// segment's native width (#902) must not read the stop's column-edge `pos_pt` instead.
 pub(crate) fn cached_tab_advance(
     tabs: &[TabStop],
     rel: f32,
@@ -10690,7 +10705,7 @@ pub(crate) fn cached_tab_advance(
     extra_hu: u32,
     trailing_spaces: usize,
     inset: f32,
-) -> (f32, Option<TabStop>) {
+) -> (f32, Option<(f32, TabStop)>) {
     let (position, stop) = crate::tab::next_tab_at_inset(tabs, rel, inset, TAB_INTERVAL_PT);
     let Some(stop) = stop else {
         return (position, None);
@@ -10699,7 +10714,7 @@ pub(crate) fn cached_tab_advance(
         tab_segment_metrics(following, extra_hu, trailing_spaces, stop.kind == 3);
     let target = crate::tab::tab_segment_offset(stop.kind, position, width, decimal);
     // A segment wider than the available gap cannot push the pen backwards.
-    (target.max(rel), Some(stop))
+    (target.max(rel), Some((position, stop)))
 }
 
 /// A pen advanced by an unmeasured object can reach a different stop at
@@ -12577,6 +12592,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 150.0,
             kind: 0,
             fill: 0,
+            auto: false,
         }];
         let make_items = || vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
 
@@ -12813,6 +12829,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 150.0,
             kind: 0,
             fill: 2,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
 
@@ -12886,6 +12903,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 150.0,
             kind: 0,
             fill: 0,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
 
@@ -12929,6 +12947,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 1,
             fill: 1,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
         let (xs, page) = place_at_origin(items, &tabs);
@@ -12968,6 +12987,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 2,
             fill: 0,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
         let (xs, _page) = place_at_origin(items, &tabs);
@@ -12984,6 +13004,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 3,
             fill: 0,
+            auto: false,
         }];
         let items = vec![
             dummy_run(10.0),
@@ -13010,6 +13031,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 3,
             fill: 0,
+            auto: false,
         }];
         let items = vec![
             dummy_run(10.0),
@@ -13030,6 +13052,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 0,
             fill: 0,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(20.0)];
         let (xs, _page) = place_at_origin(items, &tabs);
@@ -13046,6 +13069,7 @@ pub(crate) mod tab_width_tests {
             pos_pt: 100.0,
             kind: 1,
             fill: 0,
+            auto: false,
         }];
         let items = vec![dummy_run(10.0), InlineItem::Tab, dummy_run(200.0)];
         let (xs, _page) = place_at_origin(items, &tabs);

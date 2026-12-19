@@ -6,24 +6,35 @@
 //! stop carries its kind and leader (fill) code alongside its position.
 //!
 //! A definition's automatic left tab (`autoTabLeft`) adds a stop where a hanging-indent
-//! paragraph's body starts. Inside #898's measured scope - the first line of a justified or
-//! left-aligned paragraph with no right margin, a LEFT stop - Hangul measures this and every
-//! other stop from the column edge; elsewhere it keeps the line start.
+//! paragraph's body starts. Inside #898's measured scope - the first line of a cell's justified
+//! or left-aligned paragraph with no right margin - a LEFT stop is measured from the column edge;
+//! every other line and stop kind keeps the line start. The automatic stop belongs
+//! to that measured line only, so a line measured from its own start never lands on it and falls
+//! back to the default grid, as every line did before #898 added it.
 
 use hwp_model::{Document, ParaShape, Paragraph};
 
-/// One tab stop: position in points, tab kind, and leader (fill) code.
+/// One tab stop: position in points, tab kind, leader (fill) code, and whether the tab
+/// definition's `autoTabLeft` synthesized it.
+///
+/// `pos_pt` is a position from the column's left edge, which is where a tab definition stores it.
+/// `next_tab_at_inset` shifts a left stop to the line's own coordinates; the stop it returns is
+/// the definition's, unshifted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TabStop {
-    /// Tab position in points.
+    /// Tab position in points, from the column's left edge.
     pub pos_pt: f32,
     /// Tab kind: 0 left, 1 right, 2 center, 3 decimal.
     pub kind: u8,
     /// Leader/fill line-type code (border-line-style family). 0 means no leader.
     pub fill: u8,
+    /// Set on the stop `autoTabLeft` synthesizes. That stop is not declared, so it exists only
+    /// where the definition's automatic tabs apply - the line that measures from the column edge.
+    pub auto: bool,
 }
 
-/// A paragraph's explicit tab stops (pt, ascending). Empty means "use the default interval".
+/// A paragraph's explicit tab stops (pt, ascending), plus the definition's automatic left stop
+/// when it has one. Empty means "use the default interval".
 pub fn tab_stops(doc: &Document, para: &Paragraph) -> Vec<TabStop> {
     let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
     let pid = shape.map_or(0, |p| p.tab_def_id);
@@ -37,6 +48,7 @@ pub fn tab_stops(doc: &Document, para: &Paragraph) -> Vec<TabStop> {
                 pos_pt: item.pos as f32 / 100.0,
                 kind: item.kind,
                 fill: item.fill,
+                auto: false,
             })
             .collect(),
         // Semantic definition missing or empty: fall back to the raw hwp5 bytes for the same
@@ -104,6 +116,9 @@ pub(crate) fn column_edge_paragraph(shape: &ParaShape, align: u8) -> bool {
 /// The automatic left tab (`autoTabLeft`, `TAB_DEF` attr bit0) of a hanging-indent paragraph:
 /// Hangul puts a left stop where the paragraph's body starts, `margin_left - indent` from the
 /// column edge, and a tab there lands on that start (#898, probe P03).
+///
+/// The stop is not declared by the definition, so it is marked `auto`: it exists only where that
+/// automatic tab applies, the line measured from the column edge.
 fn auto_left_stop(shape: &ParaShape, tab_attr: u32) -> Option<TabStop> {
     // Only a hanging indent moves the body right of the left margin.
     if tab_attr & 0x1 == 0 || shape.indent >= 0 {
@@ -115,6 +130,7 @@ fn auto_left_stop(shape: &ParaShape, tab_attr: u32) -> Option<TabStop> {
         pos_pt,
         kind: 0,
         fill: 0,
+        auto: true,
     })
 }
 
@@ -155,6 +171,7 @@ fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
             pos_pt: pos as f32 / 100.0,
             kind,
             fill,
+            auto: false,
         });
     }
     out
@@ -174,13 +191,21 @@ fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
 /// Only a left stop was measured: a right, centre or decimal stop reached with a non-zero
 /// `inset` is re-selected from the line start, which is its origin before #898. That keeps the
 /// other stop kinds on the base behaviour without every caller having to know the stop.
+///
+/// A stop marked `auto` is skipped when `inset` is zero: the definition's automatic left tab
+/// applies only to the line that measures from the column edge (#898), so a line that starts on
+/// its own origin falls through to the default grid, which is where it landed before #898
+/// synthesized the stop at all.
 pub(crate) fn next_tab_at_inset(
     tabs: &[TabStop],
     rel: f32,
     inset: f32,
     default_interval: f32,
 ) -> (f32, Option<TabStop>) {
-    if let Some(&stop) = tabs.iter().find(|t| t.pos_pt - inset > rel + 0.01) {
+    let next = tabs
+        .iter()
+        .find(|t| t.pos_pt - inset > rel + 0.01 && !(t.auto && inset == 0.0));
+    if let Some(&stop) = next {
         if inset != 0.0 && stop.kind != 0 {
             return next_tab_at_inset(tabs, rel, 0.0, default_interval);
         }
@@ -251,12 +276,14 @@ mod tests {
                 TabStop {
                     pos_pt: 100.0,
                     kind: 0,
-                    fill: 0
+                    fill: 0,
+                    auto: false,
                 },
                 TabStop {
                     pos_pt: 200.0,
                     kind: 2,
-                    fill: 0
+                    fill: 0,
+                    auto: false,
                 },
             ]
         ); // HWPUNIT/100 = pt
@@ -275,11 +302,13 @@ mod tests {
                 pos_pt: 100.0,
                 kind: 0,
                 fill: 0,
+                auto: false,
             },
             TabStop {
                 pos_pt: 200.0,
                 kind: 0,
                 fill: 0,
+                auto: false,
             },
         ];
         assert_eq!(next_tab(&tabs, 50.0, 40.0), 100.0); // next explicit stop
@@ -298,11 +327,13 @@ mod tests {
             pos_pt: 300.0,
             kind: 0,
             fill: 0,
+            auto: false,
         };
         let center = TabStop {
             pos_pt: 120.0,
             kind: 2,
             fill: 0,
+            auto: false,
         };
         // A 60 pt inset measures the left stop from the column edge: 240 pt from the line start.
         assert_eq!(next_tab_at_inset(&[left], 10.0, 60.0, 40.0).0, 240.0);
@@ -310,6 +341,26 @@ mod tests {
         let (position, stop) = next_tab_at_inset(&[center, left], 10.0, 60.0, 40.0);
         assert_eq!(position, 120.0);
         assert_eq!(stop, Some(center));
+    }
+
+    /// The stop `autoTabLeft` synthesizes belongs to the line measured from the column edge
+    /// (#898); a line keeping the line start skips it and lands on the default grid, its origin
+    /// before the stop was synthesized.
+    #[test]
+    fn automatic_left_stop_is_skipped_on_a_line_start_origin() {
+        let auto = TabStop {
+            pos_pt: 160.0,
+            kind: 0,
+            fill: 0,
+            auto: true,
+        };
+        // The measured first line, 80 pt past the edge: the stop sits 80 pt from its start.
+        let (position, stop) = next_tab_at_inset(&[auto], 10.0, 80.0, 40.0);
+        assert_eq!(position, 80.0);
+        assert_eq!(stop, Some(auto));
+        // Any other line: the grid, as if the stop did not exist.
+        assert_eq!(next_tab_at_inset(&[auto], 10.0, 0.0, 40.0), (40.0, None));
+        assert_eq!(next_tab(&[auto], 10.0, 40.0), 40.0);
     }
 
     /// An HWPX-origin document (semantic tab_stops populated, tab_defs never touched) yields
@@ -342,12 +393,14 @@ mod tests {
                 TabStop {
                     pos_pt: 100.0,
                     kind: 1,
-                    fill: 2
+                    fill: 2,
+                    auto: false,
                 },
                 TabStop {
                     pos_pt: 200.0,
                     kind: 0,
-                    fill: 0
+                    fill: 0,
+                    auto: false,
                 },
             ]
         );
@@ -385,12 +438,14 @@ mod tests {
                 TabStop {
                     pos_pt: 50.0,
                     kind: 0,
-                    fill: 0
+                    fill: 0,
+                    auto: false,
                 },
                 TabStop {
                     pos_pt: 150.0,
                     kind: 1,
-                    fill: 3
+                    fill: 3,
+                    auto: false,
                 },
             ]
         );
@@ -405,11 +460,13 @@ mod tests {
                 pos_pt: 100.0,
                 kind: 0,
                 fill: 0,
+                auto: false,
             },
             TabStop {
                 pos_pt: 150.0,
                 kind: 1,
                 fill: 2,
+                auto: false,
             },
         ];
         let (position, stop) = next_tab_at(&stops, 100.0, 40.0);
@@ -419,7 +476,8 @@ mod tests {
             Some(TabStop {
                 pos_pt: 150.0,
                 kind: 1,
-                fill: 2
+                fill: 2,
+                auto: false,
             })
         );
 
@@ -478,12 +536,14 @@ mod tests {
                 TabStop {
                     pos_pt: 100.0,
                     kind: 0,
-                    fill: 0
+                    fill: 0,
+                    auto: false,
                 },
                 TabStop {
                     pos_pt: 100.0,
                     kind: 2,
-                    fill: 2
+                    fill: 2,
+                    auto: false,
                 },
             ]
         );
@@ -496,7 +556,8 @@ mod tests {
             Some(TabStop {
                 pos_pt: 100.0,
                 kind: 0,
-                fill: 0
+                fill: 0,
+                auto: false,
             })
         );
     }

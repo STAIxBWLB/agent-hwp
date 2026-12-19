@@ -15,6 +15,11 @@
 //! A tab definition with `autoTabLeft` set (P03) gives a hanging-indent paragraph a stop where its
 //! body starts: `margin_left - indent` = 160 pt here.
 //!
+//! That stop is not declared by the definition, so it exists only on the measured line: a second
+//! line, a centred or right-aligned paragraph and a paragraph with a right margin start on their
+//! own origin, never reach it, and keep the default grid. A caption is not a cell and keeps the
+//! line-start origin too.
+//!
 //! The second half pins what #898 does not measure: a tab on a paragraph's second line, a centred
 //! or right-aligned paragraph, the default grid, the automatic right tab, a stop combined with a
 //! right margin, and a right stop. Those keep the stop measured from the line start, the origin
@@ -22,11 +27,12 @@
 //! position itself - 40 pt further right than the column-edge origin would put it.
 
 use hwp_model::{
-    CharShapeId, Control, Document, HwpChar, ParaShapeId, Paragraph, TabDef, TabItem, ctrl_char,
+    Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
+    HwpChar, ParaShapeId, Paragraph, TabDef, TabItem, ctrl_char,
 };
 use hwp_render::{
     FontStore, RenderIssueAccumulator,
-    display::{DisplayList, Item},
+    display::{DisplayList, Item, PathCmd},
     layout::layout_document,
     lineseg::synthesize_linesegs,
 };
@@ -352,4 +358,264 @@ fn unmeasured_tab_cases_keep_the_line_start_origin_with_a_synthesized_line_cache
     synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
     let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
     check_base(&display, "synthesized line cache");
+}
+
+/// The automatic left stop exists only on the measured line, and a caption was never in the
+/// measured scope. Each case below keeps the position it had before #898: the tab lands on the
+/// default grid 40 pt right of its own line's first run, or on the caption's declared 200 pt stop.
+fn scope_document() -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        // `autoTabLeft` alone: for a hanging paragraph this synthesizes a stop at 160 pt.
+        TabDef {
+            attr: 1,
+            items: vec![],
+        },
+        TabDef {
+            attr: 0,
+            items: vec![stop(200, 0)],
+        },
+    ];
+    let plain = doc.header.para_shapes[0].clone();
+    // align is the para-shape alignment code: 1 left, 2 right, 3 centre.
+    let shape_for = |doc: &mut Document,
+                     align: u32,
+                     margin_left: i32,
+                     indent: i32,
+                     margin_right: i32,
+                     tab: u16| {
+        let mut shape = plain.clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (align << 2);
+        shape.margin_left = geometry(margin_left);
+        shape.indent = geometry(indent);
+        shape.margin_right = geometry(margin_right);
+        shape.tab_def_id = tab;
+        doc.header.para_shapes.push(shape);
+        ParaShapeId((doc.header.para_shapes.len() - 1) as u16)
+    };
+
+    let reference = shape_for(&mut doc, 1, 0, 0, 0, 0);
+    let mut first = tabbed(reference, &["A"]);
+    first.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+    let body = vec![
+        first,
+        // A tab on the hanging paragraph's second line: the hard break starts an unmeasured
+        // line, which is where the automatic stop does not apply.
+        tabbed(
+            shape_for(&mut doc, 1, 80, -80, 0, 1),
+            &["B", "\n", "C", "\t", "D"],
+        ),
+        // Centred: the line is placed from the paragraph's own centre.
+        tabbed(shape_for(&mut doc, 3, 80, -80, 0, 1), &["E", "\t", "F"]),
+        // A right margin keeps the paragraph out of the measured scope.
+        tabbed(shape_for(&mut doc, 1, 80, -80, 20, 1), &["G", "\t", "H"]),
+    ];
+
+    // A caption is box content but not a cell, so its 40 pt left margin never moves a stop.
+    let caption = tabbed(shape_for(&mut doc, 1, 40, 0, 0, 2), &["I", "\t", "J"]);
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = reference;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    table.cells[0].width.0 = 42_000;
+    table.caption = Some(Caption {
+        side: CaptionSide::Bottom,
+        direction: CaptionDirection::Horizontal,
+        gap: 200,
+        width: Some(42_000),
+        last_width: 42_000,
+        paragraphs: vec![caption],
+    });
+
+    let mut paragraphs = body;
+    paragraphs.push(anchor);
+    doc.sections[0].paragraphs = paragraphs;
+    doc
+}
+
+fn check_scope(display: &DisplayList, path: &str) {
+    let mut wrong: Vec<String> = Vec::new();
+    let mut near = |case: &str, actual: f32, expected: f32| {
+        if (actual - expected).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: {actual:.2} pt from its line's first run, expected {expected:.1}"
+            ));
+        }
+    };
+    let gap = |first: &str, after: &str| glyph(display, after).0 - glyph(display, first).0;
+
+    near("S00 automatic stop on a second line", gap("C", "D"), 40.0);
+    near(
+        "S01 automatic stop in a centred paragraph",
+        gap("E", "F"),
+        40.0,
+    );
+    near(
+        "S02 automatic stop with a right margin",
+        gap("G", "H"),
+        40.0,
+    );
+    near("S03 caption", gap("I", "J"), 200.0);
+
+    assert!(wrong.is_empty(), "{path}: {wrong:#?}");
+}
+
+#[test]
+fn the_automatic_stop_and_a_caption_keep_the_line_start_origin_without_a_line_cache() {
+    let doc = scope_document();
+    let mut fonts = FontStore::new();
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    check_scope(&display, "no line cache");
+}
+
+#[test]
+fn the_automatic_stop_and_a_caption_keep_the_line_start_origin_with_a_synthesized_cache() {
+    let mut doc = scope_document();
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    check_scope(&display, "synthesized line cache");
+}
+
+/// A tab followed by a page-number field keeps the field's width as the tab's segment, so the
+/// synthesis stores a gap and the layout pass recomputes its own (#902). Both read the stop from
+/// the line start; only the pen moved when #898 shifted the stop to the column edge.
+fn from_pen_document(after_break: bool) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.properties.start_numbers[0] = 1;
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        // A right stop 300 pt from the column edge, with a leader to see the gap.
+        TabDef {
+            attr: 0,
+            items: vec![TabItem {
+                pos: 30_000,
+                kind: 1,
+                fill: 3,
+            }],
+        },
+    ];
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+    shape.margin_left = geometry(40);
+    shape.tab_def_id = 1;
+    doc.header.para_shapes.push(shape);
+    let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+
+    let mut line = Paragraph {
+        chars: Vec::new(),
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        para_shape: line_shape,
+        ..Default::default()
+    };
+    if after_break {
+        line.chars.push(HwpChar::Text('Z'));
+        line.chars.push(HwpChar::CharCtrl(ctrl_char::LINE_BREAK));
+    }
+    line.chars.push(HwpChar::InlineCtrl {
+        code: ctrl_char::TAB,
+        payload: vec![0; 12],
+    });
+    let control = Control::Generic(GenericControl {
+        ctrl_id: *b"atno",
+        data: vec![0; 12],
+        paragraph_lists: vec![],
+        extras: vec![],
+        raw_children: vec![],
+        gso_shapes: vec![],
+        equation: None,
+        column_def: None,
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    });
+    let ctrl_id = control.ctrl_id();
+    line.controls.push(control);
+    line.chars.push(HwpChar::ExtCtrl {
+        code: 18,
+        ctrl_id,
+        payload: vec![0; 12],
+        ctrl_index: Some(0),
+    });
+    doc.sections[0].paragraphs.push(line);
+    doc
+}
+
+/// The drawn leader of the document's only tab: its length is the gap the layout placed.
+fn leader_width(doc: &Document, fonts: &mut FontStore) -> f32 {
+    let display = layout_document(doc, fonts, &mut RenderIssueAccumulator::new());
+    display
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .find_map(|item| match item {
+            Item::Path { commands, .. } => match commands.as_slice() {
+                [PathCmd::MoveTo(x, y), PathCmd::LineTo(end, y2)] if y == y2 => Some(end - x),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("rendered tab leader")
+}
+
+/// The gap the synthesis wrote into the tab, in HWPUNIT.
+fn cached_gap(doc: &Document) -> u32 {
+    let para = &doc.sections[0].paragraphs[1];
+    assert!(
+        !para.line_segs.is_empty(),
+        "expected a synthesized line cache"
+    );
+    let payload = para
+        .chars
+        .iter()
+        .find_map(|ch| match ch {
+            HwpChar::InlineCtrl {
+                code: ctrl_char::TAB,
+                payload,
+            } => Some(payload),
+            _ => None,
+        })
+        .expect("the tab");
+    u32::from_le_bytes(payload[..4].try_into().unwrap())
+}
+
+fn check_from_pen(after_break: bool) {
+    let mut fonts = FontStore::new();
+    let drawn = leader_width(&from_pen_document(after_break), &mut fonts);
+    let mut doc = from_pen_document(after_break);
+    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let cached = cached_gap(&doc);
+    // Rounding differs between the two passes by at most one HWPUNIT.
+    assert!(
+        cached.abs_diff((drawn * 100.0).round() as u32) <= 1,
+        "cached {cached} HWPUNIT, drawn leader {drawn} pt"
+    );
+}
+
+#[test]
+fn a_from_pen_tab_agrees_with_its_drawn_leader_on_a_measured_line() {
+    check_from_pen(false);
+}
+
+#[test]
+fn a_from_pen_tab_agrees_with_its_drawn_leader_on_a_later_line() {
+    check_from_pen(true);
 }
