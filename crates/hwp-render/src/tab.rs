@@ -7,10 +7,10 @@
 //!
 //! A definition's automatic left tab (`autoTabLeft`) adds a stop where a hanging-indent
 //! paragraph's body starts. Inside #898's measured scope - the first line of a body or table-cell
-//! paragraph that is justified or left-aligned and has no right margin - a LEFT stop is measured
-//! from the column edge; every other line and stop kind keeps the line start. The automatic stop
-//! belongs to that measured first line only, so any other line never lands on it and falls back
-//! to the default grid, as every line did before #898 added it.
+//! paragraph that is justified or left-aligned, has no right margin and carries no list marker -
+//! a LEFT stop is measured from the column edge; every other line and stop kind keeps the line
+//! start. The automatic stop belongs to that measured first line only, so any other line never
+//! lands on it and falls back to the default grid, as every line did before #898 added it.
 //!
 //! "Measured" is carried as `Option<f32>` (`None` = the line's own start), never as a zero
 //! distance: a measured first line can start exactly on the column edge, and its stop still

@@ -332,8 +332,8 @@ label's 3.48 pt in the body and 2.72 pt in a cell, and P03 alone fell short, by 
 short by.
 
 Measured for LEFT stops only, on the first line of a justified or left-aligned paragraph with no
-right margin: an explicit left stop in the body and in a cell, and the automatic left stop. The
-classes listed above are unmeasured and keep the line-start origin, and
+right margin and no list marker: an explicit left stop in the body and in a cell, and the
+automatic left stop. The classes listed above are unmeasured and keep the line-start origin, and
 `crates/hwp-render/tests/tab_origin.rs` pins each of them at that position, with and without a
 synthesized line cache. Other fonts and base sizes, captions and text boxes, and Windows are
 unmeasured. The inset is carried by `hwp-render/tab.rs:next_tab_at_inset`,
