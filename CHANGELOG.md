@@ -35,8 +35,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   writer rebuilds that have at least one cell and whose cells all start below the row count; only
   row addresses are checked, so a cell with an out-of-range column address does not stop it. A table kept as captured HWPX XML is written as it was, and one with no cells or
   a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
-  to its source when a declared row has no starting cell. `validate` reports a covered row in an `.hwpx` file as an error (JSON
-  `valid: false`, exit 1; `.hwp` input is not checked for it), so a script that gates on it can stop on a file that passed in 2.7.0
+  to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
+  `valid: false`, exit 1) when it detects HWPX content; HWP 5.0 content is not checked for it,
+  whatever the file's extension, so a script that gates on it can stop on a file that passed in 2.7.0
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
 - A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
   it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
@@ -55,12 +56,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `DASH`. Convert the original `.hwp` again to restore them, unless 2.7.0 `paper build` wrote it:
   that builder stored the equation-number right tab without the unit conversion, so 2.8.0 reads
   it at half the intended position, while an `.hwpx` 2.7.0 converted from it already has the
-  intended stop. Rebuild such a manuscript with 2.8.0, or keep that `.hwpx`. An `.hwp` that 2.7.0
+  intended stop. Rebuild such a manuscript with 2.8.0; keeping that `.hwpx` keeps only the
+  equation-number stop right, not stops inherited from an `.hwp` template. An `.hwp` that 2.7.0
   or earlier converted from an `.hwpx` lost the custom tab stops; convert the original `.hwpx`
   again to restore them.
 - `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
   `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
-  the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
+  the bracket. A valid locator bracket such as `@en [p. 4]`, which 2.7.0 also left as prose, now
+  becomes part of the rendered citation ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
 
 **Added**
 
@@ -144,8 +147,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   line-start origin: a tab on the second or later line of a wrapped paragraph,
   a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a stop in a
   paragraph that carries a list marker (outline, number or bullet), a right, centre
-  or decimal stop, and the default interval, which is where every tab under `autoTabRight` already
-  lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
+  or decimal stop, and the default interval, which is where a tab under `autoTabRight` already lands when
+  no explicit stop remains, because the automatic right stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
   issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
   against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
   and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
