@@ -50,6 +50,11 @@
 //! The last section compares the two placements inside one cell: a cached paragraph whose saved
 //! line overflows is re-wrapped (`cell_equation_cache`), and an identical paragraph after it keeps
 //! its cache. The re-wrap must break its lines where the cached draw of the same content does.
+//!
+//! The closing case draws a paragraph whose one saved line holds a forced break inside it. The
+//! line after that break keeps its own origin, so the same declared stop lands 160 pt from the
+//! measured first line's start and 200 pt from the next one; `layout.rs`'s
+//! `items_width_clears_the_line_inset_at_a_forced_break` pins the estimate to the same frames.
 
 use hwp_model::{
     BinRef, Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
@@ -2024,4 +2029,95 @@ fn a_reflowed_equation_cell_line_breaks_where_its_cached_draw_does() {
     }
 
     assert!(wrong.is_empty(), "{wrong:#?}\n{}", dump(&display));
+}
+
+/// `a<TAB>b<LINE_BREAK><TAB>c`: one left-aligned paragraph with a 40 pt left margin and a LEFT
+/// stop 200 pt from the column edge, so its measured first line starts 40 pt past that edge. With
+/// `stored`, the whole paragraph is one saved line - the shape whose estimate keeps a mid-line
+/// forced break in place, and the one `cached_line_width` cannot trim the break off.
+fn forced_break_document(stored: bool) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![TabDef {
+        attr: 0,
+        items: vec![stop(200, 0)],
+    }];
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment, the measured case
+    shape.margin_left = geometry(40);
+    shape.indent = 0;
+    shape.margin_right = 0;
+    shape.tab_def_id = 0;
+    doc.header.para_shapes.push(shape);
+    let shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+
+    let mut line = tabbed(shape, &["a", "\t", "b", "\n", "\t", "c"]);
+    line.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+    if stored {
+        // One saved line over the whole paragraph: `col_start` is the 40 pt left margin in
+        // HWPUNIT, and the width leaves the segment room for both lines.
+        line.line_segs = vec![hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 4_000,
+            seg_width: 30_000,
+            flags: 0,
+        }];
+    }
+    doc.sections[0].paragraphs = vec![line];
+    doc
+}
+
+/// Both tabs of `forced_break_document`, each from the first line's own start run. Every expected
+/// position is an offset from that run, so no typeface's advance enters the check.
+fn check_forced_break(display: &DisplayList, path: &str) -> (f32, f32) {
+    let start = glyph(display, "a").0;
+    let first = glyph(display, "b").0 - start;
+    let second = glyph(display, "c").0 - start;
+    assert!(
+        (first - 160.0).abs() <= TOLERANCE_PT,
+        "{path}: the first line's tab is {first:.2} pt from the line start, expected 160 - the \
+         200 pt stop read from the column edge 40 pt back: {}",
+        dump(display)
+    );
+    assert!(
+        (second - 200.0).abs() <= TOLERANCE_PT,
+        "{path}: the tab after the forced break is {second:.2} pt from the line start, expected \
+         200 - the line the break starts keeps its own origin, where the first line's 160 pt \
+         frame must not carry over: {}",
+        dump(display)
+    );
+    (first, second)
+}
+
+/// The draw half of the rule `items_width` follows at a forced break. A saved line that holds the
+/// break inside it is drawn by the cached path, which clears the column-edge inset at that break;
+/// the estimate for the same segment has to clear it too, or a re-wrap decision and this draw
+/// disagree. The paragraph without a line cache is the control: both must place the two tabs the
+/// same distance from the line start, 160 pt and 200 pt.
+#[test]
+fn a_stored_line_holding_a_forced_break_draws_both_tabs_from_the_line_start() {
+    let mut fonts = FontStore::new();
+    let stored = layout_document(
+        &forced_break_document(true),
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    let uncached = layout_document(
+        &forced_break_document(false),
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    let (stored_first, stored_second) = check_forced_break(&stored, "one saved line");
+    let (first, second) = check_forced_break(&uncached, "no line cache");
+    assert!(
+        (stored_first - first).abs() <= TOLERANCE_PT
+            && (stored_second - second).abs() <= TOLERANCE_PT,
+        "the saved line draws its tabs {stored_first:.2} and {stored_second:.2} pt from the line \
+         start, the uncached paragraph {first:.2} and {second:.2} pt"
+    );
 }

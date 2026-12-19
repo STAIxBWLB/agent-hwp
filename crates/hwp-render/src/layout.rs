@@ -9551,7 +9551,12 @@ fn cached_line_width(
 /// Natural width of one line, from its start. `inset` names that start: `None` when the line
 /// keeps its own origin, `Some(distance)` when it is the measured first line `distance` pt from
 /// the column's left edge, so a tab lands where placement puts it (#898).
-fn items_width(items: &[InlineItem], tabs: &[TabStop], inset: Option<f32>) -> f32 {
+///
+/// A forced break inside the stored line starts its next line on that line's own origin, so the
+/// inset is cleared there, as `place_wrapped` and `lineseg::synthesized_line_starts` clear the
+/// edge at the same break. Keeping it estimates a tab after the break 40 pt short of where the
+/// draw puts it.
+fn items_width(items: &[InlineItem], tabs: &[TabStop], mut inset: Option<f32>) -> f32 {
     let mut x = 0.0f32;
     let mut idx = 0usize;
     while idx < items.len() {
@@ -9562,7 +9567,10 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop], inset: Option<f32>) -> f3
             InlineItem::Tab => {
                 x = cached_tab_advance(tabs, x, &items[idx + 1..], 0, 0, inset).0;
             }
-            InlineItem::LineBreak(_) => x = 0.0, // Start a new line.
+            InlineItem::LineBreak(_) => {
+                x = 0.0; // Start a new line, on its own origin.
+                inset = None;
+            }
         }
         idx += 1;
     }
@@ -13876,6 +13884,55 @@ pub(crate) mod tab_width_tests {
         // With no explicit stop, retain the existing 40 pt fallback interval.
         let natural_default = items_width(&make_items(), &[], None);
         assert!((natural_default - (40.0 + 20.0)).abs() < 0.01);
+    }
+
+    /// One stored line that holds a forced break: `a<TAB>b<LINE_BREAK><TAB>c`, in a left-aligned
+    /// paragraph with a 40 pt left margin and a LEFT stop 200 pt from the column edge. The first
+    /// line's tab is measured from the column edge, 160 pt from that line's start; the line after
+    /// the break starts on its own origin, so the same declared stop is 200 pt from it. The
+    /// estimate has to clear the inset at the break, or the two disagree for this segment.
+    #[test]
+    fn items_width_clears_the_line_inset_at_a_forced_break() {
+        let tabs = [TabStop {
+            pos_pt: 200.0,
+            kind: 0,
+            fill: 0,
+            auto: false,
+        }];
+        let first_line = || vec![dummy_run(10.0), InlineItem::Tab, dummy_run(10.0)];
+        let second_line = || vec![InlineItem::Tab, dummy_run(10.0)];
+        let forced = || {
+            let mut items = first_line();
+            items.push(InlineItem::LineBreak(4));
+            items.extend(second_line());
+            items
+        };
+
+        // The first line, before the break: 10 + (200 - 40) + 10.
+        let measured = items_width(&first_line(), &tabs, Some(40.0));
+        assert!((measured - 170.0).abs() < 0.01, "first line={measured}");
+        // The same tab with no inset, as on a line that keeps its own origin: 200 + 10.
+        let alone = items_width(&second_line(), &tabs, None);
+        assert!((alone - 210.0).abs() < 0.01, "second line alone={alone}");
+
+        // The whole stored segment must end where its last line ends when measured on its own.
+        let whole = items_width(&forced(), &tabs, Some(40.0));
+        assert!(
+            (whole - alone).abs() < 0.01,
+            "a stored line whose forced break starts another line must estimate that line from \
+             its own origin: the segment measures {whole} pt, its second line alone {alone} pt. \
+             An inset kept past the break reads the declared stop 160 pt from the second line's \
+             start instead of 200 pt, which is the first line's {measured} pt frame."
+        );
+
+        // The cached draw measures the same segment through this caller, which leaves a mid-line
+        // break in place, so the clearing must survive it too.
+        let cached = cached_line_width(&mut forced(), &tabs, false, Some(40.0));
+        assert!(
+            (cached - alone).abs() < 0.01,
+            "the cached line's width is {cached} pt for a segment whose second line alone \
+             measures {alone} pt"
+        );
     }
 
     #[test]
