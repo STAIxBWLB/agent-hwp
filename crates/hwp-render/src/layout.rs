@@ -2241,6 +2241,7 @@ fn layout_document_pages(
                         measure_equations,
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
+                        true, // A body paragraph is a band the rule applies to.
                     );
                 store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
@@ -2677,6 +2678,7 @@ fn layout_document_pages(
                 measure_equations,
                 &notes,
                 inline_table.as_ref().map(|table| table.index),
+                true, // A body paragraph is a band the rule applies to.
             );
             store.switched_top_para = None;
             content_bottom = objects_bottom;
@@ -4194,6 +4196,59 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
     }
 }
 
+/// Alignment shift the anchor paragraph puts on an inline (treat-as-char) table's grid (rule B25,
+/// #890).
+///
+/// Hancom aligns the grid over the band the paragraph leaves - the container's width less the
+/// anchor's left and right margins and the table's own outer margins - with left, justify and
+/// distribute at the band's start, centre at half of what the grid leaves over and right at all of
+/// it. Measured on Hancom 12.30.0 (6589) over two probes this CLI composed (local files, never
+/// committed): an 80 mm grid in the 170 mm body reads 19.9/65.0/110.0 mm with no outer margin and
+/// 30.0/65.0/100.0 with 10 mm on each side, justify and distribute read like left, and a 10 mm
+/// paragraph left margin narrows the band from the left (band 30..190 mm: left 30.0, centre 70.0,
+/// right 110.0); a 60 mm grid in a 170 mm cell with a 5 mm padding reads 24.9/75.0/125.1 mm.
+///
+/// Fail-closed: every shape no probe reached keeps the previous position - a text box or any other
+/// carrier than the body and a cell, a paragraph right margin, a left margin together with outer
+/// margins (both band terms unmeasured in one paragraph), a first-line indent, a grid as wide as
+/// the band, and "divide" alignment.
+fn inline_table_band_shift(
+    doc: &Document,
+    para: &Paragraph,
+    table: &Table,
+    avail_width: f32,
+    grid_width: f32,
+    band_align: bool,
+) -> f32 {
+    if !band_align {
+        return 0.0;
+    }
+    let Some(shape) = doc.header.para_shapes.get(para.para_shape.0 as usize) else {
+        return 0.0;
+    };
+    let left = shape.margin_left as f32 / 200.0;
+    let right = shape.margin_right as f32 / 200.0;
+    let outer_left = inline_table_left_margin(table).unwrap_or(0.0);
+    let outer_right = inline_table_right_margin_hu(table).map_or(0.0, |hu| f32::from(hu) / 100.0);
+    if right != 0.0
+        || shape.indent != 0
+        || (left != 0.0 && (outer_left != 0.0 || outer_right != 0.0))
+    {
+        return 0.0;
+    }
+    let band = avail_width - left - right - outer_left - outer_right;
+    if band <= grid_width {
+        return 0.0;
+    }
+    let fraction = match shape.alignment() {
+        2 => 1.0,         // right: the band's end
+        3 => 0.5,         // centre: half of what the grid leaves over
+        0 | 1 | 4 => 0.0, // justify, left, distribute: the band's start
+        _ => return 0.0,  // divide (5): unmeasured
+    };
+    left + (band - grid_width) * fraction
+}
+
 /// A body table can end a tab segment without text on both sides, outside
 /// the renderer's mixed-line path. Hangul counts its object box and both
 /// horizontal outer margins (#902, probe 4). The HWP5 common header holds
@@ -4959,6 +5014,9 @@ fn layout_para_objects<'s>(
     measure_equations: bool,
     notes: &'s [Note<'s>],
     inline_table_index: Option<usize>,
+    // Rule B25 (#890) applies: an inline table's grid is aligned over the band its anchor leaves.
+    // Measured in the body and in a table cell; every other carrier keeps the previous position.
+    band_align: bool,
 ) -> (f32, bool, bool, f32) {
     let mut anchor = anchor;
     // Rule B23 (#633): each floating table's resolved origin, decided once before any object is
@@ -5123,6 +5181,15 @@ fn layout_para_objects<'s>(
                 } else {
                     (margin_dx, margin_dy)
                 };
+                // Rule B25 (#890): the grid is aligned over the band the anchor leaves, so the
+                // paragraph's own margins shift it and its alignment decides where in the band it
+                // sits. `margin_dx` already carries the table's left outer margin.
+                let align_dx = if inline {
+                    inline_table_band_shift(doc, para, table, avail_width, grid_width, band_align)
+                } else {
+                    0.0
+                };
+                let margin_dx = margin_dx + align_dx;
                 // Rule B14 lays the table out at the shifted origin, so pagination fits the
                 // grid where it is painted and the flow cursor clears it: following content
                 // never overlaps the shifted grid and the grid never crosses the body bottom.
@@ -8428,6 +8495,9 @@ fn layout_box_para_iter<'a>(
                 measure_equations,
                 notes,
                 inline_table.as_ref().map(|table| table.index),
+                // The nested probe measured a cell; a text box's inner band is unmeasured, so
+                // headers, footers, notes, captions and containers keep today's placement.
+                matches!(text_kind, BoxTextKind::Cell),
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {
