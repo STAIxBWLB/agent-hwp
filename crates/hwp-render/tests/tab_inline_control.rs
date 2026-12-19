@@ -511,3 +511,67 @@ fn body_tab_counts_the_table_width_and_both_outer_margins() {
         }
     }
 }
+
+#[test]
+fn mixed_page_number_and_equation_use_the_placed_gap_only_for_their_segment() {
+    // The first right tab contains both a plain page number and an unsized
+    // equation. The second line contains just a measured page-number field.
+    let (mut doc, _) = page_line(b"body", 1, 100, &[1000], "", "");
+    let line = &mut doc.sections[0].paragraphs[1];
+    let mut equation = generic(*b"eqed");
+    equation.equation = Some(Box::new(hwp_model::Equation {
+        script: "x+y".into(),
+        inline: true,
+        width: 0,
+        height: 0,
+        ..hwp_model::Equation::authored()
+    }));
+    let ch = anchor(line, 11, Control::Generic(equation));
+    line.chars.extend([ch, HwpChar::CharCtrl(10), tab()]);
+    line.char_shape_runs
+        .push((line.wchar_len(), hwp_model::CharShapeId(1)));
+    let number = anchor(line, 18, Control::Generic(generic(*b"atno")));
+    line.chars.push(number);
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let expected = (leader_width(&doc, &mut fonts) * 100.0).round() as u32;
+    let entries = payloads(&doc.sections[0].paragraphs[1]);
+    let mixed = u32::from_le_bytes(entries[0][..4].try_into().unwrap());
+    assert!(
+        mixed.abs_diff(expected) <= 1,
+        "mixed segment stored {mixed}, drawn {expected}"
+    );
+    assert_eq!(
+        u32::from_le_bytes(entries[1][..4].try_into().unwrap()),
+        17_000,
+        "keep the one-em reservation for the separate plain segment"
+    );
+}
+
+#[test]
+fn decimal_in_the_leading_run_precedes_a_page_number() {
+    let mut fonts = FontStore::new();
+    let (mut text, index) = page_line(b"body", 3, 100, &[], "12.4", "");
+    let plain = page_gap(&mut text, index, &mut fonts);
+    let (mut numbered, index) = page_line(b"body", 3, 100, &[1000], "12.4", "");
+    assert_eq!(
+        page_gap(&mut numbered, index, &mut fonts),
+        plain,
+        "a following field must not displace the decimal separator"
+    );
+}
+
+#[test]
+fn centered_tab_looks_only_at_text_on_its_cached_line() {
+    let mut doc = body(2);
+    doc.header.tab_stops[0].items[0].pos = 39_685;
+    let line = &mut doc.sections[0].paragraphs[0];
+    line.chars
+        .extend("ab ".repeat(100).chars().map(HwpChar::Text));
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let para = &doc.sections[0].paragraphs[0];
+    assert!(para.line_segs.len() > 1, "the tab segment must wrap");
+    let expected = leader_width(&doc, &mut fonts);
+    check(para, expected, 2);
+}
