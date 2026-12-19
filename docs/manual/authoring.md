@@ -41,15 +41,17 @@ one stop.
   applies both while it measures text, so narrower text fits more characters per line and the line
   breaks, page breaks and page count follow from the stored values. A style that names neither
   keeps the shape it had, and a spec that names neither keeps its bytes.
-- `indent_first_line_mm` moves the first line by that distance and leaves the rest of the paragraph
-  where it was, so a negative value is a hanging indent. It covers a paragraph that wraps.
+- A positive `indent_first_line_mm` indents only the first line. A negative value keeps the first
+  line at the paragraph's left margin and indents subsequent lines by the absolute value.
+  In the example, `Reference` starts at the text area's left edge and `-8` moves the following
+  lines 8 mm to the right.
 - `tab_stops` holds up to 65535 stops (the native tab definition counts its items in a 16-bit
   field), each with `position_mm` (0.01 to 1000, from the paragraph's left edge or the cell's inner
   left edge), `align` (`left`, `center`, `right` or `decimal`) and
   `leader` (`none`, `dot`, `dash` or `solid`). Stops are stored in position order whatever order the
-  spec lists them, and a decimal stop aligns the first point of the number that follows it. A style
-  that sets `tab_stops` gets its own native tab definition; a style that sets none keeps
-  definition 0.
+  spec lists them, and a decimal stop aligns the first point of the number that follows it.
+  A style that omits `tab_stops` shares its parent's definition or keeps the document default.
+  Set `tab_stops` to `[]` to clear inherited stops.
 - Write the tab character as `\t` inside a text run: `"인건비\t"` in JSON, a literal tab in YAML.
   It compiles to the native tab character, which advances to the next stop and draws the leader
   across the gap.

@@ -159,6 +159,10 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-The optional table fields in #878 are an explicit exception to the version rule. Other additions
-that v1 readers would reject require a new explicit schema version. Existing v1 meanings never change. Future versions are separate Rust variants and
-schema files; they do not reuse `"1.0"` with permissive parsing.
+DocumentSpec 1.0 permits two sets of optional additions under the existing version. These are the
+table formatting fields in #878 and the typography fields in #882. Styles and text runs can set
+`char_width_percent` and `letter_spacing_percent`. Styles can also set `indent_first_line_mm` and
+`tab_stops`. Older readers can reject specs that use these additions.
+
+Other additions that v1 readers would reject require a new explicit schema version. Existing v1
+meanings stay the same. Future versions use separate Rust variants and schema files.

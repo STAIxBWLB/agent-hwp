@@ -8,8 +8,7 @@
       "letter_spacing_percent": -3
     },
     "Reference": {
-      "indent_first_line_mm": -8,
-      "margin_left_mm": 8
+      "indent_first_line_mm": -8
     },
     "Budget": {
       "tab_stops": [

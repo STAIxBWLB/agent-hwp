@@ -350,6 +350,7 @@
               "header": { "type": "boolean" },
               "cells": {
                 "type": "array",
+                "minItems": 1,
                 "items": {
                   "type": "object",
                   "additionalProperties": false,

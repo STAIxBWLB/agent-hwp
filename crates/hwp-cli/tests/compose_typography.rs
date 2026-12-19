@@ -1351,6 +1351,8 @@ fn percentages_beyond_signed_integer_limits_name_the_style_or_run() {
                     "9223372036854775808",
                     "-9223372036854775809",
                     "18446744073709551616",
+                    &"9".repeat(350), // overflows even a JSON float
+                    "49.5",
                 ] {
                     // Preserve the exact token instead of rounding it through a JSON float.
                     fs::write(
