@@ -58,11 +58,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   zero (#895). The writer stores such a table at the sum of its row heights, as it already did
   without `--verify`, and the read-back comparison now expects that value instead of the zero. The
   rule lives in one function, `hwpx::write::section::written_table_height`, shared by the writer,
-  the comparison and the #877 row projection. 2.7.0 wrote that zero for a table whose cells all
-  span every row. `.hwp` output of
-  such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
-  width/height pair with the grid totals when either is unset, and the comparison refuses the
-  lost positive width by design.
+  the comparison and the #877 row projection. When every cell spans every row, no row has a
+  measured height, the fallback total is itself zero, and the zero is still written (#904). `.hwp`
+  output of such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
+  width/height pair with the grid totals when either is unset, and the comparison refuses the lost
+  positive width by design.
 - `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
   no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
   `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom

@@ -113,8 +113,8 @@ fn table_shape_edits_of_a_zero_height_table_pass_verify() {
     let plain = zero_height(dir, PLAIN, "plain");
     let cases: [(&Path, &[&str]); 7] = [
         (&spanned, &["--split-cell", "0:0:0"]),
-        // A merge that leaves a row with no starting cell (all cells span every row) is the
-        // #877 shape; its height falls back to zero and #904 tracks what edit does with it.
+        // A vertical (0,0)-(1,0) merge in the 2x2 table: b and d stay single-row cells, so
+        // every row keeps a measured height and the written total is positive.
         (&plain, &["--merge-cells", "0:0:0:1:0"]),
         (&plain, &["--merge-cells", "0:0:0:0:1"]),
         (&plain, &["--add-row", "0"]),
@@ -122,38 +122,32 @@ fn table_shape_edits_of_a_zero_height_table_pass_verify() {
         (&plain, &["--delete-row", "0:1"]),
         (&plain, &["--delete-col", "0:1"]),
     ];
-    // Every operation and target runs before the verification assertion, so a failure lists all
-    // of them.
+    // Every operation runs before the verification assertion, so a failure lists all of them.
     let mut refused = Vec::new();
     for (index, (input, op)) in cases.into_iter().enumerate() {
         // `.hwpx` only: the HWP5 writer replaces a width/height pair with the grid totals when
         // either is unset, so a zero height with a positive width is a mixed pair the
         // comparison refuses by contract (`hwpx_to_hwp_verify.rs`,
         // `mixed_table_geometry_refuses_while_wholly_unset_sizes_materialize`).
-        {
-            let ext = "hwpx";
-            let verified = dir.join(format!("op{index}-verified.{ext}"));
-            let out = edit(input, &verified, op, true);
-            if !out.status.success() {
-                refused.push(format!(
-                    "{op:?} to .{ext}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-                continue;
-            }
-            if ext == "hwpx" {
-                let plain_out = dir.join(format!("op{index}-plain.{ext}"));
-                let unverified = edit(input, &plain_out, op, false);
-                assert!(unverified.status.success(), "{unverified:?}");
-                let height = table_height(&verified);
-                assert!(height > 0, "{op:?}: the written height is the row total");
-                assert_eq!(
-                    height,
-                    table_height(&plain_out),
-                    "{op:?}: --verify writes the height the edit writes without it"
-                );
-            }
+        let verified = dir.join(format!("op{index}-verified.hwpx"));
+        let out = edit(input, &verified, op, true);
+        if !out.status.success() {
+            refused.push(format!(
+                "{op:?} to .hwpx: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+            continue;
         }
+        let plain_out = dir.join(format!("op{index}-plain.hwpx"));
+        let unverified = edit(input, &plain_out, op, false);
+        assert!(unverified.status.success(), "{unverified:?}");
+        let height = table_height(&verified);
+        assert!(height > 0, "{op:?}: the written height is the row total");
+        assert_eq!(
+            height,
+            table_height(&plain_out),
+            "{op:?}: --verify writes the height the edit writes without it"
+        );
     }
     assert!(
         refused.is_empty(),
