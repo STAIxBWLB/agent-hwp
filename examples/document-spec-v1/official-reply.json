@@ -1,0 +1,59 @@
+{
+  "version": "1.0",
+  "page": {
+    "width_mm": 210,
+    "height_mm": 297,
+    "margin_left_mm": 20,
+    "margin_right_mm": 20,
+    "margin_top_mm": 20,
+    "margin_bottom_mm": 20,
+    "margin_header_mm": 10,
+    "margin_footer_mm": 10
+  },
+  "styles": {
+    "body": {"font_family":"함초롬바탕","font_size_pt":10,"line_height_percent":160},
+    "subject": {"based_on":"body","bold":true,"spacing_after_pt":12,"keep_with_next":true},
+    "closing": {"based_on":"body","keep_with_next":true,"keep_lines":true}
+  },
+  "sections": [
+    {
+      "blocks": [
+        {"type":"paragraph","style":"body","runs":[{"type":"text","text":"수신  푸른마을 기록관장"}]},
+        {"type":"paragraph","style":"body","runs":[{"type":"text","text":"(경유)  자료관리팀장"}]},
+        {"type":"paragraph","style":"subject","runs":[{"type":"text","text":"제목  마을 기록 전시 자료 제출 요청에 대한 회신"}]},
+        {
+          "type": "paragraph",
+          "style": "body",
+          "runs": [{"type":"text","text":"1. 귀 기관의 전시 자료 제출 요청에 따라 아래와 같이 자료를 보냅니다."}]
+        },
+        {"type":"paragraph","style":"body","runs":[{"type":"text","text":"2. 원본은 열람실에서 확인할 수 있습니다."}]},
+        {
+          "type": "table",
+          "columns": [{"width_mm":52},{"width_mm":58},{"width_mm":54}],
+          "rows": [
+            {
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"제출 자료"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"수량"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"제출 방법"}]}]}
+              ]
+            },
+            {
+              "height_mm": 10,
+              "cells": [
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"마을 사진 목록"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"1부"}]}]},
+                {"blocks":[{"type":"paragraph","style":"body","runs":[{"type":"text","text":"전자문서"}]}]}
+              ]
+            }
+          ]
+        },
+        {"type":"paragraph","style":"closing","runs":[{"type":"text","text":"붙임  1. 전시 사진 목록 1부."}]},
+        {"type":"paragraph","style":"closing","runs":[{"type":"text","text":"      2. 자료 이용 안내 1부."}]},
+        {"type":"paragraph","style":"closing","runs":[{"type":"text","text":"끝."}]},
+        {"type":"paragraph","style":"closing","runs":[{"type":"text","text":"솔빛문화센터장"}],"keep_with_next":false}
+      ]
+    }
+  ]
+}

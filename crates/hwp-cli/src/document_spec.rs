@@ -164,6 +164,8 @@ pub struct StyleSpec {
     pub line_height_percent: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_lines: Option<bool>,
     #[serde(
         default,
         deserialize_with = "percentage",
@@ -319,6 +321,22 @@ pub enum PageNumberFormat {
     RomanLower,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePlacementSpec {
+    Inline,
+    Floating,
+}
+
+impl TablePlacementSpec {
+    fn canonical(self) -> hwp_convert::TablePlacement {
+        match self {
+            Self::Inline => hwp_convert::TablePlacement::Inline,
+            Self::Floating => hwp_convert::TablePlacement::Floating,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockSpec {
@@ -327,8 +345,10 @@ pub enum BlockSpec {
         style: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         list: Option<ListRefSpec>,
-        #[serde(default)]
-        keep_with_next: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_lines: Option<bool>,
         runs: Vec<RunSpec>,
     },
     Table {
@@ -344,6 +364,10 @@ pub enum BlockSpec {
         align: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outer_margin_mm: Option<TableMargins>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<TablePlacementSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
         columns: Vec<TableColumnSpec>,
         rows: Vec<TableRowSpec>,
     },
@@ -1198,13 +1222,6 @@ impl Validator<'_> {
     }
 
     fn validate_style(&mut self, style: &StyleSpec, path: &str) {
-        if style.keep_with_next == Some(true) {
-            self.issue(
-                "unsupported_native",
-                format!("{path}.keep_with_next"),
-                "keep_with_next is not representable by both native writers in v1",
-            );
-        }
         if let Some(size) = style.font_size_pt
             && (!size.is_finite() || !(1.0..=1000.0).contains(&size))
         {
@@ -1423,20 +1440,10 @@ impl Validator<'_> {
             let block_path = format!("{path}[{index}]");
             match block {
                 BlockSpec::Paragraph {
-                    style,
-                    list,
-                    keep_with_next,
-                    runs,
+                    style, list, runs, ..
                 } => {
                     if let Some(style) = style {
                         self.validate_style_ref(style, format!("{block_path}.style"));
-                    }
-                    if *keep_with_next {
-                        self.issue(
-                            "unsupported_native",
-                            format!("{block_path}.keep_with_next"),
-                            "keep_with_next is not representable by both native writers in v1",
-                        );
                     }
                     if let Some(list_ref) = list {
                         if list_ref.name.is_empty()
@@ -2374,6 +2381,26 @@ pub fn compile_spec(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpec, ComposeError> {
+    compile_spec_with_placement(
+        spec,
+        base_dir,
+        output,
+        dry_run,
+        allow_visual_fallback,
+        roots,
+        None,
+    )
+}
+
+pub(crate) fn compile_spec_with_placement(
+    spec: &DocumentSpec,
+    base_dir: &Path,
+    output: &Path,
+    dry_run: bool,
+    allow_visual_fallback: bool,
+    roots: &[PathBuf],
+    placement: Option<TablePlacementSpec>,
+) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
     if output
         .extension()
@@ -2399,7 +2426,7 @@ pub fn compile_spec(
             message,
         })?;
     }
-    let compiler = Compiler::new(
+    let mut compiler = Compiler::new(
         spec,
         base_dir,
         output,
@@ -2407,6 +2434,7 @@ pub fn compile_spec(
         allow_visual_fallback,
         roots,
     )?;
+    compiler.blocks.table_default = placement;
     compiler.compile()
 }
 
@@ -2570,6 +2598,7 @@ pub(crate) struct BlockCompiler<'a> {
     roots: &'a [PathBuf],
     document: hwp_model::Document,
     defaults: BlockDefaults,
+    table_default: Option<TablePlacementSpec>,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
     list_para_shapes: BTreeMap<(u16, String, u8), hwp_model::ParaShapeId>,
@@ -2594,6 +2623,7 @@ impl<'a> BlockCompiler<'a> {
             roots,
             document,
             defaults,
+            table_default: None,
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
             list_para_shapes: BTreeMap::new(),
@@ -2850,13 +2880,17 @@ impl<'a> BlockCompiler<'a> {
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         match block {
             BlockSpec::Paragraph {
-                style, list, runs, ..
-            } => Ok(vec![self.compile_paragraph(
-                style.as_deref(),
-                list.as_ref(),
+                style,
+                list,
                 runs,
-                path,
-            )?]),
+                keep_with_next,
+                keep_lines,
+            } => {
+                let mut paragraph =
+                    self.compile_paragraph(style.as_deref(), list.as_ref(), runs, path)?;
+                self.override_keep(&mut paragraph, *keep_with_next, *keep_lines)?;
+                Ok(vec![paragraph])
+            }
             BlockSpec::Table { caption, .. } => {
                 let mut paragraph = self.compile_table(block, path)?;
                 if let Some(caption) = caption
@@ -3418,6 +3452,27 @@ impl<'a> BlockCompiler<'a> {
         Ok(paragraphs)
     }
 
+    // Apply overrides after style and list resolution. A shared shape must never be
+    // changed in place, including when the block explicitly clears an inherited flag.
+    fn override_keep(
+        &mut self,
+        paragraph: &mut hwp_model::Paragraph,
+        next: Option<bool>,
+        lines: Option<bool>,
+    ) -> Result<(), ComposeError> {
+        if next.is_none() && lines.is_none() {
+            return Ok(());
+        }
+        let header = &mut self.document.header;
+        let mut shape = header.para_shapes[usize::from(paragraph.para_shape.0)].clone();
+        let before = shape.attr1;
+        hwp_convert::format::apply_keep_flags(&mut shape, next, lines, None);
+        if shape.attr1 != before {
+            paragraph.para_shape = find_or_push_para_shape(header, shape)?;
+        }
+        Ok(())
+    }
+
     fn table_anchor(&mut self, align: Option<&str>) -> Result<hwp_model::Paragraph, ComposeError> {
         let mut paragraph = self.empty_paragraph();
         // Inline tables follow the anchor paragraph. Floating ones use horz_align.
@@ -3452,11 +3507,26 @@ impl<'a> BlockCompiler<'a> {
             cell_defaults,
             align,
             outer_margin_mm,
+            placement,
+            keep_with_next,
             ..
         } = block
         else {
             unreachable!()
         };
+        let placement = placement
+            .or(self.table_default)
+            .unwrap_or(TablePlacementSpec::Inline);
+        if *keep_with_next == Some(true) && placement == TablePlacementSpec::Floating {
+            return Err(ComposeError::Validation {
+                issues: vec![SpecIssue {
+                    code: "unsupported_native".into(),
+                    path: format!("{path}.keep_with_next"),
+                    message: "떠 있는 표는 다음 쪽으로 이어질 수 있습니다. 다음 문단과 묶으려면 placement를 inline으로 지정하세요.".into(),
+                    measured_tenths_mm: None,
+                }],
+            });
+        }
         let defaults = cell_defaults.as_deref();
         let inner_margins = defaults.and_then(|f| f.padding_mm).map_or(
             hwp_model::control::DEFAULT_CELL_MARGINS,
@@ -3535,7 +3605,7 @@ impl<'a> BlockCompiler<'a> {
             Some("right") => 2,
             _ => 0,
         };
-        let table = hwp_model::Table {
+        let mut table = hwp_model::Table {
             instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
@@ -3570,7 +3640,10 @@ impl<'a> BlockCompiler<'a> {
             caption: None,
             extras: Vec::new(),
         };
+        hwp_convert::edit::apply_table_placement(&mut table, placement.canonical());
         let mut paragraph = self.table_anchor(align.as_deref())?;
+        // #884: the Hangul-saved pair puts bit 17 on the host, never on its cells.
+        self.override_keep(&mut paragraph, *keep_with_next, None)?;
         append_control(
             &mut paragraph,
             hwp_model::ctrl_char::OBJECT,
@@ -3870,6 +3943,7 @@ fn merge_style(target: &mut StyleSpec, own: &StyleSpec) {
     merge!(spacing_after_pt);
     merge!(line_height_percent);
     merge!(keep_with_next);
+    merge!(keep_lines);
     merge!(char_width_percent);
     merge!(letter_spacing_percent);
     merge!(indent_first_line_mm);
@@ -3942,6 +4016,7 @@ fn apply_run_format(
 }
 
 fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
+    hwp_convert::format::apply_keep_flags(shape, style.keep_with_next, style.keep_lines, None);
     if let Some(align) = style.align {
         let value = match align {
             Alignment::Justify => 0,
@@ -4355,7 +4430,8 @@ mod tests {
                 blocks: vec![BlockSpec::Paragraph {
                     style: None,
                     list: None,
-                    keep_with_next: false,
+                    keep_with_next: None,
+                    keep_lines: None,
                     runs: vec![RunSpec::Text {
                         text: "본문".to_string(),
                         style: None,
@@ -4381,7 +4457,8 @@ mod tests {
         BlockSpec::Paragraph {
             style: style.map(str::to_string),
             list: None,
-            keep_with_next: false,
+            keep_with_next: None,
+            keep_lines: None,
             runs: vec![RunSpec::Text {
                 text: text.to_string(),
                 style: None,
@@ -4395,6 +4472,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -4469,6 +4548,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: Some(CaptionSpec {
                 text: "Table caption".into(),
@@ -4690,6 +4771,8 @@ mod tests {
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -5006,6 +5089,8 @@ sections:
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
@@ -5036,6 +5121,8 @@ sections:
             cell_defaults: None,
             align: None,
             outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: Some(50.0),
             caption: None,
             id: None,
@@ -5278,7 +5365,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "8914736f1102fbfa0da121034533fac4dc9215e8cb2afb8aa30f4d951fe13755"
+            "8638b31dd90ee35a9839cd594177dd1629fecaf1a0393f43c96ac6668ee021f6"
         );
     }
 }
