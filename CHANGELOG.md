@@ -68,6 +68,29 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
+  band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified
+  and distributed anchors, at the centre of what is left over for a centred one, and at its end
+  for a right-aligned one, where the band is the container's width less the paragraph's left and
+  right margins and the table's own outer margins. Both the body and a table cell follow it - a
+  cell wherever its table sits, since the shift is worked out inside the cell's own box and moves
+  nothing around it - and so does a table read back from an `.hwp`: HWP5 keeps a paragraph's own
+  break in its text, and that one character beside the table is accepted. Measured on Hancom 12.30.0 with probes composed
+  by this CLI: an 80 mm grid in the 170 mm body reads 19.9/65.0/110.0 mm without outer margin and
+  30.0/65.0/100.0 mm with 10 mm on each side, and a 10 mm paragraph left margin narrows the band
+  to 30..190 mm (30.0/70.0/110.0). Shapes no probe reached keep their previous position: a text
+  box or any other carrier than the body and a
+  cell, a paragraph right margin, a left margin together with outer margins, a negative paragraph
+  left margin, which the paragraph's own text geometry clamps to zero, a paragraph left margin in
+  a table cell, whose probe carried none, an outer margin on an inline table inside a cell, whose
+  probe carried none either (the grid still starts one left outer margin past the cell's content
+  edge, as before), a first-line indent,
+  a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
+  an inline table, where whitespace on either side of the table counts as text, a paragraph
+  carrying a picture, an equation, a drawing or a second table beside
+  its table, a table carrying a caption, which is drawn beside the object rectangle rather than
+  inside the grid, and a column of a multi-column body, switched or plain, where the band to fill
+  would be the column rather than the body.
 - `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
   column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
   zero (#895). The writer stores such a table at the sum of its row heights, as it already did
