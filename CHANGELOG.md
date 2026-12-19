@@ -71,6 +71,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - HWP files now store tab widths and leaders with the line layout so Hangul
   can display them on first open (#902). Reflow updates the tab with its line.
   HWPX imports retain the saved tab values when the layout is kept.
+  If the document's fonts are missing when you create a `.hwp` file, text after
+  a tab may appear a few millimetres off the stop until Hangul lays out the
+  paragraph again.
 - Tab stops keep their positions, alignment and all twelve leader styles when converting
   between HWP and HWPX (#896). HWP previews used to place stops twice as far from the
   margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
