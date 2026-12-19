@@ -1236,3 +1236,164 @@ fn the_shipped_example_lands_its_amounts_on_the_stops_the_manual_describes() {
         );
     }
 }
+
+#[test]
+fn insert_blocks_reserves_implicit_and_sparse_tab_references() {
+    let dir = workspace("reserved-ids");
+    let source = dir.join("source.hwpx");
+    let entry = "Contents/header.xml";
+    hwpx::write_document(&hwp_convert::from_markdown("Existing"), &source).unwrap();
+    let mut header = hwpx::HwpxPackage::open(&source)
+        .unwrap()
+        .read_entry_string(entry)
+        .unwrap();
+    let start = header.find("<hh:tabProperties ").unwrap();
+    let end = header.find("</hh:tabProperties>").unwrap() + "</hh:tabProperties>".len();
+    header.replace_range(start..end, "");
+    let ops = json!([{
+        "op": "insert_blocks", "address": {"at":{"section":0,"paragraph":0}},
+        "position": "after", "missing_style": "create",
+        "styles": {"NewTabs": {"tab_stops": [{"position_mm":30}]}},
+        "blocks": [paragraph("NewTabs", vec![text("Added")])]
+    }]);
+    fs::write(dir.join("ops.json"), ops.to_string()).unwrap();
+    for old in [0, 5] {
+        let xml = header.replace("tabPrIDRef=\"0\"", &format!("tabPrIDRef=\"{old}\""));
+        hwpx::patch::replace_entry(&source, entry, xml.as_bytes()).unwrap();
+        let input = hwpx::read_document(&source).unwrap().document;
+        assert!(input.header.tab_stops.is_empty() && input.header.tab_defs.is_empty());
+        let original = usize::from(input.sections[0].paragraphs[0].para_shape.0);
+        assert_eq!(input.header.para_shapes[original].tab_def_id, old);
+        for ext in ["hwpx", "hwp"] {
+            let file = format!("insert-{old}.{ext}");
+            run(
+                &dir,
+                &["edit", "source.hwpx", "--ops", "ops.json", "-o", &file],
+            );
+            let output = read(&dir, &file);
+            let original = text_paragraph(&output)["para_shape"].as_u64().unwrap();
+            let old_id = para_shape(&output, original)["tab_def_id"]
+                .as_u64()
+                .unwrap();
+            let (_, added) = style_ids(&output, "NewTabs");
+            let new_id = para_shape(&output, added)["tab_def_id"].as_u64().unwrap();
+            assert_eq!(old_id, u64::from(old), "{file}: existing reference moved");
+            assert!(
+                new_id > old_id,
+                "{file}: new stops rebound existing tab id {old_id}"
+            );
+            let defs = &output["header"]["tab_stops"];
+            assert!(
+                defs[old_id as usize]["items"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            );
+            assert_eq!(defs[new_id as usize]["items"][0]["pos"], mm_to_hwp(30.0));
+        }
+    }
+}
+
+#[test]
+fn inherited_stop_lists_share_one_native_definition() {
+    let dir = workspace("shared-stops");
+    // More than a native list's capacity if every inheritor copied the base.
+    let stops: Vec<_> = (1..=1024)
+        .map(|i| json!({"position_mm":f64::from(i)/4.0}))
+        .collect();
+    let mut styles = json!({"Root": {"tab_stops": stops}});
+    for i in 0..64 {
+        styles[format!("Child{i}")] = json!({"based_on":"Root","bold":true});
+    }
+    let spec = spec_with(styles, vec![paragraph("Child0", vec![text("Probe")])]);
+    for file in ["shared.hwpx", "shared.hwp"] {
+        let doc = compose(&dir, &spec, file);
+        let (_, root) = style_ids(&doc, "Root");
+        let expected = &para_shape(&doc, root)["tab_def_id"];
+        for i in 0..64 {
+            let (_, shape) = style_ids(&doc, &format!("Child{i}"));
+            assert_eq!(
+                &para_shape(&doc, shape)["tab_def_id"],
+                expected,
+                "{file}: inherited list duplicated for child {i}"
+            );
+        }
+        assert_eq!(
+            doc["header"]["tab_stops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|def| def["items"].as_array())
+                .map(Vec::len)
+                .sum::<usize>(),
+            1024
+        );
+    }
+}
+
+#[test]
+fn percentages_beyond_signed_integer_limits_name_the_style_or_run() {
+    let dir = workspace("integer-paths");
+    for field in ["char_width_percent", "letter_spacing_percent"] {
+        for style in [true, false] {
+            let mut spec = spec_with(
+                json!({"Probe": {}}),
+                vec![paragraph("Probe", vec![text("Probe")])],
+            );
+            let path = if style {
+                spec["styles"]["Probe"][field] = json!("NUMBER");
+                format!("$.styles.Probe.{field}")
+            } else {
+                spec["sections"][0]["blocks"][0]["runs"][0][field] = json!("NUMBER");
+                format!("$.sections[0].blocks[0].runs[0].{field}")
+            };
+            for file in ["large.json", "large.yaml"] {
+                for number in [
+                    "9223372036854775808",
+                    "-9223372036854775809",
+                    "18446744073709551616",
+                ] {
+                    // Preserve the exact token instead of rounding it through a JSON float.
+                    fs::write(
+                        dir.join(file),
+                        spec.to_string().replace("\"NUMBER\"", number),
+                    )
+                    .unwrap();
+                    let out = bin()
+                        .args(["compose", file, "-o", "large.hwpx"])
+                        .current_dir(&*dir)
+                        .output()
+                        .unwrap();
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    assert_eq!(out.status.code(), Some(1), "{file} {number}: {error}");
+                    assert!(
+                        error.contains(&path),
+                        "{file} {number} missing {path}: {error}"
+                    );
+                    assert!(!dir.join("large.hwpx").exists());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn example_reference_starts_at_the_text_edge_and_hangs_eight_mm() {
+    let dir = workspace("reference-indent");
+    let spec: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/typography.json"
+    ))
+    .unwrap();
+    // Isolate the example paragraph from the title and the two budget rows.
+    let mut reference = spec.clone();
+    reference["sections"][0]["blocks"] = json!([spec["sections"][0]["blocks"][1]]);
+    let drawn = lines(&render(&dir, &reference, "reference.hwpx"));
+    assert!(drawn.len() >= 2, "the reference must wrap");
+    for (i, line) in drawn.iter().enumerate() {
+        let expected = mm_to_pt(if i == 0 { 20.0 } else { 28.0 });
+        assert!(
+            (line.runs[0].left - expected).abs() < 0.1,
+            "line {i} starts at {} pt, expected {expected} pt",
+            line.runs[0].left
+        );
+    }
+}
