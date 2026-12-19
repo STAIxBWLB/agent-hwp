@@ -123,7 +123,8 @@ fn without_app_version(bytes: Vec<u8>) -> Vec<u8> {
     assert_eq!(
         text.matches(&stamp).count(),
         1,
-        "version.xml lacks {stamp}: {text}"
+        "version.xml must carry {stamp} exactly once; check VERSION_XML in \
+         crates/hwpx/src/write/templates.rs and the workspace version in Cargo.toml: {text}"
     );
     text.replace(&stamp, r#"appVersion="""#).into_bytes()
 }
