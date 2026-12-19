@@ -8,11 +8,11 @@
 //!
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
-use hwp_model::{Control, Document, LineSeg, Paragraph, Table};
+use hwp_model::{Control, Document, HwpChar, LineSeg, Paragraph, Table};
 
 use crate::fonts::FontStore;
 use crate::issues::RenderIssueAccumulator;
-use crate::layout::TAB_INTERVAL_PT;
+use crate::layout::cached_tab_advance;
 use crate::shape::{InlineItem, glyph_source_sequences, shape_range, source_has_no_break_space};
 
 /// Contexts excluded from the plain-body section-start spacing rule.
@@ -848,12 +848,12 @@ fn synthesize_linesegs_inner(
                         .saturating_sub(shape.margin_left.max(0) / 2)
                         .saturating_sub(shape.margin_right.max(0) / 2)
                 });
-                compute_linesegs(
+                synthesize_paragraph(
                     store,
                     &snap,
-                    src,
+                    &mut doc.sections[si].paragraphs[pi],
                     line_width,
-                    Some(content_h),
+                    CacheArea::Body(content_h),
                     &mut v_pos,
                     warnings,
                 )
@@ -951,6 +951,8 @@ fn synthesize_linesegs_inner(
             }
         }
     }
+    drop(snap);
+    refresh_dynamic_tabs(doc, store, warnings);
     flow_anchors
 }
 
@@ -1065,6 +1067,7 @@ fn fill_nested(
                     fill_list(
                         &mut cap.paragraphs,
                         w,
+                        CacheArea::Nested,
                         caches.text_list(),
                         body_width,
                         snap,
@@ -1078,6 +1081,7 @@ fn fill_nested(
                     fill_list(
                         &mut cell.paragraphs,
                         w,
+                        CacheArea::Nested,
                         caches.cell(),
                         body_width,
                         snap,
@@ -1092,6 +1096,7 @@ fn fill_nested(
                     fill_list(
                         &mut cap.paragraphs,
                         w,
+                        CacheArea::Nested,
                         caches.text_list(),
                         body_width,
                         snap,
@@ -1115,6 +1120,11 @@ fn fill_nested(
                     fill_list(
                         &mut list.paragraphs,
                         width,
+                        if matches!(&g.ctrl_id, b"head" | b"foot") {
+                            CacheArea::HeaderFooter
+                        } else {
+                            CacheArea::Nested
+                        },
                         caches.text_list(),
                         body_width,
                         snap,
@@ -1127,6 +1137,7 @@ fn fill_nested(
                     fill_list(
                         &mut cap.paragraphs,
                         w,
+                        CacheArea::Nested,
                         caches.text_list(),
                         body_width,
                         snap,
@@ -1153,9 +1164,11 @@ fn caption_width(width: Option<u32>, body_width: i32) -> i32 {
 /// [`ListCaches::KeepInPlace`] keeps a paragraph's own cache without moving the cursor, and
 /// [`ListCaches::KeepMeasured`] keeps the cached prefix while advancing by it and re-synthesizes
 /// from the first paragraph without a cache.
+#[allow(clippy::too_many_arguments)]
 fn fill_list(
     paras: &mut [Paragraph],
     width: i32,
+    area: CacheArea,
     caches: ListCaches,
     body_width: i32,
     snap: &Document,
@@ -1186,7 +1199,7 @@ fn fill_list(
         past_seam = true;
         // Do not paginate inside lists (content_h=MAX); synthesize_linesegs handles overflow
         // at the table/object level.
-        let segs = compute_box_linesegs(store, snap, para, width, &mut v, warnings);
+        let segs = synthesize_paragraph(store, snap, para, width, area, &mut v, warnings);
         para.line_segs = segs;
     }
 }
@@ -1347,7 +1360,339 @@ pub(crate) fn compute_linesegs(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items)
+    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items, &mut []).0
+}
+
+#[derive(Clone, Copy)]
+enum CacheArea {
+    Body(i32),
+    HeaderFooter,
+    Nested,
+}
+
+/// Width omitted by cache shaping but present in the native tab segment
+/// (#902). No glyphs or offsets are synthesized for these controls.
+#[derive(Clone, Copy, Default)]
+struct TabSegment {
+    start: u32,
+    extra_hu: u32,
+    trailing_spaces: usize,
+    dynamic_pen: bool,
+    placement: TabPlacement,
+}
+
+#[derive(Clone, Copy, Default)]
+enum TabPlacement {
+    #[default]
+    Cached,
+    // Use the drawn gap for an unmeasured or wrapped segment and for
+    // ordinary text starting at a pen that depends on placement.
+    Drawn,
+    // Only the starting pen depends on placement. Retain the native
+    // segment width, e.g. one em for a plain page number.
+    FromPen {
+        width: f32,
+        decimal: Option<f32>,
+    },
+}
+
+/// Track real trailing spaces separately from a space before a control.
+/// Plain cache shaping can join the surrounding text into one run.
+/// An unmeasured control can move the pen past a stop, changing which
+/// stops all later tabs reach. Only a hard break resets both pens together.
+fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSegment> {
+    let mut fields = Vec::new();
+    let mut current: Option<&mut TabSegment> = None;
+    let mut pos = 0u32;
+    let mut dynamic_pen = false;
+    for ch in &para.chars {
+        match ch {
+            HwpChar::InlineCtrl {
+                code: hwp_model::ctrl_char::TAB,
+                ..
+            } => {
+                fields.push(TabSegment {
+                    start: pos,
+                    dynamic_pen,
+                    ..Default::default()
+                });
+                current = fields.last_mut();
+            }
+            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => {
+                current = None;
+                dynamic_pen = false;
+            }
+            HwpChar::Text(' ') => {
+                if !matches!(area, CacheArea::Nested)
+                    && let Some(field) = &mut current
+                {
+                    field.trailing_spaces += 1;
+                }
+            }
+            HwpChar::ExtCtrl {
+                ctrl_id,
+                ctrl_index,
+                ..
+            } => {
+                let width = match (current.is_some(), ctrl_id, ctrl_index) {
+                    (true, b"atno", Some(i)) if !matches!(area, CacheArea::Nested) => {
+                        page_number_em(doc, para, *i as usize, pos)
+                    }
+                    (true, b"tbl ", Some(i)) if matches!(area, CacheArea::Body(_)) => {
+                        match para.controls.get(*i as usize) {
+                            Some(Control::Table(t)) => crate::layout::inline_table_advance_hu(t),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let (Some(segment), Some(width)) = (&mut current, width) {
+                    segment.trailing_spaces = 0;
+                    segment.extra_hu = segment.extra_hu.saturating_add(width);
+                } else if matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  ") {
+                    dynamic_pen = true;
+                    if let Some(segment) = &mut current {
+                        segment.placement = TabPlacement::Drawn;
+                    }
+                }
+            }
+            HwpChar::Text(_) | HwpChar::CharCtrl(_) => {
+                if let Some(field) = &mut current {
+                    field.trailing_spaces = 0;
+                }
+            }
+            _ => {}
+        }
+        pos = pos.saturating_add(ch.wchar_width());
+    }
+    fields
+}
+
+/// Reserve one em of the page control's own character shape regardless of
+/// which digits are displayed (plain DIGIT, body/header/footer only).
+fn page_number_em(doc: &Document, para: &Paragraph, index: usize, pos: u32) -> Option<u32> {
+    let Control::Generic(control) = para.controls.get(index)? else {
+        return None;
+    };
+    let n = crate::page_number::parse_atno(&control.data)?;
+    if control.ctrl_id != *b"atno"
+        || n.kind != 0
+        || n.format != 0
+        || n.superscript
+        || n.prefix_char != 0
+        || n.suffix_char != 0
+        || n.user_char != 0
+    {
+        return None;
+    }
+    let id = para
+        .char_shape_runs
+        .iter()
+        .rev()
+        .find(|(from, _)| *from <= pos)
+        .map_or(0, |(_, id)| usize::from(id.0));
+    let shape = doc.header.char_shapes.get(id)?;
+    // DIGIT uses the Latin slot. Other scales and spacing are unmeasured.
+    (shape.ratios[1] == 100
+        && shape.spacings[1] == 0
+        && shape.rel_sizes[1] == 100
+        && shape.base_size > 0)
+        .then_some(shape.base_size as u32)
+}
+
+/// Only install new tab controls when rebuilding this paragraph's line cache.
+/// Native paragraphs whose existing lines are kept or translated bypass this path.
+fn synthesize_paragraph(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &mut Paragraph,
+    line_width: i32,
+    area: CacheArea,
+    v_pos: &mut i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<LineSeg> {
+    let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
+    let mut fields = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
+        tab_segments(doc, para, area)
+    } else {
+        Vec::new()
+    };
+    let height = match area {
+        CacheArea::Body(height) => Some(height),
+        _ => None,
+    };
+    let (lines, tabs) =
+        compute_linesegs_from_items(doc, para, line_width, height, v_pos, &items, &mut fields);
+    // shape_range emits one Tab per inline tab in source order. Replacing
+    // eight WCHARs with eight WCHARs leaves every text and style offset intact.
+    if !tabs.is_empty() {
+        if fields
+            .iter()
+            .any(|f| !matches!(f.placement, TabPlacement::Cached))
+        {
+            warnings
+                .tab_placements
+                .get_or_insert_with(Default::default)
+                .paragraphs
+                .insert(
+                    std::ptr::from_ref(para).addr(),
+                    fields
+                        .into_iter()
+                        .map(|f| CapturedTab {
+                            start: f.start,
+                            placement: f.placement,
+                            replacement: None,
+                        })
+                        .collect(),
+                );
+        }
+        for (control, tab) in tab_controls_mut(para).zip(tabs) {
+            *control = tab;
+        }
+    }
+    lines
+}
+
+/// Initial synthesis and placement write-back must visit the same tabs.
+fn tab_controls_mut(para: &mut Paragraph) -> impl Iterator<Item = &mut HwpChar> {
+    para.chars.iter_mut().filter(|ch| {
+        matches!(
+            ch,
+            HwpChar::InlineCtrl {
+                code: hwp_model::ctrl_char::TAB,
+                ..
+            }
+        )
+    })
+}
+
+/// The first drawing of each affected source tab supplies the gap or the
+/// starting pen for native alignment. A cached line, a projected cell line
+/// and a paragraph reflowed around an equation can have different boundaries,
+/// but all visit the tabs in source order. Paragraph vectors stay in place.
+/// Their addresses are keys only, never dereferenced or kept after write-back.
+#[derive(Default)]
+pub(crate) struct TabPlacements {
+    paragraphs: std::collections::HashMap<usize, Vec<CapturedTab>>,
+    active: Option<(usize, usize)>,
+}
+
+struct CapturedTab {
+    start: u32,
+    placement: TabPlacement,
+    replacement: Option<HwpChar>,
+}
+
+impl TabPlacements {
+    pub(crate) fn begin_range(&mut self, para: &Paragraph, start: u32) {
+        let key = std::ptr::from_ref(para).addr();
+        // A clipped line must not consume the placements of a later one.
+        self.active = self
+            .paragraphs
+            .get(&key)
+            .map(|tabs| (key, tabs.partition_point(|tab| tab.start < start)));
+    }
+
+    pub(crate) fn end_range(&mut self) {
+        self.active = None;
+    }
+
+    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<crate::tab::TabStop>) {
+        if let Some((key, next)) = &mut self.active {
+            let tabs = self.paragraphs.get_mut(key).expect("registered paragraph");
+            if let Some(tab) = tabs.get_mut(*next)
+                && tab.replacement.is_none()
+            {
+                tab.replacement = match (tab.placement, stop) {
+                    (TabPlacement::Cached, _) => None,
+                    (TabPlacement::FromPen { width, decimal }, Some(s)) => {
+                        let target =
+                            crate::tab::tab_segment_offset(s.kind, s.pos_pt, width, decimal);
+                        Some(tab_control((target - pen).max(0.0), stop))
+                    }
+                    _ => Some(tab_control(gap, stop)),
+                };
+            }
+            *next += 1;
+        }
+    }
+
+    fn apply(&mut self, paras: &mut [Paragraph]) {
+        for para in paras {
+            if self.paragraphs.is_empty() {
+                break;
+            }
+            if let Some(captured) = self.paragraphs.remove(&std::ptr::from_ref(para).addr()) {
+                for (ch, tab) in tab_controls_mut(para).zip(captured) {
+                    if let Some(replacement) = tab.replacement {
+                        *ch = replacement;
+                    }
+                }
+            }
+            for ctrl in &mut para.controls {
+                let caption = match ctrl {
+                    Control::Table(t) => {
+                        for cell in &mut t.cells {
+                            self.apply(&mut cell.paragraphs);
+                        }
+                        &mut t.caption
+                    }
+                    Control::Generic(g) => {
+                        for list in &mut g.paragraph_lists {
+                            self.apply(&mut list.paragraphs);
+                        }
+                        &mut g.caption
+                    }
+                    Control::Picture(p) => &mut p.caption,
+                    Control::SectionDef(_) => continue,
+                };
+                if let Some(cap) = caption {
+                    self.apply(&mut cap.paragraphs);
+                }
+            }
+        }
+    }
+}
+
+fn refresh_dynamic_tabs(
+    doc: &mut Document,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) {
+    let Some(placements) = warnings.tab_placements.take() else {
+        return;
+    };
+    // Use actual cached placement, including parity selection, restarts,
+    // cell fit and equation scaling. Measurement scratch passes do not
+    // inherit the recorder. Never publish a partial walk after a budget stop.
+    let mut scratch = warnings.scratch();
+    scratch.tab_placements = Some(placements);
+    let mut budget = crate::layout::LayoutBudget::certification();
+    if let Some(limit) = scratch.remaining_display_items() {
+        budget.max_display_items = budget.max_display_items.min(limit);
+    }
+    if let Some(limit) = scratch.remaining_pages() {
+        budget.max_pages = budget.max_pages.min(limit);
+    }
+    if crate::layout::layout_document_bounded(doc, store, &mut scratch, &budget).is_err() {
+        if !warnings.absorb_budget(&scratch) {
+            warnings.push_once(
+                crate::issues::RenderIssueCode::LayoutBudgetExceeded,
+                "tab placement",
+            );
+        }
+        return;
+    }
+    if let Some(mut placed) = scratch.tab_placements {
+        for section in &mut doc.sections {
+            placed.apply(&mut section.paragraphs);
+        }
+    }
+}
+
+fn tab_control(gap: f32, stop: Option<crate::tab::TabStop>) -> HwpChar {
+    let (leader, kind) = stop.map_or((0, 1), |s| (s.fill, s.kind.saturating_add(1)));
+    HwpChar::tab((gap * 100.0).round() as u32, leader, kind)
 }
 
 fn compute_linesegs_from_items(
@@ -1357,7 +1702,8 @@ fn compute_linesegs_from_items(
     body_height: Option<i32>,
     v_pos: &mut i32,
     items: &[InlineItem],
-) -> Vec<LineSeg> {
+    fields: &mut [TabSegment],
+) -> (Vec<LineSeg>, Vec<HwpChar>) {
     // Preserve the measured height/baseline formula and the paragraph's line spacing.
     let metrics = paragraph_metrics(doc, para);
     let base = metrics.height;
@@ -1415,7 +1761,8 @@ fn compute_linesegs_from_items(
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
     let tabs = crate::tab::tab_stops(doc, para);
     let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
-    let starts = synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words);
+    let (starts, controls) =
+        synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words, fields);
     let mut segs = Vec::with_capacity(starts.len());
     for start in starts {
         place(&mut segs, v_pos, start);
@@ -1431,17 +1778,20 @@ fn compute_linesegs_from_items(
     for seg in segs.iter_mut() {
         seg.col_start = ml_hu;
     }
-    segs
+    (segs, controls)
 }
 
-/// Find WCHAR line origins from shaped advances. Nested-list synthesis uses
+/// Find WCHAR line origins and tab controls from the same shaped advances. Nested-list synthesis uses
 /// the existing glyph rule, while measured body BREAK_WORD can look ahead.
 fn synthesized_line_starts(
     items: &[InlineItem],
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
     wrap_hangul_words: bool,
-) -> Vec<u32> {
+    fields: &mut [TabSegment],
+) -> (Vec<u32>, Vec<HwpChar>) {
+    let mut controls = Vec::new();
+    let mut aligned_tab: Option<usize> = None;
     let word_widths = wrap_hangul_words.then(|| crate::shape::hangul_word_widths(items));
     let mut starts = vec![0];
     let mut acc = 0.0f32;
@@ -1467,6 +1817,11 @@ fn synthesized_line_starts(
                         widths[item_index].1[glyph_index].max(g.x_advance)
                     });
                     if content && acc + width > line_limit_pt(starts.len() - 1) && break_allowed {
+                        // The provisional gap looked ahead to the end of the
+                        // segment. Placement sees only this saved line.
+                        if let Some(segment) = aligned_tab.take().and_then(|i| fields.get_mut(i)) {
+                            segment.placement = TabPlacement::Drawn;
+                        }
                         starts.push(run.start_wchar.saturating_add(wchar_offset));
                         acc = 0.0;
                     }
@@ -1480,20 +1835,45 @@ fn synthesized_line_starts(
                 // Saved line-cache synthesis uses shape_range, which excludes render-only boxes.
             }
             InlineItem::Tab => {
-                acc = crate::tab::next_tab(tabs, acc, TAB_INTERVAL_PT);
+                let mut empty = TabSegment::default();
+                let field = fields.get_mut(controls.len()).unwrap_or(&mut empty);
+                let following = &items[item_index + 1..];
+                if field.dynamic_pen && matches!(field.placement, TabPlacement::Cached) {
+                    field.placement = if field.extra_hu == 0 && field.trailing_spaces == 0 {
+                        TabPlacement::Drawn
+                    } else {
+                        let (width, decimal) = crate::layout::tab_segment_metrics(
+                            following,
+                            field.extra_hu,
+                            field.trailing_spaces,
+                            true,
+                        );
+                        TabPlacement::FromPen { width, decimal }
+                    };
+                }
+                let (target, stop) =
+                    cached_tab_advance(tabs, acc, following, field.extra_hu, field.trailing_spaces);
+                aligned_tab = stop
+                    .is_some_and(|s| matches!(s.kind, 1..=3))
+                    .then_some(controls.len());
+                controls.push(tab_control(target - acc, stop));
+                // The runs omit these controls. Include them once so
+                // a later tab starts from the end of the whole segment.
+                acc = target + field.extra_hu as f32 / 100.0;
                 content = true;
                 previous_no_break = false;
             }
             // LINE_BREAK (CharCtrl 10) commits the current line and resumes after the control.
             InlineItem::LineBreak(next_start) => {
                 starts.push(*next_start);
+                aligned_tab = None;
                 acc = 0.0;
                 content = false;
                 previous_no_break = false;
             }
         }
     }
-    starts
+    (starts, controls)
 }
 
 #[cfg(test)]
@@ -1595,8 +1975,15 @@ mod advance_tests {
         ] {
             let attr = &mut doc.header.para_shapes[shape].attr1;
             *attr = (*attr & !(1 << 7)) | bit;
-            let lines =
-                super::compute_linesegs_from_items(&doc, &para, 2500, body_height, &mut 0, &items);
+            let (lines, _) = super::compute_linesegs_from_items(
+                &doc,
+                &para,
+                2500,
+                body_height,
+                &mut 0,
+                &items,
+                &mut [],
+            );
             let starts: Vec<_> = lines.iter().map(|line| line.text_start).collect();
             assert_eq!(starts, expected, "bit {bit}, body height {body_height:?}");
         }
@@ -1605,7 +1992,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true),
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true, &mut []).0,
             [0, 3]
         );
     }

@@ -292,7 +292,7 @@ PARA_TEXT의 WCHAR 배열을 소비할 때 **코드 0~31의 분류가 위치 산
 | 6 | Inline | 8 | 예약 | 버림 |
 | 7 | Inline | 8 | 예약 | 버림 |
 | 8 | Inline | 8 | title mark(제목 표시) | 버림 |
-| 9 | Inline | 8 | 탭 | `\t` |
+| 9 | Inline | 8 | 탭. 양쪽 WCHAR 0x0009 사이에 이동 폭 u32(HWPUNIT), 채움선 u8, 종류 u8(탭 정의 코드 + 1), WCHAR 0x0020 3개(#902) | `\t` |
 | 10 | Char | 1 | 줄 나눔 | `\n` |
 | 11 | Extended | 8 | 그리기 개체/표 (gso/tbl) | Table/Picture/Generic |
 | 12 | Extended | 8 | 예약 | 컨트롤 디스패치 |

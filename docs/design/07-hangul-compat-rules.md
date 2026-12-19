@@ -79,7 +79,7 @@ displayed at all. Hancom checks the consistency between the declared 5.1.x versi
 | A9 | Round-tripped hwp "corrupt" for documents with shapes | Nested gso `SHAPE_COMPONENT` lost its LIST_HEADER/paragraphs and was hoisted to a sibling, destroying the record tree | Preserve and re-emit the original child subtree losslessly through `GenericControl.raw_children` (later replaced by safe degradation, see E6) | The dominant cause of round-trip corruption | `hwp-model/src/control.rs`, `hwp5/src/write.rs` (75fb581) |
 | A10 | Residual corruption triggers | PARA_HEADER `ctrl_mask` included CharCtrl (character-like controls such as the paragraph terminator), setting bit13 wrongly; ID_MAPPINGS always padded to 18 (older versions use 16); secd missing FOOTNOTE_SHAPE×2 and PAGE_BORDER_FILL×3; dangling TAB_DEF/NUMBERING references | Exclude CharCtrl from ctrl_mask, use per-version ID_MAPPINGS (5.0.2.x=16, 5.0.3.2+=18), synthesize the required secd children, and synthesize three TAB defaults plus one NUMBERING | Measured bytes of genuine hello_world | `hwp5/src/write.rs` (75fb581, 1f0139b) |
 | A11 | Opening an **hwpx** hangs Hancom completely (infinite rows), without even a dialog | **Cause confirmed 2026-07-18 (Phase 2 audit C15)**: a body tab modeled in the IR as `Text('\t')` was emitted as a **raw 0x09 byte** inside `<hp:t>`; a raw control character inside hp:t hangs Hancom. Tab definitions (tabPr) are entirely innocent (E/F/G bisection: base F1 without any tab surgery also hangs, while real-document round-trip E1 is fine, and only the base contains a tab character). The first hypothesis (naked tabItem) was disproved, but the `hp:switch>case(HWPUNIT, pos=X)/default(pos=2X)` structure established then remains a measured fact | Invariant that a tab is always `InlineCtrl(9)` → `<hp:tab/>`: block it at the from_markdown entry, defend on write (sanitize control characters), and normalize on read (backward compatibility for polluted files) | Three rounds of Hancom bisection (D3→E→F/G), a full-part diff of F1 against C1, and triangulation against genuine files | `hwp-convert/from_markdown.rs`, `hwpx/write/section.rs`, `templates.rs` (esc), `read/section.rs` |
-| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Nest the tab in `hp:t`. Set `type` to kind + 1 and `leader` to the fill byte (#896). Use 4000 for `width` because Hangul recomputes it. | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
+| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Nest the tab in `hp:t`. Set `type` to kind + 1 and `leader` to the fill byte (#896). A `width` of 4000 works in HWPX without a line cache (#902). | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
 | A13 | `hwp merge` to **hwp** is "corrupt" when an **hwpx** input follows an **hwp** first input (HWPX-only and HWP5-only merges open) | The merged document keeps the first input's source format, so it took the source-preserving write, which skips the synthesis path's paragraph materialization. The hwpx input's paragraphs were written raw: no `0x0d` terminator, no bit31 on the last paragraph (B4), break_type 0 on the section's first paragraph, instance_id 0 (A8) | Write through the structural path (`write_hwp_merged` with structural materialization) whenever any merge input is not HWP5; an HWP5-only merge keeps non-synthesis materialization, with the merge-only ID normalization below | The refused `merge a.hwp h.hwpx` and the accepted `merge a.hwp h.hwp` differ only in BodyText/Section1; patching those four fields made it byte-identical. Hancom testing (Mac, 2026-09-27): v1.2.0 outputs refused, the fix's four combinations open | `hwp-cli/commands/merge.rs` (#381) |
 
 **Merge implementation follow-ups (#390/#393):** Conversion paragraph-shape defaults now run
@@ -123,7 +123,7 @@ Divide the binary position by two toward zero on read and double it on new recor
 | `leader="THICK_SLIM"` | fill 10 | `leader="10"` | Thick over thin |
 | `leader="SLIM_THICK_SLIM"` | fill 11 | `leader="11"` | Triple line |
 
-Hangul recomputed inline widths from 4000 to values between 11708 and 21988.
+On saving, Hangul changed inline widths from 4000 to values between 11708 and 21988.
 The probes did not measure older versions, nonzero attributes, multiple stops per definition
 or stops in cells.
 
@@ -133,6 +133,105 @@ payloads. To change such a stop, reference a new id or replace the raw record. M
 ids that lack a native record so the writer encodes only those slots from the model.
 When HWPX omits the tab table, HWP5 verification accounts for the three defaults in A10.
 HWPX retains the previous `DASH` fallback outside the measured fill range.
+
+### HWP5 inline tabs on first open (#902)
+
+Measured on 2026-12-19 with Hancom Office HWP for macOS 12.30.0 (build 6589)
+on macOS 27.2.1. Issue #902 lists the hashes of the local kinds probe and its
+Hangul saves. In all ten paragraphs the HWP5 tab and the saved HWPX
+`hp:tab` agreed on width, leader and type. For example, the first left tab
+spanned 21948 HWPUNIT to reach a stop at 30000.
+
+With a `PARA_LINE_SEG` cache, Hangul draws the tab from `PARA_TEXT` on first
+open. Only `BodyText/Section0` changed in the five variants of the saved HWP.
+All opened without an alert.
+
+| Variant | Change | First display |
+|---|---|---|
+| A | Zero all twelve payload bytes | No gap or leader |
+| B | Zero the width only | No gap or leader |
+| C | Zero the leader and kind only | Original gap without a leader |
+| D | Set the width to 4000 | Gap of 4000 HWPUNIT with the original leader |
+| E | Apply A and remove every line cache | Original gap and leader |
+
+Keep existing HWP5 controls when retaining a paragraph's layout. On reflow,
+store the measured advance in HWPUNIT, the selected stop's fill byte and
+its kind plus one, then three space words. A default interval uses leader 0
+and kind 1. Read all three attributes from HWPX so the saved values survive
+when the cache is kept. Continue to write caches under B2. Variant E tested
+removing all caches together.
+
+The HWPX probes with width 4000 and no `linesegarray` displayed correctly.
+Cached HWPX with a placeholder, Windows, nested paragraphs, default intervals,
+multiple tabs and wrapped lines were outside that first probe. The same
+layout pass supplies advances for body, cell, caption and text-box caches.
+Widths can differ from Hangul's with different fonts.
+
+#### Aligned tabs before a page number (#902)
+
+In the body, header and footer, count each plain DIGIT page-number control
+(`atno`) after an aligned tab as one em of its own character shape. Include
+text and leading spaces in the segment width and omit trailing ordinary
+spaces. Subtract that width from the right or decimal stop, or half of it
+from a center stop. The cached gap runs from the pen to that position.
+
+Three HCR Batang probes saved by the same Hangul build establish this rule
+([measurements and SHA-256 hashes](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857829887)).
+At 10 pt with a stop at 30000 HWPUNIT and a label taking 1408, the saved
+right-tab gap was 27592 on both page 1 and page 100. Two page-number
+controls took 2000 HWPUNIT. At 18 pt the label took 2536 and one control
+took 1800, leaving a gap of 25664. A literal digit uses its glyph advance.
+
+The preview measures the displayed digits, so its alignment can differ.
+The one-em rule has no measurement for decorated or non-DIGIT numbers,
+non-default width or spacing, cells or Windows.
+
+The same build saved a [two-tab body probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7860394013)
+on page 100 in HCR Batang 10 pt. Each line had `QQ`, a left or center tab
+at 12000, the field, `QQ`, a right tab at 30000 and `QQ`. The second tab
+retains the one-em reservation for a plain page number. Its saved gap in
+HWPUNIT depends on the first stop and the field.
+
+| First stop | No field | Automatic page 100 | Literal `100` |
+|---|---:|---:|---:|
+| Left | 15184 | 14184 | 13528 |
+| Center | 15888 | 15388 | 15060 |
+
+The automatic number reduces the second gap by 1000 after a left tab
+and 500 after a center tab. The literal digits reduce it by 1656 and 828.
+
+#### Inline tables and equations after an aligned tab (#902)
+
+The same build saved a [fourth probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857981194)
+with inline objects in body paragraphs. For a table, add both horizontal
+outer margins to its object width, even when it ends the paragraph. At
+a stop of 30000 HWPUNIT after a label of 1408, a 4252-wide table left a
+gap of 24340 for right and decimal tabs and 26466 for center. Margins of
+283 on each side reduced the right-tab gap to 23774. Following text adds
+its own advance. A decimal tab without a separator acts like a right tab.
+
+Hangul sizes an equation again on load and counts the resulting width
+plus the outer margins. It changed `a over b` from 3402 x 2268 to
+1025 x 2250 and `x^2` from 0 x 0 to 975 x 1163. The renderer uses its
+own equation metrics, so the cached gap can differ from Hangul's.
+When an unsized equation overflows its line, the renderer wraps the
+whole body paragraph again. It records each affected gap in source tab
+order, even when the new lines start at different text positions.
+Note markers and objects in headers, footers, cells, captions and text
+boxes follow renderer rules. The probe did not cover those cases,
+oversized tables, other equation fonts or base sizes, or Windows.
+
+For mixed or wrapped segments, the cache follows the renderer. If an
+equation or another unmeasured control shares a segment with a measured
+field, use the gap drawn for that segment. An unmeasured object can
+advance past a stop, changing the stops reached by all later tabs.
+Until a hard line break, take each subsequent tab's starting position
+and stop from the drawing pass. A separate plain page number still
+takes one em.
+When text after an aligned tab wraps, use only the portion drawn on
+the tab's line. A decimal point in the leading text run remains the
+alignment point even if a field follows. These cases have synthetic
+tests and no Hangul measurement.
 
 **Lesson for layer A: why testing beat static analysis**
 

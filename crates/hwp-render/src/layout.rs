@@ -1928,6 +1928,11 @@ fn layout_document_pages(
                         / 100.0;
                     let descent = max_size * 0.4;
                     let mut lines = Vec::new();
+                    // Width overflow reflows the entire cached paragraph.
+                    // Record that single source range before pagination.
+                    if let Some(capture) = &mut warnings.tab_placements {
+                        capture.begin_range(para, 0);
+                    }
                     let last_y = place_cacheless_paragraph(
                         &mut scratch,
                         items,
@@ -1944,6 +1949,9 @@ fn layout_document_pages(
                         Some(&mut lines),
                         warnings,
                     );
+                    if let Some(capture) = &mut warnings.tab_placements {
+                        capture.end_range();
+                    }
                     // The marker was pushed before the wrap, so the first line's recorded start
                     // is past it. Pull it back to 0 so the marker travels with that line.
                     if let Some(first) = lines.first_mut() {
@@ -2586,6 +2594,9 @@ fn layout_document_pages(
                     f32::INFINITY
                 };
                 let mut lines = Vec::new();
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.begin_range(para, line_start);
+                }
                 let last_y = place_wrapped(
                     &mut page,
                     items,
@@ -2601,6 +2612,9 @@ fn layout_document_pages(
                     warnings,
                     None,
                 );
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.end_range();
+                }
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
                 if let Some(table) = &inline_table {
                     for line in &lines {
@@ -4150,6 +4164,10 @@ fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32
 /// HWP5: object-common attr bit 0 and
 /// the left outer margin @24 (HWP 5.0 §4.3.9 table 69).
 fn inline_table_left_margin(table: &Table) -> Option<f32> {
+    inline_table_left_margin_hu(table).map(|left| f32::from(left) / 100.0)
+}
+
+fn inline_table_left_margin_hu(table: &Table) -> Option<u16> {
     let left = if let Some(p) = &table.placement {
         if !p.treat_as_char {
             return None;
@@ -4163,7 +4181,42 @@ fn inline_table_left_margin(table: &Table) -> Option<f32> {
         }
         u16::from_le_bytes(d.get(24..26)?.try_into().ok()?)
     };
-    Some(f32::from(left) / 100.0)
+    Some(left)
+}
+
+fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
+    if let Some(p) = &table.placement {
+        Some(p.out_margins[1])
+    } else {
+        Some(u16::from_le_bytes(
+            table.common_data.get(26..28)?.try_into().ok()?,
+        ))
+    }
+}
+
+/// A body table can end a tab segment without text on both sides, outside
+/// the renderer's mixed-line path. Hangul counts its object box and both
+/// horizontal outer margins (#902, probe 4). The HWP5 common header holds
+/// the width at byte 12 (§4.3.9 table 69). For an unsized authored table
+/// use the renderer's grid width.
+pub(crate) fn inline_table_advance_hu(table: &Table) -> Option<u32> {
+    let left = inline_table_left_margin_hu(table)?;
+    let right = inline_table_right_margin_hu(table)?;
+    let width = if let Some(p) = &table.placement {
+        p.width
+    } else {
+        i32::from_le_bytes(table.common_data.get(12..16)?.try_into().ok()?)
+    };
+    let width = if width > 0 {
+        width as u32
+    } else {
+        (table_true_width(table) * 100.0).round() as u32
+    };
+    (width > 0).then(|| {
+        width
+            .saturating_add(u32::from(left))
+            .saturating_add(u32::from(right))
+    })
 }
 
 /// B18 (#674): the measured mixed paragraph has one inline table between text runs.
@@ -4243,11 +4296,7 @@ fn inline_table_in_text<'a>(
         return None;
     }
     let left = inline_table_left_margin(table)?;
-    let right = if let Some(placement) = &table.placement {
-        placement.out_margins[1]
-    } else {
-        u16::from_le_bytes(table.common_data.get(26..28)?.try_into().ok()?)
-    };
+    let right = inline_table_right_margin_hu(table)?;
     let (height, top, bottom) = crate::lineseg::inline_table_object_extent(table)?;
     if height <= 0 {
         return None;
@@ -8293,6 +8342,9 @@ fn layout_box_para_iter<'a>(
                     / 100.0;
 
                 let mut lines = Vec::new();
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.begin_range(para, line_start);
+                }
                 let last_y = place_wrapped(
                     page,
                     items,
@@ -8308,6 +8360,9 @@ fn layout_box_para_iter<'a>(
                     warnings,
                     None,
                 );
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.end_range();
+                }
                 let text_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
                 content_bottom = text_bottom;
                 if let Some(table) = &inline_table {
@@ -8752,25 +8807,7 @@ fn items_width(items: &[InlineItem], tabs: &[TabStop]) -> f32 {
             InlineItem::Equation(eq) => x += eq.width,
             InlineItem::Table { width, .. } => x += width,
             InlineItem::Tab => {
-                let (position, stop) = crate::tab::next_tab_at(tabs, x, TAB_INTERVAL_PT);
-                x = match stop {
-                    // Same kind-aware offset rule as place_wrapped, so estimation and
-                    // placement always agree (explicit_tab_stops_match_width_estimation_and_placement).
-                    Some(stop) => {
-                        let segment_width = tab_segment_width(items, idx + 1);
-                        let decimal_offset = (stop.kind == 3)
-                            .then(|| first_run_decimal_offset(items, idx + 1))
-                            .flatten();
-                        crate::tab::tab_segment_offset(
-                            stop.kind,
-                            stop.pos_pt,
-                            segment_width,
-                            decimal_offset,
-                        )
-                        .max(x)
-                    }
-                    None => position,
-                };
+                x = tab_advance(tabs, x, &items[idx + 1..]).0;
             }
             InlineItem::LineBreak(_) => x = 0.0, // Start a new line.
         }
@@ -10244,31 +10281,13 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                let (position, stop) = crate::tab::next_tab_at(tabs, x - x0, TAB_INTERVAL_PT);
-                let next_x = match stop {
-                    Some(stop) => {
-                        let segment_width = tab_segment_width(&items, idx + 1);
-                        let decimal_offset = (stop.kind == 3)
-                            .then(|| first_run_decimal_offset(&items, idx + 1))
-                            .flatten();
-                        // Clamp so a crafted stop position or an oversized segment can never
-                        // push text backwards — never before the current x (T-1-08).
-                        (x0 + crate::tab::tab_segment_offset(
-                            stop.kind,
-                            stop.pos_pt,
-                            segment_width,
-                            decimal_offset,
-                        ))
-                        .max(x)
-                    }
-                    // Default grid: no kind-aware placement, unchanged from before this plan.
-                    None => x0 + position,
-                };
-                // Leader line: only when the landed stop declares one (fill != 0). The fill
-                // code is HWPX leader numbering, not dash_pattern's — hwp5_line_style bridges
-                // the two families (see shape_draw.rs's own cross-reference comment). The
-                // leader spans to `next_x`, the point where the following text actually
-                // begins — not to the raw stop position.
+                let (target, stop) = tab_advance(tabs, x - x0, &items[idx + 1..]);
+                let next_x = (x0 + target).max(x);
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.placed(x - x0, next_x - x, stop);
+                }
+                // Draw the leader up to the start of the aligned segment.
+                // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
                 if let Some(stop) = stop
                     && stop.fill != 0
                     && warnings.charge_display_items(1)
@@ -10401,14 +10420,84 @@ fn shift_wrapped_line(
     }
 }
 
+/// Resolve the pen position relative to the line origin and the stop used to
+/// reach it. The preview uses the displayed digits. A native cache can
+/// reserve a fixed field width instead (see cached_tab_advance, #902).
+pub(crate) fn tab_advance(
+    tabs: &[TabStop],
+    rel: f32,
+    following: &[InlineItem],
+) -> (f32, Option<TabStop>) {
+    cached_tab_advance(tabs, rel, following, 0, 0)
+}
+
+/// Native cache shaping omits plain page numbers and inline tables.
+/// Include their advances in the contexts measured for #902.
+pub(crate) fn cached_tab_advance(
+    tabs: &[TabStop],
+    rel: f32,
+    following: &[InlineItem],
+    extra_hu: u32,
+    trailing_spaces: usize,
+) -> (f32, Option<TabStop>) {
+    let (position, stop) = crate::tab::next_tab_at(tabs, rel, TAB_INTERVAL_PT);
+    let Some(stop) = stop else {
+        return (position, None);
+    };
+    let (width, decimal) =
+        tab_segment_metrics(following, extra_hu, trailing_spaces, stop.kind == 3);
+    let target = crate::tab::tab_segment_offset(stop.kind, stop.pos_pt, width, decimal);
+    // A segment wider than the available gap cannot push the pen backwards.
+    (target.max(rel), Some(stop))
+}
+
+/// A pen advanced by an unmeasured object can reach a different stop at
+/// placement. Keep the segment metrics independent of the provisional stop.
+pub(crate) fn tab_segment_metrics(
+    following: &[InlineItem],
+    extra_hu: u32,
+    trailing_spaces: usize,
+    need_decimal: bool,
+) -> (f32, Option<f32>) {
+    // A field after the leading decimal does not move the separator.
+    let decimal = need_decimal
+        .then(|| first_run_decimal_offset(following))
+        .flatten();
+    let mut width = tab_segment_width(following) + extra_hu as f32 / 100.0;
+    if trailing_spaces > 0 {
+        width -= trailing_space_width(following, trailing_spaces);
+    }
+    (width, decimal)
+}
+
+/// Count only the terminal ordinary spaces in the source. A page-number
+/// field can follow what looks like a trailing space in the shaped text.
+fn trailing_space_width(following: &[InlineItem], mut left: usize) -> f32 {
+    let end = following
+        .iter()
+        .position(|item| matches!(item, InlineItem::Tab | InlineItem::LineBreak(_)))
+        .unwrap_or(following.len());
+    let mut width = 0.0;
+    for item in following[..end].iter().rev() {
+        let InlineItem::Run(run) = item else { break };
+        let sources = crate::shape::glyph_source_sequences(run);
+        for (glyph, source) in run.glyphs.iter().zip(&sources).rev() {
+            if left == 0 || !crate::shape::source_is_space(run, source) {
+                return width;
+            }
+            width += glyph.x_advance;
+            left = left.saturating_sub(source.len());
+        }
+    }
+    width
+}
+
 /// Natural width of the inline items following a tab, up to but excluding the next
 /// `InlineItem::Tab` or `InlineItem::LineBreak` (or the end of `items`). Used so right,
 /// center and decimal placement can look ahead at the segment before it is placed. Zero when
 /// the segment is empty.
-fn tab_segment_width(items: &[InlineItem], from: usize) -> f32 {
+fn tab_segment_width(items: &[InlineItem]) -> f32 {
     items
-        .get(from..)
-        .unwrap_or(&[])
         .iter()
         .take_while(|item| !matches!(item, InlineItem::Tab | InlineItem::LineBreak(_)))
         .map(|item| match item {
@@ -10421,11 +10510,11 @@ fn tab_segment_width(items: &[InlineItem], from: usize) -> f32 {
 }
 
 /// The accumulated `x_advance` up to (not including) the first glyph whose source contains a
-/// decimal separator (`.`), in the first run of the segment starting at `from`. `None` when
+/// decimal separator (`.`), in the first run of the segment. `None` when
 /// that run has no separator, or the segment doesn't start with a run at all — the tab arm
 /// then falls back to right-tab placement, per a decimal tab with no decimal value.
-fn first_run_decimal_offset(items: &[InlineItem], from: usize) -> Option<f32> {
-    let InlineItem::Run(run) = items.get(from)? else {
+fn first_run_decimal_offset(items: &[InlineItem]) -> Option<f32> {
+    let InlineItem::Run(run) = items.first()? else {
         return None;
     };
     let sources = crate::shape::glyph_source_sequences(run);

@@ -104,6 +104,22 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses. A table whose own width fits the column, the tables nested in it and the template's own
   tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
+- HWP files now store tab widths and leaders with the line layout so Hangul
+  can display them on first open (#902). Reflow updates the tab with its line.
+  In the body, header and footer, a plain automatic page number after an
+  aligned tab takes one em in the saved file, even on three-digit pages.
+  The preview uses the displayed digits and can place the number differently.
+  Tabs before inline tables in the body include both outer margins.
+  When a wide equation forces the paragraph to wrap again, each tab
+  keeps the gap drawn for it. Hangul can resize equations on open.
+  If an inline equation extends past a tab stop, later tabs on the line
+  now use the stops reached during layout.
+  Wrapped text and mixed fields use the gap drawn on the current line.
+  A page number after a decimal value no longer shifts the decimal point.
+  HWPX imports retain the saved tab values when the layout is kept.
+  If the document's fonts are missing when you create a `.hwp` file, text after
+  a tab may appear a few millimetres off the stop until Hangul lays out the
+  paragraph again.
 - Tab stops keep their positions, alignment and all twelve leader styles when converting
   between HWP and HWPX (#896). HWP previews used to place stops twice as far from the
   margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
