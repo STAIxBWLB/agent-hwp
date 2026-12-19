@@ -176,7 +176,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
   row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
   `paper build`, fix the source grid. In such a document `validate` gives that route for every
-  covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  covered-row table it would renumber, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
   the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
   keep their bytes, and every other command writes such a table as before (#904 tracks them). A
@@ -202,7 +202,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   left and right margins) and pictures in cells take the new cell width. Every column keeps a
   positive width. A narrowed table gets an explicit placement: its object width is the column width
   even when every column is merged in some row, its height is positive even when every cell spans
-  rows, and it has no left or right outer margin, so it stays inside the column. In `.hwpx` the
+  rows, and it has no left or right outer margin, so its stored width stays inside the column; Hangul can
+  still draw very narrow cells wider than the stored grid. With columns of unequal width the
+  table is fitted to the narrowest one. In `.hwpx` the
   paragraph holding only a narrowed table drops its left and right margins and indent, which would
   shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
   warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
