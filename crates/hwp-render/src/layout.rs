@@ -1852,27 +1852,45 @@ fn layout_document_pages(
                 })
                 .count();
 
-            // Body overflow: open a page when previous content passed the body bottom.
-            // This is the default pagination for generated documents without linesegs.
-            let explicit_page = para.header.break_type & 0x04 != 0;
-            let explicit_column = kept && para.header.break_type & 0x08 != 0;
-            let mut move_group = false;
-            if let Some((_, needed)) = groups.next_if(|(start, _)| *start == para_index) {
-                let origin = band_origin_on(switch_top, pages.len());
-                move_group = has_flow_in_current_band
-                    && !explicit_page
-                    && needed <= body_bottom - origin
-                    && content_bottom + needed > body_bottom;
-            }
-            // Reuse the normal band transition once at the group head. A group
-            // larger than an empty body is rejected by compose, never retried.
-            let body_overflow = move_group
-                || (explicit_column && has_flow_in_current_band && !explicit_page)
+            // A one-column break opens a page. Fixed multi-column sections
+            // already honor their saved column boundaries in the line loop.
+            let column_break =
+                kept && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
+            let explicit_page =
+                para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
+            let switch_here = column_switch.filter(|&(index, _)| index == para_index);
+            // #787 (B22, probes d and f-j): both columns open 1136 HWPUNIT
+            // below the last saved line, independent of line and paragraph
+            // spacing. Measure the first group from that same origin. A
+            // mid-page switch is admitted only after a saved line.
+            let group_top = if switch_here.is_some() && paras_on_page > 0 {
+                last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36)
+            } else {
+                content_bottom
+            };
+            // A fitting group moves once. If both columns on the switch page
+            // are too short, skip the right column and use a full body.
+            let moving_group =
+                groups
+                    .next_if(|(start, _)| *start == para_index)
+                    .filter(|&(_, needed)| {
+                        has_flow_in_current_band
+                            && !explicit_page
+                            && needed <= body_bottom - body_top
+                            && group_top + needed > body_bottom
+                    });
+            let advance_column = switched_columns
+                && col_band == 0
+                && moving_group.is_none_or(|(_, needed)| {
+                    needed <= body_bottom - band_origin_on(switch_top, pages.len())
+                });
+            let body_overflow = moving_group.is_some()
+                || (switched_columns && column_break && !explicit_page)
                 || (content_bottom > body_bottom
                     && paras_on_page > 0
                     && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
-            let keep_starts_page = move_group && !(switched_columns && col_band == 0);
-            if body_overflow && switched_columns && col_band == 0 {
+            let keep_starts_page = moving_group.is_some() && !advance_column;
+            if body_overflow && advance_column {
                 col_band = 1;
                 content_bottom = band_origin_on(switch_top, pages.len());
                 prev_v_pos = -1;
@@ -1946,23 +1964,12 @@ fn layout_document_pages(
                 col_band = 0;
                 has_flow_in_current_band = false;
             }
-            if let Some((index, gap)) = column_switch
-                && para_index == index
-            {
+            if let Some((_, gap)) = switch_here {
                 if paras_on_page > 0 {
-                    // #787: a mid-page switch opens the two-column region below the one-column
-                    // flow, at the bottom of the last saved line plus 1136 HWPUNIT (B22; probes
-                    // d, f-j: independent of that line's spacing, the paragraph spacing on either
-                    // side and the switch paragraph's style). Its saved lines count from the
-                    // region top, so the v_pos reset at the switch is not a column boundary.
-                    // `mid_page_switch_is_measured` admits only a switch after a saved line;
-                    // the flow position is a defensive stand-in that the gate never reaches.
-                    let region_top =
-                        last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
-                    switch_top = Some((pages.len(), region_top));
-                    // Both columns open at the region top (probes d, f-j), so a cacheless
-                    // switched body flows from it too, not from the one-column flow position.
-                    content_bottom = region_top;
+                    // #787: both columns open at the same B22 origin. The
+                    // saved v_pos reset here does not advance a column.
+                    switch_top = Some((pages.len(), group_top));
+                    content_bottom = group_top;
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
