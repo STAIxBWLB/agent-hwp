@@ -6434,6 +6434,16 @@ fn cell_cache_total(cell: &hwp_model::Cell, adjusted: Option<&[Vec<hwp_model::Li
     total + (run_end - run_start).max(0) as f32 / 100.0
 }
 
+/// Whether #898 measures this paragraph's first-line tab stops from the cell content's edge
+/// instead of the indented line start. The cached draw, the overflow measurement and the
+/// equation re-wrap must read one answer, or they break the same line at different widths.
+fn measured_from_cell_edge(doc: &Document, para: &Paragraph) -> bool {
+    doc.header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, ps.alignment()))
+}
+
 fn can_measure_cell_equations(
     enabled: bool,
     cell: &hwp_model::Cell,
@@ -6702,11 +6712,13 @@ fn reflow_equation_cell_lines(
     let advance =
         crate::lineseg::paragraph_advance(doc, para, (size * 100.0).round() as i32) as f32 / 100.0;
     let mut lines = Vec::new();
+    // The scratch page's x = 0 is the cell content's edge, so a measured paragraph hands that
+    // edge to the wrap as the tab frame's origin, as the cached draw of these lines does.
     place_cacheless_paragraph(
         &mut scratch,
         items,
         geom.left,
-        None,
+        measured_from_cell_edge(doc, para).then_some(0.0),
         size * 1.2,
         available,
         advance,
@@ -9000,12 +9012,7 @@ fn layout_box_para_iter<'a>(
                 // #898 measures a tab stop from the cell content's edge in a cell paragraph's
                 // first line of a left-aligned or justified paragraph only. A caption, a text
                 // box, a header, a footer and a note keep the line-start origin.
-                let column_edge = cell_paragraphs
-                    && doc
-                        .header
-                        .para_shapes
-                        .get(para.para_shape.0 as usize)
-                        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, align));
+                let column_edge = cell_paragraphs && measured_from_cell_edge(doc, para);
 
                 let first_selected = match &selection {
                     BoxParaSelection::All => i == 0,
@@ -9953,11 +9960,7 @@ fn measure_cached_equation_lines(
     let (first, rest) = line_indents(&geom, 0.0);
     // #898 measures a tab stop from the column edge on a left-aligned or justified paragraph's
     // first line only; every other line keeps the line-start origin.
-    let measured_first_line = doc
-        .header
-        .para_shapes
-        .get(para.para_shape.0 as usize)
-        .is_some_and(|ps| crate::tab::column_edge_paragraph(ps, ps.alignment()));
+    let measured_first_line = measured_from_cell_edge(doc, para);
     let mut scratch = RenderIssueAccumulator::new();
     para.line_segs
         .iter()
