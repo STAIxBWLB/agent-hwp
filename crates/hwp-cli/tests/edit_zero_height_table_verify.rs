@@ -1,7 +1,7 @@
 //! #895: an HWPX table whose stored height (`hp:sz height`) is zero. The HWPX writer stores such a
 //! table at the sum of its row heights; `edit --verify` must expect that value, so every
 //! table-shape operation passes verification and writes the same height as without `--verify`.
-//! `.hwpx` output only (see the note in the test). Inputs are built inside the test (no fixture file); assertions read package XML only.
+//! Inputs are built inside the test (no fixture file); assertions read package XML only.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -126,12 +126,9 @@ fn table_shape_edits_of_a_zero_height_table_pass_verify() {
     // of them.
     let mut refused = Vec::new();
     for (index, (input, op)) in cases.into_iter().enumerate() {
-        // `.hwp` output is not covered here: the HWP5 writer replaces a placement whose width or
-        // height is not positive with the grid totals for both, so a positive stored width is
-        // lost and the comparison refuses that by design, for every edit of such a table
-        // (`--replace` included). See the pull request body.
-        {
-            let ext = "hwpx";
+        // `.hwp` too: the HWP5 writer applies the same rule per dimension
+        // (`written_table_size`), so a zero height no longer replaces the stored width.
+        for ext in ["hwpx", "hwp"] {
             let verified = dir.join(format!("op{index}-verified.{ext}"));
             let out = edit(input, &verified, op, true);
             if !out.status.success() {
