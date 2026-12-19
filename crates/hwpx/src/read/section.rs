@@ -239,10 +239,7 @@ fn parse_paragraph(
                         }
                     }
                     b"tab" => {
-                        para.chars.push(HwpChar::InlineCtrl {
-                            code: 9,
-                            payload: vec![0; 12],
-                        });
+                        para.chars.push(read_tab(e));
                         wchar_pos += 8;
                         if !empty {
                             skip_subtree(reader, b"tab")?;
@@ -457,7 +454,19 @@ fn push_text_char(para: &mut Paragraph, wchar_pos: &mut u32, c: char) {
     }
 }
 
-/// Collects text inside hp:t, ignoring nested markup.
+/// A preserved line cache uses these values on first open in HWP5 (#902).
+/// Mixed text and legacy run-level tabs have the same attributes.
+fn read_tab(e: &BytesStart<'_>) -> HwpChar {
+    HwpChar::tab(
+        attr_u32(e, "width").unwrap_or_default(),
+        attr(e, "leader")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default(),
+        attr(e, "type").and_then(|s| s.parse().ok()).unwrap_or(1),
+    )
+}
+
+/// Collect text and inline controls inside hp:t.
 fn parse_text(
     reader: &mut XmlReader<'_>,
     para: &mut Paragraph,
@@ -486,15 +495,9 @@ fn parse_text(
                 *wchar_pos += 1;
                 para.chars.push(HwpChar::CharCtrl(10));
             }
-            // Nested tabs inside hp:t (genuine mixed content: text<hp:tab width leader type/>text)
-            // become InlineCtrl(9). Hangul recalculates these attributes, so leave the payload zero; on
-            // round-trip the writer derives kind/leader from paragraph tab definitions. Legacy bare tabs
-            // directly under hp:run are handled by parse_paragraph's tab arm.
+            // Hangul saves the tab inside hp:t between text nodes.
             Event::Empty(e) | Event::Start(e) if e.local_name().as_ref().as_bytes() == b"tab" => {
-                para.chars.push(HwpChar::InlineCtrl {
-                    code: 9,
-                    payload: vec![0; 12],
-                });
+                para.chars.push(read_tab(&e));
                 *wchar_pos += 8;
             }
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"t" => break,
@@ -785,7 +788,7 @@ fn build_atno() -> Vec<u8> {
     v
 }
 
-/// `hp:autoNum@numType` -> hwp5 atno number kind (한글문서파일형식 5.0 §4.3.10.5). Only the kinds
+/// `hp:autoNum@numType` -> hwp5 atno number kind (HWP 5.0 §4.3.10.5). Only the kinds
 /// with Hancom bytes map: the genuine resave of `issue-672/notes-c.hwpx` gives FOOTNOTE -> 1 and
 /// ENDNOTE -> 2, and genuine Hancom-saved caption numbers give PICTURE -> 3 and TABLE -> 4 (#600
 /// GE-6), and the genuine cross-reference sample gives EQUATION -> 5 (#831). PAGE and unknown

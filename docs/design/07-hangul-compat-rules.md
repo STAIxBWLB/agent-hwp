@@ -79,7 +79,7 @@ displayed at all. Hancom checks the consistency between the declared 5.1.x versi
 | A9 | Round-tripped hwp "corrupt" for documents with shapes | Nested gso `SHAPE_COMPONENT` lost its LIST_HEADER/paragraphs and was hoisted to a sibling, destroying the record tree | Preserve and re-emit the original child subtree losslessly through `GenericControl.raw_children` (later replaced by safe degradation, see E6) | The dominant cause of round-trip corruption | `hwp-model/src/control.rs`, `hwp5/src/write.rs` (75fb581) |
 | A10 | Residual corruption triggers | PARA_HEADER `ctrl_mask` included CharCtrl (character-like controls such as the paragraph terminator), setting bit13 wrongly; ID_MAPPINGS always padded to 18 (older versions use 16); secd missing FOOTNOTE_SHAPE×2 and PAGE_BORDER_FILL×3; dangling TAB_DEF/NUMBERING references | Exclude CharCtrl from ctrl_mask, use per-version ID_MAPPINGS (5.0.2.x=16, 5.0.3.2+=18), synthesize the required secd children, and synthesize three TAB defaults plus one NUMBERING | Measured bytes of genuine hello_world | `hwp5/src/write.rs` (75fb581, 1f0139b) |
 | A11 | Opening an **hwpx** hangs Hancom completely (infinite rows), without even a dialog | **Cause confirmed 2026-07-18 (Phase 2 audit C15)**: a body tab modeled in the IR as `Text('\t')` was emitted as a **raw 0x09 byte** inside `<hp:t>`; a raw control character inside hp:t hangs Hancom. Tab definitions (tabPr) are entirely innocent (E/F/G bisection: base F1 without any tab surgery also hangs, while real-document round-trip E1 is fine, and only the base contains a tab character). The first hypothesis (naked tabItem) was disproved, but the `hp:switch>case(HWPUNIT, pos=X)/default(pos=2X)` structure established then remains a measured fact | Invariant that a tab is always `InlineCtrl(9)` → `<hp:tab/>`: block it at the from_markdown entry, defend on write (sanitize control characters), and normalize on read (backward compatibility for polluted files) | Three rounds of Hancom bisection (D3→E→F/G), a full-part diff of F1 against C1, and triangulation against genuine files | `hwp-convert/from_markdown.rs`, `hwpx/write/section.rs`, `templates.rs` (esc), `read/section.rs` |
-| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Nest the tab in `hp:t`. Set `type` to kind + 1 and `leader` to the fill byte (#896). Use 4000 for `width` because Hangul recomputes it. | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
+| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Nest the tab in `hp:t`. Set `type` to kind + 1 and `leader` to the fill byte (#896). A `width` of 4000 works in HWPX without a line cache (#902). | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
 | A13 | `hwp merge` to **hwp** is "corrupt" when an **hwpx** input follows an **hwp** first input (HWPX-only and HWP5-only merges open) | The merged document keeps the first input's source format, so it took the source-preserving write, which skips the synthesis path's paragraph materialization. The hwpx input's paragraphs were written raw: no `0x0d` terminator, no bit31 on the last paragraph (B4), break_type 0 on the section's first paragraph, instance_id 0 (A8) | Write through the structural path (`write_hwp_merged` with structural materialization) whenever any merge input is not HWP5; an HWP5-only merge keeps non-synthesis materialization, with the merge-only ID normalization below | The refused `merge a.hwp h.hwpx` and the accepted `merge a.hwp h.hwp` differ only in BodyText/Section1; patching those four fields made it byte-identical. Hancom testing (Mac, 2026-09-27): v1.2.0 outputs refused, the fix's four combinations open | `hwp-cli/commands/merge.rs` (#381) |
 
 **Merge implementation follow-ups (#390/#393):** Conversion paragraph-shape defaults now run
@@ -123,7 +123,7 @@ Divide the binary position by two toward zero on read and double it on new recor
 | `leader="THICK_SLIM"` | fill 10 | `leader="10"` | Thick over thin |
 | `leader="SLIM_THICK_SLIM"` | fill 11 | `leader="11"` | Triple line |
 
-Hangul recomputed inline widths from 4000 to values between 11708 and 21988.
+On saving, Hangul changed inline widths from 4000 to values between 11708 and 21988.
 The probes did not measure older versions, nonzero attributes, multiple stops per definition
 or stops in cells.
 
@@ -133,6 +133,105 @@ payloads. To change such a stop, reference a new id or replace the raw record. M
 ids that lack a native record so the writer encodes only those slots from the model.
 When HWPX omits the tab table, HWP5 verification accounts for the three defaults in A10.
 HWPX retains the previous `DASH` fallback outside the measured fill range.
+
+### HWP5 inline tabs on first open (#902)
+
+Measured on 2026-12-19 with Hancom Office HWP for macOS 12.30.0 (build 6589)
+on macOS 27.2.1. Issue #902 lists the hashes of the local kinds probe and its
+Hangul saves. In all ten paragraphs the HWP5 tab and the saved HWPX
+`hp:tab` agreed on width, leader and type. For example, the first left tab
+spanned 21948 HWPUNIT to reach a stop at 30000.
+
+With a `PARA_LINE_SEG` cache, Hangul draws the tab from `PARA_TEXT` on first
+open. Only `BodyText/Section0` changed in the five variants of the saved HWP.
+All opened without an alert.
+
+| Variant | Change | First display |
+|---|---|---|
+| A | Zero all twelve payload bytes | No gap or leader |
+| B | Zero the width only | No gap or leader |
+| C | Zero the leader and kind only | Original gap without a leader |
+| D | Set the width to 4000 | Gap of 4000 HWPUNIT with the original leader |
+| E | Apply A and remove every line cache | Original gap and leader |
+
+Keep existing HWP5 controls when retaining a paragraph's layout. On reflow,
+store the measured advance in HWPUNIT, the selected stop's fill byte and
+its kind plus one, then three space words. A default interval uses leader 0
+and kind 1. Read all three attributes from HWPX so the saved values survive
+when the cache is kept. Continue to write caches under B2. Variant E tested
+removing all caches together.
+
+The HWPX probes with width 4000 and no `linesegarray` displayed correctly.
+Cached HWPX with a placeholder, Windows, nested paragraphs, default intervals,
+multiple tabs and wrapped lines were outside that first probe. The same
+layout pass supplies advances for body, cell, caption and text-box caches.
+Widths can differ from Hangul's with different fonts.
+
+#### Aligned tabs before a page number (#902)
+
+In the body, header and footer, count each plain DIGIT page-number control
+(`atno`) after an aligned tab as one em of its own character shape. Include
+text and leading spaces in the segment width and omit trailing ordinary
+spaces. Subtract that width from the right or decimal stop, or half of it
+from a center stop. The cached gap runs from the pen to that position.
+
+Three HCR Batang probes saved by the same Hangul build establish this rule
+([measurements and SHA-256 hashes](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857829887)).
+At 10 pt with a stop at 30000 HWPUNIT and a label taking 1408, the saved
+right-tab gap was 27592 on both page 1 and page 100. Two page-number
+controls took 2000 HWPUNIT. At 18 pt the label took 2536 and one control
+took 1800, leaving a gap of 25664. A literal digit uses its glyph advance.
+
+The preview measures the displayed digits, so its alignment can differ.
+The one-em rule has no measurement for decorated or non-DIGIT numbers,
+non-default width or spacing, cells or Windows.
+
+The same build saved a [two-tab body probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7860394013)
+on page 100 in HCR Batang 10 pt. Each line had `QQ`, a left or center tab
+at 12000, the field, `QQ`, a right tab at 30000 and `QQ`. The second tab
+retains the one-em reservation for a plain page number. Its saved gap in
+HWPUNIT depends on the first stop and the field.
+
+| First stop | No field | Automatic page 100 | Literal `100` |
+|---|---:|---:|---:|
+| Left | 15184 | 14184 | 13528 |
+| Center | 15888 | 15388 | 15060 |
+
+The automatic number reduces the second gap by 1000 after a left tab
+and 500 after a center tab. The literal digits reduce it by 1656 and 828.
+
+#### Inline tables and equations after an aligned tab (#902)
+
+The same build saved a [fourth probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857981194)
+with inline objects in body paragraphs. For a table, add both horizontal
+outer margins to its object width, even when it ends the paragraph. At
+a stop of 30000 HWPUNIT after a label of 1408, a 4252-wide table left a
+gap of 24340 for right and decimal tabs and 26466 for center. Margins of
+283 on each side reduced the right-tab gap to 23774. Following text adds
+its own advance. A decimal tab without a separator acts like a right tab.
+
+Hangul sizes an equation again on load and counts the resulting width
+plus the outer margins. It changed `a over b` from 3402 x 2268 to
+1025 x 2250 and `x^2` from 0 x 0 to 975 x 1163. The renderer uses its
+own equation metrics, so the cached gap can differ from Hangul's.
+When an unsized equation overflows its line, the renderer wraps the
+whole body paragraph again. It records each affected gap in source tab
+order, even when the new lines start at different text positions.
+Note markers and objects in headers, footers, cells, captions and text
+boxes follow renderer rules. The probe did not cover those cases,
+oversized tables, other equation fonts or base sizes, or Windows.
+
+For mixed or wrapped segments, the cache follows the renderer. If an
+equation or another unmeasured control shares a segment with a measured
+field, use the gap drawn for that segment. An unmeasured object can
+advance past a stop, changing the stops reached by all later tabs.
+Until a hard line break, take each subsequent tab's starting position
+and stop from the drawing pass. A separate plain page number still
+takes one em.
+When text after an aligned tab wraps, use only the portion drawn on
+the tab's line. A decimal point in the leading text run remains the
+alignment point even if a field follows. These cases have synthetic
+tests and no Hangul measurement.
 
 **Lesson for layer A: why testing beat static analysis**
 
@@ -179,6 +278,37 @@ of the top bit of nchars are the crux.
 | B21 | Cell and text-box notes omitted their anchor markers and note text (#677) | The note collector stopped at top-level body paragraphs | Number each kind separately in depth-first anchor order, recursing into nested tables and text boxes. Cross-row order is unmeasured in Hancom and follows stored cell row and column coordinates. Shape visible nested anchors with the body note marker. For the measured floating, CELL-splittable single-row table, reserve footnote space on the final fragment, including an unsplit row on its own page. As an unmeasured fallback, split a row on the current page when usable CELL boundaries meet the note band, including footnotes already queued for that page. Keep prior table geometry when the notes and the minimum fragment cannot fit together on a fresh page. This fallback is unmeasured in Hancom. Other table modes reserve note space on the first emitted fragment as an unmeasured fallback. Marker replay on repeated headers is unmeasured. Text-box coverage is native HWP gso text lists and HWPX rectangles, with evidence for rectangles. A native gso text box omitted for invalid geometry retains its note text without a visible marker. If cacheless layout clips an anchor, retain its note text and numbering while the marker follows existing clipping. Endnotes enter the existing section-closing flow | The Hancom HWPX PDF and native HWP Save As under `corpus/hancom-repro/issue-677/hancom/` agree on the nine anchors per kind. The marker-to-body bbox height ratio is 0.759 in cells, nested table, text box and body (#410). Footnotes 1-6 are on page 1. Early split-row marker 7 is on page 2 and footnotes 7-9 are on page 4, where the row ends. On page 4, the final grid bottom is y=179.40 pt and the footnote separator is y=706.56 pt. Endnotes 1-9 are on page 5. Per-note positions and resave cache widths are recorded on #677 | `hwp-render/footnote.rs:collect_notes`, `hwp-render/layout.rs:layout_para_objects`, `layout_table`, `layout_box_para_iter` |
 | B22 | Body anchors in the right column appeared at the left edge or a page late (#710) | The body renderer used the section's initial column definition for every paragraph. Cacheless lines used the full body width and advanced directly to a new page. Saved vertical resets exhausted the single active band | Apply the measured change from one column to an equal-width left-to-right newspaper pair at its explicit page break. Wrap cacheless body lines inside the active column and advance through the right column before opening a page. In saved body lines, retain column-relative horizontal positions and use the active count when a vertical reset advances a band. Other definition changes, balanced or parallel layouts, explicit column breaks, nested lists, and columns containing other body controls keep their prior behavior. The switched body may hold pictures (#713) and, since #726, floating text boxes, shapes and equations that take the B20/B23 placement (`gso::b20_switch_object` with design row F2 decided once per paragraph; round 6 R6-1: they take no flow room). A switched section does not measure inline equations, so a text box whose text holds an unsized inline equation keeps the fallback. Since #730, floating tables are admitted too when they take B23 in both columns (horizontal COLUMN or PARA, vertical PARA; see B23), and only while every one of them fits the body or takes #738's measured continuation: any other switched-body table that crosses the body bottom keeps the whole section on the prior behavior (a second layout pass, Q9-2C-2/3). Any other body control keeps the section on the prior behavior. A column divider does not change B22 flow: it is a separate COLDEF / `colPr` attribute that leaves the gap and the column widths as they are, so a divider definition takes the switch too (#777). Since #780 the divider is painted in a text-only switched body: on every switched page, at the gap midpoint, from the body top to the bottom of the lowest line in either column (saved v_pos + line height; a cacheless line's descent), not to the body bottom. A switched body that holds any object keeps the line unpainted (unmeasured). Since #787 a text-only switched body also takes the switch in mid-page, with no page break: the two-column region opens 1136 HU below the bottom of the last one-column line (its top + saved line height), both columns start at that region top (a cacheless switched body flows from it as well), and the switched lines' saved v_pos count from it on the switch page and from the body top on later pages. The columns fill in order (left, right, then a new page), not balanced, and the last page is not balanced either. A switched line saved at the v_pos of the line before it opens the next column, as a lower v_pos does. The divider starts at the region top on the switch page. The rule needs a saved line above the switch: a mid-page switch after a cacheless paragraph or one with an unsized inline equation keeps the prior behavior (no measured line bottom). So does a mid-page switch whose switched body holds any control, or whose one-column part draws an object (table, picture, drawing, text box, equation, chart), which may end below its host line and move the region; #789 measures these. Since #789 a mid-page switch also takes a switched body that holds treat-as-char tables and equations, treat-as-char pictures, floating objects and pictures that take the B20/B23 placement, and footnotes anchored on a saved left-column line. An inline object rides its saved line: it is drawn at its own width from the line's left edge in its column (a table wider than the column runs across the gap, unclipped), the text after it moves down by the line's growth only, and an object whose line does not fit the column bottom moves with its line to the next column top. A B20/B23 float takes no flow room, as after a page-break switch. A top-and-bottom float keeps the fallback: Hancom moves the text of its column below the box (of both columns for a page-wide float), which the switched layout does not model. A footnote's note sits under its anchor's column (placement EACH_COLUMN) and the body renderer sets notes from the body left, so a footnote anchored in a right column keeps the fallback, and a left-column note is set at the column width. Inline objects and footnotes are admitted on saved lines only (a cacheless paragraph holding one keeps the fallback), an inline table whose cell holds a note or an unsized inline equation keeps the fallback, and so does a B20/B23 object whose own text holds a note. A paragraph that mixes a B20/B23 object with an inline object keeps the fallback (design row F2), as does a switched footnote in a section that also anchors a footnote in its one-column part. The footnote column follows the saved page/column start flags first, then the v_pos resets, as the body layout does. A page-break switch keeps its notes at the body width. An inline object anchored on a later saved line of its paragraph keeps the fallback (the probes anchored each on its paragraph's first line). Owner ruling 2026-12-09 (narrow): in the mid-page path, footnotes and B20/B23 objects are admitted only in a paragraph with a saved line cache whose lines cross no page or column boundary (no start flag and no v_pos reset after its first line), and a switched body holding a footnote needs every paragraph cached. Follow-ups, each keeping the fallback: B20 objects in a paragraph that crosses a saved page or column boundary, footnote column tracking across cacheless paragraphs, and footnotes on a later page of a multi-page cached paragraph. Inline objects take the same boundary-free paragraph rule, one per paragraph (as in every probe). The divider is painted over such a body as over a text-only one, and on a switched page that holds a note it runs to the body bottom. After a page-break switch inline tables, inline equations and footnotes stay unmeasured and keep the prior behavior | In both #710 probes the initial column count is 1, followed by a two-column definition with a 2268 HU gap at a page break. Both native resaves retain 20124 HU line widths, zero horizontal starts, and flag 0x00060000. K14 resets from 63950 to 300 HU between paragraphs. N4 resets from 64600 to 0 HU within a paragraph. Hancom puts both anchors on their original page in the right column. #780 divider probes (journal-template content, solid 0.12 mm `colLine`; Hancom PDF vector paths, 0.36 pt stroke at x 297.60, body top 107.72): (a) page-break switch, short body: p2 107.76 to 209.16 against a lowest line bottom of 10122 HU below the body top (208.94); (b) page-break switch over two pages: p2 107.76 to 760.92 (column bottoms 65102 and 65300 HU, max 760.72), p3 107.76 to 754.20 (64632 HU, 754.04); no line on the one-column page. Mid-page switch (c, the journal template; d, a longer body): the line starts at the switch point (487.56) on the switch page and at the body top after it, and ends at the lowest line again (c: p1 762.72, p2 504.60; d: p1 751.56, p2 759.36, p3 552.60). Every end sits 0.12 to 0.22 pt below the line bottom, within one PDF grid step plus half the stroke. #787 region-top probes (d's body, Hancom PDF and resaved HWPX, body top 107.76): the region top is the last one-column line's top + its line height + 1136 HU in all six: d (line 900 HU, spacing 404, space-after 100, switch space-before 150: 467.20 to 487.56), e (no divider: same text geometry, no line), f (line spacing 540, space-after 0, switch space-before 0: 487.56), g (switch near the page bottom: 713.56 + 20.36 = 733.92; one paragraph per column, the right one saved at the same v_pos 150, then page 2), h (previous paragraph removed, spacing 452: 452.68 to 473.04), i (previous line 1200 HU: 467.20 to 490.56) and j (switch paragraph in the 10 pt body style, saved v_pos 0: 487.56). Columns fill in order on every probe; continuation pages start both columns at the body top. #789 probes (local, one HWPX per case: 8 one-column lines, a mid-page switch with gap 2268, 4 lines, the anchor paragraph, 40 lines; Hancom PDF and Hancom-resaved HWPX; line tops from `pdftotext -bbox`, object boxes from fill-colour extents at 144 dpi; region top 286.94 in all): T1 inline table 113.4 x 56.7 pt: box 85.0 391.5 198.5 448.5 in the left column, its line grows and the lines below move by that growth, the overflow continues at the right column top. T4 inline table 300 pt wide: box 85.0 to 385.0 across the gap, right column text unchanged. D1 inline table 226.8 pt tall below 22 lines: moves with its line to the right column top (box 309.0 289.0 422.5 516.0). E1 inline equation and P1 inline captioned picture (box 85.0 391.5 141.5 448.5): in their line, the lines below move by its growth. T3 in-front table and P3 in-front captioned picture (COLUMN/PARA 10, 10): box from 95.0 398.5, every line as the text-only control. Top-and-bottom floats: T2, E2 and P2 push the anchor line and the lines after it below the box; D2 (226.8 pt table below 22 lines) moves its anchor paragraph to the right column top while the table goes to the next page's right column at the body top with no flow room; W1 (a page-relative picture 425 x 85 pt, authored as a float) spans both columns at 85.0 398.5 510.0 484.0, the left column text resumes below it and the right column skips the band from 368.9 to 502.94. Hancom resaves W1 as the same page-relative top-and-bottom float inside the two-column body, with no column definition change. ahwp on the resaved probes matches each admitted case's columns, line tops (within the 2 pt baseline offset of the substitute font) and object boxes (within 0.5 pt); the text after an inline object starts at the column left in ahwp and after the object in Hancom, as in a one-column body. Journal template variants (Hancom PDF divider paths): v0 as is: 487.56 to 762.72 and 107.76 to 504.60; v1 without the footnote: page 1 ends at 711.12, the lowest line; v2 without the table: 762.72; v3 with the footnote moved to the right column: the note at x 309.00 under that column, separator 309.00 to 450.84. The body bottom is 762.52, so the page 1 end of #780's probe c is the body bottom of a page holding a note, not a line bottom | `hwp-render/layout.rs:measured_two_column_switch`, `layout_document_pages`; `mid_page_switch_object`, `switched_body_is_measured_mid_page`, `switched_footnotes_stay_left` (#789); `hwp-render/gso.rs:b20_switch_object` (#726), `b20_switch_picture` (#789) |
 | B23 | **Floating text boxes, shapes, equations and tables** ignored their position relations and alignment: text boxes, shapes and equations sat at their raw offsets read as PAPER LEFT/TOP, and a floating table outside B14/B16 sat in the flow and pushed the following text (#633 part 2) | Only pictures went through the B20 decision; the HWPX shape IR had no placement | The same decision, `hwp-render` `gso::b20_plan`, and the same frames, alignment and offsets as B20 now apply to: HWP5 text boxes and text-free shapes (object-common attribute word, §4.3.9.1 table 70), HWPX shapes and text boxes with one shape and their own `hp:pos` (`ShapeGeom.placement`, new optional JSON field, read only), floating equations (wrap from the HWP5 attribute word or the HWPX start tag, since the equation placement does not carry it) and HWP5 floating tables outside B14/B16 with zero outer margins and no caption. All B20 conditions hold (IN_FRONT_OF_TEXT or BEHIND_TEXT, every code named, positive size, top-level body anchor in a one-column section, no other object after a B20 object in the paragraph). A bottom caption joins the aligned extent of a text box (R5-2); a captioned shape or equation aligned CENTER or BOTTOM against PAPER or PAGE keeps main. A table lays out at its origin without pagination and the flow cursor is restored after its notes are queued, so following text is not pushed (Q4, R5-1); a table whose grid, measured as it will be laid out (`b23_table_origin`, `measured_table_height`), would end below the anchor page's body bottom keeps main (Hancom clips it, Q9). Paint order stays main's for these kinds (not measured). The body-bottom gate reads the grid measured as it will be laid out (cells anchored), so a row that grows in measurement counts, and a B20 object before a table that fails it keeps main with it (F2). Known limit: the caption extent uses the stored box height, so a text box whose text overflows the box draws its caption lower than the aligned edge. An HWPX equation is placed only when its `hp:pos` names are all present and named for their axis (any XML attribute form: quotes, whitespace). **Phase B (#158)**: text boxes, shapes and floating tables in a table cell or a text box of a top-level body paragraph resolve PARA against that paragraph's anchor and the body column (round 4 G14, S4-S6; round 3 N1, N2); nested, B14/B16 do not apply, so a PARA L/T table is placed too. Cells of a treat-as-char table in mixed text keep main (not probed). Nested equations keep main (round 4 G13 did not isolate their ink). **#726**: #713's measured one-to-two switch also admits text boxes, shapes and equations that take this placement (`gso::b20_switch_object`, F2 once per paragraph): round 6 R6-1 measured that none of them takes flow room in two columns, and R6-2 that COLUMN resolves against the right column (309.0 + 10), as round 4 G16/G18. **#730**: left-column paragraphs after the switch get an anchor too, for the relations the left-column probe measured: horizontal COLUMN or PARA with vertical PARA (L2: COLUMN LEFT 10 at the left column's edge 85.0 + 10, PARA TOP 10 at the anchor paragraph top + 10). PAPER- and PAGE-relative objects in a left-column paragraph keep main (not probed). Floating tables are admitted after the switch: L1 measured IN_FRONT and BEHIND tables, text boxes and pictures anchored in the left column taking no flow room in either column (every line equal to the object-free control page C1), as R6-1 did in the right column. **Switched-section exception to B14/B16**: in the switched body, an IN_FRONT or BEHIND table in the B14/B16 configuration (vertical PARA TOP, horizontal COLUMN or PARA LEFT, non-negative offsets) takes B23, not B14/B16, in both columns, because L1/L2 and R6-1 measured exactly that configuration (PARA/COLUMN L/T 10,10, zero margins); one-column B14/B16 are unchanged. A switched-body table must take B23 in both columns (COLUMN or PARA horizontally, PARA vertically) and fit the body: Q9-2C-1 measured that a table crossing the body bottom still takes no flow room, but Hancom splits a left-column one, the rest on an extra textless page in the right column (Q9-2C-2), and moves a right-column one whole to the next page's right column (Q9-2C-3). **#738**: in a left-column paragraph a crossing 1x1 CELL-policy table without caption continues at the next page's right column, body top, keeping its horizontal offset from the column edge but not its vertical offset (D1: right column 309.0, piece 319.0 99.0; probe X1-X8: the right column even when the next page's left column is empty), whatever the wrap (D5). With room (body bottom minus the grid top) of at least 20.5 pt it splits, the first piece ending at the body bottom (D2: X2, X4, X7, X8, Q9-2C-2); with room of at most 10.4 pt it moves whole (X1, X3, X6). The piece waits in the page's paint layers for the next page (`PageLayers::carry`), and when no body text reaches that page a page holding only the piece is added at the section end (X3, X4, X6, X7, X8); when section endnotes overflow the last body page, the first endnote page is that next page. Cell and cell-paragraph rows, source ranges, and bookmark points follow both pieces (`SegmentRecorder::fork`, `absorb`, `attach_carried`). Paint-only attachments such as picture captions do not add source characters. A whole move keeps the fallback if the detached layout would extend below the continuation page's body bottom. The D2 check reads the fragment planner's cut, not the table's decoration. The pieces come from the CELL fragment planner run on scratch pages (`TableSplitCtx::detached`); text flow is unchanged (every probe line equals its control page). Not measured, so the section keeps the fallback: a room between 10.4 and 20.5 pt, a continuation taller than one column (D3; X8 measured 194 pt in one piece), a second continuation for the same next page (D4: X5 never emitted its second table), other table shapes, policies or a caption, footnotes or endnotes inside the table, a first piece that does not reach the body bottom, a right-column anchor (Q9-2C-3 moved it whole, but the room was not varied), and a plan the fragment planner does not cut into exactly two pieces. The fallback is a second pass (`layout_document_inner` lays out once more with scratch diagnostics, bounded by the caller's page and display-item budget; an exhausted scratch pass fails the bounded layout). The same fallback applies whenever an admitted switched-body table does not take B23 at placement: its paragraph lost the anchor at a page or column boundary (P16/P17, saved or cacheless) or F2 dropped it (for example a PAGE-relative object after the table in a left-column paragraph). Other controls after the switch keep the fallback too. Kept at main: linked text boxes, containers and HWP5 native groups (SC_CONTAINER), unmeasured chart configurations (see HWPX chart references below), OLE objects, HWPX floating tables (the IR does not carry their wrap), multi-column sections, SQUARE/TOP_AND_BOTTOM/TIGHT/THROUGH | Hancom PDFs of the local probes `corpus/hancom-repro/issue-633/round4` (Q1-Q9: text boxes, shapes and equations at the picture positions; BEHIND tables do not push the flow) and `round5/round5.hwpx` (R5-1: T1a-T1c, an IN_FRONT table at PAGE or PARA leaves the next line one 20.4 pt step below the anchor, as BEHIND; T2a/T2b: a text box and a shape at the same box and flow; R5-2: T3a-T3c, a text box's bottom caption ends at the PAGE BOTTOM edge and centres with the box for CENTER) and `corpus/hancom-repro/issue-730/` (#730: `issue730.hwpx`, L1/L2 above, object boxes 95.0 264.0 208.5 321.0 for tables and text boxes and 95.0 264.0 151.75 321.0 for pictures, anchor top 255.14, every line in both columns equal to C1; `issue730q9b.hwpx`, Q9-2C: a left-column crossing table at 95.0 735.5 208.5 756.0 then 319.0 99.0 432.5 192.5 on a new textless page, a right-column one whole at 319.0 99.0 432.5 213.0 on the next page, text equal to the controls) and `round6/round6.hwpx` (#726, after a one-to-two switch, objects at COLUMN/PARA L/T 10,10 in the right column. R6-1: on S1-S8, IN_FRONT and BEHIND text boxes, shapes, equations and tables, the anchor and its six following lines keep the 20.52 pt pitch of the object-free control page C0, offset by the same 38.88 pt the title line and one spilled line explain. R6-2: every box starts at 319.0 = right column 309.0 + 10). Design table: `corpus/hancom-repro/issue-633/design-150.md` | `hwp-render/gso.rs:b20_plan`, `object_candidate`, `equation_wrap`; `hwp-render/layout.rs:b20_object_origin`, `b23_table_origin`, `b23_crossing_plan`, `place_b23_crossing`, `measured_table_height`, `flow_table_cell_anchor`, `layout_para_objects`; `hwpx/read/section.rs:collect_shape`, `object_pos_codes` |
+
+**Indent flags in synthesized HWP5 text lines (#910)**
+
+Hangul reads bit 20 of the `PARA_LINE_SEG` flag word (offset 32, HWP 5.0 §4.3.4)
+to decide which lines use the paragraph indent. For a positive indent, set
+`0x0010_0000` on line 1 only. For a negative indent, set it on every line after
+line 1. A one-line hanging paragraph therefore has no marked line. Zero indent
+leaves all lines unmarked. Keep the other bits, the left margin in `col_start`
+and the line box width in `seg_width` (B13). Apply this only when synthesizing
+text lines, leaving retained records and fixed control caches alone.
+
+Hangul 12.30.0 (build 6589), macOS 27.2.1, Save As HWP from cacheless HWPX.
+The shape columns use twice HWPUNIT. The line columns use HWPUNIT.
+A flag pair gives line 1 and all later lines, respectively.
+
+| Context | Left / indent | Start | Width | Flags |
+| --- | ---: | ---: | ---: | --- |
+| Body | 0 / 0 | 0 | 48188 | `0x60000` / `0x60000` |
+| Body | 5668 / -5670 | 2834 | 45354 | `0x60000` / `0x160000` |
+| Body | 0 / 5670 | 0 | 48188 | `0x160000` / `0x60000` |
+| Table cell | 5668 / -5670 | 2834 | 18822 | `0x60000` / `0x160000` |
+| Table cell | 0 / 5670 | 0 | 21656 | `0x160000` / `0x60000` |
+
+The paired saves for #668 and #910 also give the same two flag patterns at
+`+4800` and `-4800`. Both lines start at 0 and have width 42520 in the body,
+header, footer, footnote and table caption, and 41952 in the text box.
+[Issue #910](https://github.com/STAIxBWLB/agent-hwp/issues/910) records the four
+file hashes and the 258-file tally. The 70 clear continuation flags in hanging
+body paragraphs all came from one earlier ahwp output. The synthesis rule is
+shared across paragraph lists. Endnotes have measurements for first-line indent
+only. Hanging indents in endnotes and both signs in shape captions and hidden comments remain unmeasured.
 
 **T4 line fill and pagination (#643).**
 
@@ -705,3 +835,45 @@ whose `c:spPr` holds that same fill twice, once as the marker's own fill and onc
 Hancom Office on macOS drew the strokes, markers and legend swatches of both kinds in the supplied
 color. Unverified there: whether those exact width, dash and symbol values are required rather
 than sufficient, and how Windows Hancom draws the same parts.
+
+## HWPX tables with a row in which no cell starts (#877)
+
+Hancom Office on macOS (12.30.0) refuses an HWPX file whose table has a row in which no cell
+starts, that is, a row covered completely by row-spanning cells from above (`rowCnt` larger than
+the number of rows that own a `cellAddr rowAddr`). Adding an empty `<hp:tr/>` for the covered row,
+with or without a matching table height, is refused too. The `.hwp` output of the same table
+opens, and Hancom writes it back to `.hwp` with the covered row kept.
+
+Ground truth (local-only `gt877-*` fixtures, saved by Hancom on macOS):
+
+- Built in Hancom: merging cells until one row owns no cell makes Hancom remove that row. The saved
+  `.hwpx` and `.hwp` have the row dropped, the spans that crossed it reduced by one, the rows below
+  renumbered, and the merged cells keep their combined height. Both reopen.
+- Hancom's own `.hwpx` save of an `.hwp` with a covered row keeps `rowCnt="3"` with an empty
+  `<hp:tr/>`, and Hancom then refuses that file. It is not a form to copy.
+- The same table collapsed by hand into the native form opens with the same visible cells.
+
+Rule: a table row in which no cell starts cannot be carried in HWPX. The creating and converting
+commands (`new --from`, `paper build`, `convert` to `.hwpx`) bring such a table to the form Hancom
+produces natively with `hwpx::project_covered_rows`, once, before anything is written, reported or
+verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
+the rows below and keep every cell's size and content (a stored table height of 0 or less takes
+the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
+needs). `convert` warns that rows were renumbered. When a table it would change holds a formula
+field (`%fmu`) in one of its own cells, the command refuses before writing anything (batch
+`convert` checks every input first) and names the table: formula commands address cells by row, so
+renumbering would point them at other cells. Hancom cannot open the `.hwpx` form of such a table,
+so the refusal and `validate` give the route that works: `ahwp convert` to `.hwp` (the `.hwp`
+keeps the row and Hancom opens it), fix the merge and check the formula in Hangul, save, and
+convert that `.hwp` to `.hwpx`; for `new --from` and `paper build`, fix the source grid. Because
+`convert` refuses the whole document, `validate` gives that route for every covered-row table of
+such a document, pointing at the formula table. A table
+with no cells, with a cell at or beyond
+`rowCnt`, or inside captured XML the writer copies as is (`hp:container`) is left as it is. The
+`.hwp` writer keeps the row (Hancom opens it). `ahwp validate` (and MCP `hwp_validate`) reports an
+HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
+form, located by its owning body paragraph and a content-free cell or object path; it names the
+convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
+source. The validation that other commands run before publishing does not include this check, and
+those commands write such a table as before: how they should treat it is issue #904. Unverified:
+Windows Hancom, and columns in which no cell starts.

@@ -3946,17 +3946,19 @@ fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
         };
         shape.attr1 = (shape.attr1 & !(0x7 << 2)) | (value << 2);
     }
+    // A paragraph shape keeps these four fields at 2 x HWPUNIT
+    // (docs/design/05-rendering.md, section 0), while the spec states millimetres and points.
     if let Some(value) = style.margin_left_mm {
-        shape.margin_left = mm_to_hwp(value);
+        shape.margin_left = mm_to_hwp(value) * 2;
     }
     if let Some(value) = style.margin_right_mm {
-        shape.margin_right = mm_to_hwp(value);
+        shape.margin_right = mm_to_hwp(value) * 2;
     }
     if let Some(value) = style.spacing_before_pt {
-        shape.spacing_top = pt_to_hwp(value);
+        shape.spacing_top = pt_to_hwp(value) * 2;
     }
     if let Some(value) = style.spacing_after_pt {
-        shape.spacing_bottom = pt_to_hwp(value);
+        shape.spacing_bottom = pt_to_hwp(value) * 2;
     }
     if let Some(value) = style.line_height_percent {
         shape.line_spacing_type = 0;

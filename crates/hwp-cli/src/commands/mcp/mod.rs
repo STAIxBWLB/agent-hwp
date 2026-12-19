@@ -880,7 +880,7 @@ fn tool_fill(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, String
 
 fn tool_validate(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, String> {
     let path = checked_read_path(ctx, arg_str(args, "path")?)?;
-    let v = crate::commands::validate::validate_json(&path);
+    let v = crate::commands::validate::validate_report(&path);
     Ok(vec![text_content(
         &serde_json::to_string_pretty(&v).unwrap_or_default(),
     )])

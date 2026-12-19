@@ -68,6 +68,49 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
+  column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
+  zero (#895). The writer stores such a table at the sum of its row heights, as it already did
+  without `--verify`, and the read-back comparison now expects that value instead of the zero. The
+  rule lives in one function, `hwpx::write::section::written_table_height`, shared by the writer,
+  the comparison and the #877 row projection. When every cell spans every row, no row has a
+  measured height, the fallback total is itself zero, and the zero is still written (#904). `.hwp`
+  output of such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
+  width/height pair with the grid totals when either is unset, and the comparison refuses the lost
+  positive width by design.
+- HTML tables imported from a Markdown source (`new --from`, `paper build`) or straight through the
+  HTML fragment importer keep the row or cell written self-closing (`<tr/>`, `<td/>`, `<th/>`),
+  which used to disappear silently (#894). `<tr/>` is a row with no cells, exactly like
+  `<tr></tr>`, and `<td/>`/`<th/>` an empty cell that keeps its `colspan` and `rowspan`; both
+  spellings read their spans and place their cells on one path, so the `.hwpx` and `.hwp` output
+  carries the same grid as the open form. A self-closing element the table or the row does not
+  accept is now refused with the message its open form gets instead of being passed over.
+- `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
+  no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
+  `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom
+  itself saves, once, before anything is written, reported or verified: the row is dropped, the
+  spans that crossed it are shortened and the rows below are renumbered, which `convert` states in
+  a warning. When such a table holds a formula field in one of its cells, they refuse before
+  writing anything (batch `convert` checks every input first) and name the table, because
+  renumbering the rows would point the formula at other cells. Since Hancom cannot open the `.hwpx`
+  form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
+  row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
+  `paper build`, fix the source grid. In such a document `validate` gives that route for every
+  covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
+  the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
+  keep their bytes, and every other command writes such a table as before (#904 tracks them).
+- `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
+  `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
+  twice the HWPUNIT that the specification states, and the style was written into the shape at
+  the stated value, so a 20 mm margin moved the text 10 mm from the page margin and 30 pt of
+  space before a paragraph came out as 15 pt. The requested value now reaches the paragraph in
+  the section body, a table cell, a `based_on` child and a header and footer of every variant,
+  in `.hwp` and `.hwpx` alike. Because every such paragraph now takes the room its style asks
+  for, a document composed with these four fields can run onto more pages than the same spec did
+  before, and a spec whose values were tuned against the earlier output has to halve them to keep
+  the look it had. Page margins, picture and column widths and table margins
+  already used the stated unit and do not change.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
@@ -83,6 +126,25 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses. A table whose own width fits the column, the tables nested in it and the template's own
   tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
+- When ahwp writes a new line layout to `.hwp`, Hangul now shows first-line
+  and hanging indents on the intended lines (#910). The paragraph's left
+  margin and line width stay the same.
+- HWP files now store tab widths and leaders with the line layout so Hangul
+  can display them on first open (#902). Reflow updates the tab with its line.
+  In the body, header and footer, a plain automatic page number after an
+  aligned tab takes one em in the saved file, even on three-digit pages.
+  The preview uses the displayed digits and can place the number differently.
+  Tabs before inline tables in the body include both outer margins.
+  When a wide equation forces the paragraph to wrap again, each tab
+  keeps the gap drawn for it. Hangul can resize equations on open.
+  If an inline equation extends past a tab stop, later tabs on the line
+  now use the stops reached during layout.
+  Wrapped text and mixed fields use the gap drawn on the current line.
+  A page number after a decimal value no longer shifts the decimal point.
+  HWPX imports retain the saved tab values when the layout is kept.
+  If the document's fonts are missing when you create a `.hwp` file, text after
+  a tab may appear a few millimetres off the stop until Hangul lays out the
+  paragraph again.
 - Tab stops keep their positions, alignment and all twelve leader styles when converting
   between HWP and HWPX (#896). HWP previews used to place stops twice as far from the
   margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
