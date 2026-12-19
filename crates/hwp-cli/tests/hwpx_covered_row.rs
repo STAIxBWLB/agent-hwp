@@ -879,6 +879,16 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         !stderr.contains("ahwp convert") && !stderr.contains("입력의 표에"),
         "fill gives no convert hint for a grid convert cannot fix: {stderr}"
     );
+    // #904: and it still fails, with the table named, publishing nothing.
+    assert!(
+        !result.status.success(),
+        "fill --allow-partial refuses: {stderr}"
+    );
+    assert!(
+        stderr.contains("rowCnt"),
+        "the diagnostic names the table: {stderr}"
+    );
+    assert!(!out.exists(), "no output is published");
 }
 
 /// #877 round 5 (A, B): an input that holds a covered row is refused even when the edit fills the
@@ -1601,4 +1611,263 @@ fn validate_names_no_convert_repair_when_another_table_holds_a_formula() {
             );
         }
     }
+}
+
+/// Copies the package at `src` to `dst`, passing every entry's bytes through `edit` (by name) and
+/// appending `extra` entries, each stored.
+fn rewrite_package(
+    src: &Path,
+    dst: &Path,
+    edit: impl Fn(&str, Vec<u8>) -> Vec<u8>,
+    extra: &[(&str, &[u8])],
+) {
+    let mut zin = zip::ZipArchive::new(std::fs::File::open(src).unwrap()).unwrap();
+    let mut zout = zip::ZipWriter::new(std::fs::File::create(dst).unwrap());
+    for i in 0..zin.len() {
+        let mut entry = zin.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        let bytes = edit(&name, bytes);
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+        zout.start_file(name, options).unwrap();
+        zout.write_all(&bytes).unwrap();
+    }
+    for (name, bytes) in extra {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(bytes.len() as u64 > u64::from(u32::MAX));
+        zout.start_file(*name, options).unwrap();
+        zout.write_all(bytes).unwrap();
+    }
+    zout.finish().unwrap();
+}
+
+fn mcp_text(response: &Value) -> String {
+    response["result"]["content"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// #904: `hwp_put_file` is a byte copy, not a document writer, so a damaged `.hwpx` upload is
+/// stored; `hwp_validate` then reports it and `hwp_convert` repairs it, in one MCP workspace.
+#[test]
+fn mcp_put_then_validate_and_convert_a_covered_row_upload() {
+    let scratch_dir = scratch("guard-mcp-put");
+    let dir: &Path = &scratch_dir;
+    let build = dir.join("build");
+    std::fs::create_dir(&build).unwrap();
+    let gap = old_gap(&build, false);
+    let bytes = std::fs::read(&gap).unwrap();
+    let root = dir.join("root");
+    std::fs::create_dir(&root).unwrap();
+    use base64::Engine as _;
+    let content = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let put = mcp_call(
+        &root,
+        "hwp_put_file",
+        json!({"name":"upload.hwpx","content":content}),
+    );
+    assert_ne!(put["result"]["isError"], true, "hwp_put_file: {put}");
+    let stored = root.join("upload.hwpx");
+    assert_eq!(
+        std::fs::read(&stored).unwrap(),
+        bytes,
+        "the upload is stored byte for byte"
+    );
+    let validated = mcp_call(&root, "hwp_validate", json!({"path":"upload.hwpx"}));
+    assert!(
+        validated.to_string().contains("rowCnt"),
+        "hwp_validate reports the covered row: {validated}"
+    );
+    let converted = mcp_call(
+        &root,
+        "hwp_convert",
+        json!({"input":"upload.hwpx","output":"repaired.hwpx"}),
+    );
+    assert_ne!(
+        converted["result"]["isError"], true,
+        "hwp_convert repairs the upload: {converted}"
+    );
+    let (valid, errors) = validate(&root.join("repaired.hwpx"));
+    assert!(valid, "the repaired copy validates: {errors}");
+}
+
+/// #904: a typed range (`--from`/`--to`, with `--source-sha256`) is told to reselect its anchors
+/// on the repaired file and refresh the source hash, not the page-split layout step.
+#[test]
+fn split_range_refusal_reselects_anchors_and_refreshes_the_hash() {
+    use sha2::Digest as _;
+    let scratch_dir = scratch("guard-split-range");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let hash = format!("{:x}", sha2::Sha256::digest(std::fs::read(&gap).unwrap()));
+    let parts = dir.join("parts");
+    let result = ahwp()
+        .arg("split")
+        .arg(&gap)
+        .arg("--out-dir")
+        .arg(&parts)
+        .args(["--from", "at:0.0", "--source-sha256", &hash])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("입력의 표에") && stderr.contains("앵커를 다시 고르세요"),
+        "a range split reselects its anchors: {stderr}"
+    );
+    assert!(
+        stderr.contains("--source-sha256") && !stderr.contains("줄 배치"),
+        "it refreshes the hash and gets no page-split step: {stderr}"
+    );
+    assert!(!parts.exists(), "no fragment is written");
+}
+
+/// #904: form bindings keep their 64 MiB input limit first; the covered-row guard reads the
+/// snapshot only after it.
+#[test]
+fn form_bindings_report_the_input_limit_before_the_covered_row() {
+    let scratch_dir = scratch("guard-bindings-limit");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "{{ allocation }}");
+    let large = dir.join("large.hwpx");
+    let padding = vec![0u8; 65 * 1024 * 1024];
+    rewrite_package(
+        &gap,
+        &large,
+        |_, bytes| bytes,
+        &[("BinData/pad.bin", &padding)],
+    );
+    let receipt = dir.join("receipt.json");
+    let op = json!([{"op":"apply_form_bindings","plan":{
+        "version":1,"source_sha256":"0".repeat(64),"structural_sha256":"0".repeat(64),
+        "bindings":[],"repeats":[],"constraints":[]},
+        "values":{},"receipt":receipt}]);
+    let ops = dir.join("ops.json");
+    std::fs::write(&ops, serde_json::to_vec(&op).unwrap()).unwrap();
+    let out = dir.join("bound.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&large)
+        .arg("--ops")
+        .arg(&ops)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("제한을 초과") && !stderr.contains("입력의 표에"),
+        "the input limit is reported first: {stderr}"
+    );
+    assert!(!out.exists() && !receipt.exists());
+}
+
+/// #904: an in-place edit of a signature-marked HWPX is refused for its protection, as before the
+/// guard, even when the input also holds a covered row.
+#[test]
+fn in_place_edit_of_a_signed_input_keeps_its_protection_verdict() {
+    let scratch_dir = scratch("guard-signed");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let signed = dir.join("signed.hwpx");
+    rewrite_package(
+        &gap,
+        &signed,
+        |name, bytes| {
+            if name != "META-INF/manifest.xml" {
+                return bytes;
+            }
+            let xml = String::from_utf8(bytes).unwrap();
+            let at = xml.rfind("</").expect("manifest root closes");
+            format!(
+                "{}<ds:Signature xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"/>{}",
+                &xml[..at],
+                &xml[at..]
+            )
+            .into_bytes()
+        },
+        &[],
+    );
+    let before = std::fs::read(&signed).unwrap();
+    let result = ahwp()
+        .arg("edit")
+        .arg(&signed)
+        .arg("-o")
+        .arg(&signed)
+        .args(["--set-meta", "title=probe"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("문서 보호 신호") && stderr.contains("signed"),
+        "the protection verdict comes first: {stderr}"
+    );
+    assert!(!stderr.contains("입력의 표에"), "{stderr}");
+    assert_eq!(
+        std::fs::read(&signed).unwrap(),
+        before,
+        "the input is unchanged"
+    );
+}
+
+#[path = "common/hwpx_encrypt.rs"]
+mod hwpx_encrypt;
+
+/// #904: an encrypted input is refused with the password route for the repair (`--password-stdin`
+/// or the per-call MCP password) and a warning that the repaired copy is plaintext.
+#[test]
+fn encrypted_covered_row_input_names_the_password_route() {
+    let scratch_dir = scratch("guard-password");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let protected = dir.join("protected.hwpx");
+    hwpx_encrypt::encrypt_hwpx(&gap, &protected, "covered-secret");
+    let other = new_from(dir, "Other.\n", "other.hwpx");
+    let out = dir.join("merged.hwpx");
+    let mut child = ahwp()
+        .arg("merge")
+        .arg(&other)
+        .arg(&protected)
+        .arg("-o")
+        .arg(&out)
+        .arg("--password-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"covered-secret\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("입력의 표에"),
+        "the guard refuses: {stderr}"
+    );
+    assert!(
+        stderr.contains("--password-stdin") && stderr.contains("password 인자"),
+        "the repair names both password routes: {stderr}"
+    );
+    assert!(
+        stderr.contains("평문"),
+        "the repaired copy is plaintext: {stderr}"
+    );
+    assert!(!out.exists());
 }
