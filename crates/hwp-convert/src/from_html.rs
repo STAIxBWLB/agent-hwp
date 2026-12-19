@@ -604,6 +604,15 @@ impl Parser<'_> {
                         return Err(format!("<table> 안에 미지원 태그: <{other}>"));
                     }
                 },
+                // Self-closing spelling (contract principle 2): `<tr/>` is a row with no cells,
+                // exactly like `<tr></tr>`, and any other name is refused as its open form is.
+                Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                    "thead" | "tbody" => {}
+                    "tr" => rows.push(Vec::new()),
+                    other => {
+                        return Err(format!("<table> 안에 미지원 태그: <{other}>"));
+                    }
+                },
                 Ok(Event::End(e)) => match e.local_name().as_ref() {
                     "thead" | "tbody" => {}
                     "table" => break,
@@ -635,6 +644,14 @@ impl Parser<'_> {
                         return Err(format!("<tr> 안에 미지원 태그: <{other}>"));
                     }
                 },
+                // `<td/>` and `<th/>` are empty cells that keep colspan/rowspan (contract
+                // principle 2); any other name is refused as its open form is.
+                Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                    "td" | "th" => cells.push(self.empty_cell(&e)?),
+                    other => {
+                        return Err(format!("<tr> 안에 미지원 태그: <{other}>"));
+                    }
+                },
                 Ok(Event::End(e)) => match e.local_name().as_ref() {
                     "tr" => break,
                     other => {
@@ -655,11 +672,9 @@ impl Parser<'_> {
         Ok(cells)
     }
 
-    fn table_cell(
-        &mut self,
-        r: &mut Reader<&[u8]>,
-        e: &BytesStart<'_>,
-    ) -> Result<CellSpec, String> {
+    /// `(colspan, rowspan)` of one cell. Both spellings read their spans here, so the
+    /// open-and-close and the self-closing form cannot disagree on what a span means.
+    fn cell_spans(&self, e: &BytesStart<'_>) -> Result<(u16, u16), String> {
         let span = |name: &str| -> Result<u16, String> {
             match attr(e, name) {
                 None => Ok(1),
@@ -674,8 +689,29 @@ impl Parser<'_> {
                 }
             }
         };
-        let col_span = span("colspan")?;
-        let row_span = span("rowspan")?;
+        Ok((span("colspan")?, span("rowspan")?))
+    }
+
+    /// A cell spelled `<td/>` or `<th/>`: no content, so one empty paragraph (nparas≥1), and the
+    /// spans it declares are kept exactly as the open-and-close spelling keeps them.
+    fn empty_cell(&self, e: &BytesStart<'_>) -> Result<CellSpec, String> {
+        let (col_span, row_span) = self.cell_spans(e)?;
+        Ok(CellSpec {
+            col_span,
+            row_span,
+            paragraphs: vec![Paragraph {
+                char_shape_runs: vec![(0, CharShapeId(shapes::NORMAL))],
+                ..Paragraph::default()
+            }],
+        })
+    }
+
+    fn table_cell(
+        &mut self,
+        r: &mut Reader<&[u8]>,
+        e: &BytesStart<'_>,
+    ) -> Result<CellSpec, String> {
+        let (col_span, row_span) = self.cell_spans(e)?;
         let end = match e.local_name().as_ref() {
             "th" => "th",
             _ => "td",
@@ -1577,6 +1613,26 @@ mod tests {
             .expect("표 컨트롤")
     }
 
+    /// Cell grid as (row, col, col_span, row_span, text), sorted — what a self-closing
+    /// spelling has to reproduce from its open-and-close twin.
+    fn grid(t: &Table) -> Vec<(u16, u16, u16, u16, String)> {
+        let mut cells: Vec<_> = t
+            .cells
+            .iter()
+            .map(|c| {
+                (
+                    c.row,
+                    c.col,
+                    c.col_span,
+                    c.row_span,
+                    c.paragraphs.iter().map(para_text).collect::<String>(),
+                )
+            })
+            .collect();
+        cells.sort();
+        cells
+    }
+
     #[test]
     fn 표_span_역산() {
         let doc = from_html(
@@ -1602,6 +1658,72 @@ mod tests {
         let t = first_table(&doc);
         assert_eq!((t.rows, t.cols), (2, 2));
         assert_eq!(t.cells.len(), 4, "빈 칸 채움: {}", t.cells.len());
+    }
+
+    #[test]
+    fn 표_자기_닫힘_행은_중간에서_빈_행() {
+        let open = from_html(
+            "<table><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>",
+        )
+        .unwrap();
+        let closed = from_html(
+            "<table><tr><td>a</td><td>b</td></tr><tr/><tr><td>c</td><td>d</td></tr></table>",
+        )
+        .unwrap();
+        assert_eq!(grid(first_table(&open)), grid(first_table(&closed)));
+        let t = first_table(&closed);
+        assert_eq!((t.rows, t.cols), (3, 2));
+        assert_eq!(t.row_cell_counts, vec![2, 2, 2]);
+        assert_eq!(grid(t)[4], (2, 0, 1, 1, "c".to_string()), "{:?}", grid(t));
+    }
+
+    #[test]
+    fn 표_자기_닫힘_행은_마지막에서도_빈_행() {
+        let open = from_html(
+            "<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr></table>",
+        )
+        .unwrap();
+        let closed = from_html(
+            "<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr/></table>",
+        )
+        .unwrap();
+        assert_eq!(grid(first_table(&open)), grid(first_table(&closed)));
+        let t = first_table(&closed);
+        assert_eq!((t.rows, t.cols), (2, 2));
+    }
+
+    #[test]
+    fn 표_자기_닫힘_셀은_span을_지킨다() {
+        let open = from_html(
+            "<table><tr><td colspan=\"2\" rowspan=\"2\"></td><td>x</td></tr><tr><td>y</td></tr></table>",
+        )
+        .unwrap();
+        let closed = from_html(
+            "<table><tr><td colspan=\"2\" rowspan=\"2\"/><td>x</td></tr><tr><td>y</td></tr></table>",
+        )
+        .unwrap();
+        assert_eq!(grid(first_table(&open)), grid(first_table(&closed)));
+        let t = first_table(&closed);
+        assert_eq!((t.rows, t.cols), (2, 3));
+        let anchor = &t.cells[0];
+        assert_eq!(
+            (anchor.row, anchor.col, anchor.col_span, anchor.row_span),
+            (0, 0, 2, 2)
+        );
+        assert_eq!(anchor.paragraphs.len(), 1, "빈 셀도 문단 하나");
+        assert_eq!(para_text(&anchor.paragraphs[0]), "");
+    }
+
+    #[test]
+    fn 표_자기_닫힘_미지원_태그는_같은_거부() {
+        assert_eq!(
+            from_html("<table><tr><span></span></tr></table>").unwrap_err(),
+            from_html("<table><tr><span/></tr></table>").unwrap_err()
+        );
+        assert_eq!(
+            from_html("<table><div></div></table>").unwrap_err(),
+            from_html("<table><div/></table>").unwrap_err()
+        );
     }
 
     #[test]
