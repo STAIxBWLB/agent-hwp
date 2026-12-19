@@ -258,7 +258,8 @@ stays outside the scope. `autoTabRight` is not synthesized at all,
 so a tab under it already lands on the default interval. `tab_origin: Option<f32>` carries the
 edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
 the paragraph's two terms, the callers hold "a cell's first line of the paragraph", and
-`next_tab_at_inset` re-selects a non-left stop from the line start.
+`next_tab_at_inset` measures each stop from its own origin before taking the nearest one past the
+pen, so a non-left stop needs no re-selection.
 
 In the measured scope a definition whose `attr` bit0 (§4.2.7 table 37, `autoTabLeft`) is set also
 stops where a hanging indent's body starts, `margin_left - indent` from the edge, as a LEFT stop
