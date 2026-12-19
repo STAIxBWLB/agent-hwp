@@ -1397,3 +1397,61 @@ fn example_reference_starts_at_the_text_edge_and_hangs_eight_mm() {
         );
     }
 }
+
+fn single_cell_table() -> Value {
+    json!({"type":"table","columns":[{"width_mm":40}],"rows":[{"cells":[{}]}]})
+}
+
+#[test]
+fn v1_schema_requires_a_cell_in_every_authored_row() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../schemas/document-spec-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&schema)
+        .unwrap();
+    let mut spec = spec_with(json!({}), vec![single_cell_table()]);
+    assert!(validator.is_valid(&spec));
+    spec["sections"][0]["blocks"][0]["rows"][0]["cells"] = json!([]);
+    assert!(
+        !validator.is_valid(&spec),
+        "the schema accepted an empty cell list"
+    );
+}
+
+#[test]
+fn refused_border_width_lists_every_native_choice() {
+    let dir = workspace("widths");
+    let mut table = single_cell_table();
+    table["cell_defaults"] = json!({"borders":{"bottom":{"style":"solid","width_mm":0.11}}});
+    let error = refused(&dir, &spec_with(json!({}), vec![table]), "width.hwpx");
+    assert!(error.contains("$.sections[0].blocks[0].cell_defaults.borders.bottom.width_mm"));
+    assert!(
+        error
+            .contains("0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5 mm"),
+        "{error}"
+    );
+}
+
+#[test]
+fn invalid_padding_is_diagnosed_once_before_width_arithmetic() {
+    let dir = workspace("negative-padding");
+    for level in ["cell", "row", "table"] {
+        let mut table = single_cell_table();
+        let target = match level {
+            "cell" => &mut table["rows"][0]["cells"][0],
+            "row" => &mut table["rows"][0]["cell_defaults"],
+            _ => &mut table["cell_defaults"],
+        };
+        target["padding_mm"] = json!([-1, 2, 0, 0]);
+        let error = refused(&dir, &spec_with(json!({}), vec![table]), "padding.hwpx");
+        assert!(error.contains("padding_mm[0]"), "{level}: {error}");
+        assert_eq!(
+            error.matches("invalid_dimension").count(),
+            1,
+            "{level}: {error}"
+        );
+    }
+}
