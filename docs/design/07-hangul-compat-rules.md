@@ -200,6 +200,9 @@ Hangul sizes an equation again on load and counts the resulting width
 plus the outer margins. It changed `a over b` from 3402 x 2268 to
 1025 x 2250 and `x^2` from 0 x 0 to 975 x 1163. The renderer uses its
 own equation metrics, so the cached gap can differ from Hangul's.
+When an unsized equation overflows its line, the renderer wraps the
+whole body paragraph again. It records each affected gap in source tab
+order, even when the new lines start at different text positions.
 Note markers and objects in headers, footers, cells, captions and text
 boxes follow renderer rules. The probe did not cover those cases,
 oversized tables, other equation fonts or base sizes, or Windows.

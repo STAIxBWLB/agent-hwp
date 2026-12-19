@@ -1374,6 +1374,7 @@ enum CacheArea {
 /// (#902). No glyphs or offsets are synthesized for these controls.
 #[derive(Clone, Copy, Default)]
 struct TabSegment {
+    start: u32,
     extra_hu: u32,
     trailing_spaces: usize,
     // A measured field does not account for another, unmeasured object
@@ -1396,6 +1397,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                 ..
             } => {
                 fields.push(TabSegment {
+                    start: pos,
                     needs_placement: std::mem::take(&mut dynamic_pen),
                     ..Default::default()
                 });
@@ -1518,68 +1520,77 @@ fn synthesize_paragraph(
                 .paragraphs
                 .insert(
                     std::ptr::from_ref(para).addr(),
-                    CapturedParagraph {
-                        fields,
-                        ..Default::default()
-                    },
+                    fields
+                        .into_iter()
+                        .map(|f| CapturedTab {
+                            start: f.start,
+                            needs_placement: f.needs_placement,
+                            replacement: None,
+                        })
+                        .collect(),
                 );
         }
-        let controls = para.chars.iter_mut().filter(|ch| {
-            matches!(
-                ch,
-                HwpChar::InlineCtrl {
-                    code: hwp_model::ctrl_char::TAB,
-                    ..
-                }
-            )
-        });
-        for (control, tab) in controls.zip(tabs) {
+        for (control, tab) in tab_controls_mut(para).zip(tabs) {
             *control = tab;
         }
     }
     lines
 }
 
-/// For unmeasured controls and wrapped aligned segments, use the gap
-/// drawn from the final cached line. Capture the first placement on
-/// each source line (a repeating header has just one stored tab per position).
-/// The document's paragraph vectors do not move between registration and
-/// write-back. Addresses are keys only, never dereferenced or kept past this pass.
-#[derive(Default)]
-pub(crate) struct TabPlacements {
-    paragraphs: std::collections::HashMap<usize, CapturedParagraph>,
-    active: Option<(usize, u32)>,
+/// Initial synthesis and placement write-back must visit the same tabs.
+fn tab_controls_mut(para: &mut Paragraph) -> impl Iterator<Item = &mut HwpChar> {
+    para.chars.iter_mut().filter(|ch| {
+        matches!(
+            ch,
+            HwpChar::InlineCtrl {
+                code: hwp_model::ctrl_char::TAB,
+                ..
+            }
+        )
+    })
 }
 
+/// The first drawing of each source tab supplies its gap when placement
+/// is required. A cached line, a projected cell line and a whole-paragraph
+/// equation reflow can have different boundaries, but all visit the tabs in
+/// source order. The paragraph vectors do not move during this pass. Their
+/// addresses are keys only, never dereferenced or retained after write-back.
 #[derive(Default)]
-struct CapturedParagraph {
-    fields: Vec<TabSegment>,
-    lines: std::collections::BTreeMap<u32, Vec<HwpChar>>,
+pub(crate) struct TabPlacements {
+    paragraphs: std::collections::HashMap<usize, Vec<CapturedTab>>,
+    active: Option<(usize, usize)>,
+}
+
+struct CapturedTab {
+    start: u32,
+    needs_placement: bool,
+    replacement: Option<HwpChar>,
 }
 
 impl TabPlacements {
-    pub(crate) fn begin_line(&mut self, para: &Paragraph, start: u32) {
+    pub(crate) fn begin_range(&mut self, para: &Paragraph, start: u32) {
         let key = std::ptr::from_ref(para).addr();
+        // A clipped line must not consume the placements of a later one.
         self.active = self
             .paragraphs
             .get(&key)
-            .filter(|para| !para.lines.contains_key(&start))
-            .map(|_| (key, start));
+            .map(|tabs| (key, tabs.partition_point(|tab| tab.start < start)));
     }
 
-    pub(crate) fn end_line(&mut self) {
+    pub(crate) fn end_range(&mut self) {
         self.active = None;
     }
 
     pub(crate) fn placed(&mut self, gap: f32, stop: Option<crate::tab::TabStop>) {
-        if let Some((key, start)) = self.active {
-            self.paragraphs
-                .get_mut(&key)
-                .expect("registered paragraph")
-                .lines
-                .entry(start)
-                .or_default()
-                .push(tab_control(gap, stop));
+        if let Some((key, next)) = &mut self.active {
+            let tabs = self.paragraphs.get_mut(key).expect("registered paragraph");
+            if let Some(tab) = tabs.get_mut(*next)
+                && tab.needs_placement
+                && tab.replacement.is_none()
+            {
+                tab.replacement = Some(tab_control(gap, stop));
+            }
+            *next += 1;
         }
     }
 
@@ -1588,30 +1599,10 @@ impl TabPlacements {
             if self.paragraphs.is_empty() {
                 break;
             }
-            if let Some(mut captured) = self.paragraphs.remove(&std::ptr::from_ref(para).addr()) {
-                // Do not shift later tabs into a line skipped by placement.
-                let mut pos = 0u32;
-                let mut starts = para.line_segs.iter().peekable();
-                let mut placed = None;
-                let mut fields = captured.fields.iter();
-                for ch in &mut para.chars {
-                    while let Some(seg) = starts.next_if(|seg| seg.text_start <= pos) {
-                        placed = captured.lines.remove(&seg.text_start).map(Vec::into_iter);
-                    }
-                    pos = pos.saturating_add(ch.wchar_width());
-                    if matches!(
-                        ch,
-                        HwpChar::InlineCtrl {
-                            code: hwp_model::ctrl_char::TAB,
-                            ..
-                        }
-                    ) {
-                        let field = fields.next();
-                        if let Some(tab) = placed.as_mut().and_then(Iterator::next)
-                            && field.is_some_and(|f| f.needs_placement)
-                        {
-                            *ch = tab;
-                        }
+            if let Some(captured) = self.paragraphs.remove(&std::ptr::from_ref(para).addr()) {
+                for (ch, tab) in tab_controls_mut(para).zip(captured) {
+                    if let Some(replacement) = tab.replacement {
+                        *ch = replacement;
                     }
                 }
             }

@@ -1928,6 +1928,11 @@ fn layout_document_pages(
                         / 100.0;
                     let descent = max_size * 0.4;
                     let mut lines = Vec::new();
+                    // Width overflow reflows the entire cached paragraph.
+                    // Record that single source range before pagination.
+                    if let Some(capture) = &mut warnings.tab_placements {
+                        capture.begin_range(para, 0);
+                    }
                     let last_y = place_cacheless_paragraph(
                         &mut scratch,
                         items,
@@ -1944,6 +1949,9 @@ fn layout_document_pages(
                         Some(&mut lines),
                         warnings,
                     );
+                    if let Some(capture) = &mut warnings.tab_placements {
+                        capture.end_range();
+                    }
                     // The marker was pushed before the wrap, so the first line's recorded start
                     // is past it. Pull it back to 0 so the marker travels with that line.
                     if let Some(first) = lines.first_mut() {
@@ -2587,7 +2595,7 @@ fn layout_document_pages(
                 };
                 let mut lines = Vec::new();
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.begin_line(para, line_start);
+                    capture.begin_range(para, line_start);
                 }
                 let last_y = place_wrapped(
                     &mut page,
@@ -2605,7 +2613,7 @@ fn layout_document_pages(
                     None,
                 );
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.end_line();
+                    capture.end_range();
                 }
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
                 if let Some(table) = &inline_table {
@@ -8335,7 +8343,7 @@ fn layout_box_para_iter<'a>(
 
                 let mut lines = Vec::new();
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.begin_line(para, line_start);
+                    capture.begin_range(para, line_start);
                 }
                 let last_y = place_wrapped(
                     page,
@@ -8353,7 +8361,7 @@ fn layout_box_para_iter<'a>(
                     None,
                 );
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.end_line();
+                    capture.end_range();
                 }
                 let text_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
                 content_bottom = text_bottom;

@@ -74,7 +74,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   aligned tab takes one em in the saved file, even on three-digit pages.
   The preview uses the displayed digits and can place the number differently.
   Tabs before inline tables in the body include both outer margins.
-  Gaps before equations can differ because Hangul resizes them on open.
+  When a wide equation forces the paragraph to wrap again, each tab
+  keeps the gap drawn for it. Hangul can resize equations on open.
   Wrapped text and mixed fields use the gap drawn on the current line.
   A page number after a decimal value no longer shifts the decimal point.
   HWPX imports retain the saved tab values when the layout is kept.
