@@ -241,23 +241,31 @@ four cell paragraphs vary the left margin and the first-line or hanging indent a
 stops. Issue #898 lists the local files and the acceptance.
 
 The measured scope is one line and one stop kind: the first line of a justified or left-aligned
-paragraph with no right margin, and a LEFT stop. There a tab stop is measured from the column's
-left edge, and in a cell from the cell content's left edge; the paragraph's left margin and its
-indent do not move the stop. A line starts `col_start` (that left margin) plus its own indent past
-the edge, so a stop at `pos` lands the pen at `pos` on the column whatever that inset is.
+paragraph with no right margin and no list marker, and a LEFT stop. There a tab stop is measured
+from the column's left edge, and in a cell from the cell content's left edge; the paragraph's left
+margin and its indent do not move the stop. A line starts `col_start` (that left margin) plus its
+own indent past the edge, so a stop at `pos` lands the pen at `pos` on the column whatever that
+inset is.
 Comparing a pen read from the edge with a stop measured from the edge made a stop inside the inset
 look passed, so the default interval won.
 
-Everything the probe does not measure keeps the origin every tab had before #898, the line start:
+Everything the probe does not measure keeps the line-start origin:
 a tab on the second and later lines of a wrapped paragraph (a wrapped line's rest indent is not a
 column edge), a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a
-right, centre or decimal stop, and the default interval. Box content the probe never opened - a
-caption, a text box, a header, a footer and a note - keeps it too: the probe measured the body and
+stop in a paragraph that carries a list marker (outline, number or bullet), a right, centre or
+decimal stop, and the default interval. A marker paragraph is left out whole: the renderer paints
+the marker left of the first line and shifts that line by its advance, so the advance would land
+inside the measured inset while the synthesized advance is stored from the line start, and
+Hangul's tab position beside a marker is unmeasured. An unmeasured line places its stop from its
+own start in the renderer as well, so a first-line indent or a marker's advance does not move the
+stop relative to the line.
+Box content the probe never opened - a caption, a text box, a header, a footer and a note - keeps
+it too: the probe measured the body and
 a table cell, and every other container shares the cell's layout path without being one, so it
 stays outside the scope. `autoTabRight` is not synthesized at all,
 so a tab under it already lands on the default interval. `tab_origin: Option<f32>` carries the
 edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
-the paragraph's two terms, the callers hold "the first line of a body or table-cell paragraph", and
+the paragraph's three terms, the callers hold "the first line of a body or table-cell paragraph", and
 `next_tab_at_inset` measures each stop from its own origin before taking the nearest one past the
 pen, so a non-left stop needs no re-selection. The synthesized cache asks the same question of the
 list it is filling rather than of the paragraph: `lineseg::CacheArea::measures_tab_origin` is true
@@ -271,14 +279,18 @@ stops where a hanging indent's body starts, `margin_left - indent` from the edge
 with leader 0. That automatic stop comes after the declared ones, so a declared stop at the same
 position wins and the stable sort keeps it first. P03 declares no stop and its tab lands on the
 automatic 160 pt. The stop is not declared, so it carries `auto` and `next_tab_at_inset` skips it
-on an unmeasured line: a second line, a centred or right-aligned paragraph and a paragraph with a
-right margin never reach it and keep the default interval they had before the stop existed. Being
+on an unmeasured line: a second line, a centred or right-aligned paragraph, a paragraph with a
+right margin and a paragraph that carries a list marker never reach it and keep the default
+interval they had before the stop existed. Being
 measured is a flag, not a distance - `Option<f32>` where `None` is the line's own start and
 `Some(distance)` the measured line's inset - because a measured first line can start exactly on the
 edge (a hanging indent with no left margin) and keeps the automatic stop there.
 
-Only a synthesized advance moves, and only in the measured cases; the preview image the writer
-regenerates follows the corrected layout. A same-format conversion stays
+What moves is where a measured stop lands and the advance it synthesizes; the preview image the
+writer regenerates follows the corrected layout. A paragraph the scope excludes keeps the
+line-start origin in the renderer too, so its stop never follows the edge: it sits the stop's own
+distance past the line's start, which a first-line indent or a marker's advance has already moved,
+the frame the cached renderer and the synthesized cache use. A same-format conversion stays
 byte-identical for every fixture, so a file's own HWP5 line cache and inline tab control survive a
 round trip, and every conversion to HWPX is unchanged whatever its input format; the renderer
 writes the corrected advance into the #902 payload only for a paragraph it lays out again, and a

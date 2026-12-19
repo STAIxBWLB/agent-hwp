@@ -89,8 +89,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   measured from the edge, which made a stop inside that inset look already passed, so the default
   interval won. In the same scope, a tab definition with `autoTabLeft` set also stops where a
   hanging indent's body starts, `margin_left - indent` from the edge. Every other case keeps the
-  line start it had before this change: a tab on the second or later line of a wrapped paragraph,
-  a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a right, centre
+  line-start origin: a tab on the second or later line of a wrapped paragraph,
+  a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a stop in a
+  paragraph that carries a list marker (outline, number or bullet), a right, centre
   or decimal stop, and the default interval, which is where every tab under `autoTabRight` already
   lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
   issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
@@ -104,7 +105,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   first line that starts exactly on the edge keeps it. A caption, a
   text box, a header, a footer and a note keep the line-start origin too - the probe measured the
   body and a table cell, and those containers share the cell's layout path without being one - as
-  does a paragraph with a right margin. The synthesized cache takes that split from the list it
+  does a paragraph with a right margin. A list marker is left out whole rather than counted in
+  that inset: the renderer paints it left of the first line and shifts that line by its advance,
+  so the advance lands inside the measured inset while the synthesized advance is stored from the
+  line start, and Hancom's tab position beside a marker is unmeasured. Both renderers place an
+  unmeasured line's stop from that line's own start, so neither a first-line indent nor a marker's
+  advance moves it; the cached renderer already began there, and a paragraph without a line cache
+  now agrees with it instead of measuring from the paragraph's left-margin edge. Over the 75 local
+  documents, 150 same-format and cross-format conversions, that exclusion and that frame change no
+  document's written bytes or rendered line placement (`render --layout-json` on all 75). The
+  synthesized cache takes that split from the list it
   fills, not from the paragraph shape: a table cell's list measures and a caption, text box, other
   generic list, note, header or footer does not, so a conversion stores the advance the renderer
   draws instead of one measured from an edge the renderer never uses there.
