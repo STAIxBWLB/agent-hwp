@@ -351,6 +351,122 @@ fn document(blocks: Vec<Value>) -> Value {
     json!({"version": "1.0", "page": page(), "sections": [{"blocks": blocks}]})
 }
 
+/// The `cold` column definitions a body carries, with the paragraph that holds each one.
+fn column_definitions(doc: &hwp_model::Document) -> Vec<(usize, hwp_model::ColumnDef)> {
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, para)| {
+            para.controls
+                .iter()
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(generic) => generic.column_def.clone(),
+                    _ => None,
+                })
+                .map(|def| (index, def))
+        })
+        .collect()
+}
+
+/// Gives paragraph `index` a column definition, carried by a `cold` extended-control character.
+/// The character is appended, so no stored offset moves; the writers reach the control through it.
+fn push_column_def(doc: &mut hwp_model::Document, index: usize, count: u16, gap: i32) {
+    use hwp_model::{ColumnDef, Control, GenericControl, HwpChar};
+
+    let para = &mut doc.sections[0].paragraphs[index];
+    let control = para.controls.len() as u32;
+    let mut payload = vec![0u8; 12];
+    payload[..4].copy_from_slice(b"dloc");
+    para.chars.push(HwpChar::ExtCtrl {
+        code: 2,
+        ctrl_id: *b"cold",
+        payload,
+        ctrl_index: Some(control),
+    });
+    para.controls.push(Control::Generic(GenericControl {
+        ctrl_id: *b"cold",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: Some(ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap,
+            widths: Vec::new(),
+            divider: None,
+        }),
+        caption: None,
+        hwpx_raw_xml: None,
+        chart: None,
+        container_box: None,
+    }));
+}
+
+/// Gives a composed single-column section the measured mid-page switch (#787): the first paragraph
+/// keeps (or gains) the one-column definition a section opens with, and paragraph `switch` gains a
+/// two-column one, `gap` HWPUNIT between the columns.
+fn add_two_column_switch(doc: &mut hwp_model::Document, switch: usize, gap: i32) {
+    let existing = column_definitions(doc);
+    assert!(
+        existing
+            .iter()
+            .all(|(index, def)| *index == 0 && def.count == 1),
+        "the composed section opens one column: {existing:?}"
+    );
+    if existing.is_empty() {
+        push_column_def(doc, 0, 1, gap);
+    }
+    push_column_def(doc, switch, 2, gap);
+}
+
+/// Puts text before a table-only anchor paragraph's table and none after it: `inline_table_in_text`
+/// declines that mixed shape, so its table reaches the object arm the rule places.
+fn text_before_the_table(doc: &mut hwp_model::Document, anchor: usize) {
+    use hwp_model::HwpChar;
+
+    let para = &mut doc.sections[0].paragraphs[anchor];
+    assert!(
+        matches!(para.chars.as_slice(), [HwpChar::ExtCtrl { .. }]),
+        "the composed anchor holds its table alone"
+    );
+    for run in &mut para.char_shape_runs {
+        run.0 += 1;
+    }
+    para.chars.insert(0, HwpChar::Text('x'));
+}
+
+/// Reads a composed document, applies `mutate`, and writes it back with the synthesised line caches
+/// kept - the saved lines a Hangul save of the same document would carry, which the switched body's
+/// measurement reads.
+fn rewritten(
+    dir: &Path,
+    name: &str,
+    composed: &Path,
+    mutate: impl FnOnce(&mut hwp_model::Document),
+) -> PathBuf {
+    let mut doc = hwpx::read_document(composed).unwrap().document;
+    mutate(&mut doc);
+    let mut store = hwp_render::FontStore::new();
+    let mut warns = hwp_render::RenderIssueAccumulator::new();
+    hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut store, &mut warns);
+    let out = dir.join(name);
+    hwpx::write_document_with(
+        &doc,
+        &out,
+        &hwpx::HwpxWriteOptions {
+            preserve_linesegs: true,
+        },
+    )
+    .unwrap();
+    out
+}
+
 /// Hancom aligns an inline table's grid over the band its anchor leaves, in the body and in a cell
 /// alike: left, justify and distribute at the band's start, centre at half of what is left over,
 /// right at all of it.
@@ -489,4 +605,87 @@ fn unmeasured_cases_keep_the_pen() {
             pen / PT_PER_MM,
         );
     }
+}
+
+/// Asserts that the single 80 mm grid of `doc` keeps the pen the rule never measured it for: the
+/// anchor's own left edge, 20 mm, not the band shift the body cases above assert.
+fn keeps_the_old_pen(dir: &Path, doc: &Path, label: &str, shape: &str) {
+    let rows = layout_rows(dir, doc);
+    let tables = tables_of_width(&rows, GRID_80_MM);
+    assert_eq!(tables.len(), 1, "{label}: one 80 mm grid");
+    let (x0, _) = tables[0];
+    let pen = x0 + STROKE_HALF;
+    let expected = BODY_LEFT_MM * PT_PER_MM;
+    assert!(
+        (pen - expected).abs() < TOLERANCE_PT,
+        "{label}: grid pen at {pen:.3} pt ({:.2} mm), {shape} keeps today's {expected:.3} pt",
+        pen / PT_PER_MM,
+    );
+}
+
+/// A body shape the probe did not measure and this writer cannot compose, so it is built by
+/// rewriting a composed document: a centred paragraph that shares its anchor with text (text
+/// before the table and none after it, which `inline_table_in_text` declines). The table keeps the
+/// placement it had before the rule - a shifted grid would land under the text.
+#[test]
+fn mixed_text_anchor_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "mixed-anchor");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(body_case(&BodyCase {
+            label: "M1 text before its table",
+            align: "center",
+            outer_mm: 0,
+            indent_mm: 0,
+            pen_mm: 20.0,
+        })),
+    );
+    let mixed = rewritten(&dir, "mixed.hwpx", &composed, |doc| {
+        text_before_the_table(doc, 2)
+    });
+    keeps_the_old_pen(
+        &dir,
+        &mixed,
+        "M1 text before its table",
+        "a paragraph sharing its anchor with text",
+    );
+}
+
+/// A body shape the probe did not measure and this writer cannot compose, so it is built by
+/// rewriting a composed document: since #787 lays a switched section out, a column of a switched
+/// two-column body. The band to fill there would be the column, not the body the probes measured,
+/// so the centred table keeps the pen it had before the rule instead of taking the body band and
+/// landing 45 mm past the column's start.
+#[test]
+fn switched_column_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "switched-column");
+    std::fs::create_dir_all(&*dir).unwrap();
+    // 20..100 mm and 110..190 mm: a 10 mm gap between two 80 mm columns, so the second column
+    // opens 90 mm past the first.
+    let composed = compose(
+        &dir,
+        &document(vec![
+            json!({"type": "paragraph", "runs": [{"type": "text", "text": "one column"}]}),
+            json!({"type": "paragraph", "runs": [{"type": "text", "text": "two columns"}]}),
+            json!({
+                "type": "table",
+                "align": "center",
+                "outer_margin_mm": 0,
+                "columns": [{"width_mm": 80.0}],
+                "rows": [{"cells": [{"blocks": [
+                    {"type": "paragraph", "runs": [{"type": "text", "text": "column"}]},
+                ]}]}],
+            }),
+        ]),
+    );
+    let switched = rewritten(&dir, "switched.hwpx", &composed, |doc| {
+        add_two_column_switch(doc, 2, 1000)
+    });
+    keeps_the_old_pen(
+        &dir,
+        &switched,
+        "M2 column of a switched two-column body",
+        "a column of a switched two-column body",
+    );
 }
