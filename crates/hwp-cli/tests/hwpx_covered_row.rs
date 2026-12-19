@@ -1645,19 +1645,6 @@ fn rewrite_package(
     zout.finish().unwrap();
 }
 
-fn mcp_text(response: &Value) -> String {
-    response["result"]["content"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
 /// #904: `hwp_put_file` is a byte copy, not a document writer, so a damaged `.hwpx` upload is
 /// stored; `hwp_validate` then reports it and `hwp_convert` repairs it, in one MCP workspace.
 #[test]
