@@ -380,23 +380,21 @@ fn page_number_tab_counts_text_and_leading_space_but_ignores_trailing_space() {
         page_gap(&mut doc, index, fonts)
     };
     assert_eq!(gap(&mut fonts, "", " "), 17_000, "ignore trailing space");
-    for text in ["X", " "] {
-        let (mut plain, index) = page_line(b"body", 1, 100, &[], text, "");
-        let actual = page_gap(&mut plain, index, &mut fonts);
-        assert!(actual < 18_000);
-        assert_eq!(
-            gap(&mut fonts, text, ""),
-            actual - 1000,
-            "text before the number"
-        );
-        if text == "X" {
-            assert_eq!(
-                gap(&mut fonts, "", text),
-                actual - 1000,
-                "text after the number"
-            );
-        }
-    }
+    let plain = |fonts: &mut FontStore, text: &str| {
+        let (mut doc, index) = page_line(b"body", 1, 100, &[], text, "");
+        page_gap(&mut doc, index, fonts)
+    };
+    let x = plain(&mut fonts, "X");
+    let space = x - plain(&mut fonts, " X");
+    assert!(space > 0);
+    assert_eq!(plain(&mut fonts, "X "), x, "plain trailing space");
+    // The two independently rounded text widths may differ by one HWPUNIT.
+    assert!(
+        gap(&mut fonts, " ", "").abs_diff(17_000 - space) <= 1,
+        "leading space"
+    );
+    assert_eq!(gap(&mut fonts, "X", ""), x - 1000, "text before the number");
+    assert_eq!(gap(&mut fonts, "", "X"), x - 1000, "text after the number");
 }
 
 fn aligned_object(kind: u8, object: Control) {

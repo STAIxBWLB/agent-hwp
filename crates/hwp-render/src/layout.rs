@@ -10378,28 +10378,61 @@ fn shift_wrapped_line(
 }
 
 /// Resolve the pen position relative to the line origin and the stop used to
-/// reach it. Width estimation, placement and HWP5 cache synthesis must agree
-/// on the gap, including the alignment of the text following the tab (#902).
+/// reach it. The preview uses the displayed digits. A native cache can
+/// reserve a fixed field width instead (see cached_tab_advance, #902).
 pub(crate) fn tab_advance(
     tabs: &[TabStop],
     rel: f32,
     following: &[InlineItem],
 ) -> (f32, Option<TabStop>) {
+    cached_tab_advance(tabs, rel, following, 0, 0)
+}
+
+/// Plain DIGIT page numbers are absent from cache shaping. Account for
+/// their measured field widths only in native body/header/footer caches.
+pub(crate) fn cached_tab_advance(
+    tabs: &[TabStop],
+    rel: f32,
+    following: &[InlineItem],
+    page_em_hu: u32,
+    trailing_spaces: usize,
+) -> (f32, Option<TabStop>) {
     let (position, stop) = crate::tab::next_tab_at(tabs, rel, TAB_INTERVAL_PT);
     let Some(stop) = stop else {
         return (position, None);
     };
-    let decimal = (stop.kind == 3)
+    let decimal = (stop.kind == 3 && page_em_hu == 0)
         .then(|| first_run_decimal_offset(following))
         .flatten();
-    let target = crate::tab::tab_segment_offset(
-        stop.kind,
-        stop.pos_pt,
-        tab_segment_width(following),
-        decimal,
-    );
+    let mut width = tab_segment_width(following) + page_em_hu as f32 / 100.0;
+    if trailing_spaces > 0 {
+        width -= trailing_space_width(following, trailing_spaces);
+    }
+    let target = crate::tab::tab_segment_offset(stop.kind, stop.pos_pt, width, decimal);
     // A segment wider than the available gap cannot push the pen backwards.
     (target.max(rel), Some(stop))
+}
+
+/// Count only the terminal ordinary spaces in the source. A page-number
+/// field can follow what looks like a trailing space in the shaped text.
+fn trailing_space_width(following: &[InlineItem], mut left: usize) -> f32 {
+    let end = following
+        .iter()
+        .position(|item| matches!(item, InlineItem::Tab | InlineItem::LineBreak(_)))
+        .unwrap_or(following.len());
+    let mut width = 0.0;
+    for item in following[..end].iter().rev() {
+        let InlineItem::Run(run) = item else { break };
+        let sources = crate::shape::glyph_source_sequences(run);
+        for (glyph, source) in run.glyphs.iter().zip(&sources).rev() {
+            if left == 0 || !crate::shape::source_is_space(run, source) {
+                return width;
+            }
+            width += glyph.x_advance;
+            left = left.saturating_sub(source.len());
+        }
+    }
+    width
 }
 
 /// Natural width of the inline items following a tab, up to but excluding the next

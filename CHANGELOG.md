@@ -70,6 +70,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   can change picture dimensions even inside a table that already fits.
 - HWP files now store tab widths and leaders with the line layout so Hangul
   can display them on first open (#902). Reflow updates the tab with its line.
+  In the body, header and footer, a plain automatic page number after an
+  aligned tab takes one em in the saved file, even on three-digit pages.
+  The preview uses the displayed digits and can place the number differently.
   HWPX imports retain the saved tab values when the layout is kept.
   If the document's fonts are missing when you create a `.hwp` file, text after
   a tab may appear a few millimetres off the stop until Hangul lays out the

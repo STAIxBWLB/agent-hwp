@@ -167,10 +167,26 @@ multiple tabs and wrapped lines were outside the measurement. The same
 layout pass supplies advances for body, cell, caption and text-box caches.
 Widths can differ from Hangul's with different fonts.
 
-For a newly cached line containing a page number, note marker, equation or
-inline table, the renderer records the gap when it places the line. Repeated
-headers and footers share one stored value, taken from the first placement.
-These are renderer rules tested on synthetic documents.
+#### Aligned tabs before a page number (#902)
+
+In the body, header and footer, count each plain DIGIT page-number control
+(`atno`) after an aligned tab as one em of its own character shape. Include
+text and leading spaces in the segment width and omit trailing ordinary
+spaces. Subtract that width from the right or decimal stop, or half of it
+from a center stop. The cached gap runs from the pen to that position.
+
+Three HCR Batang probes saved by the same Hangul build establish this rule
+([measurements and SHA-256 hashes](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857829887)).
+At 10 pt with a stop at 30000 HWPUNIT and a label taking 1408, the saved
+right-tab gap was 27592 on both page 1 and page 100. Two page-number
+controls took 2000 HWPUNIT. At 18 pt the label took 2536 and one control
+took 1800, leaving a gap of 25664. A literal digit uses its glyph advance.
+
+The preview measures the displayed digits, so its alignment can differ.
+The one-em rule has no measurement for decorated or non-DIGIT numbers,
+non-default width or spacing, cells or Windows. Note markers, unsized
+inline equations and eligible inline tables use the renderer's placement
+as a fallback. The checks for those objects use synthetic documents.
 
 **Lesson for layer A: why testing beat static analysis**
 
