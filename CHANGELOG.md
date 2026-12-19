@@ -66,7 +66,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   box or any other carrier than the body and a
   cell, a paragraph right margin, a left margin together with outer margins, a negative paragraph
   left margin, which the paragraph's own text geometry clamps to zero, a paragraph left margin in
-  a table cell, whose probe carried none, a first-line indent,
+  a table cell, whose probe carried none, an outer margin on an inline table inside a cell, whose
+  probe carried none either (the grid still starts one left outer margin past the cell's content
+  edge, as before), a first-line indent,
   a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
   an inline table, where whitespace on either side of the table counts as text, a paragraph
   carrying a picture, an equation, a drawing or a second table beside

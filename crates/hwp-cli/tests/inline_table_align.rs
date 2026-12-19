@@ -320,6 +320,16 @@ fn body_ops() -> Value {
 
 /// The same shape one level down: a 60 mm table in a 170 mm parent cell with a 5 mm padding.
 fn nested_case(label: &str, align: &str) -> Vec<Value> {
+    nested_case_outer(label, align, 0)
+}
+
+/// The same shape with `outer_mm` on the left and right of the inner table.
+fn nested_case_outer(label: &str, align: &str, outer_mm: u32) -> Vec<Value> {
+    let outer = if outer_mm == 0 {
+        json!(0)
+    } else {
+        json!([outer_mm, outer_mm, 0, 0])
+    };
     vec![
         json!({"type": "paragraph", "runs": [{"type": "text", "text": label}]}),
         json!({
@@ -332,7 +342,7 @@ fn nested_case(label: &str, align: &str) -> Vec<Value> {
                 {"type": "paragraph", "runs": [{"type": "text", "text": "parent"}]},
                 {"type": "table",
                  "align": align,
-                 "outer_margin_mm": 0,
+                 "outer_margin_mm": outer,
                  "columns": [{"width_mm": 60.0}],
                  "rows": [{"cells": [{"blocks": [
                      {"type": "paragraph", "runs": [{"type": "text", "text": label}]},
@@ -973,6 +983,32 @@ fn cell_paragraph_margin_keeps_the_pen() {
         "M7 centre in a cell, 5 mm paragraph margin",
         "a cell paragraph carrying its own left margin",
         NESTED_LEFT_MM,
+        NESTED_GRID_MM,
+    );
+}
+
+/// The same unmeasured shape one level down: the inner table carrying outer margins of its own.
+/// No nested probe carried one, so what it does to a cell's band is unmeasured, while the left
+/// one's own measured shift (B18) still applies. The inner 60 mm grid keeps the pen B18 gives it -
+/// the cell's content edge plus that left outer margin - whatever the alignment says.
+#[test]
+fn cell_outer_margin_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "cell-outer");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(nested_case_outer(
+            "M8 centre in a cell, 10 mm outer margins",
+            "center",
+            10,
+        )),
+    );
+    keeps_the_pen_at(
+        &dir,
+        &composed,
+        "M8 centre in a cell, 10 mm outer margins",
+        "a cell's inner table carrying outer margins",
+        NESTED_LEFT_MM + 10.0,
         NESTED_GRID_MM,
     );
 }

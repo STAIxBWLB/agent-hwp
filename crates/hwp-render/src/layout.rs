@@ -4249,6 +4249,8 @@ enum BandCarrier {
 /// band terms unmeasured in one paragraph), a negative left margin (the paragraph's own text
 /// geometry clamps it to zero, so what it does to the band is unmeasured), a left margin in a cell
 /// (the cell probes carried none of their own, and body readings do not establish a nested rule),
+/// an outer margin on a table inside a cell (the nested probes carried none either, and the left
+/// one's measured shift is added by `margin_dx` whatever this returns),
 /// a first-line indent, a grid as wide as the band, and "divide" alignment.
 fn inline_table_band_shift(
     doc: &Document,
@@ -4310,7 +4312,10 @@ fn inline_table_band_shift(
     let unmeasured_left = left < 0.0
         || (left != 0.0
             && (outer_left != 0.0 || outer_right != 0.0 || carrier == BandCarrier::Cell));
-    if right != 0.0 || shape.indent != 0 || unmeasured_left {
+    // The nested probes carried no outer margin on the inner table, so what one does to a cell's
+    // band is unmeasured; the left one's measured shift is already in `margin_dx`.
+    let cell_outer = carrier == BandCarrier::Cell && (outer_left != 0.0 || outer_right != 0.0);
+    if right != 0.0 || shape.indent != 0 || unmeasured_left || cell_outer {
         return 0.0;
     }
     let band = avail_width - left - right - outer_left - outer_right;
