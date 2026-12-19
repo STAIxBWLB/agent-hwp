@@ -448,6 +448,30 @@ fn saved_hard_breaks_do_not_push_task_text_into_the_following_row() {
     );
 }
 
+// Hancom Office 12.30 renders the strip and final grid at 182.2 and 208.3 pt.
+// The explicit break in each metric cell makes the grid taller than its object.
+#[test]
+fn grown_inline_table_keeps_the_host_spacing_in_hwpx() {
+    let dir = workspace("table-spans");
+    let spec = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/table-spans.json"
+    ))
+    .unwrap();
+    compose(&dir, &spec, "spans.hwpx");
+    let page = layout(&dir, "spans.hwpx");
+    let top = |id| {
+        let tables = rows(&page, "table", id);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].0, 1);
+        tables[0].1["box"]["y0"].as_f64().unwrap()
+    };
+    let (strip, grid) = (top("0.3.0"), top("0.4.0"));
+    assert!(
+        (strip - 182.2).abs() <= 1.0 && (grid - 208.3).abs() <= 1.0,
+        "expected strip at 182.2 pt and grid at 208.3 pt within 1 pt, got {strip:.2} and {grid:.2}"
+    );
+}
+
 #[test]
 fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
     let dir = workspace("minutes");
