@@ -111,6 +111,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses. A table whose own width fits the column, the tables nested in it and the template's own
   tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
+- When ahwp writes a new line layout to `.hwp`, Hangul now shows first-line
+  and hanging indents on the intended lines (#910). The paragraph's left
+  margin and line width stay the same.
 - HWP files now store tab widths and leaders with the line layout so Hangul
   can display them on first open (#902). Reflow updates the tab with its line.
   In the body, header and footer, a plain automatic page number after an

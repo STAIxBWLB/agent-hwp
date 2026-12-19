@@ -1768,15 +1768,16 @@ fn compute_linesegs_from_items(
         place(&mut segs, v_pos, start);
     }
 
-    // Encode the paragraph's left margin in col_start (HWPUNIT). Genuine line_seg horzpos
-    // stores only this margin, not first-line/hanging indent; measured hanging-indent paragraphs
-    // also have horzpos = margin_left. The renderer applies indent within the line box via
-    // layout::line_indents. IR margins use twice HWPUNIT, so divide by two. With zero left margin,
-    // col_start stays zero and retains the previous bytes.
-    let ps = doc.header.para_shapes.get(para.para_shape.0 as usize);
+    // Hangul marks indented lines with bit 20 without moving or narrowing their
+    // line box (rule B13 and #910). The first line is relative to the paragraph,
+    // even if a page break resets v_pos. Shape margins use twice HWPUNIT.
     let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
-    for seg in segs.iter_mut() {
+    let indent = ps.map_or(0, |p| p.indent);
+    for (i, seg) in segs.iter_mut().enumerate() {
         seg.col_start = ml_hu;
+        if (i == 0 && indent > 0) || (i > 0 && indent < 0) {
+            seg.flags |= 0x0010_0000;
+        }
     }
     (segs, controls)
 }
