@@ -524,37 +524,52 @@ fn run_level_width_and_spacing_get_their_own_shape() {
         )],
     );
 
-    let doc = compose(&dir, &spec, "runs.hwpx");
-    let (style_char, _) = style_ids(&doc, "Title");
-    let para = text_paragraph(&doc);
-    let runs = para["char_shape_runs"].as_array().unwrap();
-    assert_eq!(
-        runs.len(),
-        4,
-        "each run format change must open its own span: {runs:?}"
-    );
-    let shape_at = |index: usize| runs[index][1].as_u64().unwrap();
-    let offsets: Vec<u64> = runs.iter().map(|run| run[0].as_u64().unwrap()).collect();
-    assert_eq!(offsets[1], 3, "{offsets:?}");
-    assert_eq!(shape_at(0), style_char);
-    assert_ne!(shape_at(1), style_char);
-    assert_ne!(shape_at(2), style_char);
-    assert_ne!(shape_at(2), shape_at(1));
-    assert_eq!(shape_at(3), style_char);
-    assert_eq!(
-        char_shape(&doc, shape_at(1))["ratios"],
-        json!([150, 150, 150, 150, 150, 150, 150])
-    );
-    assert_eq!(
-        char_shape(&doc, shape_at(1))["spacings"],
-        json!([10, 10, 10, 10, 10, 10, 10])
-    );
-    assert_eq!(char_shape(&doc, shape_at(2))["ratios"], json!(WIDTH_100));
-    assert_eq!(char_shape(&doc, shape_at(2))["spacings"], json!(SPACING_0));
-    assert_eq!(
-        char_shape(&doc, style_char)["ratios"],
-        json!([90, 90, 90, 90, 90, 90, 90])
-    );
+    for file in ["runs.hwpx", "runs.hwp"] {
+        let doc = compose(&dir, &spec, file);
+        let (style_char, _) = style_ids(&doc, "Title");
+        let para = text_paragraph(&doc);
+        let runs = para["char_shape_runs"].as_array().unwrap();
+        assert_eq!(
+            runs.len(),
+            4,
+            "{file}: each run format change must open its own span: {runs:?}"
+        );
+        let shape_at = |index: usize| runs[index][1].as_u64().unwrap();
+        let offsets: Vec<u64> = runs.iter().map(|run| run[0].as_u64().unwrap()).collect();
+        assert_eq!(offsets, [0, 3, 9, 15], "{file}");
+        assert_eq!(shape_at(0), style_char);
+        assert_ne!(shape_at(1), style_char);
+        assert_ne!(shape_at(2), style_char);
+        assert_ne!(shape_at(2), shape_at(1));
+        assert_eq!(shape_at(3), style_char);
+        assert_eq!(
+            char_shape(&doc, shape_at(1))["ratios"],
+            json!([150, 150, 150, 150, 150, 150, 150])
+        );
+        assert_eq!(
+            char_shape(&doc, shape_at(1))["spacings"],
+            json!([10, 10, 10, 10, 10, 10, 10])
+        );
+        assert_eq!(
+            char_shape(&doc, shape_at(2))["ratios"],
+            json!(WIDTH_100),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, shape_at(2))["spacings"],
+            json!(SPACING_0),
+            "{file}"
+        );
+        assert_eq!(
+            char_shape(&doc, style_char)["ratios"],
+            json!([90, 90, 90, 90, 90, 90, 90])
+        );
+        assert_eq!(
+            char_shape(&doc, style_char)["spacings"],
+            json!([-5, -5, -5, -5, -5, -5, -5]),
+            "{file}"
+        );
+    }
 }
 
 #[test]
@@ -1427,8 +1442,20 @@ fn example_reference_starts_at_the_text_edge_and_hangs_eight_mm() {
     // Isolate the example paragraph from the title and the two budget rows.
     let mut reference = spec.clone();
     reference["sections"][0]["blocks"] = json!([spec["sections"][0]["blocks"][1]]);
+    // Keep the example text and its natural wraps. A final explicit break gives
+    // even a font that fits the whole text on one line a continuation to check.
+    let runs = reference["sections"][0]["blocks"][0]["runs"]
+        .as_array_mut()
+        .unwrap();
+    runs.push(json!({"type": "line_break"}));
+    runs.push(text("X"));
     let drawn = lines(&render(&dir, &reference, "reference.hwpx"));
-    assert!(drawn.len() >= 2, "the reference must wrap");
+    let marker = drawn.last().expect("missing reference paragraph").run("X");
+    assert!(
+        (marker.left - mm_to_pt(28.0)).abs() < 0.1,
+        "the continuation after the explicit break starts at {} pt, expected 28 mm",
+        marker.left
+    );
     for (i, line) in drawn.iter().enumerate() {
         let expected = mm_to_pt(if i == 0 { 20.0 } else { 28.0 });
         assert!(
