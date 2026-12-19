@@ -197,44 +197,22 @@ fn insert_blocks_unknown_style_carries_the_name() {
     assert_eq!(refusal["values"]["missing_style"], "refuse");
 }
 
-/// The issue's ambiguity case: a style named `a; layout_overflow at $.z: b` with an invalid
-/// definition reads as a layout overflow in the joined prose. Its code is the real one and its
-/// path keeps the name as one segment.
+/// An injected definition name can look like a second issue in joined prose.
+/// Only a bullet list requires a start of one, so the schema accepts this
+/// operation and the semantic validator has to classify the actual issue.
 #[test]
 fn injected_style_name_is_classified_by_its_real_code() {
     let fixture = Fixture::new("injected");
-    let ops = insert(
+    let mut ops = insert(
         "after",
         "create",
-        json!({INJECTED: {"font_size_pt": 1001}}),
+        json!({INJECTED: {"font_size_pt": 10}}),
         paragraph(INJECTED),
     );
-    // The edit-ops schema rejects 1001 before it can construct an operation.
-    // Check the CLI refusal and non-publication, then exercise the classifier
-    // with the same definition so the injected name reaches its path builder.
-    let report = fixture.refused_ops("injected", ops.clone());
-    assert_eq!(report["refusal"]["code"], "unclassified", "{report}");
-    assert_eq!(report["ops"], json!([]));
-    let mut request = ops[0].clone();
-    let fields = request.as_object_mut().unwrap();
-    fields.remove("op");
-    fields.remove("address");
-    let mut doc = hwpx::read_document(&fixture.base).unwrap().document;
-    let failure = hwp_cli::insert_blocks::apply_classified(
-        &mut doc,
-        &hwp_convert::SegmentPath {
-            section: 0,
-            indices: vec![0],
-        },
-        &serde_json::from_value(request).unwrap(),
-        false,
-        &hwp_cli::insert_blocks::AssetContext {
-            base_dir: None,
-            roots: &[],
-        },
-    )
-    .expect_err("the style validator must refuse the out-of-range size");
-    let refusal = serde_json::to_value(failure).unwrap();
+    ops[0]["lists"] = json!({INJECTED: {"kind":"bullet","levels":[{"marker":"-","start":2}]}});
+    ops[0]["blocks"][0]["list"] = json!({"name":INJECTED,"level":0});
+    let report = fixture.refused_ops("injected", ops);
+    let refusal = &report["ops"][0]["refusal"];
     assert_eq!(
         refusal["code"], "insert_blocks.invalid_definition",
         "{report}"
@@ -244,7 +222,7 @@ fn injected_style_name_is_classified_by_its_real_code() {
     assert_eq!(issues[0]["code"], "invalid_value");
     assert_eq!(
         issues[0]["path"],
-        json!(["$", "styles", INJECTED, "font_size_pt"])
+        json!(["$", "lists", INJECTED, "levels", 0, "start"])
     );
 }
 
