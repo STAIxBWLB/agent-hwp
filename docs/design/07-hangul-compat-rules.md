@@ -297,7 +297,14 @@ byte-identical for every fixture, so a file's own HWP5 line cache and inline tab
 round trip, and every conversion to HWPX is unchanged whatever its input format; the renderer
 writes the corrected advance into the #902 payload only for a paragraph it lays out again, and a
 cached line reads its inset from the stored `col_start` plus the line's indent, so Hangul's own
-cache (with `col_start` at the left margin) needs no conversion. A base-versus-head sweep over
+cache (with `col_start` at the left margin) needs no conversion. The one path that lays cached cell
+lines out again, `reflow_equation_cell_lines` for a cell paragraph whose stored line overflows and
+carries an inline equation, hands that same edge to its wrap as the tab frame's origin when the
+paragraph is measured, through the one `column_edge_paragraph` decision the cached draw and the
+overflow measurement read, so the break it picks is the break the draw of those lines takes. It
+read the line start before, so a 200 pt LEFT stop under a 40 pt margin sat 240 pt from the line
+start instead of 160 pt and the line broke early.
+A base-versus-head sweep over
 `fixtures/{hwp5,hwpx,samples}`, same-format and cross-format, differs in two `hwpx` to `hwp5`
 conversions only: this probe's, where Section0 changes in five `PARA_TEXT` payloads - each tab
 control's advance, the four explicit stops smaller by that paragraph's own first-line inset and
