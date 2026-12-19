@@ -648,8 +648,7 @@ fn overflowing_equation_reflow_keeps_tab_gaps_in_source_order() {
     }
 }
 
-#[test]
-fn next_tab_uses_the_pen_after_a_left_tab_and_unsized_equation() {
+fn left_tab_equation_and_right_tab() -> Document {
     let mut doc = body(0);
     // Only the second stop draws a leader. Its left end includes the
     // equation and the intervening text, neither of which ends at a stop.
@@ -672,8 +671,14 @@ fn next_tab_uses_the_pen_after_a_left_tab_and_unsized_equation() {
     let ch = anchor(para, 11, Control::Generic(equation));
     let first = para.chars.iter().position(|c| *c == tab()).unwrap();
     para.chars.insert(first + 1, ch);
-    para.chars.extend([tab(), HwpChar::Text('B')]);
+    para.chars.push(tab());
+    doc
+}
 
+#[test]
+fn next_tab_uses_the_pen_after_a_left_tab_and_unsized_equation() {
+    let mut doc = left_tab_equation_and_right_tab();
+    doc.sections[0].paragraphs[0].chars.push(HwpChar::Text('B'));
     let mut fonts = FontStore::new();
     lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
     let para = &doc.sections[0].paragraphs[0];
@@ -683,5 +688,37 @@ fn next_tab_uses_the_pen_after_a_left_tab_and_unsized_equation() {
     assert!(
         stored.abs_diff(drawn) <= 1,
         "tab after equation: stored {stored}, drawn {drawn}"
+    );
+}
+
+#[test]
+fn next_tab_after_equation_reserves_one_em_for_a_plain_page_number() {
+    let mut empty = left_tab_equation_and_right_tab();
+    let mut numbered = empty.clone();
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut empty, &mut fonts, &mut RenderIssueAccumulator::new());
+    let gap = (leader_width(&empty, &mut fonts) * 100.0).round() as u32;
+
+    // Keep the actual starting pen but reserve one em, even on page 100.
+    numbered.header.properties.start_numbers[0] = 100;
+    let em = numbered.header.char_shapes[0].base_size as u32;
+    let para = &mut numbered.sections[0].paragraphs[0];
+    para.char_shape_runs
+        .push((para.wchar_len(), hwp_model::CharShapeId(0)));
+    let number = anchor(para, 18, Control::Generic(generic(*b"atno")));
+    para.chars.push(number);
+    lineseg::synthesize_linesegs(
+        &mut numbered,
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    let stored = u32::from_le_bytes(
+        payloads(&numbered.sections[0].paragraphs[0])[1][..4]
+            .try_into()
+            .unwrap(),
+    );
+    assert!(
+        (stored + em).abs_diff(gap) <= 1,
+        "numbered tab after equation: stored {stored}, em {em}, empty gap {gap}"
     );
 }
