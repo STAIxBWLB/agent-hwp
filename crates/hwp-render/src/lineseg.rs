@@ -1377,14 +1377,29 @@ struct TabSegment {
     start: u32,
     extra_hu: u32,
     trailing_spaces: usize,
-    // A measured field does not account for another, unmeasured object
-    // in the same segment, or for a segment cut by automatic wrapping.
-    needs_placement: bool,
+    dynamic_pen: bool,
+    placement: TabPlacement,
+}
+
+#[derive(Clone, Copy, Default)]
+enum TabPlacement {
+    #[default]
+    Cached,
+    // Use the drawn gap for an unmeasured or wrapped segment and for
+    // ordinary text starting at a pen that depends on placement.
+    Drawn,
+    // Only the starting pen depends on placement. Retain the native
+    // segment width, e.g. one em for a plain page number.
+    FromPen {
+        width: f32,
+        decimal: Option<f32>,
+    },
 }
 
 /// Track real trailing spaces separately from a space before a control.
 /// Plain cache shaping can join the surrounding text into one run.
-/// Unmeasured controls still use placement.
+/// An unmeasured control affects both its own alignment and the pen
+/// entering the next tab. A hard break starts a fresh line.
 fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSegment> {
     let mut fields = Vec::new();
     let mut current: Option<&mut TabSegment> = None;
@@ -1398,7 +1413,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
             } => {
                 fields.push(TabSegment {
                     start: pos,
-                    needs_placement: std::mem::take(&mut dynamic_pen),
+                    dynamic_pen: std::mem::take(&mut dynamic_pen),
                     ..Default::default()
                 });
                 current = fields.last_mut();
@@ -1435,11 +1450,9 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                     segment.trailing_spaces = 0;
                     segment.extra_hu = segment.extra_hu.saturating_add(width);
                 } else if matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  ") {
+                    dynamic_pen = true;
                     if let Some(segment) = &mut current {
-                        segment.needs_placement = true;
-                    } else {
-                        // Before the first tab, the control affects its starting pen.
-                        dynamic_pen = true;
+                        segment.placement = TabPlacement::Drawn;
                     }
                 }
             }
@@ -1513,7 +1526,10 @@ fn synthesize_paragraph(
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
-        if fields.iter().any(|f| f.needs_placement) {
+        if fields
+            .iter()
+            .any(|f| !matches!(f.placement, TabPlacement::Cached))
+        {
             warnings
                 .tab_placements
                 .get_or_insert_with(Default::default)
@@ -1524,7 +1540,7 @@ fn synthesize_paragraph(
                         .into_iter()
                         .map(|f| CapturedTab {
                             start: f.start,
-                            needs_placement: f.needs_placement,
+                            placement: f.placement,
                             replacement: None,
                         })
                         .collect(),
@@ -1550,11 +1566,11 @@ fn tab_controls_mut(para: &mut Paragraph) -> impl Iterator<Item = &mut HwpChar> 
     })
 }
 
-/// The first drawing of each source tab supplies its gap when placement
-/// is required. A cached line, a projected cell line and a whole-paragraph
-/// equation reflow can have different boundaries, but all visit the tabs in
-/// source order. The paragraph vectors do not move during this pass. Their
-/// addresses are keys only, never dereferenced or retained after write-back.
+/// The first drawing of each affected source tab supplies the gap or the
+/// starting pen for native alignment. A cached line, a projected cell line
+/// and a paragraph reflowed around an equation can have different boundaries,
+/// but all visit the tabs in source order. Paragraph vectors stay in place.
+/// Their addresses are keys only, never dereferenced or kept after write-back.
 #[derive(Default)]
 pub(crate) struct TabPlacements {
     paragraphs: std::collections::HashMap<usize, Vec<CapturedTab>>,
@@ -1563,7 +1579,7 @@ pub(crate) struct TabPlacements {
 
 struct CapturedTab {
     start: u32,
-    needs_placement: bool,
+    placement: TabPlacement,
     replacement: Option<HwpChar>,
 }
 
@@ -1581,14 +1597,21 @@ impl TabPlacements {
         self.active = None;
     }
 
-    pub(crate) fn placed(&mut self, gap: f32, stop: Option<crate::tab::TabStop>) {
+    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<crate::tab::TabStop>) {
         if let Some((key, next)) = &mut self.active {
             let tabs = self.paragraphs.get_mut(key).expect("registered paragraph");
             if let Some(tab) = tabs.get_mut(*next)
-                && tab.needs_placement
                 && tab.replacement.is_none()
             {
-                tab.replacement = Some(tab_control(gap, stop));
+                tab.replacement = match (tab.placement, stop) {
+                    (TabPlacement::Cached, _) => None,
+                    (TabPlacement::FromPen { width, decimal }, Some(s)) => {
+                        let target =
+                            crate::tab::tab_segment_offset(s.kind, s.pos_pt, width, decimal);
+                        Some(tab_control((target - pen).max(0.0), stop))
+                    }
+                    _ => Some(tab_control(gap, stop)),
+                };
             }
             *next += 1;
         }
@@ -1797,7 +1820,7 @@ fn synthesized_line_starts(
                         // The provisional gap looked ahead to the end of the
                         // segment. Placement sees only this saved line.
                         if let Some(segment) = aligned_tab.take().and_then(|i| fields.get_mut(i)) {
-                            segment.needs_placement = true;
+                            segment.placement = TabPlacement::Drawn;
                         }
                         starts.push(run.start_wchar.saturating_add(wchar_offset));
                         acc = 0.0;
@@ -1812,14 +1835,24 @@ fn synthesized_line_starts(
                 // Saved line-cache synthesis uses shape_range, which excludes render-only boxes.
             }
             InlineItem::Tab => {
-                let field = fields.get(controls.len()).copied().unwrap_or_default();
-                let (target, stop) = cached_tab_advance(
-                    tabs,
-                    acc,
-                    &items[item_index + 1..],
-                    field.extra_hu,
-                    field.trailing_spaces,
-                );
+                let mut empty = TabSegment::default();
+                let field = fields.get_mut(controls.len()).unwrap_or(&mut empty);
+                let following = &items[item_index + 1..];
+                if field.dynamic_pen && matches!(field.placement, TabPlacement::Cached) {
+                    field.placement = if field.extra_hu == 0 && field.trailing_spaces == 0 {
+                        TabPlacement::Drawn
+                    } else {
+                        let (width, decimal) = crate::layout::tab_segment_metrics(
+                            following,
+                            field.extra_hu,
+                            field.trailing_spaces,
+                            true,
+                        );
+                        TabPlacement::FromPen { width, decimal }
+                    };
+                }
+                let (target, stop) =
+                    cached_tab_advance(tabs, acc, following, field.extra_hu, field.trailing_spaces);
                 aligned_tab = stop
                     .is_some_and(|s| matches!(s.kind, 1..=3))
                     .then_some(controls.len());

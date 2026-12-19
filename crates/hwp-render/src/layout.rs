@@ -10284,7 +10284,7 @@ fn place_wrapped(
                 let (target, stop) = tab_advance(tabs, x - x0, &items[idx + 1..]);
                 let next_x = (x0 + target).max(x);
                 if let Some(capture) = &mut warnings.tab_placements {
-                    capture.placed(next_x - x, stop);
+                    capture.placed(x - x0, next_x - x, stop);
                 }
                 // Draw the leader up to the start of the aligned segment.
                 // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
@@ -10444,17 +10444,30 @@ pub(crate) fn cached_tab_advance(
     let Some(stop) = stop else {
         return (position, None);
     };
+    let (width, decimal) =
+        tab_segment_metrics(following, extra_hu, trailing_spaces, stop.kind == 3);
+    let target = crate::tab::tab_segment_offset(stop.kind, stop.pos_pt, width, decimal);
+    // A segment wider than the available gap cannot push the pen backwards.
+    (target.max(rel), Some(stop))
+}
+
+/// A pen advanced by an unmeasured object can reach a different stop at
+/// placement. Keep the segment metrics independent of the provisional stop.
+pub(crate) fn tab_segment_metrics(
+    following: &[InlineItem],
+    extra_hu: u32,
+    trailing_spaces: usize,
+    need_decimal: bool,
+) -> (f32, Option<f32>) {
     // A field after the leading decimal does not move the separator.
-    let decimal = (stop.kind == 3)
+    let decimal = need_decimal
         .then(|| first_run_decimal_offset(following))
         .flatten();
     let mut width = tab_segment_width(following) + extra_hu as f32 / 100.0;
     if trailing_spaces > 0 {
         width -= trailing_space_width(following, trailing_spaces);
     }
-    let target = crate::tab::tab_segment_offset(stop.kind, stop.pos_pt, width, decimal);
-    // A segment wider than the available gap cannot push the pen backwards.
-    (target.max(rel), Some(stop))
+    (width, decimal)
 }
 
 /// Count only the terminal ordinary spaces in the source. A page-number
