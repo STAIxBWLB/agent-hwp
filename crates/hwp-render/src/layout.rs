@@ -10018,6 +10018,121 @@ mod cached_equation_flow_tests {
         );
     }
 
+    // A 40 pt inline grid on a 100 pt line. The isolated font makes the
+    // test independent of the machine's fonts and language settings.
+    fn keep_with_grid(space_after: i32, flags: u32, letters: usize, at: usize) -> Document {
+        let mut doc = keep_boundary(10000, space_after, flags, letters);
+        let mut table = hwp_convert::from_markdown("| A |\n|---|\n| A |\n")
+            .sections
+            .remove(0)
+            .paragraphs
+            .into_iter()
+            .flat_map(|p| p.controls)
+            .find_map(|c| match c {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        table.rows = 1;
+        table.row_cell_counts = vec![1];
+        table.cells.truncate(1);
+        table.cells[0].width = HwpUnit(4000);
+        table.cells[0].height = HwpUnit(2000);
+        table.cells[0].paragraphs.clear();
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            ..Default::default()
+        });
+        let host = &mut doc.sections[0].paragraphs[1];
+        host.controls.push(Control::Table(table));
+        host.chars.insert(
+            at,
+            HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"tbl ",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            },
+        );
+        doc
+    }
+
+    #[test]
+    fn keep_table_caption_wraps_at_the_available_width() {
+        // The caption needs one line across the body, two across the grid.
+        // With 64 pt left, only the actual single-line caption lets the
+        // grid and the paragraph it binds stay on this page.
+        let mut doc = keep_with_grid(10, 1 << 17, 0, 0);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[1].controls[0] else {
+            unreachable!()
+        };
+        table.caption = Some(Caption {
+            side: CaptionSide::Top,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: vec![HwpChar::Text('A'); 12],
+                ..Default::default()
+            }],
+        });
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (_, map) =
+            layout_document_with_segments(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let pages: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|r| r.kind == "table" || (r.kind == "para" && r.id.ends_with(".0.2")))
+            .map(|r| r.page + 1)
+            .collect();
+        assert_eq!(
+            pages,
+            [1, 1],
+            "a narrow grid must not narrow its top caption"
+        );
+    }
+
+    #[test]
+    fn keep_table_mixed_inline_wraps_the_text_and_grid_together() {
+        // Text and grid each fit one line. Together they wrap, leaving
+        // too little of the 28 pt remainder for the second line.
+        let mut doc = keep_with_grid(46, 1 << 18, 12, 6);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the entire mixed line must move with its continuation"
+        );
+        let mut short = keep_with_grid(46, 1 << 18, 4, 2);
+        assert_eq!(
+            kept_position(&mut short).0,
+            0,
+            "a grid sharing one line must be counted only once"
+        );
+    }
+
+    #[test]
+    fn keep_table_block_fallback_reserves_the_host_text() {
+        // Without trailing text the table is drawn at the paragraph top.
+        // The text extends below it, so keeping only the grid is insufficient.
+        let mut doc = keep_with_grid(46, 1 << 18, 25, 25);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the two lines of host text must move together"
+        );
+        let mut short = keep_with_grid(46, 1 << 18, 4, 4);
+        assert_eq!(
+            kept_position(&mut short).0,
+            0,
+            "the block and text start at the same height"
+        );
+    }
+
     #[test]
     fn keep_lookahead_includes_equation_row_growth() {
         // Leave 60 pt for a heading and two short rows. The matrix makes
