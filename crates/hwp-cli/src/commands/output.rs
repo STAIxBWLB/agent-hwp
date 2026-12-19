@@ -65,6 +65,27 @@ pub(crate) fn write_validated<T>(
     Ok(value)
 }
 
+/// [`write_validated`] for a byte copy that is not a document writer (MCP `hwp_put_file` storing an
+/// upload). The covered-row output guard is off: a damaged `.hwpx` upload must stay reachable for
+/// `hwp_validate`, which reports it, and `hwp_convert`, which repairs it (#904).
+pub(crate) fn write_byte_copy<T>(
+    destination: &Path,
+    writer: impl FnOnce(&Path) -> anyhow::Result<T>,
+    verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
+) -> anyhow::Result<T> {
+    let mut staged = StagedOutput::new(destination, None)?;
+    staged.covered_rows_checked.set(true);
+    let value = writer(staged.path())?;
+    staged.sync_file().map_err(PathOutputFailure)?;
+    verifier(staged.path(), &value)
+        .with_context(|| format!("출력 검증 실패 (대상: {})", destination.display()))?;
+    staged.sync_file().map_err(PathOutputFailure)?;
+    if let Some(warning) = staged.publish().map_err(PathOutputFailure)? {
+        eprintln!("경고: {warning}");
+    }
+    Ok(value)
+}
+
 /// Run the same private sibling staging and verification path as
 /// [`write_validated`] but discard the verified stage instead of publishing it.
 /// Used by dry-run commands that must prove the real writer/package path.
@@ -743,6 +764,180 @@ struct StagedOutput {
     staged: PathBuf,
     snapshot: DestinationSnapshot,
     preserve_workspace: bool,
+    /// #877: set once the staged `.hwpx` passed [`refuse_covered_rows`].
+    covered_rows_checked: std::cell::Cell<bool>,
+}
+
+pub(crate) fn is_hwpx_destination(destination: &Path) -> bool {
+    destination
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"))
+}
+
+/// #877: reads the document at `input` for the covered-row guard. The format is detected from the
+/// bytes, not the suffix. `None` when the input is not an HWP or HWPX document or cannot be read
+/// with default options (the command's own reader reports that, and an encrypted input is unlocked
+/// and checked by the command).
+pub(crate) fn read_guard_input(input: &Path) -> Option<hwp_model::Document> {
+    Some(match crate::format::detect(input).ok()? {
+        crate::format::FileFormat::Hwpx => hwpx::read_structure(input).ok()?.document,
+        crate::format::FileFormat::Hwp5 => hwp5::read_document(input).ok()?.document,
+    })
+}
+
+/// The tables of `doc` that `ahwp convert` would change (a row in which no cell starts,
+/// `covered_rows::projects`, outside captured XML), as content-free locations; `None` when there
+/// is none.
+pub(crate) fn covered_row_document_locations(
+    doc: &hwp_model::Document,
+) -> Option<Vec<super::validate::CoveredRowTable>> {
+    let tables: Vec<_> = super::validate::covered_row_locations(doc)
+        .into_iter()
+        .filter(|table| table.convertible)
+        .collect();
+    (!tables.is_empty()).then_some(tables)
+}
+
+/// The refusal for `doc`, or `None` when it holds no table the guard acts on. When `convert`
+/// refuses the document for a formula field in such a table (`hwpx::check_covered_row_formulas`),
+/// the repair named is the `.hwp` route instead of `convert`.
+fn covered_row_refusal(
+    doc: &hwp_model::Document,
+    source: Option<&str>,
+) -> Option<CoveredRowRefusal> {
+    let tables = covered_row_document_locations(doc)?;
+    let tables: Vec<String> = tables
+        .iter()
+        .map(|table| match source {
+            Some(source) => format!("{source}: {}", table.korean()),
+            None => table.korean(),
+        })
+        .collect();
+    let formula = hwpx::check_covered_row_formulas(doc).is_err();
+    Some(CoveredRowRefusal(covered_row_input_message(
+        &tables, formula,
+    )))
+}
+
+/// #877 preflight: refuses, before the command resolves any address, writes any report or ledger
+/// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
+/// `ahwp convert` repairs. `source` names the input when a command has several (merge).
+/// Every command that writes `.hwpx` from an existing document calls it once, right after loading
+/// its input, with the format its writer actually uses (not the output suffix).
+pub(crate) fn refuse_covered_row_document(
+    doc: &hwp_model::Document,
+    writes_hwpx: bool,
+    source: Option<&str>,
+) -> anyhow::Result<()> {
+    if !writes_hwpx {
+        return Ok(());
+    }
+    covered_row_refusal(doc, source).map_or(Ok(()), |refusal| Err(refusal.into()))
+}
+
+/// [`refuse_covered_row_document`] for a command that has not loaded its input yet.
+pub(crate) fn refuse_covered_row_path(input: &Path, writes_hwpx: bool) -> anyhow::Result<()> {
+    if !writes_hwpx {
+        return Ok(());
+    }
+    read_guard_input(input)
+        .and_then(|doc| covered_row_refusal(&doc, None))
+        .map_or(Ok(()), |refusal| Err(refusal.into()))
+}
+
+/// #877: a covered-row refusal. Its text holds only table locations and the repair, never document
+/// content, so commands that hide error details (redact) can show it as is.
+#[derive(Debug)]
+pub(crate) struct CoveredRowRefusal(pub(crate) String);
+
+impl std::fmt::Display for CoveredRowRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CoveredRowRefusal {}
+
+/// Appends an operation-specific retry note to a [`CoveredRowRefusal`]; other errors pass as is.
+pub(crate) fn with_covered_row_hint(error: anyhow::Error, hint: &str) -> anyhow::Error {
+    match error.downcast::<CoveredRowRefusal>() {
+        Ok(refusal) => CoveredRowRefusal(format!("{} {hint}", refusal.0)).into(),
+        Err(error) => error,
+    }
+}
+
+/// #904: adds password guidance to a [`CoveredRowRefusal`] for an encrypted `input` (`split` and
+/// `merge`, the guarded commands that unlock one): the repair command needs the password too (`--password-stdin`, or the per-call `password` over MCP), and
+/// the repaired copy it writes is not encrypted. Other errors and unencrypted inputs pass as is.
+pub(crate) fn with_password_hint(error: anyhow::Error, input: &Path) -> anyhow::Error {
+    if !error.is::<CoveredRowRefusal>() {
+        return error;
+    }
+    let encrypted = crate::format::detect(input)
+        .ok()
+        .and_then(|format| super::protection::read(input, format).ok())
+        .is_some_and(|verdict| verdict.reasons.contains(&"encrypted"));
+    if !encrypted {
+        return error;
+    }
+    // A formula table makes `convert` to `.hwpx` refuse, so the password goes with the `.hwp`
+    // copy that route starts from; otherwise with the direct `.hwpx` repair.
+    let formula = error
+        .downcast_ref::<CoveredRowRefusal>()
+        .is_some_and(|refusal| refusal.0.contains(hwpx::write::covered_rows::FORMULA_ROUTE));
+    let hint = if formula {
+        "입력이 암호로 보호돼 있으므로 .hwp 사본을 만들 때 암호를 넘기세요: CLI는 `ahwp convert <입력> -o <사본>.hwp --password-stdin`, \
+         MCP는 hwp_convert 호출의 password 인자. 그 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
+    } else {
+        "입력이 암호로 보호돼 있으므로 고칠 때도 암호를 넘기세요: CLI는 `ahwp convert <입력> -o repaired.hwpx --password-stdin`, \
+         MCP는 hwp_convert 호출의 password 인자. 고친 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
+    };
+    with_covered_row_hint(error, hint)
+}
+
+/// The refusal for an input that holds such a table: the tables and the repair, `convert` or, when
+/// `convert` refuses the document for a formula field, the `.hwp` route.
+pub(crate) fn covered_row_input_message(tables: &[String], formula: bool) -> String {
+    if formula {
+        return format!(
+            "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
+            tables.join("; "),
+            hwpx::write::covered_rows::FORMULA_ROUTE
+        );
+    }
+    format!(
+        "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. \
+         먼저 `ahwp convert <입력> -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
+         (.hwp 출력은 이 행을 그대로 둡니다). 변환은 빈 행을 지우고 그 아래 행 번호를 당기므로, 다시 실행하기 전에 \
+         repaired.hwpx에서 셀 주소(행 번호)를 다시 읽고, 양식 바인딩은 discovery와 계획 검토를 새로 하세요",
+        tables.join("; ")
+    )
+}
+
+/// #877: the output guard, for a gap the operation itself creates (the input guard has already
+/// refused an input that held one). It reads the staged bytes after the writer and before any
+/// verifier or publication, lists only tables `covered_rows::projects` accepts, and passes when the
+/// staged package cannot be read (the verifier decides then, as on main). Tables inside captured
+/// XML the writer copies as is (`hp:container`) are not checked; `validate` reports them.
+fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
+    if !is_hwpx_destination(destination) {
+        return Ok(());
+    }
+    let Ok(read) = hwpx::read_structure(staged) else {
+        return Ok(());
+    };
+    let tables = super::validate::covered_row_tables(&read.document);
+    if tables.is_empty() {
+        return Ok(());
+    }
+    Err(CoveredRowRefusal(format!(
+        "이 작업이 셀이 시작하지 않는 행을 남겨 .hwpx 출력을 쓰지 않았습니다: {} \
+         (한글은 그런 표가 있는 .hwpx를 열지 못합니다). 모든 행에 셀이 시작하도록 병합 범위를 바꾸거나, \
+         출력을 .hwp로 지정하세요",
+        tables.join("; ")
+    ))
+    .into())
 }
 
 /// Fixed helper diagnostics shared by all callers, including binding commands.
@@ -764,6 +959,25 @@ impl std::fmt::Display for InPlaceProtectionRefusal {
 
 impl std::error::Error for InPlaceProtectionRefusal {}
 
+/// The in-place protection check of [`StagedOutput::new`] alone, so a command can give the
+/// protection verdict before an earlier refusal hides it (#904: an in-place edit of a protected
+/// document is refused for its protection first, whatever else the input holds). Path problems are
+/// left to the staging step, which reports them as before.
+pub(crate) fn refuse_in_place_protection(input: &Path, destination: &Path) -> anyhow::Result<()> {
+    let Ok(snapshot) = inspect_destination(destination) else {
+        return Ok(());
+    };
+    if let Ok(true) = reject_unsafe_alias(Some(input), destination, &snapshot)
+        && let Ok(format) = crate::format::detect(input)
+    {
+        let verdict = super::protection::read(input, format)?;
+        if !verdict.writable() {
+            return Err(InPlaceProtectionRefusal(verdict).into());
+        }
+    }
+    Ok(())
+}
+
 impl StagedOutput {
     fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
         let snapshot = inspect_destination(destination).map_err(PathOutputFailure)?;
@@ -778,7 +992,6 @@ impl StagedOutput {
                 return Err(InPlaceProtectionRefusal(verdict).into());
             }
         }
-
         Self::create_workspace(destination, snapshot)
             .map_err(|error| PathOutputFailure(error).into())
     }
@@ -812,6 +1025,7 @@ impl StagedOutput {
                         staged,
                         snapshot,
                         preserve_workspace: false,
+                        covered_rows_checked: std::cell::Cell::new(false),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -836,6 +1050,10 @@ impl StagedOutput {
     }
 
     fn sync_file(&self) -> anyhow::Result<()> {
+        if !self.covered_rows_checked.get() {
+            refuse_covered_rows(&self.staged, &self.destination)?;
+            self.covered_rows_checked.set(true);
+        }
         let metadata = fs::symlink_metadata(&self.staged).map_err(|_| {
             output_helper_error("임시 출력 동기화", "파일 정보를 확인할 수 없습니다")
         })?;

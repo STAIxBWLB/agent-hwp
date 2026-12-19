@@ -193,6 +193,8 @@ fn execute_expanded(
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
                 output_mode,
                 |snapshot, staged, _| {
+                    // #904: on the bounded snapshot, after its size limit, in every output mode.
+                    refuse_covered_row_reference(snapshot, output)?;
                     hwpx::patch::fill_template_values(snapshot, staged, placeholders, fields)
                         .map_err(|_| {
                             sanitized_downstream("reference_fill_rejected", "/source/bindings")
@@ -232,6 +234,8 @@ fn execute_expanded(
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
                 output_mode,
                 |snapshot, staged, _| {
+                    // #904: on the bounded snapshot, after its size limit, in every output mode.
+                    refuse_covered_row_reference(snapshot, output)?;
                     strict_reference_gate(snapshot, staged).map_err(|_| {
                         sanitized_downstream(
                             "unsupported_reference_object",
@@ -419,6 +423,53 @@ fn recheck_reference(path: &Path, base_dir: &Path, roots: &[PathBuf]) -> anyhow:
         return Err(sanitized_downstream("invalid_reference", "/source/path"));
     }
     Ok(())
+}
+
+/// #877: the shared input guard, inside the `template_spec` error envelope. A reference document
+/// with a table `ahwp convert` repairs is refused before anything is staged, in a normal run and a
+/// dry run alike, with content-free locations and the repair.
+fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Result<()> {
+    // #877 is HWPX-only: an `.hwp` destination keeps its previous gate outcome.
+    if !output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwpx"))
+    {
+        return Ok(());
+    }
+    let Some(doc) = crate::commands::output::read_guard_input(reference) else {
+        return Ok(());
+    };
+    let Some(tables) = crate::commands::output::covered_row_document_locations(&doc) else {
+        return Ok(());
+    };
+    // `convert` refuses a document whose covered-row table holds a formula field (#877).
+    let repair = if hwpx::check_covered_row_formulas(&doc).is_err() {
+        "Convert refuses it because such a table holds a formula field: make an .hwp copy with \
+         `ahwp convert <reference> -o copy.hwp` (Hancom opens the .hwp form), fix the merge and check \
+         the cells the formula names in Hancom, save it, convert it back to .hwpx and point the \
+         template at that file"
+    } else {
+        "Repair it with `ahwp convert <reference> -o repaired.hwpx` and point the template at \
+         repaired.hwpx"
+    };
+    // Bounded: the first table and a count, so the envelope stays under its diagnostic budget.
+    let first = tables
+        .first()
+        .map(crate::commands::validate::CoveredRowTable::english)
+        .unwrap_or_default();
+    let locations = match tables.len() {
+        0 | 1 => first,
+        n => format!("{first}; and {} more table(s)", n - 1),
+    };
+    Err(template_error(TemplateError::single(
+        "covered_row_table",
+        "/source/path",
+        format!(
+            "the reference document has a table with a row in which no cell starts ({locations}); \
+             Hancom cannot open such an .hwpx. {repair}"
+        ),
+    )))
 }
 
 fn require_hwpx_output(output: &Path) -> anyhow::Result<()> {

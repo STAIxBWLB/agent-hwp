@@ -874,6 +874,18 @@ with no cells, with a cell at or beyond
 HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
 form, located by its owning body paragraph and a content-free cell or object path; it names the
 convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
-source. The validation that other commands run before publishing does not include this check, and
-those commands write such a table as before: how they should treat it is issue #904. Unverified:
-Windows Hancom, and columns in which no cell starts.
+source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
+including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
+`paper anonymize`) refuses an input that holds a table convert repairs, before it resolves any
+address or writes any report, with the table locations and the repair: `convert` (whose row
+renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
+route when convert refuses the document for a formula field (#904). The check keys on the format
+the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
+refuses a gap the operation itself creates. Operation notes: `split --pages` adds the Hancom re-save
+step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
+`--split-cell` points to a `.hwp` copy, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
+per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an
+in-place edit of a protected document gets its protection refusal first, and form bindings apply
+their 64 MiB input limit before the check. A byte copy is not a document writer: MCP
+`hwp_put_file` stores a damaged upload so `hwp_validate` and `hwp_convert` can reach it.
+Unverified: Windows Hancom, and columns in which no cell starts.

@@ -53,6 +53,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
+  bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
+  anonymize`) now refuse an input holding a table with a row in which no cell starts, which Hancom
+  cannot open, instead of writing it (#904). The refusal names the tables and the repair:
+  `ahwp convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before
+  any address is resolved or any report is written. `.hwp` output is unchanged. Encrypted inputs
+  that `split` and `merge` unlock get the password route for the repair. An in-place edit of a protected document still gets its
+  protection refusal first, and form bindings keep their 64 MiB input limit first. MCP
+  `hwp_put_file` still stores such an upload, so `hwp_validate` and `hwp_convert` can reach it.
+
 - `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
   column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
   zero (#895). The writer stores such a table at the sum of its row heights, as it already did

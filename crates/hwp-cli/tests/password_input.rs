@@ -1202,3 +1202,161 @@ fn cli_convert_batch_and_document_stdin_keep_password_channels_distinct() {
         refusal(&non_first_collision.stderr)
     );
 }
+
+/// Encrypts `Contents/header.xml` and `Contents/section0.xml` of the plain package `plain`.
+fn encrypt_hwpx_package(plain: &Path, protected: &Path, password: &str) {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(plain).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(protected).unwrap());
+    writer
+        .start_file(
+            "mimetype",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    writer
+        .write_all(hwpx::package::MIMETYPE.as_bytes())
+        .unwrap();
+    let mut manifest_entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name == "mimetype" || name == "META-INF/manifest.xml" {
+            continue;
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "Contents/header.xml" || name == "Contents/section0.xml" {
+            let (ciphertext, manifest_entry) = encrypt_hwpx_part(&name, &data, password);
+            manifest_entries.push(manifest_entry);
+            writer
+                .start_file(
+                    &name,
+                    zip::write::SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(&ciphertext).unwrap();
+        } else {
+            writer
+                .start_file(
+                    &name,
+                    zip::write::SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )
+                .unwrap();
+            writer.write_all(&data).unwrap();
+        }
+    }
+    let manifest = format!(
+        r#"<?xml version="1.0"?><odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">{}</odf:manifest>"#,
+        manifest_entries.join("")
+    );
+    writer
+        .start_file(
+            "META-INF/manifest.xml",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .unwrap();
+    writer.write_all(manifest.as_bytes()).unwrap();
+    writer.finish().unwrap();
+}
+
+/// #877: the covered-row input check runs on the unlocked document. `split` and `merge` with the
+/// right password refuse a protected input whose table has a row in which no cell starts, name
+/// the merge input by its ordinal and give the convert repair.
+#[test]
+fn unlocked_covered_row_input_is_refused_by_split_and_merge() {
+    let password = "pw877";
+    let dir = temp_dir("covered-row-unlocked");
+    let md = dir.join("gap.md");
+    std::fs::write(
+        &md,
+        "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>\n",
+    )
+    .unwrap();
+    let fresh = dir.join("fresh.hwpx");
+    let created = hwp()
+        .arg("new")
+        .arg("-o")
+        .arg(&fresh)
+        .arg("--from")
+        .arg(&md)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "base HWPX creation failed");
+    // Rebuild the 2.7.0 shape: rowCnt 3, the first row's cells spanning two rows.
+    let plain = dir.join("gap-plain.hwpx");
+    {
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&fresh).unwrap()).unwrap();
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&plain).unwrap());
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            if name == "Contents/section0.xml" {
+                let xml = String::from_utf8(data).unwrap();
+                let xml = xml
+                    .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                    .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                    .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2);
+                data = xml.into_bytes();
+            }
+            let method = if name == "mimetype" {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            };
+            writer
+                .start_file(
+                    &name,
+                    zip::write::SimpleFileOptions::default().compression_method(method),
+                )
+                .unwrap();
+            writer.write_all(&data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    let protected = dir.join("gap-protected.hwpx");
+    encrypt_hwpx_package(&plain, &protected, password);
+
+    let parts = dir.join("parts");
+    let split = hwp()
+        .arg("split")
+        .arg(&protected)
+        .arg("--out-dir")
+        .arg(&parts)
+        .arg("--password")
+        .arg(password)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&split.stderr);
+    assert!(
+        !split.status.success()
+            && stderr.contains("입력의 표에")
+            && stderr.contains("ahwp convert"),
+        "split refuses the unlocked covered-row input: {stderr}"
+    );
+    let published = std::fs::read_dir(&parts).map_or(0, |entries| entries.count());
+    assert_eq!(published, 0, "split publishes no fragment");
+
+    let merged = dir.join("merged.hwpx");
+    let merge = hwp()
+        .arg("merge")
+        .arg(&fresh)
+        .arg(&protected)
+        .arg("-o")
+        .arg(&merged)
+        .arg("--password")
+        .arg(password)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&merge.stderr);
+    assert!(
+        !merge.status.success() && stderr.contains("입력 2:") && stderr.contains("ahwp convert"),
+        "merge refuses and names the protected input by its ordinal: {stderr}"
+    );
+    assert!(!merged.exists(), "merge publishes nothing");
+}
