@@ -10,6 +10,61 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.8.0]
+
+**Compatibility**
+
+- `compose` writes a style's `margin_left_mm`, `margin_right_mm`, `spacing_before_pt` and
+  `spacing_after_pt` at the requested value; 2.7.0 wrote half of it. The same spec can now run onto
+  more pages, and a spec tuned against 2.7.0 output has to halve these four values to keep its look
+  ([#909](https://github.com/STAIxBWLB/agent-hwp/issues/909)).
+- HWPX `DOT` and `DASH` on the four sides of a border fill (`hh:borderFill`, shared by table,
+  cell, paragraph and page borders) are read and written the way Hangul draws them. An existing
+  `.hwpx` keeps the names stored in it, so an HWPX file that 2.7.0 or earlier converted from an
+  `.hwp` with dashed or dotted edges now previews and converts with the other style; convert the
+  original `.hwp` again to restore it
+  ([#892](https://github.com/STAIxBWLB/agent-hwp/issues/892)).
+- `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
+  whose extension is neither `.hwp` nor `.hwpx` in any letter case, or that has none, is refused
+  ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Top-level body tables generated from
+  the manuscript that are wider than a template column of known width are narrowed to it when the
+  column leaves at least one unit per grid column; the fitter skips retained template tables
+  ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
+- `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
+  refuse such a table when one of its cells holds a formula. This applies to tables the
+  writer rebuilds that have at least one cell and whose cells all start below the row count; only
+  row addresses are checked, so a cell with an out-of-range column address does not stop it. A table kept as captured HWPX XML is written as it was, and one with no cells or
+  a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
+  to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
+  `valid: false`, exit 1) when it detects HWPX content; HWP 5.0 content is not checked for it,
+  whatever the file's extension, so a script that gates on it can stop on a file that passed in 2.7.0
+  ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
+- A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
+  it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
+  ([#902](https://github.com/STAIxBWLB/agent-hwp/issues/902),
+  [#910](https://github.com/STAIxBWLB/agent-hwp/issues/910)). Previews measure HWP tab stops at
+  their stored distance and align standalone inline tables to their paragraph the way the measured
+  Hangul files do, so rendered pages can differ from 2.7.0
+  ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
+  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). On the first line of some indented
+  body and table-cell paragraphs a left tab stop is now measured from the column or cell edge, and
+  a paragraph without a line cache frames its first line at that line's start; in the cases the
+  Fixed entry lists, the tab's position, its synthesized `.hwp` advance and the preview image can
+  move from 2.7.0 output ([#898](https://github.com/STAIxBWLB/agent-hwp/issues/898)). An `.hwpx` that 2.7.0 or earlier
+  converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
+  solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
+  `DASH`. Convert the original `.hwp` again to restore them, unless 2.7.0 `paper build` wrote it:
+  that builder stored the equation-number right tab without the unit conversion, so 2.8.0 reads
+  it at half the intended position, while an `.hwpx` 2.7.0 converted from it already has the
+  intended stop. Rebuild such a manuscript with 2.8.0; keeping that `.hwpx` keeps only the
+  equation-number stop right, not stops inherited from an `.hwp` template. An `.hwp` that 2.7.0
+  or earlier converted from an `.hwpx` lost the custom tab stops; convert the original `.hwpx`
+  again to restore them.
+- `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
+  `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
+  the bracket. A valid locator bracket such as `@en [p. 4]`, which 2.7.0 also left as prose, now
+  becomes part of the rendered citation ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
+
 **Added**
 
 - DocumentSpec paragraphs and styles can keep lines together or stay with the next
@@ -92,8 +147,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   line-start origin: a tab on the second or later line of a wrapped paragraph,
   a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a stop in a
   paragraph that carries a list marker (outline, number or bullet), a right, centre
-  or decimal stop, and the default interval, which is where every tab under `autoTabRight` already
-  lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
+  or decimal stop, and the default interval, which is where a tab under `autoTabRight` already lands when
+  no explicit stop remains, because the automatic right stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
   issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
   against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
   and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
@@ -193,10 +248,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
   row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
   `paper build`, fix the source grid. In such a document `validate` gives that route for every
-  covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  covered-row table it would renumber, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
-  the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
-  keep their bytes, and every other command writes such a table as before (#904 tracks them).
+  the repair when it applies. `.hwp` output keeps the row, a table in which every row owns a cell
+  keeps its row numbering (a covered-row table nested in one of its cells is still renumbered), and every other command writes such a table as before (#904 tracks them). A
+  table kept as captured HWPX XML, or one with no cells or a cell starting at or beyond its row
+  count, is neither renumbered nor refused; `validate` points it back to its source when a
+  declared row has no starting cell.
 - `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
   `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
   twice the HWPUNIT that the specification states, and the style was written into the shape at
@@ -211,17 +269,20 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
-  two-column template it no longer runs over the gutter. Rows add up to the column width, merged
+  two-column template its stored width no longer runs over the gutter. Rows add up to the column width, merged
   cells keep the sum of the columns they span, nested tables fit the inside of their cell (less its
   left and right margins) and pictures in cells take the new cell width. Every column keeps a
   positive width. A narrowed table gets an explicit placement: its object width is the column width
   even when every column is merged in some row, its height is positive even when every cell spans
-  rows, and it has no left or right outer margin, so it stays inside the column. In `.hwpx` the
+  rows, and it has no left or right outer margin, so its stored width stays inside the column; Hangul can
+  still draw very narrow cells wider than the stored grid. With columns of unequal width the
+  table is fitted to the narrowest one. In `.hwpx` the
   paragraph holding only a narrowed table drops its left and right margins and indent, which would
   shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
   warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
-  uses. A table whose own width fits the column, the tables nested in it and the template's own
-  tables keep their widths in `.hwp` and `.hwpx`. On landscape pages the corrected column width
+  uses. A column narrower than one unit per grid column leaves the table at its own width. A
+  table whose own width fits the column and the tables nested in it keep their widths in `.hwp`
+  and `.hwpx`, and the fitter skips the template's own tables. On landscape pages the corrected column width
   can change picture dimensions even inside a table that already fits.
 - When ahwp writes a new line layout to `.hwp`, Hangul now shows first-line
   and hanging indents on the intended lines (#910). The paragraph's left
@@ -252,7 +313,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   or rendering HWPX files (#892). For the four edges of `hh:borderFill`, Hangul draws
   `DOT` as dashes and `DASH` as dots. Earlier versions wrote the two names in reverse.
   Existing files keep their stored names, so previews and conversions now follow what
-  Hangul displays. Recompose from the original spec to restore the intended styles.
+  Hangul displays. To restore an `.hwpx` that an earlier version converted from an `.hwp`, convert
+  the original `.hwp` again.
 - The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
   repeat-header attribute is set, but the first row is not marked as a header cell (#868).
 - LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
