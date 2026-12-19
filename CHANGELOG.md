@@ -31,9 +31,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
   refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
-  writer rebuilds. A table kept as captured HWPX XML, or one with no cells or a cell starting at or
-  beyond its row count, is written as it was, and `validate` points it back to its source when a
-  declared row has no starting cell. `validate` reports a covered row as an error (JSON
+  writer rebuilds. A table kept as captured HWPX XML is written as it was, and one with no cells or
+  a cell starting at or beyond its row count keeps its row structure; `validate` points either back
+  to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
   `valid: false`, exit 1), so a script that gates on it can stop on a file that passed in 2.7.0
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
 - A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
@@ -43,7 +43,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   their stored distance and align standalone inline tables to their paragraph the way the measured
   Hangul files do, so rendered pages can differ from 2.7.0
   ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
-  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)).
+  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). An `.hwpx` that 2.7.0 or earlier
+  converted from an `.hwp` keeps the tab stops it stored, at twice their position, with dashed and
+  dotted leaders swapped and the other leader styles stored as `DASH`; convert the original `.hwp`
+  again to restore them.
 - `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
   `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
   the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
@@ -197,7 +200,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
-  two-column template it no longer runs over the gutter. Rows add up to the column width, merged
+  two-column template its stored width no longer runs over the gutter. Rows add up to the column width, merged
   cells keep the sum of the columns they span, nested tables fit the inside of their cell (less its
   left and right margins) and pictures in cells take the new cell width. Every column keeps a
   positive width. A narrowed table gets an explicit placement: its object width is the column width
