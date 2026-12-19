@@ -4220,9 +4220,10 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// carrier than the body and a cell, a column of a multi-column body, switched or plain (the band
 /// there is the column, not the body the probes measured; the caller passes `band_align` false), an
 /// anchor paragraph that carries anything beside its table other than the invisible markers a save
-/// leaves there (text, a second table, a picture, an equation, a drawing), a paragraph right
-/// margin, a left margin together with outer margins (both band terms unmeasured in one paragraph),
-/// a first-line indent, a grid as wide as the band, and "divide" alignment.
+/// leaves there and the HWP5 paragraph break (text, whitespace before the table, a second table, a
+/// picture, an equation, a drawing), a paragraph right margin, a left margin together with outer
+/// margins (both band terms unmeasured in one paragraph), a first-line indent, a grid as wide as
+/// the band, and "divide" alignment.
 fn inline_table_band_shift(
     doc: &Document,
     para: &Paragraph,
@@ -4235,11 +4236,14 @@ fn inline_table_band_shift(
         return 0.0;
     }
     // The probes held the table alone in its anchor paragraph, with no text beside it and no
-    // second object: what a save leaves there besides the table is only the invisible markers
-    // (a column definition, a section definition, a bookmark). Text, a second table, a picture,
-    // an equation or a drawing combines flows no probe did, and `inline_table_in_text` places the
+    // second object: what a save leaves there besides the table is the invisible markers (a column
+    // definition, a section definition, a bookmark) and, in HWP5, the paragraph break `PARA_TEXT`
+    // ends every paragraph with (HWPX's `<hp:t>` stores none). Text, a second table, a picture, an
+    // equation or a drawing combines flows no probe did, and `inline_table_in_text` places the
     // mixed shapes it accepts itself (#674), so the ones it declines keep the previous position
-    // here too.
+    // here too. Whitespace after the table is allowed, because the pen comes from the band and
+    // only what precedes the table can move it; whitespace before the table is refused, since
+    // there it does advance Hancom's pen and no probe measured that.
     let marker = |ctrl_id: [u8; 4]| matches!(&ctrl_id, b"cold" | b"secd" | b"bokm");
     let is_this_table =
         |control: &Control| matches!(control, Control::Table(one) if std::ptr::eq(one, table));
@@ -4249,20 +4253,27 @@ fn inline_table_band_shift(
         Control::Generic(generic) => marker(generic.ctrl_id),
         Control::Picture(_) => false,
     });
-    let alone_in_chars = para.chars.iter().all(|ch| match ch {
-        HwpChar::Text(c) => c.is_whitespace(),
-        HwpChar::ExtCtrl {
-            ctrl_id,
-            ctrl_index,
-            ..
-        } => {
-            marker(*ctrl_id)
-                || ctrl_index
+    let mut table_seen = false;
+    let mut alone_in_chars = true;
+    for (index, ch) in para.chars.iter().enumerate() {
+        let last = index + 1 == para.chars.len();
+        match ch {
+            HwpChar::Text(c) if c.is_whitespace() && table_seen => {}
+            HwpChar::CharCtrl(hwp_model::ctrl_char::PARA_BREAK) if last => {}
+            HwpChar::ExtCtrl { ctrl_id, .. } if marker(*ctrl_id) => {}
+            HwpChar::ExtCtrl { ctrl_index, .. }
+                if ctrl_index
                     .and_then(|index| para.controls.get(index as usize))
-                    .is_some_and(is_this_table)
+                    .is_some_and(is_this_table) =>
+            {
+                table_seen = true;
+            }
+            _ => {
+                alone_in_chars = false;
+                break;
+            }
         }
-        _ => false,
-    });
+    }
     if !alone_in_controls || !alone_in_chars {
         return 0.0;
     }

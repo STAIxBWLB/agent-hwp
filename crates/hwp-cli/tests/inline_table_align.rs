@@ -235,9 +235,15 @@ fn tables_of_width(rows: &[(String, f64, f64)], width_pt: f64) -> Vec<(f64, f64)
 
 /// Writes `spec` into `dir` and composes it, returning the composed document's path.
 fn compose(dir: &Path, spec: &Value) -> PathBuf {
+    compose_as(dir, spec, "composed.hwpx")
+}
+
+/// Writes `spec` into `dir` and composes it to `name`, which the extension selects the format by
+/// (`.hwp` writes HWP5).
+fn compose_as(dir: &Path, spec: &Value, name: &str) -> PathBuf {
     let spec_path = dir.join("spec.json");
     std::fs::write(&spec_path, spec.to_string()).unwrap();
-    let doc = dir.join("composed.hwpx");
+    let doc = dir.join(name);
     run(&[
         "compose",
         spec_path.to_str().unwrap(),
@@ -425,9 +431,9 @@ fn add_two_column_switch(doc: &mut hwp_model::Document, switch: usize, gap: i32)
     push_column_def(doc, switch, 2, gap);
 }
 
-/// Puts text before a table-only anchor paragraph's table and none after it: `inline_table_in_text`
-/// declines that mixed shape, so its table reaches the object arm the rule places.
-fn text_before_the_table(doc: &mut hwp_model::Document, anchor: usize) {
+/// Puts `text` before a table-only anchor paragraph's table and nothing after it, the shape that
+/// reaches the object arm the rule places rather than the mixed-line path it declines.
+fn insert_before_the_table(doc: &mut hwp_model::Document, anchor: usize, text: char) {
     use hwp_model::HwpChar;
 
     let para = &mut doc.sections[0].paragraphs[anchor];
@@ -438,7 +444,7 @@ fn text_before_the_table(doc: &mut hwp_model::Document, anchor: usize) {
     for run in &mut para.char_shape_runs {
         run.0 += 1;
     }
-    para.chars.insert(0, HwpChar::Text('x'));
+    para.chars.insert(0, HwpChar::Text(text));
 }
 
 /// Reads a composed document, applies `mutate`, and writes it back with the synthesised line caches
@@ -642,7 +648,7 @@ fn mixed_text_anchor_keeps_the_pen() {
         })),
     );
     let mixed = rewritten(&dir, "mixed.hwpx", &composed, |doc| {
-        text_before_the_table(doc, 2)
+        insert_before_the_table(doc, 2, 'x')
     });
     keeps_the_old_pen(
         &dir,
@@ -726,5 +732,67 @@ fn plain_two_column_keeps_the_pen() {
         &columns,
         "M3 column of a plain two-column body",
         "a column of a plain two-column body",
+    );
+}
+
+/// Whitespace before the table advances the pen in Hancom's line and no probe measured it, so the
+/// guard refuses it and the table keeps the pen it had before the rule, like the text case above.
+/// Whitespace after the table stays allowed: the pen comes from the band, which only what precedes
+/// the table can move.
+#[test]
+fn whitespace_before_the_table_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "whitespace-anchor");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(body_case(&BodyCase {
+            label: "M4 space before its table",
+            align: "center",
+            outer_mm: 0,
+            indent_mm: 0,
+            pen_mm: 20.0,
+        })),
+    );
+    let spaced = rewritten(&dir, "spaced.hwpx", &composed, |doc| {
+        insert_before_the_table(doc, 2, ' ')
+    });
+    keeps_the_old_pen(
+        &dir,
+        &spaced,
+        "M4 space before its table",
+        "whitespace before the table",
+    );
+}
+
+/// HWP5 ends every paragraph with its own break, kept in `chars` (HWPX's `<hp:t>` stores none), so
+/// a table read from a `.hwp` always sits beside that one character. The rule has to accept it or
+/// it never runs on a `.hwp`: the same centred 80 mm grid composed straight to `.hwp` reads the
+/// rule's 65 mm pen, not the body's left edge.
+#[test]
+fn hwp5_paragraph_break_takes_the_rule() {
+    let dir = TempPath::new("hwp-inline-table-align", "hwp5-anchor");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose_as(
+        &dir,
+        &document(body_case(&BodyCase {
+            label: "H1 centre in a .hwp",
+            align: "center",
+            outer_mm: 0,
+            indent_mm: 0,
+            pen_mm: 65.0,
+        })),
+        "composed.hwp",
+    );
+    let rows = layout_rows(&dir, &composed);
+    let tables = tables_of_width(&rows, GRID_80_MM);
+    assert_eq!(tables.len(), 1, "H1: one 80 mm grid");
+    let (x0, _) = tables[0];
+    let pen = x0 + STROKE_HALF;
+    let expected_mm = pen_mm(BODY_LEFT_MM, BODY_WIDTH_MM, BODY_GRID_MM, "center");
+    let expected = expected_mm * PT_PER_MM;
+    assert!(
+        (pen - expected).abs() < TOLERANCE_PT,
+        "H1: grid pen at {pen:.3} pt ({:.2} mm), the rule gives {expected:.3} pt ({expected_mm:.2} mm)",
+        pen / PT_PER_MM,
     );
 }
