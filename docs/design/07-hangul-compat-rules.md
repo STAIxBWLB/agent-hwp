@@ -257,7 +257,7 @@ a table cell, and every other container shares the cell's layout path without be
 stays outside the scope. `autoTabRight` is not synthesized at all,
 so a tab under it already lands on the default interval. `tab_origin: Option<f32>` carries the
 edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
-the paragraph's two terms, the callers hold "a cell's first line of the paragraph", and
+the paragraph's two terms, the callers hold "the first line of a body or table-cell paragraph", and
 `next_tab_at_inset` measures each stop from its own origin before taking the nearest one past the
 pen, so a non-left stop needs no re-selection.
 
@@ -266,8 +266,11 @@ stops where a hanging indent's body starts, `margin_left - indent` from the edge
 with leader 0. That automatic stop comes after the declared ones, so a declared stop at the same
 position wins and the stable sort keeps it first. P03 declares no stop and its tab lands on the
 automatic 160 pt. The stop is not declared, so it carries `auto` and `next_tab_at_inset` skips it
-at inset 0: a second line, a centred or right-aligned paragraph and a paragraph with a right
-margin never reach it and keep the default interval they had before the stop existed.
+on an unmeasured line: a second line, a centred or right-aligned paragraph and a paragraph with a
+right margin never reach it and keep the default interval they had before the stop existed. Being
+measured is a flag, not a distance - `Option<f32>` where `None` is the line's own start and
+`Some(distance)` the measured line's inset - because a measured first line can start exactly on the
+edge (a hanging indent with no left margin) and keeps the automatic stop there.
 
 Only a synthesized advance moves, and only in the measured cases; the preview image the writer
 regenerates follows the corrected layout. A same-format conversion stays

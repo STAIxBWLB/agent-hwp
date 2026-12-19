@@ -237,13 +237,21 @@ fn check(display: &DisplayList, path: &str) {
     let (k, k_width) = glyph(display, "k");
     near("P04 right stop", k + k_width - edge, 300.0);
     near("P05 (indent 4000)", after("m") - edge, 200.0);
-    near("P06 first line (left 0, indent -60 pt)", after("u") - edge, 0.0);
+    near(
+        "P06 first line (left 0, indent -60 pt)",
+        after("u") - edge,
+        0.0,
+    );
     near("P06 (autoTabLeft, zero inset)", after("v") - edge, 60.0);
     near("C01 (cell margin 3000)", after("P") - cell, 120.0);
     near("C10 (cell margin 510, left 2000)", after("R") - cell, 120.0);
     let (t, t_width) = glyph(display, "T");
     near("C11 (right stop)", t + t_width - cell, 150.0);
-    near("C12 (cell, autoTabLeft, zero inset)", after("X") - cell, 60.0);
+    near(
+        "C12 (cell, autoTabLeft, zero inset)",
+        after("X") - cell,
+        60.0,
+    );
 
     assert!(wrong.is_empty(), "{path}: {wrong:#?}");
 }
@@ -759,11 +767,7 @@ fn a_zero_inset_measured_line_keeps_the_automatic_stop_in_synthesis() {
     let mut shifted = zero_inset_document(60);
     let mut fonts = FontStore::new();
     synthesize_linesegs(&mut edge, &mut fonts, &mut RenderIssueAccumulator::new());
-    synthesize_linesegs(
-        &mut shifted,
-        &mut fonts,
-        &mut RenderIssueAccumulator::new(),
-    );
+    synthesize_linesegs(&mut shifted, &mut fonts, &mut RenderIssueAccumulator::new());
     let zero = cached_gap(&edge);
     let inset = cached_gap(&shifted);
     assert!(

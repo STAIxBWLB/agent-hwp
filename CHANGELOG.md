@@ -100,7 +100,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraph fell 43.48 pt short of it, the 40 pt from its grid stop to the automatic one plus
   the same 3.48 pt. The automatic stop is not declared by the tab definition, so it exists only
   on that measured line and every other line falls back to the default interval it had before:
-  it carries no declaration and is skipped wherever the line start is the origin. A caption, a
+  it carries no declaration, and being the measured line is a flag rather than a distance, so a
+  first line that starts exactly on the edge keeps it. A caption, a
   text box, a header, a footer and a note keep the line-start origin too - the probe measured the
   body and a table cell, and those containers share the cell's layout path without being one - as
   does a paragraph with a right margin.

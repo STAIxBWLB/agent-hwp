@@ -1765,13 +1765,12 @@ fn compute_linesegs_from_items(
     // Only the paragraph's first line is measured, and only in a left-aligned or justified
     // paragraph without a right margin; every other line keeps the line-start origin.
     let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
+    // `Some` marks the measured first line, `None` any other one. A measured line can start on
+    // the column edge, so the distance is never a stand-in for the flag.
     let line_inset_pt = |committed: usize| {
         let measured = committed == 0
             && ps.is_some_and(|p| crate::tab::column_edge_paragraph(p, p.alignment()));
-        if !measured {
-            return 0.0;
-        }
-        (ml_hu + first_indent_hu) as f32 / 100.0
+        measured.then(|| (ml_hu + first_indent_hu) as f32 / 100.0)
     };
     let tabs = crate::tab::tab_stops(doc, para);
     let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
@@ -1802,13 +1801,14 @@ fn compute_linesegs_from_items(
 }
 
 /// Find WCHAR line origins and tab controls from the same shaped advances. Nested-list synthesis uses
-/// the existing glyph rule, while measured body BREAK_WORD can look ahead. `line_inset_pt` is how far
-/// a line's start sits from the column's left edge, where a tab stop is measured from (#898).
+/// the existing glyph rule, while measured body BREAK_WORD can look ahead. `line_inset_pt` names a
+/// line's start: `None` when it keeps its own origin, `Some(distance)` when it is the measured first
+/// line `distance` pt from the column's left edge, where a tab stop is measured from (#898).
 fn synthesized_line_starts(
     items: &[InlineItem],
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
-    line_inset_pt: impl Fn(usize) -> f32,
+    line_inset_pt: impl Fn(usize) -> Option<f32>,
     wrap_hangul_words: bool,
     fields: &mut [TabSegment],
 ) -> (Vec<u32>, Vec<HwpChar>) {
@@ -2020,7 +2020,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, |_| 0.0, true, &mut []).0,
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, |_| None, true, &mut []).0,
             [0, 3]
         );
     }

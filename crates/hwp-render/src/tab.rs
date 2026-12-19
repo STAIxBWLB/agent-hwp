@@ -6,11 +6,15 @@
 //! stop carries its kind and leader (fill) code alongside its position.
 //!
 //! A definition's automatic left tab (`autoTabLeft`) adds a stop where a hanging-indent
-//! paragraph's body starts. Inside #898's measured scope - the first line of a cell's justified
-//! or left-aligned paragraph with no right margin - a LEFT stop is measured from the column edge;
-//! every other line and stop kind keeps the line start. The automatic stop belongs
-//! to that measured line only, so a line measured from its own start never lands on it and falls
-//! back to the default grid, as every line did before #898 added it.
+//! paragraph's body starts. Inside #898's measured scope - the first line of a body or table-cell
+//! paragraph that is justified or left-aligned and has no right margin - a LEFT stop is measured
+//! from the column edge; every other line and stop kind keeps the line start. The automatic stop
+//! belongs to that measured first line only, so any other line never lands on it and falls back
+//! to the default grid, as every line did before #898 added it.
+//!
+//! "Measured" is carried as `Option<f32>` (`None` = the line's own start), never as a zero
+//! distance: a measured first line can start exactly on the column edge, and its stop still
+//! applies there.
 
 use hwp_model::{Document, ParaShape, Paragraph};
 
@@ -183,29 +187,31 @@ fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
 /// Explicit stops win: the nearest stop strictly greater than `rel` (with the existing epsilon)
 /// is selected, so a tab landing exactly on a stop advances past it rather than standing still.
 ///
-/// `inset` is how far the line start sits from the column's left edge (the paragraph's left
-/// margin plus that line's indent). Each stop is measured from its own origin: a left stop from
-/// that edge (#898), so this function shifts it to the line's own coordinates; a right, centre or
-/// decimal stop from the line start, which is its origin before #898. The default grid stays on
-/// the line start too, its origin before #898.
+/// `inset` names the line's origin, and being measured is not the same as sitting away from the
+/// column edge: `Some(distance)` is the measured first line, starting `distance` pt from the
+/// column's left edge (the paragraph's left margin plus that line's indent), and `None` is any
+/// other line, which starts on its own origin. A measured line can start exactly on the edge, so
+/// the distance is never a stand-in for the flag. Each stop is measured from its own origin: a
+/// left stop from the column edge (#898), so this function shifts it to the line's own
+/// coordinates; a right, centre or decimal stop from the line start, which is its origin before
+/// #898. The default grid stays on the line start too, its origin before #898.
 ///
-/// A stop marked `auto` is skipped when `inset` is zero: the definition's automatic left tab
-/// applies only to the line that measures from the column edge (#898), so a line that starts on
-/// its own origin falls through to the default grid, which is where it landed before #898
-/// synthesized the stop at all.
+/// A stop marked `auto` is skipped when `inset` is `None`: the definition's automatic left tab
+/// applies only to the measured first line (#898), so every other line falls through to the
+/// default grid, which is where it landed before #898 synthesized the stop at all.
 pub(crate) fn next_tab_at_inset(
     tabs: &[TabStop],
     rel: f32,
-    inset: f32,
+    inset: Option<f32>,
     default_interval: f32,
 ) -> (f32, Option<TabStop>) {
     let mut nearest: Option<(f32, &TabStop)> = None;
     for stop in tabs {
-        if stop.auto && inset == 0.0 {
+        if stop.auto && inset.is_none() {
             continue;
         }
         let position = if stop.kind == 0 {
-            stop.pos_pt - inset
+            stop.pos_pt - inset.unwrap_or(0.0)
         } else {
             stop.pos_pt
         };
@@ -228,9 +234,9 @@ pub(crate) fn next_tab_at_inset(
     }
 }
 
-/// `next_tab_at_inset` for a line that starts on the column edge.
+/// `next_tab_at_inset` for a line that starts on its own origin, unmeasured by #898.
 pub fn next_tab_at(tabs: &[TabStop], rel: f32, default_interval: f32) -> (f32, Option<TabStop>) {
-    next_tab_at_inset(tabs, rel, 0.0, default_interval)
+    next_tab_at_inset(tabs, rel, None, default_interval)
 }
 
 /// Current position `rel` (pt, relative to line start) -> next tab position. Explicit stops win,
@@ -346,9 +352,9 @@ mod tests {
             auto: false,
         };
         // A 60 pt inset measures the left stop from the column edge: 240 pt from the line start.
-        assert_eq!(next_tab_at_inset(&[left], 10.0, 60.0, 40.0).0, 240.0);
+        assert_eq!(next_tab_at_inset(&[left], 10.0, Some(60.0), 40.0).0, 240.0);
         // The centre stop keeps its 120 pt position from the line start.
-        let (position, stop) = next_tab_at_inset(&[center, left], 10.0, 60.0, 40.0);
+        let (position, stop) = next_tab_at_inset(&[center, left], 10.0, Some(60.0), 40.0);
         assert_eq!(position, 120.0);
         assert_eq!(stop, Some(center));
     }
@@ -373,7 +379,7 @@ mod tests {
         // right@50 sits before the 60 pt inset but 50 pt into the line, so it is the nearer stop
         // and the one the line start origin gives, ahead of the left stop 240 pt from the start.
         assert_eq!(
-            next_tab_at_inset(&[right, left], 0.0, 60.0, 40.0),
+            next_tab_at_inset(&[right, left], 0.0, Some(60.0), 40.0),
             (50.0, Some(right))
         );
     }
@@ -390,11 +396,11 @@ mod tests {
             auto: true,
         };
         // The measured first line, 80 pt past the edge: the stop sits 80 pt from its start.
-        let (position, stop) = next_tab_at_inset(&[auto], 10.0, 80.0, 40.0);
+        let (position, stop) = next_tab_at_inset(&[auto], 10.0, Some(80.0), 40.0);
         assert_eq!(position, 80.0);
         assert_eq!(stop, Some(auto));
         // Any other line: the grid, as if the stop did not exist.
-        assert_eq!(next_tab_at_inset(&[auto], 10.0, 0.0, 40.0), (40.0, None));
+        assert_eq!(next_tab_at_inset(&[auto], 10.0, None, 40.0), (40.0, None));
         assert_eq!(next_tab(&[auto], 10.0, 40.0), 40.0);
     }
 
@@ -411,7 +417,7 @@ mod tests {
             auto: true,
         };
         assert_eq!(
-            next_tab_at_inset(&[auto], 0.0, 0.0, 40.0),
+            next_tab_at_inset(&[auto], 0.0, Some(0.0), 40.0),
             (60.0, Some(auto))
         );
     }
