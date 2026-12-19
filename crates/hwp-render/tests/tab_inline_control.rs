@@ -590,3 +590,60 @@ fn centered_tab_looks_only_at_text_on_its_cached_line() {
     let expected = leader_width(&doc, &mut fonts);
     check(para, expected, 2);
 }
+
+#[test]
+fn overflowing_equation_reflow_keeps_tab_gaps_in_source_order() {
+    // The overwide second line sends the entire body paragraph through
+    // reflow. The last tab must still get its own (short equation) gap.
+    // These advances are the renderer's, not Hangul equation metrics.
+    let mut doc = body(1);
+    let para = &mut doc.sections[0].paragraphs[0];
+    for script in ["x+".repeat(160) + "y", "x+y".into()] {
+        let mut equation = generic(*b"eqed");
+        equation.equation = Some(Box::new(hwp_model::Equation {
+            script,
+            inline: true,
+            width: 0,
+            height: 0,
+            ..hwp_model::Equation::authored()
+        }));
+        let ch = anchor(para, 11, Control::Generic(equation));
+        para.chars.extend([HwpChar::CharCtrl(10), tab(), ch]);
+    }
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let gaps: Vec<u32> = display
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| match item {
+            Item::Path {
+                commands,
+                stroke: Some(stroke),
+                ..
+            } if !stroke.dash.is_empty() => match commands.as_slice() {
+                [PathCmd::MoveTo(x, y), PathCmd::LineTo(end, y2)] if y == y2 => {
+                    Some(((end - x) * 100.0).round() as u32)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gaps.len(), 3, "one leader for each tab");
+    assert!(
+        gaps[1] < gaps[2],
+        "the overwide equation must consume the available gap"
+    );
+    let entries = payloads(&doc.sections[0].paragraphs[0]);
+    assert_eq!(entries.len(), gaps.len());
+    for i in [1, 2] {
+        let width = u32::from_le_bytes(entries[i][..4].try_into().unwrap());
+        assert!(
+            width.abs_diff(gaps[i]) <= 1,
+            "reflow tab {i}: stored {width}, drawn {}",
+            gaps[i]
+        );
+    }
+}
