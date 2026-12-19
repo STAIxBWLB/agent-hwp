@@ -343,6 +343,31 @@ mod tests {
         assert_eq!(stop, Some(center));
     }
 
+    /// The inset moves only a left stop's origin, so a non-left stop keeps its own position even
+    /// when that position is at or before the inset: the nearest stop past `rel` wins, not the
+    /// first one left over after subtracting the inset from every kind.
+    #[test]
+    fn edge_inset_does_not_hide_a_non_left_stop() {
+        let right = TabStop {
+            pos_pt: 50.0,
+            kind: 1,
+            fill: 0,
+            auto: false,
+        };
+        let left = TabStop {
+            pos_pt: 300.0,
+            kind: 0,
+            fill: 0,
+            auto: false,
+        };
+        // right@50 sits before the 60 pt inset but 50 pt into the line, so it is the nearer stop
+        // and the one the line start origin gives, ahead of the left stop 240 pt from the start.
+        assert_eq!(
+            next_tab_at_inset(&[right, left], 0.0, 60.0, 40.0),
+            (50.0, Some(right))
+        );
+    }
+
     /// The stop `autoTabLeft` synthesizes belongs to the line measured from the column edge
     /// (#898); a line keeping the line start skips it and lands on the default grid, its origin
     /// before the stop was synthesized.
