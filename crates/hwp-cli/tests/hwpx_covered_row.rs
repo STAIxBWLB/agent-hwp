@@ -863,8 +863,9 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         "no convert hint for a grid convert cannot fix: {stderr}"
     );
     assert!(result.status.success(), "{stderr}");
-    // Narrowed claim: commands that run `validate` before publishing (fill, the template
-    // reference gate) refuse such a grid through that check, with the rebuild advice only.
+    // The guard acts only on what `convert` repairs, so `fill --allow-partial` (the package
+    // placeholder path, which runs no `validate`) writes such a grid with an unmatched-placeholder
+    // warning and no convert hint; `validate` keeps reporting the stray cell (#904).
     let out = dir.join("filled.hwpx");
     let result = ahwp()
         .arg("fill")
@@ -878,6 +879,16 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
     assert!(
         !stderr.contains("ahwp convert") && !stderr.contains("입력의 표에"),
         "fill gives no convert hint for a grid convert cannot fix: {stderr}"
+    );
+    assert!(result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("unrelated"),
+        "the unmatched placeholder is reported: {stderr}"
+    );
+    let (valid, errors) = validate(&out);
+    assert!(
+        !valid && errors.contains("원본에서 다시 만들어"),
+        "the written grid still gets the rebuild advice: {errors}"
     );
 }
 
@@ -1868,4 +1879,133 @@ fn encrypted_covered_row_input_names_the_password_route() {
         "the repaired copy is plaintext: {stderr}"
     );
     assert!(!out.exists());
+}
+
+/// `validate` gives a grid `convert` leaves alone (a cell starting at or beyond `rowCnt`) the
+/// rebuild advice, not the convert repair.
+#[test]
+fn validate_gives_rebuild_advice_for_a_grid_convert_leaves_alone() {
+    let scratch_dir = scratch("stray");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, TWO_ROWS_ONE_COL, "fresh.hwpx");
+    let stray = dir.join("stray.hwpx");
+    rewrite_section(&fresh, &stray, |xml| {
+        xml.replace("rowAddr=\"1\"", "rowAddr=\"5\"")
+    });
+    let (valid, errors) = validate(&stray);
+    assert!(!valid, "validate reports the stray cell");
+    assert!(
+        !errors.contains("ahwp convert") && errors.contains("원본에서 다시 만들어"),
+        "validate gives the rebuild advice, not convert, for a grid convert leaves alone: {errors}"
+    );
+}
+
+/// `convert` says that it dropped a row and renumbered the rows below, so row-addressed work
+/// reads its addresses again.
+#[test]
+fn convert_reports_the_renumbered_rows() {
+    let scratch_dir = scratch("convert-note");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let out = dir.join("repaired.hwpx");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("행 번호를 당겼습니다"),
+        "convert says the rows were renumbered: {stderr}"
+    );
+    // The 2.7.0 all-span table (stored height 0) converts through the height fallback (convert
+    // verifies its HWPX output), and the result validates.
+    let allspan = old_allspan(dir);
+    let all_out = dir.join("allspan-out.hwpx");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&allspan)
+        .arg("-o")
+        .arg(&all_out)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        validate(&all_out).0,
+        "the converted all-span table validates"
+    );
+    // A table with no such row gets no note.
+    let plain = new_from(dir, TWO_ROWS_ONE_COL, "plain.hwpx");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&plain)
+        .arg("-o")
+        .arg(dir.join("plain-out.hwpx"))
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&result.stderr).contains("행 번호를 당겼습니다"),
+        "no note without a dropped row"
+    );
+}
+
+/// `validate` locates a nested table by its owning body paragraph and a content-free path, so two
+/// covered-row tables in different cells of one table get different locations.
+#[test]
+fn validate_locates_nested_tables_by_their_body_paragraph() {
+    let scratch_dir = scratch("nested");
+    let dir: &Path = &scratch_dir;
+    let inner = |a: &str, b: &str| {
+        format!(
+            "<table><tr><td rowspan=\"2\">{a}</td><td rowspan=\"2\">{b}</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>"
+        )
+    };
+    let fresh = new_from(
+        dir,
+        &format!(
+            "Body.\n\n<table><tr><td>{}</td><td>{}</td></tr></table>\n",
+            inner("A", "B"),
+            inner("E", "F")
+        ),
+        "fresh-nested.hwpx",
+    );
+    let nested = dir.join("nested.hwpx");
+    rewrite_section(&fresh, &nested, |xml| {
+        let mut parts = xml.split("<hp:tbl ");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let part = part
+                .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2);
+            out.push_str("<hp:tbl ");
+            out.push_str(&part);
+        }
+        out
+    });
+    let (valid, errors) = validate(&nested);
+    assert!(!valid, "{errors}");
+    let errors: Vec<String> = serde_json::from_str(&errors).unwrap();
+    let locations: Vec<&str> = errors
+        .iter()
+        .filter_map(|error| error.split(" 표: ").next())
+        .collect();
+    assert_eq!(locations.len(), 2, "{errors:?}");
+    assert_ne!(
+        locations[0], locations[1],
+        "distinct locations: {locations:?}"
+    );
+    for location in &locations {
+        assert!(
+            location.starts_with("구역 0 문단 1 > 개체 0 셀(행 0, 열 "),
+            "located from the owning body paragraph 1: {location}"
+        );
+    }
 }
