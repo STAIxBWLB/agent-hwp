@@ -17,7 +17,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "placement": { "type": "string", "enum": ["inline", "floating"] }
+        "placement": { "type": "string", "enum": ["inline", "floating"], "description": "Default for tables without a placement override." }
       }
     },
     "report_blocks": {

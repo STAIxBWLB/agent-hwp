@@ -589,6 +589,7 @@ fn prepend_col_dividers(
     page.items = items;
 }
 
+#[derive(Clone)]
 struct PageNumberState {
     logical: u32,
     placement: Option<crate::page_number::PageNumberPlacement>,
@@ -881,7 +882,13 @@ pub fn layout_document(
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
 ) -> DisplayList {
-    layout_document_inner(doc, store, warnings, &mut SegmentRecorder::disabled(), None)
+    layout_document_inner(
+        doc,
+        store,
+        warnings,
+        &mut SegmentRecorder::disabled(),
+        BodyPass::Draw,
+    )
 }
 
 /// Lays the document out **and** records where each source segment landed, as the
@@ -897,7 +904,7 @@ pub fn layout_document_with_segments(
     warnings: &mut RenderIssueAccumulator,
 ) -> (DisplayList, SegmentMap) {
     let mut rec = SegmentRecorder::new();
-    let list = layout_document_inner(doc, store, warnings, &mut rec, None);
+    let list = layout_document_inner(doc, store, warnings, &mut rec, BodyPass::Draw);
     (list, rec.finish())
 }
 
@@ -994,7 +1001,7 @@ fn synthesized_body_anchors_with_limit(
         store,
         &mut prepass,
         &mut SegmentRecorder::disabled(),
-        Some(&mut slots),
+        BodyPass::Anchors(&mut slots),
     );
     // Every early return inside the layout is a refused page transition (a body overflow, an
     // explicit break, a paragraph's own line pagination, a table continuation or the section
@@ -1021,7 +1028,7 @@ fn layout_document_inner(
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
-    anchors: Option<&mut [Vec<Option<BodyAnchor>>]>,
+    pass: BodyPass<'_>,
 ) -> DisplayList {
     // Memoized cell heights are keyed by addresses inside `doc`; never let one
     // document's entries answer for another's, and do not keep them past the
@@ -1044,7 +1051,7 @@ fn layout_document_inner(
                 store,
                 &mut scratch,
                 &mut SegmentRecorder::disabled(),
-                None,
+                BodyPass::Draw,
             );
             store.measured_cells.clear();
             if warnings.absorb_budget(&scratch) {
@@ -1056,7 +1063,7 @@ fn layout_document_inner(
             }
         }
     }
-    let list = layout_document_pages(doc, store, warnings, rec, anchors);
+    let list = layout_document_pages(doc, store, warnings, rec, pass);
     store.measured_cells.clear();
     store.switch_off.clear();
     list
@@ -1373,13 +1380,344 @@ fn holds_unsized_inline_equation(control: &Control) -> bool {
     })
 }
 
+fn section_allows_equations(section: &Section, col_count: usize) -> bool {
+    col_count == 1
+        && section
+            .paragraphs
+            .iter()
+            .all(|para| para.header.break_type & 0x08 == 0)
+}
+
+// Both passes count visible list entries in source order, including those
+// preceding the first keep group. An empty uncached paragraph consumes none.
+fn body_marker(
+    state: &mut crate::list::ListState,
+    doc: &Document,
+    para: &Paragraph,
+) -> Option<String> {
+    if para.line_segs.is_empty() && para.chars.is_empty() {
+        None
+    } else {
+        state.marker_for_render(doc, para)
+    }
+}
+
+fn keep_flags(doc: &Document, para: &Paragraph) -> (bool, bool) {
+    doc.header
+        .para_shapes
+        .get(usize::from(para.para_shape.0))
+        .map_or((false, false), |shape| {
+            (shape.keep_with_next(), shape.keep_lines())
+        })
+}
+
+pub(crate) fn section_has_keeps(doc: &Document, section: &Section) -> bool {
+    section
+        .paragraphs
+        .iter()
+        .any(|p| keep_flags(doc, p) != (false, false))
+}
+
+/// Avoid loading fonts or making a second layout pass for ordinary documents.
+pub fn has_body_keeps(doc: &Document) -> bool {
+    doc.sections.iter().any(|s| section_has_keeps(doc, s))
+}
+
+/// Extra height of a B11 body line when the inline grid outgrows its block.
+/// The table-spans probe establishes this for uncaptioned tables with font-based
+/// line spacing and no vertical outer margins. Both ends use the same origin.
+fn inline_grid_growth(table: &Table, block_end: f32, grid_end: f32) -> f32 {
+    if table.caption.is_none()
+        && table.placement.as_ref().is_some_and(|p| {
+            p.treat_as_char && !p.affect_line_spacing && p.out_margins[2..] == [0, 0]
+        })
+    {
+        (grid_end - block_end).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// The body frame at the start of a kept group. The column may be narrower
+/// than the body used by table grids and their captions.
+#[derive(Clone, Copy)]
+struct BodyBand {
+    paper: (f32, f32),
+    body: (f32, f32, f32, f32),
+    column: (f32, f32),
+    switched: bool,
+    band: usize,
+}
+
+impl BodyBand {
+    fn anchor(self, geom: ParaGeom, top: f32) -> crate::gso::AnchorCtx {
+        let (left, width) = self.column;
+        crate::gso::AnchorCtx {
+            frames: crate::gso::FloatFrames {
+                paper: self.paper,
+                body: self.body,
+                column: self.column,
+                para: (
+                    left + geom.left,
+                    top - geom.spacing_top,
+                    (width - geom.left - geom.right).max(0.0),
+                ),
+            },
+            nested: false,
+            column_relations_only: self.switched && self.band.is_multiple_of(2),
+            switched_body: self.switched,
+        }
+    }
+}
+
+fn admits_body_anchor(para: &Paragraph, switched: bool, col_count: usize) -> bool {
+    switched
+        || (col_count == 1
+            && para.header.break_type & 0x08 == 0
+            && para.controls.iter().all(|c| match c {
+                Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
+                _ => true,
+            }))
+}
+
+/// A group includes a trailing paragraph's first line or its first legal
+/// table fragment. Hard breaks and saved lines terminate the chain.
+fn binds_next(doc: &Document, paras: &[Paragraph], index: usize) -> bool {
+    let current = &paras[index];
+    keep_flags(doc, current).0
+        && current.line_segs.is_empty()
+        && paras.get(index + 1).is_some_and(|next| {
+            next.header.break_type & 0x0c == 0
+                && next.line_segs.is_empty()
+                && !doc
+                    .header
+                    .para_shapes
+                    .get(next.para_shape.0 as usize)
+                    .is_some_and(|s| s.page_break_before())
+        })
+}
+
+/// A separate list cursor visits each source paragraph once. Measure a
+/// group only when the body reaches it, with the current page's controls.
+#[derive(Default)]
+struct KeepLookahead {
+    next: usize,
+    list: crate::list::ListState,
+}
+
+impl KeepLookahead {
+    #[allow(clippy::too_many_arguments)]
+    fn measure(
+        &mut self,
+        doc: &Document,
+        store: &mut FontStore,
+        paras: &[Paragraph],
+        start: usize,
+        mut band: BodyBand,
+        mut top: f32,
+        mut col_count: usize,
+        column_switch: Option<(usize, f32)>,
+        mut anchors_allowed: bool,
+        section_measures_equations: bool,
+        notes: &[Note],
+        page_numbers: &PageNumberState,
+        warnings: &mut RenderIssueAccumulator,
+    ) -> f32 {
+        if start < self.next {
+            return 0.0;
+        }
+        let mut scratch = warnings.scratch();
+        // ponytail: use the current page number and anchor frame, including
+        // restarts and hiding. A change in digit count or float clearance
+        // after a move would need another measurement at the destination.
+        let mut numbers = page_numbers.clone();
+        let mut needed = 0.0;
+        for (index, para) in paras.iter().enumerate().skip(start) {
+            self.next = index + 1;
+            let marker = body_marker(&mut self.list, doc, para);
+            let continues = binds_next(doc, paras, index);
+            let whole = continues || keep_flags(doc, para).1;
+            if !para.line_segs.is_empty() || (index == start && !whole) {
+                break;
+            }
+            if let Some((_, gap)) = column_switch.filter(|&(at, _)| at == index) {
+                band.switched = true;
+                band.column = (band.body.0, (band.body.2 - gap) / 2.0);
+                band.band = 0;
+                col_count = 2;
+            }
+            anchors_allowed &= admits_body_anchor(para, band.switched, col_count);
+            numbers.apply_controls(para, &mut scratch);
+            let extent = kept_extent(
+                doc,
+                store,
+                para,
+                band,
+                top,
+                whole,
+                continues,
+                marker.as_deref(),
+                &numbers,
+                notes,
+                col_count == 1,
+                section_measures_equations && !band.switched,
+                anchors_allowed,
+                &mut scratch,
+            );
+            needed += extent;
+            top += extent;
+            if !continues {
+                break;
+            }
+        }
+        warnings.absorb_budget(&scratch);
+        needed
+    }
+}
+
+/// Use the same text lines and object cursor as the body pass. The scratch
+/// page owns no output segments, live page breaks or tab write-back.
+#[allow(clippy::too_many_arguments)]
+fn kept_extent(
+    doc: &Document,
+    store: &mut FontStore,
+    para: &Paragraph,
+    band: BodyBand,
+    start: f32,
+    whole: bool,
+    continues: bool,
+    marker: Option<&str>,
+    numbers: &PageNumberState,
+    notes: &[Note],
+    single_column: bool,
+    measure_equations: bool,
+    anchors_allowed: bool,
+    warnings: &mut RenderIssueAccumulator,
+) -> f32 {
+    let mut page = PageList {
+        width_pt: band.paper.0,
+        height_pt: band.paper.1,
+        items: Vec::new(),
+    };
+    let geom = para_geometry(doc, para);
+    let top = start + geom.spacing_top;
+    let (_, _, width, height) = band.body;
+    let inline_table = single_column
+        .then(|| {
+            inline_table_in_text(
+                doc,
+                store,
+                &page,
+                para,
+                &para.line_segs,
+                width,
+                height,
+                notes,
+            )
+        })
+        .flatten();
+    let after = if continues { geom.spacing_bottom } else { 0.0 };
+    let text_end = if para.chars.is_empty() {
+        top + crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0
+    } else {
+        let wrap = wrap_body(
+            store,
+            doc,
+            &page,
+            para,
+            (band.column.0, top),
+            band.column.1,
+            marker,
+            notes,
+            numbers,
+            measure_equations,
+            inline_table.as_ref().map(InlineTable::shape),
+            &crate::tab::tab_stops(doc, para),
+            warnings,
+        );
+        if whole {
+            wrap.last_y + wrap.max_size * 0.4 + wrap.extra + after
+        } else {
+            wrap.lines
+                .first()
+                .map_or(wrap.last_y + wrap.max_size * 0.4, |line| {
+                    line.baseline + line.descent(wrap.max_size)
+                })
+        }
+    };
+    let mut growth = 0.0;
+    let anchor = anchors_allowed.then(|| band.anchor(geom, top));
+    let (mut bottom, _, _, _) = layout_para_objects(
+        doc,
+        store,
+        &mut page,
+        para,
+        band.column.0,
+        if para.chars.is_empty() { text_end } else { top },
+        text_end,
+        width,
+        (0.0, 0.0),
+        Some(&mut growth),
+        anchor.as_ref(),
+        None,
+        warnings,
+        &mut SegmentRecorder::disabled(),
+        measure_equations,
+        notes,
+        inline_table.as_ref().map(|table| table.index),
+        if !band.switched && anchors_allowed {
+            BandCarrier::Body
+        } else {
+            BandCarrier::Off
+        },
+        Some(height),
+    );
+    if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
+        let line = if whole {
+            advance as f32 / 100.0 + growth + after
+        } else {
+            crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0
+        };
+        bottom = bottom.max(top + line);
+    }
+    bottom - start
+}
+
+/// Use the live section flow for preflight, so earlier page transitions,
+/// numbering controls and column switches apply before each keep check.
+pub fn oversized_keep_group(doc: &Document, store: &mut FontStore) -> Option<(usize, usize)> {
+    if !has_body_keeps(doc) {
+        return None;
+    }
+    let mut overflow = None;
+    layout_document_inner(
+        doc,
+        store,
+        &mut RenderIssueAccumulator::new(),
+        &mut SegmentRecorder::disabled(),
+        BodyPass::CheckKeeps(&mut overflow),
+    );
+    overflow
+}
+
+enum BodyPass<'a> {
+    Draw,
+    Anchors(&'a mut [Vec<Option<BodyAnchor>>]),
+    CheckKeeps(&'a mut Option<(usize, usize)>),
+}
+
 fn layout_document_pages(
     doc: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
     rec: &mut SegmentRecorder,
-    mut anchors: Option<&mut [Vec<Option<BodyAnchor>>]>,
+    pass: BodyPass<'_>,
 ) -> DisplayList {
+    let (mut anchors, mut check) = match pass {
+        BodyPass::Draw => (None, None),
+        BodyPass::Anchors(slots) => (Some(slots), None),
+        BodyPass::CheckKeeps(result) => (None, Some(result)),
+    };
     let mut pages = Vec::new();
     let mut page_numbers = PageNumberState::new(doc.header.properties.start_numbers[0]);
 
@@ -1448,11 +1786,7 @@ fn layout_document_pages(
         // each v_pos reset advances a band and every colCount-th band starts a page.
         let col_def = section.paragraphs.iter().find_map(body_column_definition);
         let mut col_count = col_def.map_or(1, |c| (c.count as usize).max(1));
-        let section_measures_equations = col_count == 1
-            && section
-                .paragraphs
-                .iter()
-                .all(|para| para.header.break_type & 0x08 == 0);
+        let section_measures_equations = section_allows_equations(section, col_count);
         // Rules B20 and B23 (#633): floating objects take the measured placement only while the
         // section is still one column (design row P19), or after #713's measured one-to-two
         // switch (`switched_columns`, phase B row Q8), where paragraphs in either column get an
@@ -1541,6 +1875,9 @@ fn layout_document_pages(
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
+        let kept = section_has_keeps(doc, section);
+        let mut lookahead = KeepLookahead::default();
+
         for (para_index, para) in section.paragraphs.iter().enumerate() {
             skipped_controls += para
                 .controls
@@ -1574,13 +1911,80 @@ fn layout_document_pages(
                 })
                 .count();
 
-            // Body overflow: open a page when previous content passed the body bottom.
-            // This is the default pagination for generated documents without linesegs.
-            let explicit_page = para.header.break_type & 0x04 != 0;
-            let body_overflow = content_bottom > body_bottom
-                && paras_on_page > 0
-                && (!switched_columns || (para.line_segs.is_empty() && !explicit_page));
-            if body_overflow && switched_columns && col_band == 0 {
+            // A one-column break opens a page. Fixed multi-column sections
+            // already honor their saved column boundaries in the line loop.
+            let column_break =
+                kept && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
+            let explicit_page =
+                para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
+            let switch_here = column_switch.filter(|&(index, _)| index == para_index);
+            // #787 (B22, probes d and f-j): both columns open 1136 HWPUNIT
+            // below the last saved line, independent of line and paragraph
+            // spacing. Measure the first group from that same origin. A
+            // mid-page switch is admitted only after a saved line.
+            let group_top = if switch_here.is_some() && paras_on_page > 0 {
+                last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36)
+            } else {
+                content_bottom
+            };
+            // A fitting group moves once. If both columns on the switch page
+            // are too short, skip the right column and use a full body.
+            let band_at = |index: usize, switched: bool, column_width: f32, gap: f32| {
+                let stride = if switched { column_width + gap } else { 0.0 };
+                BodyBand {
+                    paper: (w, h),
+                    body: (body_left, body_top, body_width, body_bottom - body_top),
+                    column: (
+                        body_left + index as f32 * stride,
+                        if switched { column_width } else { body_width },
+                    ),
+                    switched,
+                    band: index,
+                }
+            };
+            let needed = if kept {
+                lookahead.measure(
+                    doc,
+                    store,
+                    &section.paragraphs,
+                    para_index,
+                    band_at(col_band, switched_columns, col_width, col_gap),
+                    group_top,
+                    col_count,
+                    column_switch,
+                    b20_single_column,
+                    section_measures_equations,
+                    &notes,
+                    &page_numbers,
+                    warnings,
+                )
+            } else {
+                0.0
+            };
+            if needed > body_box.height_hu as f32 / 100.0 + 0.001
+                && let Some(result) = check.as_deref_mut()
+            {
+                *result = Some((section_index, para_index));
+                return DisplayList { pages };
+            }
+            let moving_group = (needed > 0.0
+                && has_flow_in_current_band
+                && !explicit_page
+                && needed <= body_bottom - body_top + 0.001
+                && group_top + needed > body_bottom)
+                .then_some(needed);
+            let advance_column = switched_columns
+                && col_band == 0
+                && moving_group.is_none_or(|needed| {
+                    needed <= body_bottom - band_origin_on(switch_top, pages.len())
+                });
+            let body_overflow = moving_group.is_some()
+                || (switched_columns && column_break && !explicit_page)
+                || (content_bottom > body_bottom
+                    && paras_on_page > 0
+                    && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
+            let keep_starts_page = moving_group.is_some() && !advance_column;
+            if body_overflow && advance_column {
                 col_band = 1;
                 content_bottom = band_origin_on(switch_top, pages.len());
                 prev_v_pos = -1;
@@ -1654,23 +2058,12 @@ fn layout_document_pages(
                 col_band = 0;
                 has_flow_in_current_band = false;
             }
-            if let Some((index, gap)) = column_switch
-                && para_index == index
-            {
+            if let Some((_, gap)) = switch_here {
                 if paras_on_page > 0 {
-                    // #787: a mid-page switch opens the two-column region below the one-column
-                    // flow, at the bottom of the last saved line plus 1136 HWPUNIT (B22; probes
-                    // d, f-j: independent of that line's spacing, the paragraph spacing on either
-                    // side and the switch paragraph's style). Its saved lines count from the
-                    // region top, so the v_pos reset at the switch is not a column boundary.
-                    // `mid_page_switch_is_measured` admits only a switch after a saved line;
-                    // the flow position is a defensive stand-in that the gate never reaches.
-                    let region_top =
-                        last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36);
-                    switch_top = Some((pages.len(), region_top));
-                    // Both columns open at the region top (probes d, f-j), so a cacheless
-                    // switched body flows from it too, not from the one-column flow position.
-                    content_bottom = region_top;
+                    // #787: both columns open at the same B22 origin. The
+                    // saved v_pos reset here does not advance a column.
+                    switch_top = Some((pages.len(), group_top));
+                    content_bottom = group_top;
                     prev_v_pos = -1;
                 } else {
                     switch_top = Some((pages.len(), body_top));
@@ -1713,8 +2106,7 @@ fn layout_document_pages(
             // emitted while finalizing the *previous* page and must stay outside this span.
             rec.begin_paragraph(section_index, para_index, para, &page);
 
-            // Collect the markers and directly anchored footnotes for this paragraph.
-            let marks = footnote::para_marks(&notes, para);
+            // Collect directly anchored footnotes for this paragraph.
             // Held with the WCHAR offset of each anchor rather than queued straight onto the
             // page: the fallback band can break a page in the middle of this paragraph (#282),
             // and a footnote belongs to the page its marker landed on. The cached band never
@@ -1741,13 +2133,7 @@ fn layout_document_pages(
                 // Table-relative host-line placement and wrap mode are outside #570.
                 geom.spacing_top = 0.0;
             }
-            let links = crate::shape::hyperlink_ranges(para);
-            // Do not consume a list counter for a paragraph that has no visible line at all.
-            let marker = if para.line_segs.is_empty() && para.chars.is_empty() {
-                None
-            } else {
-                list_state.marker_for_render(doc, para)
-            };
+            let marker = body_marker(&mut list_state, doc, para);
 
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
@@ -1759,34 +2145,12 @@ fn layout_document_pages(
             // against the active column: the right one (round 4 G16-G18, round 1 p14, round 3 N4,
             // round 6 R6-2) or the left one (#730 probe L2: box x0 95.0 = column left 85.0 + 10).
             // Every other multi-column layout keeps main's placement (#710).
-            b20_single_column &= switched_columns
-                || (col_count == 1
-                    && para.header.break_type & 0x08 == 0
-                    && para.controls.iter().all(|c| match c {
-                        Control::Generic(g) => g.column_def.as_ref().is_none_or(|d| d.count <= 1),
-                        _ => true,
-                    }));
-            // Design row F2 is decided by `layout_para_objects` once the anchor is known (a B23
-            // table's body-bottom fit needs it), so the whole paragraph keeps main together.
+            b20_single_column &= admits_body_anchor(para, switched_columns, col_count);
+            // Design row F2 is decided once for all objects in this paragraph.
             let single_column = b20_single_column;
             let b20_anchor_at = |line_top: f32, band: usize| {
-                let column_left = body_left + band as f32 * body_column_stride;
-                single_column.then(|| crate::gso::AnchorCtx {
-                    frames: crate::gso::FloatFrames {
-                        paper: (w, h),
-                        body: (body_left, body_top, body_width, body_bottom - body_top),
-                        column: (column_left, cacheless_width),
-                        para: (
-                            column_left + geom.left,
-                            line_top - geom.spacing_top,
-                            (cacheless_width - geom.left - geom.right).max(0.0),
-                        ),
-                    },
-                    nested: false,
-                    // #730 L2: a left-column paragraph after the switch admits only the
-                    // relations measured there.
-                    column_relations_only: switched_columns && band.is_multiple_of(2),
-                    switched_body: switched_columns,
+                single_column.then(|| {
+                    band_at(band, switched_columns, col_width, col_gap).anchor(geom, line_top)
                 })
             };
             let mut b20_anchor: Option<crate::gso::AnchorCtx> = None;
@@ -1808,7 +2172,7 @@ fn layout_document_pages(
             if let Some(anchors) = anchors.as_deref_mut() {
                 anchors[section_index][para_index] = Some(BodyAnchor {
                     v_pos: ((content_bottom + geom.spacing_top - body_top) * 100.0).round() as i32,
-                    starts_page: false,
+                    starts_page: keep_starts_page,
                 });
             }
             let measured_lines = if has_inline_equation {
@@ -1848,24 +2212,8 @@ fn layout_document_pages(
                     }
                     content_bottom = line_top + metrics.advance as f32 / 100.0;
                 } else {
-                    let end = para.wchar_len();
-                    let mut items = shape_range_flow(
-                        store,
-                        doc,
-                        para,
-                        (0, end),
-                        &marks,
-                        page_numbers.visible_number(),
-                        measure_equations,
-                        inline_shape,
-                        warnings,
-                    );
-                    crate::shape::apply_link_style(&mut items, &links);
-                    let max_size = items_max_size(&items).unwrap_or(10.0);
                     // Paragraph indent, margins and space-before (fallback only; caches encode these in col_start).
                     let entry_band = col_band;
-                    let left = body_left + entry_band as f32 * body_column_stride + geom.left;
-                    let avail = (cacheless_width - geom.left - geom.right).max(4.0);
                     let top = if equation_wraps {
                         let saved_top = body_top + para.line_segs[0].v_pos as f32 / 100.0;
                         (saved_top + equation_flow.shift).max(
@@ -1879,96 +2227,35 @@ fn layout_document_pages(
                     } else {
                         content_bottom + geom.spacing_top
                     };
-                    let baseline_y = top + max_size * 1.2;
                     para_top = Some(top);
                     // An equation reflow re-wraps a saved cache: not a measured B20 anchor.
                     if !equation_wraps {
                         b20_anchor = b20_anchor_at(top, entry_band);
                     }
-                    // A fallback paragraph carries no cached line geometry, so no line here can
-                    // declare a page boundary the way the cached band's `LineSeg` flags do.
-                    // Wrap into a scratch page first, then move whole lines onto real pages,
-                    // breaking where the next line's descent would cross the body bottom
-                    // (#282). Without this a paragraph taller than the page is emitted in full
-                    // below the page bottom and only the *next* paragraph paginates.
-                    let mut scratch = PageList {
-                        width_pt: w,
-                        height_pt: h,
-                        items: Vec::new(),
-                    };
-                    // Place the marker left of the line box and shift the first line's text by its width.
-                    // It goes into the scratch page too, so that if the first line moves to the
-                    // next page the marker moves with it instead of being left behind.
-                    let mut marker_advance = 0.0;
-                    if let Some(m) = &marker {
-                        marker_advance = render_list_marker(
-                            &mut scratch,
-                            store,
-                            doc,
-                            m,
-                            (left, baseline_y, max_size),
-                            warnings,
-                        );
-                    }
-                    // First-line indent/hanging indent: cap excessively large positive values.
-                    // Do not subtract from wrap width, avoiding runaway wrapping in narrow cells.
-                    let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
-                    let first_indent = first_indent.min(avail * 0.8);
-                    let rest_indent = rest_indent.min(avail * 0.8);
-                    let align = doc
-                        .header
-                        .para_shapes
-                        .get(para.para_shape.0 as usize)
-                        .map_or(1, |p| p.alignment());
-                    let line_advance = crate::lineseg::paragraph_advance(
-                        doc,
-                        para,
-                        (max_size * 100.0).round() as i32,
-                    ) as f32
-                        / 100.0;
-                    let descent = max_size * 0.4;
-                    let mut lines = Vec::new();
-                    // Width overflow reflows the entire cached paragraph.
-                    // Record that single source range before pagination.
-                    if let Some(capture) = &mut warnings.tab_placements {
-                        capture.begin_range(para, 0);
-                    }
-                    let last_y = place_cacheless_paragraph(
-                        &mut scratch,
-                        items,
-                        left,
-                        baseline_y,
-                        avail,
+                    let WrappedBody {
+                        scratch,
+                        lines,
+                        max_size,
+                        last_y,
+                        extra,
                         line_advance,
-                        align,
-                        crate::shape::wraps_at_hangul_words(doc, para),
+                    } = wrap_body(
+                        store,
+                        doc,
+                        &page,
+                        para,
+                        (body_left + entry_band as f32 * body_column_stride, top),
+                        cacheless_width,
+                        marker.as_deref(),
+                        &notes,
+                        &page_numbers,
+                        measure_equations,
+                        inline_shape,
                         &tabs,
-                        first_indent,
-                        rest_indent,
-                        &doc.header.border_fills,
-                        Some(&mut lines),
                         warnings,
                     );
-                    if let Some(capture) = &mut warnings.tab_placements {
-                        capture.end_range();
-                    }
-                    // The marker was pushed before the wrap, so the first line's recorded start
-                    // is past it. Pull it back to 0 so the marker travels with that line.
-                    if let Some(first) = lines.first_mut() {
-                        first.start = 0;
-                    }
-                    let extra = reserve_inline_lines(&mut scratch, &mut lines, max_size);
+                    let descent = max_size * 0.4;
                     let total_items = scratch.items.len();
-                    // `place_wrapped` keeps advancing the baseline after `charge_display_items`
-                    // stops accepting items, so a truncated wrap ends in a run of lines that
-                    // carry nothing. Planning a page for each of those emits blank pages.
-                    while lines.len() > 1
-                        && lines
-                            .last()
-                            .is_some_and(|line| line.start >= total_items && line.table_x.is_none())
-                    {
-                        lines.pop();
-                    }
                     // A line taller than the body box itself cannot be rescued by any break.
                     // It is still drawn, so this is a geometry deviation rather than lost
                     // content - the same contract `TableCellContentOverflow` carries.
@@ -2034,7 +2321,7 @@ fn layout_document_pages(
                                 - body_top)
                                 * 100.0)
                                 .round() as i32,
-                            starts_page: first_opens_page.is_some(),
+                            starts_page: keep_starts_page || first_opens_page.is_some(),
                         });
                     }
                     let para_split = plan.iter().any(|&(_, _, _, opens)| opens.is_some());
@@ -2222,6 +2509,7 @@ fn layout_document_pages(
                 };
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
+                let mut grid_growth = 0.0;
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -2233,7 +2521,7 @@ fn layout_document_pages(
                         content_bottom,
                         body_width,
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
-                        true,
+                        Some(&mut grid_growth),
                         b20_anchor.as_ref(),
                         Some(&mut split_ctx),
                         warnings,
@@ -2251,6 +2539,7 @@ fn layout_document_pages(
                         } else {
                             BandCarrier::Off
                         },
+                        None,
                     );
                 store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
@@ -2264,8 +2553,8 @@ fn layout_document_pages(
                 equation_flow.shift += row_growth;
                 equation_flow.active |= row_growth > 0.0;
                 // Rule B11 (#644), cacheless reading: a table-only inline anchor occupies one line as
-                // tall as the table object block plus the paragraph's line spacing, then its
-                // space-after, exactly as the synthesized cache records it. At a page bottom the
+                // tall as the object block or the grown grid (#884). Line spacing and
+                // space-after follow that height exactly once. At a page bottom the
                 // anchor moves whole to the next page, either as its one (empty) text line
                 // (`para_split`, which already set `para_top` to the new body top) or as a table
                 // moved by `layout_table`; the line then starts at the new body top.
@@ -2277,7 +2566,7 @@ fn layout_document_pages(
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
                 {
-                    let line_end = top + advance as f32 / 100.0;
+                    let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
@@ -2340,6 +2629,8 @@ fn layout_document_pages(
             }
 
             let last_content = last_content_seg(para);
+            let marks = footnote::para_marks(&notes, para);
+            let links = crate::shape::hyperlink_ranges(para);
             for (i, seg) in para.line_segs.iter().enumerate() {
                 // Bits0/1 declare authoritative page/column starts in saved
                 // and synthesized caches. Without either boundary flag, use
@@ -2658,7 +2949,7 @@ fn layout_document_pages(
                 content_bottom,
                 body_width,
                 (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
-                false,
+                None,
                 b20_anchor.as_ref(),
                 Some(&mut TableSplitCtx {
                     pages: &mut pages,
@@ -2695,6 +2986,7 @@ fn layout_document_pages(
                 } else {
                     BandCarrier::Off
                 },
+                None,
             );
             store.switched_top_para = None;
             content_bottom = objects_bottom;
@@ -4526,6 +4818,7 @@ fn draw_inline_table(
         &mut Vec::new(),
         &[],
         None,
+        None,
     );
     rec.end_segment(page);
     bottom
@@ -4572,7 +4865,7 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
-/// The height (gap plus laid-out caption) a bottom caption adds to a B20 picture's extent,
+/// The height (gap plus laid-out caption) reserved for a table or B20 picture,
 /// measured on a scratch accumulator held to `allowance` display items (`None`: no limit), and
 /// the number of items that pass charged. On overflow it stops and returns the height it
 /// reached; the live caption layout then stops at the live budget as on main.
@@ -4581,14 +4874,14 @@ fn measure_caption_height(
     store: &mut FontStore,
     page: &PageList,
     cap: &Caption,
-    picture_width: f32,
+    available_width: f32,
     allowance: Option<usize>,
 ) -> (f32, usize) {
     let mut measure = RenderIssueAccumulator::new();
     if let Some(allowance) = allowance {
         measure.set_display_item_limit(allowance);
     }
-    let wrap = caption_wrap_pt(cap, picture_width);
+    let wrap = caption_wrap_pt(cap, available_width);
     let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
     (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
 }
@@ -4815,6 +5108,7 @@ fn place_b23_crossing<'s>(
                 &mut Vec::new(),
                 &[],
                 None,
+                None,
             );
             // Drawing without the source anchor can grow the cell beyond its
             // preflight height. Validate the geometry we actually carry.
@@ -4868,6 +5162,7 @@ fn place_b23_crossing<'s>(
                 notes,
                 &mut Vec::new(),
                 &[],
+                None,
                 None,
             );
             // D2: the measured first piece ends at the body bottom (X2 755.5, X8 755.5).
@@ -5082,9 +5377,9 @@ fn layout_para_objects<'s>(
     // child shapes are relative to the container's own origin",
     // `crates/hwp-model/src/control.rs`). Top-level call sites pass `(0.0, 0.0)`, a no-op.
     nested_origin: (f32, f32),
-    // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
-    // own geometry, and nested lists have no B11 evidence (#410).
-    b11: bool,
+    // Only a cacheless body paragraph requests the B11 grid measurement.
+    // Cached bands use saved geometry and nested lists have no B11 evidence (#410).
+    mut b11_growth: Option<&mut f32>,
     // Rules B20 and B23 (#633): the paragraph's resolved anchor. The two top-level body calls pass
     // it, and the cells and text-box text of such a paragraph receive it with `nested` set
     // (phase B, row Q7). Headers, footers, notes and captions pass `None`. Design row F2 is
@@ -5099,6 +5394,9 @@ fn layout_para_objects<'s>(
     // Rule B25 (#890) applies: an inline table's grid is aligned over the band its anchor leaves.
     // Measured in the body and in a table cell; every other carrier keeps the previous position.
     band_carrier: BandCarrier,
+    // The available body height when measuring a group on a scratch page.
+    // Only the live pass can split pages, emit table rows or change switch policy.
+    keep_height: Option<f32>,
 ) -> (f32, bool, bool, f32) {
     let mut anchor = anchor;
     // Rule B23 (#633): each floating table's resolved origin, decided once before any object is
@@ -5160,7 +5458,11 @@ fn layout_para_objects<'s>(
         // #730 Q9-2C-2/3 and #738: any other crossing (the D2 band, D3, other shapes) is not
         // modelled; the section keeps the fallback instead (a second layout pass,
         // `layout_document_inner`).
-        if a.switched_body && !a.nested && (0..para.controls.len()).any(unplaced) {
+        if keep_height.is_none()
+            && a.switched_body
+            && !a.nested
+            && (0..para.controls.len()).any(unplaced)
+        {
             store.switch_table_unfit = true;
         }
         if crate::gso::mixed_after_b20(para, a.scope(), unplaced) {
@@ -5239,7 +5541,7 @@ fn layout_para_objects<'s>(
                 }
                 let (margin_dx, margin_dy) = floating_table_margin_shift(
                     table,
-                    split.is_some(),
+                    split.is_some() || keep_height.is_some(),
                     doc.header
                         .para_shapes
                         .get(para.para_shape.0 as usize)
@@ -5316,7 +5618,8 @@ fn layout_para_objects<'s>(
                 // was dropped by a boundary or the cacheless split, F2 cleared it, or it fails
                 // the body-bottom fit) would flow through the two-column body, which is not
                 // measured, so the section keeps the fallback.
-                if b20_origin.is_none()
+                if keep_height.is_none()
+                    && b20_origin.is_none()
                     && store.switched_top_para == Some(std::ptr::from_ref(para) as usize)
                     && crate::gso::b20_switch_object(control)
                 {
@@ -5324,9 +5627,11 @@ fn layout_para_objects<'s>(
                 }
                 let (table_x, table_y) =
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
-                let measure_table_equations =
-                    measure_equations && split.is_some() && b20_origin.is_none();
-                let inline_line = b11
+                let measure_table_equations = measure_equations
+                    && (split.is_some() || keep_height.is_some())
+                    && b20_origin.is_none();
+                let inline_line = b11_growth
+                    .is_some()
                     .then(|| crate::lineseg::inline_table_line_height(para))
                     .flatten()
                     .map(|h| h as f32 / 100.0);
@@ -5368,7 +5673,16 @@ fn layout_para_objects<'s>(
                     &mut first_page_notes,
                     &final_page_notes,
                     cell_anchor.as_ref(),
+                    keep_height,
                 );
+                // Measure before merging the grid with the empty text line's
+                // cursor, which already includes paragraph spacing. A table
+                // moved whole uses its origin on the destination page.
+                if let (Some(growth), Some(block)) = (b11_growth.as_deref_mut(), inline_line)
+                    && (!table_split || whole)
+                {
+                    *growth = inline_grid_growth(table, final_fragment_top + block, end);
+                }
                 equation_row_growth += grew;
                 if let Some(ctx) = split.as_deref_mut() {
                     // Keep notes from clipped or omitted anchors. If no fragment consumed
@@ -5424,6 +5738,10 @@ fn layout_para_objects<'s>(
                     Some(bytes)
                         if let Some(plan) = crate::gso::b20_plan(para, control_index, anchor) =>
                     {
+                        if keep_height.is_some() {
+                            // This paint layer consumes no flow height.
+                            continue;
+                        }
                         let layers = split.as_deref_mut().map(|ctx| &mut *ctx.layers);
                         if !place_b20_picture(
                             doc, store, page, pic, bytes, &plan, layers, warnings, rec,
@@ -5460,31 +5778,33 @@ fn layout_para_objects<'s>(
                         // adds no benefit. Placeholder already emits a magenta rectangle and
                         // a typed issue from wmf; Fallback emits nothing,
                         // so it returns to the raster path.
-                        let untransformed = pic.flip == 0
-                            && pic.rotation.unwrap_or(0.0) == 0.0
-                            && pic.brightness == 0
-                            && pic.contrast == 0;
-                        let wmf_handled = untransformed
-                            && crate::wmf::is_wmf(bytes)
-                            && crate::wmf::draw_wmf(
-                                bytes, x, img_y, w, h, pic.crop, page, store, warnings,
-                            ) != crate::wmf::WmfOutcome::Fallback;
-                        if !wmf_handled {
-                            if !warnings.charge_display_items(1) {
-                                return (bottom, page_split, moved_whole, equation_row_growth);
+                        if keep_height.is_none() {
+                            let untransformed = pic.flip == 0
+                                && pic.rotation.unwrap_or(0.0) == 0.0
+                                && pic.brightness == 0
+                                && pic.contrast == 0;
+                            let wmf_handled = untransformed
+                                && crate::wmf::is_wmf(bytes)
+                                && crate::wmf::draw_wmf(
+                                    bytes, x, img_y, w, h, pic.crop, page, store, warnings,
+                                ) != crate::wmf::WmfOutcome::Fallback;
+                            if !wmf_handled {
+                                if !warnings.charge_display_items(1) {
+                                    return (bottom, page_split, moved_whole, equation_row_growth);
+                                }
+                                page.items.push(Item::Image {
+                                    x,
+                                    y: img_y,
+                                    w,
+                                    h,
+                                    data: warnings.cached_binary(bytes),
+                                    crop: pic.crop,
+                                    flip: pic.flip,
+                                    rotation_deg: pic.rotation.unwrap_or(0.0),
+                                    brightness: pic.brightness,
+                                    contrast: pic.contrast,
+                                });
                             }
-                            page.items.push(Item::Image {
-                                x,
-                                y: img_y,
-                                w,
-                                h,
-                                data: warnings.cached_binary(bytes),
-                                crop: pic.crop,
-                                flip: pic.flip,
-                                rotation_deg: pic.rotation.unwrap_or(0.0),
-                                brightness: pic.brightness,
-                                contrast: pic.contrast,
-                            });
                         }
                         bottom = bottom.max(img_y + h);
                         object_y = img_y + h;
@@ -6190,6 +6510,146 @@ fn cell_equation_cache(
     Some(adjusted)
 }
 
+struct WrappedBody {
+    scratch: PageList,
+    lines: Vec<WrappedLine>,
+    max_size: f32,
+    last_y: f32,
+    extra: f32,
+    line_advance: f32,
+}
+
+/// Wrap once with the same dynamic content for both measurement and placement.
+/// The caller chooses which lines to keep and where to start a new page.
+#[allow(clippy::too_many_arguments)]
+fn wrap_body(
+    store: &mut FontStore,
+    doc: &Document,
+    page: &PageList,
+    para: &Paragraph,
+    (column_left, top): (f32, f32),
+    width: f32,
+    marker: Option<&str>,
+    notes: &[Note],
+    page_numbers: &PageNumberState,
+    measure_equations: bool,
+    inline_shape: Option<(usize, f32, f32)>,
+    tabs: &[TabStop],
+    warnings: &mut RenderIssueAccumulator,
+) -> WrappedBody {
+    let marks = footnote::para_marks(notes, para);
+    let links = crate::shape::hyperlink_ranges(para);
+    let end = para.wchar_len();
+    let mut items = shape_range_flow(
+        store,
+        doc,
+        para,
+        (0, end),
+        &marks,
+        page_numbers.visible_number(),
+        measure_equations,
+        inline_shape,
+        warnings,
+    );
+    crate::shape::apply_link_style(&mut items, &links);
+    let max_size = items_max_size(&items).unwrap_or(10.0);
+
+    let geom = para_geometry(doc, para);
+    let left = column_left + geom.left;
+    let avail = (width - geom.left - geom.right).max(4.0);
+    let baseline_y = top + max_size * 1.2;
+    // A fallback paragraph carries no cached line geometry, so no line here can
+    // declare a page boundary the way the cached band's `LineSeg` flags do.
+    // Wrap into a scratch page first, then move whole lines onto real pages,
+    // breaking where the next line's descent would cross the body bottom
+    // (#282). Without this a paragraph taller than the page is emitted in full
+    // below the page bottom and only the *next* paragraph paginates.
+    let mut scratch = PageList {
+        width_pt: page.width_pt,
+        height_pt: page.height_pt,
+        items: Vec::new(),
+    };
+    // Place the marker left of the line box and shift the first line's text by its width.
+    // It goes into the scratch page too, so that if the first line moves to the
+    // next page the marker moves with it instead of being left behind.
+    let mut marker_advance = 0.0;
+    if let Some(m) = marker {
+        marker_advance = render_list_marker(
+            &mut scratch,
+            store,
+            doc,
+            m,
+            (left, baseline_y, max_size),
+            warnings,
+        );
+    }
+    // First-line indent/hanging indent: cap excessively large positive values.
+    // Do not subtract from wrap width, avoiding runaway wrapping in narrow cells.
+    let (first_indent, rest_indent) = line_indents(&geom, marker_advance);
+    let first_indent = first_indent.min(avail * 0.8);
+    let rest_indent = rest_indent.min(avail * 0.8);
+    let align = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(1, |p| p.alignment());
+    let line_advance =
+        crate::lineseg::paragraph_advance(doc, para, (max_size * 100.0).round() as i32) as f32
+            / 100.0;
+
+    let mut lines = Vec::new();
+    // Width overflow reflows the entire cached paragraph.
+    // Record that single source range before pagination.
+    if let Some(capture) = &mut warnings.tab_placements {
+        capture.begin_range(para, 0);
+    }
+    let last_y = place_cacheless_paragraph(
+        &mut scratch,
+        items,
+        left,
+        baseline_y,
+        avail,
+        line_advance,
+        align,
+        crate::shape::wraps_at_hangul_words(doc, para),
+        tabs,
+        first_indent,
+        rest_indent,
+        &doc.header.border_fills,
+        Some(&mut lines),
+        warnings,
+    );
+    if let Some(capture) = &mut warnings.tab_placements {
+        capture.end_range();
+    }
+    // The marker was pushed before the wrap, so the first line's recorded start
+    // is past it. Pull it back to 0 so the marker travels with that line.
+    if let Some(first) = lines.first_mut() {
+        first.start = 0;
+    }
+    let extra = reserve_inline_lines(&mut scratch, &mut lines, max_size);
+    let total_items = scratch.items.len();
+    // `place_wrapped` keeps advancing the baseline after `charge_display_items`
+    // stops accepting items, so a truncated wrap ends in a run of lines that
+    // carry nothing. Planning a page for each of those emits blank pages.
+    while lines.len() > 1
+        && lines
+            .last()
+            .is_some_and(|line| line.start >= total_items && line.table_x.is_none())
+    {
+        lines.pop();
+    }
+
+    WrappedBody {
+        scratch,
+        lines,
+        max_size,
+        last_y,
+        extra,
+        line_advance,
+    }
+}
+
 fn reflow_equation_cell_lines(
     store: &mut FontStore,
     doc: &Document,
@@ -6272,81 +6732,8 @@ fn reflow_equation_cell_lines(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn layout_table<'s>(
-    doc: &Document,
-    store: &mut FontStore,
-    page: &mut PageList,
-    table: &Table,
-    x: f32,
-    y: f32,
-    avail_width: f32,
-    mut top_caption: Option<CaptionPrelude>,
-    // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
-    // fits at the body bottom when it is taller than the row grid.
-    inline_line: Option<f32>,
-    mut split: Option<&mut TableSplitCtx<'_, 's>>,
-    warnings: &mut RenderIssueAccumulator,
-    rec: &mut SegmentRecorder,
-    measure_equations: bool,
-    notes: &'s [Note<'s>],
-    first_page_notes: &mut Vec<&'s Note<'s>>,
-    final_page_notes: &[&Note],
-    // Phase B (#633, row Q7): the anchor for this table's cells, or `None`. The caller decides
-    // it once, before layout, and keeps it `None` for a table that would split or move (the
-    // cell measure and draw passes then both keep main); see `flow_table_cell_anchor`.
-    cell_anchor: Option<&crate::gso::AnchorCtx>,
-) -> (f32, bool, f32, bool, f32) {
-    let cols = table.cols.max(1) as usize;
-    let rows = table.rows.max(1) as usize;
-    let top_caption_extent = top_caption
-        .as_ref()
-        .map_or(0.0, |caption| caption.height + caption.gap);
-
-    let (col_w, row_h, row_stored, uncovered) = table_grid(table, avail_width);
-    if uncovered {
-        warnings.push_once(
-            RenderIssueCode::InvalidTableCellOmitted,
-            b"uncovered-table-row",
-        );
-    }
-
-    let equation_cells = measure_equations
-        && table.cells.iter().any(|cell| {
-            cell.paragraphs
-                .iter()
-                .any(crate::shape::has_unsized_inline_equation)
-        });
-    let original_grid = equation_cells.then(|| row_h.clone());
-    let (mut row_h, mut content_h_by_cell, mut overflow) = measure_table_rows(
-        doc,
-        store,
-        page,
-        table,
-        &col_w,
-        &row_stored,
-        row_h,
-        false,
-        &[],
-        notes,
-        cell_anchor,
-    );
-    let original_total: f32 = row_h.iter().sum();
-
-    // Prefixes are table-relative so every page fragment can add its own y.
-    let col_x: Vec<f32> = prefix_sums(&col_w, x);
-    let mut row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
-
-    // Report out-of-grid cells once rather than once per fragment.
-    for cell in &table.cells {
-        if cell.col as usize >= cols || cell.row as usize >= rows {
-            warnings.push(
-                RenderIssueCode::InvalidTableCellOmitted,
-                format!("{}:{}", cell.row, cell.col),
-            );
-        }
-    }
-
+/// The same row spans and repeated headers constrain both lookahead and drawing.
+fn table_bands(table: &Table, rows: usize, cols: usize) -> (usize, Vec<bool>) {
     // Count the leading all-header block and include rows covered by a header
     // cell's row span. A mixed row inside that span is unsafe to replay.
     let header_rows = if table.repeat_header() {
@@ -6407,6 +6794,140 @@ fn layout_table<'s>(
             *allowed = false;
         }
     }
+
+    (header_rows, legal_boundary)
+}
+
+fn has_equation_cells(table: &Table) -> bool {
+    table.cells.iter().any(|cell| {
+        cell.paragraphs
+            .iter()
+            .any(crate::shape::has_unsized_inline_equation)
+    })
+}
+
+/// Keep measurement and the table draw pass must project the same cached
+/// equation lines before measuring the final row heights.
+fn table_equation_caches(
+    doc: &Document,
+    store: &mut FontStore,
+    table: &Table,
+    col_w: &[f32],
+    row_h: &[f32],
+    body_height: Option<f32>,
+) -> Vec<Option<ProjectedCellLines>> {
+    let has_cached_equations = table.cells.iter().any(|cell| {
+        cell.paragraphs.iter().any(|para| {
+            !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
+        })
+    });
+    let mut equation_caches: Vec<_> = if has_cached_equations {
+        table
+            .cells
+            .iter()
+            .map(|cell| {
+                let left = usize::from(cell.col).min(col_w.len());
+                let right = (left + usize::from(cell.col_span)).min(col_w.len());
+                let width: f32 = col_w[left..right].iter().sum();
+                let (ml, mr, _, _) = cell_margins(table, cell);
+                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // A single row bigger than the entire page uses the existing split/overflow rule.
+    // Do not hand an adjusted cache to the legacy split planner.
+    if equation_caches.iter().any(Option::is_some)
+        && let Some(limit) = body_height
+        && equation_caches
+            .iter()
+            .zip(&table.cells)
+            .any(|(projection, cell)| {
+                let top = usize::from(cell.row).min(row_h.len());
+                let end = (top + usize::from(cell.row_span.max(1))).min(row_h.len());
+                let stored: f32 = row_h[top..end].iter().sum();
+                let (_, _, mt, mb) = cell_margins(table, cell);
+                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
+                stored.max(extent) > limit
+            })
+    {
+        equation_caches.clear();
+    }
+    equation_caches
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_table<'s>(
+    doc: &Document,
+    store: &mut FontStore,
+    page: &mut PageList,
+    table: &Table,
+    x: f32,
+    y: f32,
+    avail_width: f32,
+    mut top_caption: Option<CaptionPrelude>,
+    // Rule B11 (#644): the anchor line height (pt) of a table-only inline anchor, which rule A
+    // fits at the body bottom when it is taller than the row grid.
+    inline_line: Option<f32>,
+    mut split: Option<&mut TableSplitCtx<'_, 's>>,
+    warnings: &mut RenderIssueAccumulator,
+    rec: &mut SegmentRecorder,
+    measure_equations: bool,
+    notes: &'s [Note<'s>],
+    first_page_notes: &mut Vec<&'s Note<'s>>,
+    final_page_notes: &[&Note],
+    // Phase B (#633, row Q7): the anchor for this table's cells, or `None`. The caller decides
+    // it once, before layout, and keeps it `None` for a table that would split or move (the
+    // cell measure and draw passes then both keep main); see `flow_table_cell_anchor`.
+    cell_anchor: Option<&crate::gso::AnchorCtx>,
+    keep_height: Option<f32>,
+) -> (f32, bool, f32, bool, f32) {
+    let cols = table.cols.max(1) as usize;
+    let rows = table.rows.max(1) as usize;
+    let top_caption_extent = top_caption
+        .as_ref()
+        .map_or(0.0, |caption| caption.height + caption.gap);
+
+    let (col_w, row_h, row_stored, uncovered) = table_grid(table, avail_width);
+    if uncovered {
+        warnings.push_once(
+            RenderIssueCode::InvalidTableCellOmitted,
+            b"uncovered-table-row",
+        );
+    }
+
+    let original_grid = (measure_equations && has_equation_cells(table)).then(|| row_h.clone());
+    let (mut row_h, mut content_h_by_cell, mut overflow) = measure_table_rows(
+        doc,
+        store,
+        page,
+        table,
+        &col_w,
+        &row_stored,
+        row_h,
+        false,
+        &[],
+        notes,
+        cell_anchor,
+    );
+    let original_total: f32 = row_h.iter().sum();
+
+    // Prefixes are table-relative so every page fragment can add its own y.
+    let col_x: Vec<f32> = prefix_sums(&col_w, x);
+    let mut row_prefix: Vec<f32> = prefix_sums(&row_h, 0.0);
+
+    // Report out-of-grid cells once rather than once per fragment.
+    for cell in &table.cells {
+        if cell.col as usize >= cols || cell.row as usize >= rows {
+            warnings.push(
+                RenderIssueCode::InvalidTableCellOmitted,
+                format!("{}:{}", cell.row, cell.col),
+            );
+        }
+    }
+
+    let (header_rows, legal_boundary) = table_bands(table, rows, cols);
 
     let final_note_reserve = split.as_deref().map_or(0.0, |ctx| {
         let reserve = page_notes_reservation_height(
@@ -6480,46 +7001,16 @@ fn layout_table<'s>(
         return (result.0, result.1, result.2, false, 0.0);
     }
 
-    let has_cached_equations = equation_cells
-        && table.cells.iter().any(|cell| {
-            cell.paragraphs.iter().any(|para| {
-                !para.line_segs.is_empty() && crate::shape::has_unsized_inline_equation(para)
-            })
-        });
-    let mut equation_caches: Vec<_> = if has_cached_equations {
-        table
-            .cells
-            .iter()
-            .map(|cell| {
-                let left = usize::from(cell.col).min(col_w.len());
-                let right = (left + usize::from(cell.col_span)).min(col_w.len());
-                let width: f32 = col_w[left..right].iter().sum();
-                let (ml, mr, _, _) = cell_margins(table, cell);
-                cell_equation_cache(store, doc, cell, (width - ml - mr).max(4.0))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // A single row bigger than the entire page uses the existing split/overflow rule.
-    // Do not hand an adjusted cache to the legacy split planner.
-    if equation_caches.iter().any(Option::is_some)
-        && let Some(ctx) = split.as_deref()
-        && equation_caches
-            .iter()
-            .zip(&table.cells)
-            .any(|(projection, cell)| {
-                let top = usize::from(cell.row).min(rows);
-                let end = (top + usize::from(cell.row_span.max(1))).min(rows);
-                let stored: f32 = row_h[top..end].iter().sum();
-                let (_, _, mt, mb) = cell_margins(table, cell);
-                let extent = cell_cache_total(cell, projection.as_deref()).max(0.0) + mt + mb;
-                stored.max(extent) > ctx.body_bottom - ctx.body_top
-            })
-    {
-        equation_caches.clear();
-    }
+    let mut equation_caches = Vec::new();
     if let Some(original_grid) = original_grid {
+        equation_caches = table_equation_caches(
+            doc,
+            store,
+            table,
+            &col_w,
+            &row_h,
+            keep_height.or_else(|| split.as_deref().map(|ctx| ctx.body_bottom - ctx.body_top)),
+        );
         (row_h, content_h_by_cell, overflow) = measure_table_rows(
             doc,
             store,
@@ -6538,6 +7029,32 @@ fn layout_table<'s>(
     report_cell_overflow(warnings, overflow);
     let total_h: f32 = row_h.iter().sum();
     let equation_row_growth = (total_h - original_total).max(0.0);
+    // The keep probe needs the same grown rows and legal boundaries but
+    // must not paginate or paint the grid. A floating continuation starts
+    // with the header and the first band that can be separated from it.
+    let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
+    let fit_h = inline_line
+        .filter(|_| treat_as_char)
+        .map_or(total_h, |line| total_h.max(line));
+    let unsplit_h = fit_h + top_caption_extent;
+    let keeps_whole = |height| {
+        treat_as_char
+            || (table.page_break_policy() == hwp_model::TablePageBreak::None && unsplit_h <= height)
+    };
+    if let Some(height) = keep_height {
+        let grid = if keeps_whole(height) {
+            total_h
+        } else {
+            let end = legal_boundary
+                .iter()
+                .enumerate()
+                .skip(header_rows + 1)
+                .find_map(|(end, &legal)| legal.then_some(end))
+                .unwrap_or(rows);
+            row_prefix[end]
+        };
+        return (y + grid, false, y, false, equation_row_growth);
+    }
     let header_h: f32 = row_h[..header_rows].iter().sum();
 
     // Fragment tuple: first row, exclusive end row, data top, replay header,
@@ -6547,15 +7064,7 @@ fn layout_table<'s>(
         let body_top = ctx.body_top;
         let body_bottom = ctx.body_bottom;
         let page_h = body_bottom - body_top;
-        let treat_as_char = table.placement.as_ref().is_some_and(|p| p.treat_as_char);
-        // Rule A with rule B11 (#644): fit the longer of the grid and the inline object line.
-        let fit_h = inline_line
-            .filter(|_| treat_as_char)
-            .map_or(total_h, |line| total_h.max(line));
-        let unsplit_h = fit_h + top_caption_extent;
-        let policy = table.page_break_policy();
-        let keeps_whole =
-            treat_as_char || (policy == hwp_model::TablePageBreak::None && unsplit_h <= page_h);
+        let keeps_whole = keeps_whole(page_h);
         let minimum_fragment_height = if keeps_whole {
             unsplit_h
         } else {
@@ -8424,6 +8933,15 @@ fn layout_box_para_iter<'a>(
                     inline_shape,
                     warnings,
                 );
+                // The following cell line already owns this break. Advancing
+                // here as well would raise flow_floor and push each subsequent
+                // line below its saved position, into the next row (#884).
+                if matches!(text_kind, BoxTextKind::Cell)
+                    && i + 1 < line_segs.len()
+                    && matches!(items.last(), Some(InlineItem::LineBreak(next)) if *next == line_end)
+                {
+                    items.pop();
+                }
                 fit_cached_equations(&mut items, gap_pt, seg.line_height as f32 / 100.0 - gap_pt);
                 let natural_width = cached_line_width(&mut items, &tabs, i + 1 < line_segs.len());
 
@@ -8564,7 +9082,7 @@ fn layout_box_para_iter<'a>(
                 content_bottom,
                 width,
                 (origin_x, origin_y), // Nested shapes are relative to this box's own origin.
-                false,                // No B11 in nested lists (#410).
+                None,                 // No B11 in nested lists (#410).
                 anchor,
                 None, // Nested objects inside a cell/text box do not cross pages.
                 warnings,
@@ -8584,6 +9102,7 @@ fn layout_box_para_iter<'a>(
                 } else {
                     BandCarrier::Off
                 },
+                None,
             );
             content_bottom = objects_bottom;
             if content_bottom > before_objects {
@@ -9598,6 +10117,581 @@ mod cached_equation_flow_tests {
             }
         }
         para
+    }
+
+    // Keep these boundaries independent of the host fonts. The isolated layout
+    // face gives each A a 5.4 pt advance at 10 pt. A spacer leaves 24 pt for
+    // the kept paragraph, enough for one line but not two.
+    fn keep_boundary(width: i32, space_after: i32, flags: u32, letters: usize) -> Document {
+        let mut doc = hwp_convert::from_markdown("A");
+        let first = &mut doc.sections[0].paragraphs[0];
+        let Control::SectionDef(def) = &mut first.controls[0] else {
+            panic!("missing page setup");
+        };
+        let page = def.page.as_mut().unwrap();
+        page.width.0 = page.margin_left.0 + width + page.margin_right.0;
+        page.height.0 = page.margin_top.0
+            + page.margin_header.0
+            + 9000
+            + page.margin_bottom.0
+            + page.margin_footer.0;
+        doc.header.char_shapes[0].base_size = 1000;
+        let mut spacer = Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        };
+        spacer.para_shape = hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16);
+        doc.header.para_shapes.push(hwp_model::ParaShape {
+            spacing_bottom: space_after * 200,
+            line_spacing: 160,
+            ..Default::default()
+        });
+        let kept = Paragraph {
+            para_shape: hwp_model::ParaShapeId(doc.header.para_shapes.len() as u16),
+            chars: vec![HwpChar::Text('A'); letters],
+            ..Default::default()
+        };
+        doc.header.para_shapes.push(hwp_model::ParaShape {
+            attr1: flags,
+            line_spacing: 160,
+            ..Default::default()
+        });
+        spacer.controls = std::mem::take(&mut first.controls);
+        doc.sections[0].paragraphs = vec![spacer, kept];
+        doc
+    }
+
+    fn kept_position(doc: &mut Document) -> (usize, f32) {
+        let mut fonts = crate::fonts::tests::isolated_layout_font(doc);
+        let (_, map) =
+            layout_document_with_segments(doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let index = doc.sections[0]
+            .paragraphs
+            .iter()
+            .position(|p| keep_flags(doc, p) != (false, false))
+            .unwrap();
+        let id = crate::segment_id::paragraph_id(
+            &crate::segment_id::SegmentPath {
+                section: 0,
+                indices: vec![index],
+            },
+            &doc.sections[0].paragraphs[index],
+        );
+        let row = map.rows.iter().find(|r| r.id == id).unwrap();
+        (row.page, row.bbox.unwrap().x0)
+    }
+
+    fn keep_anchor(doc: &mut Document, code: u16, control: Control) {
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.chars.push(HwpChar::ExtCtrl {
+            code,
+            ctrl_id: control.ctrl_id(),
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(control);
+    }
+
+    #[test]
+    fn keep_flow_picture_and_caption_bind_the_following_paragraph() {
+        // 64 pt remain. The 42 pt picture fits with the next line until
+        // a caption occupies the space between them.
+        let mut doc = keep_boundary(10000, 10, 1 << 17, 0);
+        doc.bin_streams.push(hwp_model::BinStream {
+            name: "img".into(),
+            data: vec![0; 8],
+        });
+        keep_anchor(
+            &mut doc,
+            11,
+            Control::Picture(hwp_model::Picture {
+                instance_id: None,
+                common_data: Vec::new(),
+                width: HwpUnit(6000),
+                height: HwpUnit(4200),
+                treat_as_char: true,
+                z_order: 0,
+                vert_offset: 0,
+                horz_offset: 0,
+                description: None,
+                crop: None,
+                flip: 0,
+                rotation: None,
+                brightness: 0,
+                contrast: 0,
+                effect_flags: 0,
+                effects_raw: Vec::new(),
+                placement: None,
+                caption: Some(Caption {
+                    side: CaptionSide::Bottom,
+                    direction: hwp_model::CaptionDirection::Horizontal,
+                    gap: 200,
+                    width: None,
+                    last_width: 0,
+                    paragraphs: vec![Paragraph {
+                        chars: vec![HwpChar::Text('A')],
+                        ..Default::default()
+                    }],
+                }),
+                bin_ref: hwp_model::BinRef::ItemRef("img".into()),
+                extras: Vec::new(),
+            }),
+        );
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (_, map) =
+            layout_document_with_segments(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let pages: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|r| r.kind == "para" && (r.id.ends_with(".0.1") || r.id.ends_with(".0.2")))
+            .map(|r| r.page + 1)
+            .collect();
+        assert_eq!(
+            pages,
+            [2, 2],
+            "the captioned picture must move with the next paragraph"
+        );
+        let picture = |doc: &mut Document, height, side| {
+            let Control::Picture(pic) = &mut doc.sections[0].paragraphs[1].controls[0] else {
+                unreachable!()
+            };
+            pic.height = HwpUnit(height);
+            pic.caption.as_mut().unwrap().side = side;
+        };
+        picture(&mut doc, 4200, CaptionSide::Left);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            0,
+            "a side caption takes no extra height"
+        );
+        picture(&mut doc, 7000, CaptionSide::Top);
+        assert_eq!(oversized_keep_group(&doc, &mut fonts), Some((0, 1)));
+    }
+
+    fn keep_number(id: [u8; 4]) -> Control {
+        Control::Generic(hwp_model::GenericControl {
+            ctrl_id: id,
+            data: vec![0; 12],
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        })
+    }
+
+    #[test]
+    fn keep_flow_measurement_leaves_the_draw_pass_unchanged() {
+        // This group fits in place. Switching on the lookahead must not
+        // consume list numbers, note marks, page numbers or output slots.
+        let mut doc = keep_boundary(20000, 0, 2 << 23, 3);
+        doc.header.properties.start_numbers[0] = 100;
+        keep_anchor(&mut doc, 17, keep_number(*b"fn  "));
+        keep_anchor(&mut doc, 18, keep_number(*b"atno"));
+        let following = doc.sections[0].paragraphs[1].clone();
+        // A truncated text box issues one warning every time it is drawn.
+        let Control::Generic(mut invalid) = keep_number(*b"gso ") else {
+            unreachable!()
+        };
+        invalid.paragraph_lists.push(hwp_model::ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: Vec::new(),
+        });
+        keep_anchor(&mut doc, 11, Control::Generic(invalid));
+        doc.sections[0].paragraphs.push(following);
+
+        let draw = |doc: &mut Document| {
+            let mut fonts = crate::fonts::tests::isolated_layout_font(doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (list, map) = layout_document_with_segments(doc, &mut fonts, &mut warnings);
+            let charged = warnings.display_items_charged();
+            let text: Vec<_> = list
+                .pages
+                .iter()
+                .flat_map(|p| &p.items)
+                .filter_map(|item| match item {
+                    Item::Glyphs { x, y, run } => Some((*x, *y, run.text.clone())),
+                    _ => None,
+                })
+                .collect();
+            let anchors = synthesized_body_anchors(doc, &mut fonts, &mut warnings);
+            assert!(anchors.section_complete(0));
+            let slots: Vec<_> = (0..doc.sections[0].paragraphs.len())
+                .map(|i| {
+                    let anchor = anchors.slot(0, i).unwrap();
+                    (anchor.v_pos, anchor.starts_page)
+                })
+                .collect();
+            (
+                warnings.finish(),
+                charged,
+                text,
+                map,
+                slots,
+                fonts.issues.finish(),
+            )
+        };
+        let baseline = draw(&mut doc);
+        assert!(baseline.0.issues.iter().any(|issue| {
+            issue.code == RenderIssueCode::TextBoxGeometryInvalidOmitted && issue.count == 1
+        }));
+        doc.header.para_shapes.last_mut().unwrap().attr1 |= 1 << 17;
+        assert_eq!(draw(&mut doc), baseline);
+    }
+
+    #[test]
+    fn keep_flow_note_mark_wraps_the_kept_line() {
+        // The ten letters take 54 of 55 pt. Either note mark forces a
+        // second line. Empty note bodies isolate the mark's own advance.
+        for id in [*b"fn  ", *b"en  "] {
+            let mut doc = keep_boundary(5500, 46, 1 << 18, 10);
+            assert_eq!(kept_position(&mut doc).0, 0);
+            keep_anchor(&mut doc, 17, keep_number(id));
+            assert_eq!(
+                kept_position(&mut doc).0,
+                1,
+                "the note marker must take part in wrapping"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_flow_wraps_the_visible_page_number() {
+        let mut doc = keep_boundary(10000, 46, 1 << 18, 17);
+        keep_anchor(&mut doc, 18, keep_number(*b"atno"));
+        doc.header.properties.start_numbers[0] = 100;
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the three-digit page number adds a second line"
+        );
+        doc.header.properties.start_numbers[0] = 1;
+        assert_eq!(kept_position(&mut doc).0, 0, "a single digit still fits");
+    }
+
+    #[test]
+    fn keep_flow_counts_only_an_in_flow_equation_box() {
+        let mut doc = keep_boundary(10000, 46, 1 << 18, 1);
+        keep_anchor(&mut doc, 11, cell_equation(true, 2000, 4000));
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the sized inline box exceeds the remaining height"
+        );
+        doc.sections[0].paragraphs[1].controls[0] = cell_equation(false, 2000, 4000);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            0,
+            "a floating equation consumes no line height"
+        );
+    }
+
+    fn keep_columns(count: u16) -> hwp_model::ColumnDef {
+        hwp_model::ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 1000,
+            widths: Vec::new(),
+            divider: None,
+        }
+    }
+
+    fn keep_saved_line(v_pos: i32, seg_width: i32, flags: u32) -> hwp_model::LineSeg {
+        hwp_model::LineSeg {
+            text_start: 0,
+            v_pos,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width,
+            flags,
+        }
+    }
+
+    #[test]
+    fn keep_region_fixed_column_break_uses_the_cached_column_start() {
+        let mut doc = keep_boundary(12000, 0, 1 << 18, 1);
+        let left = doc.sections[0]
+            .section_def()
+            .unwrap()
+            .page
+            .unwrap()
+            .margin_left
+            .to_pt() as f32;
+        let paras = &mut doc.sections[0].paragraphs;
+        let Some(Control::Generic(columns)) = paras[0].controls.last_mut() else {
+            panic!("missing column setup");
+        };
+        columns.column_def = Some(keep_columns(2));
+        paras[0].line_segs.push(keep_saved_line(0, 5500, 0));
+        paras[1].header.break_type = 0x08;
+        paras[1].line_segs.push(keep_saved_line(0, 5500, 0x02));
+        let (page, x) = kept_position(&mut doc);
+        assert!(
+            page == 0 && (x - left - 65.0).abs() < 0.1,
+            "expected the second column on page 1, got page {} at x={x} pt",
+            page + 1
+        );
+    }
+
+    #[test]
+    fn keep_region_skips_both_short_columns_when_only_a_fresh_page_fits() {
+        // A saved line ends 34 pt below the body top. The 11.36 pt switch
+        // gap leaves 44.64 pt in each column of the 90 pt body. Three 16 pt
+        // lines fit only on a fresh page, even if the first column is empty.
+        let position = |after_switch, letters| {
+            let mut doc = keep_boundary(12000, 0, 1 << 18, letters);
+            let left = doc.sections[0]
+                .section_def()
+                .unwrap()
+                .page
+                .unwrap()
+                .margin_left
+                .to_pt() as f32;
+            let paras = &mut doc.sections[0].paragraphs;
+            let Some(Control::Generic(columns)) = paras[0].controls.last_mut() else {
+                panic!("missing column setup");
+            };
+            columns.column_def = Some(keep_columns(1));
+            let mut switch = columns.clone();
+            switch.column_def = Some(keep_columns(2));
+            paras[0].line_segs.push(keep_saved_line(2400, 12000, 0));
+            if after_switch {
+                paras.insert(
+                    1,
+                    Paragraph {
+                        chars: vec![HwpChar::Text('A')],
+                        ..Default::default()
+                    },
+                );
+            }
+            paras[1].controls.push(Control::Generic(switch));
+            let (page, x) = kept_position(&mut doc);
+            (page + 1, (x - left).round() as i32)
+        };
+        assert_eq!(
+            [position(true, 25), position(false, 25)],
+            [(2, 0), (2, 0)],
+            "expected the first column on page 2 both after and at the switch"
+        );
+        // Two lines still fit the empty right column of the first page.
+        assert_eq!(position(true, 15), (1, 65));
+    }
+
+    #[test]
+    fn keep_lookahead_uses_the_switched_column_width() {
+        // 15 letters fit in the 120 pt body but wrap inside each 55 pt column.
+        let mut doc = keep_boundary(12000, 50, 1 << 18, 15);
+        let left = doc.sections[0]
+            .section_def()
+            .unwrap()
+            .page
+            .unwrap()
+            .margin_left
+            .to_pt() as f32;
+        let paras = &mut doc.sections[0].paragraphs;
+        let Control::Generic(mut columns) = paras[0].controls.pop().unwrap() else {
+            panic!("missing column setup");
+        };
+        columns.column_def = Some(keep_columns(1));
+        let mut first = Paragraph {
+            controls: std::mem::take(&mut paras[0].controls),
+            ..Default::default()
+        };
+        first.controls.push(Control::Generic(columns.clone()));
+        columns.column_def = Some(keep_columns(2));
+        paras[0].controls.push(Control::Generic(columns));
+        paras[0].header.break_type = 4;
+        paras.insert(0, first);
+        let (_, x) = kept_position(&mut doc);
+        assert!(
+            (x - left - 65.0).abs() < 0.1,
+            "kept paragraph must start in the right column: x={x}, left={left}"
+        );
+    }
+
+    #[test]
+    fn keep_lookahead_includes_the_numbering_marker() {
+        // 54 pt of text fits a 55 pt line only without the marker.
+        let mut doc = keep_boundary(5500, 50, 1 << 18, 10);
+        assert_eq!(kept_position(&mut doc).0, 0);
+        doc.header.para_shapes.last_mut().unwrap().attr1 |= 2 << 23;
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the numbered paragraph must start on the next page"
+        );
+    }
+
+    // A 40 pt inline grid on a 100 pt line. The isolated font makes the
+    // test independent of the machine's fonts and language settings.
+    fn keep_with_grid(space_after: i32, flags: u32, letters: usize, at: usize) -> Document {
+        let mut doc = keep_boundary(10000, space_after, flags, letters);
+        let mut table = hwp_convert::from_markdown("| A |\n|---|\n| A |\n")
+            .sections
+            .remove(0)
+            .paragraphs
+            .into_iter()
+            .flat_map(|p| p.controls)
+            .find_map(|c| match c {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        table.rows = 1;
+        table.row_cell_counts = vec![1];
+        table.cells.truncate(1);
+        table.cells[0].width = HwpUnit(4000);
+        table.cells[0].height = HwpUnit(2000);
+        table.cells[0].paragraphs.clear();
+        table.placement = Some(hwp_model::GsoPlacement {
+            treat_as_char: true,
+            ..Default::default()
+        });
+        let host = &mut doc.sections[0].paragraphs[1];
+        host.controls.push(Control::Table(table));
+        host.chars.insert(
+            at,
+            HwpChar::ExtCtrl {
+                code: 11,
+                ctrl_id: *b"tbl ",
+                payload: vec![0; 12],
+                ctrl_index: Some(0),
+            },
+        );
+        doc
+    }
+
+    #[test]
+    fn keep_table_caption_wraps_at_the_available_width() {
+        // The caption needs one line across the body, two across the grid.
+        // With 64 pt left, only the actual single-line caption lets the
+        // grid and the paragraph it binds stay on this page.
+        let mut doc = keep_with_grid(10, 1 << 17, 0, 0);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[1].controls[0] else {
+            unreachable!()
+        };
+        table.caption = Some(Caption {
+            side: CaptionSide::Top,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 0,
+            width: None,
+            last_width: 0,
+            paragraphs: vec![Paragraph {
+                chars: vec![HwpChar::Text('A'); 12],
+                ..Default::default()
+            }],
+        });
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (_, map) =
+            layout_document_with_segments(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let pages: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|r| r.kind == "table" || (r.kind == "para" && r.id.ends_with(".0.2")))
+            .map(|r| r.page + 1)
+            .collect();
+        assert_eq!(
+            pages,
+            [1, 1],
+            "a narrow grid must not narrow its top caption"
+        );
+    }
+
+    #[test]
+    fn keep_table_mixed_inline_wraps_the_text_and_grid_together() {
+        // Text and grid each fit one line. Together they wrap, leaving
+        // too little of the 28 pt remainder for the second line.
+        let mut doc = keep_with_grid(46, 1 << 18, 12, 6);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the entire mixed line must move with its continuation"
+        );
+        let mut short = keep_with_grid(46, 1 << 18, 4, 2);
+        assert_eq!(
+            kept_position(&mut short).0,
+            0,
+            "a grid sharing one line must be counted only once"
+        );
+    }
+
+    #[test]
+    fn keep_table_block_fallback_reserves_the_host_text() {
+        // Without trailing text the table is drawn at the paragraph top.
+        // The text extends below it, so keeping only the grid is insufficient.
+        let mut doc = keep_with_grid(46, 1 << 18, 25, 25);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the two lines of host text must move together"
+        );
+        let mut short = keep_with_grid(46, 1 << 18, 4, 4);
+        assert_eq!(
+            kept_position(&mut short).0,
+            0,
+            "the block and text start at the same height"
+        );
+    }
+
+    #[test]
+    fn keep_lookahead_includes_equation_row_growth() {
+        // Leave 60 pt for a heading and two short rows. The matrix makes
+        // the first row too tall to fit the group in that space.
+        let mut doc = keep_boundary(20000, 14, 1 << 17, 1);
+        let table_doc = hwp_convert::from_markdown("| A |\n|---|\n| A |\n");
+        let mut host = table_doc.sections[0]
+            .paragraphs
+            .iter()
+            .find(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .unwrap()
+            .clone();
+        host.controls.retain(|c| matches!(c, Control::Table(_)));
+        host.chars = vec![HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        }];
+        let Control::Table(table) = &mut host.controls[0] else {
+            unreachable!()
+        };
+        for cell in &mut table.cells {
+            cell.height = HwpUnit(1700);
+            cell.width = HwpUnit(18000);
+            cell.paragraphs = vec![Paragraph {
+                chars: vec![HwpChar::Text('A')],
+                ..Default::default()
+            }];
+        }
+        doc.sections[0].paragraphs.push(host);
+        assert_eq!(kept_position(&mut doc).0, 0);
+        let Control::Table(table) = &mut doc.sections[0].paragraphs[2].controls[0] else {
+            unreachable!()
+        };
+        table.cells[0].paragraphs[0] = source_paragraph(&[true], "matrix{A # A # A # A}");
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "heading must move with the grown equation row"
+        );
     }
 
     #[test]
