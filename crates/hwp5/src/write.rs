@@ -5700,26 +5700,6 @@ pub fn table_grid_totals(table: &Table) -> (i32, i32) {
     )
 }
 
-/// The `(width, height)` `synthesized_table_common_data` stores for a table with `placement`:
-/// each positive stored dimension as is, otherwise the cell-grid sum from [`table_grid_totals`].
-/// The same per-dimension rule as the HWPX writer, so a table converted between the formats keeps
-/// its height, and the edit read-back comparison projects through this function (#895).
-pub fn written_table_size(table: &Table, placement: &hwp_model::GsoPlacement) -> (i32, i32) {
-    let (grid_w, grid_h) = table_grid_totals(table);
-    (
-        if placement.width > 0 {
-            placement.width
-        } else {
-            grid_w
-        },
-        if placement.height > 0 {
-            placement.height
-        } else {
-            grid_h
-        },
-    )
-}
-
 /// Synthesizes the object-common payload used for a table with no native `common_data`.
 ///
 /// The returned bytes exclude the four-byte control ID. This is the existing `emit_table`
@@ -5740,11 +5720,13 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
         w.write_i32(pl.vert_offset);
         w.write_i32(pl.horz_offset);
         // #296: converter-generated placement has unmeasured width/height=0. Writing zero collapses
-        // the object in Hangul. Each dimension follows the HWPX writer's rule on its own
-        // (`written_table_width`/`written_table_height` in hwpx write/section.rs): a positive
-        // stored value is kept, otherwise the cell-grid sum (#895: a stored height of zero no
-        // longer replaces a positive width too).
-        let (width, height) = written_table_size(table, pl);
+        // the object in Hangul; use the HWPX writer's positive-dimension rule and fall back to
+        // cell-grid sums, matching the placement-free branch below.
+        let (width, height) = if pl.width > 0 && pl.height > 0 {
+            (pl.width, pl.height)
+        } else {
+            table_grid_totals(table)
+        };
         w.write_i32(width); // hp:sz width, more accurate than merged-cell sums.
         w.write_i32(height);
         w.write_i32(pl.z_order);

@@ -126,9 +126,12 @@ fn table_shape_edits_of_a_zero_height_table_pass_verify() {
     // of them.
     let mut refused = Vec::new();
     for (index, (input, op)) in cases.into_iter().enumerate() {
-        // `.hwp` too: the HWP5 writer applies the same rule per dimension
-        // (`written_table_size`), so a zero height no longer replaces the stored width.
-        for ext in ["hwpx", "hwp"] {
+        // `.hwpx` only: the HWP5 writer replaces a width/height pair with the grid totals when
+        // either is unset, so a zero height with a positive width is a mixed pair the
+        // comparison refuses by contract (`hwpx_to_hwp_verify.rs`,
+        // `mixed_table_geometry_refuses_while_wholly_unset_sizes_materialize`).
+        {
+            let ext = "hwpx";
             let verified = dir.join(format!("op{index}-verified.{ext}"));
             let out = edit(input, &verified, op, true);
             if !out.status.success() {

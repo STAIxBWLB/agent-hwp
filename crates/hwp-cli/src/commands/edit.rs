@@ -5924,15 +5924,15 @@ fn canonical_document(
                         // emit_table materializes this table-69 payload from modeled placement or
                         // defaults; retain the raw bytes and compare the reader's placement too.
                         let placement_was_missing = table.placement.is_none();
-                        if let Some(placement) = table.placement.clone() {
-                            // emit_table stores each unset (zero or less) dimension as its grid
-                            // total (`written_table_size`, #895) and keeps a positive one.
-                            let (width, height) =
-                                hwp5::write::written_table_size(table, &placement);
-                            if let Some(placement) = table.placement.as_mut() {
-                                placement.width = width;
-                                placement.height = height;
-                            }
+                        let (width, height) = hwp5::write::table_grid_totals(table);
+                        if let Some(placement) = table.placement.as_mut()
+                            && placement.width <= 0
+                            && placement.height <= 0
+                        {
+                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
+                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
+                            placement.width = width;
+                            placement.height = height;
                         }
                         table.common_data = hwp5::write::synthesized_table_common_data(table);
                         if placement_was_missing {
