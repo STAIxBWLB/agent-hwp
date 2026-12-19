@@ -76,8 +76,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Tabs before inline tables in the body include both outer margins.
   When a wide equation forces the paragraph to wrap again, each tab
   keeps the gap drawn for it. Hangul can resize equations on open.
-  The next tab on the same line now accounts for the width of an inline
-  equation, including one after a left tab.
+  If an inline equation extends past a tab stop, later tabs on the line
+  now use the stops reached during layout.
   Wrapped text and mixed fields use the gap drawn on the current line.
   A page number after a decimal value no longer shifts the decimal point.
   HWPX imports retain the saved tab values when the layout is kept.

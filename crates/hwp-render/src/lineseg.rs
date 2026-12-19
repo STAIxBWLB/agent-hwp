@@ -1398,8 +1398,8 @@ enum TabPlacement {
 
 /// Track real trailing spaces separately from a space before a control.
 /// Plain cache shaping can join the surrounding text into one run.
-/// An unmeasured control affects both its own alignment and the pen
-/// entering the next tab. A hard break starts a fresh line.
+/// An unmeasured control can move the pen past a stop, changing which
+/// stops all later tabs reach. Only a hard break resets both pens together.
 fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSegment> {
     let mut fields = Vec::new();
     let mut current: Option<&mut TabSegment> = None;
@@ -1413,7 +1413,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
             } => {
                 fields.push(TabSegment {
                     start: pos,
-                    dynamic_pen: std::mem::take(&mut dynamic_pen),
+                    dynamic_pen,
                     ..Default::default()
                 });
                 current = fields.last_mut();

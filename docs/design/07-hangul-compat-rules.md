@@ -163,7 +163,7 @@ removing all caches together.
 
 The HWPX probes with width 4000 and no `linesegarray` displayed correctly.
 Cached HWPX with a placeholder, Windows, nested paragraphs, default intervals,
-multiple tabs and wrapped lines were outside the measurement. The same
+multiple tabs and wrapped lines were outside that first probe. The same
 layout pass supplies advances for body, cell, caption and text-box caches.
 Widths can differ from Hangul's with different fonts.
 
@@ -185,6 +185,20 @@ took 1800, leaving a gap of 25664. A literal digit uses its glyph advance.
 The preview measures the displayed digits, so its alignment can differ.
 The one-em rule has no measurement for decorated or non-DIGIT numbers,
 non-default width or spacing, cells or Windows.
+
+The same build saved a [two-tab body probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7860394013)
+on page 100 in HCR Batang 10 pt. Each line had `QQ`, a left or center tab
+at 12000, the field, `QQ`, a right tab at 30000 and `QQ`. The second tab
+retains the one-em reservation for a plain page number. Its saved gap in
+HWPUNIT depends on the first stop and the field.
+
+| First stop | No field | Automatic page 100 | Literal `100` |
+|---|---:|---:|---:|
+| Left | 15184 | 14184 | 13528 |
+| Center | 15888 | 15388 | 15060 |
+
+The automatic number reduces the second gap by 1000 after a left tab
+and 500 after a center tab. The literal digits reduce it by 1656 and 828.
 
 #### Inline tables and equations after an aligned tab (#902)
 
@@ -209,10 +223,11 @@ oversized tables, other equation fonts or base sizes, or Windows.
 
 For mixed or wrapped segments, the cache follows the renderer. If an
 equation or another unmeasured control shares a segment with a measured
-field, use the gap drawn for that segment. The next tab takes its starting
-position and stop from the drawing pass. This includes the width of an
-equation after a left tab. A plain page number in the next segment still
-takes one em. A hard line break resets the pen.
+field, use the gap drawn for that segment. An unmeasured object can
+advance past a stop, changing the stops reached by all later tabs.
+Until a hard line break, take each subsequent tab's starting position
+and stop from the drawing pass. A separate plain page number still
+takes one em.
 When text after an aligned tab wraps, use only the portion drawn on
 the tab's line. A decimal point in the leading text run remains the
 alignment point even if a field follows. These cases have synthetic
