@@ -9919,6 +9919,161 @@ mod cached_equation_flow_tests {
         (row.page, row.bbox.unwrap().x0)
     }
 
+    fn keep_anchor(doc: &mut Document, code: u16, control: Control) {
+        let para = &mut doc.sections[0].paragraphs[1];
+        para.chars.push(HwpChar::ExtCtrl {
+            code,
+            ctrl_id: control.ctrl_id(),
+            payload: vec![0; 12],
+            ctrl_index: Some(para.controls.len() as u32),
+        });
+        para.controls.push(control);
+    }
+
+    #[test]
+    fn keep_flow_picture_and_caption_bind_the_following_paragraph() {
+        // 64 pt remain. The 42 pt picture fits with the next line until
+        // a caption occupies the space between them.
+        let mut doc = keep_boundary(10000, 10, 1 << 17, 0);
+        doc.bin_streams.push(hwp_model::BinStream {
+            name: "img".into(),
+            data: vec![0; 8],
+        });
+        keep_anchor(
+            &mut doc,
+            11,
+            Control::Picture(hwp_model::Picture {
+                instance_id: None,
+                common_data: Vec::new(),
+                width: HwpUnit(6000),
+                height: HwpUnit(4200),
+                treat_as_char: true,
+                z_order: 0,
+                vert_offset: 0,
+                horz_offset: 0,
+                description: None,
+                crop: None,
+                flip: 0,
+                rotation: None,
+                brightness: 0,
+                contrast: 0,
+                effect_flags: 0,
+                effects_raw: Vec::new(),
+                placement: None,
+                caption: Some(Caption {
+                    side: CaptionSide::Bottom,
+                    direction: hwp_model::CaptionDirection::Horizontal,
+                    gap: 200,
+                    width: None,
+                    last_width: 0,
+                    paragraphs: vec![Paragraph {
+                        chars: vec![HwpChar::Text('A')],
+                        ..Default::default()
+                    }],
+                }),
+                bin_ref: hwp_model::BinRef::ItemRef("img".into()),
+                extras: Vec::new(),
+            }),
+        );
+        doc.sections[0].paragraphs.push(Paragraph {
+            chars: vec![HwpChar::Text('A')],
+            ..Default::default()
+        });
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let (_, map) =
+            layout_document_with_segments(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let pages: Vec<_> = map
+            .rows
+            .iter()
+            .filter(|r| r.kind == "para" && (r.id.ends_with(".0.1") || r.id.ends_with(".0.2")))
+            .map(|r| r.page + 1)
+            .collect();
+        assert_eq!(
+            pages,
+            [2, 2],
+            "the captioned picture must move with the next paragraph"
+        );
+        let picture = |doc: &mut Document, height, side| {
+            let Control::Picture(pic) = &mut doc.sections[0].paragraphs[1].controls[0] else {
+                unreachable!()
+            };
+            pic.height = HwpUnit(height);
+            pic.caption.as_mut().unwrap().side = side;
+        };
+        picture(&mut doc, 4200, CaptionSide::Left);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            0,
+            "a side caption takes no extra height"
+        );
+        picture(&mut doc, 7000, CaptionSide::Top);
+        assert_eq!(oversized_keep_group(&doc, &mut fonts), Some((0, 1)));
+    }
+
+    fn keep_number(id: [u8; 4]) -> Control {
+        Control::Generic(hwp_model::GenericControl {
+            ctrl_id: id,
+            data: vec![0; 12],
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        })
+    }
+
+    #[test]
+    fn keep_flow_note_mark_wraps_the_kept_line() {
+        // The ten letters take 54 of 55 pt. Either note mark forces a
+        // second line. Empty note bodies isolate the mark's own advance.
+        for id in [*b"fn  ", *b"en  "] {
+            let mut doc = keep_boundary(5500, 46, 1 << 18, 10);
+            assert_eq!(kept_position(&mut doc).0, 0);
+            keep_anchor(&mut doc, 17, keep_number(id));
+            assert_eq!(
+                kept_position(&mut doc).0,
+                1,
+                "the note marker must take part in wrapping"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_flow_wraps_the_visible_page_number() {
+        let mut doc = keep_boundary(10000, 46, 1 << 18, 17);
+        keep_anchor(&mut doc, 18, keep_number(*b"atno"));
+        doc.header.properties.start_numbers[0] = 100;
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the three-digit page number adds a second line"
+        );
+        doc.header.properties.start_numbers[0] = 1;
+        assert_eq!(kept_position(&mut doc).0, 0, "a single digit still fits");
+    }
+
+    #[test]
+    fn keep_flow_counts_only_an_in_flow_equation_box() {
+        let mut doc = keep_boundary(10000, 46, 1 << 18, 1);
+        keep_anchor(&mut doc, 11, cell_equation(true, 2000, 4000));
+        assert_eq!(
+            kept_position(&mut doc).0,
+            1,
+            "the sized inline box exceeds the remaining height"
+        );
+        doc.sections[0].paragraphs[1].controls[0] = cell_equation(false, 2000, 4000);
+        assert_eq!(
+            kept_position(&mut doc).0,
+            0,
+            "a floating equation consumes no line height"
+        );
+    }
+
     fn keep_columns(count: u16) -> hwp_model::ColumnDef {
         hwp_model::ColumnDef {
             count,
