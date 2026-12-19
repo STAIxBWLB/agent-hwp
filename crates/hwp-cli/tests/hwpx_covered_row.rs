@@ -777,8 +777,8 @@ fn convert_refuses_a_covered_row_table_holding_a_formula() {
     let src = dir.join("gap-formula.hwpx");
     rewrite_section(&gap, &src, |xml| {
         xml.replacen(
-            "<hp:t>FMLCELL</hp:t>",
-            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
+            r#"<hp:t xml:space="preserve">FMLCELL</hp:t>"#,
+            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t xml:space="preserve">FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
             1,
         )
     });

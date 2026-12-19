@@ -729,7 +729,9 @@ produces natively with `hwpx::project_covered_rows`, once, before anything is wr
 verified: drop each such row, reduce by one the row span of every cell that crossed it, renumber
 the rows below and keep every cell's size and content (a stored table height of 0 or less takes
 the writer's fallback, the sum of the collapsed rows, which `convert` of a 2.7.0 all-span table
-needs). `convert` warns that rows were renumbered. A table with no cells, with a cell at or beyond
+needs). `convert` warns that rows were renumbered. When a table it would change holds a formula field
+(`%fmu`) in one of its own cells, the command refuses before writing anything and names the table:
+formula commands address cells by row, so renumbering would point them at other cells. A table with no cells, with a cell at or beyond
 `rowCnt`, or inside captured XML the writer copies as is (`hp:container`) is left as it is. The
 `.hwp` writer keeps the row (Hancom opens it). `ahwp validate` (and MCP `hwp_validate`) reports an
 HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
