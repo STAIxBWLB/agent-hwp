@@ -1,4 +1,4 @@
-//! Check cached HWP5 tab advances against the renderer's leader endpoints (#902).
+//! Check cached HWP5 tabs against measured native rules and renderer advances (#902).
 use hwp_model::{
     Caption, CaptionDirection, CaptionSide, Control, Document, GenericControl, HwpChar, Paragraph,
     ParagraphList, TabDef, TabItem,
@@ -412,7 +412,9 @@ fn aligned_object(kind: u8, object: Control) {
 }
 
 #[test]
-fn centered_tab_measures_the_unsized_inline_equation() {
+fn centered_tab_uses_the_renderer_width_for_an_unsized_inline_equation() {
+    // Hangul sizes the script independently on load. This checks the
+    // renderer's own advance, not agreement with Hangul's equation metrics.
     let mut equation = generic(*b"eqed");
     equation.equation = Some(Box::new(hwp_model::Equation {
         script: "x+y".into(),
@@ -424,8 +426,7 @@ fn centered_tab_measures_the_unsized_inline_equation() {
     aligned_object(2, Control::Generic(equation));
 }
 
-#[test]
-fn decimal_tab_measures_the_eligible_inline_table() {
+fn inline_table() -> hwp_model::Table {
     let mut source = hwp_convert::from_markdown("| A |\n| --- |\n| B |");
     let mut table = source
         .sections
@@ -454,5 +455,59 @@ fn decimal_tab_measures_the_eligible_inline_table() {
         height: 500,
         ..Default::default()
     });
-    aligned_object(3, Control::Table(table));
+    table
+}
+
+#[test]
+fn decimal_tab_measures_the_eligible_inline_table() {
+    aligned_object(3, Control::Table(inline_table()));
+}
+
+#[test]
+fn body_tab_counts_the_table_width_and_both_outer_margins() {
+    // Subtract a text-only control so the label and any following text
+    // have the same font metrics in both measurements (#902, probe 4).
+    let mut fonts = FontStore::new();
+    let mut gap = |kind, table: Option<hwp_model::Table>, suffix| {
+        let mut doc = body(kind);
+        let para = &mut doc.sections[0].paragraphs[0];
+        let at = para.chars.iter().position(|ch| *ch == tab()).unwrap();
+        para.chars.truncate(at + 1);
+        if let Some(t) = table {
+            let ch = anchor(para, 11, Control::Table(t));
+            para.chars.push(ch);
+        }
+        if suffix {
+            para.chars.push(HwpChar::Text('1'));
+        }
+        lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let bytes = payloads(&doc.sections[0].paragraphs[0])[0];
+        u32::from_le_bytes(bytes[..4].try_into().unwrap())
+    };
+    for kind in [1, 2, 3] {
+        for suffix in [false, true] {
+            let reference = gap(kind, None, suffix);
+            for (left, right) in [(283, 283), (0, 0), (100, 0), (0, 200)] {
+                let mut table = inline_table();
+                table.cells[0].width.0 = 4252;
+                let placement = table.placement.as_mut().unwrap();
+                placement.width = 4252;
+                placement.out_margins = [left, right, 0, 0];
+                let width = 4252 + u32::from(left) + u32::from(right);
+                let expected = reference - if kind == 2 { width / 2 } else { width };
+                for raw in [false, true] {
+                    let mut t = table.clone();
+                    if raw {
+                        t.common_data = hwp5::write::synthesized_table_common_data(&t);
+                        t.placement = None;
+                    }
+                    let actual = gap(kind, Some(t), suffix);
+                    assert!(
+                        actual.abs_diff(expected) <= 1,
+                        "kind {kind}, suffix {suffix}, raw {raw}, margins {left}/{right}: cached {actual}, expected {expected}"
+                    );
+                }
+            }
+        }
+    }
 }
