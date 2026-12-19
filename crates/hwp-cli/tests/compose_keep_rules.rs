@@ -125,10 +125,10 @@ fn flags(doc: &Document, index: usize) -> (bool, bool) {
 fn inherited_flags_and_explicit_false_round_trip_independently() {
     let dir = workspace("inherit");
     let mut spec = short_page(json!([
-        {"type":"paragraph","style":"inherited","runs":[]},
-        {"type":"paragraph","style":"inherited","keep_with_next":false,"runs":[]},
-        {"type":"paragraph","style":"child","keep_lines":false,"runs":[]},
-        {"type":"paragraph","keep_with_next":true,"runs":[]},para("End")]));
+        {"type":"paragraph","style":"inherited","runs":[{"type":"text","text":"A"}]},
+        {"type":"paragraph","style":"inherited","keep_with_next":false,"runs":[{"type":"text","text":"A"}]},
+        {"type":"paragraph","style":"child","keep_lines":false,"runs":[{"type":"text","text":"A"}]},
+        {"type":"paragraph","keep_with_next":true,"runs":[{"type":"text","text":"A"}]},para("End")]));
     spec["styles"] = json!({"base":{"keep_with_next":true,"keep_lines":true},
         "inherited":{"based_on":"base"},"child":{"based_on":"base","keep_with_next":false}});
     for file in ["flags.hwpx", "flags.hwp"] {
@@ -330,4 +330,204 @@ fn floating_host_cannot_bind_a_signature_to_a_continuation() {
         "{stderr}"
     );
     assert!(!dir.join("out.hwp").exists());
+}
+
+fn validate(dir: &Path, file: &str) {
+    ok(dir, &["validate", file]);
+    ok(dir, &["lint", "--strict", file]);
+}
+
+fn add_line(block: &mut Value, text: &str) {
+    let runs = block["runs"].as_array_mut().unwrap();
+    runs.push(json!({"type":"line_break"}));
+    runs.push(json!({"type":"text","text":text}));
+}
+
+#[test]
+fn official_reply_keeps_the_closing_lines_and_lets_the_body_continue() {
+    let dir = workspace("official");
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/official-reply.json"
+    ))
+    .unwrap();
+    for file in ["letter.hwpx", "letter.hwp"] {
+        for count in [0, 28, 70] {
+            let mut spec = sample.clone();
+            let blocks = &mut spec["sections"][0]["blocks"];
+            if count > 0 {
+                add_line(&mut blocks[0], "자료 담당 부서");
+            }
+            for i in 0..count {
+                add_line(&mut blocks[3], &format!("사진 {i:03}"));
+            }
+            let document = compose(&dir, &spec, file);
+            validate(&dir, file);
+            let l = layout(&dir, file);
+            let closing = pages(&l, 7);
+            assert_eq!(closing.len(), 1);
+            for i in 8..=10 {
+                assert_eq!(pages(&l, i), closing, "{file} {i}");
+            }
+            if count == 0 {
+                assert_eq!(closing, [1]);
+            }
+            if count == 28 {
+                assert!(closing[0] > 1, "closing group should move: {file}");
+            }
+            if count == 70 {
+                assert!(pages(&l, 4).len() > 1);
+            }
+            let paras = &document.sections[0].paragraphs;
+            assert_eq!(paras.len(), 11);
+            let body = paras[4].plain_text();
+            for i in 0..count {
+                assert_eq!(body.matches(&format!("사진 {i:03}")).count(), 1);
+            }
+            for (i, key) in [
+                (7, "전시 사진 목록"),
+                (8, "자료 이용 안내"),
+                (9, "끝."),
+                (10, "솔빛문화센터장"),
+            ] {
+                assert_eq!(paras[i].plain_text().matches(key).count(), 1);
+            }
+        }
+        let mut overflow = sample.clone();
+        for i in 0..50 {
+            add_line(
+                &mut overflow["sections"][0]["blocks"][6],
+                &format!("붙임 {i}"),
+            );
+        }
+        fs::write(dir.join("in.json"), overflow.to_string()).unwrap();
+        let out = run(&dir, &["compose", "in.json", "-o", file]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("keep_group_too_tall"));
+    }
+}
+
+fn cell_y(layout: &Value, cell: usize) -> (f64, f64) {
+    let entries = rows(layout, "cell", &format!("0.2.0.{cell}"));
+    assert_eq!(entries.len(), 1);
+    let b = &entries[0].1["box"];
+    (b["y0"].as_f64().unwrap(), b["y1"].as_f64().unwrap())
+}
+
+#[test]
+fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
+    let dir = workspace("minutes");
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/minutes.json"
+    ))
+    .unwrap();
+    let tasks = [
+        "기록물 대조",
+        "개인 정보 확인",
+        "복제 동의 확인",
+        "검토 결과 제출",
+        "전시 목록 확정",
+    ];
+    for file in ["minutes.hwpx", "minutes.hwp", "filled.hwpx"] {
+        let mut spec = sample.clone();
+        let block = &mut spec["sections"][0]["blocks"][1]["rows"][1]["cells"][1]["blocks"][0];
+        let mut short = sample.clone();
+        short["sections"][0]["blocks"][1]["rows"][1]["cells"][1]["blocks"][0] = para("A");
+        compose(&dir, &short, file);
+        let (a, b) = cell_y(&layout(&dir, file), 4);
+        if file == "filled.hwpx" {
+            *block = para("{{task}}");
+            compose(&dir, &spec, "blank.hwpx");
+            ok(
+                &dir,
+                &[
+                    "fill",
+                    "blank.hwpx",
+                    "--set",
+                    &format!("task={}", tasks.join("\n")),
+                    "-o",
+                    file,
+                ],
+            );
+        } else {
+            for task in tasks {
+                add_line(block, task);
+            }
+            compose(&dir, &spec, file);
+        }
+        validate(&dir, file);
+        let l = layout(&dir, file);
+        let (start, end) = cell_y(&l, 4);
+        assert!(
+            end - start > b - a + 10.0,
+            "{file}: {start}..{end} vs {a}..{b}"
+        );
+        assert!(
+            cell_y(&l, 6).0 >= end - 1.0,
+            "{file}: the next deadline overlaps"
+        );
+        let text = String::from_utf8(ok(&dir, &["cat", file])).unwrap();
+        for label in
+            tasks
+                .into_iter()
+                .chain(["03.08", "03.15", "03.22", "기획팀", "전시팀", "홍보팀"])
+        {
+            assert_eq!(text.matches(label).count(), 1, "{file}: {label} in {text}");
+        }
+    }
+}
+
+#[test]
+fn a_heading_keeps_only_the_first_budget_fragment_and_only_headers_repeat() {
+    let dir = workspace("budget");
+    let mut budget = table(10);
+    budget["placement"] = json!("floating");
+    let mut grid = vec![
+        json!({"height_mm":10,"header":true,"cells":[{"fill":"#123456","blocks":[para("기한")]}]}),
+    ];
+    for i in 1..=15 {
+        grid.push(json!({"height_mm":18,"cells":[{"fill":format!("#AA00{i:02X}"),"blocks":[para(&format!("03.{i:02}"))]}]}));
+    }
+    budget["rows"] = json!(grid);
+    let mut heading = para("Minutes");
+    heading["keep_with_next"] = json!(true);
+    let mut approval = table(12);
+    approval["placement"] = json!("inline");
+    let body = short_page(json!([approval, heading, budget]));
+    let spec = json!({"version":"2.0","document":body,"tables":{"placement":"floating"}});
+    for file in ["budget.hwpx", "budget.hwp"] {
+        let doc = compose(&dir, &spec, file);
+        validate(&dir, file);
+        let l = layout(&dir, file);
+        let first = rows(&l, "table", "0.3.0");
+        assert!(first.len() > 1);
+        assert_eq!(pages(&l, 2), [first[0].0]);
+        assert_eq!(rows(&l, "table", "0.1.0").len(), 1);
+        let display = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        let mut all = Vec::new();
+        for page in &display.pages {
+            let colors: Vec<_> = page
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    hwp_render::display::Item::Rect { fill, .. } => Some(*fill),
+                    _ => None,
+                })
+                .collect();
+            if colors.iter().any(|c| c & 0xffff == 0xaa) {
+                assert_eq!(colors.iter().filter(|c| **c == 0x563412).count(), 1);
+            }
+            all.extend(colors);
+        }
+        assert!(all.iter().filter(|c| **c == 0x563412).count() >= 2);
+        for i in 1..=15 {
+            assert_eq!(
+                all.iter().filter(|c| **c == (i << 16 | 0xaa)).count(),
+                1,
+                "{file} row {i}"
+            );
+        }
+    }
 }
