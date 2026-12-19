@@ -689,3 +689,42 @@ fn switched_column_keeps_the_pen() {
         "a column of a switched two-column body",
     );
 }
+
+/// A body shape the probe did not measure and this writer cannot compose: a plain two-column
+/// section, which is not #787's measured one-to-two switch (it opens two columns, so no first
+/// one-column definition exists). The band to fill there would be the column, not the body the
+/// probes measured, so the centred table keeps the pen it had before the rule instead of taking
+/// the body band and landing 45 mm past the column's start, in the gap between the columns.
+#[test]
+fn plain_two_column_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "plain-columns");
+    std::fs::create_dir_all(&*dir).unwrap();
+    // The table opens the section's first column, so the pen the rule must not move is the body's
+    // own left edge.
+    let composed = compose(
+        &dir,
+        &document(vec![
+            json!({"type": "paragraph", "runs": [{"type": "text", "text": "two columns"}]}),
+            json!({"type": "paragraph", "runs": [{"type": "text", "text": "still the first"}]}),
+            json!({
+                "type": "table",
+                "align": "center",
+                "outer_margin_mm": 0,
+                "columns": [{"width_mm": 80.0}],
+                "rows": [{"cells": [{"blocks": [
+                    {"type": "paragraph", "runs": [{"type": "text", "text": "first column"}]},
+                ]}]}],
+            }),
+        ]),
+    );
+    // 20..100 mm and 110..190 mm: two 80 mm columns with a 10 mm gap, from the section's start.
+    let columns = rewritten(&dir, "columns.hwpx", &composed, |doc| {
+        push_column_def(doc, 0, 2, 1000)
+    });
+    keeps_the_old_pen(
+        &dir,
+        &columns,
+        "M3 column of a plain two-column body",
+        "a column of a plain two-column body",
+    );
+}

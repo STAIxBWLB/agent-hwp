@@ -2241,9 +2241,12 @@ fn layout_document_pages(
                         measure_equations,
                         &notes,
                         inline_table.as_ref().map(|table| table.index),
-                        // A band the B25 rule applies to: the body, unless a switched two-column
-                        // body steps `x` by the column instead (unmeasured, so fail closed).
-                        !switched_columns,
+                        // A band the B25 rule applies to: the body, and only while the body is
+                        // one column here. A switched two-column body steps `x` by the column,
+                        // and any other multi-column body keeps main's object placement, so both
+                        // fail closed - the band to fill there is the column, not the body the
+                        // probes measured.
+                        !switched_columns && single_column,
                     );
                 store.switched_top_para = None;
                 // `break_page` took the open fragment and drew it on the page it finished. If
@@ -2680,9 +2683,10 @@ fn layout_document_pages(
                 measure_equations,
                 &notes,
                 inline_table.as_ref().map(|table| table.index),
-                // Same band as the cached call above: the body, unless a switched two-column body
-                // steps `x` by the column instead.
-                !switched_columns,
+                // Same band as the cached call above: the body, and only while the body is one
+                // column here. A switched two-column body steps `x` by the column, and any other
+                // multi-column body keeps main's object placement.
+                !switched_columns && single_column,
             );
             store.switched_top_para = None;
             content_bottom = objects_bottom;
@@ -4213,11 +4217,12 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// right 110.0); a 60 mm grid in a 170 mm cell with a 5 mm padding reads 24.9/75.0/125.1 mm.
 ///
 /// Fail-closed: every shape no probe reached keeps the previous position - a text box or any other
-/// carrier than the body and a cell, a column of a switched multi-column body (the band there is
-/// the column, not the body the probes measured; the caller passes `band_align` false), a paragraph
-/// that shares the table with text or carries a second table, a paragraph right margin, a left
-/// margin together with outer margins (both band terms unmeasured in one paragraph), a first-line
-/// indent, a grid as wide as the band, and "divide" alignment.
+/// carrier than the body and a cell, a column of a multi-column body, switched or plain (the band
+/// there is the column, not the body the probes measured; the caller passes `band_align` false), an
+/// anchor paragraph that carries anything beside its table other than the invisible markers a save
+/// leaves there (text, a second table, a picture, an equation, a drawing), a paragraph right
+/// margin, a left margin together with outer margins (both band terms unmeasured in one paragraph),
+/// a first-line indent, a grid as wide as the band, and "divide" alignment.
 fn inline_table_band_shift(
     doc: &Document,
     para: &Paragraph,
@@ -4229,20 +4234,36 @@ fn inline_table_band_shift(
     if !band_align {
         return 0.0;
     }
-    // The probes held the table alone in its anchor paragraph. Text beside it or a second table
-    // combines flows no probe did, and `inline_table_in_text` places the mixed shapes it accepts
-    // itself (#674), so the ones it declines keep the previous position here too.
-    let has_text = para
-        .chars
-        .iter()
-        .any(|ch| matches!(ch, HwpChar::Text(c) if !c.is_whitespace()));
-    let second_table = para
-        .controls
-        .iter()
-        .filter(|control| matches!(control, Control::Table(_)))
-        .count()
-        > 1;
-    if has_text || second_table {
+    // The probes held the table alone in its anchor paragraph, with no text beside it and no
+    // second object: what a save leaves there besides the table is only the invisible markers
+    // (a column definition, a section definition, a bookmark). Text, a second table, a picture,
+    // an equation or a drawing combines flows no probe did, and `inline_table_in_text` places the
+    // mixed shapes it accepts itself (#674), so the ones it declines keep the previous position
+    // here too.
+    let marker = |ctrl_id: [u8; 4]| matches!(&ctrl_id, b"cold" | b"secd" | b"bokm");
+    let is_this_table =
+        |control: &Control| matches!(control, Control::Table(one) if std::ptr::eq(one, table));
+    let alone_in_controls = para.controls.iter().all(|control| match control {
+        Control::Table(_) => is_this_table(control),
+        Control::SectionDef(_) => true,
+        Control::Generic(generic) => marker(generic.ctrl_id),
+        Control::Picture(_) => false,
+    });
+    let alone_in_chars = para.chars.iter().all(|ch| match ch {
+        HwpChar::Text(c) => c.is_whitespace(),
+        HwpChar::ExtCtrl {
+            ctrl_id,
+            ctrl_index,
+            ..
+        } => {
+            marker(*ctrl_id)
+                || ctrl_index
+                    .and_then(|index| para.controls.get(index as usize))
+                    .is_some_and(is_this_table)
+        }
+        _ => false,
+    });
+    if !alone_in_controls || !alone_in_chars {
         return 0.0;
     }
     let Some(shape) = doc.header.para_shapes.get(para.para_shape.0 as usize) else {
