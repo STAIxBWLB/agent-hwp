@@ -43,7 +43,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   their stored distance and align standalone inline tables to their paragraph the way the measured
   Hangul files do, so rendered pages can differ from 2.7.0
   ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
-  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). An `.hwpx` that 2.7.0 or earlier
+  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). On the first line of some indented
+  body and table-cell paragraphs a left tab stop is now measured from the column or cell edge, and
+  a paragraph without a line cache frames its first line at that line's start; in the cases the
+  Fixed entry lists, the tab's position, its synthesized `.hwp` advance and the preview image can
+  move from 2.7.0 output ([#898](https://github.com/STAIxBWLB/agent-hwp/issues/898)). An `.hwpx` that 2.7.0 or earlier
   converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
   solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
   `DASH`. Convert the original `.hwp` again to restore them.
