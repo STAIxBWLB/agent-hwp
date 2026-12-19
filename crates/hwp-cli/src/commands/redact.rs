@@ -121,6 +121,13 @@ impl DocumentPhase {
         if let Some(refusal) = error.downcast_ref::<super::output::InPlaceProtectionRefusal>() {
             return safe_diagnostic(refusal.to_string());
         }
+        // #877: content-free (table locations and the repair only).
+        if let Some(refusal) = error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<super::output::CoveredRowRefusal>())
+        {
+            return safe_diagnostic(refusal.to_string());
+        }
         if let Some(message) = error.downcast_ref::<RedactDiagnostic>() {
             return safe_diagnostic(message.0.clone());
         }
@@ -271,6 +278,12 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     }
     let original = read_document(request.input, input_format, "입력")
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
+    // #877: before any hit is computed or any report is written.
+    crate::commands::output::refuse_covered_row_document(
+        &original,
+        output_format == FileFormat::Hwpx,
+        None,
+    )?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
     let outcome = if content {

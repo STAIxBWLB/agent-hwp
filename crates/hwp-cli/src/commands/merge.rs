@@ -195,7 +195,6 @@ pub(crate) fn execute(
     options: &LoadOptions<'_>,
 ) -> anyhow::Result<hwp_model::WriteReport> {
     reject_unsupported_inputs(inputs)?;
-
     let format = infer_merge_format(output)?;
     let target_format = format.target_format();
 
@@ -208,7 +207,7 @@ pub(crate) fn execute(
     let mut documents = Vec::with_capacity(inputs.len());
     let mut source_formats = Vec::with_capacity(inputs.len());
     let mut reserved_bytes: u64 = 0;
-    for input in inputs {
+    for (ordinal, input) in inputs.iter().enumerate() {
         let size = std::fs::metadata(input)
             .with_context(|| format!("입력 파일 크기를 확인할 수 없습니다: {}", input.display()))?
             .len();
@@ -216,6 +215,13 @@ pub(crate) fn execute(
         let source_format = crate::format::detect(input)?;
         let mut document =
             load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+        // #877: each unlocked, size-checked input, before anything is merged or written. The
+        // ordinal names the input without its path.
+        crate::commands::output::refuse_covered_row_document(
+            &document,
+            format == MergeFormat::Hwpx,
+            Some(&format!("입력 {}", ordinal + 1)),
+        )?;
         if format == MergeFormat::Hwp && source_format != FileFormat::Hwp5 {
             // Defaults belong to this converted input's palette. Apply them before the
             // graft shifts nonzero references, and never normalize genuine HWP5 shapes.

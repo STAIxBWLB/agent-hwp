@@ -239,36 +239,56 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
 }
 
 /// One table found by [`covered_row_locations`], content-free.
-struct CoveredRowTable {
-    section: usize,
+pub(crate) struct CoveredRowTable {
+    pub(crate) section: usize,
     /// The body paragraph that owns the table, directly or through cells, captions and objects.
-    paragraph: usize,
+    pub(crate) paragraph: usize,
     /// Content-free path from that body paragraph to a nested table; empty for a body table.
-    path: String,
-    rows: u16,
-    owned: usize,
+    pub(crate) path: String,
+    pub(crate) rows: u16,
+    pub(crate) owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
-    convertible: bool,
+    pub(crate) convertible: bool,
     /// Convert would bring it to the native form but refuses: a cell holds a formula field
     /// (`covered_rows::holds_formula`), whose row addresses renumbering would break.
-    formula: bool,
+    pub(crate) formula: bool,
     /// Inside captured XML the writer copies as is: no repair reaches the table.
-    in_captured_xml: bool,
+    pub(crate) in_captured_xml: bool,
 }
 
 impl CoveredRowTable {
-    fn korean(&self) -> String {
+    pub(crate) fn korean(&self) -> String {
         format!(
             "구역 {} 문단 {}{} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
             self.section, self.paragraph, self.path, self.rows, self.owned
         )
     }
+
+    /// The location in English, for diagnostics that are English (template reports). The nested
+    /// path stays in its Korean form, as `korean` writes it.
+    pub(crate) fn english(&self) -> String {
+        format!(
+            "section {} paragraph {}{} table: rowCnt {} exceeds the {} rows in which a cell starts",
+            self.section, self.paragraph, self.path, self.rows, self.owned
+        )
+    }
+}
+
+/// #904: the [`covered_row_locations`] tables the output guards act on, as Korean locations:
+/// those `covered_rows::projects` accepts outside captured XML (`convertible`), so a guard refuses
+/// exactly what `ahwp convert` brings to the native form, or what it refuses for a formula field.
+pub(crate) fn covered_row_tables(doc: &hwp_model::Document) -> Vec<String> {
+    covered_row_locations(doc)
+        .iter()
+        .filter(|table| table.convertible)
+        .map(CoveredRowTable::korean)
+        .collect()
 }
 
 /// Every table of `doc` whose `rowCnt` is larger than the number of rows in which a cell starts,
 /// walking nested tables, captions and object paragraph lists, captured XML included. Each table
 /// is located by its owning body paragraph and a content-free path below it.
-fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
+pub(crate) fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
     use hwp_model::{Control, Paragraph};
 
     struct Walk<'o> {
