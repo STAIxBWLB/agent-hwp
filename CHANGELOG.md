@@ -26,8 +26,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
   that ends in neither `.hwp` nor `.hwpx` is refused
   ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Top-level body tables generated from
-  the manuscript that are wider than a template column of known width are narrowed to it; tables
-  the template already holds are left as they are
+  the manuscript that are wider than a template column of known width are narrowed to it; retained
+  template tables keep their widths
   ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
   refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
