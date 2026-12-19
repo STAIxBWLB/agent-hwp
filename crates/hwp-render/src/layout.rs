@@ -11322,7 +11322,9 @@ fn reserve_inline_lines(page: &mut PageList, lines: &mut [WrappedLine], text_siz
 ///
 /// `tab_origin` is the x of the column's left edge when #898 measures this paragraph's tab stops
 /// from it, and `None` when it does not: a centred or right-aligned paragraph, or one whose right
-/// margin or first line the issue does not cover.
+/// margin or first line the issue does not cover. `place_wrapped` receives the rest line's start as
+/// its `x0` and the first-line indent as a separate term, so `x0` is not always the first line's
+/// start; that wrap frames every line at its own start and reads the edge distance there.
 #[allow(clippy::too_many_arguments)]
 fn place_cacheless_paragraph(
     page: &mut PageList,
@@ -11422,9 +11424,11 @@ fn place_cacheless_paragraph(
 /// cell paragraph.
 ///
 /// `tab_origin` is the x of the column's left edge (a cell content's left edge in a cell) when
-/// #898 measures this paragraph's tab stops from it; `None` keeps every tab on the line start,
-/// the origin before that issue. Even when it is given, the measurement applies to the first
-/// line only.
+/// #898 measures this paragraph's tab stops from it; `None` leaves a left stop on the line start,
+/// the origin before that issue. Every line is framed at its own start either way, so a right,
+/// centre or decimal stop and the default grid read the same on a measured first line as on an
+/// unmeasured one; only a left stop moves with the edge. Even when `tab_origin` is given, the
+/// measurement applies to the first line only.
 #[allow(clippy::too_many_arguments)]
 fn place_wrapped(
     page: &mut PageList,
@@ -11443,10 +11447,12 @@ fn place_wrapped(
     align_each_line: Option<f32>,
 ) -> f32 {
     let limit = x0 + max_width;
-    // #898's measured origin for the first line only: cleared as soon as the pen starts another
-    // line, which keeps the line-start origin every later line had before that issue. Being
-    // measured is carried by `Some`, so a first line that starts on the column edge keeps it.
-    let mut tab_inset = tab_origin.map(|edge| x0 - edge);
+    // #898 measures the first line only: this holds that line's column edge until the pen starts
+    // another line, which keeps the line-start origin every later line had before that issue.
+    // Being measured is carried by `Some`, so a first line that starts on the column edge keeps
+    // it. The distance from that edge to the line start is read off `line_left` at the tab, since
+    // `line_left` - not `x0` - is the start of the line being placed.
+    let mut first_line_edge = tab_origin;
     let mut first_item = page.items.len();
     let word_widths = (wrap_hangul_words && max_width.is_finite())
         .then(|| crate::shape::hangul_word_widths(&items));
@@ -11600,7 +11606,7 @@ fn place_wrapped(
                         acc = 0.0;
                         start = i;
                         space_overflowed = false;
-                        tab_inset = None;
+                        first_line_edge = None;
                     }
                     acc += g.x_advance;
                     if !is_space {
@@ -11655,7 +11661,7 @@ fn place_wrapped(
                     }
                     line_left = x0;
                     x = x0;
-                    tab_inset = None;
+                    first_line_edge = None;
                 } else if x == line_left
                     && line_left > x0
                     && x + width > limit
@@ -11708,7 +11714,7 @@ fn place_wrapped(
                     line_left = x0;
                     x = x0;
                     visible_end = x0;
-                    tab_inset = None;
+                    first_line_edge = None;
                 }
                 previous_no_break = false;
                 space_overflowed = false;
@@ -11717,11 +11723,16 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
-                // The frame a stop is selected and placed in. A #898 measured line measures from
-                // the column's left edge, which is `x0`; every other line measures from its own
-                // start, which is `line_left` once the first-line indent - a paragraph's indent or
-                // a list marker's advance - is applied.
-                let tab_frame = if tab_origin.is_some() { x0 } else { line_left };
+                // The frame a stop is selected and placed in, on every line: the line's own
+                // start, which carries the first-line indent - a paragraph's indent or a list
+                // marker's advance. A #898 measured first line hands the selection its distance
+                // from the column's left edge as well, so a left stop keeps that edge's position
+                // while a right, centre or decimal stop and the default grid are measured from
+                // the line's own start. The cached path and the line-cache synthesis both frame
+                // at that start; a paragraph handed the rest line's start as `x0` used to frame a
+                // measured first line there instead, moving those stops by its indent.
+                let tab_frame = line_left;
+                let tab_inset = first_line_edge.map(|edge| tab_frame - edge);
                 let (target, chosen) =
                     cached_tab_advance(tabs, x - tab_frame, &items[idx + 1..], 0, 0, tab_inset);
                 let next_x = (tab_frame + target).max(x);
@@ -11775,7 +11786,7 @@ fn place_wrapped(
                 line_left = x0;
                 x = x0;
                 visible_end = x0;
-                tab_inset = None;
+                first_line_edge = None;
                 previous_no_break = false;
                 space_overflowed = false;
                 idx += 1;
@@ -13854,7 +13865,8 @@ pub(crate) mod tab_width_tests {
             })
             .collect();
         assert_eq!(xs.len(), 2);
-        // 20 pt margin plus the stop's 130 pt from the line's x0, on the column-edge position.
+        // The frame is the line's own start, 40 pt (a 20 pt edge plus a 20 pt indent), and the
+        // left stop is placed from the column edge: 110 pt from that start lands on 150 pt.
         assert!((xs[1] - 150.0).abs() < 0.01, "x after tab={}", xs[1]);
         assert!((xs[1] - 20.0 - (natural_inset - 20.0)).abs() < 0.01);
 
