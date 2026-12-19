@@ -398,6 +398,24 @@ mod tests {
         assert_eq!(next_tab(&[auto], 10.0, 40.0), 40.0);
     }
 
+    /// A measured line can start exactly on the column edge: a hanging paragraph with no left
+    /// margin gives `margin_left - indent` = 60 pt as the automatic stop, and an inset of zero on
+    /// its first line. Measured-ness is not the distance, so the stop still applies and the tab
+    /// lands on it rather than on the 40 pt grid.
+    #[test]
+    fn automatic_left_stop_lands_on_a_measured_line_with_zero_inset() {
+        let auto = TabStop {
+            pos_pt: 60.0,
+            kind: 0,
+            fill: 0,
+            auto: true,
+        };
+        assert_eq!(
+            next_tab_at_inset(&[auto], 0.0, 0.0, 40.0),
+            (60.0, Some(auto))
+        );
+    }
+
     /// An HWPX-origin document (semantic tab_stops populated, tab_defs never touched) yields
     /// its stops, kind and fill straight from the semantic model.
     #[test]

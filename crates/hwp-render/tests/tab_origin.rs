@@ -20,6 +20,11 @@
 //! own origin, never reach it, and keep the default grid. A caption is not a cell and keeps the
 //! line-start origin too.
 //!
+//! Being measured is not the same as sitting away from the column edge. P06 and its cell twin C12
+//! are hanging paragraphs with no left margin: their measured first line starts on the edge, so
+//! their inset is zero while their automatic stop still sits 60 pt from it. A line like that keeps
+//! the stop, and the layout's notion of "measured" is carried separately from the inset distance.
+//!
 //! The second half pins what #898 does not measure: a tab on a paragraph's second line, a centred
 //! or right-aligned paragraph, the default grid, the automatic right tab, a stop combined with a
 //! right margin, and a right stop. Those keep the stop measured from the line start, the origin
@@ -140,6 +145,9 @@ fn document() -> Document {
     let automatic = shape_for(&mut doc, 80, -80, 1);
     let pair = shape_for(&mut doc, 0, 0, 4);
     let first_indent = shape_for(&mut doc, 0, 40, 3);
+    // The measured line that starts on the column edge: no left margin and a hanging indent, so
+    // the automatic stop is 60 pt from the edge and the first line's inset is zero.
+    let zero_inset = shape_for(&mut doc, 0, -60, 1);
     let cell_stop = shape_for(&mut doc, 0, 0, 5);
     let cell_margin = shape_for(&mut doc, 20, 0, 5);
     let cell_right = shape_for(&mut doc, 0, 0, 6);
@@ -154,6 +162,7 @@ fn document() -> Document {
         tabbed(automatic, &["g", "\t", "h"]),
         tabbed(pair, &["i", "\t", "j", "\t", "k"]),
         tabbed(first_indent, &["l", "\t", "m"]),
+        tabbed(zero_inset, &["u", "\t", "v"]),
     ];
 
     // One cell holds every cell case, so the reference paragraph before them fixes the cell
@@ -163,6 +172,7 @@ fn document() -> Document {
         tabbed(cell_stop, &["O", "\t", "P"]),
         tabbed(cell_margin, &["Q", "\t", "R"]),
         tabbed(cell_right, &["S", "\t", "T"]),
+        tabbed(zero_inset, &["W", "\t", "X"]),
     ];
     let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
     let mut anchor = source.sections.remove(0).paragraphs.remove(0);
@@ -227,10 +237,13 @@ fn check(display: &DisplayList, path: &str) {
     let (k, k_width) = glyph(display, "k");
     near("P04 right stop", k + k_width - edge, 300.0);
     near("P05 (indent 4000)", after("m") - edge, 200.0);
+    near("P06 first line (left 0, indent -60 pt)", after("u") - edge, 0.0);
+    near("P06 (autoTabLeft, zero inset)", after("v") - edge, 60.0);
     near("C01 (cell margin 3000)", after("P") - cell, 120.0);
     near("C10 (cell margin 510, left 2000)", after("R") - cell, 120.0);
     let (t, t_width) = glyph(display, "T");
     near("C11 (right stop)", t + t_width - cell, 150.0);
+    near("C12 (cell, autoTabLeft, zero inset)", after("X") - cell, 60.0);
 
     assert!(wrong.is_empty(), "{path}: {wrong:#?}");
 }
@@ -707,4 +720,56 @@ fn a_from_pen_tab_keeps_one_frame_on_a_measured_line() {
 #[test]
 fn a_from_pen_tab_keeps_one_frame_on_a_later_line() {
     check_from_pen(true);
+}
+
+/// A hanging paragraph with `margin_left` points of left margin and a -60 pt indent, so its first
+/// line is measured and its automatic stop sits `margin_left + 60` pt from the column edge. At
+/// `margin_left` 0 the first line starts on the edge and the inset is zero; at 60 the line starts
+/// 60 pt in and the stop sits 60 pt from that start either way.
+fn zero_inset_document(margin_left: i32) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![TabDef {
+        attr: 1, // autoTabLeft, no declared stops
+        items: vec![],
+    }];
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+    shape.margin_left = geometry(margin_left);
+    shape.indent = geometry(-60);
+    shape.margin_right = 0;
+    shape.tab_def_id = 0;
+    doc.header.para_shapes.push(shape);
+    let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+
+    let mut line = tabbed(line_shape, &["U", "\t", "V"]);
+    line.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+    doc.sections[0].paragraphs = vec![line];
+    doc
+}
+
+/// The HWP5 line synthesis stores a tab's gap from its line's start. Both paragraphs above tab to
+/// an automatic stop 60 pt from their own line start, so both must cache the same gap: the
+/// zero-inset one because its measured line still reaches the stop, the shifted one because its
+/// line start moved with it. A synthesiser that reads "inset 0" as "not measured" drops the stop
+/// on the first line and caches the 40 pt grid instead, 20 pt short of the other.
+#[test]
+fn a_zero_inset_measured_line_keeps_the_automatic_stop_in_synthesis() {
+    let mut edge = zero_inset_document(0);
+    let mut shifted = zero_inset_document(60);
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut edge, &mut fonts, &mut RenderIssueAccumulator::new());
+    synthesize_linesegs(
+        &mut shifted,
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    let zero = cached_gap(&edge);
+    let inset = cached_gap(&shifted);
+    assert!(
+        zero == inset,
+        "the zero-inset measured line caches {zero} HWPUNIT from its line start, the same \
+         paragraph with a 60 pt left margin caches {inset}: the automatic stop 60 pt from the \
+         column edge was dropped for the 40 pt grid"
+    );
 }

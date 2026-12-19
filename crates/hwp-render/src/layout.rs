@@ -10211,6 +10211,87 @@ mod cached_equation_flow_tests {
         para
     }
 
+    /// A measured first line can start on the column edge: a hanging paragraph with no left
+    /// margin gives `margin_left - indent` = 60 pt as its automatic stop, and an inset of zero on
+    /// the measured line. The width estimate that decides whether a saved line with an inline
+    /// equation reflows keeps that stop, so a line drawn between the 40 pt grid and the 60 pt stop
+    /// overflows the saved width.
+    #[test]
+    fn measured_equation_line_with_zero_inset_keeps_the_automatic_stop() {
+        let mut doc = hwp_convert::from_markdown("i");
+        doc.header.tab_defs.clear();
+        doc.header.tab_stops = vec![hwp_model::TabDef {
+            attr: 1, // autoTabLeft, no declared stops
+            items: Vec::new(),
+        }];
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+        shape.margin_left = 0;
+        shape.indent = -12000; // -60 pt, a hanging indent
+        shape.margin_right = 0;
+        shape.tab_def_id = 0;
+        doc.header.para_shapes.push(shape);
+        let line_shape = hwp_model::ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+
+        let mut para = source_paragraph(&[true], "matrix{Q & Q # Q & Q # Q & Q}");
+        para.para_shape = line_shape;
+        para.chars.insert(
+            0,
+            HwpChar::InlineCtrl {
+                code: hwp_model::ctrl_char::TAB,
+                payload: vec![0; 12],
+            },
+        );
+
+        // The equation's width comes from the shaper, so the saved width is set 10 pt above the
+        // text after the tab: one stop past the 40 pt grid and 10 pt short of the 60 pt one.
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let items = shape_range_page(
+            &mut fonts,
+            &doc,
+            &para,
+            (0, para.wchar_len()),
+            &std::collections::HashMap::new(),
+            None,
+            true,
+            &mut RenderIssueAccumulator::new(),
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, InlineItem::Equation(_))),
+            "the inline equation must be measured as an equation box"
+        );
+        let content: f32 = items
+            .iter()
+            .map(|item| match item {
+                InlineItem::Equation(eq) => eq.width,
+                InlineItem::Run(run) => run.width_pt,
+                _ => 0.0,
+            })
+            .sum();
+        assert!(content > 0.0, "the measured items must have a width");
+        para.line_segs = vec![hwp_model::LineSeg {
+            text_start: 0,
+            v_pos: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width: ((content + 50.0) * 100.0).round() as i32,
+            flags: 0,
+        }];
+
+        let tabs = crate::tab::tab_stops(&doc, &para);
+        let lines = measure_cached_equation_lines(&mut fonts, &doc, &para, &tabs);
+        assert!(
+            lines[0].overflows,
+            "the automatic stop 60 pt from the column edge overflows the saved line; the 40 pt \
+             grid would leave 10 pt to spare"
+        );
+    }
+
     // Keep these boundaries independent of the host fonts. The isolated layout
     // face gives each A a 5.4 pt advance at 10 pt. A spacer leaves 24 pt for
     // the kept paragraph, enough for one line but not two.
