@@ -46,6 +46,10 @@
 //! synthesizes its lines (`synthesize_uncached`), so its paragraphs are placed from a cache. The
 //! cacheless cell placement is only reached by a cell that mixes a cached paragraph with an
 //! uncached one, and that mixed cell is the closing section's cell rows.
+//!
+//! The last section compares the two placements inside one cell: a cached paragraph whose saved
+//! line overflows is re-wrapped (`cell_equation_cache`), and an identical paragraph after it keeps
+//! its cache. The re-wrap must break its lines where the cached draw of the same content does.
 
 use hwp_model::{
     BinRef, Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
@@ -1731,4 +1735,293 @@ fn a_marker_paragraph_keeps_the_line_start_origin_with_a_synthesized_line_cache(
              origin in synthesis too"
         );
     }
+}
+
+/// The re-wrapped paragraph's measured first line: a 40 pt left margin and a LEFT stop 200 pt
+/// from the cell content's edge. The two frames differ by the margin, 40 pt, which is exactly one
+/// default grid interval, so a stop read from the line start cannot land on the same syllable
+/// count as one read from the edge by rounding.
+const REFLOW_MARGIN_PT: i32 = 40;
+const REFLOW_STOP_PT: i32 = 200;
+
+/// Distinct Hangul syllables, one character shape each, so a break between two of them moves a
+/// run this test can name. Hangul advances one em per syllable, so the count that fits past the
+/// stop is what separates the two frames.
+const REFLOW_TEXT: &str = "가각갂갃간갅갆갇갈갉갊갋갌갍갎갏감갑값갓갔강갖갗갘같갚갛개객";
+
+/// One cell paragraph of the reflow case: a tab to the LEFT stop, then `REFLOW_TEXT`, then - on
+/// the re-wrapped paragraph - an inline equation.
+fn reflow_paragraph(shape: ParaShapeId, equation: bool) -> Paragraph {
+    let mut para = tabbed(shape, &["a", "\t", REFLOW_TEXT]);
+    para.char_shape_runs = vec![(0, CharShapeId(0))];
+    // Runs are keyed by wchar position, where an inline control - the tab - occupies eight, so
+    // the text starts nine positions in. Both run shapes are copies of the fixture's own first
+    // one, so a break changes only where a run starts: the syllable is found by its text
+    // whatever the typeface advances.
+    let start = para.chars[..2]
+        .iter()
+        .map(HwpChar::wchar_width)
+        .sum::<u32>();
+    for (index, _) in REFLOW_TEXT.chars().enumerate() {
+        para.char_shape_runs
+            .push((start + index as u32, CharShapeId(((index + 1) % 2) as u16)));
+    }
+    if equation {
+        para.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"eqed",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        para.controls.push(Control::Generic(GenericControl {
+            ctrl_id: *b"eqed",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: Some(Box::new(hwp_model::Equation {
+                script: "Q".into(),
+                inline: true,
+                width: 0,
+                height: 0,
+                ..hwp_model::Equation::authored()
+            })),
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        }));
+    }
+    para
+}
+
+/// One cell holding two paragraphs of the same text: the first carries an inline equation and the
+/// saved line its caller replaces, so `cell_equation_cache` re-wraps it; the second carries no
+/// equation, so it keeps the cache the synthesis wrote and is drawn from it. Both paragraphs are
+/// cached, which is what the projection requires of the cell.
+fn reflow_document() -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![TabDef {
+        attr: 0,
+        items: vec![stop(REFLOW_STOP_PT, 0)],
+    }];
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+    shape.margin_left = geometry(REFLOW_MARGIN_PT);
+    shape.indent = 0;
+    shape.margin_right = 0;
+    shape.tab_def_id = 0;
+    doc.header.para_shapes.push(shape);
+    let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+    doc.header
+        .char_shapes
+        .push(doc.header.char_shapes[0].clone());
+
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = line_shape;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    // One 420 pt column on the table's default 5.1 pt cell margins. Every row states that width,
+    // so the drawn column is 420 pt too (`table_true_width` is the widest row) and the cell
+    // content box is 409.8 pt in the line-cache synthesis and in the draw alike: the paragraph's
+    // 40 pt left margin then leaves 369.8 pt to break at. The cell keeps the default margins for
+    // the same reason - with margins of its own the two passes would resolve different boxes.
+    for cell in &mut table.cells {
+        cell.width.0 = 42_000;
+        cell.list_attr &= !hwp_model::Cell::OWN_MARGIN;
+    }
+    table.cells[0].paragraphs = vec![
+        reflow_paragraph(line_shape, true),
+        reflow_paragraph(line_shape, false),
+    ];
+
+    doc.sections[0].paragraphs = vec![anchor];
+    doc
+}
+
+fn cell_paragraphs_mut(doc: &mut Document) -> &mut [Paragraph] {
+    doc.sections[0]
+        .paragraphs
+        .last_mut()
+        .and_then(|anchor| {
+            anchor
+                .controls
+                .iter_mut()
+                .find_map(|control| match control {
+                    Control::Table(table) => Some(table),
+                    _ => None,
+                })
+        })
+        .expect("the markdown table control")
+        .cells[0]
+        .paragraphs
+        .as_mut_slice()
+}
+
+/// Every glyph run of a display in draw order, as (text, pen position, baseline).
+fn glyph_runs(display: &DisplayList) -> Vec<(&str, f32, f32)> {
+    display
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| match item {
+            Item::Glyphs { x, y, run } => Some((run.text.as_str(), *x, *y)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines `runs` are drawn on, in reading order, each as the `REFLOW_TEXT` syllables on it with
+/// their pen offset from `edge`.
+fn reflow_lines(runs: &[(&str, f32, f32)], edge: f32) -> Vec<Vec<(usize, f32)>> {
+    let mut lines: Vec<(f32, Vec<(usize, f32)>)> = Vec::new();
+    for (text, x, y) in runs {
+        let chars: Vec<char> = text.chars().collect();
+        let &[ch] = chars.as_slice() else { continue };
+        let Some(at) = REFLOW_TEXT.chars().position(|syllable| syllable == ch) else {
+            continue;
+        };
+        match lines
+            .iter_mut()
+            .find(|(line_y, _)| (line_y - y).abs() <= TOLERANCE_PT)
+        {
+            Some((_, line)) => line.push((at, x - edge)),
+            None => lines.push((*y, vec![(at, x - edge)])),
+        }
+    }
+    lines.sort_by(|left, right| left.0.total_cmp(&right.0));
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+/// #898 leaves one caller of `place_cacheless_paragraph` without the measured edge, and it is the
+/// one `cell_equation_cache` uses to re-wrap a cached cell paragraph whose saved line overflows.
+/// Everything that draws or measures those re-wrapped lines frames the first line from the cell
+/// content's edge: the cached cell pass caches the tab's gap from `seg.col_start`, and
+/// `measure_cached_equation_lines`, which reports the overflow in the first place, measures the
+/// same line from the same edge. So the re-wrap's own placement has to agree, or the break it
+/// picks and the line it then draws disagree: with a LEFT stop read from the line start the
+/// re-wrap reserves the margin twice - a stop 200 pt from the edge becomes 240 pt from the line
+/// start - and breaks the line four syllables early, and a hanging indent overruns instead.
+///
+/// The cell holds the control: the second paragraph is the same text without an equation, so its
+/// cache is the synthesis's own and its line is drawn from that cache. Both paragraphs must break
+/// between the same syllables of `REFLOW_TEXT` and place each of them the same distance from
+/// their own first run. That comparison is relative to the two runs it compares, so no typeface
+/// or equation size is assumed.
+#[test]
+fn a_reflowed_equation_cell_line_breaks_where_its_cached_draw_does() {
+    let mut doc = reflow_document();
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    // A saved first line narrower than the line the cache measures: `measure_cached_equation_lines`
+    // reports the overflow, so the projection re-wraps this paragraph rather than drawing its
+    // saved line.
+    cell_paragraphs_mut(&mut doc)[0].line_segs = vec![hwp_model::LineSeg {
+        text_start: 0,
+        v_pos: 0,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: REFLOW_MARGIN_PT * 100,
+        seg_width: 20_000,
+        flags: 0,
+    }];
+    // The equation-free control keeps one saved line for all of its text, so the cached draw
+    // breaks it itself, at the width and tab frame the draw uses for the re-wrapped paragraph.
+    // Its saved segmentation would instead be the synthesis's own break, which is not the
+    // decision this test compares against. `seg_width` is the text width - the 420 pt cell's
+    // 409.8 pt content box less this paragraph's 40 pt left margin - as `lineseg.rs` writes it,
+    // because the draw starts that width at `col_start`.
+    let control = &mut cell_paragraphs_mut(&mut doc)[1];
+    control.line_segs = vec![hwp_model::LineSeg {
+        text_start: 0,
+        v_pos: control.line_segs[0].v_pos,
+        line_height: 1000,
+        text_height: 1000,
+        baseline_gap: 850,
+        line_spacing: 600,
+        col_start: REFLOW_MARGIN_PT * 100,
+        seg_width: 36_980,
+        flags: 0,
+    }];
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+
+    // Each paragraph starts its first line with "a", and the draw emits a paragraph's runs in
+    // order, so the two runs split the display.
+    let runs = glyph_runs(&display);
+    let starts: Vec<usize> = runs
+        .iter()
+        .enumerate()
+        .filter(|(_, (text, _, _))| *text == "a")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "one line-start run per cell paragraph: {}",
+        dump(&display)
+    );
+    // Both paragraphs start their first line at the same offset from the cell content's edge, so
+    // one edge serves both readings below.
+    let edge = runs[starts[0]].1;
+    assert!(
+        (runs[starts[1]].1 - edge).abs() <= TOLERANCE_PT,
+        "both paragraphs must start their first line at the same offset from the cell content's \
+         edge: {edge:.2} and {:.2}",
+        runs[starts[1]].1
+    );
+    let reflowed = reflow_lines(&runs[..starts[1]], edge);
+    let cached = reflow_lines(&runs[starts[1]..], edge);
+    for (case, lines) in [("re-wrapped", &reflowed), ("cached", &cached)] {
+        let seen: usize = lines.iter().map(Vec::len).sum();
+        assert_eq!(
+            seen,
+            REFLOW_TEXT.chars().count(),
+            "the {case} paragraph must draw every syllable once: {}",
+            dump(&display)
+        );
+    }
+
+    let mut wrong: Vec<String> = Vec::new();
+    if reflowed.len() != cached.len() {
+        wrong.push(format!(
+            "the re-wrapped paragraph draws its text on {} line(s), the cached one on {}",
+            reflowed.len(),
+            cached.len()
+        ));
+    }
+    for (index, (reflowed_line, cached_line)) in reflowed.iter().zip(&cached).enumerate() {
+        let line = index + 1;
+        let reflowed_breaks: Vec<usize> = reflowed_line.iter().map(|(at, _)| *at).collect();
+        let cached_breaks: Vec<usize> = cached_line.iter().map(|(at, _)| *at).collect();
+        if reflowed_breaks != cached_breaks {
+            wrong.push(format!(
+                "line {line} holds syllables {reflowed_breaks:?} in the re-wrapped paragraph and \
+                 {cached_breaks:?} in the cached one"
+            ));
+            continue;
+        }
+        for ((at, reflowed_x), (_, cached_x)) in reflowed_line.iter().zip(cached_line) {
+            if (reflowed_x - cached_x).abs() > TOLERANCE_PT {
+                wrong.push(format!(
+                    "line {line}: syllable {at} sits {reflowed_x:.2} pt from its line's first run \
+                     in the re-wrapped paragraph, {cached_x:.2} pt in the cached one"
+                ));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}\n{}", dump(&display));
 }
