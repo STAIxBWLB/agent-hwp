@@ -208,7 +208,7 @@ fn injected_style_name_is_classified_by_its_real_code() {
         insert(
             "after",
             "create",
-            json!({INJECTED: {"keep_with_next": true}}),
+            json!({INJECTED: {"font_size_pt": 1001}}),
             paragraph(INJECTED),
         ),
     );
@@ -219,10 +219,10 @@ fn injected_style_name_is_classified_by_its_real_code() {
     );
     let issues = refusal["values"]["issues"].as_array().unwrap();
     assert_eq!(issues.len(), 1, "{report}");
-    assert_eq!(issues[0]["code"], "unsupported_native");
+    assert_eq!(issues[0]["code"], "invalid_value");
     assert_eq!(
         issues[0]["path"],
-        json!(["$", "styles", INJECTED, "keep_with_next"])
+        json!(["$", "styles", INJECTED, "font_size_pt"])
     );
 }
 
