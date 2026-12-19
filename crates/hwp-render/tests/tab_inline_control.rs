@@ -518,6 +518,10 @@ fn mixed_page_number_and_equation_use_the_placed_gap_only_for_their_segment() {
     // equation. The second line contains just a measured page-number field.
     let (mut doc, _) = page_line(b"body", 1, 100, &[1000], "", "");
     let line = &mut doc.sections[0].paragraphs[1];
+    // Left alignment avoids expanding the first line to the full measure.
+    let attr = &mut doc.header.para_shapes[usize::from(line.para_shape.0)].attr1;
+    *attr = (*attr & !(7 << 2)) | (1 << 2);
+    let page_shape = line.char_shape_runs[1].1;
     let mut equation = generic(*b"eqed");
     equation.equation = Some(Box::new(hwp_model::Equation {
         script: "x+y".into(),
@@ -528,8 +532,7 @@ fn mixed_page_number_and_equation_use_the_placed_gap_only_for_their_segment() {
     }));
     let ch = anchor(line, 11, Control::Generic(equation));
     line.chars.extend([ch, HwpChar::CharCtrl(10), tab()]);
-    line.char_shape_runs
-        .push((line.wchar_len(), hwp_model::CharShapeId(1)));
+    line.char_shape_runs.push((line.wchar_len(), page_shape));
     let number = anchor(line, 18, Control::Generic(generic(*b"atno")));
     line.chars.push(number);
     let mut fonts = FontStore::new();
