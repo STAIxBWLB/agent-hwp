@@ -5924,15 +5924,15 @@ fn canonical_document(
                         // emit_table materializes this table-69 payload from modeled placement or
                         // defaults; retain the raw bytes and compare the reader's placement too.
                         let placement_was_missing = table.placement.is_none();
-                        let (width, height) = hwp5::write::table_grid_totals(table);
-                        if let Some(placement) = table.placement.as_mut()
-                            && placement.width <= 0
-                            && placement.height <= 0
-                        {
-                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
-                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
-                            placement.width = width;
-                            placement.height = height;
+                        if let Some(placement) = table.placement.clone() {
+                            // emit_table stores each unset (zero or less) dimension as its grid
+                            // total (`written_table_size`, #895) and keeps a positive one.
+                            let (width, height) =
+                                hwp5::write::written_table_size(table, &placement);
+                            if let Some(placement) = table.placement.as_mut() {
+                                placement.width = width;
+                                placement.height = height;
+                            }
                         }
                         table.common_data = hwp5::write::synthesized_table_common_data(table);
                         if placement_was_missing {
@@ -5951,29 +5951,28 @@ fn canonical_document(
                         // as write_table's fallback, with width/height from the writer's grid
                         // estimation (sum of max single-span cells).
                         table.attr = 6;
-                        let cols = table.cols.max(1) as usize;
-                        let rows = table.rows.max(1) as usize;
-                        let mut col_w = vec![0_i64; cols];
-                        let mut row_h = vec![0_i64; rows];
-                        for cell in &table.cells {
-                            let (col, row) = (cell.col as usize, cell.row as usize);
-                            if cell.col_span == 1 && col < cols {
-                                col_w[col] = col_w[col].max(i64::from(cell.width.0));
-                            }
-                            if cell.row_span == 1 && row < rows {
-                                row_h[row] = row_h[row].max(i64::from(cell.height.0));
-                            }
-                        }
                         table.placement = Some(hwp_model::GsoPlacement {
                             treat_as_char: true,
                             flow_with_text: true,
                             vert_rel_to: 2, // PARA
                             horz_rel_to: 3, // PARA
-                            width: col_w.iter().sum::<i64>() as i32,
-                            height: row_h.iter().sum::<i64>() as i32,
+                            width: hwpx::write::section::written_table_width(table) as i32,
+                            height: hwpx::write::section::written_table_height(table) as i32,
                             out_margins: [283; 4],
                             ..Default::default()
                         });
+                    }
+                    if matches!(target, Some(SemanticTarget::Hwpx))
+                        && table.placement.as_ref().is_some_and(|p| p.height <= 0)
+                    {
+                        // #895: the HWPX writer stores a zero or negative height as the grid
+                        // total (`written_table_height`), and the reader returns that value.
+                        // Project the expected table the same way; a positive height is
+                        // compared as stored.
+                        let height = hwpx::write::section::written_table_height(table);
+                        if let Some(placement) = table.placement.as_mut() {
+                            placement.height = height as i32;
+                        }
                     }
                     for cell in &mut table.cells {
                         if matches!(target, Some(SemanticTarget::Hwp))

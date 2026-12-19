@@ -68,21 +68,13 @@ fn drop_covered_rows(table: &Table) -> Option<Table> {
         }
     }
     out.row_cell_counts = counts;
-    // The writer's height fallback (`write_table`): a non-positive stored height is written as the
-    // sum, per row, of the tallest single-row cell.
-    if let Some(placement) = out.placement.as_mut()
-        && placement.height <= 0
-    {
-        let mut row_h = vec![0i64; usize::from(out.rows.max(1))];
-        for cell in &out.cells {
-            if cell.row_span == 1
-                && let Some(h) = row_h.get_mut(usize::from(cell.row))
-            {
-                *h = (*h).max(i64::from(cell.height.0));
-            }
-        }
-        let total: i64 = row_h.iter().sum();
-        if total > 0 {
+    // The writer's height fallback (`section::written_table_height`): a non-positive stored height
+    // is written as the sum, per row, of the tallest single-row cell.
+    if out.placement.as_ref().is_some_and(|p| p.height <= 0) {
+        let total = super::section::written_table_height(&out);
+        if total > 0
+            && let Some(placement) = out.placement.as_mut()
+        {
             placement.height = i32::try_from(total).unwrap_or(i32::MAX);
         }
     }

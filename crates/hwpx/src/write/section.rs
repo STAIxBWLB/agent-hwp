@@ -2530,6 +2530,31 @@ pub fn written_table_width(table: &Table) -> i64 {
     col_w.iter().sum()
 }
 
+/// The `hp:sz` height the HWPX writer stores for `table` (#895): a positive placement height, or
+/// otherwise (no placement, or a stored height of zero or less) the sum, per row, of the tallest
+/// cell that spans only that row. This is the one place the rule lives: `write_table` writes it,
+/// the edit read-back comparison projects an expected zero height through it, and the covered-row
+/// projection (#877) uses it for a table whose rows it collapses.
+pub fn written_table_height(table: &Table) -> i64 {
+    if let Some(height) = table
+        .placement
+        .as_ref()
+        .map(|p| p.height)
+        .filter(|&h| h > 0)
+    {
+        return i64::from(height);
+    }
+    let rows = table.rows.max(1) as usize;
+    let mut row_h = vec![0i64; rows];
+    for cell in &table.cells {
+        let r = cell.row as usize;
+        if cell.row_span == 1 && r < rows {
+            row_h[r] = row_h[r].max(i64::from(cell.height.0));
+        }
+    }
+    row_h.iter().sum()
+}
+
 /// The `lastWidth` the HWPX writer stores for `caption` on an object `object_width` wide: the
 /// caption's own value, or the object width when the model leaves it unknown (zero), as
 /// generated captions do. Shared with the read-back comparison (#836), which treats a stored
@@ -2593,22 +2618,6 @@ fn write_table(
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
-    let cols = table.cols.max(1) as usize;
-    let rows = table.rows.max(1) as usize;
-    // Grid estimation (same rule as the renderer)
-    let mut col_w = vec![0i64; cols];
-    let mut row_h = vec![0i64; rows];
-    for cell in &table.cells {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.col_span == 1 && c < cols {
-            col_w[c] = col_w[c].max(i64::from(cell.width.0));
-        }
-        if cell.row_span == 1 && r < rows {
-            row_h[r] = row_h[r].max(i64::from(cell.height.0));
-        }
-    }
-    let total_h: i64 = row_h.iter().sum();
-
     let m = table.inner_margins;
     // Table object attribute (attr, Table 75): bits0-1=split at page boundary (NONE=0/TABLE=1/CELL=2),
     // bit2=repeat header row, bit3=no auto width adjustment. Emit the source (hwp5/hwpx origin) value
@@ -2633,10 +2642,7 @@ fn write_table(
     // Only synthetic tables (md/synth, placement=None) fall back to inline defaults and recomputation.
     let pl = table.placement.as_ref();
     let sz_w = written_table_width(table);
-    let sz_h = pl
-        .map(|p| p.height)
-        .filter(|&h| h > 0)
-        .map_or(total_h, i64::from);
+    let sz_h = written_table_height(table);
     let treat_as_char = pl.map_or(1, |p| u32::from(p.treat_as_char));
     let affect_lspacing = pl.map_or(0, |p| u32::from(p.affect_line_spacing));
     let flow_with_text = pl.map_or(1, |p| u32::from(p.flow_with_text));
