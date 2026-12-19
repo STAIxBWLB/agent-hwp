@@ -20,11 +20,12 @@ const SPACING_0: [i8; 7] = [0; 7];
 /// document is rather than the container that carries it: the HWP 5.0 streams
 /// (`hwp_stream_digest`) and the HWPX entries (`package_digest`). Each container also holds a byte
 /// the composing host decides (a font-rendered preview PNG in the HWP, the zip `version made by`
-/// system byte in the HWPX package), so neither whole-file digest is portable.
+/// system byte in the HWPX package), so neither whole-file digest is portable. The HWPX pin hashes
+/// `version.xml` with `appVersion` blank, so it holds across releases (`without_app_version`).
 const BASIC_HWP_STREAMS_SHA256: &str =
     "9eb81826043a6fd7a2c3c74c4c62303ddce9bc5f2eca1c439347150e1ba5b0c1";
 const BASIC_HWPX_ENTRIES_SHA256: &str =
-    "3e126e2fd6dc5c0b62f2cab410e3428c5b5dec2aac3108797b2ca350933b6ae0";
+    "1c3957af2b616160effb9465f412196e277fba34153816af42cac592307be9ed";
 
 fn workspace(name: &str) -> TempPath {
     let dir = TempPath::new("t882", name);
@@ -82,6 +83,8 @@ fn hwp_stream_digest(file: &Path) -> String {
 ///
 /// The package around them is not portable: `zip` stamps the system half of `version made by` from
 /// `cfg!(windows)`, so the same document saved on Windows and on Linux differs in that one byte.
+/// One entry value is not the document either: `version.xml` records the writing release in
+/// `appVersion`, which every version bump moves, so the digest hashes that attribute blank.
 fn package_digest(file: &Path) -> String {
     let mut archive = zip::ZipArchive::new(fs::File::open(file).unwrap()).unwrap();
     let count = archive.len();
@@ -101,12 +104,29 @@ fn package_digest(file: &Path) -> String {
         let mut entry = archive.by_name(name).unwrap();
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).unwrap();
+        if name == "version.xml" {
+            bytes = without_app_version(bytes);
+        }
         hasher.update(name.as_bytes());
         hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }
     assert!(count > 0, "{} holds no entries to hash", file.display());
     hex(&hasher.finalize())
+}
+
+/// `version.xml` with its `appVersion` value emptied. The stamp has to be the running release's,
+/// exactly once, so a writer that stops stamping or stamps something else still fails the pin.
+fn without_app_version(bytes: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8(bytes).unwrap();
+    let stamp = format!(r#"appVersion="{}""#, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        text.matches(&stamp).count(),
+        1,
+        "version.xml must carry {stamp} exactly once; check VERSION_XML in \
+         crates/hwpx/src/write/templates.rs and the workspace version in Cargo.toml: {text}"
+    );
+    text.replace(&stamp, r#"appVersion="""#).into_bytes()
 }
 
 fn compose_spec(dir: &Path, spec: &Value, file: &str) {
