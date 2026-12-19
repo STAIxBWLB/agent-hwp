@@ -68,6 +68,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- On the first line of a justified or left-aligned paragraph with no right margin, a LEFT tab
+  stop is measured from the column's left edge, and in a table cell from the cell content's left
+  edge, so a line start moved by that paragraph's left margin or first-line indent reaches the
+  stop where Hancom puts it (#898). The renderer compared a pen taken from the edge with a stop
+  measured from the edge, which made a stop inside that inset look already passed, so the default
+  interval won. In the same scope, a tab definition with `autoTabLeft` set also stops where a
+  hanging indent's body starts, `margin_left - indent` from the edge. Every other case keeps the
+  line start it had before this change: a tab on the second or later line of a wrapped paragraph,
+  a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a right, centre
+  or decimal stop, and the default interval, which is where every tab under `autoTabRight` already
+  lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
+  issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
+  against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
+  and 2.72 pt in a cell - the shaped label's width - where before they missed by their own inset.
+  Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
+  image regenerated from the corrected layout: a retained line cache, an inline tab control and
+  HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one
+  changes Section0's five `PARA_TEXT` payloads and its preview image (6510 to 6562 bytes) while
+  DocInfo, PrvText and the script streams stay identical, and the save-as changes only PrvImage
+  (6497 to 6566 bytes). Other fonts and base sizes, captions, text boxes and Windows are
+  unmeasured.
 - An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
   band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified
   and distributed anchors, at the centre of what is left over for a centred one, and at its end
