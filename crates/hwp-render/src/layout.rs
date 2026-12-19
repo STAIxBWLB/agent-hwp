@@ -1394,6 +1394,21 @@ pub fn has_body_keeps(doc: &Document) -> bool {
     doc.sections.iter().any(|s| section_has_keeps(doc, s))
 }
 
+/// Extra height of a B11 body line when the inline grid outgrows its block.
+/// The table-spans probe establishes this for uncaptioned tables with font-based
+/// line spacing and no vertical outer margins. Both ends use the same origin.
+fn inline_grid_growth(table: &Table, block_end: f32, grid_end: f32) -> f32 {
+    if table.caption.is_none()
+        && table.placement.as_ref().is_some_and(|p| {
+            p.treat_as_char && !p.affect_line_spacing && p.out_margins[2..] == [0, 0]
+        })
+    {
+        (grid_end - block_end).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// Height needed before committing a group to a region. A floating grid only
 /// reserves its first legal band (including its repeated header). An ordinary
 /// trailing paragraph may continue after its first line unless protected.
@@ -1429,12 +1444,15 @@ fn kept_extent(
             measure_caption_height(doc, store, page, c, cols.iter().sum(), None).0
         });
         let height = if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
-            let line = if whole {
-                advance
+            let block =
+                crate::lineseg::inline_table_line_height(para).unwrap_or(advance) as f32 / 100.0;
+            if whole {
+                // The line spacing follows the grown grid. keep_groups adds
+                // the paragraph's space-after between group members.
+                total.max(advance as f32 / 100.0 + inline_grid_growth(t, block, total))
             } else {
-                crate::lineseg::inline_table_line_height(para).unwrap_or(advance)
-            };
-            total.max(line as f32 / 100.0)
+                total.max(block)
+            }
         } else if t.page_break_policy() == hwp_model::TablePageBreak::None
             && total + caption <= page.height_pt
         {
@@ -2433,6 +2451,7 @@ fn layout_document_pages(
                 };
                 store.switched_top_para =
                     switched_columns.then_some(std::ptr::from_ref(para) as usize);
+                let mut grid_growth = 0.0;
                 let (objects_bottom, objects_split, objects_moved_whole, row_growth) =
                     layout_para_objects(
                         doc,
@@ -2444,7 +2463,7 @@ fn layout_document_pages(
                         content_bottom,
                         body_width,
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
-                        true,
+                        Some(&mut grid_growth),
                         b20_anchor.as_ref(),
                         Some(&mut split_ctx),
                         warnings,
@@ -2465,8 +2484,8 @@ fn layout_document_pages(
                 equation_flow.shift += row_growth;
                 equation_flow.active |= row_growth > 0.0;
                 // Rule B11 (#644), cacheless reading: a table-only inline anchor occupies one line as
-                // tall as the table object block plus the paragraph's line spacing, then its
-                // space-after, exactly as the synthesized cache records it. At a page bottom the
+                // tall as the object block or the grown grid (#884). Line spacing and
+                // space-after follow that height exactly once. At a page bottom the
                 // anchor moves whole to the next page, either as its one (empty) text line
                 // (`para_split`, which already set `para_top` to the new body top) or as a table
                 // moved by `layout_table`; the line then starts at the new body top.
@@ -2478,7 +2497,7 @@ fn layout_document_pages(
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
                 {
-                    let line_end = top + advance as f32 / 100.0;
+                    let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
                     // The anchor's one line is the table (B11): when the table moved whole, the
                     // line moved with it, so the prepass slot records the new page top too.
@@ -2859,7 +2878,7 @@ fn layout_document_pages(
                 content_bottom,
                 body_width,
                 (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
-                false,
+                None,
                 b20_anchor.as_ref(),
                 Some(&mut TableSplitCtx {
                     pages: &mut pages,
@@ -5156,9 +5175,9 @@ fn layout_para_objects<'s>(
     // child shapes are relative to the container's own origin",
     // `crates/hwp-model/src/control.rs`). Top-level call sites pass `(0.0, 0.0)`, a no-op.
     nested_origin: (f32, f32),
-    // Rule B11 (#644) applies: a cacheless top-level body paragraph. Cached bands keep Hangul's
-    // own geometry, and nested lists have no B11 evidence (#410).
-    b11: bool,
+    // Only a cacheless body paragraph requests the B11 grid measurement.
+    // Cached bands use saved geometry and nested lists have no B11 evidence (#410).
+    mut b11_growth: Option<&mut f32>,
     // Rules B20 and B23 (#633): the paragraph's resolved anchor. The two top-level body calls pass
     // it, and the cells and text-box text of such a paragraph receive it with `nested` set
     // (phase B, row Q7). Headers, footers, notes and captions pass `None`. Design row F2 is
@@ -5388,7 +5407,8 @@ fn layout_para_objects<'s>(
                     b20_origin.unwrap_or((x + margin_dx, object_y + margin_dy));
                 let measure_table_equations =
                     measure_equations && split.is_some() && b20_origin.is_none();
-                let inline_line = b11
+                let inline_line = b11_growth
+                    .is_some()
                     .then(|| crate::lineseg::inline_table_line_height(para))
                     .flatten()
                     .map(|h| h as f32 / 100.0);
@@ -5431,6 +5451,14 @@ fn layout_para_objects<'s>(
                     &final_page_notes,
                     cell_anchor.as_ref(),
                 );
+                // Measure before merging the grid with the empty text line's
+                // cursor, which already includes paragraph spacing. A table
+                // moved whole uses its origin on the destination page.
+                if let (Some(growth), Some(block)) = (b11_growth.as_deref_mut(), inline_line)
+                    && (!table_split || whole)
+                {
+                    *growth = inline_grid_growth(table, final_fragment_top + block, end);
+                }
                 equation_row_growth += grew;
                 if let Some(ctx) = split.as_deref_mut() {
                     // Keep notes from clipped or omitted anchors. If no fragment consumed
@@ -8658,7 +8686,7 @@ fn layout_box_para_iter<'a>(
                 content_bottom,
                 width,
                 (origin_x, origin_y), // Nested shapes are relative to this box's own origin.
-                false,                // No B11 in nested lists (#410).
+                None,                 // No B11 in nested lists (#410).
                 anchor,
                 None, // Nested objects inside a cell/text box do not cross pages.
                 warnings,

@@ -505,7 +505,8 @@ fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
             // Fill replaces a scalar, so exercise natural wrapping in the saved
             // blank instead of relying on newlines to become native controls.
             block["runs"][0]["text"] = json!("{{task}}");
-            let long_task = tasks.join(" 내역을 원본 자료와 대조하고 항목별 보완 사항을 기록합니다. ");
+            let long_task =
+                tasks.join(" 내역을 원본 자료와 대조하고 항목별 보완 사항을 기록합니다. ");
             compose(&dir, &spec, "blank.hwpx");
             ok(
                 &dir,
