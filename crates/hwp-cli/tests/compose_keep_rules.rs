@@ -197,7 +197,12 @@ fn a_table_host_has_its_own_keep_bit_and_moves_with_the_signature() {
 fn existing_keep_bit_moves_the_heading_to_the_inline_table() {
     let dir = workspace("layout");
     let spec = short_page(json!([spacer(), para("Heading"), table(22), para("After")]));
-    fs::write(dir.join("ops.json"),json!([{"op":"keep_together","address":{"at":{"section":0,"paragraph":2}},"keep_with_next":true}]).to_string()).unwrap();
+    let edit = json!([{
+        "op":"keep_together",
+        "address":{"at":{"section":0,"paragraph":2}},
+        "keep_with_next":true
+    }]);
+    fs::write(dir.join("ops.json"), edit.to_string()).unwrap();
     for ext in ["hwpx", "hwp"] {
         let base = format!("base.{ext}");
         let out = format!("kept.{ext}");
@@ -412,6 +417,37 @@ fn cell_y(layout: &Value, cell: usize) -> (f64, f64) {
     (b["y0"].as_f64().unwrap(), b["y1"].as_f64().unwrap())
 }
 
+// Use only pre-#884 syntax so this reaches the cell geometry assertion even
+// before paragraph keeps and local placement are supported.
+#[test]
+fn saved_hard_breaks_do_not_push_task_text_into_the_following_row() {
+    let dir = workspace("breaks");
+    let mut spec: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v1/minutes.json"
+    ))
+    .unwrap();
+    spec["styles"]["heading"]
+        .as_object_mut()
+        .unwrap()
+        .remove("keep_with_next");
+    let table = &mut spec["sections"][0]["blocks"][1];
+    table.as_object_mut().unwrap().remove("placement");
+    let task = &mut table["rows"][1]["cells"][1]["blocks"][0];
+    *task = para("A");
+    for label in ["B", "C", "D", "E", "F"] {
+        add_line(task, label);
+    }
+    let legacy = json!({"version":"2.0","tables":{"placement":"floating"},"document":spec});
+    compose(&dir, &legacy, "breaks.hwp");
+    let l = layout(&dir, "breaks.hwp");
+    let (_, end) = cell_y(&l, 4);
+    let (next, _) = cell_y(&l, 6);
+    assert!(
+        next >= end - 1.0,
+        "task ends at {end}, next row starts at {next}"
+    );
+}
+
 #[test]
 fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
     let dir = workspace("minutes");
@@ -428,7 +464,15 @@ fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
     ];
     for file in ["minutes.hwpx", "minutes.hwp", "filled.hwpx"] {
         let mut spec = sample.clone();
-        let block = &mut spec["sections"][0]["blocks"][1]["rows"][1]["cells"][1]["blocks"][0];
+        // The final row and the one before it cannot share an A4 body with
+        // the task row. Only the designated header may appear again.
+        let grid = &mut spec["sections"][0]["blocks"][1]["rows"];
+        grid[0]["cells"][0]["fill"] = json!("#123456");
+        grid[1]["cells"][0]["fill"] = json!("#ABCDEF");
+        for i in [2, 3] {
+            grid[i]["height_mm"] = json!(110);
+        }
+        let block = &mut grid[1]["cells"][1]["blocks"][0];
         let mut short = sample.clone();
         short["sections"][0]["blocks"][1]["rows"][1]["cells"][1]["blocks"][0] = para("A");
         compose(&dir, &short, file);
@@ -456,6 +500,26 @@ fn minutes_grow_the_task_row_and_keep_the_next_date_below_it() {
         validate(&dir, file);
         let l = layout(&dir, file);
         let (start, end) = cell_y(&l, 4);
+        let fragments = rows(&l, "table", "0.2.0");
+        assert!(fragments.len() > 1, "{file}: expected a continuation");
+        let doc = read(&dir, file);
+        let display = hwp_render::layout::layout_document(
+            &doc,
+            &mut hwp_render::FontStore::new(),
+            &mut hwp_render::RenderIssueAccumulator::new(),
+        );
+        for (index, (page, _)) in fragments.iter().enumerate() {
+            let paint = &display.pages[*page as usize - 1].items;
+            let count = |colour| {
+                paint.iter().filter(|item| matches!(item, hwp_render::display::Item::Rect { fill, .. } if *fill == colour)).count()
+            };
+            assert_eq!(count(0x563412), 1, "{file} header on page {page}");
+            assert_eq!(
+                count(0xEFCDAB),
+                usize::from(index == 0),
+                "{file} first date on page {page}"
+            );
+        }
         assert!(
             end - start > b - a + 10.0,
             "{file}: {start}..{end} vs {a}..{b}"
