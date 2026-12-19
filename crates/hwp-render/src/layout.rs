@@ -2586,6 +2586,9 @@ fn layout_document_pages(
                     f32::INFINITY
                 };
                 let mut lines = Vec::new();
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.begin_line(para, line_start);
+                }
                 let last_y = place_wrapped(
                     &mut page,
                     items,
@@ -2601,6 +2604,9 @@ fn layout_document_pages(
                     warnings,
                     None,
                 );
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.end_line();
+                }
                 content_bottom = last_y + (line_height_pt - baseline_gap_pt).max(0.0);
                 if let Some(table) = &inline_table {
                     for line in &lines {
@@ -8293,6 +8299,9 @@ fn layout_box_para_iter<'a>(
                     / 100.0;
 
                 let mut lines = Vec::new();
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.begin_line(para, line_start);
+                }
                 let last_y = place_wrapped(
                     page,
                     items,
@@ -8308,6 +8317,9 @@ fn layout_box_para_iter<'a>(
                     warnings,
                     None,
                 );
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.end_line();
+                }
                 let text_bottom = last_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0);
                 content_bottom = text_bottom;
                 if let Some(table) = &inline_table {
@@ -10228,6 +10240,9 @@ fn place_wrapped(
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
                 let (target, stop) = tab_advance(tabs, x - x0, &items[idx + 1..]);
                 let next_x = (x0 + target).max(x);
+                if let Some(capture) = &mut warnings.tab_placements {
+                    capture.placed(next_x - x, stop);
+                }
                 // Draw the leader up to the start of the aligned segment.
                 // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.
                 if let Some(stop) = stop

@@ -167,6 +167,11 @@ multiple tabs and wrapped lines were outside the measurement. The same
 layout pass supplies advances for body, cell, caption and text-box caches.
 Widths can differ from Hangul's with different fonts.
 
+For a newly cached line containing a page number, note marker, equation or
+inline table, the renderer records the gap when it places the line. Repeated
+headers and footers share one stored value, taken from the first placement.
+These are renderer rules tested on synthetic documents.
+
 **Lesson for layer A: why testing beat static analysis**
 
 - pyhwp and olefile are **lenient parsers**: they accept V4 containers, nparas=0, PARA_TEXT=[0x0d]

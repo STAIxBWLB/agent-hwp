@@ -951,6 +951,8 @@ fn synthesize_linesegs_inner(
             }
         }
     }
+    drop(snap);
+    refresh_dynamic_tabs(doc, store, warnings);
     flow_anchors
 }
 
@@ -1367,6 +1369,17 @@ fn synthesize_paragraph(
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
+        if para.chars.iter().any(|ch| {
+            matches!(ch, HwpChar::ExtCtrl { ctrl_id, .. }
+            if matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  "))
+        }) {
+            warnings
+                .tab_placements
+                .get_or_insert_with(Default::default)
+                .paragraphs
+                .entry(std::ptr::from_ref(para).addr())
+                .or_default();
+        }
         let controls = para.chars.iter_mut().filter(|ch| {
             matches!(
                 ch,
@@ -1381,6 +1394,136 @@ fn synthesize_paragraph(
         }
     }
     lines
+}
+
+/// A saved tab can depend on the displayed page number, a fitted equation or
+/// an admitted inline table. Only placement knows these values. For a newly
+/// synthesized paragraph with such a control, capture its first drawing on
+/// each source line (a repeating header has just one stored tab per position).
+/// The document's paragraph vectors do not move between registration and
+/// write-back. Addresses are keys only, never dereferenced or kept past this pass.
+#[derive(Default)]
+pub(crate) struct TabPlacements {
+    paragraphs: std::collections::HashMap<usize, std::collections::BTreeMap<u32, Vec<HwpChar>>>,
+    active: Option<(usize, u32)>,
+}
+
+impl TabPlacements {
+    pub(crate) fn begin_line(&mut self, para: &Paragraph, start: u32) {
+        let key = std::ptr::from_ref(para).addr();
+        self.active = self
+            .paragraphs
+            .get(&key)
+            .filter(|lines| !lines.contains_key(&start))
+            .map(|_| (key, start));
+    }
+
+    pub(crate) fn end_line(&mut self) {
+        self.active = None;
+    }
+
+    pub(crate) fn placed(&mut self, gap: f32, stop: Option<crate::tab::TabStop>) {
+        if let Some((key, start)) = self.active {
+            self.paragraphs
+                .get_mut(&key)
+                .expect("registered paragraph")
+                .entry(start)
+                .or_default()
+                .push(tab_control(gap, stop));
+        }
+    }
+
+    fn apply(&mut self, paras: &mut [Paragraph]) {
+        for para in paras {
+            if self.paragraphs.is_empty() {
+                break;
+            }
+            if let Some(mut lines) = self.paragraphs.remove(&std::ptr::from_ref(para).addr()) {
+                // Do not shift later tabs into a line skipped by placement.
+                let mut pos = 0u32;
+                let mut starts = para.line_segs.iter().peekable();
+                let mut placed = None;
+                for ch in &mut para.chars {
+                    while let Some(seg) = starts.next_if(|seg| seg.text_start <= pos) {
+                        placed = lines.remove(&seg.text_start).map(Vec::into_iter);
+                    }
+                    pos = pos.saturating_add(ch.wchar_width());
+                    if matches!(
+                        ch,
+                        HwpChar::InlineCtrl {
+                            code: hwp_model::ctrl_char::TAB,
+                            ..
+                        }
+                    ) && let Some(tab) = placed.as_mut().and_then(Iterator::next)
+                    {
+                        *ch = tab;
+                    }
+                }
+            }
+            for ctrl in &mut para.controls {
+                let caption = match ctrl {
+                    Control::Table(t) => {
+                        for cell in &mut t.cells {
+                            self.apply(&mut cell.paragraphs);
+                        }
+                        &mut t.caption
+                    }
+                    Control::Generic(g) => {
+                        for list in &mut g.paragraph_lists {
+                            self.apply(&mut list.paragraphs);
+                        }
+                        &mut g.caption
+                    }
+                    Control::Picture(p) => &mut p.caption,
+                    Control::SectionDef(_) => continue,
+                };
+                if let Some(cap) = caption {
+                    self.apply(&mut cap.paragraphs);
+                }
+            }
+        }
+    }
+}
+
+fn refresh_dynamic_tabs(
+    doc: &mut Document,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) {
+    let Some(placements) = warnings.tab_placements.take() else {
+        return;
+    };
+    // Use actual cached placement, including parity selection, restarts,
+    // cell fit and equation scaling. Measurement scratch passes do not
+    // inherit the recorder. Never publish a partial walk after a budget stop.
+    let mut scratch = warnings.scratch();
+    scratch.tab_placements = Some(placements);
+    let mut budget = crate::layout::LayoutBudget::certification();
+    if let Some(limit) = scratch.remaining_display_items() {
+        budget.max_display_items = budget.max_display_items.min(limit);
+    }
+    if let Some(limit) = scratch.remaining_pages() {
+        budget.max_pages = budget.max_pages.min(limit);
+    }
+    if crate::layout::layout_document_bounded(doc, store, &mut scratch, &budget).is_err() {
+        if !warnings.absorb_budget(&scratch) {
+            warnings.push_once(
+                crate::issues::RenderIssueCode::LayoutBudgetExceeded,
+                "tab placement",
+            );
+        }
+        return;
+    }
+    if let Some(mut placed) = scratch.tab_placements {
+        for section in &mut doc.sections {
+            placed.apply(&mut section.paragraphs);
+        }
+    }
+}
+
+fn tab_control(gap: f32, stop: Option<crate::tab::TabStop>) -> HwpChar {
+    let (leader, kind) = stop.map_or((0, 1), |s| (s.fill, s.kind.saturating_add(1)));
+    HwpChar::tab((gap * 100.0).round() as u32, leader, kind)
 }
 
 fn compute_linesegs_from_items(
@@ -1516,9 +1659,7 @@ fn synthesized_line_starts(
             }
             InlineItem::Tab => {
                 let (target, stop) = tab_advance(tabs, acc, &items[item_index + 1..]);
-                let width = ((target - acc) * 100.0).round() as u32;
-                let (leader, kind) = stop.map_or((0, 1), |s| (s.fill, s.kind.saturating_add(1)));
-                controls.push(HwpChar::tab(width, leader, kind));
+                controls.push(tab_control(target - acc, stop));
                 acc = target;
                 content = true;
                 previous_no_break = false;

@@ -332,6 +332,9 @@ struct Bucket {
 }
 
 pub struct RenderIssueAccumulator {
+    /// Optional per-pass observer for synthesized tab controls. Scratch
+    /// measurements must never record placements for the final drawing.
+    pub(crate) tab_placements: Option<Box<crate::lineseg::TabPlacements>>,
     issues: BTreeMap<RenderIssueCode, Bucket>,
     info: BTreeMap<RenderIssueCode, Bucket>,
     issue_count: u64,
@@ -355,6 +358,7 @@ impl Default for RenderIssueAccumulator {
 impl RenderIssueAccumulator {
     pub fn new() -> Self {
         Self {
+            tab_placements: None,
             issues: BTreeMap::new(),
             info: BTreeMap::new(),
             issue_count: 0,
@@ -416,9 +420,7 @@ impl RenderIssueAccumulator {
     pub(crate) fn scratch(&self) -> Self {
         Self {
             display_item_limit: self.remaining_display_items(),
-            page_limit: self
-                .page_limit
-                .map(|limit| limit.saturating_sub(self.page_count)),
+            page_limit: self.remaining_pages(),
             ..Self::new()
         }
     }
@@ -470,6 +472,11 @@ impl RenderIssueAccumulator {
 
     pub fn display_item_budget_exceeded(&self) -> bool {
         self.display_item_budget_exceeded
+    }
+
+    pub(crate) fn remaining_pages(&self) -> Option<usize> {
+        self.page_limit
+            .map(|limit| limit.saturating_sub(self.page_count))
     }
 
     pub fn set_page_limit(&mut self, limit: usize) {
