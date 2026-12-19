@@ -1070,6 +1070,7 @@ fn fill_nested(
                         snap,
                         store,
                         warnings,
+                        false,
                     );
                 }
                 for cell in &mut t.cells {
@@ -1083,6 +1084,7 @@ fn fill_nested(
                         snap,
                         store,
                         warnings,
+                        true,
                     );
                 }
             }
@@ -1097,6 +1099,7 @@ fn fill_nested(
                         snap,
                         store,
                         warnings,
+                        false,
                     );
                 }
             }
@@ -1120,6 +1123,7 @@ fn fill_nested(
                         snap,
                         store,
                         warnings,
+                        false,
                     );
                 }
                 if let Some(cap) = &mut g.caption {
@@ -1132,6 +1136,7 @@ fn fill_nested(
                         snap,
                         store,
                         warnings,
+                        false,
                     );
                 }
             }
@@ -1153,6 +1158,7 @@ fn caption_width(width: Option<u32>, body_width: i32) -> i32 {
 /// [`ListCaches::KeepInPlace`] keeps a paragraph's own cache without moving the cursor, and
 /// [`ListCaches::KeepMeasured`] keeps the cached prefix while advancing by it and re-synthesizes
 /// from the first paragraph without a cache.
+#[allow(clippy::too_many_arguments)]
 fn fill_list(
     paras: &mut [Paragraph],
     width: i32,
@@ -1161,6 +1167,7 @@ fn fill_list(
     snap: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
+    cell: bool,
 ) {
     let mut v = 0i32;
     // Set once KeepMeasured re-synthesized a paragraph: an earlier paragraph in this list moved, so
@@ -1186,9 +1193,83 @@ fn fill_list(
         past_seam = true;
         // Do not paginate inside lists (content_h=MAX); synthesize_linesegs handles overflow
         // at the table/object level.
-        let segs = compute_box_linesegs(store, snap, para, width, &mut v, warnings);
+        let mut segs = compute_box_linesegs(store, snap, para, width, &mut v, warnings);
+        if cell {
+            raise_inline_picture_line(para, &mut segs, &mut v);
+        }
         para.line_segs = segs;
     }
+}
+
+/// The line of a table-cell paragraph that holds nothing but one inline (treat-as-char) picture,
+/// as Hangul saves it (#888): the line is as tall as the picture, `text_height` equals it, the
+/// baseline gap is 85% of it rounded half up, and the line spacing stays the paragraph's
+/// font-based value. Evidence: four Hancom Save As probes (`corpus/hancom-repro/issue-888/`,
+/// pictures 3402 and 6803 HU high at 160% and 130% line spacing, outer margins 0, the
+/// affect-line-spacing bit clear) store `(3402, 3402, 2892)` and `(6803, 6803, 5783)` with the
+/// font spacing 600 or 300. Only that shape is raised: a picture shorter than the text line, outer
+/// margins, the affect bit, a caption, text or a second object leave the text-only line, since no
+/// sample covers them (#410). The following paragraph's offset in those samples also includes
+/// 300 HU that the cell path does not add (the paragraph's space-after in all four, so one value);
+/// that stays unencoded until a probe varies it.
+fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
+    let [seg] = segs else {
+        return;
+    };
+    let Some(height) = inline_picture_line_height(para) else {
+        return;
+    };
+    if height <= seg.line_height {
+        return;
+    }
+    let grow = height - seg.line_height;
+    seg.line_height = height;
+    seg.text_height = height;
+    seg.baseline_gap = ((i64::from(height) * 85 + 50) / 100) as i32;
+    *v = v.saturating_add(grow);
+}
+
+/// Height of the one inline picture a cell paragraph holds alone, for [`raise_inline_picture_line`].
+/// `None` when the paragraph is not that measured shape.
+pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
+    let mut pictures = para.controls.iter().filter_map(|c| match c {
+        Control::Picture(p) => Some(p),
+        _ => None,
+    });
+    let picture = pictures.next()?;
+    if pictures.next().is_some()
+        || !picture.treat_as_char
+        || picture.caption.is_some()
+        || para.chars.iter().any(|c| match c {
+            hwp_model::HwpChar::Text(_) => true,
+            hwp_model::HwpChar::CharCtrl(code) => *code == hwp_model::ctrl_char::LINE_BREAK,
+            hwp_model::HwpChar::InlineCtrl { code, .. } => *code == hwp_model::ctrl_char::TAB,
+            _ => false,
+        })
+        || para.controls.iter().any(|c| {
+            !matches!(c, Control::Picture(_))
+                && !matches!(&c.ctrl_id(), b"cold" | b"pgnp" | b"nwno")
+        })
+    {
+        return None;
+    }
+    let (margins_zero, affects) = match &picture.placement {
+        Some(placement) => (
+            placement.out_margins == [0; 4],
+            placement.affect_line_spacing,
+        ),
+        None => {
+            // HWP 5.0 object-common payload (§4.3.9 table 69): attr @0, outer margins @24..32.
+            // An authored picture has no payload; the writers give it zero margins and a clear bit.
+            let data = &picture.common_data;
+            let attr = data
+                .get(0..4)
+                .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            let margins = data.get(24..32).is_none_or(|b| b.iter().all(|&x| x == 0));
+            (margins, attr & 0b100 != 0)
+        }
+    };
+    (margins_zero && !affects && picture.height.0 > 0).then_some(picture.height.0)
 }
 
 /// Compute one table's vertical height in HWPUNIT using measured genuine Hangul rules.
