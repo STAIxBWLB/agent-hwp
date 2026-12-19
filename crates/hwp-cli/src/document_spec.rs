@@ -809,30 +809,36 @@ fn percentage<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Optio
     Ok(value.map(|v| v.as_i64().unwrap_or(i64::MAX)))
 }
 
-/// Some numbers fail while buffering the block itself (for example YAML
-/// i128 or JSON beyond f64). Preserve the field path in that case as well.
+/// A number can overflow while buffering a block or reading a style, before
+/// validation sees it. Keep the tracked path for typography fields.
 fn parse_issue<E: fmt::Display>(
     format: SpecInputFormat,
     error: serde_path_to_error::Error<E>,
 ) -> ComposeError {
-    if let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back()
-        && matches!(
-            key.as_str(),
-            "char_width_percent" | "letter_spacing_percent"
-        )
-    {
-        return ComposeError::Validation {
-            issues: vec![SpecIssue {
-                code: "invalid_value".into(),
-                path: format!("$.{}", error.path()),
-                message: format!("{key} must be an integer in the supported range"),
-                measured_tenths_mm: None,
-            }],
-        };
-    }
-    ComposeError::Parse {
+    let parse_error = || ComposeError::Parse {
         format,
-        message: error.into_inner().to_string(),
+        message: error.inner().to_string(),
+    };
+    let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
+        return parse_error();
+    };
+    let (code, message) = match key.as_str() {
+        "char_width_percent" | "letter_spacing_percent" => (
+            "invalid_value",
+            format!("{key} must be an integer in the supported range"),
+        ),
+        "indent_first_line_mm" | "position_mm" => {
+            ("parse_error", format!("{format:?}: {}", error.inner()))
+        }
+        _ => return parse_error(),
+    };
+    ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: code.into(),
+            path: format!("$.{}", error.path()),
+            message,
+            measured_tenths_mm: None,
+        }],
     }
 }
 
