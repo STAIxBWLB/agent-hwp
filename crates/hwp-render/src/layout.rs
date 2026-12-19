@@ -10290,6 +10290,65 @@ mod cached_equation_flow_tests {
     }
 
     #[test]
+    fn keep_flow_measurement_leaves_the_draw_pass_unchanged() {
+        // This group fits in place. Switching on the lookahead must not
+        // consume list numbers, note marks, page numbers or output slots.
+        let mut doc = keep_boundary(20000, 0, 2 << 23, 3);
+        doc.header.properties.start_numbers[0] = 100;
+        keep_anchor(&mut doc, 17, keep_number(*b"fn  "));
+        keep_anchor(&mut doc, 18, keep_number(*b"atno"));
+        let following = doc.sections[0].paragraphs[1].clone();
+        // A truncated text box issues one warning every time it is drawn.
+        let Control::Generic(mut invalid) = keep_number(*b"gso ") else {
+            unreachable!()
+        };
+        invalid.paragraph_lists.push(hwp_model::ParagraphList {
+            header_data: Vec::new(),
+            paragraphs: Vec::new(),
+        });
+        keep_anchor(&mut doc, 11, Control::Generic(invalid));
+        doc.sections[0].paragraphs.push(following);
+
+        let draw = |doc: &mut Document| {
+            let mut fonts = crate::fonts::tests::isolated_layout_font(doc);
+            let mut warnings = RenderIssueAccumulator::new();
+            let (list, map) = layout_document_with_segments(doc, &mut fonts, &mut warnings);
+            let charged = warnings.display_items_charged();
+            let text: Vec<_> = list
+                .pages
+                .iter()
+                .flat_map(|p| &p.items)
+                .filter_map(|item| match item {
+                    Item::Glyphs { x, y, run } => Some((*x, *y, run.text.clone())),
+                    _ => None,
+                })
+                .collect();
+            let anchors = synthesized_body_anchors(doc, &mut fonts, &mut warnings);
+            assert!(anchors.section_complete(0));
+            let slots: Vec<_> = (0..doc.sections[0].paragraphs.len())
+                .map(|i| {
+                    let anchor = anchors.slot(0, i).unwrap();
+                    (anchor.v_pos, anchor.starts_page)
+                })
+                .collect();
+            (
+                warnings.finish(),
+                charged,
+                text,
+                map,
+                slots,
+                fonts.issues.finish(),
+            )
+        };
+        let baseline = draw(&mut doc);
+        assert!(baseline.0.issues.iter().any(|issue| {
+            issue.code == RenderIssueCode::TextBoxGeometryInvalidOmitted && issue.count == 1
+        }));
+        doc.header.para_shapes.last_mut().unwrap().attr1 |= 1 << 17;
+        assert_eq!(draw(&mut doc), baseline);
+    }
+
+    #[test]
     fn keep_flow_note_mark_wraps_the_kept_line() {
         // The ten letters take 54 of 55 pt. Either note mark forces a
         // second line. Empty note bodies isolate the mark's own advance.
