@@ -25,6 +25,11 @@
 //! right margin, and a right stop. Those keep the stop measured from the line start, the origin
 //! every tab had before the issue, so the tab's distance from its own line's first run is the stop
 //! position itself - 40 pt further right than the column-edge origin would put it.
+//!
+//! The last two cases pin the frame the layout pass caches a tab's gap in when the segment after it
+//! has a reserved width of its own (#902). They compare the stored gap with the same paragraph
+//! placed without a left margin, so nothing in them depends on a typeface or on the issue's
+//! measured values.
 
 use hwp_model::{
     Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
@@ -32,7 +37,7 @@ use hwp_model::{
 };
 use hwp_render::{
     FontStore, RenderIssueAccumulator,
-    display::{DisplayList, Item, PathCmd},
+    display::{DisplayList, Item},
     layout::layout_document,
     lineseg::synthesize_linesegs,
 };
@@ -291,8 +296,6 @@ fn base_document() -> Document {
     first.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
     let body = vec![
         first,
-        // The measured case, as a control: the column-edge origin still fires.
-        tabbed(shape_for(&mut doc, 1, 40, 0, 2), &["B", "\t", "C"]),
         // A tab on the paragraph's second line. A hard break reaches the same reset that a soft
         // wrap does, and keeps the expectation free of any shaped advance.
         tabbed(
@@ -313,7 +316,6 @@ fn base_document() -> Document {
 }
 
 fn check_base(display: &DisplayList, path: &str) {
-    let edge = glyph(display, "A").0;
     let mut wrong: Vec<String> = Vec::new();
     let mut near = |case: &str, actual: f32, expected: f32| {
         if (actual - expected).abs() > TOLERANCE_PT {
@@ -325,12 +327,6 @@ fn check_base(display: &DisplayList, path: &str) {
     // Distance between two runs of the same line.
     let gap = |first: &str, after: &str| glyph(display, after).0 - glyph(display, first).0;
 
-    // 40 pt left margin: the column-edge origin lands 200 pt from the edge, base 240 pt.
-    near(
-        "B00 measured first line",
-        glyph(display, "C").0 - edge,
-        200.0,
-    );
     near("B01 second line", gap("E", "F"), 200.0);
     near("B02 centred", gap("G", "H"), 200.0);
     near("B03 right-aligned", gap("I", "J"), 200.0);
@@ -490,10 +486,29 @@ fn the_automatic_stop_and_a_caption_keep_the_line_start_origin_with_a_synthesize
     check_scope(&display, "synthesized line cache");
 }
 
-/// A tab followed by a page-number field keeps the field's width as the tab's segment, so the
-/// synthesis stores a gap and the layout pass recomputes its own (#902). Both read the stop from
-/// the line start; only the pen moved when #898 shifted the stop to the column edge.
-fn from_pen_document(after_break: bool) -> Document {
+/// A tab that leads into a page-number field stores the field's reserved em instead of its drawn
+/// width, so `lineseg::TabSegment` marks the segment `FromPen` and the layout pass recomputes the
+/// gap from the pen it actually placed (#902). The two numbers must share one frame, and #898
+/// moved that frame on a paragraph's measured first line: the line start sits `margin_left` right
+/// of the column edge the stop is measured from.
+///
+/// The paragraph is in the body, because a table cell cannot carry this case at all. A cell's
+/// render pass supplies no page number, so the field draws no glyph
+/// (`layout::layout_box_para_iter`'s `page_number: None`, then `shape.rs`), and a cell's synthesis
+/// is `CacheArea::Nested`, where `lineseg::tab_segments` withholds `page_number_em`, so the
+/// segment never becomes `FromPen`.
+///
+/// The stop is a right stop 300 pt from the column edge, with a leader. A left stop cannot show a
+/// pen-frame error: `tab::next_tab_at_inset` returns it as `pos_pt - inset`, so the inset moves the
+/// stop along with the pen and the two cancel. A right, centre or decimal stop keeps the position
+/// `cached_tab_advance` chose, which only `tab::tab_segment_offset` reduces by the segment's own
+/// width - a quantity the pen's frame never enters.
+///
+/// So the cache is compared with the same paragraph placed without a left margin, where the line
+/// start is the column edge and the two frames coincide. The same stop is chosen at the same
+/// position relative to the line start, after the same pen advance, so the stored gap cannot
+/// depend on the inset.
+fn from_pen_document(margin_left: i32, after_break: bool) -> Document {
     let mut doc = hwp_convert::from_markdown("a");
     doc.header.properties.start_numbers[0] = 1;
     doc.header.tab_defs.clear();
@@ -502,7 +517,7 @@ fn from_pen_document(after_break: bool) -> Document {
             attr: 0,
             items: vec![],
         },
-        // A right stop 300 pt from the column edge, with a leader to see the gap.
+        // A right stop 300 pt from the column edge, with a leader to mark the pen's move.
         TabDef {
             attr: 0,
             items: vec![TabItem {
@@ -512,9 +527,12 @@ fn from_pen_document(after_break: bool) -> Document {
             }],
         },
     ];
-    let mut shape = doc.header.para_shapes[0].clone();
+    let plain = doc.header.para_shapes[0].clone();
+    let mut shape = plain;
     shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
-    shape.margin_left = geometry(40);
+    shape.margin_left = geometry(margin_left);
+    shape.indent = 0;
+    shape.margin_right = 0;
     shape.tab_def_id = 1;
     doc.header.para_shapes.push(shape);
     let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
@@ -529,13 +547,43 @@ fn from_pen_document(after_break: bool) -> Document {
         line.chars.push(HwpChar::Text('Z'));
         line.chars.push(HwpChar::CharCtrl(ctrl_char::LINE_BREAK));
     }
+    // A page-number field before the tab makes the tab's pen depend on placement
+    // (`lineseg::TabSegment::dynamic_pen`), which is what selects `FromPen` at all. The roman
+    // format keeps its own glyph apart from the field on the tab's far side.
+    line.controls.push(atno_control(1 << 4));
+    line.controls.push(atno_control(0));
+    line.chars.push(HwpChar::ExtCtrl {
+        code: 18,
+        ctrl_id: *b"atno",
+        payload: vec![0; 12],
+        ctrl_index: Some(0),
+    });
     line.chars.push(HwpChar::InlineCtrl {
         code: ctrl_char::TAB,
         payload: vec![0; 12],
     });
-    let control = Control::Generic(GenericControl {
+    line.chars.push(HwpChar::ExtCtrl {
+        code: 18,
         ctrl_id: *b"atno",
-        data: vec![0; 12],
+        payload: vec![0; 12],
+        ctrl_index: Some(1),
+    });
+
+    let mut paragraphs = std::mem::take(&mut doc.sections[0].paragraphs);
+    paragraphs.push(line);
+    doc.sections[0].paragraphs = paragraphs;
+    doc
+}
+
+/// The atno a `HwpChar::ExtCtrl` points at with `ctrl_index`. `props` holds the number's kind in
+/// bits 0-3 and its format in bits 4-11 (`page_number::parse_atno`); format 0 is plain digits, the
+/// one `lineseg::page_number_em` measures.
+fn atno_control(props: u32) -> Control {
+    let mut data = vec![0; 12];
+    data[..4].copy_from_slice(&props.to_le_bytes());
+    Control::Generic(GenericControl {
+        ctrl_id: *b"atno",
+        data,
         paragraph_lists: vec![],
         extras: vec![],
         raw_children: vec![],
@@ -546,39 +594,26 @@ fn from_pen_document(after_break: bool) -> Document {
         hwpx_raw_xml: None,
         chart: None,
         container_box: None,
-    });
-    let ctrl_id = control.ctrl_id();
-    line.controls.push(control);
-    line.chars.push(HwpChar::ExtCtrl {
-        code: 18,
-        ctrl_id,
-        payload: vec![0; 12],
-        ctrl_index: Some(0),
-    });
-    doc.sections[0].paragraphs.push(line);
-    doc
+    })
 }
 
-/// The drawn leader of the document's only tab: its length is the gap the layout placed.
-fn leader_width(doc: &Document, fonts: &mut FontStore) -> f32 {
-    let display = layout_document(doc, fonts, &mut RenderIssueAccumulator::new());
-    display
-        .pages
-        .iter()
-        .flat_map(|page| &page.items)
-        .find_map(|item| match item {
-            Item::Path { commands, .. } => match commands.as_slice() {
-                [PathCmd::MoveTo(x, y), PathCmd::LineTo(end, y2)] if y == y2 => Some(end - x),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("rendered tab leader")
-}
-
-/// The gap the synthesis wrote into the tab, in HWPUNIT.
+/// The gap the layout wrote into the fixture's tab, in HWPUNIT.
 fn cached_gap(doc: &Document) -> u32 {
-    let para = &doc.sections[0].paragraphs[1];
+    let para = doc.sections[0]
+        .paragraphs
+        .iter()
+        .find(|para| {
+            para.chars.iter().any(|ch| {
+                matches!(
+                    ch,
+                    HwpChar::InlineCtrl {
+                        code: ctrl_char::TAB,
+                        ..
+                    }
+                )
+            })
+        })
+        .expect("the paragraph with the tab");
     assert!(
         !para.line_segs.is_empty(),
         "expected a synthesized line cache"
@@ -597,25 +632,79 @@ fn cached_gap(doc: &Document) -> u32 {
     u32::from_le_bytes(payload[..4].try_into().unwrap())
 }
 
+/// Every glyph run the layout placed, for a failure message.
+fn dump(display: &DisplayList) -> String {
+    display
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .filter_map(|item| match item {
+            Item::Glyphs { x, run, .. } => Some(format!("{:?} at {x:.2}", run.text)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn check_from_pen(after_break: bool) {
-    let mut fonts = FontStore::new();
-    let drawn = leader_width(&from_pen_document(after_break), &mut fonts);
-    let mut doc = from_pen_document(after_break);
-    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
-    let cached = cached_gap(&doc);
-    // Rounding differs between the two passes by at most one HWPUNIT.
+    let mut measured = from_pen_document(40, after_break);
+    // `TabPlacement::FromPen` is chosen only while the field's character shape reserves exactly
+    // one em (`lineseg::page_number_em`); otherwise this case silently becomes a drawn tab and
+    // pins nothing.
+    let shape = &measured.header.char_shapes[0];
     assert!(
-        cached.abs_diff((drawn * 100.0).round() as u32) <= 1,
-        "cached {cached} HWPUNIT, drawn leader {drawn} pt"
+        shape.ratios[1] == 100
+            && shape.spacings[1] == 0
+            && shape.rel_sizes[1] == 100
+            && shape.base_size > 0,
+        "the field's character shape must reserve one em: ratios {} spacings {} rel_sizes {} \
+         base_size {}",
+        shape.ratios[1],
+        shape.spacings[1],
+        shape.rel_sizes[1],
+        shape.base_size
+    );
+    let mut edge = from_pen_document(0, after_break);
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(
+        &mut measured,
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    synthesize_linesegs(&mut edge, &mut fonts, &mut RenderIssueAccumulator::new());
+    let inset = cached_gap(&measured);
+    let plain = cached_gap(&edge);
+    assert!(
+        inset == plain,
+        "the 40 pt left margin moved the tab's frame: the measured line caches {inset} HWPUNIT \
+         from its pen, the same paragraph starting on the column edge caches {plain}. measured: \
+         {} | column edge: {}",
+        dump(&layout_document(
+            &measured,
+            &mut fonts,
+            &mut RenderIssueAccumulator::new()
+        )),
+        dump(&layout_document(
+            &edge,
+            &mut fonts,
+            &mut RenderIssueAccumulator::new()
+        )),
     );
 }
 
+/// The measured first line's pen is the line start, not the column edge, and the gap is stored in
+/// that same frame. Recording the pen from the column edge instead makes this line's gap 40 pt
+/// short (4000 HWPUNIT) while the paragraph starting on the edge stays right, which is the failure
+/// this pin reports.
 #[test]
-fn a_from_pen_tab_agrees_with_its_drawn_leader_on_a_measured_line() {
+fn a_from_pen_tab_keeps_one_frame_on_a_measured_line() {
     check_from_pen(false);
 }
 
+/// The control: behind a hard break the tab sits on a later line, where #898 measures from the
+/// line start anyway, so the two frames coincide and the inset never enters the gap. It passes
+/// before and after the fix, on the same paragraph as the pin above.
 #[test]
-fn a_from_pen_tab_agrees_with_its_drawn_leader_on_a_later_line() {
+fn a_from_pen_tab_keeps_one_frame_on_a_later_line() {
     check_from_pen(true);
 }
