@@ -1749,15 +1749,38 @@ fn a_marker_paragraph_keeps_the_line_start_origin_with_a_synthesized_line_cache(
 const REFLOW_MARGIN_PT: i32 = 40;
 const REFLOW_STOP_PT: i32 = 200;
 
-/// Distinct Hangul syllables, one character shape each, so a break between two of them moves a
-/// run this test can name. Hangul advances one em per syllable, so the count that fits past the
-/// stop is what separates the two frames.
-const REFLOW_TEXT: &str = "가각갂갃간갅갆갇갈갉갊갋갌갍갎갏감갑값갓갔강갖갗갘같갚갛개객";
+/// How many distinct Hangul syllables the reflow case draws, one character shape each, so a break
+/// between two of them moves a run this test can name. Hangul advances one em per syllable, so the
+/// count that fits past the stop is what separates the two frames.
+///
+/// The count also has to make the equation-free control's single saved line overflow its text
+/// width by more than `CACHE_OVERFLOW_TOLERANCE`: below that margin the cached draw keeps the
+/// overflowing stored line instead of breaking it, and the comparison below would read a line the
+/// draw never chose. The run is this many ems wide, so it plus the stop's 160 pt gap passes the 5%
+/// margin over the 369.8 pt text width once an em reaches 2.86 pt, which the gap alone never does;
+/// the test's precondition names the failure if a typeface were finer than that.
+const REFLOW_SYLLABLES: u32 = 80;
 
-/// One cell paragraph of the reflow case: a tab to the LEFT stop, then `REFLOW_TEXT`, then - on
+/// `REFLOW_SYLLABLES` consecutive syllables from U+AC00, so a drawn character names its position
+/// by offset and no lookup table can drift from the text.
+fn reflow_text() -> String {
+    (0..REFLOW_SYLLABLES)
+        .map(|index| char::from_u32(0xAC00 + index).expect("a Hangul syllable"))
+        .collect()
+}
+
+/// The position of a drawn character in `reflow_text`, or `None` for anything else: the tab
+/// lead-in, the inline equation and the sibling cell's text all reach this map.
+fn reflow_position(ch: char) -> Option<usize> {
+    let offset = (ch as u32).checked_sub(0xAC00)?;
+    (offset < REFLOW_SYLLABLES).then_some(offset as usize)
+}
+
+/// One cell paragraph of the reflow case: a tab to the LEFT stop, then the syllable run, then - on
 /// the re-wrapped paragraph - an inline equation.
 fn reflow_paragraph(shape: ParaShapeId, equation: bool) -> Paragraph {
-    let mut para = tabbed(shape, &["a", "\t", REFLOW_TEXT]);
+    let text = reflow_text();
+    let mut para = tabbed(shape, &["a", "\t", &text]);
     para.char_shape_runs = vec![(0, CharShapeId(0))];
     // Runs are keyed by wchar position, where an inline control - the tab - occupies eight, so
     // the text starts nine positions in. Both run shapes are copies of the fixture's own first
@@ -1767,9 +1790,9 @@ fn reflow_paragraph(shape: ParaShapeId, equation: bool) -> Paragraph {
         .iter()
         .map(HwpChar::wchar_width)
         .sum::<u32>();
-    for (index, _) in REFLOW_TEXT.chars().enumerate() {
+    for index in 0..REFLOW_SYLLABLES {
         para.char_shape_runs
-            .push((start + index as u32, CharShapeId(((index + 1) % 2) as u16)));
+            .push((start + index, CharShapeId(((index + 1) % 2) as u16)));
     }
     if equation {
         para.chars.push(HwpChar::ExtCtrl {
@@ -1887,14 +1910,14 @@ fn glyph_runs(display: &DisplayList) -> Vec<(&str, f32, f32)> {
         .collect()
 }
 
-/// The lines `runs` are drawn on, in reading order, each as the `REFLOW_TEXT` syllables on it with
+/// The lines `runs` are drawn on, in reading order, each as the `reflow_text` syllables on it with
 /// their pen offset from `edge`.
 fn reflow_lines(runs: &[(&str, f32, f32)], edge: f32) -> Vec<Vec<(usize, f32)>> {
     let mut lines: Vec<(f32, Vec<(usize, f32)>)> = Vec::new();
     for (text, x, y) in runs {
         let chars: Vec<char> = text.chars().collect();
         let &[ch] = chars.as_slice() else { continue };
-        let Some(at) = REFLOW_TEXT.chars().position(|syllable| syllable == ch) else {
+        let Some(at) = reflow_position(ch) else {
             continue;
         };
         match lines
@@ -1921,7 +1944,7 @@ fn reflow_lines(runs: &[(&str, f32, f32)], edge: f32) -> Vec<Vec<(usize, f32)>> 
 ///
 /// The cell holds the control: the second paragraph is the same text without an equation, so its
 /// cache is the synthesis's own and its line is drawn from that cache. Both paragraphs must break
-/// between the same syllables of `REFLOW_TEXT` and place each of them the same distance from
+/// between the same syllables of `reflow_text()` and place each of them the same distance from
 /// their own first run. That comparison is relative to the two runs it compares, so no typeface
 /// or equation size is assumed.
 #[test]
@@ -1993,11 +2016,30 @@ fn a_reflowed_equation_cell_line_breaks_where_its_cached_draw_does() {
         let seen: usize = lines.iter().map(Vec::len).sum();
         assert_eq!(
             seen,
-            REFLOW_TEXT.chars().count(),
+            REFLOW_SYLLABLES as usize,
             "the {case} paragraph must draw every syllable once: {}",
             dump(&display)
         );
     }
+    // The premise the comparison rests on: the control's one saved line has to overflow its text
+    // width by more than `CACHE_OVERFLOW_TOLERANCE` (`layout.rs`), or the cached draw keeps the
+    // overflowing stored line whole - its wrap width stays infinite - and draws the whole run on
+    // one line while the projection re-wraps the equation paragraph. Read that off the display:
+    // the control's first line has to end before its last syllable. A typeface fine enough to fit
+    // the run is no defect, so this names the premise instead of reporting a break mismatch.
+    let first_line_ends = cached[0]
+        .iter()
+        .map(|(at, _)| *at)
+        .max()
+        .expect("the control draws a syllable");
+    assert!(
+        first_line_ends + 1 < REFLOW_SYLLABLES as usize,
+        "the cached draw kept the control's saved line whole - syllables 0..={first_line_ends} \
+         all land on its first line - so that line's overflow of the text width is within \
+         `CACHE_OVERFLOW_TOLERANCE` and this case compares nothing. Set `REFLOW_SYLLABLES` above \
+         the run that fits, or narrow the column: {}",
+        dump(&display)
+    );
 
     let mut wrong: Vec<String> = Vec::new();
     if reflowed.len() != cached.len() {
