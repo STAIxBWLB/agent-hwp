@@ -262,8 +262,8 @@ fn check_target(doc: &Document, target: &SegmentPath, before: bool) -> Result<f3
             return Err(invalid());
         };
         let cell = table.cells.get(*cell).ok_or_else(invalid)?;
-        // The cell's own margins are often the 0xffff "inherit" sentinel or all zero
-        // ("omitted"); `Table::cell_margins` resolves both exactly as the renderer does.
+        // A cell side may be the 0xffff "inherit" sentinel; `Table::cell_margins` resolves it
+        // exactly as the renderer does, and a stated zero stays zero (#893).
         let margins = table.cell_margins(cell);
         width =
             hwpunit_to_mm(i64::from(cell.width.0) - i64::from(margins[0]) - i64::from(margins[1]));
@@ -1309,23 +1309,35 @@ mod tests {
             (width - expected).abs() < 0.01,
             "{width} mm, expected {expected} mm"
         );
-        // A table that states nothing inherits Hangul's default.
-        let (doc, at) = doc_with_cell(10000, [max, max, max, max], [0; 4]);
+        // A table that states Hangul's defaults resolves to them.
+        let (doc, at) = doc_with_cell(
+            10000,
+            [max, max, max, max],
+            hwp_model::control::DEFAULT_CELL_MARGINS,
+        );
         let width = check_target(&doc, &at, false).unwrap();
         let expected = hwpunit_to_mm(10000 - 510 - 510);
         assert!(
             (width - expected).abs() < 0.01,
             "{width} mm, expected {expected} mm"
         );
+        // A table that states zero resolves to zero: the whole cell is writable (#893).
+        let (doc, at) = doc_with_cell(10000, [max, max, max, max], [0; 4]);
+        let width = check_target(&doc, &at, false).unwrap();
+        let expected = hwpunit_to_mm(10000);
+        assert!(
+            (width - expected).abs() < 0.01,
+            "{width} mm, expected {expected} mm"
+        );
     }
 
-    /// An all-zero margin array is the IR's "omitted" marker: the table's (or the default)
-    /// applies, so the width is smaller than the cell, not equal to it.
+    /// An unflagged cell inherits whatever its table states; a stated zero is zero, so the
+    /// whole cell is writable (#893).
     #[test]
-    fn omitted_cell_margins_take_the_table_and_default_margins() {
+    fn unflagged_cell_margins_take_the_table_margins() {
         let (doc, at) = doc_with_cell(10000, [0; 4], [0; 4]);
         let width = check_target(&doc, &at, false).unwrap();
-        let expected = hwpunit_to_mm(10000 - 510 - 510);
+        let expected = hwpunit_to_mm(10000);
         assert!(
             (width - expected).abs() < 0.01,
             "{width} mm, expected {expected} mm"
@@ -1347,13 +1359,13 @@ mod tests {
     #[test]
     fn hostile_cell_geometry_is_refused_not_overflowed() {
         for width in [i32::MIN, i32::MIN + 1, -1, 0, 1000] {
-            let (doc, at) = doc_with_cell(width, [0; 4], [0; 4]);
+            let (doc, at) = doc_with_cell(width, [0; 4], hwp_model::control::DEFAULT_CELL_MARGINS);
             let error = check_target(&doc, &at, false)
                 .expect_err("a cell narrower than its margins has no usable width");
             assert!(error.contains(UNKNOWN_WIDTH), "{width}: {error}");
         }
         // The widest cell is fine and does not overflow either.
-        let (doc, at) = doc_with_cell(i32::MAX, [0; 4], [0; 4]);
+        let (doc, at) = doc_with_cell(i32::MAX, [0; 4], hwp_model::control::DEFAULT_CELL_MARGINS);
         assert!(check_target(&doc, &at, false).unwrap() > 1.0);
     }
 

@@ -53,6 +53,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A table that states all four inner margins as zero reads back as zero (#893). An all-zero
+  `inner_margins` array was how the IR said "no margins stated", so `cat --format json`, the
+  preview and the line layout replaced a stated zero with 510/510/141/141. Now only a `0xffff`
+  side inherits, and every producer that means Hancom's default padding writes it into the table:
+  a DocumentSpec table without `padding_mm`, a Markdown or HTML table, and an HWP 3.0 table keep
+  the defaults they had. The fix holds for a body table, a table nested in a cell, a caption and a
+  text box, in both formats, and an HWP 5.0 -> HWP 5.0 rewrite stays byte-identical.
 - `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
   no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
   `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom

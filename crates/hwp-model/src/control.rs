@@ -702,20 +702,17 @@ pub const DEFAULT_CELL_MARGINS: [u16; 4] = [510, 510, 141, 141];
 
 impl Table {
     /// The inner margins a cell of this table inherits: the table's own side values, with the
-    /// `0xffff` sentinel and an all-zero array (the older IR convention for "omitted") both
-    /// falling back to [`DEFAULT_CELL_MARGINS`].
+    /// `0xffff` sentinel on one side falling back to that side of [`DEFAULT_CELL_MARGINS`]. A
+    /// stated zero is a zero (#893). A table that omits the values carries
+    /// [`DEFAULT_CELL_MARGINS`] itself, so readers need no second convention.
     pub fn default_cell_margins(&self) -> [u16; 4] {
-        if self.inner_margins.iter().any(|&v| v > 0 && v != u16::MAX) {
-            std::array::from_fn(|i| {
-                if self.inner_margins[i] == u16::MAX {
-                    DEFAULT_CELL_MARGINS[i]
-                } else {
-                    self.inner_margins[i]
-                }
-            })
-        } else {
-            DEFAULT_CELL_MARGINS
-        }
+        std::array::from_fn(|i| {
+            if self.inner_margins[i] == u16::MAX {
+                DEFAULT_CELL_MARGINS[i]
+            } else {
+                self.inner_margins[i]
+            }
+        })
     }
 
     /// The margins `cell` actually has inside this table (HWPUNIT: left, right, top, bottom).
@@ -1361,18 +1358,23 @@ mod tests {
             table.cell_margins(&margin_cell([0; 4])),
             [700, 800, 900, 1000]
         );
-        // A table with no stated margins, or only the sentinel, falls back per side.
-        for inner in [[0; 4], [max; 4]] {
-            let bare = margin_table(inner);
-            assert_eq!(
-                bare.cell_margins(&margin_cell([0; 4])),
-                super::DEFAULT_CELL_MARGINS
-            );
-            assert_eq!(
-                bare.cell_margins(&margin_cell([max, 0, max, max])),
-                [510, 0, 141, 141]
-            );
-        }
+        // A stated all-zero table margin stays zero on every side (#893).
+        let zeroed = margin_table([0; 4]);
+        assert_eq!(zeroed.cell_margins(&margin_cell([0; 4])), [0; 4]);
+        assert_eq!(
+            zeroed.cell_margins(&margin_cell([max, 0, max, max])),
+            [0; 4]
+        );
+        // A table that states only the sentinel falls back per side.
+        let bare = margin_table([max; 4]);
+        assert_eq!(
+            bare.cell_margins(&margin_cell([0; 4])),
+            super::DEFAULT_CELL_MARGINS
+        );
+        assert_eq!(
+            bare.cell_margins(&margin_cell([max, 0, max, max])),
+            [510, 0, 141, 141]
+        );
         // A table margin of the sentinel on one side only inherits the default on that side.
         let mixed = margin_table([max, 800, max, 1000]);
         assert_eq!(

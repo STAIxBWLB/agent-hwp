@@ -358,8 +358,11 @@ numbers differ. Compare the four rounded HWPUNIT values with the table defaults 
 authoring a new cell. Preserve the flag and raw numbers when reading and rewriting.
 
 The preview and `cat --format json` use the same resolved values. A flagged zero is explicit
-and a flagged `0xffff` inherits that side. The all-zero table default still uses the legacy
-fallback. The native line-cache synthesis rule below is independent.
+and a flagged `0xffff` inherits that side. A table's own four values follow one rule as well
+(#893): a stated zero is a zero, and only a `0xffff` side inherits `DEFAULT_CELL_MARGINS`. An
+all-zero table used to mean "no margins stated" and took the defaults instead. Every producer
+that means the defaults now writes them into the table, so the readers carry no second
+convention. The native line-cache synthesis rule below is independent.
 
 **Evidence.** In Hangul 12.30.0 build 6589 on macOS 27.2.1, a 3 x 2 grid had a cell spanning
 two rows. With the cell margins held at 2835/510/1417/141 (left/right/top/bottom), changing

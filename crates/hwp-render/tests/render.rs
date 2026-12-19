@@ -1797,7 +1797,9 @@ fn 표_분할_문서(
         rows,
         cols: 1,
         cell_spacing: 0,
-        inner_margins: [0; 4],
+        // A table Hancom saved states its default padding, and a stated zero is
+        // a zero (#893), so the fixture says the numbers instead of `[0; 4]`.
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: vec![1; rows as usize],
         border_fill: hwp_model::BorderFillId(fill_base + 1),
         table_tail: Vec::new(),

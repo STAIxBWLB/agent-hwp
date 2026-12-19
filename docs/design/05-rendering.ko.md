@@ -92,7 +92,7 @@ body_bottom     = h - (margin_bottom + margin_footer) / 100
 한컴 재저장본에서 확인한 셀 문단 간격을 포함한 임시 줄 좌표를 함께 쓴다. 원본 문서와
 파일에 저장하는 줄 캐시는 바뀌지 않는다. 실측 근거는 [07](07-hangul-compat-rules.ko.md)을 참고한다.
 
-`cell_margins`: 셀 지정 → 표 `inner_margins` → 기본 `DEFAULT_CELL_MARGINS=[510,510,141,141]` HWPUNIT. 반환은 /100 pt.
+`cell_margins`: 셀 지정 → 표 `inner_margins`, 표가 `0xffff`로 지정한 면만 기본 `DEFAULT_CELL_MARGINS=[510,510,141,141]` HWPUNIT. 표가 지정한 0은 그대로 0이다(#893). 반환은 /100 pt.
 
 ### 1.6 블록 개체 (`layout_para_objects`)
 

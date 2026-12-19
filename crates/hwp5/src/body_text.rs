@@ -638,7 +638,9 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
         rows: 0,
         cols: 0,
         cell_spacing: 0,
-        inner_margins: [0; 4],
+        // The TABLE record overwrites these. If it cannot be parsed the table keeps Hangul's
+        // default margins, not a zero, so a zero the model reports is a stated zero (#893).
+        inner_margins: hwp_model::control::DEFAULT_CELL_MARGINS,
         row_cell_counts: Vec::new(),
         border_fill: hwp_model::BorderFillId(0),
         table_tail: Vec::new(),
