@@ -52,10 +52,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   move from 2.7.0 output ([#898](https://github.com/STAIxBWLB/agent-hwp/issues/898)). An `.hwpx` that 2.7.0 or earlier
   converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
   solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
-  `DASH`. Convert the original `.hwp` again to restore them. An `.hwp` that 2.7.0 `paper build`
-  wrote stored its equation-number right tab without that unit conversion, so 2.8.0 reads it at
-  half the intended position and converting it carries that into HWPX; rebuild such a manuscript
-  with 2.8.0 instead.
+  `DASH`. Convert the original `.hwp` again to restore them, unless 2.7.0 `paper build` wrote it:
+  that builder stored the equation-number right tab without the unit conversion, so 2.8.0 reads
+  it at half the intended position, while an `.hwpx` 2.7.0 converted from it already has the
+  intended stop. Rebuild such a manuscript with 2.8.0, or keep that `.hwpx`. An `.hwp` that 2.7.0
+  or earlier converted from an `.hwpx` lost the custom tab stops; convert the original `.hwpx`
+  again to restore them.
 - `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
   `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
   the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
