@@ -1440,17 +1440,19 @@ fn kept_extent(
     page: &PageList,
     para: &Paragraph,
     whole: bool,
-    marker: Option<&str>,
-    measure_equations: bool,
+    flow: WrapMeasure<'_>,
 ) -> f32 {
-    let width = page.width_pt;
     let geom = para_geometry(doc, para);
-    if let Some(t) = para.controls.iter().find_map(|c| match c {
-        Control::Table(t) => Some(t),
+    // B18 places the grid in the text line. Otherwise layout_para_objects
+    // stacks the grids from the same top as the text, independently of it.
+    let mut objects = 0.0_f32;
+    for t in para.controls.iter().filter_map(|c| match c {
+        Control::Table(t) if flow.inline_table.is_none() => Some(t),
         _ => None,
     }) {
-        let (cols, heights, stored, _) = table_grid(t, width);
-        let original_grid = (measure_equations && has_equation_cells(t)).then(|| heights.clone());
+        let (cols, heights, stored, _) = table_grid(t, page.width_pt);
+        let original_grid =
+            (flow.measure_equations && has_equation_cells(t)).then(|| heights.clone());
         let (mut rows, _, _) = measure_table_rows(
             doc,
             store,
@@ -1482,8 +1484,9 @@ fn kept_extent(
             .0;
         }
         let total: f32 = rows.iter().sum();
+        // Table captions wrap at the available body width, even for a narrow grid.
         let caption = t.caption.as_ref().map_or(0.0, |c| {
-            measure_caption_height(doc, store, page, c, cols.iter().sum(), None).0
+            measure_caption_height(doc, store, page, c, page.width_pt, None).0
         });
         let height = if let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para) {
             let block =
@@ -1495,8 +1498,9 @@ fn kept_extent(
             } else {
                 total.max(block)
             }
-        } else if t.page_break_policy() == hwp_model::TablePageBreak::None
-            && total + caption <= page.height_pt
+        } else if t.placement.as_ref().is_some_and(|p| p.treat_as_char)
+            || (t.page_break_policy() == hwp_model::TablePageBreak::None
+                && total + caption <= page.height_pt)
         {
             total
         } else {
@@ -1509,23 +1513,24 @@ fn kept_extent(
                 .unwrap_or(rows.len());
             rows[..end].iter().sum()
         };
-        return geom.spacing_top + height + caption;
+        objects += height + caption;
+    }
+    if objects > 0.0 && !para.chars.iter().any(|ch| matches!(ch, HwpChar::Text(_))) {
+        return geom.spacing_top + objects;
     }
     let (_, lines, size) = measured_wrap(
         store,
         doc,
         para,
-        width,
         crate::shape::wraps_at_hangul_words(doc, para),
-        marker,
-        measure_equations,
+        flow,
     );
     let line = if whole { lines.last() } else { lines.first() };
-    geom.spacing_top
-        + line.map_or_else(
-            || crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0,
-            |l| l.baseline + l.descent(size),
-        )
+    let text = line.map_or_else(
+        || crate::lineseg::paragraph_metrics(doc, para).advance as f32 / 100.0,
+        |l| l.baseline + l.descent(size),
+    );
+    geom.spacing_top + text.max(objects)
 }
 
 // Each paragraph is visited at most once. Stop at a hard boundary, even if
@@ -1534,13 +1539,14 @@ fn keep_groups(
     doc: &Document,
     section: &Section,
     store: &mut FontStore,
-    width: f32,
-    height: f32,
+    (width, height): (f32, f32),
     column_switch: Option<(usize, f32)>,
-    section_measures_equations: bool,
+    col_count: usize,
+    notes: &[Note],
 ) -> Vec<(usize, f32)> {
     let paras = &section.paragraphs;
-    let mut page = PageList {
+    let section_measures_equations = section_allows_equations(section, col_count);
+    let page = PageList {
         width_pt: width,
         height_pt: height,
         items: Vec::new(),
@@ -1552,7 +1558,7 @@ fn keep_groups(
     for (index, current) in paras.iter().enumerate() {
         // Only a switch admitted by the body pass narrows cacheless text.
         let switched = column_switch.filter(|&(at, _)| index >= at);
-        page.width_pt = switched.map_or(width, |(_, gap)| (width - gap) / 2.0);
+        let text_width = switched.map_or(width, |(_, gap)| (width - gap) / 2.0);
         let marker = body_marker(&mut list, doc, current);
         let (bind, protect) = keep_flags(doc, current);
         let continues = bind
@@ -1567,14 +1573,32 @@ fn keep_groups(
                         .is_some_and(|s| s.page_break_before())
             });
         if current.line_segs.is_empty() && (index > start || continues || protect) {
+            let inline_table = if col_count == 1 && switched.is_none() {
+                inline_table_in_text(
+                    doc,
+                    store,
+                    &page,
+                    current,
+                    &current.line_segs,
+                    width,
+                    height,
+                    notes,
+                )
+            } else {
+                None
+            };
             needed += kept_extent(
                 doc,
                 store,
                 &page,
                 current,
                 continues || protect,
-                marker.as_deref(),
-                section_measures_equations && switched.is_none(),
+                WrapMeasure {
+                    width: text_width,
+                    marker: marker.as_deref(),
+                    measure_equations: section_measures_equations && switched.is_none(),
+                    inline_table: inline_table.as_ref().map(InlineTable::shape),
+                },
             );
         }
         if continues {
@@ -1623,10 +1647,10 @@ pub fn oversized_keep_group(doc: &Document, store: &mut FontStore) -> Option<(us
             doc,
             section,
             store,
-            width,
-            height,
+            (width, height),
             column_switch,
-            section_allows_equations(section, col_count),
+            col_count,
+            &footnote::collect_notes(&section.paragraphs),
         )
         .into_iter()
         .find(|(_, needed)| *needed > height)
@@ -1809,10 +1833,10 @@ fn layout_document_pages(
                 doc,
                 section,
                 store,
-                body_width,
-                body_box.height_hu as f32 / 100.0,
+                (body_width, body_box.height_hu as f32 / 100.0),
                 column_switch,
-                section_measures_equations,
+                col_count,
+                &notes,
             )
         } else {
             Vec::new()
@@ -4730,7 +4754,7 @@ fn table_col_widths(table: &Table, cols: usize, avail_width: f32) -> Vec<f32> {
     col_w
 }
 
-/// The height (gap plus laid-out caption) a bottom caption adds to a B20 picture's extent,
+/// The height (gap plus laid-out caption) reserved for a table or B20 picture,
 /// measured on a scratch accumulator held to `allowance` display items (`None`: no limit), and
 /// the number of items that pass charged. On overflow it stops and returns the height it
 /// reached; the live caption layout then stops at the live budget as on main.
@@ -4739,14 +4763,14 @@ fn measure_caption_height(
     store: &mut FontStore,
     page: &PageList,
     cap: &Caption,
-    picture_width: f32,
+    available_width: f32,
     allowance: Option<usize>,
 ) -> (f32, usize) {
     let mut measure = RenderIssueAccumulator::new();
     if let Some(allowance) = allowance {
         measure.set_display_item_limit(allowance);
     }
-    let wrap = caption_wrap_pt(cap, picture_width);
+    let wrap = caption_wrap_pt(cap, available_width);
     let (_, ch) = layout_caption_items(doc, store, page, cap, wrap, &mut measure);
     (cap.gap as f32 / 100.0 + ch, measure.display_items_charged())
 }
@@ -6345,36 +6369,43 @@ fn cell_equation_cache(
     Some(adjusted)
 }
 
+struct WrapMeasure<'a> {
+    width: f32,
+    marker: Option<&'a str>,
+    measure_equations: bool,
+    inline_table: Option<(usize, f32, f32)>,
+}
+
 /// Measure one unpaginated paragraph with the normal wrapping and inline-object rules.
 fn measured_wrap(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
-    width: f32,
     wrap_words: bool,
-    marker: Option<&str>,
-    measure_equations: bool,
+    flow: WrapMeasure<'_>,
 ) -> (PageList, Vec<WrappedLine>, f32) {
+    let width = flow.width;
     let mut warnings = RenderIssueAccumulator::new();
     let mut scratch = PageList {
         width_pt: width,
         height_pt: 0.0,
         items: Vec::new(),
     };
-    let items = shape_range_page(
+    let items = shape_range_flow(
         store,
         doc,
         para,
         (0, para.wchar_len()),
         &std::collections::HashMap::new(),
         None,
-        measure_equations,
+        flow.measure_equations,
+        flow.inline_table,
         &mut warnings,
     );
     let size = items_max_size(&items).unwrap_or(10.0);
     let geom = para_geometry(doc, para);
     let available = (width - geom.left - geom.right).max(4.0);
-    let marker_advance = marker.map_or(0.0, |text| {
+    let marker_advance = flow.marker.map_or(0.0, |text| {
         render_list_marker(
             &mut scratch,
             store,
@@ -6414,7 +6445,18 @@ fn reflow_equation_cell_lines(
     para: &Paragraph,
     width: f32,
 ) -> Vec<hwp_model::LineSeg> {
-    let (scratch, lines, size) = measured_wrap(store, doc, para, width, false, None, true);
+    let (scratch, lines, size) = measured_wrap(
+        store,
+        doc,
+        para,
+        false,
+        WrapMeasure {
+            width,
+            marker: None,
+            measure_equations: true,
+            inline_table: None,
+        },
+    );
     let geom = para_geometry(doc, para);
     let available = (width - geom.left - geom.right).max(4.0);
     let advance =
