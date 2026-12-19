@@ -108,10 +108,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   does a paragraph with a right margin. A list marker is left out whole rather than counted in
   that inset: the renderer paints it left of the first line and shifts that line by its advance,
   so the advance lands inside the measured inset while the synthesized advance is stored from the
-  line start, and Hancom's tab position beside a marker is unmeasured. Both renderers place an
-  unmeasured line's stop from that line's own start, so neither a first-line indent nor a marker's
-  advance moves it; the cached renderer already began there, and a paragraph without a line cache
-  now agrees with it instead of measuring from the paragraph's left-margin edge. Over the 75 local
+  line start, and Hancom's tab position beside a marker is unmeasured. Both renderers frame every
+  line at that line's own start, so neither a first-line indent nor a marker's advance moves a stop
+  relative to the line it sits on: the cached renderer already began there, and a paragraph without
+  a line cache now agrees with it. Base placed a cacheless line at the rest line's start instead,
+  so a first line carrying a first-line or hanging indent moved off it in this change, for every
+  stop kind: a right, centre or decimal stop and the default interval now read that start on a
+  measured first line too, where the cached renderer and the synthesized cache already read them,
+  and only a left stop keeps the column edge's position, whether or not the tab definition is
+  measured. Over the 75 local
   documents, 150 same-format and cross-format conversions, that exclusion and that frame change no
   document's written bytes or rendered line placement (`render --layout-json` on all 75). The
   synthesized cache takes that split from the list it

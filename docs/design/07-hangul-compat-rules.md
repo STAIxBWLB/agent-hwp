@@ -256,9 +256,11 @@ stop in a paragraph that carries a list marker (outline, number or bullet), a ri
 decimal stop, and the default interval. A marker paragraph is left out whole: the renderer paints
 the marker left of the first line and shifts that line by its advance, so the advance would land
 inside the measured inset while the synthesized advance is stored from the line start, and
-Hangul's tab position beside a marker is unmeasured. An unmeasured line places its stop from its
-own start in the renderer as well, so a first-line indent or a marker's advance does not move the
-stop relative to the line.
+Hangul's tab position beside a marker is unmeasured. The renderer frames every line at its own
+start, measured or not, so a first-line indent or a marker's advance does not move a stop relative
+to the line it sits on: a right, centre or decimal stop and the default interval read that start on
+a measured first line too, where the cached renderer and the synthesized cache already read them,
+and only a left stop keeps the column edge's position.
 Box content the probe never opened - a caption, a text box, a header, a footer and a note - keeps
 it too: the probe measured the body and
 a table cell, and every other container shares the cell's layout path without being one, so it
