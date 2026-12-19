@@ -283,7 +283,8 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         &original,
         output_format == FileFormat::Hwpx,
         None,
-    )?;
+    )
+    .map_err(|error| crate::commands::output::with_password_hint(error, request.input))?;
     let mut doc = original.clone();
     let content = request.metadata != MetadataMode::Only;
     let outcome = if content {

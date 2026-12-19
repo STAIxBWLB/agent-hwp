@@ -432,8 +432,24 @@ pub(crate) fn execute(
         source_format == crate::format::FileFormat::Hwpx,
         None,
     )
+    .map_err(|error| crate::commands::output::with_password_hint(error, input))
     .map_err(|error| {
-        if pages.is_empty() && range.is_none() {
+        if let Some(request) = range {
+            // A typed range selects by anchors in the source; `convert` renumbers rows, so the
+            // anchors and the source hash both belong to the repaired file.
+            let hash = if request.source_sha256.is_some() {
+                " `--source-sha256`도 repaired.hwpx의 해시로 새로 고치세요"
+            } else {
+                ""
+            };
+            return crate::commands::output::with_covered_row_hint(
+                error,
+                &format!(
+                    "범위 분할은 repaired.hwpx에서 `--from`/`--to` 앵커를 다시 고르세요.{hash}"
+                ),
+            );
+        }
+        if pages.is_empty() {
             return error;
         }
         // Page modes read the saved line layout, which `convert` does not write by default.

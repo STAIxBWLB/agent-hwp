@@ -1540,12 +1540,20 @@ fn execute_with_policy(
             legacy.edit_hint()
         );
     }
-    // #877: before any address is resolved, any report or receipt is prepared or the document
-    // changes (every mode: IR flags, --ops, form bindings, package-preserving replace, MCP).
-    crate::commands::output::refuse_covered_row_path(
-        input,
-        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx),
-    )
+    // #877/#904: before any address is resolved, any report or receipt is prepared or the document
+    // changes (IR flags, --ops, package-preserving replace, MCP). Form bindings check the
+    // snapshot inside their own transaction, after its 64 MiB input limit. An in-place edit of a
+    // protected document gets its protection verdict first, as it did before this guard.
+    let binds = plan
+        .typed_operations
+        .iter()
+        .any(|op| matches!(op, TypedEditOperation::ApplyFormBindings { .. }));
+    let writes_hwpx =
+        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx);
+    if writes_hwpx && !binds {
+        crate::commands::output::refuse_in_place_protection(input, output)?;
+    }
+    crate::commands::output::refuse_covered_row_path(input, writes_hwpx && !binds)
     .map_err(|error| {
         let splits = plan
             .operations

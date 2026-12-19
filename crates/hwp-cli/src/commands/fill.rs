@@ -238,7 +238,8 @@ pub fn execute_forms(
     }
     let original = load_document(input)?;
     // #877: once, on the loaded source, before any value is resolved (the output is .hwpx).
-    crate::commands::output::refuse_covered_row_document(&original, true, None)?;
+    crate::commands::output::refuse_covered_row_document(&original, true, None)
+        .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
     let mut doc = original.clone();
     let fill = hwp_convert::fill_form_fields(&mut doc, values)
         .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
@@ -483,7 +484,8 @@ fn fill_tables_ir(
         &doc,
         crate::commands::output::is_hwpx_destination(output),
         None,
-    )?;
+    )
+    .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
     let original = doc.clone();
     let mut filled = 0usize;
     let mut added = 0usize;

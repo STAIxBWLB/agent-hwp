@@ -1154,9 +1154,9 @@ fn tool_put_file(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, St
         ));
     }
     // The shared output helper handles staging, fsync and readback verification as on other paths.
-    crate::commands::output::write_validated(
+    // An upload is a byte copy, not a document writer: the covered-row guard stays off (#904).
+    crate::commands::output::write_byte_copy(
         &path,
-        None,
         |staged| {
             std::fs::write(staged, &bytes)?;
             Ok(())

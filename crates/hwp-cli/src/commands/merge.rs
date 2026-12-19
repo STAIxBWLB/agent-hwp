@@ -221,7 +221,8 @@ pub(crate) fn execute(
             &document,
             format == MergeFormat::Hwpx,
             Some(&format!("입력 {}", ordinal + 1)),
-        )?;
+        )
+        .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
         if format == MergeFormat::Hwp && source_format != FileFormat::Hwp5 {
             // Defaults belong to this converted input's palette. Apply them before the
             // graft shifts nonzero references, and never normalize genuine HWP5 shapes.

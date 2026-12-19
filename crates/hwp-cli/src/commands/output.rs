@@ -65,6 +65,27 @@ pub(crate) fn write_validated<T>(
     Ok(value)
 }
 
+/// [`write_validated`] for a byte copy that is not a document writer (MCP `hwp_put_file` storing an
+/// upload). The covered-row output guard is off: a damaged `.hwpx` upload must stay reachable for
+/// `hwp_validate`, which reports it, and `hwp_convert`, which repairs it (#904).
+pub(crate) fn write_byte_copy<T>(
+    destination: &Path,
+    writer: impl FnOnce(&Path) -> anyhow::Result<T>,
+    verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
+) -> anyhow::Result<T> {
+    let mut staged = StagedOutput::new(destination, None)?;
+    staged.covered_rows_checked.set(true);
+    let value = writer(staged.path())?;
+    staged.sync_file().map_err(PathOutputFailure)?;
+    verifier(staged.path(), &value)
+        .with_context(|| format!("출력 검증 실패 (대상: {})", destination.display()))?;
+    staged.sync_file().map_err(PathOutputFailure)?;
+    if let Some(warning) = staged.publish().map_err(PathOutputFailure)? {
+        eprintln!("경고: {warning}");
+    }
+    Ok(value)
+}
+
 /// Run the same private sibling staging and verification path as
 /// [`write_validated`] but discard the verified stage instead of publishing it.
 /// Used by dry-run commands that must prove the real writer/package path.
@@ -851,6 +872,27 @@ pub(crate) fn with_covered_row_hint(error: anyhow::Error, hint: &str) -> anyhow:
     }
 }
 
+/// #904: adds password guidance to a [`CoveredRowRefusal`] for an encrypted `input`: the repair
+/// command needs the password too (`--password-stdin`, or the per-call `password` over MCP), and
+/// the repaired copy it writes is not encrypted. Other errors and unencrypted inputs pass as is.
+pub(crate) fn with_password_hint(error: anyhow::Error, input: &Path) -> anyhow::Error {
+    if !error.is::<CoveredRowRefusal>() {
+        return error;
+    }
+    let encrypted = crate::format::detect(input)
+        .ok()
+        .and_then(|format| super::protection::read(input, format).ok())
+        .is_some_and(|verdict| verdict.reasons.contains(&"encrypted"));
+    if !encrypted {
+        return error;
+    }
+    with_covered_row_hint(
+        error,
+        "입력이 암호로 보호돼 있으므로 고칠 때도 암호를 넘기세요: CLI는 `ahwp convert <입력> -o repaired.hwpx --password-stdin`, \
+         MCP는 hwp_convert 호출의 password 인자. 고친 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요",
+    )
+}
+
 /// The refusal for an input that holds such a table: the tables and the repair, `convert` or, when
 /// `convert` refuses the document for a formula field, the `.hwp` route.
 pub(crate) fn covered_row_input_message(tables: &[String], formula: bool) -> String {
@@ -913,6 +955,25 @@ impl std::fmt::Display for InPlaceProtectionRefusal {
 }
 
 impl std::error::Error for InPlaceProtectionRefusal {}
+
+/// The in-place protection check of [`StagedOutput::new`] alone, so a command can give the
+/// protection verdict before an earlier refusal hides it (#904: an in-place edit of a protected
+/// document is refused for its protection first, whatever else the input holds). Path problems are
+/// left to the staging step, which reports them as before.
+pub(crate) fn refuse_in_place_protection(input: &Path, destination: &Path) -> anyhow::Result<()> {
+    let Ok(snapshot) = inspect_destination(destination) else {
+        return Ok(());
+    };
+    if let Ok(true) = reject_unsafe_alias(Some(input), destination, &snapshot)
+        && let Ok(format) = crate::format::detect(input)
+    {
+        let verdict = super::protection::read(input, format)?;
+        if !verdict.writable() {
+            return Err(InPlaceProtectionRefusal(verdict).into());
+        }
+    }
+    Ok(())
+}
 
 impl StagedOutput {
     fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
