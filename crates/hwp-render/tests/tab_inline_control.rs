@@ -722,3 +722,66 @@ fn next_tab_after_equation_reserves_one_em_for_a_plain_page_number() {
         "numbered tab after equation: stored {stored}, em {em}, empty gap {gap}"
     );
 }
+
+#[test]
+fn third_tab_uses_the_drawn_gap_when_an_equation_skips_a_stop() {
+    let mut doc = body(0);
+    doc.header.tab_stops[0].items = [(10_000, 0), (20_000, 0), (40_000, 1)]
+        .map(|(pos, kind)| TabItem { pos, kind, fill: 3 })
+        .to_vec();
+    let para = &mut doc.sections[0].paragraphs[0];
+    // Leave room beyond the 400 pt stop and the following grid interval.
+    let Control::SectionDef(section) = &mut para.controls[0] else {
+        panic!("expected the body section definition");
+    };
+    section.page.as_mut().unwrap().width.0 = 75_000;
+    let first = para.chars.iter().position(|c| *c == tab()).unwrap();
+    para.chars.truncate(first + 1);
+    let mut equation = generic(*b"eqed");
+    equation.equation = Some(Box::new(hwp_model::Equation {
+        script: "x+".repeat(12) + "y",
+        inline: true,
+        width: 0,
+        height: 0,
+        ..hwp_model::Equation::authored()
+    }));
+    let ch = anchor(para, 11, Control::Generic(equation));
+    para.chars
+        .extend([ch, tab(), HwpChar::Text('B'), tab(), HwpChar::Text('C')]);
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    // The second tab reaches the right stop. The third has no leader on
+    // the default grid, so read its gap between the two placed labels.
+    let label = |text: &str| {
+        display
+            .pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .find_map(|item| match item {
+                Item::Glyphs { x, y, run } if run.text == text => Some((*x, *y, run.width_pt)),
+                _ => None,
+            })
+            .expect("placed label")
+    };
+    let (x, y, width) = label("B");
+    let (next_x, next_y, _) = label("C");
+    assert_eq!(y, next_y, "the labels must share a line");
+    let drawn = ((next_x - x - width) * 100.0).round() as u32;
+    let entries = payloads(&doc.sections[0].paragraphs[0]);
+    let stored = u32::from_le_bytes(entries[2][..4].try_into().unwrap());
+    assert!(
+        stored.abs_diff(drawn) <= 1,
+        "third tab after a skipped stop: stored {stored}, drawn {drawn}"
+    );
+    assert_eq!(
+        &entries[1][4..6],
+        &[3, 2],
+        "second tab reached the right stop"
+    );
+    assert_eq!(
+        &entries[2][4..6],
+        &[0, 1],
+        "third tab reached the default grid"
+    );
+}
