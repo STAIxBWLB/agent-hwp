@@ -11717,14 +11717,19 @@ fn place_wrapped(
             InlineItem::Tab => {
                 // Keep item order: the runs before the tab precede its leader.
                 flush_line_runs(page, &mut pending, false, border_fills, warnings);
+                // The frame a stop is selected and placed in. A #898 measured line measures from
+                // the column's left edge, which is `x0`; every other line measures from its own
+                // start, which is `line_left` once the first-line indent - a paragraph's indent or
+                // a list marker's advance - is applied.
+                let tab_frame = if tab_origin.is_some() { x0 } else { line_left };
                 let (target, chosen) =
-                    cached_tab_advance(tabs, x - x0, &items[idx + 1..], 0, 0, tab_inset);
-                let next_x = (x0 + target).max(x);
+                    cached_tab_advance(tabs, x - tab_frame, &items[idx + 1..], 0, 0, tab_inset);
+                let next_x = (tab_frame + target).max(x);
                 let stop = chosen.map(|(_, stop)| stop);
                 if let Some(capture) = &mut warnings.tab_placements {
-                    // `pen` and `chosen`'s position are both offsets from `x0`, the origin
-                    // `cached_tab_advance` selected the stop against.
-                    capture.placed(x - x0, next_x - x, chosen);
+                    // `pen` and `chosen`'s position are both offsets from `tab_frame`, the
+                    // origin `cached_tab_advance` selected the stop against.
+                    capture.placed(x - tab_frame, next_x - x, chosen);
                 }
                 // Draw the leader up to the start of the aligned segment.
                 // hwp5_line_style maps the stop's TAB_DEF fill to a dash pattern.

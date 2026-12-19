@@ -97,24 +97,33 @@ fn tab_attr(doc: &Document, para: &Paragraph) -> u32 {
 }
 
 /// Whether a tab landing in this paragraph measures its stop from the column's left edge (#898),
-/// or keeps the line-start origin every tab had before that issue.
+/// or keeps the line-start origin.
 ///
-/// The measured case has three terms, and each lives where it can be decided: this function
-/// holds the paragraph's (`justified or left-aligned`, `no right margin`), the caller holds
-/// "first line of the paragraph", and `next_tab_at_inset` holds "a left stop".
+/// The measured case has five terms, and each lives where it can be decided: this function
+/// holds the paragraph's (`justified or left-aligned`, `no right margin`, `no list marker`), the
+/// caller holds "first line of the paragraph", and `next_tab_at_inset` holds "a left stop".
 ///
 /// Base behaviour, unmeasured by #898 and therefore unchanged: a tab on the second and later
 /// lines of a wrapped paragraph, a centred or right-aligned paragraph, the default tab grid with
 /// no explicit stop (where an automatic right tab lands too — this crate has no `autoTabRight`
-/// handling), a right, centre or decimal stop, and any stop in a paragraph with a right margin.
+/// handling), a right, centre or decimal stop, any stop in a paragraph with a right margin, and
+/// any stop in a paragraph that carries a list marker (outline, number or bullet).
+///
+/// The marker is the fourth term rather than a detail of the first line: the renderer paints it
+/// left of that line and shifts the line by its advance, which reaches the measured inset inside
+/// the line's indent, while the cached line records its advance from the line start. Hangul's tab
+/// position beside a marker is unmeasured, so a marker paragraph keeps the line-start origin in
+/// every path, render and synthesis alike. An unmeasured line places its stop from its own start
+/// in both renderers: the cached path already begins there, and `place_wrapped` frames the stop at
+/// `line_left`, which carries a first-line indent or a marker's advance.
 ///
 /// ponytail: the rest of #898's "Not measured yet" list is the upgrade path — a tab on the
 /// second and later lines of a wrapped paragraph, a stop reached from a centred or right-aligned
-/// paragraph, the default grid, the automatic right tab, and a stop with a right margin. Each
-/// needs its own Hangul measurement before it can join this rule; until then this function
-/// returns `false` for it and the tab keeps the line-start origin.
+/// paragraph, the default grid, the automatic right tab, a stop with a right margin, and a stop
+/// beside a list marker. Each needs its own Hangul measurement before it can join this rule;
+/// until then this function returns `false` for it and the tab keeps the line-start origin.
 pub(crate) fn column_edge_paragraph(shape: &ParaShape, align: u8) -> bool {
-    (align == 0 || align == 1) && shape.margin_right == 0
+    (align == 0 || align == 1) && shape.margin_right == 0 && shape.head_type() == 0
 }
 
 /// The automatic left tab (`autoTabLeft`, `TAB_DEF` attr bit0) of a hanging-indent paragraph:
