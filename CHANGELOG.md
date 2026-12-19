@@ -18,7 +18,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `spacing_after_pt` at the requested value; 2.7.0 wrote half of it. The same spec can now run onto
   more pages, and a spec tuned against 2.7.0 output has to halve these four values to keep its look
   ([#909](https://github.com/STAIxBWLB/agent-hwp/issues/909)).
-- HWPX `DOT` and `DASH` table borders are read and written the way Hangul draws them. An existing
+- HWPX `DOT` and `DASH` on the four sides of a border fill (`hh:borderFill`, shared by table,
+  cell, paragraph and page borders) are read and written the way Hangul draws them. An existing
   `.hwpx` keeps the names stored in it, so an HWPX file that 2.7.0 or earlier converted from an
   `.hwp` with dashed or dotted edges now previews and converts with the other style; convert the
   original `.hwp` again to restore it
@@ -30,8 +31,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   column leaves at least one unit per grid column; the fitter skips retained template tables
   ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
-  refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
-  writer rebuilds. A table kept as captured HWPX XML is written as it was, and one with no cells or
+  refuse such a table when one of its cells holds a formula. This applies to tables the
+  writer rebuilds that have at least one cell and whose cells all start below the row count; only
+  row addresses are checked, so a cell with an out-of-range column address does not stop it. A table kept as captured HWPX XML is written as it was, and one with no cells or
   a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
   to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
   `valid: false`, exit 1), so a script that gates on it can stop on a file that passed in 2.7.0
