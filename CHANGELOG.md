@@ -24,7 +24,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   original `.hwp` again to restore it
   ([#892](https://github.com/STAIxBWLB/agent-hwp/issues/892)).
 - `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
-  that ends in neither `.hwp` nor `.hwpx` is refused
+  whose extension is neither `.hwp` nor `.hwpx` in any letter case, or that has none, is refused
   ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Top-level body tables generated from
   the manuscript that are wider than a template column of known width are narrowed to it when the
   column leaves at least one unit per grid column; the fitter skips retained template tables
@@ -32,7 +32,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
   refuse such a table when one of its cells holds a formula. This applies to well-formed grids the
   writer rebuilds. A table kept as captured HWPX XML is written as it was, and one with no cells or
-  a cell starting at or beyond its row count keeps its row structure; `validate` points either back
+  a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
   to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
   `valid: false`, exit 1), so a script that gates on it can stop on a file that passed in 2.7.0
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
@@ -44,9 +44,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Hangul files do, so rendered pages can differ from 2.7.0
   ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
   [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). An `.hwpx` that 2.7.0 or earlier
-  converted from an `.hwp` keeps the tab stops it stored, at twice their position, with dashed and
-  dotted leaders swapped and the other leader styles stored as `DASH`; convert the original `.hwp`
-  again to restore them.
+  converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
+  solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
+  `DASH`. Convert the original `.hwp` again to restore them.
 - `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
   `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
   the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
@@ -181,8 +181,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `paper build`, fix the source grid. In such a document `validate` gives that route for every
   covered-row table it would renumber, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
-  the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
-  keep their bytes, and every other command writes such a table as before (#904 tracks them). A
+  the repair when it applies. `.hwp` output keeps the row, a table in which every row owns a cell
+  keeps its row numbering (a covered-row table nested in one of its cells is still renumbered), and every other command writes such a table as before (#904 tracks them). A
   table kept as captured HWPX XML, or one with no cells or a cell starting at or beyond its row
   count, is neither renumbered nor refused; `validate` points it back to its source when a
   declared row has no starting cell.
