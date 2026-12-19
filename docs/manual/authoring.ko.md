@@ -62,6 +62,30 @@ ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
 ahwp cat typography.hwp --format json
 ```
 
+### 문단과 표를 같은 쪽에 배치하기
+
+[회신 공문](../../examples/document-spec-v1/official-reply.json)에서 본문은 다음 쪽까지 이어질 수 있다.
+남은 공간이 좁으면 붙임 목록과 끝 표시, 발신 명의가 함께 다음 쪽으로 넘어간다.
+
+- 제목에 `keep_with_next: true`를 지정하면 다음 문단이나 표의 시작 부분이 제목과 같은 쪽에 놓인다.
+  한 문단의 모든 줄을 같은 쪽에 놓으려면 `keep_lines: true`를 쓴다. 두 속성 모두 문단 스타일과
+  개별 문단에 지정할 수 있다. 상속한 값을 해제하려면 `false`를 명시한다. 쪽, 단, 구역 나누기를
+  직접 넣으면 그 앞에서 묶음이 끝난다.
+- 짧은 회신 표와 서명란을 묶으려면 표 자체에 `keep_with_next: true`를 지정한다.
+  글자처럼 취급하는 표(`placement: inline`)가 속한 문단에 적용된다.
+- [회의록](../../examples/document-spec-v1/minutes.json)의 제목은 표의 시작 부분과 같은 쪽에 놓인다.
+  표는 `floating`이므로 다음 쪽까지 이어질 수 있다. 표의 `placement`가 v2의 문서 기본값
+  `tables.placement`보다 우선한다. 둘 다 생략하면 `inline`을 쓴다.
+- 새 쪽에도 묶음이 들어가지 않으면 `compose`가 `keep_group_too_tall`과 구역, 문단 위치를
+  알려 준다. 묶음을 줄이거나 속성 하나를 해제한다. 글꼴 대체 경고가 나오면 `HWP_FONT_DIR`로
+  문서 글꼴을 지정하고 다시 확인한다.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
+
 ### 표 서식 지정하기
 
 [구매 요청서 예제](../../examples/document-spec-v1/table-formatting.yaml)는 직접 편집할 수 있는 표 세 개로
@@ -84,7 +108,7 @@ ahwp cat typography.hwp --format json
   병합 셀의 긴 변과 맞닿은 짧은 변에는 모두 같은 선을 적용한다.
 - 행의 최소 높이는 `height_mm`로 지정한다. 처음부터 연속된 머리행에는 `header: true`를 쓴다.
   머리행과 본문을 가로질러 셀을 합치지 않는다. 각 행에서 시작하는 셀이 하나 이상 있어야 한다.
-  긴 표는 v1 문서를 v2로 감싸고 `tables.placement`를 `floating`으로 설정하면 다음 쪽에도
+  긴 표에는 `placement: floating`을 지정한다. 다음 쪽에도 지정한
   머리행이 나타나고 행과 행 사이에서 쪽이 나뉜다. 글자처럼 취급하는 표는 한 덩어리로 유지된다.
 
 두 형식으로 직접 합성할 수 있다. 재사용할 HWPX 빈 양식은 먼저 자리표시자를 조회한 뒤

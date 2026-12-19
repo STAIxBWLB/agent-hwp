@@ -12,6 +12,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Added**
 
+- DocumentSpec paragraphs and styles can keep lines together or stay with the next
+  paragraph using `keep_lines` and `keep_with_next` (#884). Set either to `false` to
+  override a style. An inline table can stay with its signature, while a floating table
+  can continue across pages with its header rows. Each table can override the v2 placement
+  default. If a group cannot fit on an empty page, `compose` names the section and paragraph
+  in a `keep_group_too_tall` error before writing the file.
+
 - DocumentSpec v1 tables support cell and row defaults, solid fills, per-side borders,
   padding, vertical alignment, minimum row heights, repeating headers, table alignment and
   outer margins (#878). The authoring manual includes editable approval and purchase tables
@@ -78,6 +85,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   output of such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
   width/height pair with the grid totals when either is unset, and the comparison refuses the lost
   positive width by design.
+- The renderer counts a hard break at a cached cell line boundary once, so the
+  next line stays inside its row (#884). In HWPX body paragraphs without a line
+  cache, an inline table that grows to fit its cells keeps its line spacing and
+  space after the table. This applies to a table alone on its line with no caption,
+  zero vertical outer margins and font-based line spacing.
 - HTML tables imported from a Markdown source (`new --from`, `paper build`) or straight through the
   HTML fragment importer keep the row or cell written self-closing (`<tr/>`, `<td/>`, `<th/>`),
   which used to disappear silently (#894). `<tr/>` is a row with no cells, exactly like
