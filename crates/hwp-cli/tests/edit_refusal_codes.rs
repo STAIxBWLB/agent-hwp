@@ -203,16 +203,38 @@ fn insert_blocks_unknown_style_carries_the_name() {
 #[test]
 fn injected_style_name_is_classified_by_its_real_code() {
     let fixture = Fixture::new("injected");
-    let report = fixture.refused_ops(
-        "injected",
-        insert(
-            "after",
-            "create",
-            json!({INJECTED: {"font_size_pt": 1001}}),
-            paragraph(INJECTED),
-        ),
+    let ops = insert(
+        "after",
+        "create",
+        json!({INJECTED: {"font_size_pt": 1001}}),
+        paragraph(INJECTED),
     );
-    let refusal = &report["ops"][0]["refusal"];
+    // The edit-ops schema rejects 1001 before it can construct an operation.
+    // Check the CLI refusal and non-publication, then exercise the classifier
+    // with the same definition so the injected name reaches its path builder.
+    let report = fixture.refused_ops("injected", ops.clone());
+    assert_eq!(report["refusal"]["code"], "unclassified", "{report}");
+    assert_eq!(report["ops"], json!([]));
+    let mut request = ops[0].clone();
+    let fields = request.as_object_mut().unwrap();
+    fields.remove("op");
+    fields.remove("address");
+    let mut doc = hwpx::read_document(&fixture.base).unwrap().document;
+    let failure = hwp_cli::insert_blocks::apply_classified(
+        &mut doc,
+        &hwp_convert::SegmentPath {
+            section: 0,
+            indices: vec![0],
+        },
+        &serde_json::from_value(request).unwrap(),
+        false,
+        &hwp_cli::insert_blocks::AssetContext {
+            base_dir: None,
+            roots: &[],
+        },
+    )
+    .expect_err("the style validator must refuse the out-of-range size");
+    let refusal = serde_json::to_value(failure).unwrap();
     assert_eq!(
         refusal["code"], "insert_blocks.invalid_definition",
         "{report}"
