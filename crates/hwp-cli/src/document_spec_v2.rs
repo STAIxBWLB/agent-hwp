@@ -1680,7 +1680,7 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "0e108009c897c788be663fc52309dd8af136d6ea03ee0505f15e2cdf38acf8e0",
+                "8914736f1102fbfa0da121034533fac4dc9215e8cb2afb8aa30f4d951fe13755",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),

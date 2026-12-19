@@ -19,6 +19,21 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   HWPX and HWP preserve cell margin overrides during conversion. JSON inspection and the
   preview use the table margins when a cell inherits them.
 
+- DocumentSpec v1 styles carry `char_width_percent` (50-200), `letter_spacing_percent` (-50 to 50),
+  `indent_first_line_mm` (negative for a hanging indent) and `tab_stops` with `left`, `center`,
+  `right` and `decimal` alignment and `none`, `dot`, `dash` and `solid` leaders (#882). A run may
+  set the width and spacing itself. The tab character is written as `\t` inside a text run. Both
+  formats store the stops, HWPX as semantic definitions and HWP as the native TAB_DEF record, and
+  `cat --format json` reports the same items from either file. The renderer measures text with the
+  width and spacing applied, so the line breaks and the page count follow. An out-of-range value
+  exits 1 and names the JSON path. A spec that sets none of the fields keeps its bytes. The
+  authoring manual documents the fields and includes a typography example. Inheriting styles
+  share the base style's tab stops. Inserting a style preserves existing tab references even
+  when the source omits its tab definitions.
+- The DocumentSpec v1 schema now rejects empty table rows as the compiler does. For an invalid
+  border width, the error lists the accepted widths. Negative padding produces a single error
+  at the field that sets it (#882).
+
 - `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
   or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`
   extension picks the format in any letter case; `.hwp` output is unchanged, and any other
