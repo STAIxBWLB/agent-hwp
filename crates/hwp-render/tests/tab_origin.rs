@@ -35,6 +35,17 @@
 //! has a reserved width of its own (#902). They compare the stored gap with the same paragraph
 //! placed without a left margin, so nothing in them depends on a typeface or on the issue's
 //! measured values.
+//!
+//! The closing section carries an indent into that line-start origin. A paragraph without a line
+//! cache hands the wrap the rest line's start plus the first-line indent separately, so its `x0`
+//! is not the first line's start; a RIGHT stop and the default grid, which keep the line-start
+//! origin, must still be measured from the line's own start, as the cached path and the line-cache
+//! synthesis measure them.
+//!
+//! A cell whose paragraphs all lack a line cache is not that case: `layout_box_para_iter`
+//! synthesizes its lines (`synthesize_uncached`), so its paragraphs are placed from a cache. The
+//! cacheless cell placement is only reached by a cell that mixes a cached paragraph with an
+//! uncached one, and that mixed cell is the closing section's cell rows.
 
 use hwp_model::{
     BinRef, Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
@@ -1344,6 +1355,358 @@ fn a_marker_paragraph_keeps_the_line_start_origin_without_a_line_cache() {
     let mut fonts = FontStore::new();
     let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
     check_markers(&display, "no line cache");
+}
+
+/// The indent these cases carry into the measured first line: a positive first-line indent, or a
+/// hanging indent of the same width. 60 pt is not a multiple of the 40 pt grid interval, so a stop
+/// read from the rest line's start lands on a different grid step than one read from the line's
+/// own start.
+const INDENT_PT: f32 = 60.0;
+
+fn cell_paragraphs(doc: &Document) -> &[Paragraph] {
+    doc.sections[0]
+        .paragraphs
+        .last()
+        .and_then(|anchor| {
+            anchor.controls.iter().find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+        })
+        .expect("the markdown table control")
+        .cells[0]
+        .paragraphs
+        .as_slice()
+}
+
+/// A measured first line that carries an indent of its own, in the body and in a table cell. No
+/// paragraph of it has a line cache.
+///
+/// `place_cacheless_paragraph` hands the wrap the rest line's start (`left + rest_indent`) as its
+/// `x0` and the first-line indent as a separate term, so on the first line `x0` is not that line's
+/// start: a positive first-line indent starts the line right of `x0`, and a hanging indent starts
+/// it left of `x0`, on the paragraph's left margin. A stop that keeps the line-start origin - a
+/// RIGHT stop and the default grid - must be measured from the line's own start, which is what the
+/// cached path (`x0` already carries the indent) and the line-cache synthesis (`acc` counts from
+/// the line start) both do.
+///
+/// The cell rows here are the control: this cell has no cache at all, so it is synthesized and
+/// placed from a cache. `cacheless_indented_document` reaches the cacheless cell placement by
+/// keeping one cached cell paragraph and stripping the rest.
+///
+/// The LEFT stop is the control: its inset moves with the line, so it keeps the column-edge
+/// position it has on an unindented first line either way.
+///
+/// Each case is one tab between two single letters, and every expectation is read from the
+/// following run's own width or from the grid interval, so no typeface is assumed.
+fn indented_document() -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        // The default grid.
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        // The right stop the line-start origin is measured from.
+        TabDef {
+            attr: 0,
+            items: vec![stop(240, 1)],
+        },
+        // The left stop, which keeps its column-edge position.
+        TabDef {
+            attr: 0,
+            items: vec![stop(200, 0)],
+        },
+    ];
+    let base = {
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+        shape.margin_right = 0;
+        shape
+    };
+    let shape_for = |doc: &mut Document, margin_left: i32, indent: i32, tab: u16| {
+        let mut shape = base.clone();
+        shape.margin_left = geometry(margin_left);
+        shape.indent = geometry(indent);
+        shape.tab_def_id = tab;
+        doc.header.para_shapes.push(shape);
+        ParaShapeId((doc.header.para_shapes.len() - 1) as u16)
+    };
+    let reference = shape_for(&mut doc, 0, 0, 0);
+    let indented_right = shape_for(&mut doc, 0, 60, 1);
+    let indented_grid = shape_for(&mut doc, 0, 60, 0);
+    let hanging_right = shape_for(&mut doc, 60, -60, 1);
+    let hanging_grid = shape_for(&mut doc, 60, -60, 0);
+    let indented_left = shape_for(&mut doc, 0, 60, 2);
+
+    let mut first = tabbed(reference, &["a"]);
+    first.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+    let body = vec![
+        first,
+        tabbed(indented_right, &["b", "\t", "c"]),
+        tabbed(indented_grid, &["d", "\t", "e"]),
+        tabbed(hanging_right, &["f", "\t", "g"]),
+        tabbed(hanging_grid, &["h", "\t", "i"]),
+        tabbed(indented_left, &["j", "\t", "k"]),
+    ];
+
+    // The cell holds every cell case, so the reference paragraph before them fixes the cell
+    // content's left edge for all five.
+    let cell = vec![
+        tabbed(reference, &["N"]),
+        tabbed(indented_right, &["O", "\t", "P"]),
+        tabbed(indented_grid, &["Q", "\t", "R"]),
+        tabbed(hanging_right, &["S", "\t", "T"]),
+        tabbed(hanging_grid, &["U", "\t", "V"]),
+        tabbed(indented_left, &["W", "\t", "X"]),
+    ];
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = reference;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    table.cells[0].width.0 = 42_000;
+    table.cells[0].paragraphs = cell;
+
+    let mut paragraphs = body;
+    paragraphs.push(anchor);
+    doc.sections[0].paragraphs = paragraphs;
+    doc
+}
+
+/// `indented_document` with a line cache synthesized for every paragraph and then stripped from
+/// every indented paragraph, so those are placed cacheless while their references `a` and `N`
+/// keep theirs.
+///
+/// The cell needs the mixed shape: a cell whose paragraphs are all uncached is synthesized by
+/// `layout_box_para_iter` and placed from that cache, so only a mixed cell reaches the cacheless
+/// placement of a cell paragraph.
+fn cacheless_indented_document() -> Document {
+    fn strip(paragraphs: &mut [Paragraph]) {
+        for para in paragraphs {
+            para.line_segs.clear();
+        }
+    }
+
+    let mut doc = indented_document();
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let section = &mut doc.sections[0];
+    let (anchor, body) = section
+        .paragraphs
+        .split_last_mut()
+        .expect("the body paragraphs and the table's anchor");
+    strip(&mut body[1..]);
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    strip(&mut table.cells[0].paragraphs[1..]);
+    doc
+}
+
+/// Every case of `indented_document`, as (case name, run before the tab, run after it, the
+/// container's left edge, that container's name).
+fn indented_cases(
+    display: &DisplayList,
+) -> Vec<(&'static str, &'static str, &'static str, f32, &'static str)> {
+    let edge = glyph(display, "a").0;
+    let cell = glyph(display, "N").0;
+    vec![
+        (
+            "body, indented first line, right stop",
+            "b",
+            "c",
+            edge,
+            "column",
+        ),
+        (
+            "body, indented first line, default grid",
+            "d",
+            "e",
+            edge,
+            "column",
+        ),
+        (
+            "body, hanging first line, right stop",
+            "f",
+            "g",
+            edge,
+            "column",
+        ),
+        (
+            "body, hanging first line, default grid",
+            "h",
+            "i",
+            edge,
+            "column",
+        ),
+        (
+            "body, indented first line, left stop",
+            "j",
+            "k",
+            edge,
+            "column",
+        ),
+        (
+            "cell, indented first line, right stop",
+            "O",
+            "P",
+            cell,
+            "cell content",
+        ),
+        (
+            "cell, indented first line, default grid",
+            "Q",
+            "R",
+            cell,
+            "cell content",
+        ),
+        (
+            "cell, hanging first line, right stop",
+            "S",
+            "T",
+            cell,
+            "cell content",
+        ),
+        (
+            "cell, hanging first line, default grid",
+            "U",
+            "V",
+            cell,
+            "cell content",
+        ),
+        (
+            "cell, indented first line, left stop",
+            "W",
+            "X",
+            cell,
+            "cell content",
+        ),
+    ]
+}
+
+fn check_indented(display: &DisplayList, path: &str) {
+    let mut wrong: Vec<String> = Vec::new();
+    for (case, from, after, container, what) in indented_cases(display) {
+        let start = glyph(display, from).0;
+        let indented = start - container;
+        if (indented - INDENT_PT).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: its first run sits {indented:.2} pt past the {what} edge, so the case \
+                 does not pin an indented first line"
+            ));
+        }
+        let pen = glyph(display, after).0;
+        let gap = pen - start;
+        // A right stop's pen is the stop's own distance from the line's own start less the
+        // following run's width, the default grid is one 40 pt interval out, and a left stop keeps
+        // its column-edge position, which on a line indented by `INDENT_PT` is that much less from
+        // the line's own start.
+        let (expected_gap, expected_edge) = if case.ends_with("left stop") {
+            (200.0 - INDENT_PT, Some(200.0))
+        } else if case.ends_with("right stop") {
+            (240.0 - glyph(display, after).1, None)
+        } else {
+            (40.0, None)
+        };
+        if (gap - expected_gap).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: the pen after the tab is {gap:.2} pt from its line's own start, expected \
+                 {expected_gap:.2}"
+            ));
+        }
+        if let Some(position) = expected_edge {
+            let from_edge = pen - container;
+            if (from_edge - position).abs() > TOLERANCE_PT {
+                wrong.push(format!(
+                    "{case}: the pen after the tab is {from_edge:.2} pt from the {what} edge, \
+                     expected the stop's column-edge position {position:.2}"
+                ));
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{path}: {wrong:#?}\n{}", dump(display));
+}
+
+#[test]
+fn an_indented_measured_first_line_keeps_the_line_start_origin_without_a_line_cache() {
+    let doc = cacheless_indented_document();
+    let mut fonts = FontStore::new();
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    check_indented(&display, "no line cache");
+}
+
+/// The same paragraphs with a line cache synthesized: the cached path and the synthesis both
+/// frame every line at its own start, so the cacheless placement must agree with the advance the
+/// synthesis stored (plus the run before the tab's own advance, since the synthesis counts `acc`
+/// from the line start) and with the same paragraph placed from its cache.
+#[test]
+fn an_indented_measured_first_line_agrees_with_a_synthesized_line_cache() {
+    let cacheless = cacheless_indented_document();
+    let mut cached = indented_document();
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut cached, &mut fonts, &mut RenderIssueAccumulator::new());
+    let without = layout_document(&cacheless, &mut fonts, &mut RenderIssueAccumulator::new());
+    let with = layout_document(&cached, &mut fonts, &mut RenderIssueAccumulator::new());
+
+    let body = &cached.sections[0].paragraphs;
+    let cell = cell_paragraphs(&cached);
+    let cases = [
+        ("body, indented first line, right stop", &body[1], "b", "c"),
+        (
+            "body, indented first line, default grid",
+            &body[2],
+            "d",
+            "e",
+        ),
+        ("body, hanging first line, right stop", &body[3], "f", "g"),
+        ("body, hanging first line, default grid", &body[4], "h", "i"),
+        ("body, indented first line, left stop", &body[5], "j", "k"),
+        ("cell, indented first line, right stop", &cell[1], "O", "P"),
+        (
+            "cell, indented first line, default grid",
+            &cell[2],
+            "Q",
+            "R",
+        ),
+        ("cell, hanging first line, right stop", &cell[3], "S", "T"),
+        ("cell, hanging first line, default grid", &cell[4], "U", "V"),
+        ("cell, indented first line, left stop", &cell[5], "W", "X"),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for (case, para, from, after) in cases {
+        let placed = glyph(&without, after).0 - glyph(&without, from).0;
+        let stored = tab_gap(para) as f32 / 100.0 + glyph(&without, from).1;
+        let cached_pen = glyph(&with, after).0 - glyph(&with, from).0;
+        if (placed - stored).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: the cacheless pen is {placed:.2} pt from its line's own start, the \
+                 synthesized advance plus the run's own width is {stored:.2}"
+            ));
+        }
+        if (placed - cached_pen).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: the cacheless pen is {placed:.2} pt from its line's own start, the same \
+                 paragraph placed from a synthesized line cache puts it {cached_pen:.2} pt from"
+            ));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
