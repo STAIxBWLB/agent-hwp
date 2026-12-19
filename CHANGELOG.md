@@ -63,6 +63,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   output of such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
   width/height pair with the grid totals when either is unset, and the comparison refuses the lost
   positive width by design.
+- HTML tables imported from a Markdown source (`new --from`, `paper build`) or straight through the
+  HTML fragment importer keep the row or cell written self-closing (`<tr/>`, `<td/>`, `<th/>`),
+  which used to disappear silently (#894). `<tr/>` is a row with no cells, exactly like
+  `<tr></tr>`, and `<td/>`/`<th/>` an empty cell that keeps its `colspan` and `rowspan`; both
+  spellings read their spans and place their cells on one path, so the `.hwpx` and `.hwp` output
+  carries the same grid as the open form. A self-closing element the table or the row does not
+  accept is now refused with the message its open form gets instead of being passed over.
 - `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
   no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
   `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom
