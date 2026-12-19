@@ -24,7 +24,7 @@ pub fn covered_rows(table: &Table) -> Vec<u16> {
         .collect()
 }
 
-/// Whether [`drop_covered_rows`] changes `table`: it has a row in which no cell starts, it has at
+/// Whether `drop_covered_rows` changes `table`: it has a row in which no cell starts, it has at
 /// least one cell, and every cell starts below `rowCnt`. A table with no cells, or with a cell at
 /// or beyond `rowCnt`, is malformed rather than covered; it is left as it is so `validate` still
 /// reports it (collapsing it could write `rowCnt="0"`).
@@ -43,7 +43,7 @@ pub fn projects(table: &Table) -> bool {
 /// that is not positive is replaced by the sum of the collapsed rows' heights, which is the value
 /// the writer falls back to for such a table, so the projection equals what a reread returns.
 /// Nested tables are not touched here; [`project_covered_rows`] walks them.
-pub fn drop_covered_rows(table: &Table) -> Option<Table> {
+fn drop_covered_rows(table: &Table) -> Option<Table> {
     if !projects(table) {
         return None;
     }
@@ -120,7 +120,7 @@ pub const FORMULA_ROUTE: &str = "HWPX 입력이면 `ahwp convert <입력> -o <�
 
 impl std::error::Error for CoveredRowFormula {}
 
-/// Applies [`drop_covered_rows`] in place to every table of `doc` the HWPX writer writes, nested
+/// Applies `drop_covered_rows` in place to every table of `doc` the HWPX writer writes, nested
 /// tables, captions and object paragraph lists included. Returns the number of tables changed.
 /// A document in which every row owns a starting cell is left untouched.
 ///

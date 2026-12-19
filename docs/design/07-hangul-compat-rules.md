@@ -735,7 +735,9 @@ field (`%fmu`) in one of its own cells, the command refuses before writing anyth
 renumbering would point them at other cells. Hancom cannot open the `.hwpx` form of such a table,
 so the refusal and `validate` give the route that works: `ahwp convert` to `.hwp` (the `.hwp`
 keeps the row and Hancom opens it), fix the merge and check the formula in Hangul, save, and
-convert that `.hwp` to `.hwpx`; for `new --from` and `paper build`, fix the source grid. A table
+convert that `.hwp` to `.hwpx`; for `new --from` and `paper build`, fix the source grid. Because
+`convert` refuses the whole document, `validate` gives that route for every covered-row table of
+such a document, pointing at the formula table. A table
 with no cells, with a cell at or beyond
 `rowCnt`, or inside captured XML the writer copies as is (`hp:container`) is left as it is. The
 `.hwp` writer keeps the row (Hancom opens it). `ahwp validate` (and MCP `hwp_validate`) reports an

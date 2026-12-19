@@ -63,7 +63,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   renumbering the rows would point the formula at other cells. Since Hancom cannot open the `.hwpx`
   form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
   row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
-  `paper build`, fix the source grid. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  `paper build`, fix the source grid. In such a document `validate` gives that route for every
+  covered-row table, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
   the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
   keep their bytes, and every other command writes such a table as before (#904 tracks them).

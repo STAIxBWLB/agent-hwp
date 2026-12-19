@@ -886,3 +886,65 @@ fn batch_convert_refuses_a_formula_table_before_writing_any_output() {
     );
     assert!(!out.join("gap-formula.hwpx").exists());
 }
+
+/// `convert` refuses the whole document when any covered-row table holds a formula, so `validate`
+/// names convert for no table of that document, whichever order the tables come in: the plain
+/// table is pointed at the formula table and the `.hwp` route.
+#[test]
+fn validate_names_no_convert_repair_when_another_table_holds_a_formula() {
+    let scratch_dir = scratch("validate-two-tables");
+    let dir: &Path = &scratch_dir;
+    let gap = |first: &str| {
+        format!(
+            "<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>{first}</td><td>d</td></tr></table>\n"
+        )
+    };
+    for (name, formula_first) in [("formula-first.hwpx", true), ("formula-second.hwpx", false)] {
+        let (one, two) = if formula_first {
+            (gap("FMLCELL"), gap("c"))
+        } else {
+            (gap("c"), gap("FMLCELL"))
+        };
+        let fresh = new_from(
+            dir,
+            &format!("Body.\n\n{one}\nMiddle.\n\n{two}"),
+            "fresh-two.hwpx",
+        );
+        let src = dir.join(name);
+        rewrite_section(&fresh, &src, |xml| {
+            let mut parts = xml.split("<hp:tbl ");
+            let mut out = parts.next().unwrap().to_string();
+            for part in parts {
+                let part = part
+                    .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                    .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                    .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2);
+                out.push_str("<hp:tbl ");
+                out.push_str(&part);
+            }
+            out.replacen(
+                r#"<hp:t xml:space="preserve">FMLCELL</hp:t>"#,
+                r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t xml:space="preserve">FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
+                1,
+            )
+        });
+        let (valid, errors) = validate(&src);
+        assert!(!valid, "{name}: {errors}");
+        let errors: Vec<String> = serde_json::from_str(&errors).unwrap();
+        assert_eq!(
+            errors.len(),
+            2,
+            "{name}: both tables are reported: {errors:?}"
+        );
+        for error in &errors {
+            assert!(
+                !error.contains("<출력>.hwpx"),
+                "{name}: convert is not named as the repair: {error}"
+            );
+            assert!(
+                error.contains("<사본>.hwp"),
+                "{name}: gives the .hwp route: {error}"
+            );
+        }
+    }
+}
