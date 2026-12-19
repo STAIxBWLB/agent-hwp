@@ -66,8 +66,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   box or any other carrier than the body and a
   cell, a paragraph right margin, a left margin together with outer margins, a first-line indent,
   a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
-  an inline table, where whitespace before the table counts as text and whitespace after it moves
-  nothing, a paragraph carrying a picture, an equation, a drawing or a second table beside
+  an inline table, where whitespace on either side of the table counts as text, a paragraph
+  carrying a picture, an equation, a drawing or a second table beside
   its table, and a column of a multi-column body, switched or plain, where the band to fill would
   be the column rather than the body.
 - `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and

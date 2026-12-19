@@ -447,6 +447,18 @@ fn insert_before_the_table(doc: &mut hwp_model::Document, anchor: usize, text: c
     para.chars.insert(0, HwpChar::Text(text));
 }
 
+/// Puts `text` after a table-only anchor paragraph's table, the other side of the same shape.
+fn insert_after_the_table(doc: &mut hwp_model::Document, anchor: usize, text: char) {
+    use hwp_model::HwpChar;
+
+    let para = &mut doc.sections[0].paragraphs[anchor];
+    assert!(
+        matches!(para.chars.as_slice(), [HwpChar::ExtCtrl { .. }]),
+        "the composed anchor holds its table alone"
+    );
+    para.chars.push(HwpChar::Text(text));
+}
+
 /// Reads a composed document, applies `mutate`, and writes it back with the synthesised line caches
 /// kept - the saved lines a Hangul save of the same document would carry, which the switched body's
 /// measurement reads.
@@ -735,10 +747,10 @@ fn plain_two_column_keeps_the_pen() {
     );
 }
 
-/// Whitespace before the table advances the pen in Hancom's line and no probe measured it, so the
-/// guard refuses it and the table keeps the pen it had before the rule, like the text case above.
-/// Whitespace after the table stays allowed: the pen comes from the band, which only what precedes
-/// the table can move.
+/// Whitespace beside the table is a mixed paragraph no probe measured: before the table it
+/// advances the pen in Hancom's line, and after it nothing says a centred or right-aligned line
+/// leaves a trailing space out of the alignment. Both sides keep the pen the table had before the
+/// rule, like the text case above.
 #[test]
 fn whitespace_before_the_table_keeps_the_pen() {
     let dir = TempPath::new("hwp-inline-table-align", "whitespace-anchor");
@@ -761,6 +773,15 @@ fn whitespace_before_the_table_keeps_the_pen() {
         &spaced,
         "M4 space before its table",
         "whitespace before the table",
+    );
+    let spaced = rewritten(&dir, "trailing.hwpx", &composed, |doc| {
+        insert_after_the_table(doc, 2, ' ')
+    });
+    keeps_the_old_pen(
+        &dir,
+        &spaced,
+        "M5 space after its table",
+        "whitespace after the table",
     );
 }
 
