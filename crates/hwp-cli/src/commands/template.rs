@@ -182,7 +182,6 @@ fn execute_expanded(
         } => {
             require_hwpx_output(output)?;
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::ValidateOnly
             } else {
@@ -194,6 +193,8 @@ fn execute_expanded(
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
                 output_mode,
                 |snapshot, staged, _| {
+                    // #904: on the bounded snapshot, after its size limit, in every output mode.
+                    refuse_covered_row_reference(snapshot, output)?;
                     hwpx::patch::fill_template_values(snapshot, staged, placeholders, fields)
                         .map_err(|_| {
                             sanitized_downstream("reference_fill_rejected", "/source/bindings")
@@ -222,7 +223,6 @@ fn execute_expanded(
                 )));
             }
             recheck_reference(path, base_dir, roots)?;
-            refuse_covered_row_reference(path, output)?;
             let output_mode = if dry_run {
                 SnapshotOutputMode::PlanOnly
             } else {
@@ -234,6 +234,8 @@ fn execute_expanded(
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
                 output_mode,
                 |snapshot, staged, _| {
+                    // #904: on the bounded snapshot, after its size limit, in every output mode.
+                    refuse_covered_row_reference(snapshot, output)?;
                     strict_reference_gate(snapshot, staged).map_err(|_| {
                         sanitized_downstream(
                             "unsupported_reference_object",
@@ -462,7 +464,7 @@ fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Resu
     };
     Err(template_error(TemplateError::single(
         "covered_row_table",
-        "/source/reference",
+        "/source/path",
         format!(
             "the reference document has a table with a row in which no cell starts ({locations}); \
              Hancom cannot open such an .hwpx. {repair}"

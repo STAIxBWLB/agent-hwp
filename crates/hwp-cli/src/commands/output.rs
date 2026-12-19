@@ -836,11 +836,6 @@ pub(crate) fn refuse_covered_row_document(
     covered_row_refusal(doc, source).map_or(Ok(()), |refusal| Err(refusal.into()))
 }
 
-/// [`refuse_covered_row_path`] for a command whose output format follows the `output` suffix.
-pub(crate) fn preflight_covered_rows(input: &Path, output: &Path) -> anyhow::Result<()> {
-    refuse_covered_row_path(input, is_hwpx_destination(output))
-}
-
 /// [`refuse_covered_row_document`] for a command that has not loaded its input yet.
 pub(crate) fn refuse_covered_row_path(input: &Path, writes_hwpx: bool) -> anyhow::Result<()> {
     if !writes_hwpx {
@@ -872,8 +867,8 @@ pub(crate) fn with_covered_row_hint(error: anyhow::Error, hint: &str) -> anyhow:
     }
 }
 
-/// #904: adds password guidance to a [`CoveredRowRefusal`] for an encrypted `input`: the repair
-/// command needs the password too (`--password-stdin`, or the per-call `password` over MCP), and
+/// #904: adds password guidance to a [`CoveredRowRefusal`] for an encrypted `input` (`split` and
+/// `merge`, the guarded commands that unlock one): the repair command needs the password too (`--password-stdin`, or the per-call `password` over MCP), and
 /// the repaired copy it writes is not encrypted. Other errors and unencrypted inputs pass as is.
 pub(crate) fn with_password_hint(error: anyhow::Error, input: &Path) -> anyhow::Error {
     if !error.is::<CoveredRowRefusal>() {
@@ -886,11 +881,19 @@ pub(crate) fn with_password_hint(error: anyhow::Error, input: &Path) -> anyhow::
     if !encrypted {
         return error;
     }
-    with_covered_row_hint(
-        error,
+    // A formula table makes `convert` to `.hwpx` refuse, so the password goes with the `.hwp`
+    // copy that route starts from; otherwise with the direct `.hwpx` repair.
+    let formula = error
+        .downcast_ref::<CoveredRowRefusal>()
+        .is_some_and(|refusal| refusal.0.contains(hwpx::write::covered_rows::FORMULA_ROUTE));
+    let hint = if formula {
+        "입력이 암호로 보호돼 있으므로 .hwp 사본을 만들 때 암호를 넘기세요: CLI는 `ahwp convert <입력> -o <사본>.hwp --password-stdin`, \
+         MCP는 hwp_convert 호출의 password 인자. 그 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
+    } else {
         "입력이 암호로 보호돼 있으므로 고칠 때도 암호를 넘기세요: CLI는 `ahwp convert <입력> -o repaired.hwpx --password-stdin`, \
-         MCP는 hwp_convert 호출의 password 인자. 고친 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요",
-    )
+         MCP는 hwp_convert 호출의 password 인자. 고친 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
+    };
+    with_covered_row_hint(error, hint)
 }
 
 /// The refusal for an input that holds such a table: the tables and the repair, `convert` or, when

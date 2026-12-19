@@ -238,8 +238,7 @@ pub fn execute_forms(
     }
     let original = load_document(input)?;
     // #877: once, on the loaded source, before any value is resolved (the output is .hwpx).
-    crate::commands::output::refuse_covered_row_document(&original, true, None)
-        .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
+    crate::commands::output::refuse_covered_row_document(&original, true, None)?;
     let mut doc = original.clone();
     let fill = hwp_convert::fill_form_fields(&mut doc, values)
         .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
@@ -484,8 +483,7 @@ fn fill_tables_ir(
         &doc,
         crate::commands::output::is_hwpx_destination(output),
         None,
-    )
-    .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
+    )?;
     let original = doc.clone();
     let mut filled = 0usize;
     let mut added = 0usize;
@@ -634,9 +632,6 @@ fn fill_parts_ir(
 ) -> anyhow::Result<FillReport> {
     use crate::format::FileFormat;
     use hwp_cli::cli::ConvertFormat;
-    // #877: once, before any part is resolved. The IR writer follows the output suffix.
-    crate::commands::output::preflight_covered_rows(input, output)?;
-
     let target = match output
         .extension()
         .and_then(|extension| extension.to_str())
@@ -662,6 +657,8 @@ fn fill_parts_ir(
         snapshot_limit,
         crate::commands::output::SnapshotOutputMode::Publish,
         |snapshot, staged, _| {
+            // #904: on the bounded snapshot, after its size limit, before any conversion.
+            crate::commands::output::refuse_covered_row_path(snapshot, target == FileFormat::Hwpx)?;
             // Nested native transactions use Win32 filesystem calls. Canonicalizing the
             // existing private directory gives them extended-length paths on Windows.
             let workspace = std::fs::canonicalize(
@@ -727,6 +724,13 @@ fn fill_parts_same_format(
     roots: &[PathBuf],
 ) -> anyhow::Result<FillReport> {
     let mut doc = load_document(input)?;
+    // #904: on the document this path loads, before any part is resolved. The IR writer
+    // follows the output suffix.
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        crate::commands::output::is_hwpx_destination(output),
+        None,
+    )?;
     let original = doc.clone();
     let mut filled = 0usize;
     let mut warnings = Vec::new();

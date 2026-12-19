@@ -1080,6 +1080,11 @@ fn template_refuses_a_covered_row_reference_in_its_envelope() {
                 !all.contains("Probe") && !all.contains("기관명"),
                 "{mode} dry={dry}: content-free: {all}"
             );
+            // #904: the issue pointer resolves in the supplied spec (`/source/path`).
+            assert!(
+                all.contains("/source/path") && !all.contains("/source/reference"),
+                "{mode} dry={dry}: the pointer names /source/path: {all}"
+            );
             assert!(!out.exists());
         }
         let response = mcp_call(
@@ -1995,4 +2000,76 @@ fn validate_locates_nested_tables_by_their_body_paragraph() {
             "located from the owning body paragraph 1: {location}"
         );
     }
+}
+
+/// #904: an encrypted input whose covered-row table holds a formula gets the password route for
+/// the `.hwp` copy that the formula route starts from, never a direct `.hwpx` repair, which
+/// `convert` refuses for that table.
+#[test]
+fn encrypted_formula_input_names_the_password_route_for_the_hwp_copy() {
+    let scratch_dir = scratch("guard-password-formula");
+    let dir: &Path = &scratch_dir;
+    let gap = gap_formula(dir);
+    let protected = dir.join("protected-formula.hwpx");
+    hwpx_encrypt::encrypt_hwpx(&gap, &protected, "covered-secret");
+    let other = new_from(dir, "Other.\n", "other.hwpx");
+    let out = dir.join("merged.hwpx");
+    let mut child = ahwp()
+        .arg("merge")
+        .arg(&other)
+        .arg(&protected)
+        .arg("-o")
+        .arg(&out)
+        .arg("--password-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"covered-secret\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("<사본>.hwp --password-stdin"),
+        "the password goes with the .hwp copy: {stderr}"
+    );
+    assert!(
+        !stderr.contains("repaired.hwpx --password-stdin"),
+        "no direct .hwpx repair for a formula table: {stderr}"
+    );
+    assert!(!out.exists());
+}
+
+/// #904: a refused edit never writes its report over the input (or the output); the report path
+/// is checked against both before any report is written.
+#[test]
+fn refused_edit_report_cannot_replace_the_input() {
+    let scratch_dir = scratch("guard-report-alias");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let before = std::fs::read(&gap).unwrap();
+    let out = dir.join("out.hwpx");
+    let result = ahwp()
+        .arg("edit")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&out)
+        .args(["--set-meta", "title=probe", "--report"])
+        .arg(&gap)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read(&gap).unwrap(),
+        before,
+        "the input keeps its bytes: {stderr}"
+    );
+    assert!(!out.exists(), "no output is published");
 }

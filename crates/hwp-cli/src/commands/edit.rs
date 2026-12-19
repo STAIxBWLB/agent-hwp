@@ -1042,22 +1042,29 @@ fn refused_run_report(output: &Path, dry_run: bool, error: &anyhow::Error) -> Ed
 /// existed. Writes the refused-run report `--report`/`--dry-run` asked for, then lets the
 /// caller propagate the same error.
 pub fn emit_refused_before_plan(
+    input: &Path,
     output: &Path,
     report: Option<std::path::PathBuf>,
+    ops: Option<std::path::PathBuf>,
     dry_run: bool,
     error: &anyhow::Error,
 ) -> anyhow::Result<()> {
     let plan = EditPlan {
         operations: Vec::new(),
         typed_operations: Vec::new(),
-        ops_input: None,
+        ops_input: ops,
         verify: false,
         allow_partial: false,
         dry_run,
         report,
         assets: AssetPlan::default(),
     };
-    emit_edit_report(&plan, &refused_run_report(output, dry_run, error))
+    emit_edit_report(
+        &plan,
+        input,
+        output,
+        &refused_run_report(output, dry_run, error),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1421,7 +1428,7 @@ pub fn run(
 ) -> anyhow::Result<()> {
     match execute_with_policy(input, output, plan, Some(policy)) {
         Ok(report) => {
-            emit_edit_report(plan, &report)?;
+            emit_edit_report(plan, input, output, &report)?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
@@ -1455,7 +1462,7 @@ pub fn run(
         }
         Err(err) => {
             // A refused run still emits its machine-readable refusal artifact.
-            if let Err(write_error) = emit_refused_report(plan, output, &err) {
+            if let Err(write_error) = emit_refused_report(plan, input, output, &err) {
                 policy.warning(Label::EditReport, &format!("{write_error:#}"));
             }
             Err(err)
@@ -1469,11 +1476,12 @@ pub fn run(
 /// Shared by the CLI `run()` and the MCP `hwp_edit` error path.
 pub(crate) fn emit_refused_report(
     plan: &EditPlan,
+    input: &Path,
     output: &Path,
     err: &anyhow::Error,
 ) -> anyhow::Result<()> {
     if let Some(abort) = err.downcast_ref::<EditAbort>() {
-        emit_edit_report(plan, &abort.report)
+        emit_edit_report(plan, input, output, &abort.report)
     } else if plan
         .typed_operations
         .iter()
@@ -1481,7 +1489,12 @@ pub(crate) fn emit_refused_report(
     {
         Ok(())
     } else {
-        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err))
+        emit_edit_report(
+            plan,
+            input,
+            output,
+            &refused_run_report(output, plan.dry_run, err),
+        )
     }
 }
 
@@ -1490,9 +1503,21 @@ pub(crate) fn emit_refused_report(
 /// `template.rs`'s `print_report || dry_run` idiom. A no-op when neither was requested. The MCP
 /// `tool_edit` boundary (D-12) calls this only when its `report` argument was given, so the
 /// stdout branch never fires there — stdout is the MCP protocol channel.
-pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::Result<()> {
+///
+/// #904: before anything is written, success or refusal, the report path must not alias the
+/// input, the output or the ops file (`merge::reject_report_aliases`), so a refused edit can
+/// never replace the document it refused to touch.
+pub(crate) fn emit_edit_report(
+    plan: &EditPlan,
+    input: &Path,
+    output: &Path,
+    report: &EditReport,
+) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
+        let mut inputs = vec![input.to_path_buf()];
+        inputs.extend(plan.ops_input.iter().cloned());
+        crate::commands::merge::reject_report_aliases("--report", path, &inputs, output)?;
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
             path,

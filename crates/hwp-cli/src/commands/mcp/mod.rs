@@ -2082,7 +2082,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         // #531: every other refused run writes the refused-run report too, as the CLI's
         // run() does; apply_form_bindings keeps its receipt as its only artifact.
         if wants_report {
-            let _ = crate::commands::edit::emit_refused_report(&plan, &output, &error);
+            let _ = crate::commands::edit::emit_refused_report(&plan, &input, &output, &error);
         }
         let message = format!("{error:#}");
         match crate::commands::edit::refusal_of(&error) {
@@ -2094,7 +2094,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     // request the client sent (T-09-09); the report file is the same edit-report-v1 artifact
     // the CLI --report flag writes, written through the same emit_edit_report run() uses.
     if wants_report {
-        crate::commands::edit::emit_edit_report(&plan, &report)
+        crate::commands::edit::emit_edit_report(&plan, &input, &output, &report)
             .map_err(|error| format!("{error:#}"))?;
     }
     Ok(vec![text_content(
@@ -5840,7 +5840,8 @@ mod tests {
         let report =
             crate::commands::edit::execute(source, cli_out, &plan).expect("CLI --ops 편집");
         if report_path.is_some() {
-            crate::commands::edit::emit_edit_report(&plan, &report).expect("CLI --ops 보고서");
+            crate::commands::edit::emit_edit_report(&plan, source, cli_out, &report)
+                .expect("CLI --ops 보고서");
         }
         let _ = std::fs::remove_file(&ops_path);
     }
