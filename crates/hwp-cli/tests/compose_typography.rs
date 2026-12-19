@@ -1379,6 +1379,45 @@ fn percentages_beyond_signed_integer_limits_name_the_style_or_run() {
 }
 
 #[test]
+fn overflowing_indent_and_tab_position_name_their_json_paths() {
+    let dir = workspace("overflow-paths");
+    let mut missing = Vec::new();
+    for (style, field) in [
+        (
+            json!({"indent_first_line_mm": "VALUE"}),
+            "indent_first_line_mm",
+        ),
+        (
+            json!({"tab_stops": [{"position_mm": 12}, {"position_mm": "VALUE"}]}),
+            "tab_stops[1].position_mm",
+        ),
+    ] {
+        let spec = spec_with(
+            json!({"Probe": style}),
+            vec![paragraph("Probe", vec![text("Probe")])],
+        );
+        let expected = format!("$.styles.Probe.{field}");
+        // Produce a valid JSON number outside f64 without converting it through a float.
+        for token in ["1e400", "-1e400"] {
+            let input = spec.to_string().replace("\"VALUE\"", token);
+            fs::write(dir.join("overflow.json"), input).unwrap();
+            let out = bin()
+                .args(["compose", "overflow.json", "-o", "overflow.hwp"])
+                .current_dir(&*dir)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{token}: {error}");
+            assert!(!dir.join("overflow.hwp").exists());
+            if !error.contains(&expected) {
+                missing.push(format!("{token} missing {expected}: {error}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}
+
+#[test]
 fn example_reference_starts_at_the_text_edge_and_hangs_eight_mm() {
     let dir = workspace("reference-indent");
     let spec: Value = serde_json::from_str(include_str!(
