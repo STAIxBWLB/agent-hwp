@@ -647,3 +647,41 @@ fn overflowing_equation_reflow_keeps_tab_gaps_in_source_order() {
         );
     }
 }
+
+#[test]
+fn next_tab_uses_the_pen_after_a_left_tab_and_unsized_equation() {
+    let mut doc = body(0);
+    // Only the second stop draws a leader. Its left end includes the
+    // equation and the intervening text, neither of which ends at a stop.
+    let stops = &mut doc.header.tab_stops[0].items;
+    stops[0].fill = 0;
+    stops.push(TabItem {
+        pos: 36_000,
+        kind: 1,
+        fill: 3,
+    });
+    let para = &mut doc.sections[0].paragraphs[0];
+    let mut equation = generic(*b"eqed");
+    equation.equation = Some(Box::new(hwp_model::Equation {
+        script: "x+y".into(),
+        inline: true,
+        width: 0,
+        height: 0,
+        ..hwp_model::Equation::authored()
+    }));
+    let ch = anchor(para, 11, Control::Generic(equation));
+    let first = para.chars.iter().position(|c| *c == tab()).unwrap();
+    para.chars.insert(first + 1, ch);
+    para.chars.extend([tab(), HwpChar::Text('B')]);
+
+    let mut fonts = FontStore::new();
+    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    let para = &doc.sections[0].paragraphs[0];
+    assert_eq!(para.line_segs.len(), 1);
+    let drawn = (leader_width(&doc, &mut fonts) * 100.0).round() as u32;
+    let stored = u32::from_le_bytes(payloads(para)[1][..4].try_into().unwrap());
+    assert!(
+        stored.abs_diff(drawn) <= 1,
+        "tab after equation: stored {stored}, drawn {drawn}"
+    );
+}
