@@ -9554,8 +9554,9 @@ fn cached_line_width(
 ///
 /// A forced break inside the stored line starts its next line on that line's own origin, so the
 /// inset is cleared there, as `place_wrapped` and `lineseg::synthesized_line_starts` clear the
-/// edge at the same break. Keeping it estimates a tab after the break 40 pt short of where the
-/// draw puts it.
+/// edge at the same break. Keeping it would place a tab after the break short by the first line's
+/// inset, since only a left stop is measured from the column edge; a right, centre or decimal
+/// stop, and the default grid, are measured from the line start and do not move.
 fn items_width(items: &[InlineItem], tabs: &[TabStop], mut inset: Option<f32>) -> f32 {
     let mut x = 0.0f32;
     let mut idx = 0usize;
