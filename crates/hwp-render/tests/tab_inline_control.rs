@@ -515,40 +515,52 @@ fn body_tab_counts_the_table_width_and_both_outer_margins() {
 #[test]
 fn mixed_page_number_and_equation_use_the_placed_gap_only_for_their_segment() {
     // The first right tab contains both a plain page number and an unsized
-    // equation. The second line contains just a measured page-number field.
-    let (mut doc, _) = page_line(b"body", 1, 100, &[1000], "", "");
-    let line = &mut doc.sections[0].paragraphs[1];
-    // Left alignment avoids expanding the first line to the full measure.
-    let attr = &mut doc.header.para_shapes[usize::from(line.para_shape.0)].attr1;
-    *attr = (*attr & !(7 << 2)) | (1 << 2);
-    let page_shape = line.char_shape_runs[1].1;
-    let mut equation = generic(*b"eqed");
-    equation.equation = Some(Box::new(hwp_model::Equation {
-        script: "x+y".into(),
-        inline: true,
-        width: 0,
-        height: 0,
-        ..hwp_model::Equation::authored()
-    }));
-    let ch = anchor(line, 11, Control::Generic(equation));
-    line.chars.extend([ch, HwpChar::CharCtrl(10), tab()]);
-    line.char_shape_runs.push((line.wchar_len(), page_shape));
-    let number = anchor(line, 18, Control::Generic(generic(*b"atno")));
-    line.chars.push(number);
-    let mut fonts = FontStore::new();
-    lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
-    let expected = (leader_width(&doc, &mut fonts) * 100.0).round() as u32;
-    let entries = payloads(&doc.sections[0].paragraphs[1]);
-    let mixed = u32::from_le_bytes(entries[0][..4].try_into().unwrap());
-    assert!(
-        mixed.abs_diff(expected) <= 1,
-        "mixed segment stored {mixed}, drawn {expected}"
-    );
-    assert_eq!(
-        u32::from_le_bytes(entries[1][..4].try_into().unwrap()),
-        17_000,
-        "keep the one-em reservation for the separate plain segment"
-    );
+    // equation. The next segment has only a measured page-number field,
+    // either on the same line or after a hard break.
+    for hard_break in [false, true] {
+        let (mut doc, _) = page_line(b"body", 1, 100, &[1000], "", "");
+        doc.header.tab_stops[0].items.push(TabItem {
+            pos: 36_000,
+            kind: 1,
+            fill: 3,
+        });
+        let line = &mut doc.sections[0].paragraphs[1];
+        // Left alignment avoids expanding the first line to the full measure.
+        let attr = &mut doc.header.para_shapes[usize::from(line.para_shape.0)].attr1;
+        *attr = (*attr & !(7 << 2)) | (1 << 2);
+        let page_shape = line.char_shape_runs[1].1;
+        let mut equation = generic(*b"eqed");
+        equation.equation = Some(Box::new(hwp_model::Equation {
+            script: "x+y".into(),
+            inline: true,
+            width: 0,
+            height: 0,
+            ..hwp_model::Equation::authored()
+        }));
+        let ch = anchor(line, 11, Control::Generic(equation));
+        line.chars.push(ch);
+        if hard_break {
+            line.chars.push(HwpChar::CharCtrl(10));
+        }
+        line.chars.push(tab());
+        line.char_shape_runs.push((line.wchar_len(), page_shape));
+        let number = anchor(line, 18, Control::Generic(generic(*b"atno")));
+        line.chars.push(number);
+        let mut fonts = FontStore::new();
+        lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+        let expected = (leader_width(&doc, &mut fonts) * 100.0).round() as u32;
+        let entries = payloads(&doc.sections[0].paragraphs[1]);
+        let mixed = u32::from_le_bytes(entries[0][..4].try_into().unwrap());
+        assert!(
+            mixed.abs_diff(expected) <= 1,
+            "mixed segment stored {mixed}, drawn {expected}"
+        );
+        assert_eq!(
+            u32::from_le_bytes(entries[1][..4].try_into().unwrap()),
+            17_000,
+            "keep one em for the separate plain segment, hard break {hard_break}"
+        );
+    }
 }
 
 #[test]
