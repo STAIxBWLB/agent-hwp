@@ -9870,6 +9870,102 @@ mod cached_equation_flow_tests {
         (row.page, row.bbox.unwrap().x0)
     }
 
+    fn keep_columns(count: u16) -> hwp_model::ColumnDef {
+        hwp_model::ColumnDef {
+            count,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 1000,
+            widths: Vec::new(),
+            divider: None,
+        }
+    }
+
+    fn keep_saved_line(v_pos: i32, seg_width: i32, flags: u32) -> hwp_model::LineSeg {
+        hwp_model::LineSeg {
+            text_start: 0,
+            v_pos,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_gap: 850,
+            line_spacing: 600,
+            col_start: 0,
+            seg_width,
+            flags,
+        }
+    }
+
+    #[test]
+    fn keep_region_fixed_column_break_uses_the_cached_column_start() {
+        let mut doc = keep_boundary(12000, 0, 1 << 18, 1);
+        let left = doc.sections[0]
+            .section_def()
+            .unwrap()
+            .page
+            .unwrap()
+            .margin_left
+            .to_pt() as f32;
+        let paras = &mut doc.sections[0].paragraphs;
+        let Some(Control::Generic(columns)) = paras[0].controls.last_mut() else {
+            panic!("missing column setup");
+        };
+        columns.column_def = Some(keep_columns(2));
+        paras[0].line_segs.push(keep_saved_line(0, 5500, 0));
+        paras[1].header.break_type = 0x08;
+        paras[1].line_segs.push(keep_saved_line(0, 5500, 0x02));
+        let (page, x) = kept_position(&mut doc);
+        assert!(
+            page == 0 && (x - left - 65.0).abs() < 0.1,
+            "expected the second column on page 1, got page {} at x={x} pt",
+            page + 1
+        );
+    }
+
+    #[test]
+    fn keep_region_skips_both_short_columns_when_only_a_fresh_page_fits() {
+        // A saved line ends 34 pt below the body top. The 11.36 pt switch
+        // gap leaves 44.64 pt in each column of the 90 pt body. Three 16 pt
+        // lines fit only on a fresh page, even if the first column is empty.
+        let position = |after_switch, letters| {
+            let mut doc = keep_boundary(12000, 0, 1 << 18, letters);
+            let left = doc.sections[0]
+                .section_def()
+                .unwrap()
+                .page
+                .unwrap()
+                .margin_left
+                .to_pt() as f32;
+            let paras = &mut doc.sections[0].paragraphs;
+            let Some(Control::Generic(columns)) = paras[0].controls.last_mut() else {
+                panic!("missing column setup");
+            };
+            columns.column_def = Some(keep_columns(1));
+            let mut switch = columns.clone();
+            switch.column_def = Some(keep_columns(2));
+            paras[0].line_segs.push(keep_saved_line(2400, 12000, 0));
+            if after_switch {
+                paras.insert(
+                    1,
+                    Paragraph {
+                        chars: vec![HwpChar::Text('A')],
+                        ..Default::default()
+                    },
+                );
+            }
+            paras[1].controls.push(Control::Generic(switch));
+            let (page, x) = kept_position(&mut doc);
+            (page + 1, (x - left).round() as i32)
+        };
+        assert_eq!(
+            [position(true, 25), position(false, 25)],
+            [(2, 0), (2, 0)],
+            "expected the first column on page 2 both after and at the switch"
+        );
+        // Two lines still fit the empty right column of the first page.
+        assert_eq!(position(true, 15), (1, 65));
+    }
+
     #[test]
     fn keep_lookahead_uses_the_switched_column_width() {
         // 15 letters fit in the 120 pt body but wrap inside each 55 pt column.
@@ -9885,22 +9981,13 @@ mod cached_equation_flow_tests {
         let Control::Generic(mut columns) = paras[0].controls.pop().unwrap() else {
             panic!("missing column setup");
         };
-        let definition = |count| hwp_model::ColumnDef {
-            count,
-            kind: 0,
-            direction: 0,
-            same_width: true,
-            gap: 1000,
-            widths: Vec::new(),
-            divider: None,
-        };
-        columns.column_def = Some(definition(1));
+        columns.column_def = Some(keep_columns(1));
         let mut first = Paragraph {
             controls: std::mem::take(&mut paras[0].controls),
             ..Default::default()
         };
         first.controls.push(Control::Generic(columns.clone()));
-        columns.column_def = Some(definition(2));
+        columns.column_def = Some(keep_columns(2));
         paras[0].controls.push(Control::Generic(columns));
         paras[0].header.break_type = 4;
         paras.insert(0, first);
