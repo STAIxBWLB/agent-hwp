@@ -68,8 +68,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
   an inline table, where whitespace on either side of the table counts as text, a paragraph
   carrying a picture, an equation, a drawing or a second table beside
-  its table, and a column of a multi-column body, switched or plain, where the band to fill would
-  be the column rather than the body.
+  its table, a table carrying a caption, which is drawn beside the object rectangle rather than
+  inside the grid, and a column of a multi-column body, switched or plain, where the band to fill
+  would be the column rather than the body.
 - `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
   column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
   zero (#895). The writer stores such a table at the sum of its row heights, as it already did

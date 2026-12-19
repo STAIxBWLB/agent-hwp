@@ -459,6 +459,34 @@ fn insert_after_the_table(doc: &mut hwp_model::Document, anchor: usize, text: ch
     para.chars.push(HwpChar::Text(text));
 }
 
+/// Gives the anchor paragraph's table a caption on `side`, its one paragraph a copy of the body's
+/// label line: the DocumentSpec this suite composes has no caption property.
+fn add_caption(doc: &mut hwp_model::Document, anchor: usize, side: hwp_model::CaptionSide) {
+    use hwp_model::{Caption, CaptionDirection, Control};
+
+    let line = doc.sections[0].paragraphs[anchor - 1].clone();
+    let table = doc.sections[0].paragraphs[anchor]
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the anchor holds a table");
+    assert!(
+        table.caption.is_none(),
+        "the composed table carries no caption"
+    );
+    table.caption = Some(Caption {
+        side,
+        direction: CaptionDirection::Horizontal,
+        gap: 850,
+        width: None,
+        last_width: 0,
+        paragraphs: vec![line],
+    });
+}
+
 /// Reads a composed document, applies `mutate`, and writes it back with the synthesised line caches
 /// kept - the saved lines a Hangul save of the same document would carry, which the switched body's
 /// measurement reads.
@@ -815,5 +843,45 @@ fn hwp5_paragraph_break_takes_the_rule() {
         (pen - expected).abs() < TOLERANCE_PT,
         "H1: grid pen at {pen:.3} pt ({:.2} mm), the rule gives {expected:.3} pt ({expected_mm:.2} mm)",
         pen / PT_PER_MM,
+    );
+}
+
+/// A body shape the probe did not measure and this writer cannot compose: a table carrying a
+/// caption, which `place_caption_items` draws beside the object rectangle rather than inside the
+/// grid the band aligns. On a centred anchor the grid moves half of what the caption left over to
+/// the band's end, and a right-hand caption is then drawn past that end; a caption published above
+/// or below the table moves with it. Neither side was measured, so the table keeps the pen it had
+/// before the rule.
+#[test]
+fn captioned_table_keeps_the_pen() {
+    let dir = TempPath::new("hwp-inline-table-align", "caption-anchor");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let composed = compose(
+        &dir,
+        &document(body_case(&BodyCase {
+            label: "C1 centre, caption right",
+            align: "center",
+            outer_mm: 0,
+            indent_mm: 0,
+            pen_mm: 20.0,
+        })),
+    );
+    let captioned = rewritten(&dir, "caption-right.hwpx", &composed, |doc| {
+        add_caption(doc, 2, hwp_model::CaptionSide::Right)
+    });
+    keeps_the_old_pen(
+        &dir,
+        &captioned,
+        "C1 centre, caption right",
+        "a table carrying a side caption",
+    );
+    let captioned = rewritten(&dir, "caption-top.hwpx", &composed, |doc| {
+        add_caption(doc, 2, hwp_model::CaptionSide::Top)
+    });
+    keeps_the_old_pen(
+        &dir,
+        &captioned,
+        "C2 centre, caption above",
+        "a table carrying a caption above it",
     );
 }

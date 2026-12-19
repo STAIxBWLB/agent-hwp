@@ -4221,9 +4221,11 @@ fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
 /// there is the column, not the body the probes measured; the caller passes `band_align` false), an
 /// anchor paragraph that carries anything beside its table other than the invisible markers a save
 /// leaves there and the HWP5 paragraph break (text, whitespace on either side of the table, a
-/// second table, a picture, an equation, a drawing), a paragraph right margin, a left margin
-/// together with outer margins (both band terms unmeasured in one paragraph), a first-line indent,
-/// a grid as wide as the band, and "divide" alignment.
+/// second table, a picture, an equation, a drawing), a table carrying a caption (no probe table had
+/// one, and a side caption is drawn beside the object rectangle, outside the grid the band
+/// aligns), a paragraph right margin, a left margin together with outer margins (both band terms
+/// unmeasured in one paragraph), a first-line indent, a grid as wide as the band, and "divide"
+/// alignment.
 fn inline_table_band_shift(
     doc: &Document,
     para: &Paragraph,
@@ -4233,6 +4235,11 @@ fn inline_table_band_shift(
     band_align: bool,
 ) -> f32 {
     if !band_align {
+        return 0.0;
+    }
+    // A caption is laid out beside the object rectangle (`place_caption_items`), so a side caption
+    // on a right-aligned grid could hang past the band's end; no probe table carried one.
+    if table.caption.is_some() {
         return 0.0;
     }
     // The probes held the table alone in its anchor paragraph, with no text beside it and no
