@@ -35,8 +35,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   writer rebuilds that have at least one cell and whose cells all start below the row count; only
   row addresses are checked, so a cell with an out-of-range column address does not stop it. A table kept as captured HWPX XML is written as it was, and one with no cells or
   a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
-  to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
-  `valid: false`, exit 1), so a script that gates on it can stop on a file that passed in 2.7.0
+  to its source when a declared row has no starting cell. `validate` reports a covered row in an `.hwpx` file as an error (JSON
+  `valid: false`, exit 1; `.hwp` input is not checked for it), so a script that gates on it can stop on a file that passed in 2.7.0
   ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
 - A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
   it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
@@ -52,7 +52,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   move from 2.7.0 output ([#898](https://github.com/STAIxBWLB/agent-hwp/issues/898)). An `.hwpx` that 2.7.0 or earlier
   converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
   solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
-  `DASH`. Convert the original `.hwp` again to restore them.
+  `DASH`. Convert the original `.hwp` again to restore them. An `.hwp` that 2.7.0 `paper build`
+  wrote stored its equation-number right tab without that unit conversion, so 2.8.0 reads it at
+  half the intended position and converting it carries that into HWPX; rebuild such a manuscript
+  with 2.8.0 instead.
 - `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
   `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
   the bracket ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
