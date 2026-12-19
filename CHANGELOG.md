@@ -81,7 +81,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   lands because that stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
   issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
   against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
-  and 2.72 pt in a cell - the shaped label's width - where before they missed by their own inset.
+  and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
+  their own inset and the `autoTabLeft` paragraph fell 43.48 pt short of it.
   Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
   image regenerated from the corrected layout: a retained line cache, an inline tab control and
   HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one
