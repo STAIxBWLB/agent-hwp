@@ -1079,7 +1079,7 @@ fn fill_nested(
                     fill_list(
                         &mut cell.paragraphs,
                         w,
-                        CacheArea::Nested,
+                        CacheArea::Cell,
                         caches.cell(),
                         body_width,
                         snap,
@@ -1358,14 +1358,52 @@ pub(crate) fn compute_linesegs(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items, &mut []).0
+    // Both callers of this helper measure: the render-only box caches, whose lists are cells,
+    // and the in-crate body cases. A synthesized list passes its own area instead
+    // (`synthesize_paragraph`), because a caption, a text box, a header, a footer and a note
+    // keep the line-start origin.
+    compute_linesegs_from_items(
+        doc,
+        para,
+        line_width,
+        body_height,
+        true,
+        v_pos,
+        &items,
+        &mut [],
+    )
+    .0
 }
 
 #[derive(Clone, Copy)]
 enum CacheArea {
     Body(i32),
     HeaderFooter,
+    /// A list nested in another control that is not a table cell: a table, picture or generic
+    /// caption, a text box or other generic paragraph list, or a note.
     Nested,
+    /// A table cell's paragraph list. It shares [`CacheArea::Nested`]'s narrower control
+    /// bookkeeping in `tab_segments`, but the renderer measures a cell's tab origin from the cell
+    /// content's left edge (`layout::BoxTextKind::Cell`), so its measured scope is the body's.
+    Cell,
+}
+
+impl CacheArea {
+    /// Whether this list's tab stops are measured from the container's left edge (#898). The
+    /// renderer does that only for body and table-cell paragraphs - captions, text boxes, other
+    /// generic lists, headers, footers and notes keep the line-start origin
+    /// (`layout::layout_box_para_iter` gates on `BoxTextKind::Cell`) - so cache synthesis has to
+    /// agree or the stored advance and the drawn one come from different origins.
+    fn measures_tab_origin(self) -> bool {
+        matches!(self, CacheArea::Body(_) | CacheArea::Cell)
+    }
+
+    /// Whether the list draws the page fields whose width the cache accounts for: body, header
+    /// and footer lists do, a nested list (a cell, caption, text box or note) does not - its
+    /// render pass supplies no page number and its saved run keeps only its drawn width.
+    fn carries_page_fields(self) -> bool {
+        !matches!(self, CacheArea::Nested | CacheArea::Cell)
+    }
 }
 
 /// Width omitted by cache shaping but present in the native tab segment
@@ -1421,7 +1459,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                 dynamic_pen = false;
             }
             HwpChar::Text(' ') => {
-                if !matches!(area, CacheArea::Nested)
+                if area.carries_page_fields()
                     && let Some(field) = &mut current
                 {
                     field.trailing_spaces += 1;
@@ -1433,7 +1471,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                 ..
             } => {
                 let width = match (current.is_some(), ctrl_id, ctrl_index) {
-                    (true, b"atno", Some(i)) if !matches!(area, CacheArea::Nested) => {
+                    (true, b"atno", Some(i)) if area.carries_page_fields() => {
                         page_number_em(doc, para, *i as usize, pos)
                     }
                     (true, b"tbl ", Some(i)) if matches!(area, CacheArea::Body(_)) => {
@@ -1519,8 +1557,16 @@ fn synthesize_paragraph(
         CacheArea::Body(height) => Some(height),
         _ => None,
     };
-    let (lines, tabs) =
-        compute_linesegs_from_items(doc, para, line_width, height, v_pos, &items, &mut fields);
+    let (lines, tabs) = compute_linesegs_from_items(
+        doc,
+        para,
+        line_width,
+        height,
+        area.measures_tab_origin(),
+        v_pos,
+        &items,
+        &mut fields,
+    );
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
@@ -1696,11 +1742,13 @@ fn tab_control(gap: f32, stop: Option<crate::tab::TabStop>) -> HwpChar {
     HwpChar::tab((gap * 100.0).round() as u32, leader, kind)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_linesegs_from_items(
     doc: &Document,
     para: &Paragraph,
     line_width: i32,
     body_height: Option<i32>,
+    measured_list: bool,
     v_pos: &mut i32,
     items: &[InlineItem],
     fields: &mut [TabSegment],
@@ -1762,13 +1810,16 @@ fn compute_linesegs_from_items(
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
     // A tab stop is measured from the column's left edge, which a line starts `col_start` plus
     // its own indent past (#898), so the synthesis needs that offset as well as the wrap width.
-    // Only the paragraph's first line is measured, and only in a left-aligned or justified
-    // paragraph without a right margin; every other line keeps the line-start origin.
+    // Only the paragraph's first line is measured, and only in a measured list - the body walk
+    // and a table cell's list - whose renderer takes the origin from the container's left edge;
+    // every other list keeps the line-start origin. The paragraph shape narrows that further: a
+    // left-aligned or justified paragraph without a right margin.
     let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
     // `Some` marks the measured first line, `None` any other one. A measured line can start on
     // the column edge, so the distance is never a stand-in for the flag.
     let line_inset_pt = |committed: usize| {
-        let measured = committed == 0
+        let measured = measured_list
+            && committed == 0
             && ps.is_some_and(|p| crate::tab::column_edge_paragraph(p, p.alignment()));
         measured.then(|| (ml_hu + first_indent_hu) as f32 / 100.0)
     };
@@ -2008,6 +2059,7 @@ mod advance_tests {
                 &para,
                 2500,
                 body_height,
+                true,
                 &mut 0,
                 &items,
                 &mut [],

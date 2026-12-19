@@ -37,8 +37,8 @@
 //! measured values.
 
 use hwp_model::{
-    Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
-    HwpChar, ParaShapeId, Paragraph, TabDef, TabItem, ctrl_char,
+    BinRef, Caption, CaptionDirection, CaptionSide, CharShapeId, Control, Document, GenericControl,
+    HwpChar, HwpUnit, ParaShapeId, Paragraph, ParagraphList, Picture, TabDef, TabItem, ctrl_char,
 };
 use hwp_render::{
     FontStore, RenderIssueAccumulator,
@@ -618,6 +618,26 @@ fn atno_control(props: u32) -> Control {
     })
 }
 
+/// The gap the layout wrote into `para`'s tab, in HWPUNIT.
+fn tab_gap(para: &Paragraph) -> u32 {
+    assert!(
+        !para.line_segs.is_empty(),
+        "expected a synthesized line cache"
+    );
+    let payload = para
+        .chars
+        .iter()
+        .find_map(|ch| match ch {
+            HwpChar::InlineCtrl {
+                code: ctrl_char::TAB,
+                payload,
+            } => Some(payload),
+            _ => None,
+        })
+        .expect("the tab");
+    u32::from_le_bytes(payload[..4].try_into().unwrap())
+}
+
 /// The gap the layout wrote into the fixture's tab, in HWPUNIT.
 fn cached_gap(doc: &Document) -> u32 {
     let para = doc.sections[0]
@@ -635,22 +655,7 @@ fn cached_gap(doc: &Document) -> u32 {
             })
         })
         .expect("the paragraph with the tab");
-    assert!(
-        !para.line_segs.is_empty(),
-        "expected a synthesized line cache"
-    );
-    let payload = para
-        .chars
-        .iter()
-        .find_map(|ch| match ch {
-            HwpChar::InlineCtrl {
-                code: ctrl_char::TAB,
-                payload,
-            } => Some(payload),
-            _ => None,
-        })
-        .expect("the tab");
-    u32::from_le_bytes(payload[..4].try_into().unwrap())
+    tab_gap(para)
 }
 
 /// Every glyph run the layout placed, for a failure message.
@@ -775,5 +780,423 @@ fn a_zero_inset_measured_line_keeps_the_automatic_stop_in_synthesis() {
         "the zero-inset measured line caches {zero} HWPUNIT from its line start, the same \
          paragraph with a 60 pt left margin caches {inset}: the automatic stop 60 pt from the \
          column edge was dropped for the 40 pt grid"
+    );
+}
+
+/// One tabbed paragraph in a measured list (the body, a table cell) and in every list #898 leaves
+/// unmeasured that `lineseg::synthesize_paragraph` is reached from: a table caption, a picture
+/// caption, a drawing object's own caption, its text list (a text box or other generic list), a
+/// footnote, a header and a footer.
+///
+/// The renderer decides the origin by the list the paragraph sits in, not by the paragraph shape:
+/// `layout::layout_box_para_iter` measures a tab stop from the cell content's left edge only for
+/// `BoxTextKind::Cell`, and the body walk measures for the body. A caption, a text box, a generic
+/// list, a note, a header and a footer draw their tab from the line start. The cache the synthesis
+/// writes has to agree, so that a conversion does not store an advance the renderer never draws.
+#[derive(Clone, Copy, Debug)]
+enum List {
+    Body,
+    Cell,
+    Caption,
+    PictureCaption,
+    GenericCaption,
+    TextBox,
+    Header,
+    Footer,
+    Note,
+}
+
+impl List {
+    /// Whether the renderer measures this list's tab stops from the container's left edge.
+    fn measured(self) -> bool {
+        matches!(self, List::Body | List::Cell)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            List::Body => "body",
+            List::Cell => "table cell",
+            List::Caption => "table caption",
+            List::PictureCaption => "picture caption",
+            List::GenericCaption => "object caption",
+            List::TextBox => "text box",
+            List::Header => "header",
+            List::Footer => "footer",
+            List::Note => "footnote",
+        }
+    }
+}
+
+/// The tabbed paragraph in `list`, tabbing to a declared LEFT stop 200 pt from the line start,
+/// with `margin_left` points of left margin. The paragraph is left-aligned and has no right
+/// margin, so the paragraph shape alone says "measured": only the list decides the rest.
+fn stored_gap_document(list: List, margin_left: i32) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        TabDef {
+            attr: 0,
+            items: vec![stop(200, 0)],
+        },
+    ];
+    let base = {
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+        shape
+    };
+    let mut reference_shape = base.clone();
+    reference_shape.tab_def_id = 0;
+    doc.header.para_shapes.push(reference_shape);
+    let reference = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+    let mut line_shape = base;
+    line_shape.margin_left = geometry(margin_left);
+    line_shape.indent = 0;
+    line_shape.margin_right = 0;
+    line_shape.tab_def_id = 1;
+    doc.header.para_shapes.push(line_shape);
+    let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+    let line = tabbed(line_shape, &["u", "\t", "v"]);
+
+    if let List::Body = list {
+        let mut line = line;
+        line.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+        doc.sections[0].paragraphs = vec![line];
+        return doc;
+    }
+
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = reference;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    table.cells[0].width.0 = 42_000;
+    match list {
+        List::Cell => table.cells[0].paragraphs = vec![line],
+        List::Caption => {
+            table.caption = Some(Caption {
+                side: CaptionSide::Bottom,
+                direction: CaptionDirection::Horizontal,
+                gap: 200,
+                width: Some(42_000),
+                last_width: 42_000,
+                paragraphs: vec![line],
+            })
+        }
+        List::PictureCaption => {
+            anchor.controls.push(Control::Picture(Picture {
+                instance_id: None,
+                common_data: Vec::new(),
+                width: HwpUnit(42_000),
+                height: HwpUnit(2_000),
+                treat_as_char: true,
+                z_order: 0,
+                vert_offset: 0,
+                horz_offset: 0,
+                description: None,
+                crop: None,
+                flip: 0,
+                rotation: None,
+                brightness: 0,
+                contrast: 0,
+                effect_flags: 0,
+                effects_raw: Vec::new(),
+                placement: None,
+                caption: Some(Caption {
+                    side: CaptionSide::Bottom,
+                    direction: CaptionDirection::Horizontal,
+                    gap: 200,
+                    width: Some(42_000),
+                    last_width: 42_000,
+                    paragraphs: vec![line],
+                }),
+                // No picture is drawn or written; only its caption cache is synthesized.
+                bin_ref: BinRef::ItemRef("synthetic-unrendered-picture".to_string()),
+                extras: vec![],
+            }));
+        }
+        // A drawing object's text list is a `gso ` generic control; a note, a header and a footer
+        // are the same shape under their own control ids. The same control carries its own
+        // caption (`g.caption`), which is the last unmeasured arm of `lineseg::fill_nested`.
+        List::TextBox | List::Header | List::Footer | List::Note | List::GenericCaption => {
+            let ctrl_id = match list {
+                List::TextBox => *b"gso ",
+                List::Header => *b"head",
+                List::Footer => *b"foot",
+                List::Note => *b"fn  ",
+                List::GenericCaption => *b"gso ",
+                _ => unreachable!(),
+            };
+            let paragraph_lists = match list {
+                List::GenericCaption => Vec::new(),
+                _ => vec![ParagraphList {
+                    header_data: vec![],
+                    paragraphs: vec![line.clone()],
+                }],
+            };
+            anchor.controls.push(Control::Generic(GenericControl {
+                ctrl_id,
+                data: vec![0; 36],
+                paragraph_lists,
+                extras: vec![],
+                raw_children: vec![],
+                gso_shapes: vec![],
+                equation: None,
+                column_def: None,
+                caption: match list {
+                    List::GenericCaption => Some(Caption {
+                        side: CaptionSide::Bottom,
+                        direction: CaptionDirection::Horizontal,
+                        gap: 200,
+                        width: Some(42_000),
+                        last_width: 42_000,
+                        paragraphs: vec![line],
+                    }),
+                    _ => None,
+                },
+                hwpx_raw_xml: None,
+                chart: None,
+                container_box: None,
+            }));
+        }
+        List::Body => unreachable!(),
+    }
+    doc.sections[0].paragraphs = vec![anchor];
+    doc
+}
+
+/// The tabbed paragraph `stored_gap_document` placed in `list`.
+fn stored_paragraph(doc: &Document, list: List) -> &Paragraph {
+    let anchor = &doc.sections[0].paragraphs[0];
+    let table = || {
+        anchor
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("the markdown table control")
+    };
+    match list {
+        List::Body => anchor,
+        List::Cell => &table().cells[0].paragraphs[0],
+        List::Caption => &table().caption.as_ref().expect("the caption").paragraphs[0],
+        List::PictureCaption => anchor
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Picture(picture) => picture.caption.as_ref(),
+                _ => None,
+            })
+            .expect("the picture caption")
+            .paragraphs
+            .first()
+            .expect("the picture caption paragraph"),
+        List::GenericCaption => anchor
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(g) => g.caption.as_ref(),
+                _ => None,
+            })
+            .expect("the object caption")
+            .paragraphs
+            .first()
+            .expect("the object caption paragraph"),
+        List::TextBox | List::Header | List::Footer | List::Note => anchor
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Generic(g) => g.paragraph_lists.first(),
+                _ => None,
+            })
+            .map(|list| &list.paragraphs[0])
+            .expect("the generic paragraph list"),
+    }
+}
+
+/// `margin_left` points of left margin must not move a tab stop the renderer measures from the
+/// line start, and must move one it measures from the column edge by exactly those points. Both
+/// paragraphs tab to the same declared LEFT stop 200 pt from the line start, so a measured list
+/// stores the gap 40 pt (4000 HWPUNIT) short of the other.
+fn check_stored_gap(list: List) {
+    let mut inset = stored_gap_document(list, 40);
+    let mut edge = stored_gap_document(list, 0);
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut inset, &mut fonts, &mut RenderIssueAccumulator::new());
+    synthesize_linesegs(&mut edge, &mut fonts, &mut RenderIssueAccumulator::new());
+    let inset_gap = tab_gap(stored_paragraph(&inset, list));
+    let edge_gap = tab_gap(stored_paragraph(&edge, list));
+    if list.measured() {
+        assert_eq!(
+            edge_gap.checked_sub(inset_gap),
+            Some(4_000),
+            "the {} caches {inset_gap} HWPUNIT from its line start with a 40 pt left margin and \
+             {edge_gap} without one; a measured list must lose exactly the margin",
+            list.label()
+        );
+    } else {
+        assert_eq!(
+            inset_gap,
+            edge_gap,
+            "the {} caches {inset_gap} HWPUNIT from its line start with a 40 pt left margin and \
+             {edge_gap} without one; an unmeasured list measures its stop from the line start, so \
+             the margin must not move it",
+            list.label()
+        );
+    }
+}
+
+#[test]
+fn the_body_measures_its_tab_from_the_column_edge_in_synthesis() {
+    check_stored_gap(List::Body);
+}
+
+#[test]
+fn a_table_cell_measures_its_tab_from_the_column_edge_in_synthesis() {
+    check_stored_gap(List::Cell);
+}
+
+#[test]
+fn a_table_caption_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::Caption);
+}
+
+#[test]
+fn a_picture_caption_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::PictureCaption);
+}
+
+#[test]
+fn an_object_caption_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::GenericCaption);
+}
+
+#[test]
+fn a_text_box_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::TextBox);
+}
+
+#[test]
+fn a_note_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::Note);
+}
+
+#[test]
+fn a_header_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::Header);
+}
+
+#[test]
+fn a_footer_measures_its_tab_from_the_line_start_in_synthesis() {
+    check_stored_gap(List::Footer);
+}
+
+/// A caption whose tab definition carries `autoTabLeft` and whose paragraph has a hanging indent.
+/// The automatic stop sits where the paragraph's body starts, `margin_left - indent` = 160 pt from
+/// the column edge, and it belongs to the measured first line only (`tab::next_tab_at_inset` skips
+/// an `auto` stop when the line keeps its own origin). A caption is not measured, so the caption
+/// must land on the default grid exactly as it does under a definition without the automatic tab.
+fn automatic_stop_caption_document(auto_left: bool, margin_left: i32, indent: i32) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        // `autoTabLeft` alone: for a hanging paragraph this synthesizes a stop 160 pt out.
+        TabDef {
+            attr: 1,
+            items: vec![],
+        },
+    ];
+    let base = {
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+        shape
+    };
+    let mut reference_shape = base.clone();
+    reference_shape.tab_def_id = 0;
+    doc.header.para_shapes.push(reference_shape);
+    let reference = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+    let mut line_shape = base;
+    line_shape.margin_left = geometry(margin_left);
+    line_shape.indent = geometry(indent);
+    line_shape.margin_right = 0;
+    line_shape.tab_def_id = if auto_left { 1 } else { 0 };
+    doc.header.para_shapes.push(line_shape);
+    let line_shape = ParaShapeId((doc.header.para_shapes.len() - 1) as u16);
+    let line = tabbed(line_shape, &["I", "\t", "J"]);
+
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = reference;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    table.cells[0].width.0 = 42_000;
+    table.caption = Some(Caption {
+        side: CaptionSide::Bottom,
+        direction: CaptionDirection::Horizontal,
+        gap: 200,
+        width: Some(42_000),
+        last_width: 42_000,
+        paragraphs: vec![line],
+    });
+    doc.sections[0].paragraphs = vec![anchor];
+    doc
+}
+
+fn table_caption(doc: &Document) -> &Caption {
+    doc.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::Table(table) => table.caption.as_ref(),
+            _ => None,
+        })
+        .expect("the caption")
+}
+
+/// The automatic stop is not declared by the definition, so it exists only on the measured line.
+/// A hanging caption under `autoTabLeft` keeps the default grid, and its cache must hold the same
+/// gap as the same caption under a definition with no automatic tab: reading the stop on the
+/// caption would cache the 160 pt stop instead, 40 pt past the grid this case lands on.
+#[test]
+fn a_hanging_caption_does_not_gain_the_automatic_stop_in_synthesis() {
+    let mut automatic = automatic_stop_caption_document(true, 80, -80);
+    let mut plain = automatic_stop_caption_document(false, 80, -80);
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(
+        &mut automatic,
+        &mut fonts,
+        &mut RenderIssueAccumulator::new(),
+    );
+    synthesize_linesegs(&mut plain, &mut fonts, &mut RenderIssueAccumulator::new());
+    let with_auto = tab_gap(&table_caption(&automatic).paragraphs[0]);
+    let without = tab_gap(&table_caption(&plain).paragraphs[0]);
+    assert_eq!(
+        with_auto, without,
+        "the hanging caption under autoTabLeft caches {with_auto} HWPUNIT from its line start, \
+         the same caption without the automatic tab caches {without}: the automatic stop belongs \
+         to the measured first line, which a caption is not"
     );
 }

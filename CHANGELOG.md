@@ -104,7 +104,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   first line that starts exactly on the edge keeps it. A caption, a
   text box, a header, a footer and a note keep the line-start origin too - the probe measured the
   body and a table cell, and those containers share the cell's layout path without being one - as
-  does a paragraph with a right margin.
+  does a paragraph with a right margin. The synthesized cache takes that split from the list it
+  fills, not from the paragraph shape: a table cell's list measures and a caption, text box, other
+  generic list, note, header or footer does not, so a conversion stores the advance the renderer
+  draws instead of one measured from an edge the renderer never uses there.
   Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
   image regenerated from the corrected layout: a retained line cache, an inline tab control and
   HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one

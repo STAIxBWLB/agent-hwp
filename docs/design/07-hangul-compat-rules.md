@@ -259,7 +259,12 @@ so a tab under it already lands on the default interval. `tab_origin: Option<f32
 edge and `None` is that base behaviour; `crates/hwp-render/src/tab.rs:column_edge_paragraph` holds
 the paragraph's two terms, the callers hold "the first line of a body or table-cell paragraph", and
 `next_tab_at_inset` measures each stop from its own origin before taking the nearest one past the
-pen, so a non-left stop needs no re-selection.
+pen, so a non-left stop needs no re-selection. The synthesized cache asks the same question of the
+list it is filling rather than of the paragraph: `lineseg::CacheArea::measures_tab_origin` is true
+for the body and for a table cell's `Cell` list and false for `Nested` - a caption, a text box,
+another generic list, a note, a header or a footer - because a cell and those lists share one
+`Nested` bookkeeping path and only the list itself tells them apart, so a conversion stores the
+advance the renderer draws.
 
 In the measured scope a definition whose `attr` bit0 (§4.2.7 table 37, `autoTabLeft`) is set also
 stops where a hanging indent's body starts, `margin_left - indent` from the edge, as a LEFT stop
