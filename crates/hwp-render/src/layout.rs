@@ -8509,6 +8509,15 @@ fn layout_box_para_iter<'a>(
                     inline_shape,
                     warnings,
                 );
+                // The following cell line already owns this break. Advancing
+                // here as well would raise flow_floor and push each subsequent
+                // line below its saved position, into the next row (#884).
+                if matches!(text_kind, BoxTextKind::Cell)
+                    && i + 1 < line_segs.len()
+                    && matches!(items.last(), Some(InlineItem::LineBreak(next)) if *next == line_end)
+                {
+                    items.pop();
+                }
                 fit_cached_equations(&mut items, gap_pt, seg.line_height as f32 / 100.0 - gap_pt);
                 let natural_width = cached_line_width(&mut items, &tabs, i + 1 < line_segs.len());
 
