@@ -1360,7 +1360,7 @@ pub(crate) fn compute_linesegs(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items, &[]).0
+    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items, &mut []).0
 }
 
 #[derive(Clone, Copy)]
@@ -1376,26 +1376,35 @@ enum CacheArea {
 struct TabSegment {
     extra_hu: u32,
     trailing_spaces: usize,
+    // A measured field does not account for another, unmeasured object
+    // in the same segment, or for a segment cut by automatic wrapping.
+    needs_placement: bool,
 }
 
 /// Track real trailing spaces separately from a space before a control.
 /// Plain cache shaping can join the surrounding text into one run.
 /// Unmeasured controls still use placement.
-fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<TabSegment>, bool) {
+fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSegment> {
     let mut fields = Vec::new();
     let mut current: Option<&mut TabSegment> = None;
     let mut pos = 0u32;
-    let mut needs_placement = false;
+    let mut dynamic_pen = false;
     for ch in &para.chars {
         match ch {
             HwpChar::InlineCtrl {
                 code: hwp_model::ctrl_char::TAB,
                 ..
             } => {
-                fields.push(TabSegment::default());
+                fields.push(TabSegment {
+                    needs_placement: std::mem::take(&mut dynamic_pen),
+                    ..Default::default()
+                });
                 current = fields.last_mut();
             }
-            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => current = None,
+            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => {
+                current = None;
+                dynamic_pen = false;
+            }
             HwpChar::Text(' ') => {
                 if !matches!(area, CacheArea::Nested)
                     && let Some(field) = &mut current
@@ -1423,9 +1432,13 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<TabSe
                 if let (Some(segment), Some(width)) = (&mut current, width) {
                     segment.trailing_spaces = 0;
                     segment.extra_hu = segment.extra_hu.saturating_add(width);
-                } else {
-                    needs_placement |=
-                        matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  ");
+                } else if matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  ") {
+                    if let Some(segment) = &mut current {
+                        segment.needs_placement = true;
+                    } else {
+                        // Before the first tab, the control affects its starting pen.
+                        dynamic_pen = true;
+                    }
                 }
             }
             HwpChar::Text(_) | HwpChar::CharCtrl(_) => {
@@ -1437,7 +1450,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<TabSe
         }
         pos = pos.saturating_add(ch.wchar_width());
     }
-    (fields, needs_placement)
+    fields
 }
 
 /// Reserve one em of the page control's own character shape regardless of
@@ -1484,21 +1497,21 @@ fn synthesize_paragraph(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    let (fields, needs_placement) = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
+    let mut fields = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
         tab_segments(doc, para, area)
     } else {
-        (Vec::new(), false)
+        Vec::new()
     };
     let height = match area {
         CacheArea::Body(height) => Some(height),
         _ => None,
     };
     let (lines, tabs) =
-        compute_linesegs_from_items(doc, para, line_width, height, v_pos, &items, &fields);
+        compute_linesegs_from_items(doc, para, line_width, height, v_pos, &items, &mut fields);
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
-        if needs_placement {
+        if fields.iter().any(|f| f.needs_placement) {
             warnings
                 .tab_placements
                 .get_or_insert_with(Default::default)
@@ -1527,9 +1540,8 @@ fn synthesize_paragraph(
     lines
 }
 
-/// For an unmeasured field, a fitted equation or an admitted inline table,
-/// use the renderer's placement as a fallback. For a newly
-/// synthesized paragraph with such a control, capture its first drawing on
+/// For unmeasured controls and wrapped aligned segments, use the gap
+/// drawn from the final cached line. Capture the first placement on
 /// each source line (a repeating header has just one stored tab per position).
 /// The document's paragraph vectors do not move between registration and
 /// write-back. Addresses are keys only, never dereferenced or kept past this pass.
@@ -1596,7 +1608,7 @@ impl TabPlacements {
                     ) {
                         let field = fields.next();
                         if let Some(tab) = placed.as_mut().and_then(Iterator::next)
-                            && field.is_none_or(|f| f.extra_hu == 0)
+                            && field.is_some_and(|f| f.needs_placement)
                         {
                             *ch = tab;
                         }
@@ -1676,7 +1688,7 @@ fn compute_linesegs_from_items(
     body_height: Option<i32>,
     v_pos: &mut i32,
     items: &[InlineItem],
-    fields: &[TabSegment],
+    fields: &mut [TabSegment],
 ) -> (Vec<LineSeg>, Vec<HwpChar>) {
     // Preserve the measured height/baseline formula and the paragraph's line spacing.
     let metrics = paragraph_metrics(doc, para);
@@ -1762,9 +1774,10 @@ fn synthesized_line_starts(
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
     wrap_hangul_words: bool,
-    fields: &[TabSegment],
+    fields: &mut [TabSegment],
 ) -> (Vec<u32>, Vec<HwpChar>) {
     let mut controls = Vec::new();
+    let mut aligned_tab: Option<usize> = None;
     let word_widths = wrap_hangul_words.then(|| crate::shape::hangul_word_widths(items));
     let mut starts = vec![0];
     let mut acc = 0.0f32;
@@ -1790,6 +1803,11 @@ fn synthesized_line_starts(
                         widths[item_index].1[glyph_index].max(g.x_advance)
                     });
                     if content && acc + width > line_limit_pt(starts.len() - 1) && break_allowed {
+                        // The provisional gap looked ahead to the end of the
+                        // segment. Placement sees only this saved line.
+                        if let Some(segment) = aligned_tab.take().and_then(|i| fields.get_mut(i)) {
+                            segment.needs_placement = true;
+                        }
                         starts.push(run.start_wchar.saturating_add(wchar_offset));
                         acc = 0.0;
                     }
@@ -1811,6 +1829,9 @@ fn synthesized_line_starts(
                     field.extra_hu,
                     field.trailing_spaces,
                 );
+                aligned_tab = stop
+                    .is_some_and(|s| matches!(s.kind, 1..=3))
+                    .then_some(controls.len());
                 controls.push(tab_control(target - acc, stop));
                 // The runs omit these controls. Include them once so
                 // a later tab starts from the end of the whole segment.
@@ -1821,6 +1842,7 @@ fn synthesized_line_starts(
             // LINE_BREAK (CharCtrl 10) commits the current line and resumes after the control.
             InlineItem::LineBreak(next_start) => {
                 starts.push(*next_start);
+                aligned_tab = None;
                 acc = 0.0;
                 content = false;
                 previous_no_break = false;
@@ -1936,7 +1958,7 @@ mod advance_tests {
                 body_height,
                 &mut 0,
                 &items,
-                &[],
+                &mut [],
             );
             let starts: Vec<_> = lines.iter().map(|line| line.text_start).collect();
             assert_eq!(starts, expected, "bit {bit}, body height {body_height:?}");
@@ -1946,7 +1968,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true, &[]).0,
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true, &mut []).0,
             [0, 3]
         );
     }

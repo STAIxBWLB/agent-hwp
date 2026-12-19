@@ -10436,7 +10436,8 @@ pub(crate) fn cached_tab_advance(
     let Some(stop) = stop else {
         return (position, None);
     };
-    let decimal = (stop.kind == 3 && extra_hu == 0)
+    // A field after the leading decimal does not move the separator.
+    let decimal = (stop.kind == 3)
         .then(|| first_run_decimal_offset(following))
         .flatten();
     let mut width = tab_segment_width(following) + extra_hu as f32 / 100.0;

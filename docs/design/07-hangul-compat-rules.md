@@ -204,6 +204,14 @@ Note markers and objects in headers, footers, cells, captions and text
 boxes follow renderer rules. The probe did not cover those cases,
 oversized tables, other equation fonts or base sizes, or Windows.
 
+For mixed or wrapped segments, the cache follows the renderer. If an
+equation or another unmeasured control shares a segment with a measured
+field, use the gap drawn for that segment. A separate plain page number
+keeps its one-em reservation. When text after an aligned tab wraps, use
+only the portion drawn on the tab's line. A decimal point in the leading
+text run remains the alignment point even if a field follows. These cases
+have synthetic tests and no Hangul measurement.
+
 **Lesson for layer A: why testing beat static analysis**
 
 - pyhwp and olefile are **lenient parsers**: they accept V4 containers, nparas=0, PARA_TEXT=[0x0d]
