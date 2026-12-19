@@ -167,7 +167,7 @@ Opaque-preserved in `header.extras`, and unknown ID_MAPPINGS children in `header
 | 0x13 | FACE_NAME | +3 | 4.2.4 | attr u8 + name + [substitute font, PANOSE 10B, default font] + tail | partial + raw | `doc_info.rs:167` |
 | 0x14 | BORDER_FILL | +4 | 4.2.5 | attr u16 + four sides (kind/thickness/color, 6B each) + diagonal 6B + fill u32 + [background color] + tail | partial + raw | `doc_info.rs:325` |
 | 0x15 | CHAR_SHAPE | +5 | 4.2.6 | a 68B prefix (font ids ×7, width scaling, spacing, relative size, character position, base size, attr, colors ×4) + tail | partial + raw | `doc_info.rs:206` |
-| 0x16 | TAB_DEF | +6 | 4.2.7 | raw preserved plus semantic parsing of the attribute u32 and tab items (position i32, kind u8, fill u8) (`tab_stops`, 2026-07-15 GC-4) | partial + raw | `doc_info.rs:112`, `parse_tab_def` |
+| 0x16 | TAB_DEF | +6 | 4.2.7 | u32 attributes, u16 count, u16 reserved. Each item has i32 position in half-HWPUNIT, u8 kind, u8 fill, u16 reserved. Encode missing ids from the model (#896) | semantic + raw | `parse_tab_def`, `encode_tab_def` |
 | 0x17 | NUMBERING | +7 | 4.2.8 | raw preserved plus parsing of the seven-level format templates for rendering (`^1.` and so on) | partial + raw | `doc_info.rs:113`, `:401` |
 | 0x18 | BULLET | +8 | 4.2.9 | raw preserved; only the WCHAR at offset 8 is extracted as the bullet glyph (a control character becomes `•`) | raw-preserved | `doc_info.rs:120` |
 | 0x19 | PARA_SHAPE | +9 | 4.2.10 | a 42B prefix (attr1, margins, indentation, spacing, tab/numbering/border ids, offsets ×4) + tail (line spacing) | partial + raw | `doc_info.rs:260` |

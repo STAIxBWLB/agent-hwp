@@ -13,7 +13,7 @@ use quick_xml::events::{BytesStart, Event};
 use crate::error::{HwpxError, Result};
 use crate::read::xml::{attr, attr_i32, attr_u16, attr_u32, parse_color, resolve_entity};
 
-/// Shared line codes. Only the four borderFill edges override DASH and DOT (#892).
+/// Shared line codes. Border edges and tab leaders have a separate measured pairing.
 pub(crate) fn line_type_code(s: &str) -> u8 {
     match s {
         "NONE" => 0,
@@ -77,8 +77,8 @@ pub(crate) fn width_index(s: &str) -> u8 {
         .unwrap_or(1)
 }
 
-/// Hangul Save As pairs DOT with HWP5 dashes and DASH with dots on borderFill edges (#892).
-fn border_fill_line_code(s: &str) -> u8 {
+/// Hangul Save As pairs DOT with HWP5 dashes and DASH with dots on borderFill edges (#892) and tab leaders (#896).
+fn edge_and_leader_code(s: &str) -> u8 {
     match s {
         "DOT" => 2,
         "DASH" => 3,
@@ -461,8 +461,8 @@ pub fn parse_header(xml: &str) -> Result<(DocHeader, Vec<String>)> {
                         {
                             let pos = attr_i32(e, "pos").unwrap_or(0);
                             let kind = attr(e, "type").map_or(0, |t| tab_kind_code(&t));
-                            // Tab leaders use the shared line codes.
-                            let fill = attr(e, "leader").map_or(0, |l| line_type_code(&l));
+                            // The leader name carries the native fill byte (#896).
+                            let fill = attr(e, "leader").map_or(0, |l| edge_and_leader_code(&l));
                             td.items.push(hwp_model::TabItem { pos, kind, fill });
                         }
                     }
@@ -670,7 +670,7 @@ pub fn parse_header(xml: &str) -> Result<(DocHeader, Vec<String>)> {
                                 b"topBorder" => 2,
                                 _ => 3,
                             };
-                            bf.sides[idx] = parse_border_line(e, border_fill_line_code);
+                            bf.sides[idx] = parse_border_line(e, edge_and_leader_code);
                         }
                     }
                     b"diagonal" => {

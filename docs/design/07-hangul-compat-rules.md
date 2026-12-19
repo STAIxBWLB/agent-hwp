@@ -79,7 +79,7 @@ displayed at all. Hancom checks the consistency between the declared 5.1.x versi
 | A9 | Round-tripped hwp "corrupt" for documents with shapes | Nested gso `SHAPE_COMPONENT` lost its LIST_HEADER/paragraphs and was hoisted to a sibling, destroying the record tree | Preserve and re-emit the original child subtree losslessly through `GenericControl.raw_children` (later replaced by safe degradation, see E6) | The dominant cause of round-trip corruption | `hwp-model/src/control.rs`, `hwp5/src/write.rs` (75fb581) |
 | A10 | Residual corruption triggers | PARA_HEADER `ctrl_mask` included CharCtrl (character-like controls such as the paragraph terminator), setting bit13 wrongly; ID_MAPPINGS always padded to 18 (older versions use 16); secd missing FOOTNOTE_SHAPE×2 and PAGE_BORDER_FILL×3; dangling TAB_DEF/NUMBERING references | Exclude CharCtrl from ctrl_mask, use per-version ID_MAPPINGS (5.0.2.x=16, 5.0.3.2+=18), synthesize the required secd children, and synthesize three TAB defaults plus one NUMBERING | Measured bytes of genuine hello_world | `hwp5/src/write.rs` (75fb581, 1f0139b) |
 | A11 | Opening an **hwpx** hangs Hancom completely (infinite rows), without even a dialog | **Cause confirmed 2026-07-18 (Phase 2 audit C15)**: a body tab modeled in the IR as `Text('\t')` was emitted as a **raw 0x09 byte** inside `<hp:t>`; a raw control character inside hp:t hangs Hancom. Tab definitions (tabPr) are entirely innocent (E/F/G bisection: base F1 without any tab surgery also hangs, while real-document round-trip E1 is fine, and only the base contains a tab character). The first hypothesis (naked tabItem) was disproved, but the `hp:switch>case(HWPUNIT, pos=X)/default(pos=2X)` structure established then remains a measured fact | Invariant that a tab is always `InlineCtrl(9)` → `<hp:tab/>`: block it at the from_markdown entry, defend on write (sanitize control characters), and normalize on read (backward compatibility for polluted files) | Three rounds of Hancom bisection (D3→E→F/G), a full-part diff of F1 against C1, and triangulation against genuine files | `hwp-convert/from_markdown.rs`, `hwpx/write/section.rs`, `templates.rs` (esc), `read/section.rs` |
-| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Emit nested inside t and derive attributes: **type = hwp5 tab kind + 1** (LEFT→1, RIGHT→2 measured; CENTER→3, DECIMAL→4 extrapolated), **leader**: NONE→0, DASH→3 measured (a different order from the table 25 codes, so SOLID→1 and DOT→2 are self-consistent approximations and unconfirmed codes fall back to DASH), **width** = the layout value at save time, which Hancom recomputes on open (proven by width being inversely proportional to text length in genuine files), so an approximation (4000) is acceptable | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
+| A12 | An **hwpx** body tab is **ignored with zero width** (text runs together; the file opens fine) | `<hp:tab/>` was emitted as a sibling **outside** `<hp:t>`, with no attributes. Hancom recognizes only tabs as **mixed content inside `<hp:t>`**: `<hp:t>개요<hp:tab width=".." leader=".." type=".."/>1</hp:t>` | Nest the tab in `hp:t`. Set `type` to kind + 1 and `leader` to the fill byte (#896). Use 4000 for `width` because Hangul recomputes it. | Hancom testing (D3 zero-width run-together) then reverse-engineering all 91 inline tabs in a genuine `.hwpx` (51 with type2/leader3 = RIGHT/DASH, 40 with type1/leader0 = default) | `hwpx/src/write/section.rs` (tab_xml), `read/section.rs` (in-t tab arm) |
 | A13 | `hwp merge` to **hwp** is "corrupt" when an **hwpx** input follows an **hwp** first input (HWPX-only and HWP5-only merges open) | The merged document keeps the first input's source format, so it took the source-preserving write, which skips the synthesis path's paragraph materialization. The hwpx input's paragraphs were written raw: no `0x0d` terminator, no bit31 on the last paragraph (B4), break_type 0 on the section's first paragraph, instance_id 0 (A8) | Write through the structural path (`write_hwp_merged` with structural materialization) whenever any merge input is not HWP5; an HWP5-only merge keeps non-synthesis materialization, with the merge-only ID normalization below | The refused `merge a.hwp h.hwpx` and the accepted `merge a.hwp h.hwp` differ only in BodyText/Section1; patching those four fields made it byte-identical. Hancom testing (Mac, 2026-09-27): v1.2.0 outputs refused, the fix's four combinations open | `hwp-cli/commands/merge.rs` (#381) |
 
 **Merge implementation follow-ups (#390/#393):** Conversion paragraph-shape defaults now run
@@ -92,6 +92,47 @@ and replaces later duplicates and zeros across all sections, including raw-backe
 Both behaviors are explicit merge options; ordinary HWP5 round trips preserve source values.
 Automated coverage checks both input orders, nested records and unchanged non-ID bytes. This
 extends the implementation contract, not the historical Hancom acceptance evidence in A8/A13.
+
+### Tab positions and leaders (#896)
+
+On 2026-12-18, Hancom Office HWP for macOS 12.30.0 (build 6589) on macOS 27.2.1 opened
+`gt882-tab-kinds-probe.hwpx` and `gt882-tab-leaders-probe.hwpx`. Each was saved as both
+HWP and HWPX. Issue #896 lists SHA-256 hashes for all six local files.
+
+The single stop in each paragraph appeared about 106 mm from the left margin.
+The model's `TabItem.pos` and HWPX `hp:case` use 30000 HWPUNIT. Both `hp:default`
+and HWP5 `TAB_DEF` (§4.2.7) store 60000. Read only the case in a switch.
+Divide the binary position by two toward zero on read and double it on new records.
+
+| `hh:tabItem` | HWP5 byte | Inline `hp:tab` | Hangul display |
+|---|---|---|---|
+| `type="LEFT"` | kind 0 | `type="1"` | Start at the stop |
+| `type="RIGHT"` | kind 1 | `type="2"` | End at the stop |
+| `type="CENTER"` | kind 2 | `type="3"` | Center on the stop |
+| `type="DECIMAL"` | kind 3 | `type="4"` | Align the decimal point |
+| `leader="NONE"` | fill 0 | `leader="0"` | No line |
+| `leader="SOLID"` | fill 1 | `leader="1"` | Solid |
+| `leader="DOT"` | fill 2 | `leader="2"` | Dashes |
+| `leader="DASH"` | fill 3 | `leader="3"` | Dots |
+| `leader="DASH_DOT"` | fill 4 | `leader="4"` | Dash-dot |
+| `leader="DASH_DOT_DOT"` | fill 5 | `leader="5"` | Dash-dot-dot |
+| `leader="LONG_DASH"` | fill 6 | `leader="6"` | Long dashes |
+| `leader="CIRCLE"` | fill 7 | `leader="7"` | Round dots |
+| `leader="DOUBLE_SLIM"` | fill 8 | `leader="8"` | Double line |
+| `leader="SLIM_THICK"` | fill 9 | `leader="9"` | Thin over thick |
+| `leader="THICK_SLIM"` | fill 10 | `leader="10"` | Thick over thin |
+| `leader="SLIM_THICK_SLIM"` | fill 11 | `leader="11"` | Triple line |
+
+Hangul recomputed inline widths from 4000 to values between 11708 and 21988.
+The probes did not measure older versions, nonzero attributes, multiple stops per definition
+or stops in cells.
+
+For HWP5 output, a native record takes precedence at its own id even if the modeled stop
+changes. This preserves odd positions, reserved bytes, children and even zero-length
+payloads. To change such a stop, reference a new id or replace the raw record. Merge marks
+ids that lack a native record so the writer encodes only those slots from the model.
+When HWPX omits the tab table, HWP5 verification accounts for the three defaults in A10.
+HWPX retains the previous `DASH` fallback outside the measured fill range.
 
 **Lesson for layer A: why testing beat static analysis**
 

@@ -1,8 +1,7 @@
-//! DocInfo 스트림 → [`DocHeader`] 파싱.
+//! Read the DocInfo stream into a DocHeader.
 //!
-//! 모든 레코드 파싱은 "알려진 prefix를 구조체로 + 남은 바이트를 tail로"
-//! 규칙을 따른다 — 버전이 올라가며 필드가 뒤에 추가되는 HWP의 전방
-//! 호환 구조에 대응하고, 왕복 시 그대로 덧붙여 보존한다.
+//! Decode the known prefix of each record and retain the tail for round trips.
+//! Later HWP versions append fields to older layouts.
 
 use hwp_model::{
     BinDataItem, CharShape, CharShapeId, DocHeader, DocumentProperties, FaceName, LANG_COUNT,
@@ -13,14 +12,14 @@ use crate::codec::ByteReader;
 use crate::error::Result;
 use crate::record::{RecordNode, tag};
 
-/// DocInfo 레코드 트리를 DocHeader로 변환한다.
-/// 해석 실패는 가능한 한 opaque 보존 + 경고로 흡수한다.
+/// Convert a DocInfo record tree to a header.
+/// Preserve opaque records and warn on recoverable parse failures.
 pub fn parse_doc_info(roots: &[RecordNode]) -> (DocHeader, Vec<String>) {
     let mut header = DocHeader::default();
     let mut warnings = Vec::new();
-    // ID_MAPPINGS의 언어별 글꼴 카운트 — FACE_NAME의 언어 슬롯 배정에 사용
+    // FACE_NAME records follow the per-language counts in ID_MAPPINGS.
     let mut font_counts: [u32; LANG_COUNT] = [0; LANG_COUNT];
-    let mut font_cursor = 0usize; // 현재 채우는 언어 슬롯
+    let mut font_cursor = 0usize; // current language slot
 
     for node in roots {
         match node.tag {
@@ -32,8 +31,8 @@ pub fn parse_doc_info(roots: &[RecordNode]) -> (DocHeader, Vec<String>) {
                 }
             },
             tag::ID_MAPPINGS => {
-                // 카운트 배열: binData, 글꼴×7, 테두리채움, 글자모양, 탭, 번호,
-                // 글머리표, 문단모양, 스타일, [메모모양, 변경추적, 변경추적사용자…]
+                // Counts for binary data, seven font slots, border fills, character shapes, tabs,
+                // numbering, bullets, paragraph shapes, styles and optional memo and revision tables.
                 let mut r = ByteReader::new(&node.data);
                 let mut counts = Vec::new();
                 while let Ok(v) = r.read_u32() {
@@ -43,7 +42,7 @@ pub fn parse_doc_info(roots: &[RecordNode]) -> (DocHeader, Vec<String>) {
                     *slot = counts.get(1 + i).copied().unwrap_or(0);
                 }
                 header.id_mappings_counts = counts.clone();
-                // 자식 레코드들이 실제 테이블 항목
+                // The children hold the actual table entries.
                 for child in &node.children {
                     parse_id_mapping_child(
                         child,
@@ -110,7 +109,7 @@ fn parse_id_mapping_child(
             }
         },
         tag::FACE_NAME => {
-            // 언어 슬롯 배정: 현재 슬롯의 카운트가 차면 다음 슬롯으로
+            // Advance once the current language slot reaches its declared capacity.
             while *font_cursor < LANG_COUNT
                 && header.fonts[*font_cursor].len() as u32 >= font_counts[*font_cursor]
             {
@@ -143,22 +142,22 @@ fn parse_id_mapping_child(
             }
         },
         tag::TAB_DEF => {
-            // raw 보존은 그대로(hwp5 identity 재직렬화 경로가 이 raw를 재방출).
+            // Keep the exact bytes and children for HWP5 reserialization.
             header.tab_defs.push(raw_entry(node));
-            // 병렬 의미 파싱(§4.2.7). 실패해도 빈 정의를 밀어 tab_defs와 길이를 맞춘다.
+            // Even a truncated record gets a semantic slot so the two tables share ids.
             header.tab_stops.push(parse_tab_def(&node.data));
         }
         tag::NUMBERING => {
             header.numberings.push(raw_entry(node));
-            // 렌더 전용: 수준별 형식 템플릿("^1." "(^5)" "제^1조")을 파싱한다.
+            // The renderer needs the format template for each numbering level.
             header
                 .numbering_levels
                 .push(parse_numbering_levels(&node.data));
         }
         tag::BULLET => {
-            // 글머리 문자 = BULLET **offset 12**의 WCHAR(UTF-16LE) — 정품 실측(사업계획서
-            // 전수). [0..8]=문단 머리 정보, [8..12]=번호 글자모양 id(0xFFFFFFFF), [12..14]=문자.
-            // (스펙 md 표42의 오프셋 8은 오답 — 그 위치는 글자모양 id의 하위 워드다.)
+            // Genuine files store the UTF-16LE bullet at offset 12 after eight bytes of
+            // paragraph head data and a four-byte character shape id. Offset 8 in the
+            // Markdown rendering of table 42 points to the low word of that id.
             let ch = node
                 .data
                 .get(12..14)
@@ -269,7 +268,7 @@ fn parse_char_shape(data: &[u8]) -> Result<CharShape> {
     let underline_color = r.read_u32()?;
     let shade_color = r.read_u32()?;
     let shadow_color = r.read_u32()?;
-    // 5.0.2.1+ tail 선두 = 글자 테두리/배경 ID (tail 자체는 그대로 보존)
+    // Since 5.0.2.1 the tail begins with a border fill id. Keep the full tail.
     let tail = r.take_rest().to_vec();
     let border_fill_id = if tail.len() >= 2 {
         u16::from_le_bytes([tail[0], tail[1]])
@@ -285,12 +284,12 @@ fn parse_char_shape(data: &[u8]) -> Result<CharShape> {
         offsets,
         base_size,
         attr,
-        // HWP5 raw 비트(18~20)는 DIFFSPEC라 취소선으로 신뢰하지 않음 (가짜 취소선 방지).
+        // Bits 18..20 encode DIFFSPEC in HWP5 and cannot establish a strike.
         strike: false,
         shadow_gap,
         text_color,
         underline_color,
-        // HWP5는 밑줄 모양을 별도 IR 필드로 두지 않는다(hwpx 왕복 전용) → 미지정(0).
+        // This separate shape field is for HWPX round trips.
         underline_shape: 0,
         shade_color,
         shadow_color,
@@ -329,10 +328,10 @@ fn parse_para_shape(data: &[u8]) -> Result<ParaShape> {
     let spacing_bottom = r.read_i32()?;
     let line_spacing_old = r.read_i32()?;
     let tab_def_id = r.read_u16()?;
-    // 번호/글머리 머리(head_type 2/3)의 on-disk id는 1-기반(스펙 §4.2.10, 0=none).
-    // IR 규약은 0-기반(numbering_levels/bullet_chars 인덱스)이므로 경계에서 -1 정규화한다.
-    // 개요(1)·머리없음(0)은 다른 참조 체계라 그대로 둔다. emit_para_shape가 쓰기 시 +1로
-    // 복원하므로 hwp5 왕복은 무손실이다(정품 문단모양은 head 2/3면 항상 id≥1).
+    // Number and bullet ids (head types 2 and 3) are one-based on disk (§4.2.10).
+    // The model indexes numbering_levels and bullet_chars from zero. Leave outline
+    // and unheaded references alone. emit_para_shape restores the base on write.
+    // Genuine numbered and bulleted paragraphs use ids of at least one.
     let numbering_id_raw = r.read_u16()?;
     let head_type = ((attr1 >> 23) & 0x3) as u8;
     let numbering_id = if matches!(head_type, 2 | 3) {
@@ -345,7 +344,7 @@ fn parse_para_shape(data: &[u8]) -> Result<ParaShape> {
     for v in &mut border_offsets {
         *v = r.read_u16()? as i16;
     }
-    // 줄간격: 종류는 attr1 bits 0~1, 값은 5.0.2.5+ tail(attr2+attr3+줄간격) 또는 구버전 필드
+    // Spacing kind occupies attr1 bits 0..1. The value moved into the tail in 5.0.2.5.
     let tail = r.take_rest().to_vec();
     let line_spacing_type = (attr1 & 0x3) as u8;
     let line_spacing = if tail.len() >= 12 {
@@ -396,8 +395,8 @@ fn parse_style(data: &[u8]) -> Result<Style> {
     })
 }
 
-/// BORDER_FILL (실측 레이아웃): attr u16 + 4변×(종류 u8, 굵기 u8, 색 u32)
-/// + 대각선 6B + 채우기 종류 u32 + [단색이면 배경색 u32 …].
+/// Measured BORDER_FILL layout: u16 attributes, four sides (u8 kind, u8 width,
+/// u32 color), a six-byte diagonal, u32 fill type and type-specific fill data.
 fn parse_border_fill(data: &[u8]) -> Result<hwp_model::BorderFill> {
     use hwp_model::BorderLine;
     let mut r = ByteReader::new(data);
@@ -463,7 +462,7 @@ fn parse_border_fill(data: &[u8]) -> Result<hwp_model::BorderFill> {
 fn parse_bin_data(data: &[u8]) -> Result<BinDataItem> {
     let mut r = ByteReader::new(data);
     let attr = r.read_u16()?;
-    let kind = attr & 0xF; // 0: 링크, 1: 임베딩, 2: 스토리지
+    let kind = attr & 0xF; // 0 link, 1 embed, 2 storage
     let (mut link_abs, mut link_rel, mut storage_id, mut extension) = (None, None, None, None);
     if kind == 0 {
         link_abs = Some(r.read_hwp_string()?);
@@ -484,7 +483,7 @@ fn parse_bin_data(data: &[u8]) -> Result<BinDataItem> {
     })
 }
 
-/// RecordNode → OpaqueRecord 변환 (서브트리 통째 보존).
+/// Preserve an entire subtree as an opaque record.
 pub fn to_opaque(node: &RecordNode) -> OpaqueRecord {
     OpaqueRecord {
         tag: node.tag,
@@ -500,12 +499,11 @@ fn raw_entry(node: &RecordNode) -> RawEntry {
     }
 }
 
-/// TAB_DEF(§4.2.7) 의미 파싱 — 관용 파싱. 구조가 어긋나면 지금까지 읽은 만큼만 담는다.
+/// Read a TAB_DEF (§4.2.7) up to its last complete item. The raw record survives separately.
 ///
-/// 레이아웃: 헤더 8바이트 `[속성 UINT32, count UINT16, 예약 UINT16]` +
-/// 항목 8바이트 × count `[위치 HWPUNIT(i32), 종류 UINT8, 채움 UINT8, 예약 UINT16]`.
-/// raw 보존(`tab_defs`)이 별도로 있으므로 여기서 실패해도 데이터 손실이 아니다.
-fn parse_tab_def(data: &[u8]) -> hwp_model::TabDef {
+/// Hangul stores twice the HWPUNIT position (#896). Round an odd value toward zero
+/// only in the semantic view. Retain the native value and reserved words for a rewrite.
+pub fn parse_tab_def(data: &[u8]) -> hwp_model::TabDef {
     let mut td = hwp_model::TabDef::default();
     let mut r = ByteReader::new(data);
     let Ok(attr) = r.read_u32() else {
@@ -515,7 +513,7 @@ fn parse_tab_def(data: &[u8]) -> hwp_model::TabDef {
     let Ok(count) = r.read_u16() else {
         return td;
     };
-    // 8바이트 헤더 정렬용 예약 2바이트.
+    // Reserved word following the count.
     if r.read_u16().is_err() {
         return td;
     }
@@ -523,19 +521,23 @@ fn parse_tab_def(data: &[u8]) -> hwp_model::TabDef {
         let (Ok(pos), Ok(kind), Ok(fill)) = (r.read_i32(), r.read_u8(), r.read_u8()) else {
             break;
         };
-        // 8바이트 항목 정렬용 예약 2바이트(모자라면 그 항목만 누락).
+        // A truncated reserved word leaves the item incomplete.
         if r.read_u16().is_err() {
             break;
         }
-        td.items.push(hwp_model::TabItem { pos, kind, fill });
+        td.items.push(hwp_model::TabItem {
+            pos: pos / 2,
+            kind,
+            fill,
+        });
     }
     td
 }
 
-/// NUMBERING 레코드에서 7수준 형식 템플릿을 파싱한다(렌더 전용).
-/// 수준마다 `[속성 u32, 너비보정 u16, 본문거리 u16, 글자모양ref u32(=0xFFFFFFFF), 템플릿(HWP string)]`.
-/// 구조가 어긋나면 그 수준부터 기본값(빈 템플릿)으로 폴백한다(회귀 없음). 시작번호(대개 1)는
-/// 템플릿 뒤 오프셋이 유동적이라 v1은 start=1 유지(문서화).
+/// Read seven level templates from NUMBERING for rendering. Each level holds attributes,
+/// width adjustment, text distance, a character shape id and a length-prefixed string.
+/// Fall back to empty templates at the first unknown level. The variable offset of the
+/// start number after the templates means the legacy parser still assumes one.
 pub(crate) fn parse_numbering_levels(data: &[u8]) -> Vec<hwp_model::NumLevel> {
     if let Some(levels) = crate::numbering::parse_official_eight_level_data(data) {
         return levels;
@@ -543,13 +545,13 @@ pub(crate) fn parse_numbering_levels(data: &[u8]) -> Vec<hwp_model::NumLevel> {
 
     fn read_level(r: &mut ByteReader) -> Option<String> {
         let _attr = r.read_u32().ok()?;
-        let _width = r.read_u16().ok()?; // 너비 보정
-        let _dist = r.read_u16().ok()?; // 본문과의 거리
-        // 글자모양 참조 u32 — 정품 번호 수준은 0xFFFFFFFF(없음). 아니면 미지 구조.
+        let _width = r.read_u16().ok()?; // width adjustment
+        let _dist = r.read_u16().ok()?; // distance to text
+        // Genuine numbering levels use the sentinel for no character shape.
         if r.read_u32().ok()? != 0xFFFF_FFFF {
             return None;
         }
-        r.read_hwp_string().ok() // 템플릿 = len u16 + UTF-16LE
+        r.read_hwp_string().ok() // template length (u16) and UTF-16LE text
     }
     let mut levels: Vec<hwp_model::NumLevel> = Vec::with_capacity(7);
     let mut r = ByteReader::new(data);
@@ -575,7 +577,7 @@ mod numbering_tests {
 
     #[test]
     fn 기본_번호정의_템플릿_7개() {
-        // DEFAULT_NUMBERING_DATA(write.rs)와 동일 바이트 — 수준별 템플릿 검증.
+        // Check the templates against the writer's DEFAULT_NUMBERING_DATA.
         let data: &[u8] = &[
             0x0c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0xff, 0xff, 0xff, 0xff, 0x03, 0x00,
             0x5e, 0x00, 0x31, 0x00, 0x2e, 0x00, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00,
@@ -599,7 +601,7 @@ mod numbering_tests {
 
     #[test]
     fn 미지_구조는_기본값_폴백() {
-        // 글자모양ref가 0xFFFFFFFF 아님 → 첫 수준부터 폴백.
+        // An unexpected character shape reference triggers fallback from the first level.
         let data: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0];
         let levels = parse_numbering_levels(data);
         assert_eq!(levels.len(), 7);
@@ -613,19 +615,18 @@ mod tab_def_tests {
 
     #[test]
     fn 탭정의_스펙레이아웃_파싱() {
-        // §4.2.7: 헤더 8바이트[속성=1(자동왼탭), count=2, 예약0] +
-        // 항목 8바이트 ×2 [위치, 종류, 채움, 예약].
+        // Eight-byte header and two eight-byte items (§4.2.7).
         let mut data = Vec::new();
-        data.extend_from_slice(&1u32.to_le_bytes()); // 속성: bit0 자동왼탭
+        data.extend_from_slice(&1u32.to_le_bytes()); // auto-left flag
         data.extend_from_slice(&2u16.to_le_bytes()); // count=2
-        data.extend_from_slice(&0u16.to_le_bytes()); // 예약
-        // 항목1: 위치 4000, 오른쪽(1), 채움 DASH(2)
-        data.extend_from_slice(&4000i32.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        // Right stop at 4000 HWPUNIT with dashes (HWPX DOT).
+        data.extend_from_slice(&8000i32.to_le_bytes());
         data.push(1);
         data.push(2);
         data.extend_from_slice(&0u16.to_le_bytes());
-        // 항목2: 위치 8000, 소수점(3), 채움 DOT(3)
-        data.extend_from_slice(&8000i32.to_le_bytes());
+        // Decimal stop at 8000 HWPUNIT with dots (HWPX DASH).
+        data.extend_from_slice(&16000i32.to_le_bytes());
         data.push(3);
         data.push(3);
         data.extend_from_slice(&0u16.to_le_bytes());
@@ -643,7 +644,7 @@ mod tab_def_tests {
 
     #[test]
     fn 항목없는_탭정의() {
-        // hello_world 기본 탭 raw: 속성만(자동오른탭), count=0.
+        // Empty automatic right tab from hello_world.
         let data = [2u8, 0, 0, 0, 0, 0, 0, 0];
         let td = parse_tab_def(&data);
         assert!(!td.auto_tab_left() && td.auto_tab_right());
@@ -652,19 +653,19 @@ mod tab_def_tests {
 
     #[test]
     fn 잘린_바이트는_관용파싱() {
-        // count=5라 주장하지만 항목 1개 분량만 존재 → 읽은 만큼만(1개) 담고 중단.
+        // Five entries declared, only one complete entry available.
         let mut data = Vec::new();
         data.extend_from_slice(&0u32.to_le_bytes());
         data.extend_from_slice(&5u16.to_le_bytes());
         data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(&100i32.to_le_bytes());
+        data.extend_from_slice(&200i32.to_le_bytes());
         data.push(0);
         data.push(1);
         data.extend_from_slice(&0u16.to_le_bytes());
         let td = parse_tab_def(&data);
         assert_eq!(td.items.len(), 1);
         assert_eq!(td.items[0].pos, 100);
-        // 헤더조차 모자라면 빈 정의(패닉 없음).
+        // A short header gives an empty definition.
         assert!(parse_tab_def(&[1, 2]).items.is_empty());
     }
 }
@@ -689,10 +690,10 @@ mod border_fill_tests {
     #[test]
     fn 무늬_채움_파싱() {
         let mut d = prefix(0x1);
-        d.extend_from_slice(&0x0000_FFFFu32.to_le_bytes()); // 배경색 (R,B=FF)
-        d.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // 무늬색 (R=FF)
-        d.extend_from_slice(&3i32.to_le_bytes()); // 무늬 종류 3 (\)
-        d.extend_from_slice(&[0u8; 9]); // 추가 채우기 속성 크기(4)+투명도(1) 등
+        d.extend_from_slice(&0x0000_FFFFu32.to_le_bytes()); // background color
+        d.extend_from_slice(&0x0000_00FFu32.to_le_bytes()); // pattern color
+        d.extend_from_slice(&3i32.to_le_bytes()); // pattern kind 3 (\)
+        d.extend_from_slice(&[0u8; 9]); // extra fill property length, transparency and remaining bytes
         let bf = parse_border_fill(&d).unwrap();
         assert_eq!(bf.hatch, Some((0x0000_00FF, 3)));
         assert!(bf.gradient.is_none());

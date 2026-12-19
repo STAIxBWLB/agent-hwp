@@ -52,20 +52,21 @@ pub fn tab_stops(doc: &Document, para: &Paragraph) -> Vec<TabStop> {
     stops
 }
 
-/// TAB_DEF raw: `u32 attr, i32 count, count×(i32 pos HWPUNIT, u8 type, u8 fill, u16 resv)`.
+/// The TAB_DEF header contains u32 attributes, a u16 count and a reserved word.
+/// Each item has an i32 position in half-HWPUNIT, u8 kind, u8 fill and a reserved word.
 /// Used only as the hwp5-origin fallback when the semantic parse produced an empty definition.
 fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
     if raw.len() < 8 {
         return Vec::new();
     }
-    let count = i32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]).max(0) as usize;
+    let count = usize::from(u16::from_le_bytes([raw[4], raw[5]]));
     let mut out = Vec::with_capacity(count.min(64));
     for i in 0..count {
         let base = 8 + i * 8;
         if base + 4 > raw.len() {
             break;
         }
-        let pos = i32::from_le_bytes([raw[base], raw[base + 1], raw[base + 2], raw[base + 3]]);
+        let pos = i32::from_le_bytes([raw[base], raw[base + 1], raw[base + 2], raw[base + 3]]) / 2;
         if pos <= 0 {
             continue;
         }
@@ -139,8 +140,9 @@ mod tests {
     fn 탭_파싱() {
         let mut raw = Vec::new();
         raw.extend_from_slice(&0u32.to_le_bytes()); // attr
-        raw.extend_from_slice(&2i32.to_le_bytes()); // count
-        for (pos, ty) in [(10000i32, 0u8), (20000, 2)] {
+        raw.extend_from_slice(&2u16.to_le_bytes()); // count
+        raw.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        for (pos, ty) in [(20000i32, 0u8), (40000, 2)] {
             raw.extend_from_slice(&pos.to_le_bytes());
             raw.push(ty);
             raw.push(0); // fill
@@ -245,8 +247,9 @@ mod tests {
 
         let mut raw = Vec::new();
         raw.extend_from_slice(&0u32.to_le_bytes()); // attr
-        raw.extend_from_slice(&1_000_000i32.to_le_bytes()); // count far exceeds the real data
-        for (pos, kind, fill) in [(5000i32, 0u8, 0u8), (15000, 1, 3)] {
+        raw.extend_from_slice(&u16::MAX.to_le_bytes()); // count far exceeds the real data
+        raw.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        for (pos, kind, fill) in [(10000i32, 0u8, 0u8), (30000, 1, 3)] {
             raw.extend_from_slice(&pos.to_le_bytes());
             raw.push(kind);
             raw.push(fill);
