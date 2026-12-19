@@ -198,7 +198,8 @@ fn validate_hwpx(
 /// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a
 /// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
 /// table with the repair that works for it: `ahwp convert` for a table it brings to the native
-/// form (`covered_rows::projects`); a rebuild at the source for a table inside captured XML (the
+/// form (`covered_rows::projects`); for such a table holding a formula field, which `convert`
+/// refuses, the `.hwp` route (`covered_rows::FORMULA_ROUTE`); a rebuild at the source for a table inside captured XML (the
 /// writer copies that XML as is) and for any other grid (no cells, or a cell at or beyond
 /// `rowCnt`), which `convert` leaves as it is.
 fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
@@ -207,6 +208,8 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
         .map(|table| {
             let repair = if table.in_captured_xml {
                 "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
+            } else if table.formula {
+                hwpx::write::covered_rows::FORMULA_ROUTE
             } else if table.convertible {
                 "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 변환은 그 행을 지우고 아래 행 번호를 당기므로, 행 번호로 셀을 지정하는 작업은 출력에서 주소를 다시 읽으세요"
             } else {
@@ -231,6 +234,9 @@ struct CoveredRowTable {
     owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
     convertible: bool,
+    /// Convert would bring it to the native form but refuses: a cell holds a formula field
+    /// (`covered_rows::holds_formula`), whose row addresses renumbering would break.
+    formula: bool,
     /// Inside captured XML the writer copies as is: no repair reaches the table.
     in_captured_xml: bool,
 }
@@ -289,6 +295,9 @@ fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
                                 // Captured XML is copied as is: convert cannot repair it.
                                 convertible: !inside_raw
                                     && hwpx::write::covered_rows::projects(table),
+                                formula: !inside_raw
+                                    && hwpx::write::covered_rows::projects(table)
+                                    && hwpx::write::covered_rows::holds_formula(table),
                                 in_captured_xml: inside_raw,
                             });
                         }

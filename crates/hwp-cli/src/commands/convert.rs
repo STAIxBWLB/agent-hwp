@@ -327,6 +327,21 @@ fn run_multi_with_options(
     result
 }
 
+/// #877: batch `convert` to `.hwpx` checks every input before writing any output, so a covered-row
+/// table holding a formula field (which the member conversion refuses) cannot leave earlier
+/// members written. The document is not changed.
+fn refuse_covered_row_formula(
+    input: &Path,
+    document: &hwp_model::Document,
+    target: ConvertFormat,
+) -> anyhow::Result<()> {
+    if matches!(target, ConvertFormat::Hwpx) {
+        hwpx::check_covered_row_formulas(document)
+            .map_err(|refusal| anyhow::anyhow!("{}: {refusal}", input.display()))?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_multi_inner(
     inputs: &[PathBuf],
@@ -409,7 +424,9 @@ fn run_multi_inner(
                 // profile-specific reservation parser so batch and single-file
                 // commands return the same stable refusal.
                 for input in inputs {
-                    load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+                    let document =
+                        load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+                    refuse_covered_row_formula(input, &document, target)?;
                 }
             } else {
                 // Classify and reserve every protected input before loading any
@@ -422,7 +439,9 @@ fn run_multi_inner(
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 for (input, reservation) in inputs.iter().zip(&reservations) {
                     if reservation.is_none() {
-                        load_document_with_options(input, options).map_err(anyhow::Error::new)?;
+                        let document = load_document_with_options(input, options)
+                            .map_err(anyhow::Error::new)?;
+                        refuse_covered_row_formula(input, &document, target)?;
                     }
                 }
                 let mut reserved_batch_bytes = 0u64;
@@ -430,7 +449,9 @@ fn run_multi_inner(
                     if let Some(reservation) = reservation {
                         reserved_batch_bytes =
                             add_preloaded_batch_reservation(reserved_batch_bytes, reservation)?;
-                        documents[index] = Some(load_preloaded_document(input, options)?);
+                        let preloaded = load_preloaded_document(input, options)?;
+                        refuse_covered_row_formula(input, &preloaded.document, target)?;
+                        documents[index] = Some(preloaded);
                     }
                 }
             }

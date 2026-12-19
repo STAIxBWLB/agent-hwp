@@ -773,19 +773,7 @@ fn insert_table_ops(dir: &Path) -> PathBuf {
 fn convert_refuses_a_covered_row_table_holding_a_formula() {
     let scratch_dir = scratch("convert-formula");
     let dir: &Path = &scratch_dir;
-    let gap = old_gap_with(dir, false, "FMLCELL");
-    let src = dir.join("gap-formula.hwpx");
-    rewrite_section(&gap, &src, |xml| {
-        xml.replacen(
-            r#"<hp:t xml:space="preserve">FMLCELL</hp:t>"#,
-            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t xml:space="preserve">FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
-            1,
-        )
-    });
-    assert!(
-        section0(&src).contains("type=\"FORMULA\""),
-        "built the input"
-    );
+    let src = gap_formula(dir);
     // The `.hwp` form keeps the row, so this conversion still succeeds.
     let hwp = dir.join("gap-formula.hwp");
     let result = ahwp()
@@ -819,6 +807,82 @@ fn convert_refuses_a_covered_row_table_holding_a_formula() {
             stderr.contains("계산식") && stderr.contains("구역 0 문단 1"),
             "names the cause and the table: {stderr}"
         );
+        assert!(
+            stderr.contains("<사본>.hwp"),
+            "gives the .hwp route Hancom can open: {stderr}"
+        );
         assert!(!out.exists(), "nothing is written: {}", out.display());
     }
+}
+
+/// [`old_gap`] with `=SUM(A3,B3)` in the last row's first cell: a covered-row `.hwpx` whose table
+/// holds a formula field.
+fn gap_formula(dir: &Path) -> PathBuf {
+    let gap = old_gap_with(dir, false, "FMLCELL");
+    let src = dir.join("gap-formula.hwpx");
+    rewrite_section(&gap, &src, |xml| {
+        xml.replacen(
+            r#"<hp:t xml:space="preserve">FMLCELL</hp:t>"#,
+            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t xml:space="preserve">FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
+            1,
+        )
+    });
+    assert!(
+        section0(&src).contains("type=\"FORMULA\""),
+        "built the input"
+    );
+    src
+}
+
+/// `validate` does not offer `convert` (which refuses) for a covered-row table holding a formula;
+/// it gives the `.hwp` route.
+#[test]
+fn validate_gives_the_hwp_route_for_a_formula_table() {
+    let scratch_dir = scratch("validate-formula");
+    let dir: &Path = &scratch_dir;
+    let src = gap_formula(dir);
+    let (ok, report) = validate(&src);
+    assert!(!ok, "the covered row is reported: {report}");
+    assert!(
+        !report.contains("<출력>.hwpx"),
+        "convert is not named as the repair: {report}"
+    );
+    assert!(
+        report.contains("<사본>.hwp"),
+        "gives the .hwp route: {report}"
+    );
+}
+
+/// Batch `convert --to hwpx` checks every input before writing: a formula table in the second
+/// input leaves the first input's existing output untouched.
+#[test]
+fn batch_convert_refuses_a_formula_table_before_writing_any_output() {
+    let scratch_dir = scratch("batch-formula");
+    let dir: &Path = &scratch_dir;
+    let plain = new_from(dir, TWO_ROWS_ONE_COL, "plain.hwpx");
+    let src = gap_formula(dir);
+    let out = dir.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let existing = out.join("plain.hwpx");
+    std::fs::write(&existing, b"existing output").unwrap();
+    let result = ahwp()
+        .arg("convert")
+        .arg(&plain)
+        .arg(&src)
+        .args(["--to", "hwpx", "--out-dir"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        std::fs::read(&existing).unwrap(),
+        b"existing output",
+        "the first member's existing output is unchanged: {stderr}"
+    );
+    assert!(!result.status.success(), "the batch refuses: {stderr}");
+    assert!(
+        stderr.contains("gap-formula.hwpx") && stderr.contains("계산식"),
+        "names the failing input: {stderr}"
+    );
+    assert!(!out.join("gap-formula.hwpx").exists());
 }

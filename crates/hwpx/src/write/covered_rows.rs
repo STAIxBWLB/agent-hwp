@@ -5,7 +5,8 @@
 //! (see `docs/design/07-hangul-compat-rules.md`, "HWPX tables with a row in which no cell
 //! starts"). The writer writes tables as given; the creating and converting commands (`new`,
 //! `paper build`, `convert` to `.hwpx`) apply [`project_covered_rows`] to the document once,
-//! before anything is written, reported or verified. Every other command writes such a table as
+//! before anything is written, reported or verified, and refuse a table it would change that
+//! holds a formula field ([`CoveredRowFormula`]). Every other command writes such a table as
 //! before; issue #904 tracks them.
 
 use hwp_model::{Control, Document, Paragraph, Table};
@@ -105,11 +106,17 @@ impl std::fmt::Display for CoveredRowFormula {
             f,
             "셀이 시작하지 않는 행이 있는 표에 계산식 필드가 있어 HWPX로 쓸 수 없습니다 (구역 {} 문단 {}의 표): \
              행 번호를 당기면 계산식이 다른 셀을 가리킵니다\n\
-             해결: 한글에서 그 표의 셀 병합을 풀거나 행이 사라지도록 다시 병합해 저장한 뒤 다시 실행하세요",
-            self.section, self.paragraph
+             해결: {}",
+            self.section, self.paragraph, FORMULA_ROUTE
         )
     }
 }
+
+/// The recovery route for a covered-row table holding a formula, shared with `validate`. Hancom
+/// cannot open the `.hwpx` form of such a table, but it opens the `.hwp` form, which keeps the row.
+pub const FORMULA_ROUTE: &str = "HWPX 입력이면 `ahwp convert <입력> -o <사본>.hwp`로 .hwp를 만들어(.hwp는 그 행을 유지해 한글이 엽니다) \
+     한글에서 그 표의 병합을 고치고 계산식이 가리키는 셀을 확인해 저장한 뒤, 그 .hwp를 다시 .hwpx로 변환하세요. \
+     `new --from`·`paper build` 입력이면 원본의 표 격자에서 모든 행에 셀이 시작하도록 고치세요";
 
 impl std::error::Error for CoveredRowFormula {}
 
@@ -120,6 +127,19 @@ impl std::error::Error for CoveredRowFormula {}
 /// Refuses, leaving `doc` untouched, when a table it would change holds a formula field in one of
 /// its own cells ([`CoveredRowFormula`]).
 pub fn project_covered_rows(doc: &mut Document) -> Result<usize, CoveredRowFormula> {
+    check_covered_row_formulas(doc)?;
+    let mut changed = 0;
+    for section in &mut doc.sections {
+        changed += project_paragraphs(&mut section.paragraphs);
+    }
+    Ok(changed)
+}
+
+/// The check [`project_covered_rows`] runs before changing anything, without changing `doc`:
+/// `Err` names the first body paragraph that owns a table [`projects`] holds and that has a
+/// formula field in its own cells ([`holds_formula`]). Batch `convert` runs it over every input
+/// before writing any output.
+pub fn check_covered_row_formulas(doc: &Document) -> Result<(), CoveredRowFormula> {
     for (s, section) in doc.sections.iter().enumerate() {
         for (p, paragraph) in section.paragraphs.iter().enumerate() {
             if formula_in_projected_table(std::slice::from_ref(paragraph)) {
@@ -130,11 +150,19 @@ pub fn project_covered_rows(doc: &mut Document) -> Result<usize, CoveredRowFormu
             }
         }
     }
-    let mut changed = 0;
-    for section in &mut doc.sections {
-        changed += project_paragraphs(&mut section.paragraphs);
-    }
-    Ok(changed)
+    Ok(())
+}
+
+/// Whether one of `table`'s own cells holds a formula field (`%fmu`) directly in its paragraphs.
+/// A formula in a table nested inside a cell addresses that nested table instead.
+pub fn holds_formula(table: &Table) -> bool {
+    table.cells.iter().any(|cell| {
+        cell.paragraphs.iter().any(|p| {
+            p.controls
+                .iter()
+                .any(|c| matches!(c, Control::Generic(g) if &g.ctrl_id == b"%fmu"))
+        })
+    })
 }
 
 /// Whether `paragraphs` (and everything [`project_paragraphs`] walks below them) hold a table that
@@ -144,14 +172,7 @@ fn formula_in_projected_table(paragraphs: &[Paragraph]) -> bool {
     paragraphs.iter().any(|paragraph| {
         paragraph.controls.iter().any(|control| match control {
             Control::Table(table) => {
-                (projects(table)
-                    && table.cells.iter().any(|cell| {
-                        cell.paragraphs.iter().any(|p| {
-                            p.controls
-                                .iter()
-                                .any(|c| matches!(c, Control::Generic(g) if &g.ctrl_id == b"%fmu"))
-                        })
-                    }))
+                (projects(table) && holds_formula(table))
                     || table
                         .caption
                         .as_ref()

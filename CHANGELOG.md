@@ -59,8 +59,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   itself saves, once, before anything is written, reported or verified: the row is dropped, the
   spans that crossed it are shortened and the rows below are renumbered, which `convert` states in
   a warning. When such a table holds a formula field in one of its cells, they refuse before
-  writing anything and name the table, because renumbering the rows would point the formula at
-  other cells. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  writing anything (batch `convert` checks every input first) and name the table, because
+  renumbering the rows would point the formula at other cells. Since Hancom cannot open the `.hwpx`
+  form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
+  row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
+  `paper build`, fix the source grid. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
   its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
   the repair when it applies. `.hwp` output keeps the row, tables in which every row owns a cell
   keep their bytes, and every other command writes such a table as before (#904 tracks them).
