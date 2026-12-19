@@ -53,6 +53,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
+  `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
+  twice the HWPUNIT that the specification states, and the style was written into the shape at
+  the stated value, so a 20 mm margin moved the text 10 mm from the page margin and 30 pt of
+  space before a paragraph came out as 15 pt. The requested value now reaches the paragraph in
+  the section body, a table cell, a `based_on` child and a header and footer of every variant,
+  in `.hwp` and `.hwpx` alike. Because every such paragraph now takes the room its style asks
+  for, a document composed with these four fields can run onto more pages than the same spec did
+  before, and a spec whose values were tuned against the earlier output has to halve them to keep
+  the look it had. Page margins, picture and column widths and table margins
+  already used the stated unit and do not change.
 - `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
   own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
   its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
