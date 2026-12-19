@@ -11,6 +11,10 @@
 //! - HWP 5.0 `PARA_SHAPE`, and the IR both readers produce: 11338 / 11338 / 6000 / 2000.
 //! - The drawn line: the page's 20 mm margin plus the style's 20 mm left margin, so the first
 //!   glyph sits 40 mm from the paper edge, whatever font is installed.
+//! - The paragraph box: with a background on the paragraph shape, layout paints one rectangle
+//!   over the paragraph's text area, the page column less both style margins. It runs from 40 mm
+//!   to 170 mm from the paper edge. Glyph positions alone cannot show `margin_right`, because a
+//!   line only reaches its right edge by accident of the font's advance widths.
 //!
 //! The style has to take effect everywhere a block can live: the section body, a table cell, a
 //! `based_on` child, and a header and a footer in every variant a spec can carry (default, odd,
@@ -20,7 +24,7 @@
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
-use hwp_model::{Control, Document, Paragraph};
+use hwp_model::{BorderFill, Control, Document, Paragraph};
 use hwp_render::display::{DisplayList, Item};
 use hwp_render::{FontStore, RenderIssueAccumulator};
 use serde_json::{Value, json};
@@ -45,6 +49,10 @@ const SPACING_OWPML: &str =
 
 /// 40 mm in points: the 20 mm page margin plus the style's 20 mm left margin.
 const FIRST_LINE_X_PT: f32 = 113.385_83;
+
+/// 170 mm in points: the A4 page's 210 mm less the 20 mm page margin and the style's 20 mm right
+/// margin, so the right edge of the styled paragraph's box.
+const PARAGRAPH_BOX_RIGHT_PT: f32 = 481.889_77;
 
 /// Where a styled paragraph is expected to live, and the text that identifies it.
 const EXPECTED: [(&str, &str); 9] = [
@@ -265,12 +273,42 @@ fn para_property(xml: &str, id: u16) -> &str {
     &xml[start..end]
 }
 
-fn drawn(list: &DisplayList, text: &str) -> Option<f32> {
+/// The baseline origin of the first item whose text starts with `text`.
+fn drawn(list: &DisplayList, text: &str) -> Option<(f32, f32)> {
     list.pages
         .iter()
         .flat_map(|page| &page.items)
         .find_map(|item| match item {
-            Item::Glyphs { x, run, .. } if run.text.trim_start().starts_with(text) => Some(*x),
+            Item::Glyphs { x, y, run } if run.text.trim_start().starts_with(text) => Some((*x, *y)),
+            _ => None,
+        })
+}
+
+/// Gives every paragraph shape a background, so layout paints each paragraph's box.
+///
+/// A paragraph background is the only display item whose extent is paragraph geometry alone:
+/// `crates/hwp-render/src/layout.rs::draw_para_bg_slice` spans the column's text width less the
+/// paragraph shape's left and right margins, and it reads neither the text nor the font.
+fn paint_paragraph_boxes(document: &mut Document) {
+    document.header.border_fills.push(BorderFill {
+        bg_color: Some(0x0000_00FF),
+        ..BorderFill::default()
+    });
+    let fill = u16::try_from(document.header.border_fills.len()).unwrap();
+    for shape in &mut document.header.para_shapes {
+        shape.border_fill_id = fill;
+    }
+}
+
+/// The box of the paragraph whose line carries `baseline_y`, as (left edge, right edge) in points.
+fn paragraph_box(list: &DisplayList, baseline_y: f32) -> Option<(f32, f32)> {
+    list.pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .find_map(|item| match item {
+            Item::Rect { x, y, w, h, .. } if *y <= baseline_y && baseline_y <= *y + *h => {
+                Some((*x, *x + *w))
+            }
             _ => None,
         })
 }
@@ -305,21 +343,34 @@ fn both_native_formats_store_twice_the_hwpunit() {
 fn styled_margin_moves_the_drawn_line() {
     let dir = work("layout");
     let path = compose(&dir, "styled.hwpx");
-    let document = hwpx::read_document(&path).unwrap().document;
+    let mut document = hwpx::read_document(&path).unwrap().document;
+    paint_paragraph_boxes(&mut document);
     let list = hwp_render::layout::layout_document(
         &document,
         &mut FontStore::new(),
         &mut RenderIssueAccumulator::new(),
     );
-    let x = drawn(&list, "본문").expect("the section body paragraph is not on any page");
+    let (x, baseline_y) =
+        drawn(&list, "본문").expect("the section body paragraph is not on any page");
     assert!(
         (x - FIRST_LINE_X_PT).abs() < 0.5,
         "the body paragraph starts at {x} pt, not at 40 mm ({FIRST_LINE_X_PT} pt): the 20 mm \
          page margin plus a 20 mm left margin"
     );
     assert_eq!(
-        drawn(&list, "상속").map(|x| (x - FIRST_LINE_X_PT).abs() < 0.5),
+        drawn(&list, "상속").map(|(x, _)| (x - FIRST_LINE_X_PT).abs() < 0.5),
         Some(true),
         "the based_on child does not inherit the left margin"
+    );
+    let (box_left, box_right) = paragraph_box(&list, baseline_y)
+        .expect("no paragraph background rectangle encloses the body paragraph's baseline");
+    let box_spans_both_margins = (box_left - FIRST_LINE_X_PT).abs() < 0.5
+        && (box_right - PARAGRAPH_BOX_RIGHT_PT).abs() < 0.5;
+    assert!(
+        box_spans_both_margins,
+        "the body paragraph box runs {box_left}..{box_right} pt, not 40 mm..170 mm \
+         ({FIRST_LINE_X_PT}..{PARAGRAPH_BOX_RIGHT_PT} pt): the box is the page column less both of \
+         the style's 20 mm margins, so its right edge is what shows whether layout read \
+         margin_right"
     );
 }
