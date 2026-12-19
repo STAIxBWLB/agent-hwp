@@ -1200,3 +1200,172 @@ fn a_hanging_caption_does_not_gain_the_automatic_stop_in_synthesis() {
          to the measured first line, which a caption is not"
     );
 }
+
+/// A list paragraph carries a marker the renderer paints left of its first line and shifts that
+/// line by the marker's advance. Hangul's tab position next to a marker is not measured, so #898
+/// leaves such a paragraph out of the measured scope entirely: its stop stays measured from the
+/// line start, the origin the cached line and the synthesized advance are both stored from.
+/// Drawing it in the scope would count the marker's advance inside the measured inset, which the
+/// synthesized advance taken from the same line start does not.
+///
+/// Each case declares a LEFT stop 200 pt out, carries a 40 pt left margin and one tab, and sits
+/// in a list #898 does measure: the body holds a numbered paragraph (`u`) and a bulleted one
+/// (`w`), the table cell a numbered one (`c`). The pen after the tab is 200 pt right of its own
+/// line's first run, and the synthesized PARA_TEXT advance is the one the same paragraph caches
+/// with no marker and no left margin, the shape whose line start is the stop's own origin.
+fn marker_document(marked: bool) -> Document {
+    let mut doc = hwp_convert::from_markdown("a");
+    doc.header.tab_defs.clear();
+    doc.header.tab_stops = vec![
+        TabDef {
+            attr: 0,
+            items: vec![],
+        },
+        // The declared LEFT stop every case tabs to.
+        TabDef {
+            attr: 0,
+            items: vec![stop(200, 0)],
+        },
+    ];
+    let base = {
+        let mut shape = doc.header.para_shapes[0].clone();
+        shape.attr1 = (shape.attr1 & !(7 << 2)) | (1 << 2); // left alignment
+        shape.margin_right = 0;
+        shape
+    };
+    // Head type 2 numbers a paragraph and 3 bullets it (`ParaShape::head_type`).
+    let shape_for = |doc: &mut Document, head_type: u32, margin_left: i32| {
+        let mut shape = base.clone();
+        shape.attr1 = (shape.attr1 & !(3 << 23)) | (head_type << 23) | (1 << 25);
+        shape.margin_left = geometry(margin_left);
+        shape.indent = 0;
+        shape.tab_def_id = 1;
+        doc.header.para_shapes.push(shape);
+        ParaShapeId((doc.header.para_shapes.len() - 1) as u16)
+    };
+    let reference = shape_for(&mut doc, 0, 0);
+    let (numbered, bulleted, cell_numbered) = if marked {
+        (
+            shape_for(&mut doc, 2, 40),
+            shape_for(&mut doc, 3, 40),
+            shape_for(&mut doc, 2, 40),
+        )
+    } else {
+        (reference, reference, reference)
+    };
+
+    let mut first = tabbed(reference, &["a"]);
+    first.controls = std::mem::take(&mut doc.sections[0].paragraphs[0].controls);
+    let body = vec![
+        first,
+        tabbed(numbered, &["u", "\t", "v"]),
+        tabbed(bulleted, &["w", "\t", "x"]),
+    ];
+
+    let cell = vec![
+        tabbed(reference, &["N"]),
+        tabbed(cell_numbered, &["c", "\t", "d"]),
+    ];
+    let mut source = hwp_convert::from_markdown("| z |\n| --- |\n| z |");
+    let mut anchor = source.sections.remove(0).paragraphs.remove(0);
+    anchor.para_shape = reference;
+    anchor.char_shape_runs = vec![(0, CharShapeId(0))];
+    let table = anchor
+        .controls
+        .iter_mut()
+        .find_map(|control| match control {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("the markdown table control");
+    table.cells[0].width.0 = 42_000;
+    table.cells[0].paragraphs = cell;
+
+    let mut paragraphs = body;
+    paragraphs.push(anchor);
+    doc.sections[0].paragraphs = paragraphs;
+    doc
+}
+
+/// The three marker paragraphs of `marker_document`, with the case names used in failures.
+fn marker_paragraphs(doc: &Document) -> [(&'static str, &Paragraph); 3] {
+    let paragraphs = &doc.sections[0].paragraphs;
+    let cell = paragraphs
+        .last()
+        .and_then(|anchor| {
+            anchor.controls.iter().find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+        })
+        .expect("the markdown table control")
+        .cells[0]
+        .paragraphs
+        .as_slice();
+    [
+        ("numbered body", &paragraphs[1]),
+        ("bulleted body", &paragraphs[2]),
+        ("numbered cell", &cell[1]),
+    ]
+}
+
+fn check_markers(display: &DisplayList, path: &str) {
+    let edge = glyph(display, "a").0;
+    let cell_edge = glyph(display, "N").0;
+    let mut wrong: Vec<String> = Vec::new();
+    let mut check_gap = |case: &str, from: &str, after: &str, edge: f32, what: &str| {
+        // The marker is painted left of the line, so a paragraph that keeps the marker starts
+        // its text past the 40 pt margin. Without that advance this case would pin no marker.
+        let start = glyph(display, from).0 - edge;
+        if start <= 40.0 + TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: its first run sits {start:.2} pt past the {what} edge, so the paragraph \
+                 carries no marker advance and pins nothing"
+            ));
+        }
+        let gap = glyph(display, after).0 - glyph(display, from).0;
+        if (gap - 200.0).abs() > TOLERANCE_PT {
+            wrong.push(format!(
+                "{case}: the pen after the tab is {gap:.2} pt from its line's first run, expected \
+                 the stop's own 200.0 from the line start"
+            ));
+        }
+    };
+    check_gap("numbered body", "u", "v", edge, "column");
+    check_gap("bulleted body", "w", "x", edge, "column");
+    check_gap("numbered cell", "c", "d", cell_edge, "cell content");
+
+    assert!(wrong.is_empty(), "{path}: {wrong:#?}\n{}", dump(display));
+}
+
+#[test]
+fn a_marker_paragraph_keeps_the_line_start_origin_without_a_line_cache() {
+    let doc = marker_document(true);
+    let mut fonts = FontStore::new();
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    check_markers(&display, "no line cache");
+}
+
+#[test]
+fn a_marker_paragraph_keeps_the_line_start_origin_with_a_synthesized_line_cache() {
+    let mut doc = marker_document(true);
+    let mut plain = marker_document(false);
+    let mut fonts = FontStore::new();
+    synthesize_linesegs(&mut doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    synthesize_linesegs(&mut plain, &mut fonts, &mut RenderIssueAccumulator::new());
+    let display = layout_document(&doc, &mut fonts, &mut RenderIssueAccumulator::new());
+    check_markers(&display, "synthesized line cache");
+    for ((case, para), (_, origin)) in marker_paragraphs(&doc)
+        .into_iter()
+        .zip(marker_paragraphs(&plain))
+    {
+        let gap = tab_gap(para);
+        let expected = tab_gap(origin);
+        assert_eq!(
+            gap, expected,
+            "the {case} caches {gap} HWPUNIT from its line start, the same paragraph with no \
+             marker and no left margin caches {expected}: a marker paragraph keeps the line-start \
+             origin in synthesis too"
+        );
+    }
+}
