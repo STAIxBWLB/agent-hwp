@@ -180,17 +180,14 @@ fn parse_tab_stops(raw: &[u8]) -> Vec<TabStop> {
 /// Current position `rel` (pt, relative to line start) -> next tab position, plus the stop
 /// landed on when it was an explicit one (`None` when the default grid interval was used).
 ///
-/// Explicit stops win: the first stop strictly greater than `rel` (with the existing epsilon) is
-/// selected, so a tab landing exactly on a stop advances past it rather than standing still.
+/// Explicit stops win: the nearest stop strictly greater than `rel` (with the existing epsilon)
+/// is selected, so a tab landing exactly on a stop advances past it rather than standing still.
 ///
 /// `inset` is how far the line start sits from the column's left edge (the paragraph's left
-/// margin plus that line's indent). A left stop is measured from that edge (#898), so this
-/// function shifts it to the line's own coordinates; the default grid stays on the line start,
-/// its origin before #898.
-///
-/// Only a left stop was measured: a right, centre or decimal stop reached with a non-zero
-/// `inset` is re-selected from the line start, which is its origin before #898. That keeps the
-/// other stop kinds on the base behaviour without every caller having to know the stop.
+/// margin plus that line's indent). Each stop is measured from its own origin: a left stop from
+/// that edge (#898), so this function shifts it to the line's own coordinates; a right, centre or
+/// decimal stop from the line start, which is its origin before #898. The default grid stays on
+/// the line start too, its origin before #898.
 ///
 /// A stop marked `auto` is skipped when `inset` is zero: the definition's automatic left tab
 /// applies only to the line that measures from the column edge (#898), so a line that starts on
@@ -202,19 +199,32 @@ pub(crate) fn next_tab_at_inset(
     inset: f32,
     default_interval: f32,
 ) -> (f32, Option<TabStop>) {
-    let next = tabs
-        .iter()
-        .find(|t| t.pos_pt - inset > rel + 0.01 && !(t.auto && inset == 0.0));
-    if let Some(&stop) = next {
-        if inset != 0.0 && stop.kind != 0 {
-            return next_tab_at_inset(tabs, rel, 0.0, default_interval);
+    let mut nearest: Option<(f32, &TabStop)> = None;
+    for stop in tabs {
+        if stop.auto && inset == 0.0 {
+            continue;
         }
-        (stop.pos_pt - inset, Some(stop))
-    } else {
-        (
+        let position = if stop.kind == 0 {
+            stop.pos_pt - inset
+        } else {
+            stop.pos_pt
+        };
+        if position <= rel + 0.01 {
+            continue;
+        }
+        // Strictly nearer only, so stops recorded at one position keep the declared one first:
+        // `tab_stops` stable-sorts by position and appends the synthesized `auto` stop last.
+        match nearest {
+            Some((nearest_position, _)) if nearest_position <= position => {}
+            _ => nearest = Some((position, stop)),
+        }
+    }
+    match nearest {
+        Some((position, &stop)) => (position, Some(stop)),
+        None => (
             (rel / default_interval).floor() * default_interval + default_interval,
             None,
-        )
+        ),
     }
 }
 
@@ -320,7 +330,7 @@ mod tests {
     }
 
     /// Only a left stop is measured from the column edge (#898); a right, centre or decimal stop
-    /// reached with an inset is re-selected from the line start, its origin before that issue.
+    /// keeps its position from the line start, its origin before that issue.
     #[test]
     fn non_left_stop_keeps_the_line_start_origin() {
         let left = TabStop {
