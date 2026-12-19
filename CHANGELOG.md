@@ -10,6 +10,33 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+## [2.8.0]
+
+**Compatibility**
+
+- `compose` writes a style's `margin_left_mm`, `margin_right_mm`, `spacing_before_pt` and
+  `spacing_after_pt` at the requested value; 2.7.0 wrote half of it. The same spec can now run onto
+  more pages, and a spec tuned against 2.7.0 output has to halve these four values to keep its look
+  ([#909](https://github.com/STAIxBWLB/agent-hwp/issues/909)).
+- HWPX `DOT` and `DASH` table borders are read and written the way Hangul draws them. Files that
+  2.7.0 or earlier composed keep their stored names, so their previews and conversions now show the
+  other style; compose them again from the spec to restore the intended one
+  ([#892](https://github.com/STAIxBWLB/agent-hwp/issues/892)).
+- `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
+  that ends in neither `.hwp` nor `.hwpx` is refused
+  ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Tables wider than the template column
+  are narrowed to it ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
+- `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
+  refuse such a table when one of its cells holds a formula
+  ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
+- A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
+  it, so its bytes differ from 2.7.0 output for paragraphs with tabs or indents
+  ([#902](https://github.com/STAIxBWLB/agent-hwp/issues/902),
+  [#910](https://github.com/STAIxBWLB/agent-hwp/issues/910)). Previews place HWP tab stops and
+  inline tables where Hangul does, so rendered pages compared with 2.7.0 differ
+  ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
+  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)).
+
 **Added**
 
 - DocumentSpec paragraphs and styles can keep lines together or stay with the next
