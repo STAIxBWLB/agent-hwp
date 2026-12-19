@@ -129,16 +129,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   changes Section0's five `PARA_TEXT` payloads and its preview image (6510 to 6562 bytes) while
   DocInfo, PrvText and the script streams stay identical, and the save-as changes only PrvImage
   (6497 to 6566 bytes). A tab whose segment width the layout reserves instead of drawing, a
-  plain page-number field after a right stop among them, now caches its gap from a pen and a stop
-  position that are both measured from the line start: the pen was taken from the column edge, so
-  that gap came out short by the distance between the two, and the same paragraph with and
-  without a left margin cached two different gaps. The one path that lays cached cell lines out
-  again - a cell paragraph whose stored line overflows and carries an inline equation, re-wrapped
-  before it is drawn - now frames its first line at the cell content's edge for a measured
+  plain page-number field after a right stop among them, caches its gap from the same origin as
+  the drawn line: the pen and the stop position are both measured from the line start, so a
+  paragraph with and without a left margin caches one gap. The one path that lays cached cell
+  lines out again - a cell paragraph whose stored line overflows and carries an inline equation,
+  re-wrapped before it is drawn - frames its first line at the cell content's edge for a measured
   paragraph too, the frame the draw of those lines uses, so the break it picks is the one that
-  draw takes. It read the line start before and reserved the paragraph's left margin twice: with a
-  40 pt margin and a 200 pt LEFT stop it put the stop 240 pt from the line start instead of
-  160 pt, and the line broke early. Other fonts and base sizes, and Windows, are
+  draw takes. Other fonts and base sizes, and Windows, are
   unmeasured.
 - An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
   band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified

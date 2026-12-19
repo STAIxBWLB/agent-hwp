@@ -304,6 +304,9 @@ paragraph is measured, through the one `column_edge_paragraph` decision the cach
 overflow measurement read, so the break it picks is the break the draw of those lines takes. It
 read the line start before, so a 200 pt LEFT stop under a 40 pt margin sat 240 pt from the line
 start instead of 160 pt and the line broke early.
+A forced break inside a stored line starts its next line on that line's own origin, so the width
+estimate the overflow decision reads (`items_width`) clears the inset at that break too: a tab
+after it is measured from the same start the draw uses.
 A base-versus-head sweep over
 `fixtures/{hwp5,hwpx,samples}`, same-format and cross-format, differs in two `hwpx` to `hwp5`
 conversions only: this probe's, where Section0 changes in five `PARA_TEXT` payloads - each tab
