@@ -184,9 +184,25 @@ took 1800, leaving a gap of 25664. A literal digit uses its glyph advance.
 
 The preview measures the displayed digits, so its alignment can differ.
 The one-em rule has no measurement for decorated or non-DIGIT numbers,
-non-default width or spacing, cells or Windows. Note markers, unsized
-inline equations and eligible inline tables use the renderer's placement
-as a fallback. The checks for those objects use synthetic documents.
+non-default width or spacing, cells or Windows.
+
+#### Inline tables and equations after an aligned tab (#902)
+
+The same build saved a [fourth probe](https://github.com/STAIxBWLB/agent-hwp/pull/907#issuecomment-7857981194)
+with inline objects in body paragraphs. For a table, add both horizontal
+outer margins to its object width, even when it ends the paragraph. At
+a stop of 30000 HWPUNIT after a label of 1408, a 4252-wide table left a
+gap of 24340 for right and decimal tabs and 26466 for center. Margins of
+283 on each side reduced the right-tab gap to 23774. Following text adds
+its own advance. A decimal tab without a separator acts like a right tab.
+
+Hangul sizes an equation again on load and counts the resulting width
+plus the outer margins. It changed `a over b` from 3402 x 2268 to
+1025 x 2250 and `x^2` from 0 x 0 to 975 x 1163. The renderer uses its
+own equation metrics, so the cached gap can differ from Hangul's.
+Note markers and objects in headers, footers, cells, captions and text
+boxes follow renderer rules. The probe did not cover those cases,
+oversized tables, other equation fonts or base sizes, or Windows.
 
 **Lesson for layer A: why testing beat static analysis**
 

@@ -4156,6 +4156,10 @@ fn floating_table_margin_shift(table: &Table, top_level: bool, para_left_pt: f32
 /// HWP5: object-common attr bit 0 and
 /// the left outer margin @24 (HWP 5.0 §4.3.9 table 69).
 fn inline_table_left_margin(table: &Table) -> Option<f32> {
+    inline_table_left_margin_hu(table).map(|left| f32::from(left) / 100.0)
+}
+
+fn inline_table_left_margin_hu(table: &Table) -> Option<u16> {
     let left = if let Some(p) = &table.placement {
         if !p.treat_as_char {
             return None;
@@ -4169,7 +4173,42 @@ fn inline_table_left_margin(table: &Table) -> Option<f32> {
         }
         u16::from_le_bytes(d.get(24..26)?.try_into().ok()?)
     };
-    Some(f32::from(left) / 100.0)
+    Some(left)
+}
+
+fn inline_table_right_margin_hu(table: &Table) -> Option<u16> {
+    if let Some(p) = &table.placement {
+        Some(p.out_margins[1])
+    } else {
+        Some(u16::from_le_bytes(
+            table.common_data.get(26..28)?.try_into().ok()?,
+        ))
+    }
+}
+
+/// A body table can end a tab segment without text on both sides, outside
+/// the renderer's mixed-line path. Hangul counts its object box and both
+/// horizontal outer margins (#902, probe 4). The HWP5 common header holds
+/// the width at byte 12 (§4.3.9 table 69). For an unsized authored table
+/// use the renderer's grid width.
+pub(crate) fn inline_table_advance_hu(table: &Table) -> Option<u32> {
+    let left = inline_table_left_margin_hu(table)?;
+    let right = inline_table_right_margin_hu(table)?;
+    let width = if let Some(p) = &table.placement {
+        p.width
+    } else {
+        i32::from_le_bytes(table.common_data.get(12..16)?.try_into().ok()?)
+    };
+    let width = if width > 0 {
+        width as u32
+    } else {
+        (table_true_width(table) * 100.0).round() as u32
+    };
+    (width > 0).then(|| {
+        width
+            .saturating_add(u32::from(left))
+            .saturating_add(u32::from(right))
+    })
 }
 
 /// B18 (#674): the measured mixed paragraph has one inline table between text runs.
@@ -4249,11 +4288,7 @@ fn inline_table_in_text<'a>(
         return None;
     }
     let left = inline_table_left_margin(table)?;
-    let right = if let Some(placement) = &table.placement {
-        placement.out_margins[1]
-    } else {
-        u16::from_le_bytes(table.common_data.get(26..28)?.try_into().ok()?)
-    };
+    let right = inline_table_right_margin_hu(table)?;
     let (height, top, bottom) = crate::lineseg::inline_table_object_extent(table)?;
     if height <= 0 {
         return None;
@@ -10388,23 +10423,23 @@ pub(crate) fn tab_advance(
     cached_tab_advance(tabs, rel, following, 0, 0)
 }
 
-/// Plain DIGIT page numbers are absent from cache shaping. Account for
-/// their measured field widths only in native body/header/footer caches.
+/// Native cache shaping omits plain page numbers and inline tables.
+/// Include their advances in the contexts measured for #902.
 pub(crate) fn cached_tab_advance(
     tabs: &[TabStop],
     rel: f32,
     following: &[InlineItem],
-    page_em_hu: u32,
+    extra_hu: u32,
     trailing_spaces: usize,
 ) -> (f32, Option<TabStop>) {
     let (position, stop) = crate::tab::next_tab_at(tabs, rel, TAB_INTERVAL_PT);
     let Some(stop) = stop else {
         return (position, None);
     };
-    let decimal = (stop.kind == 3 && page_em_hu == 0)
+    let decimal = (stop.kind == 3 && extra_hu == 0)
         .then(|| first_run_decimal_offset(following))
         .flatten();
-    let mut width = tab_segment_width(following) + page_em_hu as f32 / 100.0;
+    let mut width = tab_segment_width(following) + extra_hu as f32 / 100.0;
     if trailing_spaces > 0 {
         width -= trailing_space_width(following, trailing_spaces);
     }

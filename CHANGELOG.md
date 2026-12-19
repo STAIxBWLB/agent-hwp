@@ -73,6 +73,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   In the body, header and footer, a plain automatic page number after an
   aligned tab takes one em in the saved file, even on three-digit pages.
   The preview uses the displayed digits and can place the number differently.
+  Tabs before inline tables in the body include both outer margins.
+  Gaps before equations can differ because Hangul resizes them on open.
   HWPX imports retain the saved tab values when the layout is kept.
   If the document's fonts are missing when you create a `.hwp` file, text after
   a tab may appear a few millimetres off the stop until Hangul lays out the

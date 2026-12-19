@@ -1370,22 +1370,20 @@ enum CacheArea {
     Nested,
 }
 
-/// For a plain DIGIT page number, Hangul reserves one em in the
-/// aligned segment, regardless of the visible digits (#902). No glyphs
-/// or source offsets are synthesized for the eight-WCHAR control.
+/// Width omitted by cache shaping but present in the native tab segment
+/// (#902). No glyphs or offsets are synthesized for these controls.
 #[derive(Clone, Copy, Default)]
-struct PageField {
-    em_hu: u32,
+struct TabSegment {
+    extra_hu: u32,
     trailing_spaces: usize,
 }
 
-/// Track real trailing spaces separately from a space immediately before
-/// a page number. Plain cache shaping omits the number and can join its
-/// surrounding text into one run. Unmeasured controls still use placement.
-fn page_fields(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<PageField>, bool) {
-    const ATNO: [u8; 4] = *b"atno";
+/// Track real trailing spaces separately from a space before a control.
+/// Plain cache shaping can join the surrounding text into one run.
+/// Unmeasured controls still use placement.
+fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<TabSegment>, bool) {
     let mut fields = Vec::new();
-    let mut current: Option<&mut PageField> = None;
+    let mut current: Option<&mut TabSegment> = None;
     let mut pos = 0u32;
     let mut needs_placement = false;
     for ch in &para.chars {
@@ -1394,7 +1392,7 @@ fn page_fields(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<PageFi
                 code: hwp_model::ctrl_char::TAB,
                 ..
             } => {
-                fields.push(PageField::default());
+                fields.push(TabSegment::default());
                 current = fields.last_mut();
             }
             HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK) => current = None,
@@ -1406,22 +1404,29 @@ fn page_fields(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<PageFi
                 }
             }
             HwpChar::ExtCtrl {
-                ctrl_id: ATNO,
-                ctrl_index: Some(i),
+                ctrl_id,
+                ctrl_index,
                 ..
             } => {
-                if !matches!(area, CacheArea::Nested)
-                    && let Some(field) = &mut current
-                    && let Some(em) = page_number_em(doc, para, *i as usize, pos)
-                {
-                    field.trailing_spaces = 0;
-                    field.em_hu = field.em_hu.saturating_add(em);
+                let width = match (current.is_some(), ctrl_id, ctrl_index) {
+                    (true, b"atno", Some(i)) if !matches!(area, CacheArea::Nested) => {
+                        page_number_em(doc, para, *i as usize, pos)
+                    }
+                    (true, b"tbl ", Some(i)) if matches!(area, CacheArea::Body(_)) => {
+                        match para.controls.get(*i as usize) {
+                            Some(Control::Table(t)) => crate::layout::inline_table_advance_hu(t),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let (Some(segment), Some(width)) = (&mut current, width) {
+                    segment.trailing_spaces = 0;
+                    segment.extra_hu = segment.extra_hu.saturating_add(width);
                 } else {
-                    needs_placement = true;
+                    needs_placement |=
+                        matches!(ctrl_id, b"atno" | b"eqed" | b"tbl " | b"fn  " | b"en  ");
                 }
-            }
-            HwpChar::ExtCtrl { ctrl_id, .. } => {
-                needs_placement |= matches!(ctrl_id, b"eqed" | b"tbl " | b"fn  " | b"en  ");
             }
             HwpChar::Text(_) | HwpChar::CharCtrl(_) => {
                 if let Some(field) = &mut current {
@@ -1435,6 +1440,8 @@ fn page_fields(doc: &Document, para: &Paragraph, area: CacheArea) -> (Vec<PageFi
     (fields, needs_placement)
 }
 
+/// Reserve one em of the page control's own character shape regardless of
+/// which digits are displayed (plain DIGIT, body/header/footer only).
 fn page_number_em(doc: &Document, para: &Paragraph, index: usize, pos: u32) -> Option<u32> {
     let Control::Generic(control) = para.controls.get(index)? else {
         return None;
@@ -1478,7 +1485,7 @@ fn synthesize_paragraph(
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
     let (fields, needs_placement) = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
-        page_fields(doc, para, area)
+        tab_segments(doc, para, area)
     } else {
         (Vec::new(), false)
     };
@@ -1534,7 +1541,7 @@ pub(crate) struct TabPlacements {
 
 #[derive(Default)]
 struct CapturedParagraph {
-    fields: Vec<PageField>,
+    fields: Vec<TabSegment>,
     lines: std::collections::BTreeMap<u32, Vec<HwpChar>>,
 }
 
@@ -1589,7 +1596,7 @@ impl TabPlacements {
                     ) {
                         let field = fields.next();
                         if let Some(tab) = placed.as_mut().and_then(Iterator::next)
-                            && field.is_none_or(|f| f.em_hu == 0)
+                            && field.is_none_or(|f| f.extra_hu == 0)
                         {
                             *ch = tab;
                         }
@@ -1669,7 +1676,7 @@ fn compute_linesegs_from_items(
     body_height: Option<i32>,
     v_pos: &mut i32,
     items: &[InlineItem],
-    fields: &[PageField],
+    fields: &[TabSegment],
 ) -> (Vec<LineSeg>, Vec<HwpChar>) {
     // Preserve the measured height/baseline formula and the paragraph's line spacing.
     let metrics = paragraph_metrics(doc, para);
@@ -1755,7 +1762,7 @@ fn synthesized_line_starts(
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
     wrap_hangul_words: bool,
-    fields: &[PageField],
+    fields: &[TabSegment],
 ) -> (Vec<u32>, Vec<HwpChar>) {
     let mut controls = Vec::new();
     let word_widths = wrap_hangul_words.then(|| crate::shape::hangul_word_widths(items));
@@ -1801,13 +1808,13 @@ fn synthesized_line_starts(
                     tabs,
                     acc,
                     &items[item_index + 1..],
-                    field.em_hu,
+                    field.extra_hu,
                     field.trailing_spaces,
                 );
                 controls.push(tab_control(target - acc, stop));
-                // The text runs omit the page fields. Include them once so
+                // The runs omit these controls. Include them once so
                 // a later tab starts from the end of the whole segment.
-                acc = target + field.em_hu as f32 / 100.0;
+                acc = target + field.extra_hu as f32 / 100.0;
                 content = true;
                 previous_no_break = false;
             }
