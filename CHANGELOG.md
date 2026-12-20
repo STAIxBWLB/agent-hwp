@@ -14,16 +14,25 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
-  anonymize`) now refuse an input holding a table with a row in which no cell starts, which Hancom
-  cannot open, instead of writing it (#904). An `edit` JSON IR input is checked too. The refusal
-  names the tables and the repair: `ahwp convert`, or the `.hwp` route when a formula field makes
-  convert refuse. It comes before any address is resolved or any report is written, except the
-  edit-report-v1 refusal record that `edit --report` and MCP `hwp_edit`'s `report` ask for; a report
-  path naming the input, output or ops file is refused before the edit runs. `.hwp` output is
-  unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the repair.
-  An in-place edit of a protected document still gets its protection refusal first, and form
-  bindings keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
-  `hwp_validate` and `hwp_convert` can reach it.
+  anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing
+  it (#904): a table with a row in which no cell starts, which Hancom cannot open, whose cells all
+  start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
+  stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
+  it. An `edit` JSON IR input is checked too. The refusal names the tables and the repair: `ahwp
+  convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before any
+  address is resolved or any report is written, except the edit-report-v1 refusal record that
+  `edit --report` and MCP `hwp_edit`'s `report` ask for; a report path naming the input, output or
+  ops file, in any spelling of the same file, is refused before the edit runs. `.hwp` output is
+  unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the
+  repair. An in-place edit of a protected document still gets its protection refusal first, and
+  form bindings keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an
+  upload, so `hwp_validate` and `hwp_convert` can reach it.
+- `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
+  text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
+  paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
+  overflowing its row and the text after it starts below the picture. The rule covers a lone
+  treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
+  paragraphs and other shapes keep their previous line caches.
 
 ## [2.8.0]
 

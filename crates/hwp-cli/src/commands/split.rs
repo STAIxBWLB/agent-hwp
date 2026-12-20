@@ -434,6 +434,17 @@ pub(crate) fn execute(
     )
     .map_err(|error| crate::commands::output::with_password_hint(error, input))
     .map_err(|error| {
+        // With a formula table the repair goes through an `.hwp` copy, so name the document the
+        // anchor, hash and layout steps below apply to: that copy converted back to repaired.hwpx.
+        let formula = error
+            .downcast_ref::<crate::commands::output::CoveredRowRefusal>()
+            .is_some_and(|refusal| refusal.0.contains(hwpx::write::covered_rows::FORMULA_ROUTE));
+        let repaired = if formula {
+            "한글에서 고쳐 저장한 .hwp 사본을 `ahwp convert <사본>.hwp -o repaired.hwpx`로 변환하면 \
+             repaired.hwpx가 최종 문서입니다. "
+        } else {
+            ""
+        };
         if let Some(request) = range {
             // A typed range selects by anchors in the source; `convert` renumbers rows, so the
             // anchors and the source hash both belong to the repaired file.
@@ -445,7 +456,7 @@ pub(crate) fn execute(
             return crate::commands::output::with_covered_row_hint(
                 error,
                 &format!(
-                    "범위 분할은 repaired.hwpx에서 `--from`/`--to` 앵커를 다시 고르세요.{hash}"
+                    "{repaired}범위 분할은 repaired.hwpx에서 `--from`/`--to` 앵커를 다시 고르세요.{hash}"
                 ),
             );
         }
@@ -455,8 +466,10 @@ pub(crate) fn execute(
         // Page modes read the saved line layout, which `convert` does not write by default.
         crate::commands::output::with_covered_row_hint(
             error,
-            "쪽 단위 분할은 저장된 줄 배치가 필요한데 `ahwp convert`는 기본으로 줄 배치를 쓰지 않습니다. \
-             repaired.hwpx를 한글에서 열어 저장한 뒤, 쪽 범위를 다시 확인하고 분할하세요",
+            &format!(
+                "{repaired}쪽 단위 분할은 저장된 줄 배치가 필요한데 `ahwp convert`는 기본으로 줄 배치를 쓰지 \
+                 않습니다. repaired.hwpx를 한글에서 열어 저장한 뒤, 쪽 범위를 다시 확인하고 분할하세요"
+            ),
         )
     })?;
 

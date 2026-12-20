@@ -297,10 +297,14 @@ pub fn execute_values(
     hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
     let mut report_warnings = Vec::new();
     // #904: the patch reads a private snapshot, and the guard checks that same snapshot, so the
-    // input cannot change between the check and the bytes patched.
+    // input cannot change between the check and the bytes patched. The snapshot takes regular
+    // files only, so a symlinked template written to another destination is snapshotted from its
+    // target, as the patcher's own open followed the link before (an in-place write keeps the
+    // strict check).
+    let snapshot_input = symlink_target_for_distinct_output(input, output);
     let (_, counts) = crate::commands::output::write_with_private_input_snapshot(
         output,
-        input,
+        &snapshot_input,
         hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
         crate::commands::output::SnapshotOutputMode::Publish,
         |snapshot, staged, _| {
@@ -460,6 +464,24 @@ fn publish_unchanged(
         |staged, _| ensure_valid_document(staged),
     )?;
     Ok(hwp_model::WriteReport::new())
+}
+
+/// #904: the file a symlinked `input` points to, when `output` is another file; otherwise `input`
+/// unchanged (a regular file, an unresolvable link, or an in-place write through the link).
+fn symlink_target_for_distinct_output(input: &Path, output: &Path) -> PathBuf {
+    let is_link = std::fs::symlink_metadata(input).is_ok_and(|meta| meta.file_type().is_symlink());
+    if !is_link {
+        return input.to_path_buf();
+    }
+    let Ok(target) = std::fs::canonicalize(input) else {
+        return input.to_path_buf();
+    };
+    let normalize = crate::commands::convert::normalize_for_alias_compare;
+    let destination = normalize(output);
+    if destination == normalize(input) || destination == normalize(&target) {
+        return input.to_path_buf();
+    }
+    target
 }
 
 /// Data-driven table filling. `data` has this shape:

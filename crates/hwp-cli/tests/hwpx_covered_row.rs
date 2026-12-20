@@ -2188,3 +2188,88 @@ fn fill_forms_refuses_a_covered_row_input() {
         "the existing destination is untouched"
     );
 }
+
+/// With a formula table the repair goes through an `.hwp` copy, so the split retry hints name
+/// the document their anchor, hash and layout steps apply to: that copy converted to
+/// repaired.hwpx.
+#[test]
+fn split_formula_refusal_names_the_repaired_document() {
+    let scratch_dir = scratch("guard-split-formula");
+    let dir: &Path = &scratch_dir;
+    let src = gap_formula(dir);
+    let run = |extra: &[&str]| {
+        let result = ahwp()
+            .arg("split")
+            .arg(&src)
+            .arg("--out-dir")
+            .arg(dir.join("parts"))
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        String::from_utf8_lossy(&result.stderr).into_owned()
+    };
+    for (what, stderr) in [
+        ("--pages", run(&["--pages", "1"])),
+        ("range", run(&["--from", "at:0.0"])),
+    ] {
+        assert!(
+            stderr.contains("-o repaired.hwpx") && stderr.contains("repaired.hwpx가 최종 문서"),
+            "split {what} names how repaired.hwpx is made on the formula route: {stderr}"
+        );
+    }
+}
+
+/// An out-of-place placeholder fill reads a symlinked template, as before the snapshot binding.
+#[cfg(unix)]
+#[test]
+fn placeholder_fill_reads_a_symlinked_template() {
+    let scratch_dir = scratch("fill-symlink-template");
+    let dir: &Path = &scratch_dir;
+    let template = new_from(dir, "# Title\n\nHello {{name}}\n", "template.hwpx");
+    let link = dir.join("link.hwpx");
+    std::os::unix::fs::symlink(&template, &link).unwrap();
+    let out = dir.join("filled.hwpx");
+    let result = ahwp()
+        .arg("fill")
+        .arg(&link)
+        .args(["--set", "name=Kim", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "a symlinked template fills: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(out.exists(), "the filled document is published");
+}
+
+/// A report path that names the output in another spelling (case only, or a Unicode-equivalent
+/// name) is refused before the edit publishes, on any volume.
+#[test]
+fn report_spelling_of_the_output_is_refused_before_publishing() {
+    let scratch_dir = scratch("guard-report-spelling");
+    let dir: &Path = &scratch_dir;
+    let doc = new_from(dir, "# Title\n\nbody\n", "doc.hwpx");
+    for (output, report) in [
+        ("out.hwpx", "OUT.hwpx"),
+        ("caf\u{e9}.hwpx", "cafe\u{301}.hwpx"),
+    ] {
+        let out = dir.join(output);
+        let result = ahwp()
+            .arg("edit")
+            .arg(&doc)
+            .arg("-o")
+            .arg(&out)
+            .args(["--set-meta", "title=probe", "--report"])
+            .arg(dir.join(report))
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && !out.exists(),
+            "{report} for {output}: refused before publishing: {stderr}"
+        );
+    }
+}

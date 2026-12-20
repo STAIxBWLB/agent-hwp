@@ -1547,7 +1547,39 @@ fn reject_edit_report_aliases(plan: &EditPlan, input: &Path, output: &Path) -> a
     };
     let mut inputs = vec![input.to_path_buf()];
     inputs.extend(plan.ops_input.iter().cloned());
+    // Paths that do not exist yet are compared by string, so two spellings of one file (a case-only
+    // difference on a case-insensitive volume, Unicode-equivalent names) pass that check. Refuse
+    // conservatively when the existing parents are the same directory and the names match after
+    // NFC normalization and case folding, whatever the volume.
+    for other in inputs
+        .iter()
+        .map(std::path::PathBuf::as_path)
+        .chain([output])
+    {
+        if same_name_in_same_directory(path, other) {
+            anyhow::bail!(
+                "--report 경로가 입력/출력과 같을 수 없습니다: {}",
+                path.display()
+            );
+        }
+    }
     crate::commands::merge::reject_report_aliases("--report", path, &inputs, output)
+}
+
+/// #904: whether `a` and `b` name the same entry of the same existing directory once their names
+/// are NFC-normalized and case-folded. A parent that does not exist yet compares false.
+fn same_name_in_same_directory(a: &Path, b: &Path) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let key = |path: &Path| -> Option<(std::path::PathBuf, String)> {
+        let name = path.file_name()?.to_string_lossy();
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let parent = std::fs::canonicalize(parent).ok()?;
+        Some((parent, name.nfc().collect::<String>().to_lowercase()))
+    };
+    matches!((key(a), key(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// #904: a covered-row refusal for a plan that splits a cell also says why the split has to be

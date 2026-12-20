@@ -34,6 +34,8 @@ libc = "0.2"
 resvg = { version = "=0.50.0", default-features = false }
 regex = "1.11"
 zip = "9"
+# NFC comparison of report paths (#904); already in the lockfile through biblatex.
+unicode-normalization = "=0.1.26"
 # Checksum verification for self-update (hwp update) release archives — already
 # pulled in via zip, so the dependency graph does not grow.
 sha2 = "0.11"

@@ -66,7 +66,7 @@ cargo install --path crates/hwp-cli
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/STAIxBWLB/agent-hwp/main/scripts/install.sh \
-  | sh -s -- --dir /usr/local/bin --tag v2.7.0
+  | sh -s -- --dir /usr/local/bin --tag v2.8.0
 ```
 
 **폰트는 동봉하지 않는다.** 텍스트 추출과 변환은 폰트 없이 동작하고, 렌더와 PDF 출력에는
