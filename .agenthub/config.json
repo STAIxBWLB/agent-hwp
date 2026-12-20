@@ -63,7 +63,7 @@
   },
   "pi": {
     "enabled": true,
-    "auto_start": true,
+    "auto_start": false,
     "backend": "auto",
     "dgx_coding": "coding",
     "dgx_fast": "fast",
