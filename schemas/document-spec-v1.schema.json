@@ -75,11 +75,30 @@
         "spacing_before_pt": { "$ref": "#/$defs/nonNegativeDimension" },
         "spacing_after_pt": { "$ref": "#/$defs/nonNegativeDimension" },
         "line_height_percent": { "type": "integer", "minimum": 50, "maximum": 1000 },
-        "keep_with_next": { "type": "boolean" }
+        "keep_with_next": { "type": "boolean" },
+        "keep_lines": { "type": "boolean" },
+        "char_width_percent": { "type": "integer", "minimum": 50, "maximum": 200 },
+        "letter_spacing_percent": { "type": "integer", "minimum": -50, "maximum": 50 },
+        "indent_first_line_mm": { "type": "number", "minimum": -1000, "maximum": 1000 },
+        "tab_stops": {
+          "type": "array",
+          "maxItems": 65535,
+          "items": { "$ref": "#/$defs/tabStop" }
+        }
       }
     },
     "alignment": {
       "enum": ["justify", "left", "right", "center", "distribute"]
+    },
+    "tabStop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position_mm"],
+      "properties": {
+        "position_mm": { "type": "number", "minimum": 0.01, "maximum": 1000 },
+        "align": { "enum": ["left", "center", "right", "decimal"] },
+        "leader": { "enum": ["none", "dot", "dash", "solid"] }
+      }
     },
     "list": {
       "type": "object",
@@ -180,6 +199,7 @@
           }
         },
         "keep_with_next": { "type": "boolean" },
+        "keep_lines": { "type": "boolean" },
         "runs": {
           "type": "array",
           "minItems": 1,
@@ -216,7 +236,9 @@
         "underline": { "type": "boolean" },
         "strike": { "type": "boolean" },
         "color": { "$ref": "#/$defs/color" },
-        "background": { "$ref": "#/$defs/color" }
+        "background": { "$ref": "#/$defs/color" },
+        "char_width_percent": { "type": "integer", "minimum": 50, "maximum": 200 },
+        "letter_spacing_percent": { "type": "integer", "minimum": -50, "maximum": 50 }
       }
     },
     "fieldRun": {
@@ -299,6 +321,8 @@
       "required": ["type", "columns", "rows"],
       "properties": {
         "type": { "const": "table" },
+        "placement": { "enum": ["inline", "floating"], "description": "Overrides the document default. Omitted without a default means inline." },
+        "keep_with_next": { "type": "boolean", "description": "Keep this inline table with the next paragraph." },
         "cell_defaults": { "$ref": "#/$defs/cellDefaults" },
         "align": { "enum": ["left", "center", "right"] },
         "outer_margin_mm": { "$ref": "#/$defs/tableMargins" },
@@ -330,6 +354,7 @@
               "header": { "type": "boolean" },
               "cells": {
                 "type": "array",
+                "minItems": 1,
                 "items": {
                   "type": "object",
                   "additionalProperties": false,

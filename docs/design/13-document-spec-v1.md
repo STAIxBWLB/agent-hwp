@@ -145,7 +145,7 @@ actual fallback must be listed in `visual_fallback_used`. v1 has no request that
 falls back, so opting in does not convert an unsupported native feature into success.
 
 The v1 native intersection deliberately fails closed for distinct first-page headers/footers,
-non-decimal page numbers, unequal page-number side characters, `keep_with_next`, and non-empty
+non-decimal page numbers, unequal page-number side characters, and non-empty
 image `alt`. The last item remains in the schema for forward compatibility but is never silently
 dropped; support requires a future Picture description model implemented by both writers.
 
@@ -159,6 +159,12 @@ publishing. Every violation is returned as a typed validation issue.
 
 ## Compatibility
 
-The optional table fields in #878 are an explicit exception to the version rule. Other additions
-that v1 readers would reject require a new explicit schema version. Existing v1 meanings never change. Future versions are separate Rust variants and
-schema files; they do not reuse `"1.0"` with permissive parsing.
+DocumentSpec 1.0 permits optional table formatting (#878), typography (#882) and pagination
+(#884) fields under the existing version. Styles and text runs can set
+`char_width_percent` and `letter_spacing_percent`. Styles can also set `indent_first_line_mm` and
+`tab_stops`. Paragraphs and styles can set `keep_with_next` and `keep_lines`. An explicit
+`false` overrides an inherited `true`. A table can override `placement` and an inline table
+can set `keep_with_next` on its host paragraph. Older readers can reject these additions.
+
+Other additions that v1 readers would reject require a new explicit schema version. Existing v1
+meanings stay the same. Future versions use separate Rust variants and schema files.

@@ -314,7 +314,7 @@ settled in Phase 2 audit C7 and C8, 2026-07-18).
 | 6 | Inline | 8 | reserved | discarded |
 | 7 | Inline | 8 | reserved | discarded |
 | 8 | Inline | 8 | title mark | discarded |
-| 9 | Inline | 8 | tab | `\t` |
+| 9 | Inline | 8 | Tab. Between two 0x0009 WCHARs, u32 advance (HWPUNIT), u8 leader, u8 kind (TAB_DEF kind + 1), three 0x0020 WCHARs (#902) | `\t` |
 | 10 | Char | 1 | line break | `\n` |
 | 11 | Extended | 8 | drawing object/table (gso/tbl) | Table/Picture/Generic |
 | 12 | Extended | 8 | reserved | control dispatch |
