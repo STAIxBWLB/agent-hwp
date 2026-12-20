@@ -950,7 +950,10 @@ fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> 
 fn is_staged_hwpx(staged: &Path, destination: &Path) -> anyhow::Result<bool> {
     use std::io::Read;
     let mut head = Vec::with_capacity(128);
-    // A staged file that cannot be opened is reported by `sync_file`'s own metadata check.
+    // A staged path that is not a regular file is reported by `sync_file`'s own metadata check.
+    if !fs::symlink_metadata(staged).is_ok_and(|metadata| metadata.file_type().is_file()) {
+        return Ok(false);
+    }
     let Ok(file) = fs::File::open(staged) else {
         return Ok(false);
     };
