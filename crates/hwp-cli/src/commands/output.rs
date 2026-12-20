@@ -917,16 +917,19 @@ pub(crate) fn covered_row_input_message(tables: &[String], formula: bool) -> Str
 
 /// #877: the output guard, for a gap the operation itself creates (the input guard has already
 /// refused an input that held one). It reads the staged bytes after the writer and before any
-/// verifier or publication, lists only tables `covered_rows::projects` accepts, and passes when the
-/// staged package cannot be read (the verifier decides then, as on main). Tables inside captured
-/// XML the writer copies as is (`hp:container`) are not checked; `validate` reports them.
+/// verifier or publication, and lists only tables `covered_rows::projects` accepts. It keys on
+/// the format actually written ([`is_staged_hwpx`]), not the destination suffix, so an
+/// extensionless `.hwpx` write is checked too (#904). A staged HWPX package it cannot read is an
+/// error, never a clean scan. Tables inside captured XML the writer copies as is
+/// (`hp:container`) are not checked; `validate` reports them. `write_byte_copy` (MCP
+/// `hwp_put_file`) skips this guard by design.
 fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
-    if !is_hwpx_destination(destination) {
+    if !is_staged_hwpx(staged, destination)? {
         return Ok(());
     }
-    let Ok(read) = hwpx::read_structure(staged) else {
-        return Ok(());
-    };
+    let read = hwpx::read_structure(staged).map_err(|_| {
+        output_helper_error("표 행 검사", "임시 .hwpx 출력을 다시 읽을 수 없습니다")
+    })?;
     let tables = super::validate::covered_row_tables(&read.document);
     if tables.is_empty() {
         return Ok(());
@@ -938,6 +941,29 @@ fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> 
         tables.join("; ")
     ))
     .into())
+}
+
+/// Whether the staged bytes are an HWPX package: a ZIP whose first entry is the stored
+/// `mimetype` holding `application/hwp+zip`, which every HWPX writer emits first (OWPML package
+/// rule; `hwpx::write`), or any ZIP bound for a `.hwpx` destination (a package-preserving patch
+/// keeps its input's entry order).
+fn is_staged_hwpx(staged: &Path, destination: &Path) -> anyhow::Result<bool> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(128);
+    // A staged file that cannot be opened is reported by `sync_file`'s own metadata check.
+    let Ok(file) = fs::File::open(staged) else {
+        return Ok(false);
+    };
+    file.take(128)
+        .read_to_end(&mut head)
+        .map_err(|_| output_helper_error("표 행 검사", "임시 출력을 읽을 수 없습니다"))?;
+    const MIME: &[u8] = b"application/hwp+zip";
+    if !head.starts_with(b"PK\x03\x04") {
+        return Ok(false);
+    }
+    Ok(is_hwpx_destination(destination)
+        || (head.get(30..38) == Some(b"mimetype".as_slice())
+            && head.windows(MIME.len()).any(|window| window == MIME)))
 }
 
 /// Fixed helper diagnostics shared by all callers, including binding commands.
@@ -2991,6 +3017,73 @@ mod tests {
             assert_no_debris(&dir);
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// An `.hwpx` package holding the pre-#877 covered-row shape: a three-row table whose second
+    /// row no cell starts (the writer collapses it, so Section0 is rewritten afterwards).
+    fn covered_row_package(dir: &Path) -> PathBuf {
+        use std::io::{Read, Write};
+        let doc = hwp_convert::from_markdown(
+            "Body.\n\n<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr>\
+             <tr><td>c</td><td>d</td></tr></table>\n",
+        );
+        let fresh = dir.join("fresh.hwpx");
+        hwpx::write_document(&doc, &fresh).unwrap();
+        let gap = dir.join("gap-package");
+        let mut zin = zip::ZipArchive::new(fs::File::open(&fresh).unwrap()).unwrap();
+        let mut zout = zip::ZipWriter::new(fs::File::create(&gap).unwrap());
+        for i in 0..zin.len() {
+            let mut entry = zin.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            if name == "Contents/section0.xml" {
+                let xml = String::from_utf8(bytes).unwrap();
+                bytes = xml
+                    .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                    .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                    .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2)
+                    .into_bytes();
+            }
+            let options =
+                zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+            zout.start_file(name, options).unwrap();
+            zout.write_all(&bytes).unwrap();
+        }
+        zout.finish().unwrap();
+        gap
+    }
+
+    /// #904: the staged guard keys on the bytes written, so an HWPX package bound for an
+    /// extensionless destination is still checked.
+    #[test]
+    fn staged_guard_checks_an_hwpx_package_without_the_suffix() {
+        let dir = test_dir("staged-guard-noext");
+        let gap = covered_row_package(&dir);
+        let refused = refuse_covered_rows(&gap, &dir.join("review"));
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.downcast_ref::<CoveredRowRefusal>().is_some()),
+            "an extensionless HWPX write is checked: {refused:?}"
+        );
+        let other = dir.join("plain");
+        fs::write(&other, b"not a package").unwrap();
+        assert!(refuse_covered_rows(&other, &dir.join("review")).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #904: a staged HWPX package the guard cannot read is an error, not a clean scan.
+    #[test]
+    fn staged_guard_refuses_an_unreadable_hwpx_package() {
+        let dir = test_dir("staged-guard-unreadable");
+        let broken = dir.join("broken.hwpx");
+        let mut bytes = b"PK\x03\x04".to_vec();
+        bytes.extend_from_slice(&[0u8; 60]);
+        fs::write(&broken, &bytes).unwrap();
+        let result = refuse_covered_rows(&broken, &broken);
+        assert!(result.is_err(), "an unreadable staged .hwpx fails the scan");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn test_dir(name: &str) -> PathBuf {

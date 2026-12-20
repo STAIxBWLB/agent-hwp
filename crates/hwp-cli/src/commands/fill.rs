@@ -296,11 +296,16 @@ pub fn execute_values(
     crate::commands::output::refuse_covered_row_path(input, true)?;
     hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
     let mut report_warnings = Vec::new();
-    let counts = crate::commands::output::write_validated(
+    // #904: the patch reads a private snapshot, and the guard checks that same snapshot, so the
+    // input cannot change between the check and the bytes patched.
+    let (_, counts) = crate::commands::output::write_with_private_input_snapshot(
         output,
-        Some(input),
-        |staged| {
-            hwpx::patch::fill_placeholders(input, staged, values)
+        input,
+        hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
+        crate::commands::output::SnapshotOutputMode::Publish,
+        |snapshot, staged, _| {
+            crate::commands::output::refuse_covered_row_path(snapshot, true)?;
+            hwpx::patch::fill_placeholders(snapshot, staged, values)
                 .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))
         },
         |staged, counts| {

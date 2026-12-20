@@ -15,12 +15,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
   anonymize`) now refuse an input holding a table with a row in which no cell starts, which Hancom
-  cannot open, instead of writing it (#904). The refusal names the tables and the repair:
-  `ahwp convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before
-  any address is resolved or any report is written. `.hwp` output is unchanged. Encrypted inputs
-  that `split` and `merge` unlock get the password route for the repair. An in-place edit of a protected document still gets its
-  protection refusal first, and form bindings keep their 64 MiB input limit first. MCP
-  `hwp_put_file` still stores such an upload, so `hwp_validate` and `hwp_convert` can reach it.
+  cannot open, instead of writing it (#904). An `edit` JSON IR input is checked too. The refusal
+  names the tables and the repair: `ahwp convert`, or the `.hwp` route when a formula field makes
+  convert refuse. It comes before any address is resolved or any report is written, except the
+  edit-report-v1 refusal record that `edit --report` and MCP `hwp_edit`'s `report` ask for; a report
+  path naming the input, output or ops file is refused before the edit runs. `.hwp` output is
+  unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the repair.
+  An in-place edit of a protected document still gets its protection refusal first, and form
+  bindings keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
+  `hwp_validate` and `hwp_convert` can reach it.
 
 ## [2.8.0]
 

@@ -998,12 +998,15 @@ form, located by its owning body paragraph and a content-free cell or object pat
 convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
 source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
 including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
-`paper anonymize`) refuses an input that holds a table convert repairs, before it resolves any
-address or writes any report, with the table locations and the repair: `convert` (whose row
+`paper anonymize`) refuses an input that holds a table convert repairs (an `edit` JSON IR input
+included), before it resolves any address or writes any report, with the table locations and the repair: `convert` (whose row
 renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
 route when convert refuses the document for a formula field (#904). The check keys on the format
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
-refuses a gap the operation itself creates. Operation notes: `split --pages` adds the Hancom re-save
+refuses a gap the operation itself creates, keyed on the bytes written, and an unreadable staged
+package fails that check. One report is still written: `edit --report` and MCP `hwp_edit`'s
+`report` record the refusal as edit-report-v1, as for any refused edit, and a report path that
+names the input, output or ops file is refused before the edit runs. Operation notes: `split --pages` adds the Hancom re-save
 step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
 `--split-cell` points to a `.hwp` copy, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
 per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an

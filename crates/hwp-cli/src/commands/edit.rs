@@ -1515,9 +1515,7 @@ pub(crate) fn emit_edit_report(
 ) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
-        let mut inputs = vec![input.to_path_buf()];
-        inputs.extend(plan.ops_input.iter().cloned());
-        crate::commands::merge::reject_report_aliases("--report", path, &inputs, output)?;
+        reject_edit_report_aliases(plan, input, output)?;
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
             path,
@@ -1540,6 +1538,42 @@ pub(crate) fn emit_edit_report(
     Ok(())
 }
 
+/// #904: refuses a `--report` path that aliases the input, the output or the ops file
+/// (`merge::reject_report_aliases`). `execute_with_policy` calls it before the edit runs, and
+/// [`emit_edit_report`] again for refusals raised before a plan existed.
+fn reject_edit_report_aliases(plan: &EditPlan, input: &Path, output: &Path) -> anyhow::Result<()> {
+    let Some(path) = &plan.report else {
+        return Ok(());
+    };
+    let mut inputs = vec![input.to_path_buf()];
+    inputs.extend(plan.ops_input.iter().cloned());
+    crate::commands::merge::reject_report_aliases("--report", path, &inputs, output)
+}
+
+/// #904: a covered-row refusal for a plan that splits a cell also says why the split has to be
+/// done on an `.hwp` copy: dropping the covered row shortens the spans that crossed it.
+fn with_split_cell_hint(plan: &EditPlan, error: anyhow::Error) -> anyhow::Error {
+    let splits = plan
+        .operations
+        .iter()
+        .any(|op| matches!(op, EditOperation::SplitCell(_)))
+        || plan
+            .typed_operations
+            .iter()
+            .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
+    if !splits {
+        return error;
+    }
+    // Dropping the covered row also shortens the spans that crossed it, so a cell merged only
+    // across that row is no longer merged and has nothing to split.
+    crate::commands::output::with_covered_row_hint(
+        error,
+        "변환은 빈 행을 가로지른 병합도 줄이므로, 그 행에만 걸친 병합 셀은 변환 뒤 나눌 셀이 없습니다. \
+         원래의 셀 나누기가 필요하면 변환 전에 .hwp 사본에서 나누세요 \
+         (`ahwp edit <입력> -o split.hwp --split-cell ...`, .hwp는 그 행을 유지합니다)",
+    )
+}
+
 const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출력을 게시하지 않습니다 \
      (--replace/--set-cell/--set-field/--set-meta 등 요청 확인)";
 
@@ -1554,6 +1588,11 @@ fn execute_with_policy(
     policy: Option<&OutputPolicy>,
 ) -> anyhow::Result<EditReport> {
     let legacy_notices = policy.is_none();
+
+    // #904: a `--report` that aliases the input, the output or the ops file is refused before
+    // anything is read or published, so a valid edit cannot commit and then fail on its report
+    // (CLI and MCP `hwp_edit` both come through here).
+    reject_edit_report_aliases(plan, input, output)?;
 
     // Legacy inputs (HWPML, HWP 3.x) are read-only whatever the output format: refuse before any
     // path (form bindings, the HWPX fast path, JSON/Markdown output) can publish an edit.
@@ -1579,28 +1618,7 @@ fn execute_with_policy(
         crate::commands::output::refuse_in_place_protection(input, output)?;
     }
     crate::commands::output::refuse_covered_row_path(input, writes_hwpx && !binds)
-    .map_err(|error| {
-        let splits = plan
-            .operations
-            .iter()
-            .any(|op| matches!(op, EditOperation::SplitCell(_)))
-            || plan
-                .typed_operations
-                .iter()
-                .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
-        if splits {
-            // Dropping the covered row also shortens the spans that crossed it, so a cell
-            // merged only across that row is no longer merged and has nothing to split.
-            crate::commands::output::with_covered_row_hint(
-                error,
-                "변환은 빈 행을 가로지른 병합도 줄이므로, 그 행에만 걸친 병합 셀은 변환 뒤 나눌 셀이 없습니다. \
-                 원래의 셀 나누기가 필요하면 변환 전에 .hwp 사본에서 나누세요 \
-                 (`ahwp edit <입력> -o split.hwp --split-cell ...`, .hwp는 그 행을 유지합니다)",
-            )
-        } else {
-            error
-        }
-    })?;
+        .map_err(|error| with_split_cell_hint(plan, error))?;
     if plan
         .typed_operations
         .iter()
@@ -1686,6 +1704,14 @@ fn execute_with_policy(
     }
 
     let mut doc = load_document(input)?;
+    // #904: a JSON IR input is not a package `refuse_covered_row_path` reads, so the loaded
+    // document is checked here, before label lookup and address resolution.
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        output_format == OutputFormat::Hwpx,
+        None,
+    )
+    .map_err(|error| with_split_cell_hint(plan, error))?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.

@@ -1801,12 +1801,14 @@ fn in_place_edit_of_a_signed_input_keeps_its_protection_verdict() {
         &[],
     );
     let before = std::fs::read(&signed).unwrap();
+    let report = dir.join("signed-report.json");
     let result = ahwp()
         .arg("edit")
         .arg(&signed)
         .arg("-o")
         .arg(&signed)
-        .args(["--set-meta", "title=probe"])
+        .args(["--set-meta", "title=probe", "--report"])
+        .arg(&report)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -1820,6 +1822,17 @@ fn in_place_edit_of_a_signed_input_keeps_its_protection_verdict() {
         std::fs::read(&signed).unwrap(),
         before,
         "the input is unchanged"
+    );
+    // The edit report carries the same typed protection refusal and its signed reason.
+    let value: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    let refusal = &value["refusal"];
+    assert_eq!(
+        refusal["code"], "HWP_DOCUMENT_NOT_WRITABLE",
+        "the report's refusal is the protection verdict: {value}"
+    );
+    assert!(
+        refusal.to_string().contains("signed"),
+        "the report names the signed reason: {value}"
     );
 }
 
@@ -2072,4 +2085,106 @@ fn refused_edit_report_cannot_replace_the_input() {
         "the input keeps its bytes: {stderr}"
     );
     assert!(!out.exists(), "no output is published");
+}
+
+/// A valid in-place edit whose `--report` names the document is refused before the edit runs, so
+/// the document keeps its bytes (CLI and MCP `hwp_edit`); before, the edit published and then the
+/// report check failed.
+#[test]
+fn report_alias_is_refused_before_a_valid_edit_publishes() {
+    let scratch_dir = scratch("guard-report-alias-valid");
+    let dir: &Path = &scratch_dir;
+    let doc = new_from(dir, "# Title\n\nbody\n", "doc.hwpx");
+    let before = std::fs::read(&doc).unwrap();
+    let result = ahwp()
+        .arg("edit")
+        .arg(&doc)
+        .arg("-o")
+        .arg(&doc)
+        .args(["--set-meta", "title=probe", "--report"])
+        .arg(&doc)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read(&doc).unwrap(),
+        before,
+        "CLI: the document keeps its bytes: {stderr}"
+    );
+    let response = mcp_call(
+        dir,
+        "hwp_edit",
+        json!({"input":doc,"output":doc,"set_meta":[{"key":"title","value":"probe"}],"report":doc}),
+    );
+    assert_eq!(response["result"]["isError"], true, "hwp_edit: {response}");
+    assert_eq!(
+        std::fs::read(&doc).unwrap(),
+        before,
+        "MCP: the document keeps its bytes: {response}"
+    );
+}
+
+/// `edit` also takes a JSON IR input, which is no package the path guard reads: the loaded
+/// document is checked, so the refusal keys on the input before any work.
+#[test]
+fn edit_refuses_a_covered_row_json_ir_input() {
+    let scratch_dir = scratch("guard-edit-json");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap(dir, false);
+    let json_ir = dir.join("gap.json");
+    let dumped = ahwp()
+        .arg("edit")
+        .arg(&gap)
+        .arg("-o")
+        .arg(&json_ir)
+        .args(["--set-meta", "title=dump"])
+        .output()
+        .unwrap();
+    assert!(dumped.status.success(), "{dumped:?}");
+    let out = dir.join("out.hwpx");
+    let args = os(&[
+        &"edit",
+        &json_ir,
+        &"-o",
+        &out,
+        &"--set-meta",
+        &"title=probe",
+    ]);
+    assert_refused(&refs(&args), &out, "edit <json IR> -o out.hwpx");
+}
+
+/// `fill --forms` (`execute_forms`) refuses a covered-row input at the input, even with an
+/// unmatched field and `--allow-partial`, and leaves an existing destination untouched.
+#[test]
+fn fill_forms_refuses_a_covered_row_input() {
+    let scratch_dir = scratch("guard-fill-forms");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "Name:");
+    let out = dir.join("forms.hwpx");
+    let args = os(&[
+        &"fill",
+        &gap,
+        &"--forms",
+        &"--set",
+        &"Name=Kim",
+        &"--set",
+        &"NoSuchField=x",
+        &"--allow-partial",
+        &"-o",
+        &out,
+    ]);
+    assert_refused(&refs(&args), &out, "fill --forms --allow-partial");
+    std::fs::write(&out, b"existing").unwrap();
+    let result = ahwp().args(refs(&args)).output().unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("입력의 표에"),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        b"existing",
+        "the existing destination is untouched"
+    );
 }
