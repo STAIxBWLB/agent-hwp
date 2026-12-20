@@ -3285,7 +3285,10 @@ mod inline_picture_line_tests {
 
     #[test]
     fn qualifying_pictures_raise_the_line() {
-        assert_eq!(inline_picture_line_height(&para_with(picture())), Some(HEIGHT));
+        assert_eq!(
+            inline_picture_line_height(&para_with(picture())),
+            Some(HEIGHT)
+        );
         let hwp5 = Picture {
             common_data: common_data(0, [0; 4]),
             ..picture()
@@ -3309,7 +3312,10 @@ mod inline_picture_line_tests {
 
     #[test]
     fn placement_affect_line_spacing_keeps_the_text_line() {
-        assert_eq!(inline_picture_line_height(&para_with(placed(true, [0; 4]))), None);
+        assert_eq!(
+            inline_picture_line_height(&para_with(placed(true, [0; 4]))),
+            None
+        );
     }
 
     #[test]
