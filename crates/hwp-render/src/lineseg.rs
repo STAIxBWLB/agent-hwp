@@ -66,12 +66,11 @@ pub(crate) fn body_box(page: &hwp_model::PageDef, paper_height_hu: i32) -> BodyB
 }
 
 /// Synthesize line layout for the whole authored document, including body and table-cell paragraphs.
-/// Native HWP5 sources keep the base cursor path, so native edits do not mix
-/// cacheless fragment anchors/page-start flags with restored genuine caches. The base path
+/// Native HWP5 sources without keep constraints retain their base cursor path. The base path
 /// still restarts its cursor at an explicit page break, as genuine caches do.
 /// To match Hangul's line breaks, store must have HCR Batang loaded.
 ///
-/// A floating-table section reads its anchors from the prepass. If that pass did not finish
+/// Floating tables and kept groups read their anchors from the prepass. If that pass did not finish
 /// (a page or display-item budget stop, or a paragraph it never visited), the section is laid
 /// out by the base cursor path instead and reports `anchor_prepass_incomplete`: default zero
 /// anchors are never published as measured positions (#426).
@@ -595,25 +594,24 @@ fn synthesize_linesegs_inner(
         ListCaches::Recompute
     };
     let use_fragment_flow = doc.meta.source_format != "hwp5";
-    let floating_sections: Vec<bool> = doc
+    // The cache must start each kept group in the region chosen by layout.
+    // Existing native records still go through the unchanged-cache checks below.
+    let flow_sections: Vec<bool> = doc
         .sections
         .iter()
         .map(|section| {
-            section
-                .paragraphs
-                .iter()
-                .flat_map(|p| &p.controls)
-                .any(|c| {
-                    matches!(c,
-            Control::Table(t) if t.placement.as_ref().is_some_and(|p| !p.treat_as_char))
+            if crate::layout::section_has_keeps(doc, section) {
+                return true;
+            }
+            use_fragment_flow
+                && section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| {
+                    matches!(c, Control::Table(t) if t.placement.as_ref().is_some_and(|p| !p.treat_as_char))
                 })
         })
         .collect();
-    // Floating-table sections reuse the renderer's legal row/cell fragment flow.
-    // Other sections keep their measured Hancom inline-table advance.
-    let flow_anchors = if use_fragment_flow && floating_sections.iter().any(|floating| *floating) {
+    let flow_anchors = if flow_sections.iter().any(|&needs_flow| needs_flow) {
         for (si, section) in doc.sections.iter_mut().enumerate() {
-            if !floating_sections[si] {
+            if !flow_sections[si] {
                 continue;
             }
             let width = section
@@ -641,13 +639,13 @@ fn synthesize_linesegs_inner(
     } else {
         None
     };
-    for (si, floating) in floating_sections.iter().copied().enumerate() {
+    for (si, needs_flow) in flow_sections.iter().copied().enumerate() {
         // An incomplete prepass must not publish its default entries as measured anchors:
         // that section keeps the base cursor path and reports the fallback once.
         let section_anchors = flow_anchors
             .as_ref()
-            .filter(|prepass| floating && prepass.section_complete(si));
-        if floating && flow_anchors.is_some() && section_anchors.is_none() {
+            .filter(|prepass| needs_flow && prepass.section_complete(si));
+        if needs_flow && flow_anchors.is_some() && section_anchors.is_none() {
             warnings.push(
                 crate::issues::RenderIssueCode::AnchorPrepassIncomplete,
                 format!("section={si}"),
@@ -772,7 +770,7 @@ fn synthesize_linesegs_inner(
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {
                 v_pos = v_pos.saturating_add(sp_top);
             }
-            // Floating-table measurement already populated nested caches.
+            // The body-anchor prepass already populated nested caches.
             if section_anchors.is_none() {
                 fill_nested(
                     &mut doc.sections[si].paragraphs[pi],
@@ -1081,7 +1079,7 @@ fn fill_nested(
                     fill_list(
                         &mut cell.paragraphs,
                         w,
-                        CacheArea::Nested,
+                        CacheArea::Cell,
                         caches.cell(),
                         body_width,
                         snap,
@@ -1360,14 +1358,52 @@ pub(crate) fn compute_linesegs(
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    compute_linesegs_from_items(doc, para, line_width, body_height, v_pos, &items, &mut []).0
+    // Both callers of this helper measure: the render-only box caches, whose lists are cells,
+    // and the in-crate body cases. A synthesized list passes its own area instead
+    // (`synthesize_paragraph`), because a caption, a text box, a header, a footer and a note
+    // keep the line-start origin.
+    compute_linesegs_from_items(
+        doc,
+        para,
+        line_width,
+        body_height,
+        true,
+        v_pos,
+        &items,
+        &mut [],
+    )
+    .0
 }
 
 #[derive(Clone, Copy)]
 enum CacheArea {
     Body(i32),
     HeaderFooter,
+    /// A list nested in another control that is not a table cell: a table, picture or generic
+    /// caption, a text box or other generic paragraph list, or a note.
     Nested,
+    /// A table cell's paragraph list. It shares [`CacheArea::Nested`]'s narrower control
+    /// bookkeeping in `tab_segments`, but the renderer measures a cell's tab origin from the cell
+    /// content's left edge (`layout::BoxTextKind::Cell`), so its measured scope is the body's.
+    Cell,
+}
+
+impl CacheArea {
+    /// Whether this list's tab stops are measured from the container's left edge (#898). The
+    /// renderer does that only for body and table-cell paragraphs - captions, text boxes, other
+    /// generic lists, headers, footers and notes keep the line-start origin
+    /// (`layout::layout_box_para_iter` gates on `BoxTextKind::Cell`) - so cache synthesis has to
+    /// agree or the stored advance and the drawn one come from different origins.
+    fn measures_tab_origin(self) -> bool {
+        matches!(self, CacheArea::Body(_) | CacheArea::Cell)
+    }
+
+    /// Whether the list draws the page fields whose width the cache accounts for: body, header
+    /// and footer lists do, a nested list (a cell, caption, text box or note) does not - its
+    /// render pass supplies no page number and its saved run keeps only its drawn width.
+    fn carries_page_fields(self) -> bool {
+        !matches!(self, CacheArea::Nested | CacheArea::Cell)
+    }
 }
 
 /// Width omitted by cache shaping but present in the native tab segment
@@ -1423,7 +1459,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                 dynamic_pen = false;
             }
             HwpChar::Text(' ') => {
-                if !matches!(area, CacheArea::Nested)
+                if area.carries_page_fields()
                     && let Some(field) = &mut current
                 {
                     field.trailing_spaces += 1;
@@ -1435,7 +1471,7 @@ fn tab_segments(doc: &Document, para: &Paragraph, area: CacheArea) -> Vec<TabSeg
                 ..
             } => {
                 let width = match (current.is_some(), ctrl_id, ctrl_index) {
-                    (true, b"atno", Some(i)) if !matches!(area, CacheArea::Nested) => {
+                    (true, b"atno", Some(i)) if area.carries_page_fields() => {
                         page_number_em(doc, para, *i as usize, pos)
                     }
                     (true, b"tbl ", Some(i)) if matches!(area, CacheArea::Body(_)) => {
@@ -1521,8 +1557,16 @@ fn synthesize_paragraph(
         CacheArea::Body(height) => Some(height),
         _ => None,
     };
-    let (lines, tabs) =
-        compute_linesegs_from_items(doc, para, line_width, height, v_pos, &items, &mut fields);
+    let (lines, tabs) = compute_linesegs_from_items(
+        doc,
+        para,
+        line_width,
+        height,
+        area.measures_tab_origin(),
+        v_pos,
+        &items,
+        &mut fields,
+    );
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
@@ -1597,7 +1641,7 @@ impl TabPlacements {
         self.active = None;
     }
 
-    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<crate::tab::TabStop>) {
+    pub(crate) fn placed(&mut self, pen: f32, gap: f32, stop: Option<(f32, crate::tab::TabStop)>) {
         if let Some((key, next)) = &mut self.active {
             let tabs = self.paragraphs.get_mut(key).expect("registered paragraph");
             if let Some(tab) = tabs.get_mut(*next)
@@ -1605,12 +1649,15 @@ impl TabPlacements {
             {
                 tab.replacement = match (tab.placement, stop) {
                     (TabPlacement::Cached, _) => None,
-                    (TabPlacement::FromPen { width, decimal }, Some(s)) => {
+                    // `position` is the stop as the measurement chose it, in the line-start
+                    // frame `pen` is recorded in; the stop's own `pos_pt` is a column-edge
+                    // coordinate and would move a right, centre or decimal tab by the inset.
+                    (TabPlacement::FromPen { width, decimal }, Some((position, landed))) => {
                         let target =
-                            crate::tab::tab_segment_offset(s.kind, s.pos_pt, width, decimal);
-                        Some(tab_control((target - pen).max(0.0), stop))
+                            crate::tab::tab_segment_offset(landed.kind, position, width, decimal);
+                        Some(tab_control((target - pen).max(0.0), Some(landed)))
                     }
-                    _ => Some(tab_control(gap, stop)),
+                    _ => Some(tab_control(gap, stop.map(|(_, landed)| landed))),
                 };
             }
             *next += 1;
@@ -1695,11 +1742,13 @@ fn tab_control(gap: f32, stop: Option<crate::tab::TabStop>) -> HwpChar {
     HwpChar::tab((gap * 100.0).round() as u32, leader, kind)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_linesegs_from_items(
     doc: &Document,
     para: &Paragraph,
     line_width: i32,
     body_height: Option<i32>,
+    measured_list: bool,
     v_pos: &mut i32,
     items: &[InlineItem],
     fields: &mut [TabSegment],
@@ -1759,34 +1808,58 @@ fn compute_linesegs_from_items(
 
     // Wrap within the available width recorded in each segment, as in place_wrapped.
     // Match place_wrapped: prefer explicit tab stops, then use the default interval.
+    // A tab stop is measured from the column's left edge, which a line starts `col_start` plus
+    // its own indent past (#898), so the synthesis needs that offset as well as the wrap width.
+    // Only the paragraph's first line is measured, and only in a measured list - the body walk
+    // and a table cell's list - whose renderer takes the origin from the container's left edge;
+    // every other list keeps the line-start origin. The paragraph shape narrows that further: a
+    // left-aligned or justified paragraph without a right margin.
+    let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
+    // `Some` marks the measured first line, `None` any other one. A measured line can start on
+    // the column edge, so the distance is never a stand-in for the flag.
+    let line_inset_pt = |committed: usize| {
+        let measured = measured_list
+            && committed == 0
+            && ps.is_some_and(|p| crate::tab::column_edge_paragraph(p, p.alignment()));
+        measured.then(|| (ml_hu + first_indent_hu) as f32 / 100.0)
+    };
     let tabs = crate::tab::tab_stops(doc, para);
     let wrap_hangul_words = body_height.is_some() && crate::shape::wraps_at_hangul_words(doc, para);
-    let (starts, controls) =
-        synthesized_line_starts(items, &tabs, line_limit_pt, wrap_hangul_words, fields);
+    let (starts, controls) = synthesized_line_starts(
+        items,
+        &tabs,
+        line_limit_pt,
+        line_inset_pt,
+        wrap_hangul_words,
+        fields,
+    );
     let mut segs = Vec::with_capacity(starts.len());
     for start in starts {
         place(&mut segs, v_pos, start);
     }
 
-    // Encode the paragraph's left margin in col_start (HWPUNIT). Genuine line_seg horzpos
-    // stores only this margin, not first-line/hanging indent; measured hanging-indent paragraphs
-    // also have horzpos = margin_left. The renderer applies indent within the line box via
-    // layout::line_indents. IR margins use twice HWPUNIT, so divide by two. With zero left margin,
-    // col_start stays zero and retains the previous bytes.
-    let ps = doc.header.para_shapes.get(para.para_shape.0 as usize);
-    let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
-    for seg in segs.iter_mut() {
+    // Hangul marks indented lines with bit 20 without moving or narrowing their
+    // line box (rule B13 and #910). The first line is relative to the paragraph,
+    // even if a page break resets v_pos. Shape margins use twice HWPUNIT.
+    let indent = ps.map_or(0, |p| p.indent);
+    for (i, seg) in segs.iter_mut().enumerate() {
         seg.col_start = ml_hu;
+        if (i == 0 && indent > 0) || (i > 0 && indent < 0) {
+            seg.flags |= 0x0010_0000;
+        }
     }
     (segs, controls)
 }
 
 /// Find WCHAR line origins and tab controls from the same shaped advances. Nested-list synthesis uses
-/// the existing glyph rule, while measured body BREAK_WORD can look ahead.
+/// the existing glyph rule, while measured body BREAK_WORD can look ahead. `line_inset_pt` names a
+/// line's start: `None` when it keeps its own origin, `Some(distance)` when it is the measured first
+/// line `distance` pt from the column's left edge, where a tab stop is measured from (#898).
 fn synthesized_line_starts(
     items: &[InlineItem],
     tabs: &[crate::tab::TabStop],
     line_limit_pt: impl Fn(usize) -> f32,
+    line_inset_pt: impl Fn(usize) -> Option<f32>,
     wrap_hangul_words: bool,
     fields: &mut [TabSegment],
 ) -> (Vec<u32>, Vec<HwpChar>) {
@@ -1851,12 +1924,18 @@ fn synthesized_line_starts(
                         TabPlacement::FromPen { width, decimal }
                     };
                 }
-                let (target, stop) =
-                    cached_tab_advance(tabs, acc, following, field.extra_hu, field.trailing_spaces);
-                aligned_tab = stop
-                    .is_some_and(|s| matches!(s.kind, 1..=3))
+                let (target, chosen) = cached_tab_advance(
+                    tabs,
+                    acc,
+                    following,
+                    field.extra_hu,
+                    field.trailing_spaces,
+                    line_inset_pt(starts.len() - 1),
+                );
+                aligned_tab = chosen
+                    .is_some_and(|(_, s)| matches!(s.kind, 1..=3))
                     .then_some(controls.len());
-                controls.push(tab_control(target - acc, stop));
+                controls.push(tab_control(target - acc, chosen.map(|(_, s)| s)));
                 // The runs omit these controls. Include them once so
                 // a later tab starts from the end of the whole segment.
                 acc = target + field.extra_hu as f32 / 100.0;
@@ -1980,6 +2059,7 @@ mod advance_tests {
                 &para,
                 2500,
                 body_height,
+                true,
                 &mut 0,
                 &items,
                 &mut [],
@@ -1992,7 +2072,7 @@ mod advance_tests {
             &[10.0, 5.0, 10.0, 10.0, 3.0],
         )];
         assert_eq!(
-            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, true, &mut []).0,
+            super::synthesized_line_starts(&punctuated, &[], |_| 25.0, |_| None, true, &mut []).0,
             [0, 3]
         );
     }

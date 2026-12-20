@@ -25,6 +25,67 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 글자 모양과 탭 정지점
+
+[`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아
+보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 점선
+지시선을 두른 오른쪽 탭에서 끝나고 시기 라벨이 150 mm 오른쪽 정지점에서 끝나는 예산 행 두 개,
+소수점이 같은 정지점에 맞는 두 열 표다.
+
+- `char_width_percent`(50~200)와 `letter_spacing_percent`(-50~50)는 글자 모양의 너비 비율과 자간을
+  지정하고 스타일의 다른 필드는 그대로 둔다. 렌더러는 텍스트를 측정할 때 두 값을 반영하므로 좁힌
+  글자는 한 줄에 더 많이 들어가고 줄바꿈과 쪽 나눔, 쪽 수가 저장된 값을 따라간다. 둘 다 지정하지
+  않은 스타일은 기존 모양을 유지하고, 둘 다 없는 명세는 기존 바이트를 유지한다.
+- `indent_first_line_mm`가 양수면 첫 줄만 들여 쓴다. 음수면 첫 줄은 문단 왼쪽 여백에서 시작하고
+  둘째 줄부터 절댓값만큼 들여 쓴다. 예제의 `Reference`는 `-8`을 지정해 첫 줄은 본문 왼쪽 끝에서,
+  다음 줄부터는 그보다 오른쪽으로 8 mm 떨어진 곳에서 시작한다.
+- `tab_stops`는 최대 65535개 정지점을 받는다(네이티브 탭 정의가 항목 수를 16비트 필드에 담는다).
+  각 정지점은 `position_mm`(0.01~1000, 문단 왼쪽 가장자리 또는 셀 안쪽 왼쪽 가장자리부터),
+  `align`(`left`, `center`, `right`, `decimal`), `leader`(`none`,
+  `dot`, `dash`, `solid`)로 이루어진다. 명세에 적은 순서와 관계없이 위치 순으로 저장하며, 소수점
+  정지점은 뒤따르는 수의 첫 소수점을 맞춘다. `tab_stops`를 생략하면 상위 스타일의 탭 정의를
+  공유하며, 상위 정의가 없으면 문서 기본값을 유지한다. 상속한 정지점을 지우려면 `[]`를 지정한다.
+- 탭 문자는 텍스트 런 안에 `\t`로 쓴다. JSON에서는 `"인건비\t"`, YAML에서는 실제 탭 문자다. 네이티브
+  탭 문자로 컴파일되어 다음 정지점으로 이동하고 그 사이에 leader를 그린다.
+- 런이 `char_width_percent`와 `letter_spacing_percent`를 직접 지정할 수 있다. 런의 모양은 그 런에만
+  스타일 값을 대신하고, 스타일과 같은 값을 런에 적으면 원래 모양으로 돌아간다.
+- 범위를 벗어난 값은 종료 코드 1로 거부하며 JSON 경로를 밝힌다. 예를 들어
+  `$.styles.Ledger.char_width_percent`다. 알 수 없는 정렬·leader 이름은 명세를 파싱할 때 거부한다.
+
+두 형식은 같은 정지점을 저장한다. HWPX는 의미론적 탭 정의를 쓰고 HWP는 네이티브 TAB_DEF 레코드를
+다시 직렬화하므로, `ahwp cat --format json`은 어느 파일에서든 같은 `header.tab_stops` 항목을
+보고한다.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
+### 문단과 표를 같은 쪽에 배치하기
+
+[회신 공문](../../examples/document-spec-v1/official-reply.json)에서 본문은 다음 쪽까지 이어질 수 있다.
+남은 공간이 좁으면 붙임 목록과 끝 표시, 발신 명의가 함께 다음 쪽으로 넘어간다.
+
+- 제목에 `keep_with_next: true`를 지정하면 다음 문단이나 표의 시작 부분이 제목과 같은 쪽에 놓인다.
+  한 문단의 모든 줄을 같은 쪽에 놓으려면 `keep_lines: true`를 쓴다. 두 속성 모두 문단 스타일과
+  개별 문단에 지정할 수 있다. 상속한 값을 해제하려면 `false`를 명시한다. 쪽, 단, 구역 나누기를
+  직접 넣으면 그 앞에서 묶음이 끝난다.
+- 짧은 회신 표와 서명란을 묶으려면 표 자체에 `keep_with_next: true`를 지정한다.
+  글자처럼 취급하는 표(`placement: inline`)가 속한 문단에 적용된다.
+- [회의록](../../examples/document-spec-v1/minutes.json)의 제목은 표의 시작 부분과 같은 쪽에 놓인다.
+  표는 `floating`이므로 다음 쪽까지 이어질 수 있다. 표의 `placement`가 v2의 문서 기본값
+  `tables.placement`보다 우선한다. 둘 다 생략하면 `inline`을 쓴다.
+- 새 쪽에도 묶음이 들어가지 않으면 `compose`가 `keep_group_too_tall`과 구역, 문단 위치를
+  알려 준다. 묶음을 줄이거나 속성 하나를 해제한다. 글꼴 대체 경고가 나오면 `HWP_FONT_DIR`로
+  문서 글꼴을 지정하고 다시 확인한다.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
+
 ### 표 서식 지정하기
 
 [구매 요청서 예제](../../examples/document-spec-v1/table-formatting.yaml)는 직접 편집할 수 있는 표 세 개로
@@ -47,7 +108,7 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
   병합 셀의 긴 변과 맞닿은 짧은 변에는 모두 같은 선을 적용한다.
 - 행의 최소 높이는 `height_mm`로 지정한다. 처음부터 연속된 머리행에는 `header: true`를 쓴다.
   머리행과 본문을 가로질러 셀을 합치지 않는다. 각 행에서 시작하는 셀이 하나 이상 있어야 한다.
-  긴 표는 v1 문서를 v2로 감싸고 `tables.placement`를 `floating`으로 설정하면 다음 쪽에도
+  긴 표에는 `placement: floating`을 지정한다. 다음 쪽에도 지정한
   머리행이 나타나고 행과 행 사이에서 쪽이 나뉜다. 글자처럼 취급하는 표는 한 덩어리로 유지된다.
 
 두 형식으로 직접 합성할 수 있다. 재사용할 HWPX 빈 양식은 먼저 자리표시자를 조회한 뒤
