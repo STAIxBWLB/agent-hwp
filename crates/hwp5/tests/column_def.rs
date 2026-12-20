@@ -61,7 +61,10 @@ fn built_coldef_matches_the_hancom_saved_record() {
         }
     }
     let (mut read, report) = write_read(&doc, "built");
-    let written: Vec<Vec<u8>> = colds(&mut read).into_iter().map(|g| g.data.clone()).collect();
+    let written: Vec<Vec<u8>> = colds(&mut read)
+        .into_iter()
+        .map(|g| g.data.clone())
+        .collect();
     assert!(
         written.contains(&native),
         "the built COLDEF equals the genuine one {native:02x?}: {written:02x?} {:?}",
