@@ -66,3 +66,4 @@ docs/spec/
 # Agent Hub: only the shared config.json is tracked; local overrides, state and backups stay out.
 /.agenthub/*
 !/.agenthub/config.json
+.agenthub/state/
