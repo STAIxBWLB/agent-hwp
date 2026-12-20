@@ -63,7 +63,10 @@ docs/spec/
 
 # ripwire quality-delta sidecar: pinned to one HEAD sha, self-heals when stale; never a repo artifact.
 /.ripwire_quality_baseline
-# Agent Hub: only the shared config.json is tracked; local overrides, state and backups stay out.
+# Agent Hub: the shared files (config.json, routing.toml, sdlc.toml) stay visible to git; local
+# overrides, state and backups stay out. Only config.json is tracked today.
 /.agenthub/*
 !/.agenthub/config.json
+!/.agenthub/routing.toml
+!/.agenthub/sdlc.toml
 .agenthub/state/
