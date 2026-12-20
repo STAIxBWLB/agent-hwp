@@ -367,7 +367,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 <!-- verification:begin -->
 **Verification**
 
-- Release-readiness run: https://github.com/STAIxBWLB/agent-hwp/actions/runs/50550967555
+- Release-readiness run: https://github.com/STAIxBWLB/agent-hwp/actions/runs/50562568300
 - The private PDF-parity profile excludes four gates. The public one-page gate declares none
   (docs/design/21-pdf-parity.md section 4.3), so these exclusions describe the private profile
   only.
