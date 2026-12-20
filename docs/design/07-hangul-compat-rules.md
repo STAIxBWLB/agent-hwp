@@ -1000,3 +1000,20 @@ convert repair only when convert repairs that table, and otherwise advises rebui
 source. The validation that other commands run before publishing does not include this check, and
 those commands write such a table as before: how they should treat it is issue #904. Unverified:
 Windows Hancom, and columns in which no cell starts.
+
+## HWP5 column definitions without a native payload (#876)
+
+A column definition read from HWPX (`hp:colPr`) or built by the IR carries no native COLDEF
+payload. The HWP5 writer used to write the one-column default for it, so a two-column `.hwpx`
+became a one-column `.hwp` without a warning. It now builds the 12-byte payload from
+`column_def` in the layout the reader decodes (한글문서파일형식 5.0 §4.3.10.2): attribute u16
+(kind bits 0-1, count bits 2-9, direction bits 10-11, same-width bit 12), gap i16, a second
+attribute u16 written as 0, divider type u8, divider width index u8 and divider COLORREF u32.
+Evidence: the payload built from the parsed definition of the Hancom-saved two-column COLDEF in
+`fixtures/samples/journal-template.hwp` (`08 10 dc 08 00 00 01 01 00 00 00 00`) equals that
+record byte for byte. A native payload is written unchanged, and a missing or one-column
+definition still writes the one-column default bytes. Unequal column widths have no genuine
+sample (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
+outside i16 and a divider width outside the 0-15 table are clamped or left out with a warning.
+Unverified: divider types, widths and colours other than the sample's solid 0.12 mm black line
+are written at the same offsets the reader decodes, without a Hancom save of each.
