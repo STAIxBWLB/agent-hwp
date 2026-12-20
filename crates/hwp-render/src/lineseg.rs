@@ -3199,3 +3199,186 @@ mod anchor_prepass_tests {
         );
     }
 }
+
+/// B24 exclusions (#888): every shape no Hangul sample covers keeps the text-only line (#410), so
+/// `inline_picture_line_height` returns `None` for it. Each case changes one predicate on a
+/// paragraph that otherwise qualifies, and the baseline test pins that the base qualifies.
+#[cfg(test)]
+mod inline_picture_line_tests {
+    use super::*;
+    use hwp_model::{
+        BinRef, Caption, CaptionDirection, CaptionSide, GsoPlacement, HwpChar, HwpUnit, Picture,
+    };
+
+    const HEIGHT: i32 = 3402;
+
+    fn picture() -> Picture {
+        Picture {
+            instance_id: None,
+            common_data: Vec::new(),
+            width: HwpUnit(5000),
+            height: HwpUnit(HEIGHT),
+            treat_as_char: true,
+            z_order: 0,
+            vert_offset: 0,
+            horz_offset: 0,
+            description: None,
+            crop: None,
+            flip: 0,
+            rotation: None,
+            brightness: 0,
+            contrast: 0,
+            effect_flags: 0,
+            effects_raw: Vec::new(),
+            placement: None,
+            caption: None,
+            bin_ref: BinRef::ItemRef("image".to_string()),
+            extras: Vec::new(),
+        }
+    }
+
+    fn para_with(picture: Picture) -> Paragraph {
+        Paragraph {
+            controls: vec![Control::Picture(picture)],
+            ..Paragraph::default()
+        }
+    }
+
+    /// HWP 5.0 object-common payload with `attr` at 0 and the four outer margins at 24..32.
+    fn common_data(attr: u32, margins: [u16; 4]) -> Vec<u8> {
+        let mut data = vec![0u8; 46];
+        data[0..4].copy_from_slice(&attr.to_le_bytes());
+        for (i, m) in margins.iter().enumerate() {
+            data[24 + i * 2..26 + i * 2].copy_from_slice(&m.to_le_bytes());
+        }
+        data
+    }
+
+    fn placed(affect: bool, margins: [u16; 4]) -> Picture {
+        Picture {
+            placement: Some(GsoPlacement {
+                treat_as_char: true,
+                affect_line_spacing: affect,
+                out_margins: margins,
+                ..GsoPlacement::default()
+            }),
+            ..picture()
+        }
+    }
+
+    fn equation() -> Control {
+        Control::Generic(hwp_model::GenericControl {
+            ctrl_id: *b"eqed",
+            data: Vec::new(),
+            paragraph_lists: Vec::new(),
+            extras: Vec::new(),
+            raw_children: Vec::new(),
+            gso_shapes: Vec::new(),
+            equation: None,
+            column_def: None,
+            caption: None,
+            hwpx_raw_xml: None,
+            chart: None,
+            container_box: None,
+        })
+    }
+
+    #[test]
+    fn qualifying_pictures_raise_the_line() {
+        assert_eq!(inline_picture_line_height(&para_with(picture())), Some(HEIGHT));
+        let hwp5 = Picture {
+            common_data: common_data(0, [0; 4]),
+            ..picture()
+        };
+        assert_eq!(inline_picture_line_height(&para_with(hwp5)), Some(HEIGHT));
+        assert_eq!(
+            inline_picture_line_height(&para_with(placed(false, [0; 4]))),
+            Some(HEIGHT)
+        );
+    }
+
+    #[test]
+    fn placement_outer_margins_keep_the_text_line() {
+        for side in 0..4 {
+            let mut margins = [0u16; 4];
+            margins[side] = 283;
+            let para = para_with(placed(false, margins));
+            assert_eq!(inline_picture_line_height(&para), None, "margin {side}");
+        }
+    }
+
+    #[test]
+    fn placement_affect_line_spacing_keeps_the_text_line() {
+        assert_eq!(inline_picture_line_height(&para_with(placed(true, [0; 4]))), None);
+    }
+
+    #[test]
+    fn common_data_outer_margins_keep_the_text_line() {
+        for side in 0..4 {
+            let mut margins = [0u16; 4];
+            margins[side] = 283;
+            let para = para_with(Picture {
+                common_data: common_data(0, margins),
+                ..picture()
+            });
+            assert_eq!(inline_picture_line_height(&para), None, "margin {side}");
+        }
+    }
+
+    #[test]
+    fn common_data_affect_bit_keeps_the_text_line() {
+        let para = para_with(Picture {
+            common_data: common_data(0b100, [0; 4]),
+            ..picture()
+        });
+        assert_eq!(inline_picture_line_height(&para), None);
+    }
+
+    #[test]
+    fn floating_picture_keeps_the_text_line() {
+        let para = para_with(Picture {
+            treat_as_char: false,
+            ..picture()
+        });
+        assert_eq!(inline_picture_line_height(&para), None);
+    }
+
+    #[test]
+    fn caption_keeps_the_text_line() {
+        let para = para_with(Picture {
+            caption: Some(Caption {
+                side: CaptionSide::Bottom,
+                direction: CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width: 0,
+                paragraphs: vec![Paragraph::default()],
+            }),
+            ..picture()
+        });
+        assert_eq!(inline_picture_line_height(&para), None);
+    }
+
+    #[test]
+    fn text_line_break_and_tab_keep_the_text_line() {
+        for ch in [
+            HwpChar::Text('a'),
+            HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK),
+            HwpChar::tab(4000, 0, 1),
+        ] {
+            let mut para = para_with(picture());
+            para.chars.push(ch.clone());
+            assert_eq!(inline_picture_line_height(&para), None, "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn a_second_object_keeps_the_text_line() {
+        let mut two_pictures = para_with(picture());
+        two_pictures.controls.push(Control::Picture(picture()));
+        assert_eq!(inline_picture_line_height(&two_pictures), None);
+        let mut with_equation = para_with(picture());
+        with_equation.controls.push(equation());
+        assert_eq!(inline_picture_line_height(&with_equation), None);
+    }
+}
