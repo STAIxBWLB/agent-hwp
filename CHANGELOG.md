@@ -10,6 +10,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
+  text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
+  paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
+  overflowing its row and the text after it starts below the picture. The rule covers a lone
+  treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
+  paragraphs and other shapes keep their previous line caches.
+
 ## [2.8.0]
 
 **Compatibility**
