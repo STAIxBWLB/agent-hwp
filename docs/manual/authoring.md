@@ -71,6 +71,32 @@ ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
 ahwp cat typography.hwp --format json
 ```
 
+### Keep paragraphs and tables together
+
+In the [official reply](../../examples/document-spec-v1/official-reply.json), the body can
+flow onto another page. The attachment list, end marker and issuer move together if the
+remaining space is too small.
+
+- Set `keep_with_next: true` on a heading to keep it with the start of the following
+  paragraph or table. Set `keep_lines: true` to keep one paragraph's lines together.
+  Both flags work on paragraph styles and individual paragraphs. Set either to `false`
+  to clear an inherited value. Explicit page, column and section breaks end a group.
+- A short reply table can stay with its signature. Set `keep_with_next: true` on the
+  table itself. This applies to its host paragraph and requires `placement: inline`.
+- In the [minutes](../../examples/document-spec-v1/minutes.json), the heading stays with
+  the start of a `floating` table. The table can continue across pages. The table's own
+  `placement` wins over the v2 default `tables.placement`. If neither is set, the table is
+  `inline`.
+- If a group cannot fit on a fresh page, `compose` reports `keep_group_too_tall` with
+  its section and paragraph. Shorten the group or clear one of the flags. For a font
+  substitution warning, supply the document fonts through `HWP_FONT_DIR` and check again.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
+
 ### Native table formatting
 
 [The purchase form](../../examples/document-spec-v1/table-formatting.yaml) uses three editable tables.
@@ -95,8 +121,8 @@ Use a paragraph style with `align: right` for amounts.
   decision with all shorter edges along it.
 - Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
   Keep spans inside the header group and start at least one cell on each row. For a long table,
-  wrap the v1 document in v2 and set `tables.placement` to `floating` so the header can repeat
-  across pages. The table breaks between rows. Inline tables stay together.
+  set `placement: floating` on the table. It can break between rows and repeat the designated
+  header rows on each page. Inline tables stay together.
 
 Compose both formats directly. For a reusable HWPX blank, discover the literal placeholders
 and fill them with the [sample data](../../examples/document-spec-v1/table-values.json).
