@@ -25,6 +25,108 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 글자 모양과 탭 정지점
+
+[`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아
+보여준다. 중간 런만 넓고 느슨해진 혼합 문자 제목, 첫 줄이 내어 쓴 채 줄바꿈되는 문단, 금액이 점선
+지시선을 두른 오른쪽 탭에서 끝나고 시기 라벨이 150 mm 오른쪽 정지점에서 끝나는 예산 행 두 개,
+소수점이 같은 정지점에 맞는 두 열 표다.
+
+- `char_width_percent`(50~200)와 `letter_spacing_percent`(-50~50)는 글자 모양의 너비 비율과 자간을
+  지정하고 스타일의 다른 필드는 그대로 둔다. 렌더러는 텍스트를 측정할 때 두 값을 반영하므로 좁힌
+  글자는 한 줄에 더 많이 들어가고 줄바꿈과 쪽 나눔, 쪽 수가 저장된 값을 따라간다. 둘 다 지정하지
+  않은 스타일은 기존 모양을 유지하고, 둘 다 없는 명세는 기존 바이트를 유지한다.
+- `indent_first_line_mm`가 양수면 첫 줄만 들여 쓴다. 음수면 첫 줄은 문단 왼쪽 여백에서 시작하고
+  둘째 줄부터 절댓값만큼 들여 쓴다. 예제의 `Reference`는 `-8`을 지정해 첫 줄은 본문 왼쪽 끝에서,
+  다음 줄부터는 그보다 오른쪽으로 8 mm 떨어진 곳에서 시작한다.
+- `tab_stops`는 최대 65535개 정지점을 받는다(네이티브 탭 정의가 항목 수를 16비트 필드에 담는다).
+  각 정지점은 `position_mm`(0.01~1000, 문단 왼쪽 가장자리 또는 셀 안쪽 왼쪽 가장자리부터),
+  `align`(`left`, `center`, `right`, `decimal`), `leader`(`none`,
+  `dot`, `dash`, `solid`)로 이루어진다. 명세에 적은 순서와 관계없이 위치 순으로 저장하며, 소수점
+  정지점은 뒤따르는 수의 첫 소수점을 맞춘다. `tab_stops`를 생략하면 상위 스타일의 탭 정의를
+  공유하며, 상위 정의가 없으면 문서 기본값을 유지한다. 상속한 정지점을 지우려면 `[]`를 지정한다.
+- 탭 문자는 텍스트 런 안에 `\t`로 쓴다. JSON에서는 `"인건비\t"`, YAML에서는 실제 탭 문자다. 네이티브
+  탭 문자로 컴파일되어 다음 정지점으로 이동하고 그 사이에 leader를 그린다.
+- 런이 `char_width_percent`와 `letter_spacing_percent`를 직접 지정할 수 있다. 런의 모양은 그 런에만
+  스타일 값을 대신하고, 스타일과 같은 값을 런에 적으면 원래 모양으로 돌아간다.
+- 범위를 벗어난 값은 종료 코드 1로 거부하며 JSON 경로를 밝힌다. 예를 들어
+  `$.styles.Ledger.char_width_percent`다. 알 수 없는 정렬·leader 이름은 명세를 파싱할 때 거부한다.
+
+두 형식은 같은 정지점을 저장한다. HWPX는 의미론적 탭 정의를 쓰고 HWP는 네이티브 TAB_DEF 레코드를
+다시 직렬화하므로, `ahwp cat --format json`은 어느 파일에서든 같은 `header.tab_stops` 항목을
+보고한다.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
+### 문단과 표를 같은 쪽에 배치하기
+
+[회신 공문](../../examples/document-spec-v1/official-reply.json)에서 본문은 다음 쪽까지 이어질 수 있다.
+남은 공간이 좁으면 붙임 목록과 끝 표시, 발신 명의가 함께 다음 쪽으로 넘어간다.
+
+- 제목에 `keep_with_next: true`를 지정하면 다음 문단이나 표의 시작 부분이 제목과 같은 쪽에 놓인다.
+  한 문단의 모든 줄을 같은 쪽에 놓으려면 `keep_lines: true`를 쓴다. 두 속성 모두 문단 스타일과
+  개별 문단에 지정할 수 있다. 상속한 값을 해제하려면 `false`를 명시한다. 쪽, 단, 구역 나누기를
+  직접 넣으면 그 앞에서 묶음이 끝난다.
+- 짧은 회신 표와 서명란을 묶으려면 표 자체에 `keep_with_next: true`를 지정한다.
+  글자처럼 취급하는 표(`placement: inline`)가 속한 문단에 적용된다.
+- [회의록](../../examples/document-spec-v1/minutes.json)의 제목은 표의 시작 부분과 같은 쪽에 놓인다.
+  표는 `floating`이므로 다음 쪽까지 이어질 수 있다. 표의 `placement`가 v2의 문서 기본값
+  `tables.placement`보다 우선한다. 둘 다 생략하면 `inline`을 쓴다.
+- 새 쪽에도 묶음이 들어가지 않으면 `compose`가 `keep_group_too_tall`과 구역, 문단 위치를
+  알려 준다. 묶음을 줄이거나 속성 하나를 해제한다. 글꼴 대체 경고가 나오면 `HWP_FONT_DIR`로
+  문서 글꼴을 지정하고 다시 확인한다.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
+
+### 표 서식 지정하기
+
+[구매 요청서 예제](../../examples/document-spec-v1/table-formatting.yaml)는 직접 편집할 수 있는 표 세 개로
+구성한다. 빈 결재 칸에는 나중에 내용을 입력할 수 있다. 단가·금액·합계는 호출자가 계산해 문자열로
+전달한다. 금액을 오른쪽에 맞추려면 문단 스타일에 `align: right`를 지정한다.
+
+- 표와 행에는 `cell_defaults`를 지정한다. 같은 속성은 셀, 행, 표 순으로 우선한다.
+  `fill`에 `"#RRGGBB"`를 지정하고 상속한 배경색을 지울 때는 `none`을 쓴다.
+  `vertical_align`은 `top`, `middle`, `bottom` 중 하나다.
+- 셀 안쪽 여백은 `padding_mm`, 표 바깥쪽 여백은 `outer_margin_mm`이다. 값 하나 또는 왼쪽, 오른쪽,
+  위, 아래 순의 값 네 개를 쓴다. 병합한 셀은 해당 열의 너비를 더한 뒤 좌우 여백을 뺀 공간에 내용을
+  배치한다. 표의 `align`은 `left`, `center`, `right` 중 하나로 파일에 저장한다. 현재 미리보기는
+  글자처럼 취급하는 표를 본문 왼쪽에 표시한다(#890). 표에 지정한 여백을 행이나 셀에서
+  `padding_mm: 0`으로 지울 수 있다. 표 자체의 기본 여백 네 값이 모두 0이면 미리보기와 JSON에서
+  기존 기본 여백을 적용한다. 쓸 수 있는 너비가 남지 않으면 열을 넓히거나 여백을 줄인다.
+- `borders`의 `left`, `right`, `top`, `bottom`을 각각 지정한다. 각 변의 `style`은 `solid`, `dashed`,
+  `dotted`, `double`, `none`(선 지우기) 중 하나다. 선은 기본적으로 검은색 0.12 mm다.
+  `width_mm`은 [스키마](../../schemas/document-spec-v1.schema.json)에 있는 한글 선 굵기 중에서 고른다.
+  공유 경계는 셀, 행, 표 순으로 우선하고 같은 우선순위에서는 행 순서상 먼저 나온 셀을 따른다.
+  병합 셀의 긴 변과 맞닿은 짧은 변에는 모두 같은 선을 적용한다.
+- 행의 최소 높이는 `height_mm`로 지정한다. 처음부터 연속된 머리행에는 `header: true`를 쓴다.
+  머리행과 본문을 가로질러 셀을 합치지 않는다. 각 행에서 시작하는 셀이 하나 이상 있어야 한다.
+  긴 표에는 `placement: floating`을 지정한다. 다음 쪽에도 지정한
+  머리행이 나타나고 행과 행 사이에서 쪽이 나뉜다. 글자처럼 취급하는 표는 한 덩어리로 유지된다.
+
+두 형식으로 직접 합성할 수 있다. 재사용할 HWPX 빈 양식은 먼저 자리표시자를 조회한 뒤
+[예제 데이터](../../examples/document-spec-v1/table-values.json)로 채운다.
+
+```sh
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwp
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwpx
+ahwp compose examples/document-spec-v1/table-spans.json -o spans.hwpx
+ahwp compose examples/document-spec-v1/table-blank.yaml -o blank.hwpx
+ahwp slots blank.hwpx --json
+ahwp fill blank.hwpx --data examples/document-spec-v1/table-values.json -o filled.hwpx
+ahwp validate filled.hwpx
+ahwp lint --strict filled.hwpx
+ahwp cat filled.hwpx --format json
+ahwp render filled.hwpx -o filled.png
+```
+
 ## 공문서 작성하기
 
 한국 공문서는 표기법과 배치가 정해져 있다. 이 계층은 프롬프트에 맡기지 않고 바이너리에 내장했다.
@@ -112,8 +214,8 @@ Markdown과 빌드 문서는 참고문헌에 같은 문단 순회를 사용한�
 역할을 읽는다: 문단 스타일이 역할의 스타일이면 그 역할이다. 작성한 References 제목 아래의 Body/BodyFirst 문단과
 ReferenceHeading 역할 뒤의 연속된 맵 범위에 있는 Reference 역할 문단을 모두 검사한다. Reference 스타일이 아닌
 문단은 비어 있어도 범위를 닫으며, Reference 스타일을 유지한 빈 문단은 범위 안에 있지만 항목으로 세지 않는다.
-범위 밖의 같은 스타일 문단은 항목이 아니다. References 아래 Markdown H5/H6 제목은 `paper build`에서 본문 텍스트로
-출력되므로 항목으로 센다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
+범위 밖의 같은 스타일 문단은 항목이 아니다. References 아래 Markdown H5/H6 텍스트 제목은 `paper build`에서 본문 텍스트로
+출력되므로 원고와 빌드한 문서 모두에서 항목으로 센다. 원고 검사는 이런 제목마다 `paper build`와 같은 경고도 출력한다. #826 이후 만든 빌드는 `--bib`를 생략하고 맵에서 안전하게 범위를 찾을 수 있으면 양식의
 예시 참고문헌 목록을 제거한다. 안전한 범위를 찾지 못하면 목록을 유지하고 경고한다. 이전 빌드 문서에는 예시 항목이
 남아 있을 수 있으며, 작성한 참고문헌과 함께 검사한다. 캡션은 표와 그림의 네이티브 캡션이다. `paper/caption-placement`는 맵의
 `caption_placement`에 따라 `paper build`가 쓴 위치를 프로필과 비교하고, `paper/caption-language`는
@@ -137,6 +239,12 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 
 **표 서식** `ahwp edit --style-tables <preset>`은 해당 프로파일의 표 모양을 적용한다. 단일 열 표는
 건너뛰며, 두 번 적용해도 바이트가 동일한 결과가 나온다.
+
+**표 배치와 쪽 나눔.** `--table-placement` 없이 Markdown, HTML 또는 `edit --add-table`로 만든 표는 형식마다
+다르게 쓴다. `.hwp`에서는 글자처럼 취급하지 않는 표로 써서 쪽 경계에서 행 사이나 높은 행의 셀 안에서 나뉘므로 긴 표가 다음 쪽으로
+이어진다. `.hwpx`에서는 글자처럼 취급하는 표로 써서 나뉘지 않는다. `.hwpx`에서 나뉘는 표가 필요하면
+`--table-placement floating`을 지정한다. 제목 줄 반복 속성은 켜 두지만 첫 행을 제목 셀로 표시하지 않으므로 두 형식
+모두 다음 쪽에서 반복되지 않는다.
 
 ## 보고서 블록: 목차와 절 띠
 
@@ -182,10 +290,23 @@ Markdown 출력은 HWPX `KEEP_WORD`(HWP5 문단 모양 비트 7 켜짐)를 사�
 지원하는 Markdown 부분 문법은 그림, 표, 수식과 라벨이 붙은 제목에 빌드 시점 번호를 부여한 뒤
 `@fig:`, `@tbl:`, `@eq:`, `@sec:` 참조를 표시할 번호 텍스트로 바꾼다.
 섹션 참조는 paper template의 제목 번호 형식을 따르며, 제목에 번호가 없으면 제목 텍스트를 쓴다.
+제목은 1~4단계(`#`~`####`)가 Heading1~Heading4 역할에 대응한다. 5단계나 6단계 제목은 본문 텍스트로 쓰며,
+제목 텍스트와 단계를 밝힌 경고를 출력한다.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
+
+`-o`의 확장자(대소문자 무관)가 작성 형식을 정한다. `.hwp`는 HWP 5.0을, `.hwpx`는
+`ahwp convert --to hwpx`와 같은 작성기로 HWPX를 쓰며 양식은 HWP와 HWPX 모두 쓸 수 있다. 다른 확장자나
+확장자가 없으면 아무것도 쓰기 전에 거부한다. 구조 검증과 쪽수는 두 형식에 모두 적용된다.
+대체 글꼴 경고는 `.hwp`에서만 나온다: HWP 작성기가 계산하는 줄 배치에서 나오는데 HWPX 작성기는 줄 배치를 하지 않는다.
+HWPX 양식의 미리보기 그림(`Preview/PrvImage.*`와 그 매니페스트 항목)은 원고가 아니라 양식을 보여 주므로 결과물에 넣지 않는다.
+`.hwp`는 보존 손실이 있으면 거부한다. `.hwpx`는 HWP 5.0에서 HWPX로 저장할 때의 `ahwp edit` 규칙을 따른다:
+HWPX 작성기 자신이 보고한 손실은 거부하고, 나머지는 경고로 출력한 뒤 파일을 쓴다. 거부할 때는 다음 단계를 알려 준다:
+한글에서 양식의 해당 개체를 제거해 저장한 뒤 `ahwp paper inspect`를 다시 실행하고 다시 빌드하거나, HWP 양식이면
+`-o <이름>.hwp`로 빌드한다. 한글로 저장한 양식에서는
+HWPX가 시각을 초 단위로 저장하므로 거의 항상 `metadata_value_removed` 경고가 나온다.
 
 `--bib references.bib`(또는 CSL-JSON `.json` 파일)을 지정하면 `[@key]`, `[@a; @b]`, 서술형
 `@key` 같은 Pandoc 인용을 확인한다. 인용 번호는 처음 등장한 순서로 정하고, `reference_heading`
@@ -217,6 +338,13 @@ $$E = mc^2$$ {#eq:energy}
 
 Table: Results {#tbl:results caption_en="Results"}
 ```
+
+양식에서 단 너비를 읽을 수 있으면 본문 그림을 그 너비에 맞춘다. 표 자체의 너비가 단보다 넓으면(Markdown 표는 기본 본문 너비 42520 HWPUNIT로 만들고, 글자에 따라 더 넓어지기도 한다)
+열 너비 비율대로 단 너비에 정확히 맞게 줄인다: 각 행의 너비 합은 단 너비와 같고, 병합한 셀은 걸친 열 너비의 합을 유지하며, 중첩 표는 들어 있는 셀의 안쪽(셀 너비에서
+왼쪽·오른쪽 셀 여백을 뺀 너비)에 맞추고, 셀 안의 그림은 새 셀 너비를 따른다. 줄인 표는 왼쪽·오른쪽 바깥 여백이 없어 단의 왼쪽 끝에서 시작해 오른쪽 끝에서 끝나며,
+`.hwpx`에서는 표만 있는 문단의 왼쪽·오른쪽 여백과 들여쓰기도 없앤다. 셀 안에 들어가지 않는 중첩 표는 원래 너비로 두고 경고를 낸다. 표 자체의 너비가 단에 들어가는 표와
+그 안의 중첩 표, 양식에 원래 있던 표는 너비를 유지한다. 행 높이는 최소값이라 좁아진 셀에서 글이 더 많이 줄바꿈되면 한글이 행을 높인다. 너비가 서로 다른 단은 양식에서 너비를
+읽지 않으므로 그런 배치에서는 표와 그림 모두 크기를 조정하지 않는다.
 
 기본적으로 캡션 번호는 출력 문서에 텍스트로 기록한다. paper map에
 `native_caption_numbers: true`를 설정하면 그림·표 캡션 번호를 네이티브 번호로 출력한다. 이 번호는

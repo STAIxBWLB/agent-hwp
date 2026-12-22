@@ -1,6 +1,6 @@
 //! DocumentSpec 2.0 rich-visual extension.
 //!
-//! Version 1 remains frozen. Version 2 wraps an unchanged v1 document and adds
+//! Version 2 wraps a DocumentSpec v1 document and adds
 //! target-aware visual objects. Every fallback is explicit, deterministic, and
 //! recorded with stable capability reasons and distinct semantic/media hashes.
 
@@ -40,9 +40,7 @@ pub struct DocumentSpecV2 {
     pub document: DocumentSpec,
     #[serde(default)]
     pub visuals: Vec<VisualSpec>,
-    /// Document-level table defaults (#296). `placement` rewrites the placement of every
-    /// table the v1 document produced (v1 compiles tables inline) — floating lets a long
-    /// table split across pages.
+    /// Default placement for tables without a block-level override (#296, #884).
     #[serde(default)]
     pub tables: TableDefaultsSpec,
     /// Opt-in report blocks (#620). Headings are paragraphs whose style is named `개요 N`
@@ -73,21 +71,7 @@ pub struct TableDefaultsSpec {
     pub placement: Option<TablePlacementSpec>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TablePlacementSpec {
-    Inline,
-    Floating,
-}
-
-impl TablePlacementSpec {
-    fn canonical(self) -> hwp_convert::TablePlacement {
-        match self {
-            Self::Inline => hwp_convert::TablePlacement::Inline,
-            Self::Floating => hwp_convert::TablePlacement::Floating,
-        }
-    }
-}
+pub use crate::document_spec::TablePlacementSpec;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -290,12 +274,16 @@ pub fn compile_spec_v2(
     let CompiledSpec {
         mut document,
         report: base_report,
-    } = document_spec::compile_spec(&spec.document, base_dir, output, dry_run, false, roots)?;
+    } = document_spec::compile_spec_with_placement(
+        &spec.document,
+        base_dir,
+        output,
+        dry_run,
+        false,
+        roots,
+        spec.tables.placement,
+    )?;
     validate_v2(spec, base_dir, &document)?;
-    // #296: document-level table placement applies to every table the v1 compile produced.
-    if let Some(placement) = spec.tables.placement {
-        hwp_convert::set_table_placement(&mut document, None, placement.canonical());
-    }
 
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
@@ -1680,11 +1668,11 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "81eb163795ee37a52961ff6e7f277c162dc14b28656a0e53d12d2ee09ef29374",
+                "8638b31dd90ee35a9839cd594177dd1629fecaf1a0393f43c96ac6668ee021f6",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "f7a7b5f9915656d98df99b2d5827b55feed0fb7fac8858cff3ae0a87ee4f4b09",
+                "3f042e35b8fb72c629887ea808a684996b03b83f1783a0e1b83bb4f785c9d57c",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

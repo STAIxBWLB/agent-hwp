@@ -388,7 +388,7 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 | `hc:gradation angle`·중심·step | angle·centerX/Y·step(IR `GradientSpec`) | HWPX 왕복에서 IR 기반(`gr.angle_deg`, `gr.center_x`, `gr.center_y`, `gr.step`) | **왕복 해소(2026-08-19, GE-α6)**: PR #115가 파싱한 중심·단계를 방출하며 Phase 1에서 한글 확인(FIDL-01, 정답지와 변환물 모두 선형 페이드). 렌더는 미해소: `shape_draw.rs:62-66`이 radial·angle·stop만 display gradient에 전달하여 centerX/Y·step이 렌더에 반영되지 않음. 범위 주의: gradation `type`은 이 행에 포함하지 않으며 여전히 근사(비-LINEAR 값은 RADIAL로 축약) | `parse_gradation` ↔ `write_shape_element` |
 | `hp:pagePr landscape` | attr bit0 | default_sec_pr에서 재방출 | 보존(단 secPr 다른 상수와 함께) | `:340` ↔ `:453` |
 | numbering `paraHead` 형식 | template/start/numFormat 수집 | ✅ `numbering_levels` 기반(없으면 기존 상수) | **해소(2026-07-15)** — 다중 번호정의 itemCnt 뭉개짐도 함께 수정 | `:333` ↔ `write_numberings` |
-| tab `tabPr`(위치·채움) | `tabPr/tabItem` 의미 파싱 → IR `TabDef` | ✅ `tab_stops` 기반 방출(없으면 기존 상수) | **해소(2026-07-15, GC-4)** | `read/header.rs` ↔ `write_tab_properties` |
+| 탭 `tabPr` | `tabItem`의 `hp:case` 위치 X(HWPUNIT)만 읽음 | `hp:case` X, `hp:default` 2X. 인라인 종류는 kind + 1, 채움은 fill 그대로 | GC-4, #896 | `parse_header`, `write_tab_properties`, `tab_xml` |
 | paraPr `heading`(문단↔번호 연결) | attr1 bits23‑27 + numbering_id | ✅ OUTLINE/NUMBER/BULLET 역방출 | **해소(2026-07-15 2차)** — [12](12-feature-gaps.ko.md) GE-α8. PR #8(07-18)이 OUTLINE idRef +1 밀림 실기 버그 추가 수정(정품 idRef=0) + 정의 id 비연속 관용화 | `:309` ↔ `write_para_properties` |
 
 ### (c) 양쪽 없음(미구현) — read·write 모두 의미 처리 없음
@@ -434,8 +434,13 @@ IR엔 값이 있으나(hwp5로는 나감) hwpx write가 상수/근사로 눌러 
 |---|---|---|---|
 | 도형 선종류(lineShape `style`) | SOLID=0, DASH=1, DOT=2, DASH_DOT=3, DASH_DOT_DOT=4, LONG_DASH=5 | `line_style_code` :1195 | `line_style_name` :594 |
 | 화살촉(head/tailStyle) | NORMAL/NONE/""=0, 그 외=1 | `arrow_code` :1207 | `arrow_name` :604 |
-| 테두리선(borderFill `type`) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` `header.rs:17` | `line_type_name` `write/header.rs:16` |
+| 공통 선 종류(`hh:diagonal`, 단 구분선) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` | `line_type_name` |
+| `hh:borderFill` 네 변의 `type`과 탭의 `leader`(#896) | NONE=0, SOLID=1, DOT=2, DASH=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `edge_and_leader_code` | `edge_and_leader_name` |
 | 테두리 굵기 | 16단계 mm 테이블(0.1…5.0mm)의 최근접 인덱스 | `width_index` `header.rs:36` | `width_mm_attr` `write/header.rs:34` |
+
+한글에서 양방향으로 저장한 파일을 대조하면 네 변에서 `DOT`는 파선(2), `DASH`는 점선(3)이다.
+대각선과 다른 선 속성은 기존 매핑을 유지한다. [호환 규칙 07](07-hangul-compat-rules.ko.md)의
+#892에 측정 결과와 파일 해시를 기록했다.
 
 ### 문자·문단 (header)
 

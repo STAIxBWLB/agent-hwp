@@ -28,6 +28,118 @@ Normative schemas are in [`schemas/`](../../schemas/) and the contracts in
 [14-template-spec-v1](../design/14-template-spec-v1.md) and
 [15-document-spec-v2](../design/15-document-spec-v2.md). Examples are in [`examples/`](../../examples/).
 
+### Typography and tab stops
+
+[`typography.json`](../../examples/document-spec-v1/typography.json) shows the four fields below on
+one page: a mixed-script title whose middle run widens and loosens, a wrapped paragraph with a
+hanging first line, two budget rows whose amounts end on a right tab with a dot leader and whose
+period labels end on the 150 mm right stop, and a two-column table whose decimal points line up on
+one stop.
+
+- `char_width_percent` (50 to 200) and `letter_spacing_percent` (-50 to 50) set the character
+  shape's width ratio and spacing; every other field of the style stays as written. The renderer
+  applies both while it measures text, so narrower text fits more characters per line and the line
+  breaks, page breaks and page count follow from the stored values. A style that names neither
+  keeps the shape it had, and a spec that names neither keeps its bytes.
+- A positive `indent_first_line_mm` indents only the first line. A negative value keeps the first
+  line at the paragraph's left margin and indents subsequent lines by the absolute value.
+  In the example, `Reference` starts at the text area's left edge and `-8` moves the following
+  lines 8 mm to the right.
+- `tab_stops` holds up to 65535 stops (the native tab definition counts its items in a 16-bit
+  field), each with `position_mm` (0.01 to 1000, from the paragraph's left edge or the cell's inner
+  left edge), `align` (`left`, `center`, `right` or `decimal`) and
+  `leader` (`none`, `dot`, `dash` or `solid`). Stops are stored in position order whatever order the
+  spec lists them, and a decimal stop aligns the first point of the number that follows it.
+  A style that omits `tab_stops` shares its parent's definition or keeps the document default.
+  Set `tab_stops` to `[]` to clear inherited stops.
+- Write the tab character as `\t` inside a text run: `"인건비\t"` in JSON, a literal tab in YAML.
+  It compiles to the native tab character, which advances to the next stop and draws the leader
+  across the gap.
+- A run may set `char_width_percent` and `letter_spacing_percent` itself. The run's shape replaces
+  the style's for that run only; writing the style's own values on a run puts it back.
+- A value outside a range exits 1 and names the JSON path, for example
+  `$.styles.Ledger.char_width_percent`. An unknown alignment or leader name is refused while the
+  spec is parsed.
+
+Both formats store the same stops: HWPX writes the semantic tab definitions and HWP re-serializes
+the native TAB_DEF record, so `ahwp cat --format json` reports the same `header.tab_stops` items
+from either file.
+
+```sh
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwp
+ahwp compose examples/document-spec-v1/typography.json -o typography.hwpx
+ahwp cat typography.hwp --format json
+```
+
+### Keep paragraphs and tables together
+
+In the [official reply](../../examples/document-spec-v1/official-reply.json), the body can
+flow onto another page. The attachment list, end marker and issuer move together if the
+remaining space is too small.
+
+- Set `keep_with_next: true` on a heading to keep it with the start of the following
+  paragraph or table. Set `keep_lines: true` to keep one paragraph's lines together.
+  Both flags work on paragraph styles and individual paragraphs. Set either to `false`
+  to clear an inherited value. Explicit page, column and section breaks end a group.
+- A short reply table can stay with its signature. Set `keep_with_next: true` on the
+  table itself. This applies to its host paragraph and requires `placement: inline`.
+- In the [minutes](../../examples/document-spec-v1/minutes.json), the heading stays with
+  the start of a `floating` table. The table can continue across pages. The table's own
+  `placement` wins over the v2 default `tables.placement`. If neither is set, the table is
+  `inline`.
+- If a group cannot fit on a fresh page, `compose` reports `keep_group_too_tall` with
+  its section and paragraph. Shorten the group or clear one of the flags. For a font
+  substitution warning, supply the document fonts through `HWP_FONT_DIR` and check again.
+
+```sh
+ahwp compose examples/document-spec-v1/official-reply.json -o reply.hwp
+ahwp compose examples/document-spec-v1/minutes.json -o minutes.hwpx
+ahwp render minutes.hwpx -o minutes.pdf --layout-json minutes-layout.json
+```
+
+### Native table formatting
+
+[The purchase form](../../examples/document-spec-v1/table-formatting.yaml) uses three editable tables.
+Its empty approval cells remain writable. The caller supplies each price, amount and total as text.
+Use a paragraph style with `align: right` for amounts.
+
+- Set `cell_defaults` on a table or row. A cell overrides the row, which overrides the table.
+  Set `fill` to `"#RRGGBB"` or `none` to clear inherited shading. Use `vertical_align` with
+  `top`, `middle` or `bottom`.
+- Set `padding_mm` inside the cell and `outer_margin_mm` on the table. Both take one value or
+  four in left, right, top, bottom order. Padding reduces the available width across spanned
+  columns. Table `align` accepts `left`, `center` and `right`. The native files store this
+  alignment. The preview draws inline tables at the left margin (#890).
+  A row or cell can override nonzero table padding with `padding_mm: 0`. Setting all four
+  table defaults to zero still selects the legacy default margins in the preview and JSON.
+  If padding leaves no usable width, widen the column or reduce the padding.
+- A `borders` object sets `left`, `right`, `top` and `bottom` independently. Each side takes a
+  `style` of `solid`, `dashed`, `dotted`, `double` or `none` (clear). The defaults for a visible
+  line are black and 0.12 mm. Choose `width_mm` from the native widths in the
+  [schema](../../schemas/document-spec-v1.schema.json). For a shared edge, the most specific
+  declaration wins. Equal priorities use the first cell in row order. A merged edge shares that
+  decision with all shorter edges along it.
+- Set a row's minimum `height_mm` and mark consecutive leading rows with `header: true`.
+  Keep spans inside the header group and start at least one cell on each row. For a long table,
+  set `placement: floating` on the table. It can break between rows and repeat the designated
+  header rows on each page. Inline tables stay together.
+
+Compose both formats directly. For a reusable HWPX blank, discover the literal placeholders
+and fill them with the [sample data](../../examples/document-spec-v1/table-values.json).
+
+```sh
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwp
+ahwp compose examples/document-spec-v1/table-formatting.yaml -o purchase.hwpx
+ahwp compose examples/document-spec-v1/table-spans.json -o spans.hwpx
+ahwp compose examples/document-spec-v1/table-blank.yaml -o blank.hwpx
+ahwp slots blank.hwpx --json
+ahwp fill blank.hwpx --data examples/document-spec-v1/table-values.json -o filled.hwpx
+ahwp validate filled.hwpx
+ahwp lint --strict filled.hwpx
+ahwp cat filled.hwpx --format json
+ahwp render filled.hwpx -o filled.png
+```
+
 ## Write an official document (공문서)
 
 Korean official documents follow a fixed notation and layout. That layer is built into the binary
@@ -129,8 +241,9 @@ the role's style. The lint checks both Body/BodyFirst paragraphs under an author
 and Reference-role paragraphs in the contiguous mapped range after the ReferenceHeading role. Any
 paragraph without the Reference style closes that range, even when blank; a blank paragraph that
 still has the Reference style remains inside the range but does not count as an entry. Reference-style
-paragraphs outside the range are not entries. Markdown H5/H6 headings under References are emitted by
-`paper build` as body text and count as entries. Builds made after #826 remove a safely mapped
+paragraphs outside the range are not entries. Markdown H5/H6 text headings under References are emitted by
+`paper build` as body text and count as entries in both the source and the built file; lint on the
+source also prints the warning `paper build` gives for each such heading. Builds made after #826 remove a safely mapped
 template sample list when `--bib` is omitted; an unsafe mapped range is retained with a warning. Older built
 documents can still contain sample entries, and lint checks them alongside any authored references.
 Captions are the native table and picture
@@ -159,6 +272,13 @@ ahwp lint review.hwp --venue examples/venue-profiles/profile-a.json --map paper-
 
 **Table styling** `ahwp edit --style-tables <preset>` applies the profile's table look. Single-column
 tables are skipped, and applying it twice produces byte-identical output.
+
+**Table placement and page breaks.** A table made from Markdown, HTML or `edit --add-table` with no
+`--table-placement` is written differently per format. In `.hwp` it is floating and splits at a
+page break, between rows or inside a tall row's cells, so a long table continues on the next page. In `.hwpx` it is inline (treated
+as a character) and cannot split. Use `--table-placement floating` for a `.hwpx` table that splits.
+The repeat-header attribute is set, but the first row is not marked as a header cell, so it does
+not repeat on later pages in either format.
 
 ## Report blocks: table of contents and section strips
 
@@ -208,11 +328,39 @@ usable line caches retain their stored breaks.
 The Markdown subset assigns build-time numbers to figures, tables, equations and labeled headings,
 then replaces `@fig:`, `@tbl:`, `@eq:` and `@sec:` references with the displayed label text.
 Section references use the paper template's heading-number pattern; when a heading is unnumbered,
-the reference uses its title.
+the reference uses its title. Heading levels 1 to 4 (`#` to `####`) map to the Heading1 to Heading4
+roles. A level 5 or 6 heading is written as body text, with a warning naming its text and level.
 
 ```sh
 ahwp paper build --template journal.hwp --map paper-map.json --from manuscript.md -o paper.hwp
 ```
+
+The `-o` extension picks the written format, in any letter case: `.hwp` writes HWP 5.0 and
+`.hwpx` writes HWPX through the same writer as `ahwp convert --to hwpx`, from an HWP or HWPX
+template. Any other extension, or none, is refused before anything is written. Validation and the
+page count apply to both formats. Font substitution warnings appear for `.hwp` only: they come from
+the line layout the HWP writer computes, and the HWPX writer does not lay out lines. The build does
+not publish an HWPX template's preview images (`Preview/PrvImage.*` and their manifest items), which
+show the template rather than the manuscript. `.hwp` refuses any preservation loss. `.hwpx`
+follows the `ahwp edit` rule for HWP 5.0 to HWPX saves: a loss the HWPX writer itself reports
+refuses, and the rest is printed as a warning and the file is written. A refusal names the next
+step: remove the object from the template in Hangul, run `ahwp paper inspect` again and rebuild,
+or, from an HWP template only, build with `-o <name>.hwp`. One such warning appears
+for nearly every template saved by Hangul, `metadata_value_removed`, because HWPX stores
+timestamps in whole seconds.
+
+When the column width is known, body images are sized to the template column. A table wider than
+the column (Markdown tables are made at the 42520 HWPUNIT default body width, or wider when their text
+needs it) is narrowed to exactly the column width, in proportion to its column widths: every row
+adds up to the column width, merged cells keep the sum of the columns they span, nested tables fit
+the inside of their cell (the cell width less its left and right margins), and pictures in cells
+take the new cell width. A narrowed table has no left or right outer margin, so it starts at the
+column's left edge and ends at its right edge; in `.hwpx` the paragraph that holds only the table
+also drops its left and right margins and indent. A nested table that cannot fit inside its cell
+keeps its width, and the build warns. A table whose own width fits the column, the tables nested in
+it, and the template's own tables keep their widths. Row heights stay minimums, so narrower cells wrap
+more text and Hangul makes the rows taller. Columns of unequal width are not read from the template,
+so the build skips both table and picture sizing in that layout.
 
 Pass `--bib references.bib` (or a CSL-JSON `.json` file) to resolve Pandoc citations such as
 `[@key]`, `[@a; @b]` and narrative `@key`. The build numbers citations in first-use order and

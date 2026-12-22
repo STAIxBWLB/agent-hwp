@@ -8,7 +8,8 @@
 //! - Pictures → `word/media/*` + inline drawings (extent in EMU)
 //! - Hyperlinks → external rels + `w:hyperlink`
 //! - Footnotes/endnotes → footnotes.xml/endnotes.xml + references
-//! - Equations → script text as-is (v1 fallback; OMML mapping is out of scope)
+//! - Equations → script text as a fallback; quoted Hancom space markers are decoded for reading
+//!   (OMML mapping is out of scope)
 
 use std::io::Write as _;
 
@@ -463,10 +464,10 @@ impl Builder<'_> {
                         .push_str(&caption_paragraphs(g.caption.as_ref(), true));
                     blocks.push_str(&caption_paragraphs(g.caption.as_ref(), false));
                 }
-                // Equation → the script source as a run (v1 fallback).
+                // Equation scripts stay a text fallback; decode quoted space markers for reading.
                 if let Some(eq) = &g.equation {
                     out.push_str("<w:r><w:t xml:space=\"preserve\">");
-                    for c in eq.script.chars() {
+                    for c in hwp_model::text::equation_script_for_text(&eq.script).chars() {
                         push_escaped(out, c);
                     }
                     out.push_str("</w:t></w:r>");
@@ -1600,7 +1601,7 @@ mod tests {
                 raw_children: vec![],
                 gso_shapes: vec![],
                 equation: Some(Box::new(Equation {
-                    script: "x^2".to_string(),
+                    script: r#"rm "when~x > 0" it"#.to_string(),
                     ..Equation::default()
                 })),
                 column_def: None,
@@ -1620,8 +1621,13 @@ mod tests {
         validate_docx(&bytes_e);
         let doc_e_xml = unzip(&bytes_e, "word/document.xml").unwrap();
         assert!(
-            doc_e_xml.contains("<w:r><w:t xml:space=\"preserve\">x^2</w:t></w:r>"),
+            doc_e_xml
+                .contains("<w:r><w:t xml:space=\"preserve\">rm \"when x &gt; 0\" it</w:t></w:r>"),
             "수식 run: {doc_e_xml}"
+        );
+        assert!(
+            !doc_e_xml.contains("when~x"),
+            "quoted space markers are not exported"
         );
     }
 

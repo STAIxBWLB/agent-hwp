@@ -16,7 +16,7 @@ use hwp_model::{
 
 use crate::write::templates::{color_attr, esc};
 
-// HWP5 range-tag record id (한글문서파일형식 5.0 §4.3.5); the payload has no verified HWPX mapping.
+// HWP5 range-tag record id (HWP 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
 
 /// How the section writer emits a Generic whose `hwpx_raw_xml` is set (rule B20, #633),
@@ -723,7 +723,7 @@ fn write_paragraph(
             }
             HwpChar::CharCtrl(code) => match *code {
                 // Forced line break: genuine Hangul puts <hp:lineBreak/> **inside** <hp:t>
-                // (`<hp:t>앞<hp:lineBreak/>뒤</hp:t>`). Outside t, Hangul does not treat it as a line
+                // (`<hp:t>before<hp:lineBreak/>after</hp:t>`). Outside t, Hangul does not treat it as a line
                 // break (hardware-confirmed). Push a '\n' sentinel into the buffer and flush_text turns it
                 // into <hp:lineBreak/> inside <hp:t> (normal text has no '\n').
                 10 => {
@@ -1142,40 +1142,27 @@ fn write_paragraph(
     out.push_str("</hp:p>");
 }
 
-/// `type` attribute of inline `<hp:tab>` = hwp5 tab kind code + 1.
-///
-/// Measured on genuine files (confirmed against ground truth): left tab (kind 0) to `type="1"`, right tab (kind 1) to `type="2"`.
-/// Unlike the string kinds (LEFT/RIGHT/…) of header `tabItem`, OWPML inline tabs use a 1-based
-/// integer enum. Center (2) to 3 and decimal (3) to 4 extrapolate the same +1 rule.
+/// Hangul writes LEFT, RIGHT, CENTER and DECIMAL as inline types 1 through 4 (#896).
 fn tab_type_attr(kind: u8) -> u8 {
     kind.saturating_add(1)
 }
 
-/// `leader` attribute of inline `<hp:tab>`: fill (leader) code to OWPML inline leader enum.
-///
-/// Measured on genuine files: none (fill 0) to `leader="0"`, DASH (fill 2) to `leader="3"`. The inline leader
-/// enum differs in order from the Table 25 border line kinds (DASH is 3), so it cannot be used directly. SOLID (1) to 1 and
-/// DOT (3) to 2 are a self-consistent approximation (unverified) that agrees with both measurements. Other codes
-/// are demoted to the observed DASH (3), same philosophy as write/header `tab_leader_name`: never emit
-/// a value not verified to be accepted by Hangul as a tab leader.
-fn tab_leader_attr(fill: u8) -> u8 {
+/// The inline leader is the native fill byte. Unknown fills still use DASH (#896).
+pub(super) fn tab_leader_attr(fill: u8) -> u8 {
     match fill {
-        0 => 0, // none (measured)
-        1 => 1, // solid (approx.)
-        3 => 2, // dot (approx.)
-        _ => 3, // DASH (measured) + unverified codes demoted
+        0..=11 => fill,
+        _ => 3,
     }
 }
 
-/// Default inline tab width (HWPUNIT), measured genuine default 4000. Hangul **recomputes** tab
-/// widths from rendered text on open (genuine TOC tab width is inversely proportional to title length:
-/// short "개요" 33718 vs long "현황 및 문제점" 24718), so this value is an approximate placeholder.
+/// HWPX placeholder in HWPUNIT. Hangul lays out tabs on opening the
+/// cacheless HWPX probes. Cached HWPX was not measured (#902).
 const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
 /// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
-/// char shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
+/// shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
 /// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
 /// Attribute order (width, leader, type) also matches genuine output.
 fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
@@ -1498,7 +1485,7 @@ fn write_page_border_fills(out: &mut String, raws: &[Vec<u8>]) {
 }
 
 /// The text margins an HWP5 text box stores in its text LIST_HEADER (@8/@10/@12/@14 left,
-/// right, top, bottom; 한글문서파일형식 5.0 §4.3.9), the same fields the renderer lays the text out
+/// right, top, bottom; HWP 5.0 §4.3.9), the same fields the renderer lays the text out
 /// inside (rule B19, #672). `None` for a header too short to hold them.
 fn hwp5_list_text_margins(g: &GenericControl) -> Option<[u16; 4]> {
     let h = &g.paragraph_lists.first()?.header_data;
@@ -2524,6 +2511,61 @@ fn write_ir_shapes(
     }
 }
 
+/// The table width `write_table` stores in `hp:sz` (and gives an unknown caption `lastWidth`):
+/// a positive placement width, otherwise the grid total, the sum over columns of the widest
+/// single-span cell (#836).
+pub fn written_table_width(table: &Table) -> i64 {
+    if let Some(width) = table.placement.as_ref().map(|p| p.width).filter(|&w| w > 0) {
+        return i64::from(width);
+    }
+    let cols = table.cols.max(1) as usize;
+    let mut col_w = vec![0i64; cols];
+    for cell in &table.cells {
+        let c = cell.col as usize;
+        if cell.col_span == 1 && c < cols {
+            col_w[c] = col_w[c].max(i64::from(cell.width.0));
+        }
+    }
+    col_w.iter().sum()
+}
+
+/// The `hp:sz` height the HWPX writer stores for `table` (#895): a positive placement height, or
+/// otherwise (no placement, or a stored height of zero or less) the sum, per row, of the tallest
+/// cell that spans only that row. This is the one place the rule lives: `write_table` writes it,
+/// the edit read-back comparison projects an expected zero height through it, and the covered-row
+/// projection (#877) uses it for a table whose rows it collapses.
+pub fn written_table_height(table: &Table) -> i64 {
+    if let Some(height) = table
+        .placement
+        .as_ref()
+        .map(|p| p.height)
+        .filter(|&h| h > 0)
+    {
+        return i64::from(height);
+    }
+    let rows = table.rows.max(1) as usize;
+    let mut row_h = vec![0i64; rows];
+    for cell in &table.cells {
+        let r = cell.row as usize;
+        if cell.row_span == 1 && r < rows {
+            row_h[r] = row_h[r].max(i64::from(cell.height.0));
+        }
+    }
+    row_h.iter().sum()
+}
+
+/// The `lastWidth` the HWPX writer stores for `caption` on an object `object_width` wide: the
+/// caption's own value, or the object width when the model leaves it unknown (zero), as
+/// generated captions do. Shared with the read-back comparison (#836), which treats a stored
+/// value equal to the object width as that generated default.
+pub fn written_caption_last_width(caption: &Caption, object_width: i64) -> u32 {
+    if caption.last_width > 0 {
+        caption.last_width
+    } else {
+        object_width.clamp(0, i64::from(u32::MAX)) as u32
+    }
+}
+
 /// Writes `<hp:caption>` after `sz`/`pos`/`outMargin`, matching hwpxlib
 /// CaptionWriter/ShapeObjectWriter. Tables place it before `inMargin`/`tr`,
 /// while pictures and shapes place it before `shapeComment`.
@@ -2547,11 +2589,7 @@ fn write_caption(
     };
     let full = u8::from(caption.width.is_none());
     let width = caption.width.unwrap_or(0);
-    let last = if caption.last_width > 0 {
-        caption.last_width
-    } else {
-        obj_width.clamp(0, i64::from(u32::MAX)) as u32
-    };
+    let last = written_caption_last_width(caption, obj_width);
     let text_dir = match caption.direction {
         CaptionDirection::Horizontal => "HORIZONTAL",
         CaptionDirection::Vertical => "VERTICAL",
@@ -2579,23 +2617,6 @@ fn write_table(
     _preserve_linesegs: bool,
     report: &mut WriteReport,
 ) {
-    let cols = table.cols.max(1) as usize;
-    let rows = table.rows.max(1) as usize;
-    // Grid estimation (same rule as the renderer)
-    let mut col_w = vec![0i64; cols];
-    let mut row_h = vec![0i64; rows];
-    for cell in &table.cells {
-        let (c, r) = (cell.col as usize, cell.row as usize);
-        if cell.col_span == 1 && c < cols {
-            col_w[c] = col_w[c].max(i64::from(cell.width.0));
-        }
-        if cell.row_span == 1 && r < rows {
-            row_h[r] = row_h[r].max(i64::from(cell.height.0));
-        }
-    }
-    let total_w: i64 = col_w.iter().sum();
-    let total_h: i64 = row_h.iter().sum();
-
     let m = table.inner_margins;
     // Table object attribute (attr, Table 75): bits0-1=split at page boundary (NONE=0/TABLE=1/CELL=2),
     // bit2=repeat header row, bit3=no auto width adjustment. Emit the source (hwp5/hwpx origin) value
@@ -2619,14 +2640,8 @@ fn write_table(
     // sz also keeps the source object width/height (recomputing from row heights overshoots for page-spanning tables).
     // Only synthetic tables (md/synth, placement=None) fall back to inline defaults and recomputation.
     let pl = table.placement.as_ref();
-    let sz_w = pl
-        .map(|p| p.width)
-        .filter(|&w| w > 0)
-        .map_or(total_w, i64::from);
-    let sz_h = pl
-        .map(|p| p.height)
-        .filter(|&h| h > 0)
-        .map_or(total_h, i64::from);
+    let sz_w = written_table_width(table);
+    let sz_h = written_table_height(table);
     let treat_as_char = pl.map_or(1, |p| u32::from(p.treat_as_char));
     let affect_lspacing = pl.map_or(0, |p| u32::from(p.affect_line_spacing));
     let flow_with_text = pl.map_or(1, |p| u32::from(p.flow_with_text));
@@ -2678,6 +2693,7 @@ fn write_table(
         out.push_str("<hp:tr>");
         for cell in cells {
             let header = u8::from(cell.is_header());
+            let has_margin = u8::from(cell.has_own_margin());
             let vert_align = match cell.vert_align() {
                 1 => "CENTER",
                 2 => "BOTTOM",
@@ -2685,7 +2701,7 @@ fn write_table(
             };
             let _ = write!(
                 out,
-                r##"<hp:tc name="" header="{header}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="{}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="{vert_align}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
+                r##"<hp:tc name="" header="{header}" hasMargin="{has_margin}" protect="0" editable="0" dirty="0" borderFillIDRef="{}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="{vert_align}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">"##,
                 cell.border_fill.0.max(1),
             );
             for para in &cell.paragraphs {

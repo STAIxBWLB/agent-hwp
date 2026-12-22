@@ -57,7 +57,7 @@ pub fn run(
         .map(Ok)
         .unwrap_or_else(|| document_spec::infer_input_format(spec_path))
         .map_err(compose_error)?;
-    let base_dir = spec_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_dir = hwp_cli::asset_snapshot::parent_dir(spec_path);
     let report = execute_text_with_source(
         &input,
         format,
@@ -110,8 +110,7 @@ pub fn execute_text_with_source(
     )
 }
 
-/// `execute_text_with_source`의 hermetic font variant. `font_files`가 있으면 HWP
-/// writer와 preview는 시스템 글꼴을 전혀 로드하지 않는다.
+/// With isolated font files, the writer and preview never load system fonts.
 /// When `roots` is non-empty, spec assets are restricted below those roots (MCP sandbox).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_text_with_source_and_fonts(
@@ -171,6 +170,55 @@ fn spec_version(input: &str, format: SpecInputFormat) -> Option<String> {
     .and_then(|value| value.get("version")?.as_str().map(str::to_string))
 }
 
+/// Check before staging and in dry runs. Use the same isolated files or
+/// synthesis directories as the writer, and disclose uncertain font metrics.
+fn check_keeps(
+    document: &hwp_model::Document,
+    font_files: Option<&[std::path::PathBuf]>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if !hwp_render::layout::has_body_keeps(document) {
+        return Ok(());
+    }
+    let mut store = if let Some(files) = font_files {
+        let mut store = hwp_render::FontStore::new_isolated();
+        for file in files {
+            store.load_file(file).with_context(|| {
+                format!("레이아웃 글꼴 파일을 읽을 수 없습니다: {}", file.display())
+            })?;
+        }
+        store
+    } else {
+        let mut store = hwp_render::FontStore::new();
+        let dirs = crate::commands::convert::resolve_font_dirs(Vec::new());
+        crate::commands::convert::load_synthesis_dirs(&mut store, &dirs);
+        store
+    };
+    let overflow = hwp_render::layout::oversized_keep_group(document, &mut store);
+    let fonts = store.issues.finish().font_coverage();
+    let fallback = if !fonts.substitution_free() {
+        "지정된 글꼴이 없어 대체 글꼴로 측정했습니다. 문서의 글꼴을 제공하고 다시 확인하세요."
+    } else {
+        ""
+    };
+    if let Some((section, paragraph)) = overflow {
+        return Err(compose_error(document_spec::ComposeError::Validation {
+            issues: vec![document_spec::SpecIssue {
+                code: "keep_group_too_tall".into(),
+                path: format!("$.sections[{section}].paragraphs[{paragraph}]"),
+                message: format!(
+                    "함께 배치할 내용이 한 쪽의 본문 영역보다 큽니다. keep_with_next 또는 keep_lines를 해제하거나 묶음을 나누세요. {fallback}"
+                ),
+                measured_tenths_mm: None,
+            }],
+        }));
+    }
+    if !fallback.is_empty() {
+        warnings.push(format!("keep_layout: {fallback}"));
+    }
+    Ok(())
+}
+
 fn execute_spec_v2_with_source(
     spec: &document_spec_v2::DocumentSpecV2,
     base_dir: &Path,
@@ -184,6 +232,7 @@ fn execute_spec_v2_with_source(
     let compiled = document_spec_v2::compile_spec_v2(spec, base_dir, output, dry_run, roots)
         .map_err(compose_error)?;
     let mut report = compiled.report;
+    check_keeps(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -251,7 +300,7 @@ fn execute_spec_v2_with_source(
             .context("합성 문서 의미 검증 실패")
         },
     )?;
-    report.warnings = writer_report.warnings;
+    report.warnings.extend(writer_report.warnings);
     report.warnings.extend(toc_warnings);
     Ok(report)
 }
@@ -298,6 +347,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
+    check_keeps(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -329,7 +379,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
             .context("합성 문서 의미 검증 실패")
         },
     )?;
-    report.warnings = writer_report.warnings;
+    report.warnings.extend(writer_report.warnings);
     Ok(report)
 }
 

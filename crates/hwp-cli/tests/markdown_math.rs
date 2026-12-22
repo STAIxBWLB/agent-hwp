@@ -347,3 +347,73 @@ fn new_hwp_flag_keeps_hancom_equation_script() {
     );
     assert_eq!(equations(&output), [("a over b".to_owned(), true)]);
 }
+
+#[test]
+fn markdown_export_roundtrips_hancom_space_markers_with_hwp_math() {
+    let scratch = Scratch::new();
+    let markdown = scratch.path("latex-math.md");
+    std::fs::write(
+        &markdown,
+        "Inline $\\text{when x > 0}$.\n\n$$\\text{block x y}$$\n",
+    )
+    .unwrap();
+
+    let original = scratch.path("original.hwp");
+    let created = ahwp()
+        .args(["new", "--from"])
+        .arg(&markdown)
+        .args(["--math", "latex", "-o"])
+        .arg(&original)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "new --math latex failed: {}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let expected = vec![
+        "rm \"when~x~>~0\" it".to_owned(),
+        "rm \"block~x~y\" it".to_owned(),
+    ];
+    let original_scripts: Vec<_> = equations(&original)
+        .into_iter()
+        .map(|(script, _)| script)
+        .collect();
+    assert_eq!(original_scripts, expected);
+
+    let exported = ahwp()
+        .arg("cat")
+        .arg(&original)
+        .args(["--format", "markdown"])
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "cat --format markdown failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let roundtrip_markdown = scratch.path("roundtrip.md");
+    std::fs::write(&roundtrip_markdown, &exported.stdout).unwrap();
+
+    let roundtrip = scratch.path("roundtrip.hwp");
+    let rebuilt = ahwp()
+        .args(["new", "--from"])
+        .arg(&roundtrip_markdown)
+        .args(["--math", "hwp", "-o"])
+        .arg(&roundtrip)
+        .output()
+        .unwrap();
+    assert!(
+        rebuilt.status.success(),
+        "new --math hwp failed: {}",
+        String::from_utf8_lossy(&rebuilt.stderr)
+    );
+    let roundtrip_scripts: Vec<_> = equations(&roundtrip)
+        .into_iter()
+        .map(|(script, _)| script)
+        .collect();
+    assert_eq!(
+        roundtrip_scripts, expected,
+        "Markdown export followed by --math hwp must preserve Hancom space markers"
+    );
+}

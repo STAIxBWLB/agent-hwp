@@ -200,6 +200,31 @@ fn column_width_hwp(
     Some((body - i64::from(def.gap) * (count - 1)) / count)
 }
 
+/// The body width of `page` in HWPUNIT: the paper's horizontal extent less the left and right
+/// margins and the gutter. PAGE_DEF attr bit 0 rotates the paper, so the horizontal extent is
+/// `height`; `hwp-render` reads it the same way (layout.rs, "Landscape (PAGE_DEF attr bit0)").
+/// A negative margin or gutter has no meaning and yields `None`. The sum runs in i64, since every
+/// number comes from the document.
+pub fn page_body_width(page: &hwp_model::PageDef) -> Option<i64> {
+    let paper = if page.attr & 1 != 0 {
+        page.height.0
+    } else {
+        page.width.0
+    };
+    if [page.margin_left.0, page.margin_right.0, page.gutter.0]
+        .iter()
+        .any(|v| *v < 0)
+    {
+        return None;
+    }
+    Some(
+        i64::from(paper)
+            - i64::from(page.margin_left.0)
+            - i64::from(page.margin_right.0)
+            - i64::from(page.gutter.0),
+    )
+}
+
 /// Limit this phase to the body and table cells, and return the width in mm of the text column
 /// or table cell the blocks will land in. Opaque Generic objects need a writer regeneration
 /// proof, not merely a readable address into their extracted model lists.
@@ -219,23 +244,7 @@ fn check_target(doc: &Document, target: &SegmentPath, before: bool) -> Result<f3
     let mut width = match section.section_def().and_then(|def| def.page) {
         None => DEFAULT_CONTAINER_MM,
         Some(page) => {
-            // PAGE_DEF attr bit 0 rotates the paper, so the horizontal extent is `height`.
-            // `hwp-render` reads it the same way (layout.rs, "Landscape (PAGE_DEF attr bit0)").
-            let paper = if page.attr & 1 != 0 {
-                page.height.0
-            } else {
-                page.width.0
-            };
-            if [page.margin_left.0, page.margin_right.0, page.gutter.0]
-                .iter()
-                .any(|v| *v < 0)
-            {
-                return Err(unknown());
-            }
-            let body = i64::from(paper)
-                - i64::from(page.margin_left.0)
-                - i64::from(page.margin_right.0)
-                - i64::from(page.gutter.0);
+            let body = page_body_width(&page).ok_or_else(unknown)?;
             let column = column_width_hwp(section, first, before, body).ok_or_else(unknown)?;
             hwpunit_to_mm(column)
         }
@@ -1267,6 +1276,9 @@ mod tests {
         let cell = &mut table.cells[0];
         cell.width = hwp_model::HwpUnit(width);
         cell.margins = cell_margins;
+        if cell_margins != [0; 4] {
+            cell.list_attr |= hwp_model::Cell::OWN_MARGIN;
+        }
         (
             doc,
             SegmentPath {

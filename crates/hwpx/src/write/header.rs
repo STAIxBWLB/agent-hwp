@@ -1,7 +1,7 @@
 //! [`DocHeader`] → `Contents/header.xml`.
 //!
-//! 기준 표본의 요소 구조를 따른다. 알 수 없는/미보존 속성은 한글 빈 문서
-//! 기본값으로 채운다 — 의미 무손실이 아니라 "유효한 문서" 우선.
+//! Follow the structure of a Hangul-saved document. Use blank-document defaults
+//! for unmodeled attributes so the result remains valid.
 
 use std::fmt::Write as _;
 
@@ -16,6 +16,7 @@ const LANG_NAMES: [&str; LANG_COUNT] = [
     "HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER",
 ];
 
+/// Shared line names. Border edges and tab leaders have a separate measured pairing.
 pub(crate) fn line_type_name(code: u8) -> &'static str {
     match code {
         0 => "NONE",
@@ -65,7 +66,7 @@ fn sym_mark_name(code: u8) -> &'static str {
 }
 
 pub(crate) fn width_mm_attr(line: &BorderLine) -> String {
-    // 0.12 같은 값은 그대로, 정수는 "0.1"이 아닌 표기 유지
+    // Keep fractional widths and omit the decimal point for whole millimeters.
     let mm = line.width_mm();
     if (mm - mm.round()).abs() < f32::EPSILON {
         format!("{} mm", mm.round() as i32)
@@ -112,7 +113,7 @@ fn write_fontfaces(out: &mut String, header: &DocHeader) {
     for (slot, lang) in LANG_NAMES.iter().enumerate() {
         let fonts = &header.fonts[slot];
         if fonts.is_empty() {
-            // 빈 슬롯 방어: 기본 글꼴 1종
+            // Provide a default font for an empty language slot.
             let _ = write!(
                 out,
                 r##"<hh:fontface lang="{lang}" fontCnt="1"><hh:font id="0" face="함초롬바탕" type="TTF" isEmbedded="0"/></hh:fontface>"##
@@ -151,11 +152,25 @@ fn write_fontfaces(out: &mut String, header: &DocHeader) {
     out.push_str("</hh:fontfaces>");
 }
 
-fn write_border_line(out: &mut String, el: &str, line: &BorderLine) {
+/// Inverse of edge_and_leader_code for border edges (#892) and tab leaders (#896).
+fn edge_and_leader_name(code: u8) -> &'static str {
+    match code {
+        2 => "DOT",
+        3 => "DASH",
+        _ => line_type_name(code),
+    }
+}
+
+fn write_border_line(
+    out: &mut String,
+    el: &str,
+    line: &BorderLine,
+    encode: fn(u8) -> &'static str,
+) {
     let _ = write!(
         out,
         r##"<hh:{el} type="{}" width="{}" color="{}"/>"##,
-        line_type_name(line.line_type),
+        encode(line.line_type),
         width_mm_attr(line),
         if line.color == 0xFFFF_FFFF {
             "#000000".to_string()
@@ -166,7 +181,7 @@ fn write_border_line(out: &mut String, el: &str, line: &BorderLine) {
 }
 
 fn write_border_fills(out: &mut String, header: &DocHeader, report: &mut WriteReport) {
-    // 참조는 1-기반이므로 최소 2개(기본 무테두리)를 보장
+    // One-based references require at least the two default border fills.
     let count = header.border_fills.len().max(2);
     let _ = write!(out, r##"<hh:borderFills itemCnt="{count}">"##);
     let default_bf = hwp_model::BorderFill {
@@ -202,9 +217,9 @@ fn write_border_fills(out: &mut String, header: &DocHeader, report: &mut WriteRe
             .iter()
             .zip(&bf.sides)
         {
-            write_border_line(out, el, line);
+            write_border_line(out, el, line, edge_and_leader_name);
         }
-        write_border_line(out, "diagonal", &bf.diagonal);
+        write_border_line(out, "diagonal", &bf.diagonal, line_type_name);
         if let Some(g) = &bf.gradient
             && g.stops.len() >= 2
         {
@@ -349,13 +364,13 @@ fn write_char_properties(out: &mut String, header: &DocHeader) {
             out,
             r##"<hh:strikeout shape="{strike_shape}" color="#000000"/>"##
         );
-        // 외곽선: 유무만 보존(read가 종류를 버림) — 있으면 SOLID, 없으면 NONE.
+        // The reader preserves only the presence of an outline.
         let _ = write!(
             out,
             r##"<hh:outline type="{}"/>"##,
             if cs.has_outline() { "SOLID" } else { "NONE" }
         );
-        // 그림자: 있으면 종류 DROP + 보존한 색/간격, 없으면 기존 상수(빈 문서 기본).
+        // Preserve the shadow color and offsets, using DROP for an active shadow.
         if cs.has_shadow() {
             let _ = write!(
                 out,
@@ -367,7 +382,7 @@ fn write_char_properties(out: &mut String, header: &DocHeader) {
         } else {
             out.push_str(r##"<hh:shadow type="NONE" color="#C0C0C0" offsetX="10" offsetY="10"/>"##);
         }
-        // 양각/음각/위첨자/아래첨자: OWPML 스키마 순서상 shadow 뒤. 켜진 것만 방출.
+        // Emit active relief and script flags after shadow in schema order.
         if cs.is_emboss() {
             out.push_str("<hh:emboss/>");
         }
@@ -385,7 +400,7 @@ fn write_char_properties(out: &mut String, header: &DocHeader) {
     out.push_str("</hh:charProperties>");
 }
 
-/// 탭 종류 코드 → OWPML tabItem type(읽기 tab_kind_code의 역).
+/// Map a tab kind to the OWPML tabItem type (inverse of tab_kind_code).
 fn tab_kind_name(kind: u8) -> &'static str {
     match kind {
         1 => "RIGHT",
@@ -395,30 +410,18 @@ fn tab_kind_name(kind: u8) -> &'static str {
     }
 }
 
-/// 탭 리더(채움 선) 코드 → OWPML leader 값.
-///
-/// 정품 한글이 저장한 hwpx 2종에서 실제 관찰된 leader 값은 NONE/DASH뿐이다.
-/// 테두리선 종류(line_type_name)를 그대로 쓰면 한글이 tab leader로 허용하는지
-/// 확인되지 않은 값(DASH_DOT·CIRCLE·DOUBLE_SLIM 등)까지 방출하게 된다. 따라서
-/// tab 전용으로 분리해, 확신 가능한 근거값(NONE/SOLID/DASH/DOT)만 그대로 내고
-/// 그 밖의 코드는 가장 가까운 관찰값(DASH)으로 강등한다.
+/// Preserve the legacy DASH fallback outside the twelve measured leaders (#896).
 fn tab_leader_name(fill: u8) -> &'static str {
-    match fill {
-        0 => "NONE",
-        1 => "SOLID",
-        3 => "DOT",
-        // 2(DASH) 및 확신 없는 그 밖의 코드(4~11 등)는 관찰값 DASH로 방출/강등.
-        _ => "DASH",
-    }
+    edge_and_leader_name(super::section::tab_leader_attr(fill))
 }
 
 fn write_tab_properties(out: &mut String, header: &DocHeader) {
-    // 의미 탭 정의(tab_stops)가 있으면 그 개수를, 없으면 기존 raw 개수를 따른다.
+    // Cover both semantic and raw tab definitions, with at least one entry.
     let count = header.tab_stops.len().max(header.tab_defs.len()).max(1);
     let _ = write!(out, r##"<hh:tabProperties itemCnt="{count}">"##);
     for i in 0..count {
         match header.tab_stops.get(i) {
-            // 보존된 탭 정의: 자동탭 속성 + 항목을 그대로 방출.
+            // Preserve automatic tabs and explicit stops.
             Some(td) => {
                 let left = u8::from(td.auto_tab_left());
                 let right = u8::from(td.auto_tab_right());
@@ -432,9 +435,8 @@ fn write_tab_properties(out: &mut String, header: &DocHeader) {
                         out,
                         r##"<hh:tabPr id="{i}" autoTabLeft="{left}" autoTabRight="{right}">"##
                     );
-                    // 정품 한글 구조: 항목마다 hp:switch로 감싸고, case(HwpUnitChar
-                    // 네임스페이스)는 unit="HWPUNIT" + pos=X, default는 unit 없이 pos=2X
-                    // (정확히 2배)를 낸다. naked tabItem을 직접 방출하면 한글이 먹통이 된다.
+                    // Hangul wraps each tabItem in a switch with an HWPUNIT case
+                    // and a unitless default at twice the case position (rule A11).
                     for item in &td.items {
                         let ty = tab_kind_name(item.kind);
                         let leader = tab_leader_name(item.fill);
@@ -456,7 +458,7 @@ fn write_tab_properties(out: &mut String, header: &DocHeader) {
                     out.push_str("</hh:tabPr>");
                 }
             }
-            // 값 없음: 기존 빈 상수(바이트 동일).
+            // Keep the original bytes for an empty definition.
             None => {
                 let _ = write!(
                     out,
@@ -468,7 +470,7 @@ fn write_tab_properties(out: &mut String, header: &DocHeader) {
     out.push_str("</hh:tabProperties>");
 }
 
-/// NumFmt → OWPML numFormat 문자열(읽기 num_fmt의 역).
+/// Map a number format to its OWPML name (inverse of num_fmt).
 fn num_format_name(fmt: hwp_model::NumFmt) -> &'static str {
     use hwp_model::NumFmt;
     match fmt {
@@ -485,10 +487,8 @@ fn num_format_name(fmt: hwp_model::NumFmt) -> &'static str {
 }
 
 fn write_numberings(out: &mut String, header: &DocHeader) {
-    // hwpx 읽기는 수준 형식을 numbering_levels에 담는다(numberings는 hwp5 raw 전용).
-    // 둘 중 큰 개수를 방출해 hwpx→hwpx 왕복에서 번호 정의 수를 잃지 않는다. IR의
-    // numbering_id는 0-기반이라(포맷 경계에서 정규화됨) idRef=numbering_id+1이 항상
-    // 정의 범위 안에 든다 — 정의 수만큼 방출하면 dangling이 없다.
+    // HWPX supplies semantic levels and HWP5 can supply raw definitions.
+    // Cover both lists so one-based references stay in range.
     let count = header
         .numbering_levels
         .len()
@@ -532,8 +532,7 @@ fn write_numberings(out: &mut String, header: &DocHeader) {
 }
 
 fn write_bullets(out: &mut String, header: &DocHeader) {
-    // IR의 글머리 참조(numbering_id)는 0-기반이라 idRef=numbering_id+1이 정의 범위 안에
-    // 든다(포맷 경계에서 정규화됨). 정의 수만큼 방출하면 dangling이 없다.
+    // Emit one definition per semantic or raw bullet to preserve one-based references.
     let count = header.bullet_chars.len().max(header.bullets.len());
     if count == 0 {
         return;
@@ -573,8 +572,7 @@ fn write_para_properties(out: &mut String, header: &DocHeader) {
             3 => "AT_LEAST",
             _ => "PERCENT",
         };
-        // IR 줄간격: PERCENT는 비율 그대로, 길이 종류(고정/여백만/최소)는 2배 단위라
-        // ÷2 해서 HWPUNIT로 환원(hwpx 읽기의 ×2와 대칭).
+        // Keep percentages unchanged and convert double units back to HWPUNIT for lengths.
         let ls_raw = if ps.line_spacing > 0 {
             ps.line_spacing
         } else {
@@ -585,17 +583,15 @@ fn write_para_properties(out: &mut String, header: &DocHeader) {
         } else {
             ls_raw / 2
         };
-        // IR 여백류는 hwp5 PARA_SHAPE 단위(HWPUNIT의 2배)다. hwpx는 HWPUNIT이므로
-        // ÷2 해서 내보낸다(hwpx 읽기의 ×2와 대칭 — hwpx 왕복 보존).
-        // 문단 테두리/배경 참조: 실제 border_fill_id(0이면 기본 2=무테두리).
+        // Convert HWP5 paragraph margins from double units to HWPUNIT.
+        // Border fill 2 is the default for a paragraph with no border reference.
         let border_ref = if ps.border_fill_id > 0 {
             ps.border_fill_id
         } else {
             2
         };
-        // IR의 번호/글머리표 정의 참조는 HWP5와 동일한 0-based 인덱스다. HWPX
-        // idRef는 writer가 순서대로 내는 1-based 정의 id로 되돌린다(인덱스 0도 유효).
-        // 개요(OUTLINE)는 read가 정규화하지 않는 원시 idRef(정품 표본은 0)라 그대로 낸다.
+        // Numbering and bullet indices start at zero in the model and one in HWPX.
+        // OUTLINE retains its raw reference, which is zero in the measured sample.
         let heading = if ps.head_type() != 0 {
             let (hty, id_ref) = match ps.head_type() {
                 1 => ("OUTLINE", u32::from(ps.numbering_id)),

@@ -21,10 +21,6 @@ pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TOTAL_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_NESTING: usize = 16;
 
-/// Left and right inner margin of a compiled table cell, in HWPUNIT (`Cell::margins[0..2]`).
-/// Content inside a cell has the cell width minus both, so the insertion validator reads it
-/// from here instead of repeating the number.
-pub(crate) const CELL_SIDE_MARGIN_HWP: i32 = hwp_model::control::DEFAULT_CELL_MARGINS[0] as i32;
 const MAX_TEXT_CHARS: usize = 2_000_000;
 const MAX_NAME_CHARS: usize = 128;
 const MAX_SHORT_TEXT_CHARS: usize = 4096;
@@ -168,6 +164,58 @@ pub struct StyleSpec {
     pub line_height_percent: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_with_next: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_lines: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub char_width_percent: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent_first_line_mm: Option<f32>,
+    /// An empty array clears the stops inherited through `based_on`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_stops: Option<Vec<TabStopSpec>>,
+}
+
+/// One tab stop of a style, measured from the paragraph's text box.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabStopSpec {
+    pub position_mm: f32,
+    #[serde(default)]
+    pub align: TabAlign,
+    #[serde(default)]
+    pub leader: TabLeader,
+}
+
+/// TAB_DEF tab kind: 0 left, 1 right, 2 center, 3 decimal (§4.2.7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Decimal,
+}
+
+/// TAB_DEF fill, shared with the border-line family: 0 none, 1 solid, 2 dash, 3 dot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dot,
+    Dash,
+    Solid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +321,22 @@ pub enum PageNumberFormat {
     RomanLower,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePlacementSpec {
+    Inline,
+    Floating,
+}
+
+impl TablePlacementSpec {
+    fn canonical(self) -> hwp_convert::TablePlacement {
+        match self {
+            Self::Inline => hwp_convert::TablePlacement::Inline,
+            Self::Floating => hwp_convert::TablePlacement::Floating,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockSpec {
@@ -281,8 +345,10 @@ pub enum BlockSpec {
         style: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         list: Option<ListRefSpec>,
-        #[serde(default)]
-        keep_with_next: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_lines: Option<bool>,
         runs: Vec<RunSpec>,
     },
     Table {
@@ -292,6 +358,16 @@ pub enum BlockSpec {
         caption: Option<CaptionSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_defaults: Option<Box<CellFormatSpec>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_margin_mm: Option<TableMargins>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<TablePlacementSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_with_next: Option<bool>,
         columns: Vec<TableColumnSpec>,
         rows: Vec<TableRowSpec>,
     },
@@ -403,6 +479,18 @@ pub struct RunFormatSpec {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub char_width_percent: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "percentage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing_percent: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,9 +515,133 @@ pub struct TableColumnSpec {
     pub width_mm: f32,
 }
 
+/// A scalar applies to every side. The array follows native left/right/top/bottom order.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TableMargins {
+    All(f32),
+    Sides([f32; 4]),
+}
+
+impl TableMargins {
+    fn sides(self) -> [f32; 4] {
+        match self {
+            Self::All(value) => [value; 4],
+            Self::Sides(values) => values,
+        }
+    }
+
+    // Reserve 0xffff for the native inherited-margin sentinel.
+    fn invalid_side(self) -> Option<usize> {
+        self.sides()
+            .into_iter()
+            .position(|mm| !(0.0..=231.19).contains(&mm))
+    }
+
+    fn units(self) -> [u16; 4] {
+        // Validation reports the original value at its definition. While
+        // collecting other issues, never wrap it into a spurious width error.
+        if self.invalid_side().is_some() {
+            return [0; 4];
+        }
+        self.sides().map(|value| mm_to_hwp(value) as u16)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TableEdgeSpec {
+    pub style: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+impl TableEdgeSpec {
+    // Model and HWP5 BORDER_FILL codes. The HWPX writer spells edge
+    // names with edge_and_leader_name (2 is DOT and 3 is DASH).
+    fn line_type(&self) -> Option<u8> {
+        match self.style.as_str() {
+            "none" => Some(0),
+            "solid" => Some(1),
+            "dashed" => Some(2),
+            "dotted" => Some(3),
+            "double" => Some(8),
+            _ => None,
+        }
+    }
+
+    fn width(&self) -> Option<u8> {
+        let width_mm = self.width_mm.unwrap_or(0.12);
+        (0..16).find(|&width| {
+            hwp_model::BorderLine {
+                width,
+                ..Default::default()
+            }
+            .width_mm()
+                == width_mm
+        })
+    }
+
+    fn line(&self) -> hwp_model::BorderLine {
+        if self.style == "none" {
+            return hwp_model::BorderLine::default();
+        }
+        hwp_model::BorderLine {
+            line_type: self.line_type().expect("validated edge style"),
+            width: self.width().expect("validated edge width"),
+            color: self.color.as_deref().and_then(parse_color).unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableBordersSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<TableEdgeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<TableEdgeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<TableEdgeSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<TableEdgeSpec>,
+}
+
+impl TableBordersSpec {
+    fn sides(&self) -> [Option<&TableEdgeSpec>; 4] {
+        [
+            self.left.as_ref(),
+            self.right.as_ref(),
+            self.top.as_ref(),
+            self.bottom.as_ref(),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellFormatSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub borders: Option<Box<TableBordersSpec>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding_mm: Option<TableMargins>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_align: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableRowSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_defaults: Option<CellFormatSpec>,
     pub cells: Vec<TableCellSpec>,
 }
 
@@ -442,6 +654,37 @@ pub struct TableCellSpec {
     pub row_span: u16,
     #[serde(default)]
     pub blocks: Vec<BlockSpec>,
+    #[serde(flatten)]
+    pub format: CellFormatSpec,
+}
+
+impl TableCellSpec {
+    fn margins(&self, row: &TableRowSpec, defaults: Option<&CellFormatSpec>) -> [u16; 4] {
+        self.format
+            .padding_mm
+            .or_else(|| row.cell_defaults.as_ref()?.padding_mm)
+            .or_else(|| defaults?.padding_mm)
+            .map_or(
+                hwp_model::control::DEFAULT_CELL_MARGINS,
+                TableMargins::units,
+            )
+    }
+
+    fn list_attr(&self, row: &TableRowSpec, defaults: Option<&CellFormatSpec>) -> u32 {
+        let align = self
+            .format
+            .vertical_align
+            .as_deref()
+            .or_else(|| row.cell_defaults.as_ref()?.vertical_align.as_deref())
+            .or_else(|| defaults?.vertical_align.as_deref());
+        let vertical = match align {
+            Some("top") => 0,
+            Some("bottom") => 2,
+            _ => 1,
+        };
+        // Inverse of Cell::vert_align and Cell::is_header, also used by both readers.
+        (vertical << 5) | (u32::from(row.header == Some(true)) << 18)
+    }
 }
 
 const fn default_span() -> u16 {
@@ -565,14 +808,61 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
         });
     }
     match format {
-        SpecInputFormat::Json => serde_json::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-        SpecInputFormat::Yaml => serde_yaml::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
+        SpecInputFormat::Json => {
+            let mut reader = serde_json::Deserializer::from_str(input);
+            let spec = serde_path_to_error::deserialize(&mut reader)
+                .map_err(|error| parse_issue(format, error))?;
+            reader.end().map_err(|error| ComposeError::Parse {
+                format,
+                message: error.to_string(),
+            })?;
+            Ok(spec)
+        }
+        SpecInputFormat::Yaml => {
+            serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(input))
+                .map_err(|error| parse_issue(format, error))
+        }
+    }
+}
+
+/// Tagged blocks buffer their fields before the run visitor sees them. Keep
+/// unsigned and floating overflow on the validation path, using a value outside
+/// both permitted ranges. Never round a fractional percentage into a valid one.
+fn percentage<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.map(|v| v.as_i64().unwrap_or(i64::MAX)))
+}
+
+/// A number can overflow while buffering a block or reading a style, before
+/// validation sees it. Keep the tracked path for typography fields.
+fn parse_issue<E: fmt::Display>(
+    format: SpecInputFormat,
+    error: serde_path_to_error::Error<E>,
+) -> ComposeError {
+    let parse_error = || ComposeError::Parse {
+        format,
+        message: error.inner().to_string(),
+    };
+    let Some(serde_path_to_error::Segment::Map { key }) = error.path().iter().next_back() else {
+        return parse_error();
+    };
+    let (code, message) = match key.as_str() {
+        "char_width_percent" | "letter_spacing_percent" => (
+            "invalid_value",
+            format!("{key} must be an integer in the supported range"),
+        ),
+        "indent_first_line_mm" | "position_mm" => {
+            ("parse_error", format!("{format:?}: {}", error.inner()))
+        }
+        _ => return parse_error(),
+    };
+    ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: code.into(),
+            path: format!("$.{}", error.path()),
+            message,
+            measured_tenths_mm: None,
+        }],
     }
 }
 
@@ -932,13 +1222,6 @@ impl Validator<'_> {
     }
 
     fn validate_style(&mut self, style: &StyleSpec, path: &str) {
-        if style.keep_with_next == Some(true) {
-            self.issue(
-                "unsupported_native",
-                format!("{path}.keep_with_next"),
-                "keep_with_next is not representable by both native writers in v1",
-            );
-        }
         if let Some(size) = style.font_size_pt
             && (!size.is_finite() || !(1.0..=1000.0).contains(&size))
         {
@@ -981,6 +1264,52 @@ impl Validator<'_> {
                 format!("{path}.line_height_percent"),
                 "line height must be within 50..=1000 percent",
             );
+        }
+        if let Some(value) = style.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be an integer within 50..=200 percent",
+            );
+        }
+        if let Some(value) = style.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be an integer within -50..=50 percent",
+            );
+        }
+        if let Some(value) = style.indent_first_line_mm
+            && (!value.is_finite() || !(-1000.0..=1000.0).contains(&value))
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.indent_first_line_mm"),
+                "indent must be finite and within -1000..=1000 mm",
+            );
+        }
+        if let Some(stops) = &style.tab_stops {
+            // The TAB_DEF count is a u16, so a longer list has no representation in either writer.
+            if stops.len() > usize::from(u16::MAX) {
+                self.issue(
+                    "invalid_value",
+                    format!("{path}.tab_stops"),
+                    "a style holds at most 65535 tab stops",
+                );
+            }
+            for (index, stop) in stops.iter().enumerate() {
+                if !stop.position_mm.is_finite() || !(0.01..=1000.0).contains(&stop.position_mm) {
+                    self.issue(
+                        "invalid_value",
+                        format!("{path}.tab_stops[{index}].position_mm"),
+                        "tab stop position must be finite and within 0.01..=1000 mm",
+                    );
+                }
+            }
         }
         for (name, color) in [
             ("color", style.color.as_deref()),
@@ -1111,20 +1440,10 @@ impl Validator<'_> {
             let block_path = format!("{path}[{index}]");
             match block {
                 BlockSpec::Paragraph {
-                    style,
-                    list,
-                    keep_with_next,
-                    runs,
+                    style, list, runs, ..
                 } => {
                     if let Some(style) = style {
                         self.validate_style_ref(style, format!("{block_path}.style"));
-                    }
-                    if *keep_with_next {
-                        self.issue(
-                            "unsupported_native",
-                            format!("{block_path}.keep_with_next"),
-                            "keep_with_next is not representable by both native writers in v1",
-                        );
                     }
                     if let Some(list_ref) = list {
                         if list_ref.name.is_empty()
@@ -1171,13 +1490,7 @@ impl Validator<'_> {
                         );
                     }
                 }
-                BlockSpec::Table {
-                    width_mm,
-                    caption,
-                    id,
-                    columns,
-                    rows,
-                } => {
+                BlockSpec::Table { caption, id, .. } => {
                     if let Some(caption) = caption {
                         self.validate_caption(caption, &format!("{block_path}.caption"));
                     }
@@ -1190,14 +1503,7 @@ impl Validator<'_> {
                             format!("id must contain 1..={MAX_NAME_CHARS} characters"),
                         );
                     }
-                    self.validate_table(
-                        *width_mm,
-                        columns,
-                        rows,
-                        &block_path,
-                        depth,
-                        body_width_mm,
-                    );
+                    self.validate_table(block, &block_path, depth, body_width_mm);
                 }
                 BlockSpec::Image {
                     path,
@@ -1513,6 +1819,24 @@ impl Validator<'_> {
                 "font_family must be 1..=256 Unicode scalars",
             );
         }
+        if let Some(value) = format.char_width_percent
+            && !(50..=200).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.char_width_percent"),
+                "char width must be an integer within 50..=200 percent",
+            );
+        }
+        if let Some(value) = format.letter_spacing_percent
+            && !(-50..=50).contains(&value)
+        {
+            self.issue(
+                "invalid_value",
+                format!("{path}.letter_spacing_percent"),
+                "letter spacing must be an integer within -50..=50 percent",
+            );
+        }
         for (name, color) in [
             ("color", format.color.as_deref()),
             ("background", format.background.as_deref()),
@@ -1529,15 +1853,162 @@ impl Validator<'_> {
         }
     }
 
-    fn validate_table(
+    fn validate_margins(&mut self, margins: TableMargins, path: &str) {
+        if let Some(i) = margins.invalid_side() {
+            let at = match margins {
+                TableMargins::All(_) => path.to_owned(),
+                TableMargins::Sides(_) => format!("{path}[{i}]"),
+            };
+            self.issue(
+                "invalid_dimension",
+                at,
+                "margin must be within 0..=231.19 mm",
+            );
+        }
+    }
+
+    fn validate_cell_format(&mut self, format: &CellFormatSpec, path: &str) {
+        if let Some(fill) = &format.fill
+            && fill != "none"
+            && parse_color(fill).is_none()
+        {
+            self.issue(
+                "invalid_color",
+                format!("{path}.fill"),
+                "fill must be #RRGGBB or none",
+            );
+        }
+        if let Some(padding) = format.padding_mm {
+            self.validate_margins(padding, &format!("{path}.padding_mm"));
+        }
+        if !matches!(
+            format.vertical_align.as_deref(),
+            None | Some("top" | "middle" | "bottom")
+        ) {
+            self.issue(
+                "invalid_alignment",
+                format!("{path}.vertical_align"),
+                "expected top, middle or bottom",
+            );
+        }
+        if let Some(borders) = &format.borders {
+            for (side, edge) in ["left", "right", "top", "bottom"]
+                .into_iter()
+                .zip(borders.sides())
+            {
+                let Some(edge) = edge else { continue };
+                let at = format!("{path}.borders.{side}");
+                if edge.line_type().is_none() {
+                    self.issue(
+                        "invalid_border",
+                        format!("{at}.style"),
+                        "expected none, solid, dashed, dotted or double",
+                    );
+                }
+                if edge.width().is_none() {
+                    self.issue(
+                        "invalid_border",
+                        format!("{at}.width_mm"),
+                        "choose a border width of 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 1, 1.5, 2, 3, 4, 5 mm",
+                    );
+                }
+                if let Some(color) = &edge.color
+                    && parse_color(color).is_none()
+                {
+                    self.issue(
+                        "invalid_color",
+                        format!("{at}.color"),
+                        "color must be #RRGGBB",
+                    );
+                }
+            }
+        }
+    }
+
+    fn padded_cell_width(
         &mut self,
-        width_mm: Option<f32>,
-        columns: &[TableColumnSpec],
-        rows: &[TableRowSpec],
-        path: &str,
-        depth: usize,
-        body_width_mm: f32,
-    ) {
+        span: &[TableColumnSpec],
+        left: u16,
+        right: u16,
+        source: impl FnOnce() -> (String, &'static str),
+    ) -> f32 {
+        // Round each column and each margin separately, just as the writer does.
+        let width: i64 = span.iter().map(|c| i64::from(mm_to_hwp(c.width_mm))).sum();
+        let usable = width - i64::from(left) - i64::from(right);
+        if usable <= 0 {
+            let (path, source) = source();
+            let left_mm = hwpunit_to_mm_f32(i32::from(left));
+            let right_mm = hwpunit_to_mm_f32(i32::from(right));
+            self.issue(
+                "invalid_dimension",
+                path,
+                format!("{source} padding (left {left_mm:.3} mm, right {right_mm:.3} mm) leaves no writable width. Please widen the column or set a smaller padding_mm"),
+            );
+        }
+        hwpunit_to_mm_f32(usable.clamp(0, i64::from(i32::MAX)) as i32)
+    }
+
+    fn validate_table_rows(&mut self, rows: &[TableRowSpec], headers: usize, path: &str) {
+        let mut height = 0i64;
+        for (row_index, row) in rows.iter().enumerate() {
+            let row_path = format!("{path}.rows[{row_index}]");
+            if let Some(defaults) = &row.cell_defaults {
+                self.validate_cell_format(defaults, &format!("{row_path}.cell_defaults"));
+            }
+            if let Some(mm) = row.height_mm {
+                self.validate_positive_dimension(mm, &format!("{row_path}.height_mm"));
+            }
+            height += i64::from(row.height_mm.map_or(1700, mm_to_hwp));
+            if row_index >= headers && row.header == Some(true) {
+                self.issue(
+                    "invalid_header",
+                    format!("{row_path}.header"),
+                    "header rows must form a leading group",
+                );
+            }
+            if row.cells.is_empty() {
+                self.issue(
+                    "invalid_table",
+                    &row_path,
+                    "rows with no starting cells are unsupported. For a row fully covered by spans, shorten the covering row_span values or drop the row and adjust the spans",
+                );
+            }
+        }
+        if height > i64::from(i32::MAX) {
+            self.issue(
+                "invalid_dimension",
+                format!("{path}.rows"),
+                "table height exceeds the native range",
+            );
+        }
+    }
+
+    fn validate_table(&mut self, block: &BlockSpec, path: &str, depth: usize, body_width_mm: f32) {
+        let BlockSpec::Table {
+            width_mm,
+            columns,
+            rows,
+            cell_defaults,
+            align,
+            outer_margin_mm,
+            ..
+        } = block
+        else {
+            unreachable!()
+        };
+        if !matches!(align.as_deref(), None | Some("left" | "center" | "right")) {
+            self.issue(
+                "invalid_alignment",
+                format!("{path}.align"),
+                "expected left, center or right",
+            );
+        }
+        if let Some(defaults) = cell_defaults {
+            self.validate_cell_format(defaults, &format!("{path}.cell_defaults"));
+        }
+        if let Some(margin) = outer_margin_mm {
+            self.validate_margins(*margin, &format!("{path}.outer_margin_mm"));
+        }
         if columns.is_empty() || columns.len() > usize::from(u16::MAX) {
             self.issue(
                 "invalid_table",
@@ -1578,6 +2049,16 @@ impl Validator<'_> {
             );
             column_sum += column.width_mm;
         }
+        if let Some(margins) = outer_margin_mm {
+            let [left, right, ..] = margins.sides();
+            if column_sum <= body_width_mm && column_sum + left + right > body_width_mm {
+                self.overflow(
+                    format!("{path}.outer_margin_mm"),
+                    column_sum + left + right,
+                    format!("table and outer margins exceed body width {body_width_mm:.2} mm"),
+                );
+            }
+        }
         if !column_sum.is_finite() || column_sum > body_width_mm {
             self.overflow(
                 format!("{path}.columns"),
@@ -1587,7 +2068,7 @@ impl Validator<'_> {
                 ),
             );
         }
-        if let Some(width) = width_mm {
+        if let Some(width) = *width_mm {
             self.validate_positive_dimension(width, &format!("{path}.width_mm"));
             if width > body_width_mm {
                 self.overflow(
@@ -1605,6 +2086,23 @@ impl Validator<'_> {
             }
         }
         let mut occupied = vec![vec![false; columns.len()]; rows.len()];
+        let headers = rows
+            .iter()
+            .take_while(|row| row.header == Some(true))
+            .count();
+        let formatted = cell_defaults.is_some()
+            || align.is_some()
+            || outer_margin_mm.is_some()
+            || rows.iter().any(|row| {
+                row.cell_defaults.is_some()
+                    || row.header.is_some()
+                    || row.height_mm.is_some()
+                    || row
+                        .cells
+                        .iter()
+                        .any(|cell| cell.format != CellFormatSpec::default())
+            });
+        self.validate_table_rows(rows, headers, path);
         for (row_index, row) in rows.iter().enumerate() {
             let mut cursor = 0usize;
             for (cell_index, cell) in row.cells.iter().enumerate() {
@@ -1613,6 +2111,7 @@ impl Validator<'_> {
                     cursor += 1;
                 }
                 let cell_path = format!("{path}.rows[{row_index}].cells[{cell_index}]");
+                self.validate_cell_format(&cell.format, &cell_path);
                 let col_span = usize::from(cell.col_span);
                 let row_span = usize::from(cell.row_span);
                 if col_span == 0 || row_span == 0 {
@@ -1639,6 +2138,13 @@ impl Validator<'_> {
                     );
                     continue;
                 }
+                if row_index < headers && row_end > headers {
+                    self.issue(
+                        "invalid_header",
+                        format!("{cell_path}.row_span"),
+                        "a merge cannot cross the header boundary",
+                    );
+                }
                 let overlaps = occupied[row_index..row_end]
                     .iter()
                     .any(|row| row[cursor..col_end].iter().any(|occupied| *occupied));
@@ -1653,12 +2159,33 @@ impl Validator<'_> {
                 for row in &mut occupied[row_index..row_end] {
                     row[cursor..col_end].fill(true);
                 }
-                // Insertion into an existing document measures cell content against the cell
-                // (its columns' widths minus both side margins). `compose` keeps measuring it
-                // against the body width, so existing specs validate exactly as before.
-                let content_width_mm = if self.body_width_override.is_some() {
-                    let span_mm: f32 = columns[cursor..col_end].iter().map(|c| c.width_mm).sum();
-                    (span_mm - 2.0 * hwpunit_to_mm_f32(CELL_SIDE_MARGIN_HWP)).max(0.0)
+                let span = &columns[cursor..col_end];
+                let content_width_mm = if formatted {
+                    let [left, right, ..] = cell.margins(row, cell_defaults.as_deref());
+                    self.padded_cell_width(span, left, right, || {
+                        if cell.format.padding_mm.is_some() {
+                            (format!("{cell_path}.padding_mm"), "cell")
+                        } else if row
+                            .cell_defaults
+                            .as_ref()
+                            .and_then(|f| f.padding_mm)
+                            .is_some()
+                        {
+                            (
+                                format!("{path}.rows[{row_index}].cell_defaults.padding_mm"),
+                                "row",
+                            )
+                        } else if cell_defaults.as_ref().and_then(|f| f.padding_mm).is_some() {
+                            (format!("{path}.cell_defaults.padding_mm"), "table")
+                        } else {
+                            (cell_path.clone(), "inherited default")
+                        }
+                    })
+                } else if self.body_width_override.is_some() {
+                    // Preserve the original insertion threshold for specs without formatting.
+                    let span_mm: f32 = span.iter().map(|c| c.width_mm).sum();
+                    let margin = i32::from(hwp_model::control::DEFAULT_CELL_MARGINS[0]);
+                    (span_mm - 2.0 * hwpunit_to_mm_f32(margin)).max(0.0)
                 } else {
                     body_width_mm
                 };
@@ -1854,6 +2381,26 @@ pub fn compile_spec(
     allow_visual_fallback: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpec, ComposeError> {
+    compile_spec_with_placement(
+        spec,
+        base_dir,
+        output,
+        dry_run,
+        allow_visual_fallback,
+        roots,
+        None,
+    )
+}
+
+pub(crate) fn compile_spec_with_placement(
+    spec: &DocumentSpec,
+    base_dir: &Path,
+    output: &Path,
+    dry_run: bool,
+    allow_visual_fallback: bool,
+    roots: &[PathBuf],
+    placement: Option<TablePlacementSpec>,
+) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
     if output
         .extension()
@@ -1879,7 +2426,7 @@ pub fn compile_spec(
             message,
         })?;
     }
-    let compiler = Compiler::new(
+    let mut compiler = Compiler::new(
         spec,
         base_dir,
         output,
@@ -1887,6 +2434,7 @@ pub fn compile_spec(
         allow_visual_fallback,
         roots,
     )?;
+    compiler.blocks.table_default = placement;
     compiler.compile()
 }
 
@@ -1944,6 +2492,98 @@ pub(crate) struct BlockCounts {
     pub fields: usize,
 }
 
+/// Resolve each edge separately. A specified "none" still wins over an inherited line.
+#[derive(Default)]
+struct CellPaint {
+    background: Option<u32>,
+    edges: [Option<(u8, hwp_model::BorderLine)>; 4],
+}
+
+impl CellPaint {
+    fn resolve(formats: [Option<&CellFormatSpec>; 3]) -> Self {
+        let mut paint = Self::default();
+        for (rank, format) in formats.into_iter().enumerate() {
+            let Some(format) = format else { continue };
+            if let Some(color) = &format.fill {
+                paint.background = parse_color(color);
+            }
+            if let Some(borders) = &format.borders {
+                for (side, edge) in paint.edges.iter_mut().zip(borders.sides()) {
+                    if let Some(edge) = edge {
+                        *side = Some((rank as u8, edge.line()));
+                    }
+                }
+            }
+        }
+        paint
+    }
+}
+
+/// A merged side can touch several shorter sides. Every overlapping interval on
+/// the same grid line must agree, but intervals meeting only at a corner are independent.
+fn reconcile_edges(cells: &[hwp_model::Cell], paint: &mut [CellPaint]) {
+    if !paint.iter().any(|p| p.edges.iter().any(Option::is_some)) {
+        return;
+    }
+    for vertical in [false, true] {
+        let mut sides = Vec::with_capacity(cells.len() * 2);
+        for (index, cell) in cells.iter().enumerate() {
+            let (line, span, start, length, side) = if vertical {
+                (cell.col, cell.col_span, cell.row, cell.row_span, 0)
+            } else {
+                (cell.row, cell.row_span, cell.col, cell.col_span, 2)
+            };
+            sides.push((line, start, start + length, index, side));
+            sides.push((line + span, start, start + length, index, side + 1));
+        }
+        sides.sort_unstable();
+        let mut rest = &sides[..];
+        while let Some(&(line, _, mut end, _, _)) = rest.first() {
+            let mut n = 0;
+            let mut winner = None;
+            for &(at, start, stop, index, side) in rest {
+                if at != line || start >= end {
+                    break;
+                }
+                end = end.max(stop);
+                n += 1;
+                // More specific wins. Break ties by authored (row-major) cell order.
+                if let Some((rank, edge)) = paint[index].edges[side]
+                    && winner.is_none_or(|(r, i, _)| rank > r || rank == r && index < i)
+                {
+                    winner = Some((rank, index, edge));
+                }
+            }
+            let (group, next) = rest.split_at(n);
+            if let Some((rank, _, edge)) = winner {
+                for &(_, _, _, index, side) in group {
+                    paint[index].edges[side] = Some((rank, edge));
+                }
+            }
+            rest = next;
+        }
+    }
+}
+
+/// Only simple, non-hatched fills with the regular diagonal are generated here.
+/// Never rewrite the palette of an existing document or reuse an opaque decoration.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CellFillKey {
+    background: Option<u32>,
+    edges: [(u8, u8, u32); 4],
+}
+
+impl CellFillKey {
+    fn of(fill: &hwp_model::BorderFill) -> Self {
+        Self {
+            background: fill.bg_color,
+            edges: fill
+                .sides
+                .map(|line| (line.line_type, line.width, line.color)),
+        }
+    }
+}
+
 /// Compiles `BlockSpec`s into paragraphs against the header tables of one document.
 ///
 /// It owns the document while it works, because compiling a block appends to that document's
@@ -1958,6 +2598,7 @@ pub(crate) struct BlockCompiler<'a> {
     roots: &'a [PathBuf],
     document: hwp_model::Document,
     defaults: BlockDefaults,
+    table_default: Option<TablePlacementSpec>,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
     list_para_shapes: BTreeMap<(u16, String, u8), hwp_model::ParaShapeId>,
@@ -1965,6 +2606,7 @@ pub(crate) struct BlockCompiler<'a> {
     asset_paths: BTreeMap<PathBuf, EmbeddedAsset>,
     asset_bytes: u64,
     counts: BlockCounts,
+    cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
 }
 
 impl<'a> BlockCompiler<'a> {
@@ -1981,6 +2623,7 @@ impl<'a> BlockCompiler<'a> {
             roots,
             document,
             defaults,
+            table_default: None,
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
             list_para_shapes: BTreeMap::new(),
@@ -1988,6 +2631,7 @@ impl<'a> BlockCompiler<'a> {
             asset_paths: BTreeMap::new(),
             asset_bytes: 0,
             counts: BlockCounts::default(),
+            cell_fills: None,
         }
     }
 
@@ -2075,12 +2719,20 @@ impl<'a> BlockCompiler<'a> {
         &mut self,
         styles: &BTreeMap<String, StyleSpec>,
     ) -> Result<(), ComposeError> {
-        let mut resolved_styles = BTreeMap::new();
-        for name in styles.keys() {
-            let resolved = Self::resolve_style(styles, name, &mut BTreeSet::new())?;
-            resolved_styles.insert(name.clone(), resolved);
+        // Allocate each authored list once. Descendants inherit its id, even
+        // when they sort before the parent. An explicit [] has its own id.
+        let mut tab_ids = BTreeMap::new();
+        for (name, style) in styles {
+            if let Some(stops) = &style.tab_stops {
+                tab_ids.insert(
+                    name.as_str(),
+                    push_tab_def(&mut self.document.header, stops, name)?,
+                );
+            }
         }
-        for (name, style) in &resolved_styles {
+        for name in styles.keys() {
+            let (style, tab_id) =
+                Self::resolve_style(styles, name, &tab_ids, &mut BTreeSet::new())?;
             let mut char_shape = self
                 .document
                 .header
@@ -2088,7 +2740,7 @@ impl<'a> BlockCompiler<'a> {
                 .get(usize::from(self.defaults.char_shape.0))
                 .cloned()
                 .unwrap_or_default();
-            apply_char_style(&mut self.document.header, &mut char_shape, style);
+            apply_char_style(&mut self.document.header, &mut char_shape, &style);
             let char_shape_id = find_or_push_char_shape(&mut self.document.header, char_shape)?;
 
             let mut para_shape = self
@@ -2099,7 +2751,10 @@ impl<'a> BlockCompiler<'a> {
                 .cloned()
                 .or_else(|| self.document.header.para_shapes.first().cloned())
                 .unwrap_or_default();
-            apply_para_style(&mut para_shape, style);
+            apply_para_style(&mut para_shape, &style);
+            if let Some(id) = tab_id {
+                para_shape.tab_def_id = id;
+            }
             let para_shape_id = find_or_push_para_shape(&mut self.document.header, para_shape)?;
 
             let style_id = u16::try_from(self.document.header.styles.len()).map_err(|_| {
@@ -2134,8 +2789,9 @@ impl<'a> BlockCompiler<'a> {
     fn resolve_style(
         styles: &BTreeMap<String, StyleSpec>,
         name: &str,
+        tab_ids: &BTreeMap<&str, u16>,
         stack: &mut BTreeSet<String>,
-    ) -> Result<StyleSpec, ComposeError> {
+    ) -> Result<(StyleSpec, Option<u16>), ComposeError> {
         if !stack.insert(name.to_string()) {
             return Err(ComposeError::Compile {
                 path: format!("$.styles.{name}.based_on"),
@@ -2146,14 +2802,14 @@ impl<'a> BlockCompiler<'a> {
             path: format!("$.styles.{name}"),
             message: "style not found after validation".to_string(),
         })?;
-        let mut resolved = match &own.based_on {
-            Some(parent) => Self::resolve_style(styles, parent, stack)?,
-            None => StyleSpec::default(),
+        let (mut resolved, inherited_tab) = match &own.based_on {
+            Some(parent) => Self::resolve_style(styles, parent, tab_ids, stack)?,
+            None => (StyleSpec::default(), None),
         };
         merge_style(&mut resolved, own);
         resolved.based_on = None;
         stack.remove(name);
-        Ok(resolved)
+        Ok((resolved, tab_ids.get(name).copied().or(inherited_tab)))
     }
 
     /// Registers `lists` in the document's header: one numbering definition (ordered) or one
@@ -2224,21 +2880,19 @@ impl<'a> BlockCompiler<'a> {
     ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
         match block {
             BlockSpec::Paragraph {
-                style, list, runs, ..
-            } => Ok(vec![self.compile_paragraph(
-                style.as_deref(),
-                list.as_ref(),
+                style,
+                list,
                 runs,
-                path,
-            )?]),
-            BlockSpec::Table {
-                width_mm,
-                caption,
-                columns,
-                rows,
-                ..
+                keep_with_next,
+                keep_lines,
             } => {
-                let mut paragraph = self.compile_table(*width_mm, columns, rows, path)?;
+                let mut paragraph =
+                    self.compile_paragraph(style.as_deref(), list.as_ref(), runs, path)?;
+                self.override_keep(&mut paragraph, *keep_with_next, *keep_lines)?;
+                Ok(vec![paragraph])
+            }
+            BlockSpec::Table { caption, .. } => {
+                let mut paragraph = self.compile_table(block, path)?;
                 if let Some(caption) = caption
                     && let Some(hwp_model::Control::Table(table)) = paragraph.controls.first_mut()
                 {
@@ -2703,13 +3357,187 @@ impl<'a> BlockCompiler<'a> {
         Ok(embedded)
     }
 
+    fn intern_border_fill(
+        &mut self,
+        fill: hwp_model::BorderFill,
+    ) -> Result<hwp_model::BorderFillId, ComposeError> {
+        let fills = &mut self.document.header.border_fills;
+        let index = self.cell_fills.get_or_insert_with(|| {
+            let mut index = BTreeMap::new();
+            for (i, entry) in fills.iter().enumerate() {
+                if entry.attr == 0
+                    && entry.diagonal == fill.diagonal
+                    && entry.fill_type == u32::from(entry.bg_color.is_some())
+                    && entry.hatch.is_none()
+                    && entry.gradient.is_none()
+                    && !entry.image_fill_dropped
+                    && (entry.tail.is_empty()
+                        || hwp5::write::is_materialized_generated_border_fill_tail(entry))
+                    && let Ok(id) = u16::try_from(i + 1)
+                {
+                    index
+                        .entry(CellFillKey::of(entry))
+                        .or_insert(hwp_model::BorderFillId(id));
+                }
+            }
+            index
+        });
+        let key = CellFillKey::of(&fill);
+        if let Some(id) = index.get(&key) {
+            return Ok(*id);
+        }
+        let id = hwp_model::BorderFillId(u16::try_from(fills.len() + 1).map_err(|_| {
+            ComposeError::Compile {
+                path: "$.sections".to_string(),
+                message: "table border fill count exceeds u16".to_string(),
+            }
+        })?);
+        fills.push(fill);
+        index.insert(key, id);
+        Ok(id)
+    }
+
+    fn apply_cell_paint(
+        &mut self,
+        cells: &mut [hwp_model::Cell],
+        mut paint: Vec<CellPaint>,
+    ) -> Result<(), ComposeError> {
+        if paint
+            .iter()
+            .all(|p| p.background.is_none() && p.edges.iter().all(Option::is_none))
+        {
+            return Ok(());
+        }
+        reconcile_edges(cells, &mut paint);
+        let base = &self.document.header.border_fills;
+        let Some(default) = usize::from(self.defaults.border_fill.0)
+            .checked_sub(1)
+            .and_then(|index| base.get(index))
+        else {
+            return Err(ComposeError::Compile {
+                path: "$.sections".to_string(),
+                message: "missing default table border fill".to_string(),
+            });
+        };
+        let sides = default.sides;
+        let diagonal = default.diagonal;
+        for (cell, style) in cells.iter_mut().zip(paint) {
+            if style.background.is_none() && style.edges.iter().all(Option::is_none) {
+                continue;
+            }
+            let fill = hwp_model::BorderFill {
+                sides: std::array::from_fn(|i| style.edges[i].map_or(sides[i], |(_, line)| line)),
+                diagonal,
+                fill_type: u32::from(style.background.is_some()),
+                bg_color: style.background,
+                ..Default::default()
+            };
+            cell.border_fill = self.intern_border_fill(fill)?;
+        }
+        Ok(())
+    }
+
+    fn cell_paragraphs(
+        &mut self,
+        cell: &TableCellSpec,
+        path: &str,
+    ) -> Result<Vec<hwp_model::Paragraph>, ComposeError> {
+        let mut paragraphs = Vec::new();
+        for (index, block) in cell.blocks.iter().enumerate() {
+            paragraphs.extend(self.compile_block(block, &format!("{path}.blocks[{index}]"))?);
+        }
+        if paragraphs.is_empty() {
+            paragraphs.push(self.empty_paragraph());
+        }
+        Ok(paragraphs)
+    }
+
+    // Apply overrides after style and list resolution. A shared shape must never be
+    // changed in place, including when the block explicitly clears an inherited flag.
+    fn override_keep(
+        &mut self,
+        paragraph: &mut hwp_model::Paragraph,
+        next: Option<bool>,
+        lines: Option<bool>,
+    ) -> Result<(), ComposeError> {
+        if next.is_none() && lines.is_none() {
+            return Ok(());
+        }
+        let header = &mut self.document.header;
+        let mut shape = header.para_shapes[usize::from(paragraph.para_shape.0)].clone();
+        let before = shape.attr1;
+        hwp_convert::format::apply_keep_flags(&mut shape, next, lines, None);
+        if shape.attr1 != before {
+            paragraph.para_shape = find_or_push_para_shape(header, shape)?;
+        }
+        Ok(())
+    }
+
+    fn table_anchor(&mut self, align: Option<&str>) -> Result<hwp_model::Paragraph, ComposeError> {
+        let mut paragraph = self.empty_paragraph();
+        // Inline tables follow the anchor paragraph. Floating ones use horz_align.
+        if let Some(align) = align {
+            let header = &mut self.document.header;
+            let mut shape = header.para_shapes[usize::from(paragraph.para_shape.0)].clone();
+            let alignment = match align {
+                "center" => Alignment::Center,
+                "right" => Alignment::Right,
+                _ => Alignment::Left,
+            };
+            apply_para_style(
+                &mut shape,
+                &StyleSpec {
+                    align: Some(alignment),
+                    ..Default::default()
+                },
+            );
+            paragraph.para_shape = find_or_push_para_shape(header, shape)?;
+        }
+        Ok(paragraph)
+    }
+
     fn compile_table(
         &mut self,
-        _width_mm: Option<f32>,
-        columns: &[TableColumnSpec],
-        rows: &[TableRowSpec],
+        block: &BlockSpec,
         path: &str,
     ) -> Result<hwp_model::Paragraph, ComposeError> {
+        let BlockSpec::Table {
+            columns,
+            rows,
+            cell_defaults,
+            align,
+            outer_margin_mm,
+            placement,
+            keep_with_next,
+            ..
+        } = block
+        else {
+            unreachable!()
+        };
+        let placement = placement
+            .or(self.table_default)
+            .unwrap_or(TablePlacementSpec::Inline);
+        if *keep_with_next == Some(true) && placement == TablePlacementSpec::Floating {
+            return Err(ComposeError::Validation {
+                issues: vec![SpecIssue {
+                    code: "unsupported_native".into(),
+                    path: format!("{path}.keep_with_next"),
+                    message: "떠 있는 표는 다음 쪽으로 이어질 수 있습니다. 다음 문단과 묶으려면 placement를 inline으로 지정하세요.".into(),
+                    measured_tenths_mm: None,
+                }],
+            });
+        }
+        let defaults = cell_defaults.as_deref();
+        let inner_margins = defaults.and_then(|f| f.padding_mm).map_or(
+            hwp_model::control::DEFAULT_CELL_MARGINS,
+            TableMargins::units,
+        );
+        let mut paint = Vec::new();
+        let heights: Vec<_> = rows
+            .iter()
+            .map(|r| r.height_mm.map_or(1700, mm_to_hwp))
+            .collect();
+        let repeat = rows.first().is_some_and(|r| r.header == Some(true));
         let column_widths = columns
             .iter()
             .map(|column| mm_to_hwp(column.width_mm))
@@ -2729,34 +3557,39 @@ impl<'a> BlockCompiler<'a> {
                 for occupied_row in &mut occupied[row_index..row_end] {
                     occupied_row[cursor..col_end].fill(true);
                 }
-                let mut paragraphs = Vec::new();
-                for (block_index, block) in cell.blocks.iter().enumerate() {
-                    paragraphs.extend(self.compile_block(
-                        block,
-                        &format!(
-                            "{path}.rows[{row_index}].cells[{cell_index}].blocks[{block_index}]"
-                        ),
-                    )?);
-                }
-                if paragraphs.is_empty() {
-                    paragraphs.push(self.empty_paragraph());
-                }
+                let paragraphs = self.cell_paragraphs(
+                    cell,
+                    &format!("{path}.rows[{row_index}].cells[{cell_index}]"),
+                )?;
                 let width = column_widths[cursor..col_end].iter().sum();
                 let paragraph_count = i32::try_from(paragraphs.len()).unwrap_or(i32::MAX);
+                paint.push(CellPaint::resolve([
+                    defaults,
+                    row.cell_defaults.as_ref(),
+                    Some(&cell.format),
+                ]));
+                let height = if rows[row_index..row_end]
+                    .iter()
+                    .any(|r| r.height_mm.is_some())
+                {
+                    heights[row_index..row_end].iter().sum()
+                } else {
+                    1700_i32.saturating_mul(paragraph_count.max(1))
+                };
+                let margins = cell.margins(row, defaults);
+                let mut list_attr = cell.list_attr(row, defaults);
+                if margins != inner_margins {
+                    list_attr |= hwp_model::Cell::OWN_MARGIN;
+                }
                 cells.push(hwp_model::Cell {
-                    list_attr: 0x20,
+                    list_attr,
                     col: u16::try_from(cursor).expect("validated table column"),
                     row: u16::try_from(row_index).expect("validated table row"),
                     col_span: cell.col_span,
                     row_span: cell.row_span,
                     width: hwp_model::HwpUnit(width),
-                    height: hwp_model::HwpUnit(1700_i32.saturating_mul(paragraph_count.max(1))),
-                    margins: [
-                        CELL_SIDE_MARGIN_HWP as u16,
-                        CELL_SIDE_MARGIN_HWP as u16,
-                        141,
-                        141,
-                    ],
+                    height: hwp_model::HwpUnit(height),
+                    margins,
                     border_fill: self.defaults.border_fill,
                     header_tail: Vec::new(),
                     paragraphs,
@@ -2766,7 +3599,13 @@ impl<'a> BlockCompiler<'a> {
             }
             row_cell_counts.push(anchors);
         }
-        let table = hwp_model::Table {
+        self.apply_cell_paint(&mut cells, paint)?;
+        let align_code = match align.as_deref() {
+            Some("center") => 1,
+            Some("right") => 2,
+            _ => 0,
+        };
+        let mut table = hwp_model::Table {
             instance_id: None,
             common_data: Vec::new(),
             placement: Some(hwp_model::GsoPlacement {
@@ -2777,21 +3616,23 @@ impl<'a> BlockCompiler<'a> {
                 vert_rel_to: 2,
                 horz_rel_to: 3,
                 vert_align: 0,
-                horz_align: 0,
+                horz_align: align_code,
                 vert_offset: 0,
                 horz_offset: 0,
                 z_order: 0,
                 width: column_widths.iter().sum(),
-                height: 1700_i32.saturating_mul(i32::try_from(rows.len()).unwrap_or(i32::MAX)),
-                out_margins: [0; 4],
+                height: heights.iter().sum(),
+                out_margins: outer_margin_mm.map_or([0; 4], TableMargins::units),
                 text_wrap: hwp_model::TextWrap::Square,
                 picture_settings: None,
             }),
-            attr: 0,
+            // HWP 5.0 §4.3.9.1, table 75. TABLE (1) keeps a body row together at
+            // a page break, bit 2 repeats the headers. Pagination requires floating placement.
+            attr: if repeat { 0b101 } else { 0 },
             rows: u16::try_from(rows.len()).expect("validated table rows"),
             cols: u16::try_from(columns.len()).expect("validated table columns"),
             cell_spacing: 0,
-            inner_margins: [510, 510, 141, 141],
+            inner_margins,
             row_cell_counts,
             border_fill: self.defaults.border_fill,
             table_tail: Vec::new(),
@@ -2799,7 +3640,10 @@ impl<'a> BlockCompiler<'a> {
             caption: None,
             extras: Vec::new(),
         };
-        let mut paragraph = self.empty_paragraph();
+        hwp_convert::edit::apply_table_placement(&mut table, placement.canonical());
+        let mut paragraph = self.table_anchor(align.as_deref())?;
+        // #884: the Hangul-saved pair puts bit 17 on the host, never on its cells.
+        self.override_keep(&mut paragraph, *keep_with_next, None)?;
         append_control(
             &mut paragraph,
             hwp_model::ctrl_char::OBJECT,
@@ -3099,6 +3943,11 @@ fn merge_style(target: &mut StyleSpec, own: &StyleSpec) {
     merge!(spacing_after_pt);
     merge!(line_height_percent);
     merge!(keep_with_next);
+    merge!(keep_lines);
+    merge!(char_width_percent);
+    merge!(letter_spacing_percent);
+    merge!(indent_first_line_mm);
+    // resolve_style inherits tab ids separately to avoid copying potentially large lists.
 }
 
 fn apply_char_style(
@@ -3136,6 +3985,13 @@ fn apply_char_style(
     if let Some(value) = style.background.as_deref().and_then(parse_color) {
         shape.shade_color = value;
     }
+    // The validator bounds both to a signed byte; clamp so a direct compile caller cannot wrap.
+    if let Some(value) = style.char_width_percent {
+        shape.ratios = [value.clamp(50, 200) as u8; hwp_model::LANG_COUNT];
+    }
+    if let Some(value) = style.letter_spacing_percent {
+        shape.spacings = [value.clamp(-50, 50) as i8; hwp_model::LANG_COUNT];
+    }
 }
 
 fn apply_run_format(
@@ -3152,12 +4008,15 @@ fn apply_run_format(
         strike: format.strike,
         color: format.color.clone(),
         background: format.background.clone(),
+        char_width_percent: format.char_width_percent,
+        letter_spacing_percent: format.letter_spacing_percent,
         ..StyleSpec::default()
     };
     apply_char_style(header, shape, &style);
 }
 
 fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
+    hwp_convert::format::apply_keep_flags(shape, style.keep_with_next, style.keep_lines, None);
     if let Some(align) = style.align {
         let value = match align {
             Alignment::Justify => 0,
@@ -3168,22 +4027,29 @@ fn apply_para_style(shape: &mut hwp_model::ParaShape, style: &StyleSpec) {
         };
         shape.attr1 = (shape.attr1 & !(0x7 << 2)) | (value << 2);
     }
+    // A paragraph shape keeps these four fields at 2 x HWPUNIT
+    // (docs/design/05-rendering.md, section 0), while the spec states millimetres and points.
     if let Some(value) = style.margin_left_mm {
-        shape.margin_left = mm_to_hwp(value);
+        shape.margin_left = mm_to_hwp(value) * 2;
     }
     if let Some(value) = style.margin_right_mm {
-        shape.margin_right = mm_to_hwp(value);
+        shape.margin_right = mm_to_hwp(value) * 2;
     }
     if let Some(value) = style.spacing_before_pt {
-        shape.spacing_top = pt_to_hwp(value);
+        shape.spacing_top = pt_to_hwp(value) * 2;
     }
     if let Some(value) = style.spacing_after_pt {
-        shape.spacing_bottom = pt_to_hwp(value);
+        shape.spacing_bottom = pt_to_hwp(value) * 2;
     }
     if let Some(value) = style.line_height_percent {
         shape.line_spacing_type = 0;
         shape.line_spacing = i32::from(value);
         shape.line_spacing_old = i32::from(value);
+    }
+    if let Some(value) = style.indent_first_line_mm {
+        // Paragraph geometry is twice HWPUNIT (`layout::para_geometry` divides by 200), so a
+        // negative value is a hanging indent at the same magnitude.
+        shape.indent = mm_to_hwp(value) * 2;
     }
 }
 
@@ -3254,6 +4120,71 @@ fn find_or_push_para_shape(
     })?;
     header.para_shapes.push(shape);
     Ok(hwp_model::ParaShapeId(id))
+}
+
+/// Catalogues `stops` as one TAB_DEF and returns its id. Only the semantic table is appended:
+/// the hwpx writer reads `tab_stops`, and the hwp5 writer generates the record for an id that
+/// has no raw payload (`hwp5::write::tab_defs_for_write`), so no native bytes are minted here.
+fn push_tab_def(
+    header: &mut hwp_model::DocHeader,
+    stops: &[TabStopSpec],
+    style: &str,
+) -> Result<u16, ComposeError> {
+    // Even an omitted tabProperties table can have live paragraph references.
+    // Reserve their slots just as document_merge::tab_slot_count does.
+    let referenced = header
+        .para_shapes
+        .iter()
+        .map(|shape| usize::from(shape.tab_def_id) + 1)
+        .max()
+        .unwrap_or(0);
+    let id = u16::try_from(
+        referenced
+            .max(header.tab_stops.len())
+            .max(header.tab_defs.len()),
+    )
+    .map_err(|_| ComposeError::Compile {
+        path: format!("$.styles.{style}.tab_stops"),
+        message: "tab definition table exceeds u16".to_string(),
+    })?;
+    while header.tab_stops.len() < usize::from(id) {
+        header.tab_stops.push(hwp_model::TabDef::default());
+    }
+    let mut items: Vec<hwp_model::TabItem> = stops
+        .iter()
+        .map(|stop| hwp_model::TabItem {
+            pos: mm_to_hwp(stop.position_mm),
+            kind: tab_align_code(stop.align),
+            fill: tab_leader_code(stop.leader),
+        })
+        .collect();
+    items.sort_by_key(|item| item.pos);
+    if items.len() > usize::from(u16::MAX) {
+        return Err(ComposeError::Compile {
+            path: format!("$.styles.{style}.tab_stops"),
+            message: "a tab definition holds at most 65535 stops".to_string(),
+        });
+    }
+    header.tab_stops.push(hwp_model::TabDef { attr: 0, items });
+    Ok(id)
+}
+
+fn tab_align_code(align: TabAlign) -> u8 {
+    match align {
+        TabAlign::Left => 0,
+        TabAlign::Right => 1,
+        TabAlign::Center => 2,
+        TabAlign::Decimal => 3,
+    }
+}
+
+fn tab_leader_code(leader: TabLeader) -> u8 {
+    match leader {
+        TabLeader::None => 0,
+        TabLeader::Solid => 1,
+        TabLeader::Dash => 2,
+        TabLeader::Dot => 3,
+    }
 }
 
 fn page_def(page: PageSpec) -> hwp_model::PageDef {
@@ -3499,7 +4430,8 @@ mod tests {
                 blocks: vec![BlockSpec::Paragraph {
                     style: None,
                     list: None,
-                    keep_with_next: false,
+                    keep_with_next: None,
+                    keep_lines: None,
                     runs: vec![RunSpec::Text {
                         text: "본문".to_string(),
                         style: None,
@@ -3525,7 +4457,8 @@ mod tests {
         BlockSpec::Paragraph {
             style: style.map(str::to_string),
             list: None,
-            keep_with_next: false,
+            keep_with_next: None,
+            keep_lines: None,
             runs: vec![RunSpec::Text {
                 text: text.to_string(),
                 style: None,
@@ -3536,12 +4469,21 @@ mod tests {
 
     fn one_cell_table(text: &str) -> BlockSpec {
         BlockSpec::Table {
+            cell_defaults: None,
+            align: None,
+            outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
             columns: vec![TableColumnSpec { width_mm: 30.0 }],
             rows: vec![TableRowSpec {
+                height_mm: None,
+                header: None,
+                cell_defaults: None,
                 cells: vec![TableCellSpec {
+                    format: CellFormatSpec::default(),
                     col_span: 1,
                     row_span: 1,
                     blocks: vec![text_paragraph(None, text)],
@@ -3603,6 +4545,11 @@ mod tests {
         let mut compiler =
             BlockCompiler::over_document(existing_document(), BlockDefaults::COMPOSE, &root, &[]);
         let table = BlockSpec::Table {
+            cell_defaults: None,
+            align: None,
+            outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: Some(CaptionSpec {
                 text: "Table caption".into(),
@@ -3611,7 +4558,11 @@ mod tests {
             id: Some("table-result".into()),
             columns: vec![TableColumnSpec { width_mm: 30.0 }],
             rows: vec![TableRowSpec {
+                height_mm: None,
+                header: None,
+                cell_defaults: None,
                 cells: vec![TableCellSpec {
+                    format: CellFormatSpec::default(),
                     col_span: 1,
                     row_span: 1,
                     blocks: vec![text_paragraph(None, "Cell")],
@@ -3817,12 +4768,21 @@ mod tests {
         let mut compiler = BlockCompiler::over_document(existing_document(), defaults, &root, &[]);
 
         let empty_cell_table = BlockSpec::Table {
+            cell_defaults: None,
+            align: None,
+            outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
             columns: vec![TableColumnSpec { width_mm: 30.0 }],
             rows: vec![TableRowSpec {
+                height_mm: None,
+                header: None,
+                cell_defaults: None,
                 cells: vec![TableCellSpec {
+                    format: CellFormatSpec::default(),
                     col_span: 1,
                     row_span: 1,
                     blocks: Vec::new(),
@@ -4126,11 +5086,24 @@ sections:
     fn oversized_table_grid_is_rejected_before_occupancy_allocation() {
         let mut spec = minimal_spec();
         spec.sections[0].blocks = vec![BlockSpec::Table {
+            cell_defaults: None,
+            align: None,
+            outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: None,
             caption: None,
             id: None,
             columns: vec![TableColumnSpec { width_mm: 1.0 }; 101],
-            rows: vec![TableRowSpec { cells: Vec::new() }; 1001],
+            rows: vec![
+                TableRowSpec {
+                    height_mm: None,
+                    header: None,
+                    cell_defaults: None,
+                    cells: Vec::new()
+                };
+                1001
+            ],
         }];
 
         let error = validate_spec(&spec, Path::new(".")).expect_err("grid exceeds limit");
@@ -4145,6 +5118,11 @@ sections:
     fn declared_table_width_must_match_columns_and_page_body() {
         let mut spec = minimal_spec();
         spec.sections[0].blocks = vec![BlockSpec::Table {
+            cell_defaults: None,
+            align: None,
+            outer_margin_mm: None,
+            keep_with_next: None,
+            placement: None,
             width_mm: Some(50.0),
             caption: None,
             id: None,
@@ -4153,13 +5131,18 @@ sections:
                 TableColumnSpec { width_mm: 20.0 },
             ],
             rows: vec![TableRowSpec {
+                height_mm: None,
+                header: None,
+                cell_defaults: None,
                 cells: vec![
                     TableCellSpec {
+                        format: CellFormatSpec::default(),
                         col_span: 1,
                         row_span: 1,
                         blocks: Vec::new(),
                     },
                     TableCellSpec {
+                        format: CellFormatSpec::default(),
                         col_span: 1,
                         row_span: 1,
                         blocks: Vec::new(),
@@ -4382,7 +5365,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "81eb163795ee37a52961ff6e7f277c162dc14b28656a0e53d12d2ee09ef29374"
+            "8638b31dd90ee35a9839cd594177dd1629fecaf1a0393f43c96ac6668ee021f6"
         );
     }
 }

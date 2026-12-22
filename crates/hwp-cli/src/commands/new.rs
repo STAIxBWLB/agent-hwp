@@ -564,6 +564,12 @@ fn execute_with_optional_math_mode(
     } else {
         Vec::new()
     };
+    // #877: bring a table row in which no cell starts to the Hancom-native form once, before the
+    // TOC is measured and before the `.hwpx` output is written or verified (the `.hwp` output
+    // keeps the row; Hancom opens it).
+    if !write_hwp {
+        hwpx::project_covered_rows(&mut doc)?;
+    }
     if options.section_strips || options.toc {
         if matches!(input_kind, InputKind::Json) {
             anyhow::bail!(

@@ -758,7 +758,7 @@ pub fn text_wrap_code(wrap: hwp_model::TextWrap) -> Option<u32> {
 /// placement. Layout: attribute u32 (table 70), vertical/horizontal offset i32, width/height
 /// i32, z-order i32, outer margins u16 x 4. Under 24 bytes it returns None (synthesized or
 /// damaged, and the writer falls back to defaults).
-fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> {
+pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlacement> {
     if common.len() < 24 {
         return None;
     }

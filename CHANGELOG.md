@@ -10,8 +10,117 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Fixed**
+
+- `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
+  text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
+  paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
+  overflowing its row and the text after it starts below the picture. The rule covers a lone
+  treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
+  paragraphs and other shapes keep their previous line caches.
+
+## [2.8.0]
+
+**Compatibility**
+
+- `compose` writes a style's `margin_left_mm`, `margin_right_mm`, `spacing_before_pt` and
+  `spacing_after_pt` at the requested value; 2.7.0 wrote half of it. The same spec can now run onto
+  more pages, and a spec tuned against 2.7.0 output has to halve these four values to keep its look
+  ([#909](https://github.com/STAIxBWLB/agent-hwp/issues/909)).
+- HWPX `DOT` and `DASH` on the four sides of a border fill (`hh:borderFill`, shared by table,
+  cell, paragraph and page borders) are read and written the way Hangul draws them. An existing
+  `.hwpx` keeps the names stored in it, so an HWPX file that 2.7.0 or earlier converted from an
+  `.hwp` with dashed or dotted edges now previews and converts with the other style; convert the
+  original `.hwp` again to restore it
+  ([#892](https://github.com/STAIxBWLB/agent-hwp/issues/892)).
+- `paper build -o <name>.hwpx` writes an HWPX package instead of HWP 5.0 bytes, and an `-o` name
+  whose extension is neither `.hwp` nor `.hwpx` in any letter case, or that has none, is refused
+  ([#815](https://github.com/STAIxBWLB/agent-hwp/issues/815)). Top-level body tables generated from
+  the manuscript that are wider than a template column of known width are narrowed to it when the
+  column leaves at least one unit per grid column; the fitter skips retained template tables
+  ([#867](https://github.com/STAIxBWLB/agent-hwp/issues/867)).
+- `new --from`, `paper build` and `convert` to `.hwpx` drop a table row that no cell starts in, and
+  refuse such a table when one of its cells holds a formula. This applies to tables the
+  writer rebuilds that have at least one cell and whose cells all start below the row count; only
+  row addresses are checked, so a cell with an out-of-range column address does not stop it. A table kept as captured HWPX XML is written as it was, and one with no cells or
+  a cell starting at or beyond its row count keeps its own row numbering (tables nested in its cells are still checked); `validate` points either back
+  to its source when a declared row has no starting cell. `validate` reports a covered row as an error (JSON
+  `valid: false`, exit 1) when it detects HWPX content; HWP 5.0 content is not checked for it,
+  whatever the file's extension, so a script that gates on it can stop on a file that passed in 2.7.0
+  ([#877](https://github.com/STAIxBWLB/agent-hwp/issues/877)).
+- A `.hwp` file whose line layout ahwp writes now stores tab widths, leaders and indent flags with
+  it, so its bytes can differ from 2.7.0 output for paragraphs with tabs or indents
+  ([#902](https://github.com/STAIxBWLB/agent-hwp/issues/902),
+  [#910](https://github.com/STAIxBWLB/agent-hwp/issues/910)). Previews measure HWP tab stops at
+  their stored distance and align standalone inline tables to their paragraph the way the measured
+  Hangul files do, so rendered pages can differ from 2.7.0
+  ([#896](https://github.com/STAIxBWLB/agent-hwp/issues/896),
+  [#890](https://github.com/STAIxBWLB/agent-hwp/issues/890)). On the first line of some indented
+  body and table-cell paragraphs a left tab stop is now measured from the column or cell edge, and
+  a paragraph without a line cache frames its first line at that line's start; in the cases the
+  Fixed entry lists, the tab's position, its synthesized `.hwp` advance and the preview image can
+  move from 2.7.0 output ([#898](https://github.com/STAIxBWLB/agent-hwp/issues/898)). An `.hwpx` that 2.7.0 or earlier
+  converted from an `.hwp` keeps the tab stops it stored, at twice their position; its no-leader and
+  solid leaders are right, dashed and dotted are swapped and the other eight styles are stored as
+  `DASH`. Convert the original `.hwp` again to restore them, unless 2.7.0 `paper build` wrote it:
+  that builder stored the equation-number right tab without the unit conversion, so 2.8.0 reads
+  it at half the intended position, while an `.hwpx` 2.7.0 converted from it already has the
+  intended stop. Rebuild such a manuscript with 2.8.0; keeping that `.hwpx` keeps only the
+  equation-number stop right, not stops inherited from an `.hwp` template. An `.hwp` that 2.7.0
+  or earlier converted from an `.hwpx` lost the custom tab stops; convert the original `.hwpx`
+  again to restore them.
+- `paper build --bib` refuses a narrative citation whose locator bracket carries a note, such as
+  `@en [p. 4, note]`; 2.7.0 resolved the key and left the bracket as prose. Move the note outside
+  the bracket. A valid locator bracket such as `@en [p. 4]`, which 2.7.0 also left as prose, now
+  becomes part of the rendered citation ([#818](https://github.com/STAIxBWLB/agent-hwp/issues/818)).
+
 **Added**
 
+- DocumentSpec paragraphs and styles can keep lines together or stay with the next
+  paragraph using `keep_lines` and `keep_with_next` (#884). Set either to `false` to
+  override a style. An inline table can stay with its signature, while a floating table
+  can continue across pages with its header rows. Each table can override the v2 placement
+  default. To decide where a group starts, the renderer wraps its text with list
+  and note markers, the current page number, inline equations and embedded tables.
+  It also reserves space for pictures, captions and other objects that move the
+  following paragraph down. Table captions wrap at the available width and rows
+  grow to fit equations. After a mid-page switch to two columns, a group that fits
+  on a fresh page moves there intact if both columns are too short. Fixed
+  multi-column sections keep their saved column breaks. If the group cannot fit
+  on an empty page, `compose` and `compose --dry-run` report `keep_group_too_tall`
+  with the section and paragraph before writing the file.
+
+- DocumentSpec v1 tables support cell and row defaults, solid fills, per-side borders,
+  padding, vertical alignment, minimum row heights, repeating headers, table alignment and
+  outer margins (#878). The authoring manual includes editable approval and purchase tables
+  and a reusable HWPX blank. Rows entirely covered by spans are refused with their path.
+  HWPX and HWP preserve cell margin overrides during conversion. JSON inspection and the
+  preview use the table margins when a cell inherits them.
+
+- DocumentSpec v1 styles carry `char_width_percent` (50-200), `letter_spacing_percent` (-50 to 50),
+  `indent_first_line_mm` (negative for a hanging indent) and `tab_stops` with `left`, `center`,
+  `right` and `decimal` alignment and `none`, `dot`, `dash` and `solid` leaders (#882). A run may
+  set the width and spacing itself. The tab character is written as `\t` inside a text run. Both
+  formats store the stops, HWPX as semantic definitions and HWP as the native TAB_DEF record, and
+  `cat --format json` reports the same items from either file. The renderer measures text with the
+  width and spacing applied, so the line breaks and the page count follow. An out-of-range value
+  exits 1 and names the JSON path. A spec that sets none of the fields keeps its bytes. The
+  authoring manual documents the fields and includes a typography example. Inheriting styles
+  share the base style's tab stops. Inserting a style preserves existing tab references even
+  when the source omits its tab definitions.
+- The DocumentSpec v1 schema now rejects empty table rows as the compiler does. For an invalid
+  border width, the error lists the accepted widths. Negative padding produces a single error
+  at the field that sets it (#882).
+
+- `paper build -o <name>.hwpx` writes an HWPX package through the `convert` writer, from an HWP
+  or HWPX template (#815). Before, it wrote HWP 5.0 bytes under the `.hwpx` name. The `-o`
+  extension picks the format in any letter case; `.hwp` output is unchanged, and any other
+  extension, or none, is refused before anything is written. `.hwpx` output refuses a loss the
+  HWPX writer itself reports and prints the other losses as warnings, as `ahwp edit` does (#583).
+  Such a refusal names the next step (remove the object in Hangul and inspect again, or `-o
+  <name>.hwp` from an HWP template).
+  It does not publish an HWPX template's preview images, and font substitution warnings stay
+  `.hwp` only because the HWPX writer computes no line layout.
 - `paper build` can emit native figure and table caption numbers with the opt-in
   `native_caption_numbers` paper-map setting. Hancom updates those numbers when objects move;
   body references remain typed text and do not update. Built venue lint reads the stored number
@@ -37,6 +146,213 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- On the first line of a justified or left-aligned paragraph with no right margin, a LEFT tab
+  stop is measured from the column's left edge, and in a table cell from the cell content's left
+  edge, so a line start moved by that paragraph's left margin or first-line indent reaches the
+  stop where Hancom puts it (#898). The renderer compared a pen taken from the edge with a stop
+  measured from the edge, which made a stop inside that inset look already passed, so the default
+  interval won. In the same scope, a tab definition with `autoTabLeft` set also stops where a
+  hanging indent's body starts, `margin_left - indent` from the edge. Every other case keeps the
+  line-start origin: a tab on the second or later line of a wrapped paragraph,
+  a centred or right-aligned paragraph, a stop in a paragraph with a right margin, a stop in a
+  paragraph that carries a list marker (outline, number or bullet), a right, centre
+  or decimal stop, and the default interval, which is where a tab under `autoTabRight` already lands when
+  no explicit stop remains, because the automatic right stop is not synthesized. Measured on Hancom 12.30.0 with the probe in the
+  issue, the five first-line tabs that moved now read 121.32, 81.32, 41.32, 121.32 and 61.28 pt
+  against Hancom's 124.80, 84.80, 44.80, 124.80 and 64.00, a constant 3.48 pt short in the body
+  and 2.72 pt in a cell - the shaped label's width - where before four of them overshot Hangul by
+  36.52, 76.52, 36.52 and 17.28 pt, their own inset less that width, and the `autoTabLeft`
+  paragraph fell 43.48 pt short of it, the 40 pt from its grid stop to the automatic one plus
+  the same 3.48 pt. The automatic stop is not declared by the tab definition, so it exists only
+  on that measured line and every other line falls back to the default interval it had before:
+  it carries no declaration, and being the measured line is a flag rather than a distance, so a
+  first line that starts exactly on the edge keeps it. A caption, a
+  text box, a header, a footer and a note keep the line-start origin too - the probe measured the
+  body and a table cell, and those containers share the cell's layout path without being one - as
+  does a paragraph with a right margin. A list marker is left out whole rather than counted in
+  that inset: the renderer paints it left of the first line and shifts that line by its advance,
+  so the advance lands inside the measured inset while the synthesized advance is stored from the
+  line start, and Hancom's tab position beside a marker is unmeasured. Both renderers frame every
+  line at that line's own start, so neither a first-line indent nor a marker's advance moves a stop
+  relative to the line it sits on: the cached renderer already began there, and a paragraph without
+  a line cache now agrees with it. Base placed a cacheless line at the rest line's start instead,
+  so a first line carrying a first-line or hanging indent moved off it in this change, for every
+  stop kind: a right, centre or decimal stop and the default interval now read that start on a
+  measured first line too, where the cached renderer and the synthesized cache already read them,
+  and only a left stop keeps the column edge's position, whether or not the tab definition is
+  measured. Over the 75 local
+  documents, 150 same-format and cross-format conversions, that exclusion and that frame change no
+  document's written bytes or rendered line placement (`render --layout-json` on all 75). The
+  synthesized cache takes that split from the list it
+  fills, not from the paragraph shape: a table cell's list measures and a caption, text box, other
+  generic list, note, header or footer does not, so a conversion stores the advance the renderer
+  draws instead of one measured from an edge the renderer never uses there.
+  Only a synthesized HWP5 tab advance moves, and only in the measured cases, with the preview
+  image regenerated from the corrected layout: a retained line cache, an inline tab control and
+  HWPX output stay byte-identical, and of the probe's two conversions to `.hwp` the plain one
+  changes Section0's five `PARA_TEXT` payloads and its preview image (6510 to 6562 bytes) while
+  DocInfo, PrvText and the script streams stay identical, and the save-as changes only PrvImage
+  (6497 to 6566 bytes). A tab whose segment width the layout reserves instead of drawing, a
+  plain page-number field after a right stop among them, caches its gap from the same origin as
+  the drawn line: the pen and the stop position are both measured from the line start, so a
+  paragraph with and without a left margin caches one gap. The one path that lays cached cell
+  lines out again - a cell paragraph whose stored line overflows and carries an inline equation,
+  re-wrapped before it is drawn - frames its first line at the cell content's edge for a measured
+  paragraph too, the frame the draw of those lines uses, so the break it picks is the one that
+  draw takes. Other fonts and base sizes, and Windows, are
+  unmeasured.
+- An inline (treat-as-char) table's grid now follows its anchor paragraph's alignment over the
+  band the paragraph leaves (#890). Hancom places the grid at the band's start for left, justified
+  and distributed anchors, at the centre of what is left over for a centred one, and at its end
+  for a right-aligned one, where the band is the container's width less the paragraph's left and
+  right margins and the table's own outer margins. Both the body and a table cell follow it - a
+  cell wherever its table sits, since the shift is worked out inside the cell's own box and moves
+  nothing around it - and so does a table read back from an `.hwp`: HWP5 keeps a paragraph's own
+  break in its text, and that one character beside the table is accepted. Measured on Hancom 12.30.0 with probes composed
+  by this CLI: an 80 mm grid in the 170 mm body reads 19.9/65.0/110.0 mm without outer margin and
+  30.0/65.0/100.0 mm with 10 mm on each side, and a 10 mm paragraph left margin narrows the band
+  to 30..190 mm (30.0/70.0/110.0). Shapes no probe reached keep their previous position: a text
+  box or any other carrier than the body and a
+  cell, a paragraph right margin, a left margin together with outer margins, a negative paragraph
+  left margin, which the paragraph's own text geometry clamps to zero, a paragraph left margin in
+  a table cell, whose probe carried none, an outer margin on an inline table inside a cell, whose
+  probe carried none either (the grid still starts one left outer margin past the cell's content
+  edge, as before), a first-line indent,
+  a grid as wide as the band, "divide" alignment, floating tables, a paragraph mixing text and
+  an inline table, where whitespace on either side of the table counts as text, a paragraph
+  carrying a picture, an equation, a drawing or a second table beside
+  its table, a table carrying a caption, which is drawn beside the object rectangle rather than
+  inside the grid, and a column of a multi-column body, switched or plain, where the band to fill
+  would be the column rather than the body.
+- `edit --verify` no longer refuses a table-shape edit (`--split-cell`, `--merge-cells`, row and
+  column insertion and deletion, and MCP `hwp_edit`) of an `.hwpx` table whose stored height is
+  zero (#895). The writer stores such a table at the sum of its row heights, as it already did
+  without `--verify`, and the read-back comparison now expects that value instead of the zero. The
+  rule lives in one function, `hwpx::write::section::written_table_height`, shared by the writer,
+  the comparison and the #877 row projection. When every cell spans every row, no row has a
+  measured height, the fallback total is itself zero, and the zero is still written (#904). `.hwp`
+  output of such a table still refuses under `--verify`, as before: the `.hwp` writer replaces a
+  width/height pair with the grid totals when either is unset, and the comparison refuses the lost
+  positive width by design.
+- The renderer counts a hard break at a cached cell line boundary once, so the
+  next line stays inside its row (#884). In HWPX body paragraphs without a line
+  cache, an inline table that grows to fit its cells keeps its line spacing and
+  space after the table. This applies to a table alone on its line with no caption,
+  zero vertical outer margins and font-based line spacing.
+- HTML tables imported from a Markdown source (`new --from`, `paper build`) or straight through the
+  HTML fragment importer keep the row or cell written self-closing (`<tr/>`, `<td/>`, `<th/>`),
+  which used to disappear silently (#894). `<tr/>` is a row with no cells, exactly like
+  `<tr></tr>`, and `<td/>`/`<th/>` an empty cell that keeps its `colspan` and `rowspan`; both
+  spellings read their spans and place their cells on one path, so the `.hwpx` and `.hwp` output
+  carries the same grid as the open form. A self-closing element the table or the row does not
+  accept is now refused with the message its open form gets instead of being passed over.
+- `new --from`, `paper build` and `convert` to `.hwpx` no longer write a table with a row in which
+  no cell starts (a row covered completely by row-spanning cells, for example an empty `<tr>` under
+  `rowspan` cells), which Hancom refuses to open (#877). They bring such a table to the form Hancom
+  itself saves, once, before anything is written, reported or verified: the row is dropped, the
+  spans that crossed it are shortened and the rows below are renumbered, which `convert` states in
+  a warning. When such a table holds a formula field in one of its cells, they refuse before
+  writing anything (batch `convert` checks every input first) and name the table, because
+  renumbering the rows would point the formula at other cells. Since Hancom cannot open the `.hwpx`
+  form, the refusal and `validate` give the route that works: convert to `.hwp` (which keeps the
+  row), fix the merge and the formula in Hangul, then convert back; for `new --from` and
+  `paper build`, fix the source grid. In such a document `validate` gives that route for every
+  covered-row table it would renumber, not only the one with the formula. `ahwp validate` and MCP `hwp_validate` report such a table in an existing `.hwpx` by
+  its body paragraph (and the cell or object path for a nested table) and name `ahwp convert` as
+  the repair when it applies. `.hwp` output keeps the row, a table in which every row owns a cell
+  keeps its row numbering (a covered-row table nested in one of its cells is still renumbered), and every other command writes such a table as before (#904 tracks them). A
+  table kept as captured HWPX XML, or one with no cells or a cell starting at or beyond its row
+  count, is neither renumbered nor refused; `validate` points it back to its source when a
+  declared row has no starting cell.
+- `compose` no longer halves a style's `margin_left_mm`, `margin_right_mm`,
+  `spacing_before_pt` and `spacing_after_pt` (#909). A paragraph shape stores these four at
+  twice the HWPUNIT that the specification states, and the style was written into the shape at
+  the stated value, so a 20 mm margin moved the text 10 mm from the page margin and 30 pt of
+  space before a paragraph came out as 15 pt. The requested value now reaches the paragraph in
+  the section body, a table cell, a `based_on` child and a header and footer of every variant,
+  in `.hwp` and `.hwpx` alike. Because every such paragraph now takes the room its style asks
+  for, a document composed with these four fields can run onto more pages than the same spec did
+  before, and a spec whose values were tuned against the earlier output has to halve them to keep
+  the look it had. Page margins, picture and column widths and table margins
+  already used the stated unit and do not change.
+- `paper build` fits generated tables to the template column (#867). A Markdown or HTML table whose
+  own width is wider than the column (made at the 42520 HWPUNIT default body width, or wider when
+  its text needs it) is narrowed to exactly the column width in proportion to its columns, so in a
+  two-column template its stored width no longer runs over the gutter. Rows add up to the column width, merged
+  cells keep the sum of the columns they span, nested tables fit the inside of their cell (less its
+  left and right margins) and pictures in cells take the new cell width. Every column keeps a
+  positive width. A narrowed table gets an explicit placement: its object width is the column width
+  even when every column is merged in some row, its height is positive even when every cell spans
+  rows, and it has no left or right outer margin, so its stored width stays inside the column; Hangul can
+  still draw very narrow cells wider than the stored grid. With columns of unequal width the
+  table is fitted to the narrowest one. In `.hwpx` the
+  paragraph holding only a narrowed table drops its left and right margins and indent, which would
+  shift the inline table. A nested table that cannot fit inside its cell keeps its width with a
+  warning. The column width follows a landscape page, using the page-width rule `insert_blocks`
+  uses. A column narrower than one unit per grid column leaves the table at its own width. A
+  table whose own width fits the column and the tables nested in it keep their widths in `.hwp`
+  and `.hwpx`, and the fitter skips the template's own tables. On landscape pages the corrected column width
+  can change picture dimensions even inside a table that already fits.
+- When ahwp writes a new line layout to `.hwp`, Hangul now shows first-line
+  and hanging indents on the intended lines (#910). The paragraph's left
+  margin and line width stay the same.
+- HWP files now store tab widths and leaders with the line layout so Hangul
+  can display them on first open (#902). Reflow updates the tab with its line.
+  In the body, header and footer, a plain automatic page number after an
+  aligned tab takes one em in the saved file, even on three-digit pages.
+  The preview uses the displayed digits and can place the number differently.
+  Tabs before inline tables in the body include both outer margins.
+  When a wide equation forces the paragraph to wrap again, each tab
+  keeps the gap drawn for it. Hangul can resize equations on open.
+  If an inline equation extends past a tab stop, later tabs on the line
+  now use the stops reached during layout.
+  Wrapped text and mixed fields use the gap drawn on the current line.
+  A page number after a decimal value no longer shifts the decimal point.
+  HWPX imports retain the saved tab values when the layout is kept.
+  If the document's fonts are missing when you create a `.hwp` file, text after
+  a tab may appear a few millimetres off the stop until Hangul lays out the
+  paragraph again.
+- Tab stops keep their positions, alignment and all twelve leader styles when converting
+  between HWP and HWPX (#896). HWP previews used to place stops twice as far from the
+  margin, and HWPX to HWP conversion dropped custom stops. HWPX `DOT` draws dashes
+  and `DASH` draws dots. Merged paragraphs keep their tab definitions, and `paper build`
+  writes the right tab for equation numbers in the native HWP position unit.
+  `edit --verify` accepts HWPX inputs that omit the tab table when saving as HWP.
+- Dashed and dotted table borders now keep their appearance when composing, converting
+  or rendering HWPX files (#892). For the four edges of `hh:borderFill`, Hangul draws
+  `DOT` as dashes and `DASH` as dots. Earlier versions wrote the two names in reverse.
+  Existing files keep their stored names, so previews and conversions now follow what
+  Hangul displays. To restore an `.hwpx` that an earlier version converted from an `.hwp`, convert
+  the original `.hwp` again.
+- The authoring manuals no longer say a generated `.hwp` table repeats its header row: the
+  repeat-header attribute is set, but the first row is not marked as a header cell (#868).
+- LaTeX `\text{...}` equation runs now encode spaces with Hancom's `~` marker. The equation
+  renderer and DOCX reading output decode quoted markers as spaces, while Markdown preserves
+  the HWP script markers for `--math hwp` round trips. A literal `~` in `\text{...}` has the same
+  script representation as the marker and is read as a space by reading-only consumers.
+- `ahwp compose` writes `.hwpx` for a captioned table or image (#836). The HWPX writer stores a
+  generated caption width as the object width, and caption paragraphs lose the HWP paragraph-end
+  character, so the read-back check refused every captioned spec. The check now uses the
+  writer's own width rule and gives caption paragraphs the projection body paragraphs already
+  get. A changed explicit caption width is still refused. A table with no placement (or a
+  placement width of 0 or less) takes the width the writer stores, its column grid, in that
+  comparison too.
+- `ahwp compose spec.yaml` run in the spec's folder now resolves relative assets, as
+  `ahwp compose ./spec.yaml` does (#837). A bare file name has an empty parent path, which could
+  not be resolved, so every relative image was refused as `asset_snapshot_base_unavailable`.
+  `template`, `corpus`, certification and the MCP compose and template tools take the same
+  folder rule; asset containment is unchanged.
+- `ahwp edit --add-table --verify` now accepts its own `.hwp` output from both HWP and HWPX input.
+  HWP5 table data and placement are projected only for semantic verification; the written bytes
+  and real differences in size, offset, margin, anchor or native table data remain unchanged.
+- A table made from Markdown, HTML or `edit` with no explicit placement now continues on the next
+  page in `.hwp` output (#868). The HWP 5.0 writer synthesizes a floating placement for such a
+  table and now also writes its table attribute as page break CELL with repeat header (`0b110`),
+  the combination Hangul saves for floating tables. Tables with native object data or an explicit
+  placement, `.hwpx` output and the model attribute are unchanged.
+- `paper build` warns for each level 5 or 6 Markdown heading, naming its text and level: it is
+  written as body text, and heading levels 1 to 4 are supported (#832). Venue lint on the
+  Markdown source prints the same warning. Output for manuscripts using levels 1 to 4 is unchanged.
 - The HWPX writer no longer repeats a fresh drawing-object `id` (table, picture, equation,
   shape, chart) across sections (#850). Fresh object ids also avoid the ids of raw-copied
   objects and, when a surgical rewrite writes sections into an existing package, every object id
@@ -54,6 +370,29 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   plain text, without their character formatting. An equation caption shows its number (auto
   number kind 5) too; equation captions read from HWP 5.0 and HWPX files appear once in the
   exported document (#831).
+- The HWP 5.0 writer preserves nonzero character-shape border-fill references, including id 1.
+  An empty reference keeps the existing default id 2 (#846).
+
+<!-- verification:begin -->
+**Verification**
+
+- Release-readiness run: https://github.com/STAIxBWLB/agent-hwp/actions/runs/50562568300
+- The private PDF-parity profile excludes four gates. The public one-page gate declares none
+  (docs/design/21-pdf-parity.md section 4.3), so these exclusions describe the private profile
+  only.
+- `fonts`: the document declares its dominant body face through a `substFont`, and the oracle
+  host did not have that face either, so our substitutions resolve to the same faces the oracle
+  embedded. The gate's `substitution_free` criterion is unreachable for this case by
+  construction (section 4.5).
+- `text`: 1/13 pages byte-equal; the differences are pagination, not characters. Page 4's only
+  diff is one line that crosses a page boundary (section 4.6).
+- `raster`: `bad_pixel_pct` 0.1418-0.2332, MAE 18.5-27.9, ink ratio 0.854-1.435, max abs dx/dy
+  40px (section 4.6).
+- `roi`: 3 of 4 pass; only the page-2 diagram region fails (precision 0.848, recall 0.892)
+  (section 4.6).
+- Provenance: these distances were measured by the private composite run of 2026-08-16, not by
+  the public one-page gate.
+<!-- verification:end -->
 
 ## [2.7.0]
 

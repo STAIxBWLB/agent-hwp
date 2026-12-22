@@ -2832,10 +2832,10 @@ fn gc4_탭정의_hwpx_왕복() {
     assert_eq!(t0.items.len(), 2, "0번 항목 2개");
     assert_eq!(t0.items[0].pos, 4000);
     assert_eq!(t0.items[0].kind, 1, "오른쪽 탭");
-    assert_eq!(t0.items[0].fill, 2, "DASH 채움");
+    assert_eq!(t0.items[0].fill, 3, "DASH leader (#896)");
     assert_eq!(t0.items[1].pos, 8000);
     assert_eq!(t0.items[1].kind, 3, "소수점 탭");
-    assert_eq!(t0.items[1].fill, 3, "DOT 채움");
+    assert_eq!(t0.items[1].fill, 2, "DOT leader (#896)");
     let t1 = &h1.tab_stops[1];
     assert!(!t1.auto_tab_left() && t1.auto_tab_right(), "1번 자동오른탭");
     assert!(t1.items.is_empty(), "1번은 항목 없음");
@@ -2879,7 +2879,7 @@ fn gc4_정품_switch_구조_case만_읽음() {
     assert_eq!(t.items[0].fill, 0, "NONE 채움");
     assert_eq!(t.items[1].pos, 44026, "둘째 항목 case pos=X");
     assert_eq!(t.items[1].kind, 1, "RIGHT 탭");
-    assert_eq!(t.items[1].fill, 2, "DASH 채움");
+    assert_eq!(t.items[1].fill, 3, "DASH leader (#896)");
 }
 
 /// GC-4 compatibility: also read bare tabItem without switch from old output/other implementations.
@@ -2891,7 +2891,7 @@ fn gc4_naked_tabitem_하위호환_읽기() {
     let t = &h.tab_stops[0];
     assert_eq!(t.items.len(), 1, "naked 항목 1개");
     assert_eq!(t.items[0].pos, 8504);
-    assert_eq!(t.items[0].fill, 2, "DASH 채움");
+    assert_eq!(t.items[0].fill, 3, "DASH leader (#896)");
 }
 
 /// GC-4 regression: with no tab definitions, write_tab_properties remains byte-identical to the empty constant.

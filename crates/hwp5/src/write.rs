@@ -1231,7 +1231,7 @@ fn materialize_document(
     };
 
     // Construct record streams.
-    let doc_info_nodes = emit_doc_info(doc, &mut report);
+    let doc_info_nodes = emit_doc_info(doc, &mut report)?;
     let doc_info = RecordNode::serialize_forest(&doc_info_nodes);
     // Paragraph instance id counter: a synthesized paragraph (instance_id 0) gets a non-zero id.
     // Hancom judges instance_id 0 abnormal ("corrupt/tampered", A8; every sample is non-zero).
@@ -4287,10 +4287,22 @@ pub fn is_materialized_generated_border_fill_tail(fill: &hwp_model::BorderFill) 
 
 /// Whether the writer filled an empty CharShape::tail with the exact six-byte payload.
 pub fn is_materialized_generated_char_shape_tail(shape: &CharShape) -> bool {
-    shape.border_fill_id >= 2
+    shape.border_fill_id != 0
         && shape.tail.len() == 6
         && shape.tail[..2] == shape.border_fill_id.to_le_bytes()
         && shape.tail[2..].iter().all(|byte| *byte == 0)
+}
+
+/// Border-fill reference used when materializing a generated character-shape tail.
+///
+/// Zero has no HWP5 border-fill entry, so use the existing default reference 2. A nonzero
+/// reference is already meaningful and must remain unchanged.
+pub fn generated_char_shape_border_fill_id(border_fill_id: u16) -> u16 {
+    if border_fill_id == 0 {
+        2
+    } else {
+        border_fill_id
+    }
 }
 
 /// Whether the writer filled an empty ParaShape::tail with the exact 5.1.x 16-byte payload.
@@ -4552,34 +4564,84 @@ pub fn referenced_numbering_levels(doc: &Document) -> BTreeSet<(usize, usize)> {
     used
 }
 
-fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Vec<RecordNode> {
+/// Encode a modeled TAB_DEF (§4.2.7). Hangul stores twice the HWPUNIT position (#896).
+/// Refuse an unrepresentable definition before publishing an output file.
+pub fn encode_tab_def(def: &hwp_model::TabDef) -> Result<RawEntry> {
+    let count =
+        u16::try_from(def.items.len()).map_err(|_| crate::Hwp5Error::StructureLimitExceeded {
+            resource: "한 탭 정의에 지정한 탭 위치 수를 줄여 주세요".into(),
+            limit: u16::MAX.into(),
+        })?;
+    let mut w = ByteWriter::new();
+    w.write_u32(def.attr);
+    w.write_u16(count);
+    w.write_u16(0);
+    for item in &def.items {
+        let pos = item.pos.checked_mul(2).ok_or_else(|| {
+            crate::Hwp5Error::MalformedRecord(format!(
+                "탭 위치 {} HWPUNIT를 HWP5에 저장할 수 없습니다. 탭 위치를 줄여 주세요",
+                item.pos
+            ))
+        })?;
+        w.write_i32(pos);
+        w.write_u8(item.kind);
+        w.write_u8(item.fill);
+        w.write_u16(0);
+    }
+    Ok(RawEntry {
+        data: w.into_bytes(),
+        children: Vec::new(),
+    })
+}
+
+/// Only document_merge::modeled_tab_slot can supply this marker. HWP5 tags are
+/// ten bits, so no native record (including an empty TAB_DEF) can match it.
+fn is_modeled_tab_slot(raw: &RawEntry) -> bool {
+    raw.data.is_empty()
+        && matches!(raw.children.as_slice(), [child]
+            if child.tag == u16::MAX && child.data.is_empty() && child.children.is_empty())
+}
+
+/// A native record owns its id, including empty payloads, reserved bytes, odd positions and children.
+/// A mixed merge can leave empty slots before the next native record. Encode those
+/// slots and any modeled suffix, keeping paragraph references and ID_MAPPINGS aligned.
+pub fn tab_defs_for_write(h: &hwp_model::DocHeader) -> Result<Vec<RawEntry>> {
+    let referenced = h
+        .para_shapes
+        .iter()
+        .map(|ps| usize::from(ps.tab_def_id) + 1)
+        .max()
+        .unwrap_or(0);
+    // Preserve the three legacy defaults for documents without configured stops (rule A10).
+    let defaults = h.tab_defs.is_empty()
+        && (h.tab_stops.is_empty()
+            || matches!(h.tab_stops.as_slice(), [def] if def.attr == 0 && def.items.is_empty()));
+    let count = referenced
+        .max(h.tab_defs.len())
+        .max(h.tab_stops.len())
+        .max(if defaults { 3 } else { 0 });
+    (0..count)
+        .map(|id| {
+            if let Some(raw) = h.tab_defs.get(id)
+                && !is_modeled_tab_slot(raw)
+            {
+                return Ok(raw.clone());
+            }
+            if let Some(def) = h.tab_stops.get(id) {
+                return encode_tab_def(def);
+            }
+            encode_tab_def(&hwp_model::TabDef {
+                attr: if defaults && id < 3 { id as u32 } else { 0 },
+                items: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Result<Vec<RecordNode>> {
     let h = &doc.header;
     let mut roots = Vec::new();
-
-    // Safety net: synthesized Markdown/HWPX documents arrive with empty tab_defs/numberings, but
-    // every PARA_SHAPE references tab_def_id=0/numbering_id=0. Empty tables leave dangling ID 0 and
-    // Hangul rejects corruption/tampering. Confirmed with halla.hwp: HWPX input bypasses
-    // from_markdown, so changing default_header alone is insufficient. Every normal hello_world
-    // 5.1.0.1 sample has TAB_DEF>=1 and NUMBERING=1; inject copies of those bytes as defaults.
-    // Emission and ID_MAPPINGS counts use the same Vec and always stay consistent.
-    let tab_defs_owned: Vec<RawEntry> = if h.tab_defs.is_empty() {
-        vec![
-            RawEntry {
-                data: vec![0, 0, 0, 0, 0, 0, 0, 0],
-                children: Vec::new(),
-            },
-            RawEntry {
-                data: vec![1, 0, 0, 0, 0, 0, 0, 0],
-                children: Vec::new(),
-            },
-            RawEntry {
-                data: vec![2, 0, 0, 0, 0, 0, 0, 0],
-                children: Vec::new(),
-            },
-        ]
-    } else {
-        h.tab_defs.clone()
-    };
+    let tab_defs_owned = tab_defs_for_write(h)?;
     let numberings_owned = numbering_records(h);
     // Raw-backed definitions are emitted verbatim, including the official records already
     // materialized upstream. Only unbacked modeled levels can be replaced by the default.
@@ -4787,7 +4849,7 @@ fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Vec<RecordNode> 
     }
 
     roots.extend(h.extras.iter().map(opaque_to_node));
-    roots
+    Ok(roots)
 }
 
 fn emit_bin_data(item: &hwp_model::BinDataItem) -> RecordNode {
@@ -4920,7 +4982,7 @@ fn emit_char_shape(cs: &CharShape) -> RecordNode {
     if cs.tail.is_empty() {
         // HWPX/Markdown input: fill the 5.1.x layout, with border-fill ID (5.0.2.1+) and strikeout
         // color (5.0.3.0+).
-        w.write_u16(cs.border_fill_id.max(2));
+        w.write_u16(generated_char_shape_border_fill_id(cs.border_fill_id));
         w.write_u32(0); // Strikeout color.
     } else {
         // HWP5 round-trip: border_fill_id was read from the tail's beginning and remains there.
@@ -5711,6 +5773,25 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// The TABLE record attribute `emit_table` writes (#868). A table whose placement the writer
+/// synthesizes (no native `common_data`, no explicit placement) is written floating, and a
+/// floating table with page-break NONE does not continue on the next page in Hangul. Such a table
+/// gets page break CELL and repeat header (`0b110`), the combination Hangul saves for floating
+/// tables, when its own page-break and repeat-header bits are all clear. Every other table, and
+/// every other bit, is written as the model holds it; the model attribute is not changed.
+pub fn written_table_attr(table: &Table) -> u32 {
+    const PAGE_BREAK_AND_REPEAT_HEADER: u32 = 0b111;
+    const PAGE_BREAK_CELL_REPEAT_HEADER: u32 = 0b110;
+    if table.common_data.is_empty()
+        && table.placement.is_none()
+        && table.attr & PAGE_BREAK_AND_REPEAT_HEADER == 0
+    {
+        table.attr | PAGE_BREAK_CELL_REPEAT_HEADER
+    } else {
+        table.attr
+    }
+}
+
 fn emit_table(
     table: &Table,
     synthesize: bool,
@@ -5728,7 +5809,7 @@ fn emit_table(
     }
 
     let mut tw = ByteWriter::new();
-    tw.write_u32(table.attr);
+    tw.write_u32(written_table_attr(table));
     tw.write_u16(table.rows);
     tw.write_u16(table.cols);
     tw.write_u16(table.cell_spacing);
@@ -6794,7 +6875,7 @@ mod tests {
         doc.header.numberings = vec![raw.clone()];
         doc.header.numbering_levels = vec![raw_backed_levels, levels];
         let mut report = WriteReport::new();
-        let roots = emit_doc_info(&doc, &mut report);
+        let roots = emit_doc_info(&doc, &mut report).unwrap();
         let records: Vec<_> = roots
             .iter()
             .flat_map(|root| &root.children)
@@ -6925,7 +7006,7 @@ mod tests {
                 },
             ];
             let mut unused_report = WriteReport::new();
-            emit_doc_info(&doc, &mut unused_report);
+            emit_doc_info(&doc, &mut unused_report).unwrap();
             assert!(
                 unused_report.warnings.is_empty(),
                 "{scope}: {:?}",
@@ -6936,7 +7017,7 @@ mod tests {
                 extras: Vec::new(),
             });
             let mut report = WriteReport::new();
-            let roots = emit_doc_info(&doc, &mut report);
+            let roots = emit_doc_info(&doc, &mut report).unwrap();
             assert!(
                 roots
                     .iter()
@@ -6980,7 +7061,7 @@ mod tests {
         let mut doc = Document::default();
         doc.header.numbering_levels = vec![drawn_default_numbering_levels()];
         let mut report = WriteReport::new();
-        let roots = emit_doc_info(&doc, &mut report);
+        let roots = emit_doc_info(&doc, &mut report).unwrap();
         let numbering = roots
             .iter()
             .flat_map(|root| &root.children)
@@ -7005,7 +7086,7 @@ mod tests {
         doc.header.numberings = vec![raw.clone()];
         doc.header.numbering_levels = vec![levels];
         let mut report = WriteReport::new();
-        let roots = emit_doc_info(&doc, &mut report);
+        let roots = emit_doc_info(&doc, &mut report).unwrap();
         let numbering = roots
             .iter()
             .flat_map(|root| &root.children)
@@ -7027,7 +7108,7 @@ mod tests {
             .expect("the existing official path materializes its preserved raw records");
         assert_eq!(doc.header.numberings.len(), 8);
         let mut report = WriteReport::new();
-        let roots = emit_doc_info(&doc, &mut report);
+        let roots = emit_doc_info(&doc, &mut report).unwrap();
         let records: Vec<_> = roots
             .iter()
             .flat_map(|root| &root.children)
@@ -9628,7 +9709,7 @@ mod tests {
             font.type_info = Some(format!(" unknown=\"{marker}-classification\""));
         }
         let mut report = WriteReport::new();
-        emit_doc_info(&document, &mut report);
+        emit_doc_info(&document, &mut report).unwrap();
         assert_eq!(report.preservation.events.len(), 1);
         let event = &report.preservation.events[0];
         assert_eq!(event.code, PreservationCode::FontTypeInfoUnrepresentable);
@@ -9647,7 +9728,7 @@ mod tests {
             }
         }
         let mut native_report = WriteReport::new();
-        emit_doc_info(&document, &mut native_report);
+        emit_doc_info(&document, &mut native_report).unwrap();
         assert!(native_report.preservation.events.is_empty());
     }
 

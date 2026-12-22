@@ -402,7 +402,7 @@ approximation, so it is **lost in an hwpx → hwpx round-trip**.
 | `hc:gradation angle`, center, step | angle plus centerX/Y and step (IR `GradientSpec`) | ✅ IR-driven for HWPX round-trip (`gr.angle_deg`, `gr.center_x`, `gr.center_y`, `gr.step`) | **round-trip resolved (2026-08-19, GE-α6)**: PR #115 emits the parsed center and step; checked in Hancom in the Phase 1 round (FIDL-01, linear fade in both the reference and our conversion). Render remains open: `shape_draw.rs:62-66` passes only radial, angle and stops to the display gradient, so centerX/Y and step have no rendering effect. Scope note: the gradation `type` is not part of this row and stays approximated (every non-LINEAR value collapses to RADIAL) | `parse_gradation` ↔ `write_shape_element` |
 | `hp:pagePr landscape` | attr bit0 | re-emitted by default_sec_pr | preserved (along with the other secPr constants) | `:340` ↔ `:453` |
 | numbering `paraHead` format | template, start and numFormat collected | ✅ driven by `numbering_levels` (falling back to the old constant) | **resolved (2026-07-15)**, which also fixed itemCnt being flattened for multiple numbering definitions | `:333` ↔ `write_numberings` |
-| tab `tabPr` (positions and leaders) | `tabPr`/`tabItem` parsed semantically into the IR `TabDef` | ✅ emitted from `tab_stops` (falling back to the old constant) | **resolved (2026-07-15, GC-4)** | `read/header.rs` ↔ `write_tab_properties` |
+| Tab `tabPr` | Read the `tabItem` position X (HWPUNIT) from `hp:case` once | Write X in `hp:case`, 2X in `hp:default`. Inline type is kind + 1 and leader is fill | GC-4, #896 | `parse_header`, `write_tab_properties`, `tab_xml` |
 | paraPr `heading` (paragraph-to-numbering link) | attr1 bits 23-27 plus numbering_id | ✅ OUTLINE/NUMBER/BULLET re-emitted | **resolved (2026-07-15, second round)**, see [12](12-feature-gaps.md) GE-α8. PR #8 (07-18) additionally fixed the OUTLINE idRef off-by-one observed in Hancom (genuine idRef=0) and tolerated non-contiguous definition ids | `:309` ↔ `write_para_properties` |
 
 ### (c) Missing on both sides (unimplemented): neither read nor write handles it semantically
@@ -449,8 +449,13 @@ function (code → OWPML string). Evidence is the corresponding function in `rea
 |---|---|---|---|
 | shape line style (lineShape `style`) | SOLID=0, DASH=1, DOT=2, DASH_DOT=3, DASH_DOT_DOT=4, LONG_DASH=5 | `line_style_code` :1195 | `line_style_name` :594 |
 | arrowheads (head/tailStyle) | NORMAL/NONE/"" = 0, otherwise 1 | `arrow_code` :1207 | `arrow_name` :604 |
-| border line (borderFill `type`) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` `header.rs:17` | `line_type_name` `write/header.rs:16` |
+| Shared line type (`hh:diagonal`, column divider) | NONE=0, SOLID=1, DASH=2, DOT=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `line_type_code` | `line_type_name` |
+| `type` on the four `hh:borderFill` edges and tab `leader` (#896) | NONE=0, SOLID=1, DOT=2, DASH=3, DASH_DOT=4, DASH_DOT_DOT=5, LONG_DASH=6, CIRCLE=7, DOUBLE_SLIM=8, SLIM_THICK=9, THICK_SLIM=10, SLIM_THICK_SLIM=11 | `edge_and_leader_code` | `edge_and_leader_name` |
 | border thickness | the nearest index in a 16-step mm table (0.1 to 5.0mm) | `width_index` `header.rs:36` | `width_mm_attr` `write/header.rs:34` |
+
+In Hangul Save As pairs, `DOT` draws dashes (2) and `DASH` draws dots (3) on the four edges.
+Diagonals and other line properties retain their existing mappings. See #892 in
+[compatibility rules 07](07-hangul-compat-rules.md) for the measurements and file hashes.
 
 ### Characters and paragraphs (header)
 
