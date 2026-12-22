@@ -1015,5 +1015,8 @@ record byte for byte. A native payload is written unchanged, and a missing or on
 definition still writes the one-column default bytes. Unequal column widths have no genuine
 sample (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
 outside i16 and a divider width outside the 0-15 table are clamped or left out with a warning.
+The warning advises `.hwpx` only for the count and the gap: ahwp's HWPX path drops unequal widths
+(GE-3) and writes an out-of-range divider width as 0.12 mm. `edit --verify` ignores a multi-column
+payload only when it equals what the writer builds from the definition, which stays compared.
 Unverified: divider types, widths and colours other than the sample's solid 0.12 mm black line
 are written at the same offsets the reader decodes, without a Hancom save of each.

@@ -105,3 +105,121 @@ fn paper_build_from_an_hwpx_template_to_hwp_keeps_two_columns() {
         "the built paper has two columns"
     );
 }
+
+/// A fresh `.hwpx` whose one column definition is replaced by `col_pr`.
+fn hwpx_with_columns(dir: &Path, name: &str, col_pr: &str) -> PathBuf {
+    use std::io::{Read as _, Write as _};
+    let source = dir.join("s.md");
+    std::fs::write(&source, "alpha\n\nbeta\n").unwrap();
+    let fresh = dir.join(format!("fresh-{name}.hwpx"));
+    run(ahwp()
+        .args(["new", "--from"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&fresh));
+    let out = dir.join(format!("{name}.hwpx"));
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&fresh).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&out).unwrap());
+    let mut replaced = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let entry_name = entry.name().unwrap().into_owned();
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if entry_name == "Contents/section0.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            let start = xml.find("<hp:colPr").expect("a column definition");
+            let end = start + xml[start..].find("/>").expect("an empty colPr") + 2;
+            bytes = format!("{}{col_pr}{}", &xml[..start], &xml[end..]).into_bytes();
+            replaced += 1;
+        }
+        writer.start_file(entry_name, options).unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap();
+    assert_eq!(replaced, 1, "the section holds the column definition");
+    out
+}
+
+fn edit_to_hwp_with_verify(input: &Path, out: &Path) -> std::process::Output {
+    ahwp()
+        .arg("edit")
+        .arg(input)
+        .arg("-o")
+        .arg(out)
+        .args(["--replace", "beta=>BETA", "--verify"])
+        .output()
+        .unwrap()
+}
+
+/// `edit --verify` accepts the column payload the HWP5 writer builds from the definition, with
+/// and without a divider, and the `.hwp` keeps the two columns.
+#[test]
+fn two_column_hwpx_edit_to_hwp_passes_verify() {
+    let scratch = temp_path::TempPath::new("hwp5-columns", "verify");
+    std::fs::create_dir(&scratch).unwrap();
+    let dir: &Path = &scratch;
+    let open =
+        r#"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="2268""#;
+    for (name, col_pr) in [
+        ("plain", format!("{open}/>")),
+        (
+            "solid",
+            format!(
+                r##"{open}><hp:colLine type="SOLID" width="0.12 mm" color="#000000"/></hp:colPr>"##
+            ),
+        ),
+        (
+            "none",
+            format!(
+                r##"{open}><hp:colLine type="NONE" width="0.12 mm" color="#000000"/></hp:colPr>"##
+            ),
+        ),
+    ] {
+        let input = hwpx_with_columns(dir, name, &col_pr);
+        let out = dir.join(format!("{name}.hwp"));
+        let result = edit_to_hwp_with_verify(&input, &out);
+        assert!(
+            result.status.success(),
+            "{name}: a kept two-column definition passes --verify: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let written = two_column(&column_defs(&hwp5::read_document(&out).unwrap().document));
+        assert_eq!(written, Some((2, 2268, 0, 0)), "{name}");
+    }
+}
+
+/// Unequal widths are a real loss: `--verify` refuses it, and a plain convert warns without
+/// advising `.hwpx`, which drops the widths too.
+#[test]
+fn unequal_widths_fail_verify_and_the_warning_names_no_false_route() {
+    let scratch = temp_path::TempPath::new("hwp5-columns", "unequal");
+    std::fs::create_dir(&scratch).unwrap();
+    let dir: &Path = &scratch;
+    let input = hwpx_with_columns(
+        dir,
+        "unequal",
+        r#"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="0" sameGap="0"><hp:colSz width="12000" gap="2268"/><hp:colSz width="26000" gap="0"/></hp:colPr>"#,
+    );
+    let out = dir.join("unequal.hwp");
+    let result = edit_to_hwp_with_verify(&input, &out);
+    assert!(!result.status.success(), "a lost width fails --verify");
+    assert!(!out.exists(), "nothing is written");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("너비가 다른 단")
+            && stderr.contains("원본 파일")
+            && !stderr.contains(".hwpx로 저장"),
+        "the warning names a route that works: {stderr}"
+    );
+}

@@ -123,8 +123,10 @@ fn unequal_widths_keep_their_columns_and_warn() {
         report
             .warnings
             .iter()
-            .any(|warning| warning.contains("너비가 다른 단") && warning.contains(".hwpx로 저장")),
-        "the unequal widths are reported with the .hwpx route: {:?}",
+            .any(|warning| warning.contains("너비가 다른 단")
+                && warning.contains("원본 파일")
+                && !warning.contains(".hwpx로 저장")),
+        "the unequal widths are reported, without the .hwpx route that drops them too: {:?}",
         report.warnings
     );
     assert!(
@@ -165,6 +167,112 @@ fn native_multi_column_payload_is_written_unchanged() {
         .map(|cold| cold.data.clone())
         .collect();
     assert_eq!(after, before, "native COLDEF payloads come out unchanged");
+}
+
+/// Values outside the COLDEF field ranges are clamped or left out with a warning. The warning
+/// advises `.hwpx` only for the settings an `.hwpx` write and read really keeps.
+#[test]
+fn out_of_range_column_settings_are_clamped_and_reported() {
+    let (_, native_def) = two_column_native();
+    let base = ColumnDef {
+        divider: None,
+        ..native_def
+    };
+    let divider = |width| {
+        Some(hwp_model::BorderLine {
+            line_type: 1,
+            width,
+            color: 0,
+        })
+    };
+    let with = |count, gap, divider| ColumnDef {
+        count,
+        gap,
+        divider,
+        ..base.clone()
+    };
+    let cases = [
+        (
+            "count",
+            with(256, 2268, None),
+            with(255, 2268, None),
+            "단 수 256",
+            true,
+        ),
+        (
+            "gap-high",
+            with(2, 32768, None),
+            with(2, 32767, None),
+            "단 간격 32768",
+            true,
+        ),
+        (
+            "gap-low",
+            with(2, -32769, None),
+            with(2, -32768, None),
+            "단 간격 -32769",
+            true,
+        ),
+        (
+            "divider",
+            with(2, 2268, divider(16)),
+            with(2, 2268, None),
+            "구분선 굵기",
+            false,
+        ),
+        // The last value inside each range is written as is, with no warning.
+        (
+            "in-range",
+            with(255, 32767, divider(15)),
+            with(255, 32767, divider(15)),
+            "",
+            false,
+        ),
+    ];
+    for (name, authored, expected, cause, hwpx_keeps) in cases {
+        let mut doc = journal();
+        for cold in colds(&mut doc) {
+            if cold.column_def.as_ref().is_some_and(|def| def.count == 2) {
+                cold.data.clear();
+                cold.column_def = Some(authored.clone());
+            }
+        }
+        let (mut read, report) = write_read(&doc, name);
+        let defs: Vec<ColumnDef> = colds(&mut read)
+            .into_iter()
+            .filter_map(|g| g.column_def.clone())
+            .collect();
+        assert!(defs.contains(&expected), "{name}: {defs:?}");
+        let warnings: Vec<&String> = report
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains("단 정의"))
+            .collect();
+        if cause.is_empty() {
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+            continue;
+        }
+        assert_eq!(warnings.len(), 1, "{name}: {warnings:?}");
+        assert!(warnings[0].contains(cause), "{name}: {warnings:?}");
+        assert_eq!(
+            warnings[0].contains(".hwpx로 저장"),
+            hwpx_keeps,
+            "{name}: {warnings:?}"
+        );
+        // The advice is checked, not assumed.
+        let dir = temp_path::TempPath::new("hwp5-876-hwpx", name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("out.hwpx");
+        hwpx::write_document(&doc, &path).unwrap();
+        let mut kept = hwpx::read_document(&path).unwrap().document;
+        assert_eq!(
+            colds(&mut kept)
+                .into_iter()
+                .any(|g| g.column_def.as_ref() == Some(&authored)),
+            hwpx_keeps,
+            "{name}: whether .hwpx keeps the setting"
+        );
+    }
 }
 
 /// AC5: a one-column definition without a payload writes the same default bytes as before.

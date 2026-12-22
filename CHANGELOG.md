@@ -17,7 +17,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column
   definition from the document model when it has no native payload; a native payload and
   one-column documents are written as before. Unequal column widths are written as equal columns
-  with a warning.
+  with a warning. `edit --verify` accepts the built definition and still fails when a column
+  setting is lost.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as

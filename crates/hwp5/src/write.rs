@@ -3808,7 +3808,8 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
     if !def.same_width || !def.widths.is_empty() {
         report.warning(format!(
             "단 정의: 너비가 다른 단 {count}개는 .hwp에 기록할 수 없어 같은 너비로 썼습니다 \
-             (단 수·간격은 유지). 단별 너비를 유지하려면 .hwpx로 저장하세요"
+             (단 수·간격은 유지). ahwp는 .hwpx에도 단별 너비를 쓰지 못하므로, 너비가 필요하면 \
+             원본 파일을 보관하세요"
         ));
     }
     let gap = i16::try_from(def.gap).unwrap_or_else(|_| {
@@ -3837,7 +3838,7 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
             if divider.is_some_and(|line| line.line_type != 0) {
                 report.warning(
                     "단 정의: 구분선 굵기가 .hwp 굵기 표(0-15) 밖이라 구분선을 쓰지 않았습니다. \
-                     구분선을 유지하려면 .hwpx로 저장하세요",
+                     굵기 색인을 0-15로 고친 뒤 다시 실행하세요",
                 );
             }
             data.extend_from_slice(&[0; 6]);
@@ -4198,6 +4199,16 @@ pub fn is_materialized_default_column_def(generic: &hwp_model::GenericControl) -
                 && column.gap == 0
                 && column.widths.is_empty()
                 && column.divider.is_none()
+        })
+}
+
+/// Whether the payload of a multi-column definition is exactly what the HWP5 writer builds from its
+/// `column_def` (#876). Any other payload (a native second attribute, say) gives `false`, so a
+/// caller that ignores the built payload still compares every other one.
+pub fn is_built_multi_column_payload(generic: &hwp_model::GenericControl) -> bool {
+    generic.ctrl_id == *b"cold"
+        && generic.column_def.as_ref().is_some_and(|def| {
+            def.count > 1 && generic.data == cold_payload(Some(def), &mut WriteReport::default())
         })
 }
 
