@@ -3800,19 +3800,21 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
     let count = def.count.min(255);
     if count != def.count {
         report.warning(format!(
-            "단 정의: 단 수 {}은(는) HWP 5.0에 255까지만 기록할 수 있어 255로 썼습니다",
+            "단 정의: 단 수 {}은(는) HWP 5.0에 255까지만 기록할 수 있어 255로 썼습니다. \
+             단 수를 유지하려면 .hwpx로 저장하세요",
             def.count
         ));
     }
     if !def.same_width || !def.widths.is_empty() {
         report.warning(format!(
             "단 정의: 너비가 다른 단 {count}개는 .hwp에 기록할 수 없어 같은 너비로 썼습니다 \
-             (단 수·간격은 유지)"
+             (단 수·간격은 유지). 단별 너비를 유지하려면 .hwpx로 저장하세요"
         ));
     }
     let gap = i16::try_from(def.gap).unwrap_or_else(|_| {
         report.warning(format!(
-            "단 정의: 단 간격 {} HWPUNIT은(는) .hwp 범위를 넘어 잘랐습니다",
+            "단 정의: 단 간격 {} HWPUNIT은(는) .hwp 범위를 넘어 잘랐습니다. \
+             간격을 유지하려면 .hwpx로 저장하세요",
             def.gap
         ));
         if def.gap < 0 { i16::MIN } else { i16::MAX }
@@ -3834,7 +3836,8 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
         divider => {
             if divider.is_some_and(|line| line.line_type != 0) {
                 report.warning(
-                    "단 정의: 구분선 굵기가 .hwp 굵기 표(0-15) 밖이라 구분선을 쓰지 않았습니다",
+                    "단 정의: 구분선 굵기가 .hwp 굵기 표(0-15) 밖이라 구분선을 쓰지 않았습니다. \
+                     구분선을 유지하려면 .hwpx로 저장하세요",
                 );
             }
             data.extend_from_slice(&[0; 6]);

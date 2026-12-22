@@ -123,8 +123,8 @@ fn unequal_widths_keep_their_columns_and_warn() {
         report
             .warnings
             .iter()
-            .any(|warning| warning.contains("너비가 다른 단")),
-        "the unequal widths are reported: {:?}",
+            .any(|warning| warning.contains("너비가 다른 단") && warning.contains(".hwpx로 저장")),
+        "the unequal widths are reported with the .hwpx route: {:?}",
         report.warnings
     );
     assert!(
@@ -133,6 +133,38 @@ fn unequal_widths_keep_their_columns_and_warn() {
             .any(|g| g.column_def.as_ref().is_some_and(|def| def.count == 2)),
         "the two columns are kept"
     );
+}
+
+/// AC4: a native multi-column payload is written unchanged. The payload here differs from what
+/// `column_def` would build (a nonzero second attribute and a different definition), so a writer
+/// that bypasses the native branch cannot produce the same bytes.
+#[test]
+fn native_multi_column_payload_is_written_unchanged() {
+    let (mut native, native_def) = two_column_native();
+    native[4..6].copy_from_slice(&[0x34, 0x12]);
+    let mut doc = journal();
+    let before: Vec<Vec<u8>> = colds(&mut doc)
+        .into_iter()
+        .map(|cold| {
+            if cold.column_def.as_ref().is_some_and(|def| def.count == 2) {
+                cold.data = native.clone();
+                cold.column_def = Some(ColumnDef {
+                    count: 3,
+                    gap: 1134,
+                    divider: None,
+                    ..native_def.clone()
+                });
+            }
+            cold.data.clone()
+        })
+        .collect();
+    assert!(before.contains(&native), "a native payload is under test");
+    let (mut read, _) = write_read(&doc, "native");
+    let after: Vec<Vec<u8>> = colds(&mut read)
+        .into_iter()
+        .map(|cold| cold.data.clone())
+        .collect();
+    assert_eq!(after, before, "native COLDEF payloads come out unchanged");
 }
 
 /// AC5: a one-column definition without a payload writes the same default bytes as before.

@@ -421,7 +421,9 @@ including tables, pictures, shapes and bookmarks, round-trip byte-identically.
 
 Only when `raw_children` is absent does it assemble a CTRL_HEADER from `paragraph_lists` (LIST_HEADER
 plus paragraphs) and `extras`. The ctrl_id is **stored reversed** (`reversed`, `b"secd"` → `"dces"`).
-For `cold` (column definition), an empty data is replaced with the 12B `DEFAULT_COLD_DATA`.
+For `cold` (column definition), native data is written unchanged. When data is empty, `cold_payload`
+builds the 12B payload from `column_def` (#876, see 07-hangul-compat-rules); only a missing or
+one-column definition gets the 12B `DEFAULT_COLD_DATA`.
 
 Generated footnote/endnote lists (`fn  `/`en  `) receive their missing LIST_HEADER directly in
 `emit_control`, independently of picture synthesis. Existing nonempty headers and raw subtrees
