@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `lint --venue` resolves figure and table references before collecting bibliography
+  entries. Captions and math-only paragraphs stay out of the count, and references
+  to level 5 and 6 headings use the heading text as in `paper build` (#873).
+
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
