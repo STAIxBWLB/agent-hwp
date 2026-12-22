@@ -2402,11 +2402,11 @@ pub(crate) fn compile_spec_with_placement(
     placement: Option<TablePlacementSpec>,
 ) -> Result<CompiledSpec, ComposeError> {
     validate_spec(spec, base_dir)?;
-    if output
+    let hwp_target = output
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwp"))
-    {
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("hwp"));
+    if hwp_target {
         check_hwp_list_preservation(&spec.lists, |name, level| {
             spec.sections.iter().any(|section| {
                 uses_list_level(&section.blocks, name, level)
@@ -2434,6 +2434,7 @@ pub(crate) fn compile_spec_with_placement(
         allow_visual_fallback,
         roots,
     )?;
+    compiler.blocks.hwp_target = hwp_target;
     compiler.blocks.table_default = placement;
     compiler.compile()
 }
@@ -2598,6 +2599,7 @@ pub(crate) struct BlockCompiler<'a> {
     roots: &'a [PathBuf],
     document: hwp_model::Document,
     defaults: BlockDefaults,
+    hwp_target: bool,
     table_default: Option<TablePlacementSpec>,
     styles: BTreeMap<String, CompiledStyle>,
     lists: BTreeMap<String, CompiledList>,
@@ -2623,6 +2625,7 @@ impl<'a> BlockCompiler<'a> {
             roots,
             document,
             defaults,
+            hwp_target: false,
             table_default: None,
             styles: BTreeMap::new(),
             lists: BTreeMap::new(),
@@ -2935,45 +2938,16 @@ impl<'a> BlockCompiler<'a> {
                 data,
             } => {
                 let mut paragraph = self.empty_paragraph();
-                let mut data = data.clone();
-                if data.kind == hwp_model::ChartKind::Scatter {
-                    for series in &mut data.series {
-                        if series.x_values.is_empty() {
-                            series.x_values =
-                                (0..series.values.len()).map(|i| i as f64 + 1.0).collect();
-                        }
-                    }
+                if self.hwp_target {
+                    return Err(ComposeError::Compile {
+                        path: path.into(),
+                        message: "chart_control_unrepresentable: HWP 출력에는 v2.1 차트의 그림 대체 정책이 필요합니다".into(),
+                    });
                 }
-                let chart = hwp_model::Chart {
-                    placement: hwp_model::GsoPlacement {
-                        width: mm_to_hwp(*width_mm),
-                        height: mm_to_hwp(*height_mm),
-                        treat_as_char: true,
-                        flow_with_text: true,
-                        vert_rel_to: 2,
-                        horz_rel_to: 3,
-                        ..Default::default()
-                    },
-                    part_id: None,
-                    data: Some(std::sync::Arc::new(data)),
-                };
                 append_control(
                     &mut paragraph,
                     hwp_model::ctrl_char::OBJECT,
-                    hwp_model::Control::Generic(hwp_model::GenericControl {
-                        ctrl_id: *b"chrt",
-                        data: Vec::new(),
-                        paragraph_lists: Vec::new(),
-                        extras: Vec::new(),
-                        raw_children: Vec::new(),
-                        gso_shapes: Vec::new(),
-                        equation: None,
-                        column_def: None,
-                        caption: None,
-                        chart: Some(Box::new(chart)),
-                        hwpx_raw_xml: None,
-                        container_box: None,
-                    }),
+                    chart_control(data, *width_mm, *height_mm, None),
                 )?;
                 Ok(vec![paragraph])
             }
@@ -3652,6 +3626,56 @@ impl<'a> BlockCompiler<'a> {
         self.counts.tables += 1;
         Ok(paragraph)
     }
+}
+
+/// Resolve implicit scatter coordinates and chart defaults for both target representations.
+pub(crate) fn chart_data(data: &hwp_model::ChartData) -> hwp_model::ChartData {
+    let mut data = data.clone();
+    if data.kind == hwp_model::ChartKind::Scatter {
+        for series in &mut data.series {
+            if series.x_values.is_empty() {
+                series.x_values = (0..series.values.len()).map(|i| i as f64 + 1.0).collect();
+            }
+        }
+    }
+    data.canonicalize_options();
+    data
+}
+
+pub(crate) fn chart_control(
+    data: &hwp_model::ChartData,
+    width_mm: f32,
+    height_mm: f32,
+    description: Option<String>,
+) -> hwp_model::Control {
+    let chart = hwp_model::Chart {
+        description,
+        placement: hwp_model::GsoPlacement {
+            width: mm_to_hwp(width_mm),
+            height: mm_to_hwp(height_mm),
+            treat_as_char: true,
+            flow_with_text: true,
+            vert_rel_to: 2,
+            horz_rel_to: 3,
+            ..Default::default()
+        },
+        part_id: None,
+        data: Some(std::sync::Arc::new(chart_data(data))),
+    };
+    hwp_model::Control::Generic(hwp_model::GenericControl {
+        ctrl_id: *b"chrt",
+        data: Vec::new(),
+        paragraph_lists: Vec::new(),
+        extras: Vec::new(),
+        raw_children: Vec::new(),
+        gso_shapes: Vec::new(),
+        equation: None,
+        column_def: None,
+        caption: None,
+        chart: Some(Box::new(chart)),
+        hwpx_raw_xml: None,
+        container_box: None,
+    })
 }
 
 /// Section-level compilation of a whole `DocumentSpec`: the document it builds, page setup,
@@ -5365,7 +5389,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "8638b31dd90ee35a9839cd594177dd1629fecaf1a0393f43c96ac6668ee021f6"
+            "c5245a72867c8c6c22e2aad4c1ec8d2dc1694382e9ab8d6e9457a23f4831937f"
         );
     }
 }

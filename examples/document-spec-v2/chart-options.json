@@ -1,0 +1,314 @@
+{
+  "version": "2.1",
+  "document": {
+    "version": "1.0",
+    "sections": [
+      {
+        "blocks": [
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "Orders before and after"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "Share of orders"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "Delivery modes"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "Quarterly orders"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "runs": [
+              {
+                "type": "text",
+                "text": "Orders over time"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "visuals": [
+    {
+      "id": "orders",
+      "location": {
+        "section": 0,
+        "paragraph": 0
+      },
+      "policy": {
+        "hwp": "prefer_native",
+        "hwpx": "required_native"
+      },
+      "alt": "Both regions recorded more orders after the change.",
+      "width_mm": 130,
+      "height_mm": 44,
+      "content": {
+        "type": "chart",
+        "data": {
+          "kind": "bar",
+          "title": "Orders before and after",
+          "categories": [
+            "North",
+            "South"
+          ],
+          "series": [
+            {
+              "name": "Before",
+              "values": [
+                35.125,
+                48
+              ],
+              "color": "#17568C"
+            },
+            {
+              "name": "After",
+              "values": [
+                55,
+                72
+              ],
+              "color": "#F27935",
+              "data_labels": {
+                "show": true,
+                "position": "inside_end",
+                "number_format": "0"
+              }
+            }
+          ],
+          "data_labels": {
+            "show": true,
+            "position": "outside_end",
+            "number_format": "0.0"
+          },
+          "axes": {
+            "x": {
+              "visible": true,
+              "gridlines": false
+            },
+            "y": {
+              "visible": true,
+              "gridlines": true,
+              "min": 0,
+              "max": 100,
+              "number_format": "0"
+            }
+          },
+          "gap_width_percent": 65
+        }
+      }
+    },
+    {
+      "id": "share",
+      "location": {
+        "section": 0,
+        "paragraph": 1
+      },
+      "policy": {
+        "hwp": "force_visual_fallback",
+        "hwpx": "required_native"
+      },
+      "alt": "North 60%, South 39.9%, Other 0.1%.",
+      "width_mm": 130,
+      "height_mm": 44,
+      "content": {
+        "type": "chart",
+        "data": {
+          "kind": "bar",
+          "title": "Share of orders",
+          "categories": [
+            "All"
+          ],
+          "stacking": "percent",
+          "series": [
+            {
+              "name": "North",
+              "values": [
+                0.6
+              ],
+              "color": "#17568C"
+            },
+            {
+              "name": "South",
+              "values": [
+                0.399
+              ],
+              "color": "#F27935"
+            },
+            {
+              "name": "Other",
+              "values": [
+                0.001
+              ],
+              "color": "#329170",
+              "point_labels": {
+                "0": false
+              }
+            }
+          ],
+          "data_labels": {
+            "show": true,
+            "position": "center",
+            "number_format": "0.0%"
+          }
+        }
+      }
+    },
+    {
+      "id": "delivery",
+      "location": {
+        "section": 0,
+        "paragraph": 2
+      },
+      "policy": {
+        "hwp": "prefer_native",
+        "hwpx": "required_native"
+      },
+      "alt": "Road 45, rail 30 and sea 25 orders.",
+      "width_mm": 130,
+      "height_mm": 44,
+      "content": {
+        "type": "chart",
+        "data": {
+          "kind": "pie",
+          "title": "Delivery modes",
+          "categories": [
+            "Road",
+            "Rail",
+            "Sea"
+          ],
+          "series": [
+            {
+              "name": "Orders",
+              "values": [
+                45,
+                30,
+                25
+              ],
+              "point_colors": [
+                "#17568C",
+                "#F27935",
+                "#329170"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "quarterly",
+      "location": {
+        "section": 0,
+        "paragraph": 3
+      },
+      "policy": {
+        "hwp": "force_visual_fallback",
+        "hwpx": "required_native"
+      },
+      "alt": "Retail and wholesale orders rose in Q2.",
+      "width_mm": 130,
+      "height_mm": 44,
+      "content": {
+        "type": "chart",
+        "data": {
+          "kind": "column",
+          "title": "Quarterly orders",
+          "categories": [
+            "Q1",
+            "Q2"
+          ],
+          "series": [
+            {
+              "name": "Retail",
+              "values": [
+                18,
+                25
+              ],
+              "point_colors": [
+                "#17568C",
+                "#329170"
+              ]
+            },
+            {
+              "name": "Wholesale",
+              "values": [
+                14,
+                20
+              ],
+              "point_colors": [
+                "#F27935",
+                "#993366"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "trend",
+      "location": {
+        "section": 0,
+        "paragraph": 4
+      },
+      "policy": {
+        "hwp": "prefer_native",
+        "hwpx": "required_native"
+      },
+      "alt": "Orders rose from 23 to 36, then fell to 31.",
+      "width_mm": 130,
+      "height_mm": 44,
+      "content": {
+        "type": "chart",
+        "data": {
+          "kind": "line",
+          "title": "Orders over time",
+          "categories": [
+            "Jan",
+            "Feb",
+            "Mar"
+          ],
+          "series": [
+            {
+              "name": "Orders",
+              "values": [
+                23,
+                36,
+                31
+              ],
+              "color": "#17568C"
+            }
+          ],
+          "data_labels": {
+            "show": true,
+            "position": "outside_end",
+            "number_format": "0"
+          }
+        }
+      }
+    }
+  ]
+}

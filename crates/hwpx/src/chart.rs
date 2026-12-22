@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use hwp_model::{ChartData, ChartKind, ChartLegend, ChartSeries};
+use hwp_model::{
+    ChartAxes, ChartAxis, ChartData, ChartKind, ChartLabelPosition, ChartLabels, ChartLegend,
+    ChartSeries, ChartStacking,
+};
 use quick_xml::{Reader, events::Event};
 
 pub(crate) const MIME: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
@@ -24,6 +27,23 @@ impl Element {
 
     fn value(&self, key: &str) -> Option<&str> {
         self.attrs.get(key).map(String::as_str)
+    }
+
+    fn val(&self, tag: &str) -> Option<&str> {
+        self.get(tag)?.value("val")
+    }
+
+    fn flag(&self, tag: &str) -> Option<bool> {
+        self.get(tag)
+            .map(|v| !matches!(v.value("val"), Some("0" | "false" | "off")))
+    }
+
+    fn number_format(&self) -> Option<String> {
+        // Keep imported charts renderable when a custom format is outside the supported subset.
+        match self.get("numFmt")?.value("formatCode")? {
+            code @ ("0" | "0.0" | "0.00" | "0%" | "0.0%" | "0.00%") => Some(code.to_owned()),
+            _ => None,
+        }
     }
 
     fn text_runs(&self, out: &mut String) {
@@ -140,6 +160,50 @@ fn numbers(node: &Element) -> Option<Vec<f64>> {
         .collect()
 }
 
+fn read_labels(node: &Element) -> Option<ChartLabels> {
+    let labels = node.get("dLbls")?;
+    Some(ChartLabels {
+        show: labels
+            .flag("showVal")
+            .or_else(|| labels.flag("delete").map(|v| !v))?,
+        position: match labels.val("dLblPos") {
+            Some("inEnd") => ChartLabelPosition::InsideEnd,
+            Some("ctr") => ChartLabelPosition::Center,
+            _ => ChartLabelPosition::OutsideEnd,
+        },
+        number_format: labels.number_format(),
+    })
+}
+
+fn read_axis(axis: &Element, value_axis: bool) -> Option<ChartAxis> {
+    let gridlines = axis.get("majorGridlines").is_some();
+    let bound = |key| axis.get("scaling")?.val(key)?.parse::<f64>().ok();
+    let options = ChartAxis {
+        visible: axis.flag("delete").filter(|v| *v).map(|_| false),
+        gridlines: (gridlines != (axis.val("axPos") == Some("l"))).then_some(gridlines),
+        min: if value_axis { bound("min") } else { None },
+        max: if value_axis { bound("max") } else { None },
+        number_format: if value_axis {
+            axis.number_format()
+        } else {
+            None
+        },
+    };
+    (options != ChartAxis::default()).then_some(options)
+}
+
+fn read_colors(node: &Element, len: usize) -> Option<Vec<String>> {
+    let mut colors = BTreeMap::new();
+    for pt in node.children.iter().filter(|pt| pt.name == "dPt") {
+        let index = pt.val("idx")?.parse::<usize>().ok()?;
+        let rgb = pt.get("spPr")?.get("solidFill")?.val("srgbClr")?;
+        if index >= len || colors.insert(index, format!("#{rgb}")).is_some() {
+            return None;
+        }
+    }
+    (colors.len() == len).then(|| colors.into_values().collect())
+}
+
 pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
     let root = tree(xml)?;
     if root.name != "chartSpace" {
@@ -204,7 +268,25 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
                 .or_else(|| style.get("ln")?.get("solidFill"))?;
             Some(format!("#{}", fill.get("srgbClr")?.value("val")?))
         });
+        let mut point_labels = BTreeMap::new();
+        if let Some(labels) = node.get("dLbls") {
+            for point in labels.children.iter().filter(|child| child.name == "dLbl") {
+                if let Some(show) = point
+                    .flag("delete")
+                    .map(|v| !v)
+                    .or_else(|| point.flag("showVal"))
+                {
+                    let index = point.val("idx")?.parse::<usize>().ok()?;
+                    if index >= values.len() || point_labels.insert(index, show).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
         series.push(ChartSeries {
+            point_colors: read_colors(node, values.len()).unwrap_or_default(),
+            data_labels: read_labels(node),
+            point_labels,
             name,
             values,
             x_values,
@@ -227,19 +309,30 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         .children
         .iter()
         .filter(|child| matches!(child.name.as_str(), "catAx" | "valAx"));
-    let result = ChartData {
+    let x_axis = axes.next();
+    let y_axis = axes.next();
+    let x = x_axis.and_then(|axis| read_axis(axis, false));
+    let y = y_axis.and_then(|axis| read_axis(axis, true));
+    let mut result = ChartData {
+        stacking: match series_root.val("grouping") {
+            Some("stacked") => ChartStacking::Stacked,
+            Some("percentStacked") => ChartStacking::Percent,
+            _ => ChartStacking::None,
+        },
+        gap_width_percent: series_root
+            .val("gapWidth")
+            .and_then(|v| v.trim_end_matches('%').parse().ok()),
+        data_labels: read_labels(series_root),
+        axes: (x.is_some() || y.is_some()).then_some(ChartAxes { x, y }),
         kind,
         title: label(chart, "title"),
         categories,
         series,
         legend,
-        x_label: axes
-            .next()
-            .map_or_else(String::new, |axis| label(axis, "title")),
-        y_label: axes
-            .next()
-            .map_or_else(String::new, |axis| label(axis, "title")),
+        x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
+        y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
     };
+    result.canonicalize_options();
     result.validate().ok().map(|()| result)
 }
 
@@ -270,15 +363,80 @@ fn write_points(out: &mut String, tag: &str, numeric: bool, values: &[String]) {
     let _ = write!(out, "</c:{lit}></c:{tag}>");
 }
 
-fn axis(out: &mut String, tag: &str, id: u32, cross: u32, pos: &str, text: &str) {
+fn rgb_hex(c: u32) -> String {
+    format!(
+        "{:02X}{:02X}{:02X}",
+        c & 255,
+        (c >> 8) & 255,
+        (c >> 16) & 255
+    )
+}
+
+fn number_format(out: &mut String, code: Option<&str>) {
+    if let Some(code) = code {
+        let code = crate::write::templates::esc(code);
+        let _ = write!(out, r#"<c:numFmt formatCode="{code}" sourceLinked="0"/>"#);
+    }
+}
+
+// DrawingML CT_DLbls orders individual overrides before the shared defaults.
+fn write_labels(out: &mut String, labels: Option<&ChartLabels>, points: &BTreeMap<usize, bool>) {
+    if labels.is_none() && points.is_empty() {
+        return;
+    }
+    out.push_str("<c:dLbls>");
+    for (index, show) in points {
+        let tag = if *show { "showVal" } else { "delete" };
+        let _ = write!(
+            out,
+            r#"<c:dLbl><c:idx val="{index}"/><c:{tag} val="1"/></c:dLbl>"#
+        );
+    }
+    if let Some(labels) = labels {
+        number_format(out, labels.number_format.as_deref());
+        let position = match labels.position {
+            ChartLabelPosition::OutsideEnd => "outEnd",
+            ChartLabelPosition::InsideEnd => "inEnd",
+            ChartLabelPosition::Center => "ctr",
+        };
+        let show = u8::from(labels.show);
+        let _ = write!(
+            out,
+            r#"<c:dLblPos val="{position}"/><c:showVal val="{show}"/>"#
+        );
+    }
+    out.push_str("</c:dLbls>");
+}
+
+fn axis(
+    out: &mut String,
+    tag: &str,
+    id: u32,
+    cross: u32,
+    pos: &str,
+    text: &str,
+    options: Option<&ChartAxis>,
+) {
     let _ = write!(
         out,
-        "<c:{tag}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{pos}\"/>"
+        r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/>"#
     );
-    if pos == "l" {
+    if let Some(max) = options.and_then(|v| v.max) {
+        let _ = write!(out, r#"<c:max val="{max}"/>"#);
+    }
+    if let Some(min) = options.and_then(|v| v.min) {
+        let _ = write!(out, r#"<c:min val="{min}"/>"#);
+    }
+    let delete = u8::from(options.and_then(|v| v.visible) == Some(false));
+    let _ = write!(
+        out,
+        r#"</c:scaling><c:delete val="{delete}"/><c:axPos val="{pos}"/>"#
+    );
+    if options.and_then(|v| v.gridlines).unwrap_or(pos == "l") {
         out.push_str("<c:majorGridlines/>");
     }
     title(out, text);
+    number_format(out, options.and_then(|v| v.number_format.as_deref()));
     let _ = write!(
         out,
         "<c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/>"
@@ -299,21 +457,24 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
     title(&mut out, &data.title);
     out.push_str("<c:plotArea><c:layout/>");
     let (tag, prelude) = match data.kind {
-        Column => (
-            "barChart",
-            r#"<c:barDir val="col"/><c:grouping val="clustered"/>"#,
-        ),
-        Bar => (
-            "barChart",
-            r#"<c:barDir val="bar"/><c:grouping val="clustered"/>"#,
-        ),
-        Line => ("lineChart", r#"<c:grouping val="standard"/>"#),
-        Area => ("areaChart", r#"<c:grouping val="standard"/>"#),
+        Column => ("barChart", r#"<c:barDir val="col"/>"#),
+        Bar => ("barChart", r#"<c:barDir val="bar"/>"#),
+        Line => ("lineChart", ""),
+        Area => ("areaChart", ""),
         Pie => ("pieChart", r#"<c:varyColors val="1"/>"#),
         Doughnut => ("doughnutChart", r#"<c:varyColors val="1"/>"#),
         Scatter => ("scatterChart", r#"<c:scatterStyle val="marker"/>"#),
     };
     let _ = write!(out, "<c:{tag}>{prelude}");
+    if matches!(data.kind, Bar | Column | Area | Line) {
+        let group = match data.stacking {
+            ChartStacking::Percent => "percentStacked",
+            ChartStacking::Stacked => "stacked",
+            ChartStacking::None if matches!(data.kind, Bar | Column) => "clustered",
+            ChartStacking::None => "standard",
+        };
+        let _ = write!(out, r#"<c:grouping val="{group}"/>"#);
+    }
     for (index, series) in data.series.iter().enumerate() {
         let name = crate::write::templates::esc(&series.name);
         let _ = write!(
@@ -342,19 +503,20 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
                 }
             }
         }
-        if matches!(data.kind, Pie | Doughnut) {
-            // Match the preview's slice colors instead of applying one fill to all wedges.
+        if !series.point_colors.is_empty() || matches!(data.kind, Pie | Doughnut) {
             for i in 0..series.values.len() {
-                let c = data.display_color(i);
+                let rgb = series
+                    .point_colors
+                    .get(i)
+                    .and_then(|c| c.strip_prefix('#'))
+                    .map_or_else(|| rgb_hex(data.display_color(i)), str::to_owned);
                 let _ = write!(
                     out,
-                    r#"<c:dPt><c:idx val="{i}"/><c:spPr><a:solidFill><a:srgbClr val="{:02X}{:02X}{:02X}"/></a:solidFill></c:spPr></c:dPt>"#,
-                    c & 255,
-                    (c >> 8) & 255,
-                    (c >> 16) & 255
+                    r#"<c:dPt><c:idx val="{i}"/><c:spPr><a:solidFill><a:srgbClr val="{rgb}"/></a:solidFill></c:spPr></c:dPt>"#
                 );
             }
         }
+        write_labels(&mut out, series.data_labels.as_ref(), &series.point_labels);
         let values = series
             .values
             .iter()
@@ -382,6 +544,13 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
         }
         out.push_str("</c:ser>");
     }
+    write_labels(&mut out, data.data_labels.as_ref(), &BTreeMap::new());
+    if let Some(width) = data.gap_width_percent {
+        let _ = write!(out, r#"<c:gapWidth val="{width}"/>"#);
+    }
+    if matches!(data.kind, Bar | Column) && data.stacking != ChartStacking::None {
+        out.push_str(r#"<c:overlap val="100"/>"#);
+    }
     if !matches!(data.kind, Pie | Doughnut) {
         out.push_str(r#"<c:axId val="1"/><c:axId val="2"/>"#);
     } else if data.kind == Doughnut {
@@ -399,8 +568,24 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
         } else {
             "catAx"
         };
-        axis(&mut out, x_tag, 1, 2, x, &data.x_label);
-        axis(&mut out, "valAx", 2, 1, y, &data.y_label);
+        axis(
+            &mut out,
+            x_tag,
+            1,
+            2,
+            x,
+            &data.x_label,
+            data.axes.as_ref().and_then(|axes| axes.x.as_ref()),
+        );
+        axis(
+            &mut out,
+            "valAx",
+            2,
+            1,
+            y,
+            &data.y_label,
+            data.axes.as_ref().and_then(|axes| axes.y.as_ref()),
+        );
     }
     out.push_str("</c:plotArea>");
     let pos = match data.legend {
@@ -475,6 +660,10 @@ mod tests {
         ] {
             let scatter = kind == ChartKind::Scatter;
             let data = ChartData {
+                stacking: ChartStacking::None,
+                axes: None,
+                data_labels: None,
+                gap_width_percent: None,
                 kind,
                 title: "A & B".into(),
                 categories: if scatter {
@@ -483,6 +672,9 @@ mod tests {
                     vec!["One".into(), "Two".into()]
                 },
                 series: vec![ChartSeries {
+                    point_colors: Vec::new(),
+                    point_labels: BTreeMap::new(),
+                    data_labels: None,
                     name: "Series".into(),
                     values: vec![2.0, 3.5],
                     x_values: if scatter { vec![-1.0, 2.0] } else { Vec::new() },
@@ -499,10 +691,17 @@ mod tests {
     #[test]
     fn line_and_scatter_series_colors_use_line_fill() {
         let chart = |kind| ChartData {
+            stacking: ChartStacking::None,
+            axes: None,
+            data_labels: None,
+            gap_width_percent: None,
             kind,
             title: String::new(),
             categories: Vec::new(),
             series: vec![ChartSeries {
+                point_colors: Vec::new(),
+                point_labels: BTreeMap::new(),
+                data_labels: None,
                 name: "S".into(),
                 values: vec![1.0, 2.0],
                 x_values: if kind == ChartKind::Scatter {

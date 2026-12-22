@@ -437,7 +437,36 @@ A DocumentSpec body can include a `chart` block with dimensions in millimeters a
 Supported kinds include `column`, `bar`, `line`, `pie`, `doughnut`, `area`, and `scatter`.
 Pie and doughnut use one series with nonnegative values and a positive total. Scatter uses
 numeric `x_values`; omitted X coordinates are filled with consecutive positions starting at 1.
-The HWP5 writer reports `chart_control_unrepresentable` for these charts.
+A v1 chart block always uses native HWPX data, even inside a v2 document. For `.hwp`, both
+dry run and write reject the block with `chart_control_unrepresentable`.
+
+### Chart options
+
+The [v1 examples](../../examples/document-spec-v1/chart-options.json) compare two sets of bars on
+one scale, show a percentage strip, color pie slices and grouped columns, and label a line.
+
+- Set `data.stacking` to `none` (default), `stacked` or `percent` for columns, bars or areas.
+  Stacked series need equal lengths. For `percent`, all values must be nonnegative and every
+  category must have a positive total. Use `gap_width_percent` from 0 to 500 for columns and bars.
+- Set `data_labels` on the chart data or override it on a series. Supply `show` and optionally
+  `position` (`outside_end`, `inside_end` or `center`) and `number_format` (`0`, `0.0`, `0.00` or
+  any of these with a trailing `%`). Formatting leaves the underlying values intact.
+- Use `"point_labels": {"0": false}` on a series to hide a tiny first segment's label while
+  keeping its value. Indexes start at zero and must identify existing points. A nonempty
+  `point_colors` array needs one `#RRGGBB` color per value in that series. Area charts use a single fill per series and reject point colors.
+- Set `visible` and `gridlines` independently on `axes.x` and `axes.y`. The value axis `axes.y`
+  also accepts `min`, `max` and the same `number_format` choices. Pie and doughnut have no axes.
+
+### A picture for HWP
+
+Use a [2.1 visual](../../examples/document-spec-v2/chart-options.json) with `content.type` set
+to `chart` and the same data under `content.data`. Give it an ID, paragraph location, alt text,
+width and height. Set `policy.hwp` to `prefer_native` or `force_visual_fallback` for a picture.
+The default `required_native` refuses HWP. Leave `policy.hwpx` at its default for editable data.
+Check the visual's report for `chart_picture` in the reason and font substitution warnings.
+If `chart_label_fit` appears, enlarge the chart or hide selected labels and inspect the render.
+
+### Minimal chart block
 
 ```json
 {

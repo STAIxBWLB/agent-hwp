@@ -19,8 +19,14 @@
     "visuals",
     "warnings"
   ],
+  "if": { "properties": { "schema_version": { "const": "2.0" } } },
+  "then": {
+    "properties": {
+      "visuals": { "items": { "properties": { "kind": { "not": {"const": "chart"} } } } }
+    }
+  },
   "properties": {
-    "schema_version": { "const": "2.0" },
+    "schema_version": { "enum": ["2.0", "2.1"] },
     "base_schema_version": { "const": "1.0" },
     "dry_run": { "type": "boolean" },
     "deterministic": { "const": true },
@@ -60,7 +66,7 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
-        "kind": { "enum": ["image", "svg", "text_box"] },
+        "kind": { "enum": ["image", "svg", "text_box", "chart"] },
         "requested_policy": {
           "enum": ["required_native", "prefer_native", "force_visual_fallback"]
         },
@@ -68,6 +74,9 @@
         "target_format": { "$ref": "#/$defs/target" },
         "capability_reason": {
           "enum": [
+            "native_hwpx_chart_available",
+            "forced_by_policy; chart_picture",
+            "chart_control_unrepresentable; chart_picture",
             "exact_raster_embedding_available",
             "native_hwpx_rectangle_text_box_available",
             "crop_or_rotation_requires_raster_fallback; deterministic_raster_fallback_available",
@@ -84,6 +93,39 @@
         "dimensions": { "$ref": "#/$defs/dimensions" }
       },
       "oneOf": [
+        {
+          "properties": {
+            "kind": { "const": "chart" },
+            "requested_policy": { "enum": ["required_native", "prefer_native"] },
+            "target_format": { "const": "hwpx" },
+            "resolved_representation": { "const": "native" },
+            "capability_reason": { "const": "native_hwpx_chart_available" }
+          },
+          "not": { "anyOf": [
+            { "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] },
+            { "required": ["media_sha256"] }, { "required": ["media_type"] }
+          ] }
+        },
+        {
+          "required": ["media_sha256", "media_type"],
+          "properties": {
+            "kind": { "const": "chart" },
+            "resolved_representation": { "const": "visual_fallback" },
+            "media_type": { "const": "image/png" }
+          },
+          "not": { "anyOf": [{ "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] }] },
+          "oneOf": [
+            { "properties": {
+              "requested_policy": { "const": "prefer_native" },
+              "target_format": { "const": "hwp" },
+              "capability_reason": { "const": "chart_control_unrepresentable; chart_picture" }
+            } },
+            { "properties": {
+              "requested_policy": { "const": "force_visual_fallback" },
+              "capability_reason": { "const": "forced_by_policy; chart_picture" }
+            } }
+          ]
+        },
         {
           "required": ["source_sha256", "media_sha256", "media_type"],
           "properties": {

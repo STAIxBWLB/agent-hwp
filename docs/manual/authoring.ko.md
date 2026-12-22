@@ -386,7 +386,37 @@ DocumentSpec 본문의 `chart` 블록에는 mm 단위 크기와 DrawingML 데이
 `column`, `bar`, `line`, `pie`, `doughnut`, `area`, `scatter`를 지원한다.
 원형과 도넛 차트는 음수가 없고 합계가 양수인 계열 하나를 사용한다. 산점도의
 `x_values`를 생략하면 1부터 연속된 값이 들어간다.
-HWP5 변환에서 이 차트는 `chart_control_unrepresentable`로 기록된다.
+v1 차트 블록은 v2 문서 안에서도 HWPX에 네이티브 데이터로 저장된다. `.hwp` 출력은
+dry run과 실제 쓰기 모두 `chart_control_unrepresentable` 오류로 거부한다.
+
+### 차트 옵션
+
+[v1 예제](../../examples/document-spec-v1/chart-options.json)는 같은 눈금에서 전후 막대를 비교하고
+100% 누적 막대, 조각별로 색을 지정한 원형 차트, 묶은 세로 막대, 레이블이 있는 꺾은선을 보여 준다.
+
+- 세로 막대, 가로 막대, 영역 차트의 `data.stacking`은 `none`(기본값), `stacked`, `percent` 중
+  하나다. 누적 계열은 길이가 같아야 한다. `percent`는 음수를 허용하지 않으며 범주별 합계가
+  양수여야 한다. 막대 간격은 `gap_width_percent`로 0부터 500까지 지정한다.
+- 차트 데이터의 `data_labels`를 계열별로 재정의할 수 있다. `show`는 필수다. `position`은
+  `outside_end`, `inside_end`, `center` 중 하나다. `number_format`은 `0`, `0.0`, `0.00` 또는
+  그 뒤에 `%`를 붙인 형식이다. 표시 형식을 바꿔도 원본 수치는 유지된다.
+- 계열에 `"point_labels": {"0": false}`를 지정하면 작은 첫 구간의 값은 유지하고 레이블만 숨긴다.
+  인덱스는 0부터 시작하며 실제 데이터 범위 안에 있어야 한다. `point_colors` 배열이 비어 있지
+  않으면 계열 값마다 `#RRGGBB` 색상을 하나씩 지정한다. 영역 차트는 계열별 단색을 사용하며 값별 색상을 거부한다.
+- `axes.x`와 `axes.y`에 각각 `visible`과 `gridlines`를 지정할 수 있다. 값 축인 `axes.y`에는
+  `min`, `max`와 레이블과 같은 `number_format`도 지정할 수 있다. 원형과 도넛에는 축이 없다.
+
+### HWP에 그림으로 넣기
+
+[2.1 시각 객체 예제](../../examples/document-spec-v2/chart-options.json)처럼 `content.type`을
+`chart`로 지정하고 같은 데이터를 `content.data`에 넣는다. ID, 문단 위치, 대체 텍스트, 너비와
+높이를 지정한다. HWP에 그림으로 넣으려면 `policy.hwp`를 `prefer_native` 또는
+`force_visual_fallback`으로 설정한다. 기본값 `required_native`는 HWP 출력을 거부한다.
+HWPX에 편집 가능한 데이터를 유지하려면 `policy.hwpx`는 기본값으로 둔다. 객체별 보고서에서
+`chart_picture`가 포함된 사유와 글꼴 대체 경고를 확인한다. `chart_label_fit`이 나오면 차트를
+키우거나 일부 레이블을 숨긴 뒤 렌더링 결과를 확인한다.
+
+### 기본 차트 블록
 
 ```json
 {

@@ -10,6 +10,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
+  and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
+  explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
+  blocks before writing.
+
 **Fixed**
 
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a

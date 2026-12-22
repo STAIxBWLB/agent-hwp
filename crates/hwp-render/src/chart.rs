@@ -1,6 +1,6 @@
 //! Native 2D chart emission for the shared display list.
 
-use hwp_model::{ChartData, ChartKind, ChartLegend, Document};
+use hwp_model::{ChartData, ChartKind, ChartLabelPosition, ChartLegend, ChartStacking, Document};
 
 use crate::{
     display::{Fill, FillRule, Item, PageList, PathCmd, Stroke},
@@ -20,7 +20,274 @@ struct Box2 {
     h: f32,
 }
 
+/// Resolve fonts once per compose pass. An explicit list never consults system fonts.
+pub struct ChartFonts<'a> {
+    files: Option<&'a [std::path::PathBuf]>,
+    dir: std::path::PathBuf,
+    store: Option<FontStore>,
+}
+
+impl<'a> ChartFonts<'a> {
+    pub fn new(files: Option<&'a [std::path::PathBuf]>) -> Self {
+        Self {
+            files,
+            dir: std::env::var_os("HWP_FONT_DIR").map_or_else(|| "fonts".into(), Into::into),
+            store: None,
+        }
+    }
+    fn store(&mut self) -> Result<&mut FontStore, String> {
+        if self.store.is_none() {
+            if let Some(files) = self.files {
+                let mut fonts = FontStore::new_isolated();
+                for file in files {
+                    fonts
+                        .load_file(file)
+                        .map_err(|e| format!("chart_font_load: {e}"))?;
+                }
+                if !fonts.use_first_family_as_sans() {
+                    return Err("chart_font_missing".into());
+                }
+                self.store = Some(fonts);
+            } else {
+                let mut fonts = FontStore::new();
+                fonts.load_dir(&self.dir);
+                self.store = Some(fonts);
+            }
+        }
+        Ok(self.store.as_mut().expect("initialized above"))
+    }
+}
+
+/// Render the same display list as a native chart at 96 dpi using explicit files or the system resolver.
+pub fn render_chart_png(
+    doc: &Document,
+    data: &ChartData,
+    width_px: u32,
+    height_px: u32,
+    scope: &mut ChartFonts<'_>,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    data.validate()?;
+    if width_px == 0
+        || height_px == 0
+        || width_px.max(height_px) > 8192
+        || u64::from(width_px) * u64::from(height_px) > 16 * 1024 * 1024
+    {
+        return Err("chart picture exceeds image bounds".into());
+    }
+    let mut warnings = Vec::new();
+    let (page, fit) = chart_page(
+        doc,
+        data,
+        width_px as f32 * 0.75,
+        height_px as f32 * 0.75,
+        scope,
+    )?;
+    if !fit {
+        warnings.push("chart_label_fit: some labels could not fit".to_string());
+    }
+    if page
+        .items
+        .iter()
+        .any(|item| matches!(item, Item::Glyphs{run,..} if run.glyphs.iter().any(|g|g.id==0)))
+    {
+        warnings.push("chart_font_missing_glyph".into());
+    }
+    for resolution in &scope.store()?.resolutions {
+        match resolution.outcome {
+            crate::fonts::FontResolutionOutcome::Matched => warnings.push(format!(
+                "chart_font_resolved: {}",
+                resolution.resolved.as_deref().unwrap_or_default()
+            )),
+            crate::fonts::FontResolutionOutcome::Missing => return Err("chart_font_missing".into()),
+            _ => warnings.push(format!(
+                "chart_font_substituted: {} -> {}",
+                resolution.requested,
+                resolution.resolved.as_deref().unwrap_or_default()
+            )),
+        }
+    }
+    let list = crate::display::DisplayList { pages: vec![page] };
+    let rendered = crate::png::render_png(&list, 96.).map_err(|e| e.to_string())?;
+    let bytes = rendered[0].encode_png().map_err(|e| e.to_string())?;
+    Ok((bytes, warnings))
+}
+
+/// Check native labels with the same point geometry and font selection as the PNG.
+pub fn chart_labels_fit(
+    doc: &Document,
+    data: &ChartData,
+    width_mm: f32,
+    height_mm: f32,
+    scope: &mut ChartFonts<'_>,
+) -> bool {
+    if !data.series.iter().any(|s| {
+        s.data_labels
+            .as_ref()
+            .or(data.data_labels.as_ref())
+            .is_some_and(|l| l.show)
+            || s.point_labels.values().any(|&visible| visible)
+    }) {
+        return true;
+    }
+    data.validate().is_ok()
+        && chart_page(
+            doc,
+            data,
+            width_mm * 72. / 25.4,
+            height_mm * 72. / 25.4,
+            scope,
+        )
+        .is_ok_and(|(_, fit)| fit)
+}
+
+fn chart_page(
+    doc: &Document,
+    data: &ChartData,
+    w: f32,
+    h: f32,
+    scope: &mut ChartFonts<'_>,
+) -> Result<(PageList, bool), String> {
+    let side = if matches!(data.legend, ChartLegend::Left | ChartLegend::Right) {
+        (w * 0.22).min(85.)
+    } else {
+        0.
+    };
+    let header = if data.title.is_empty() { 0. } else { 14. };
+    let row = if matches!(data.legend, ChartLegend::Top | ChartLegend::Bottom) {
+        14.
+    } else {
+        0.
+    };
+    if w < 57. + side || h < 47. + header + row {
+        return Err("chart picture has no room for the plot".into());
+    }
+    let fonts = scope.store()?;
+    let mut page = PageList {
+        width_pt: w,
+        height_pt: h,
+        items: Vec::new(),
+    };
+    let fit = draw(
+        doc,
+        fonts,
+        &mut page,
+        &mut RenderIssueAccumulator::new(),
+        data,
+        [0., 0., w, h],
+    );
+    Ok((page, fit))
+}
+
+fn number(value: f64, format: Option<&str>) -> String {
+    if let Some(pattern) = format {
+        let suffix = if pattern.ends_with('%') { "%" } else { "" };
+        let v = if suffix.is_empty() {
+            value
+        } else {
+            value * 100.
+        };
+        let precision = pattern
+            .trim_end_matches('%')
+            .split_once('.')
+            .map_or(0, |(_, digits)| digits.len().min(2));
+        format!("{v:.precision$}{suffix}")
+    } else if value.abs() > 99999.0 || (value != 0. && value.abs() < 0.001) {
+        format!("{value:.1e}")
+    } else {
+        format!("{value:.3}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
+// Choose black or white by relative luminance of the COLORREF fill.
+fn label_ink(position: ChartLabelPosition, fill: u32) -> u32 {
+    if position == ChartLabelPosition::OutsideEnd {
+        return INK;
+    }
+    let linear = |channel: u32| {
+        let c = (channel & 255) as f32 / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * linear(fill) + 0.7152 * linear(fill >> 8) + 0.0722 * linear(fill >> 16);
+    if l < 0.179 { 0xffffff } else { 0 }
+}
+
+struct Label {
+    ink: u32,
+    text: String,
+    x: f32,
+    y: f32,
+    align: f32,
+}
+
+fn label(data: &ChartData, s: usize, i: usize) -> Option<(String, ChartLabelPosition)> {
+    let series = &data.series[s];
+    let style = series.data_labels.as_ref().or(data.data_labels.as_ref());
+    let visible = series
+        .point_labels
+        .get(&i)
+        .copied()
+        .unwrap_or_else(|| style.is_some_and(|l| l.show));
+    visible.then(|| {
+        let fmt = style.and_then(|l| l.number_format.as_deref());
+        // DrawingML showVal formats source values even when the mark uses a normalized extent.
+        (
+            number(series.values[i], fmt),
+            style.map_or_else(Default::default, |l| l.position),
+        )
+    })
+}
+
+// Paint labels last so a later series cannot cover text. Keep complete values or report a fit warning.
+fn paint_labels(canvas: &mut Canvas<'_>, plot: Box2) -> bool {
+    // Bucket by baseline so the label cap (32 series x 512 points) stays affordable.
+    let mut rows = std::collections::BTreeMap::<i32, Vec<Box2>>::new();
+    let mut fit = true;
+    for Label {
+        text,
+        x,
+        y,
+        align,
+        ink,
+    } in canvas.labels.drain(..)
+    {
+        let Some(run) = shape_plain(canvas.fonts, canvas.doc, &text, 8., ink, false) else {
+            fit = false;
+            continue;
+        };
+        let w = run.width_pt + 2.;
+        let h = 10.;
+        let left = x - align * w;
+        if w > plot.w || h > plot.h {
+            fit = false;
+            continue;
+        }
+        let x = left.max(plot.x).min(plot.x + plot.w - w);
+        let y = (y - h / 2.).max(plot.y).min(plot.y + plot.h - h);
+        let rect = Box2 { x, y, w, h };
+        let row = ((y - plot.y) / h) as i32;
+        if rows
+            .range(row - 1..=row + 1)
+            .flat_map(|(_, rects)| rects)
+            .any(|r| x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y)
+        {
+            fit = false;
+            continue;
+        }
+        rows.entry(row).or_default().push(rect);
+        crate::layout::push_run(canvas.page, x + 1., y + 7.5, run, &[], canvas.issues);
+    }
+    fit
+}
+
 struct Canvas<'a> {
+    labels: Vec<Label>,
     page: &'a mut PageList,
     fonts: &'a mut FontStore,
     doc: &'a Document,
@@ -86,8 +353,9 @@ pub(crate) fn draw(
     issues: &mut RenderIssueAccumulator,
     data: &ChartData,
     [x, y, w, h]: [f32; 4],
-) {
+) -> bool {
     let mut canvas = Canvas {
+        labels: Vec::new(),
         page,
         fonts,
         doc,
@@ -111,13 +379,61 @@ pub(crate) fn draw(
         legend(&mut canvas, data, frame, &mut plot, circular);
     }
     if plot.w < 8.0 || plot.h < 8.0 {
-        return;
+        return false;
+    }
+    let bounds = plot;
+    // Leave room beyond the end of the outermost marks, even at the axis bound.
+    let mut positive = false;
+    let mut negative = false;
+    for series in &data.series {
+        let style = series.data_labels.as_ref().or(data.data_labels.as_ref());
+        if style.is_some_and(|s| s.position != ChartLabelPosition::OutsideEnd) {
+            continue;
+        }
+        for (i, &v) in series.values.iter().enumerate() {
+            if series
+                .point_labels
+                .get(&i)
+                .copied()
+                .unwrap_or_else(|| style.is_some_and(|l| l.show))
+            {
+                positive |= v >= 0.;
+                negative |= v < 0.;
+            }
+        }
     }
     if circular {
+        if positive {
+            let pad = 12_f32.min(plot.w.min(plot.h) * 0.2);
+            plot.x += pad;
+            plot.y += pad;
+            plot.w -= 2. * pad;
+            plot.h -= 2. * pad;
+        }
         slices(&mut canvas, data, plot);
     } else {
+        if data.kind == ChartKind::Bar {
+            let pad = 36_f32.min(plot.w * 0.22);
+            if negative {
+                plot.x += pad;
+                plot.w -= pad;
+            }
+            if positive {
+                plot.w -= pad;
+            }
+        } else {
+            let pad = 12_f32.min(plot.h * 0.22);
+            if positive {
+                plot.y += pad;
+                plot.h -= pad;
+            }
+            if negative {
+                plot.h -= pad;
+            }
+        }
         axes(&mut canvas, data, plot);
     }
+    paint_labels(&mut canvas, bounds)
 }
 
 fn legend(canvas: &mut Canvas<'_>, data: &ChartData, frame: Box2, plot: &mut Box2, circular: bool) {
@@ -177,7 +493,11 @@ fn legend(canvas: &mut Canvas<'_>, data: &ChartData, frame: Box2, plot: &mut Box
                 w: 6.0,
                 h: 6.0,
             },
-            data.display_color(i),
+            if circular {
+                data.point_color(0, i)
+            } else {
+                data.display_color(i)
+            },
         );
         canvas.text(
             label,
@@ -226,65 +546,83 @@ fn slices(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
         } else {
             points.extend(angles.iter().rev().map(|&a| point(a, hole)));
         }
-        canvas.path(&points, data.display_color(i), true);
+        canvas.path(&points, data.point_color(0, i), true);
+        if let Some((text, pos)) = label(data, 0, i) {
+            let distance = match pos {
+                ChartLabelPosition::Center => 0.5 * (hole + 1.),
+                ChartLabelPosition::InsideEnd => 0.87,
+                ChartLabelPosition::OutsideEnd => 1.08,
+            };
+            let (x, y) = point(angle + sweep / 2., distance);
+            canvas.labels.push(Label {
+                ink: label_ink(pos, data.point_color(0, i)),
+                text,
+                x,
+                y,
+                align: 0.5,
+            });
+        }
         angle += sweep;
     }
 }
 
-fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
+fn axis_ticks(
+    canvas: &mut Canvas<'_>,
+    data: &ChartData,
+    plot: Box2,
+    points: usize,
+    lo: f64,
+    hi: f64,
+) -> f32 {
     let horizontal = data.kind == ChartKind::Bar;
     let scatter = data.kind == ChartKind::Scatter;
-    let (lo, hi) = data
-        .series
-        .iter()
-        .flat_map(|series| &series.values)
-        .fold((0.0_f64, 0.0_f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    let (x_lo, x_hi) = data
-        .series
-        .iter()
-        .flat_map(|series| &series.x_values)
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-            (lo.min(v), hi.max(v))
-        });
-    let fraction = |v, min: f64, max: f64| {
-        if max > min {
-            ((v - min) / (max - min)) as f32
-        } else {
-            0.5
-        }
-    };
-    let value_fraction = |v| fraction(v, lo, hi);
+    let x_axis = data.axes.as_ref().and_then(|a| a.x.as_ref());
+    let y_axis = data.axes.as_ref().and_then(|a| a.y.as_ref());
+    let show_x = x_axis.and_then(|a| a.visible).unwrap_or(true);
+    let show_y = y_axis.and_then(|a| a.visible).unwrap_or(true);
+    let y_grid = y_axis.and_then(|a| a.gridlines).unwrap_or(!horizontal);
     for step in 0..=4 {
         let relative = step as f32 / 4.0;
         let value = lo + (hi - lo) * f64::from(relative);
-        let label = if value.abs() > 99999.0 {
-            format!("{value:.1e}")
-        } else {
-            format!("{value:.3}")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned()
-        };
+        let label = number(value, y_axis.and_then(|a| a.number_format.as_deref()));
         if horizontal {
             let x = plot.x + relative * plot.w;
-            canvas.path(&[(x, plot.y), (x, plot.y + plot.h)], GRID, false);
-            canvas.text(&label, x, plot.y + plot.h + 11.0, 7.0, true, plot.w / 5.0);
+            if y_grid {
+                canvas.path(&[(x, plot.y), (x, plot.y + plot.h)], GRID, false);
+            }
+            if show_y {
+                canvas.text(&label, x, plot.y + plot.h + 11.0, 7.0, true, plot.w / 5.0);
+            }
         } else {
             let y = plot.y + (1.0 - relative) * plot.h;
-            canvas.path(&[(plot.x, y), (plot.x + plot.w, y)], GRID, false);
-            canvas.text(&label, plot.x - 18.0, y + 2.0, 7.0, true, 31.0);
+            if y_grid {
+                canvas.path(&[(plot.x, y), (plot.x + plot.w, y)], GRID, false);
+            }
+            if show_y {
+                canvas.text(&label, plot.x - 18.0, y + 2.0, 7.0, true, 31.0);
+            }
         }
     }
-    let points = data
-        .series
-        .iter()
-        .map(|series| series.values.len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let zero = value_fraction(0.0);
     let category_space = if horizontal { plot.h } else { plot.w } / points as f32;
-    if !scatter {
+    if x_axis.and_then(|a| a.gridlines).unwrap_or(horizontal) {
+        for i in 0..=points {
+            let pos = i as f32 * category_space;
+            if horizontal {
+                canvas.path(
+                    &[(plot.x, plot.y + pos), (plot.x + plot.w, plot.y + pos)],
+                    GRID,
+                    false,
+                );
+            } else {
+                canvas.path(
+                    &[(plot.x + pos, plot.y), (plot.x + pos, plot.y + plot.h)],
+                    GRID,
+                    false,
+                );
+            }
+        }
+    }
+    if show_x && !scatter {
         let step = ((if horizontal { 12.0 } else { 28.0 } / category_space).ceil() as usize).max(1);
         for (i, label) in data.categories.iter().enumerate().step_by(step) {
             let middle = (i as f32 + 0.5) * category_space;
@@ -303,7 +641,7 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
         }
     }
     canvas.text(
-        &data.x_label,
+        if show_x { &data.x_label } else { "" },
         plot.x + plot.w / 2.0,
         plot.y + plot.h + 23.0,
         8.0,
@@ -311,24 +649,135 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
         plot.w,
     );
     canvas.text(
-        &data.y_label,
+        if show_y { &data.y_label } else { "" },
         plot.x + 4.0,
         plot.y - 2.0,
         8.0,
         false,
         plot.w,
     );
+    category_space
+}
+
+fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
+    let horizontal = data.kind == ChartKind::Bar;
+    let scatter = data.kind == ChartKind::Scatter;
+    let stacked = data.stacking != ChartStacking::None;
+    let percent = data.stacking == ChartStacking::Percent;
+    let points = data
+        .series
+        .iter()
+        .map(|s| s.values.len())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut totals = vec![[0_f64; 2]; points];
+    for series in &data.series {
+        for (i, &v) in series.values.iter().enumerate() {
+            let total = &mut totals[i][usize::from(v < 0.)];
+            if stacked {
+                *total += v;
+            } else if v.abs() > total.abs() {
+                *total = v;
+            }
+        }
+    }
+    let y_axis = data.axes.as_ref().and_then(|a| a.y.as_ref());
+    let mut lo = y_axis
+        .and_then(|a| a.min)
+        .unwrap_or_else(|| totals.iter().map(|t| t[1]).fold(0., f64::min));
+    let mut hi = y_axis.and_then(|a| a.max).unwrap_or_else(|| {
+        if percent {
+            1.
+        } else {
+            totals.iter().map(|t| t[0]).fold(0., f64::max)
+        }
+    });
+    if hi <= lo {
+        if y_axis.is_some_and(|a| a.max.is_some()) {
+            lo = hi - hi.abs().max(1.);
+        } else {
+            hi = lo + lo.abs().max(1.);
+        }
+    }
+    let (x_lo, x_hi) = data
+        .series
+        .iter()
+        .flat_map(|series| &series.x_values)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    let fraction = |v: f64, min: f64, max: f64| {
+        if max > min {
+            ((v - min) / (max - min)).clamp(0., 1.) as f32
+        } else {
+            0.5
+        }
+    };
+    let value_fraction = |v| fraction(v, lo, hi);
+    let category_space = axis_ticks(canvas, data, plot, points, lo, hi);
+    let mut offsets = vec![[0_f64; 2]; points];
+    let group = if stacked {
+        1.
+    } else {
+        data.series.len() as f32
+    };
+    let bar = category_space
+        * data
+            .gap_width_percent
+            .map_or(0.76 / group, |gap| 1. / (group + f32::from(gap) / 100.));
     for (sidx, series) in data.series.iter().enumerate() {
         let tint = data.display_color(sidx);
         let mut stroke = Vec::new();
+        let mut base = Vec::new();
         for (i, &v) in series.values.iter().enumerate() {
-            let val = value_fraction(v);
+            let color = data.point_color(sidx, i);
+            let amount = if percent { v / totals[i][0] } else { v };
+            let offset = &mut offsets[i][usize::from(v < 0.)];
+            let zero = value_fraction(*offset);
+            let val = value_fraction(*offset + amount);
+            if stacked {
+                *offset += amount;
+            }
+            let annotation = label(data, sidx, i);
             let position = (i as f32 + 0.5) * category_space;
             let y = plot.y + (1.0 - val) * plot.h;
             match data.kind {
                 ChartKind::Column | ChartKind::Bar => {
-                    let bar = 0.76 * category_space / data.series.len() as f32;
-                    let start = category_space * (i as f32 + 0.12) + bar * sidx as f32;
+                    let start =
+                        position - group * bar / 2. + if stacked { 0. } else { bar * sidx as f32 };
+                    if let Some((text, pos)) = annotation {
+                        let end = if pos == ChartLabelPosition::Center {
+                            (val + zero) * 0.5
+                        } else {
+                            val
+                        };
+                        let shift = match pos {
+                            ChartLabelPosition::InsideEnd => -1.,
+                            ChartLabelPosition::OutsideEnd => 1.,
+                            ChartLabelPosition::Center => 0.,
+                        } * if v < 0. { -1. } else { 1. };
+                        let (x, y, align) = if horizontal {
+                            (
+                                plot.x + end * plot.w + shift * 2.,
+                                plot.y + start + bar / 2.,
+                                (1. - shift) * 0.5,
+                            )
+                        } else {
+                            (
+                                plot.x + start + bar / 2.,
+                                plot.y + (1. - end) * plot.h - shift * 6.,
+                                0.5,
+                            )
+                        };
+                        canvas.labels.push(Label {
+                            text,
+                            x,
+                            y,
+                            align,
+                            ink: label_ink(pos, color),
+                        });
+                    }
                     let length = (val - zero).abs();
                     if horizontal {
                         canvas.rect(
@@ -338,7 +787,7 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
                                 w: length * plot.w,
                                 h: bar,
                             },
-                            tint,
+                            color,
                         );
                     } else {
                         canvas.rect(
@@ -348,7 +797,7 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
                                 w: bar,
                                 h: length * plot.h,
                             },
-                            tint,
+                            color,
                         );
                     }
                 }
@@ -369,22 +818,51 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
                             w: 3.6,
                             h: 3.6,
                         },
-                        tint,
+                        color,
                     );
+                    if let Some((text, pos)) = annotation {
+                        let shift = match pos {
+                            ChartLabelPosition::InsideEnd => 8.,
+                            ChartLabelPosition::OutsideEnd => -8.,
+                            ChartLabelPosition::Center => 0.,
+                        };
+                        canvas.labels.push(Label {
+                            ink: INK,
+                            text,
+                            x,
+                            y: y + shift,
+                            align: 0.5,
+                        });
+                    }
                     stroke.push((x, y));
                 }
-                ChartKind::Area => stroke.push((plot.x + position, y)),
+                ChartKind::Area => {
+                    let x = plot.x + position;
+                    let baseline = plot.y + (1. - zero) * plot.h;
+                    if let Some((text, pos)) = annotation {
+                        let y = match pos {
+                            ChartLabelPosition::InsideEnd => y + 6.,
+                            ChartLabelPosition::OutsideEnd => y - 6.,
+                            ChartLabelPosition::Center => (baseline + y) * 0.5,
+                        };
+                        canvas.labels.push(Label {
+                            ink: label_ink(pos, tint),
+                            text,
+                            x,
+                            y,
+                            align: 0.5,
+                        });
+                    }
+                    stroke.push((x, y));
+                    base.push((x, baseline));
+                }
                 _ => (),
             }
         }
         if data.kind == ChartKind::Line {
             canvas.path(&stroke, tint, false);
-        } else if data.kind == ChartKind::Area
-            && let (Some(&first), Some(&last)) = (stroke.first(), stroke.last())
-        {
-            let baseline = plot.y + (1.0 - zero) * plot.h;
-            stroke.push((last.0, baseline));
-            stroke.insert(0, (first.0, baseline));
+        } else if data.kind == ChartKind::Area {
+            stroke.extend(base.into_iter().rev());
             canvas.path(&stroke, tint, true);
         }
     }
@@ -417,10 +895,17 @@ mod tests {
                         Vec::new()
                     },
                     color: Some("#173F73".into()),
+                    point_colors: vec![],
+                    point_labels: Default::default(),
+                    data_labels: None,
                 }],
                 legend: ChartLegend::None,
                 x_label: String::new(),
                 y_label: String::new(),
+                stacking: Default::default(),
+                data_labels: None,
+                axes: None,
+                gap_width_percent: None,
             };
             assert!(data.validate().is_ok());
             let mut page = PageList {
@@ -453,5 +938,61 @@ mod tests {
                 assert!(data.validate().is_err());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod chart_option_tests {
+    use super::*;
+
+    #[test]
+    fn percent_stack_keeps_both_marks_but_suppresses_one_label() {
+        let parsed = serde_json::from_str::<ChartData>(
+            r##"{
+            "kind":"bar","legend":"none","stacking":"percent",
+            "data_labels":{"show":true,"position":"center","number_format":"0%"},
+            "axes":{"x":{"visible":false},"y":{"visible":false,"gridlines":false}},
+            "series":[{"name":"A","values":[1],"point_colors":["#FF0000"],"point_labels":{"0":false}},
+                      {"name":"B","values":[3],"color":"#00FF00"}]
+        }"##,
+        );
+        assert!(parsed.is_ok(), "percent stack must deserialize: {parsed:?}");
+        let data = parsed.unwrap();
+        let mut doc = Document::default();
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let mut page = PageList {
+            width_pt: 449.0,
+            height_pt: 139.0,
+            items: vec![],
+        };
+        draw(
+            &doc,
+            &mut fonts,
+            &mut page,
+            &mut RenderIssueAccumulator::new(),
+            &data,
+            [0., 0., 449., 139.],
+        );
+        let bars: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect { x, y, w, fill, .. } if *fill != 0xffffff => Some((*x, *y, *w, *fill)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0].3, 0xff);
+        assert_eq!(bars[1].3, 0xff00);
+        assert_eq!(bars[0].1, bars[1].1);
+        assert_eq!(bars[0].0 + bars[0].2, bars[1].0);
+        assert_eq!((bars[0].2, bars[1].2), (100., 300.));
+        assert_eq!(
+            page.items
+                .iter()
+                .filter(|item| matches!(item, Item::Glyphs { .. }))
+                .count(),
+            1
+        );
     }
 }

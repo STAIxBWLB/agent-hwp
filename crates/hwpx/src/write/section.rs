@@ -1830,8 +1830,13 @@ fn chart_wrapper(chart: &hwp_model::Chart, reference: &str, id: u32) -> String {
         u8::from(placement.treat_as_char),
         u8::from(placement.flow_with_text),
     );
+    let comment = chart
+        .description
+        .as_deref()
+        .map(|value| format!("<hp:shapeComment>{}</hp:shapeComment>", esc(value)))
+        .unwrap_or_default();
     format!(
-        r#"<hp:chart id="{id}" chartIDRef="{}" zOrder="{}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/></hp:chart>"#,
+        r#"<hp:chart id="{id}" chartIDRef="{}" zOrder="{}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat}" affectLSpacing="0" flowWithText="{flow}" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{}" horzRelTo="{}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{}" horzOffset="{}"/>{comment}</hp:chart>"#,
         esc(reference),
         placement.z_order,
         placement.width,
