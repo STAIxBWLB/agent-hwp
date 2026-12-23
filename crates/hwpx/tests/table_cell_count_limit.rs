@@ -93,7 +93,7 @@ fn oversized_table_xml(n: usize) -> String {
 
 /// Asserts that reading `path` refuses with the typed overflow error naming
 /// the section entry that holds the oversized table.
-fn assert_nested_overflow(path: &PathBuf) {
+fn assert_nested_overflow(path: &std::path::Path) {
     let err = match hwpx::read_document(path) {
         Ok(_) => panic!("nested oversized table must be refused, not panic or wrap"),
         Err(err) => err,
