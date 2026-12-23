@@ -148,3 +148,46 @@ fn a_picture_shorter_than_the_text_line_keeps_the_text_line() {
     let line = only_line(&cells[1][0]);
     assert_eq!((line.line_height, line.baseline_gap), (1000, 850));
 }
+
+#[test]
+fn uncached_picture_row_matches_the_saved_line_advance() {
+    fn first_height(doc: &hwp_model::Document) -> f64 {
+        let mut fonts = hwp_render::FontStore::new_isolated();
+        let mut warnings = hwp_render::RenderIssueAccumulator::new();
+        let (list, map) =
+            hwp_render::layout::layout_document_with_segments(doc, &mut fonts, &mut warnings);
+        let layout = hwp_cli::render_layout::layout_json(&list, &map, &[1]);
+        let cell = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "cell")
+            .unwrap();
+        cell["box"]["y1"].as_f64().unwrap() - cell["box"]["y0"].as_f64().unwrap()
+    }
+    let dir = temp_dir("uncached");
+    let cached = compose(&dir, 12.0);
+    let out = dir.join("out.hwpx");
+    assert!(
+        hwp()
+            .arg("compose")
+            .arg(dir.join("spec.json"))
+            .arg("-o")
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let uncached = hwpx::read_document(&out).unwrap().document;
+    assert!(
+        cell_paragraphs(&uncached)[0]
+            .iter()
+            .all(|p| p.line_segs.is_empty())
+    );
+    let expected = first_height(&cached);
+    let actual = first_height(&uncached);
+    assert!(
+        (actual - expected).abs() < 0.01,
+        "picture row including line spacing and space-after: {actual} vs {expected}"
+    );
+}
