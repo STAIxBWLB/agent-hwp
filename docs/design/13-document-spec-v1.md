@@ -42,6 +42,10 @@ The contract is deliberately closed:
 - invalid references, unsupported values, non-finite dimensions, and unavailable assets are typed
   errors, never warnings or silent substitutions;
 - JSON and YAML map to the same data model;
+- Omit optional fields or provide a value of the declared type. Explicit `null` is valid only
+  where the schema allows it. Integer fields accept integral numbers such as `160.0` within the
+  existing bounds. Fractional values and forbidden nulls identify the JSON path in either format.
+  The same rules apply under `document` in a v2 wrapper.
 - object maps use deterministic key ordering and compilation never depends on hash iteration order.
 
 ## Authoring model

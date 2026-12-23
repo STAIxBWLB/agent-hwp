@@ -26,12 +26,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - A dashed or dotted column divider keeps its style between `.hwpx` and `.hwp` (#876). Hangul pairs
   the `hp:colLine` name `DOT` with HWP5 code 2 (dashes) and `DASH` with code 3 (dots), as on table
   borders; ahwp had the two swapped, in `.hwpx` renders too.
+- `.hwp` output of an `.hwpx` without a tab table no longer gives automatic tabs to a paragraph that
+  references tab definition 1 or 2 (#906). Such a reference is undefined, and Hangul reads it as an
+  empty definition; `.hwpx` output and `merge` already did.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
   overflowing its row and the text after it starts below the picture. The rule covers a lone
   treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
   paragraphs and other shapes keep their previous line caches.
+- DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
+  Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
+  (#922). The schema and its bounds are unchanged.
 
 ## [2.8.0]
 
