@@ -197,3 +197,50 @@ fn integer_fields_of_a_shape_read_as_in_the_document() {
         }
     }
 }
+
+/// The same holds when the tag wraps the list of visuals or one visual (#879).
+#[test]
+fn a_tag_around_the_visuals_hides_no_number() {
+    let spec = |list: &str, visual: &str, grouped: bool, corner: &str, angle: &str| {
+        let shape = format!(
+            r##""kind": "rect", "corner_radius_percent": {corner},
+            "gradient": {{"stops": ["#112233", "#445566"], "angle_deg": {angle}}}"##
+        );
+        let content = if grouped {
+            let child = r#""x_mm": 0, "y_mm": 0, "width_mm": 20, "height_mm": 20"#;
+            format!(
+                r#"{{"type": "group", "children": [{{{child}, "shape": {{{shape}}}}},
+                {{{child}, "shape": {{"kind": "rect"}}}}]}}"#
+            )
+        } else {
+            format!(r#"{{"type": "shape", {shape}}}"#)
+        };
+        format!(
+            r#"{{"version": "2.1", "document": {{"version": "1.0", "sections": [{{"blocks": []}}]}},
+            "visuals": {list} [{visual} {{"id": "v", "location": {{"section": 0, "paragraph": 0}},
+            "alt": "v", "width_mm": 20, "height_mm": 20, "content": {content}}}]}}"#
+        )
+    };
+    let mut wrong = Vec::new();
+    for (grouped, at) in [
+        (false, "$.visuals[0].content"),
+        (true, "$.visuals[0].content.children[0].shape"),
+    ] {
+        let read = |list, visual, corner, angle| {
+            let input = spec(list, visual, grouped, corner, angle);
+            parse_spec_v2(&input, SpecInputFormat::Yaml).map(|s| serde_json::to_value(s).unwrap())
+        };
+        let plain = read("", "", "20", "90").unwrap();
+        for (list, visual) in [("!items", ""), ("", "!visual"), ("!items", "!visual")] {
+            match read(list, visual, "20.0", "9e1") {
+                Ok(value) => assert_eq!(value, plain),
+                Err(e) => wrong.push(format!("{at} {list}{visual} refused: {:?}", e.issues())),
+            }
+            match read(list, visual, "20", "30.0000001") {
+                Ok(_) => wrong.push(format!("{at} {list}{visual} rounded a fraction")),
+                Err(e) => assert_eq!(e.issues()[0].path, format!("{at}.gradient.angle_deg")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -1043,6 +1043,47 @@ fn the_hwp_picture_shows_a_shape_at_its_native_size() {
     }
 }
 
+/// An arc is the quarter ellipse from its start to its end around its centre, natively and in the
+/// `.hwp` picture (#879).
+#[test]
+fn an_arc_keeps_its_centre_ends_and_quadrant() {
+    let mut spec = single(json!({"type": "shape", "kind": "arc",
+        "border": {"style": "solid", "width_mm": 1.0, "color": "#1122EE"},
+        "points_mm": [[5, 15], [5, 3], [35, 15]]}));
+    spec["visuals"][0]["policy"] = json!({"hwp": "prefer_native"});
+    for target in ["out.hwpx", "out.hwp"] {
+        let dir = workspace(&format!("arc-{target}"));
+        report(compose(&dir, &spec, target, false));
+        if target == "out.hwpx" {
+            let arc = &drawings(&dir.join(target))[0].gso_shapes[0];
+            assert_eq!(arc.kind, ShapeKind::Arc);
+            let stored = [(5.0, 15.0), (5.0, 3.0), (35.0, 15.0)].map(|(x, y)| (hu(x), hu(y)));
+            assert_eq!(arc.points, stored);
+        }
+        let image = render_file(&dir, target);
+        let blue = |x: u32, y: u32| {
+            let p = image.get_pixel(x, y).0;
+            p[2] > 150 && p[0] < 150
+        };
+        let hits = image.enumerate_pixels().map(|(x, y, _)| (x, y));
+        let (x0, y0, x1, y1) = hits
+            .filter(|&(x, y)| blue(x, y))
+            .fold((u32::MAX, u32::MAX, 0, 0), |b, (x, y)| {
+                (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+            });
+        // 10 pixels are 1 mm: 30 by 12 mm, and half of the 1 mm line at either end.
+        assert!((x1 - x0).abs_diff(305) <= 8, "{target}: {x0}..{x1}");
+        assert!((y1 - y0).abs_diff(125) <= 8, "{target}: {y0}..{y1}");
+        // The curve bulges away from the centre, which is at the bottom left.
+        let near = |x: u32, y: u32| (x - 8..=x + 8).any(|x| (y - 8..=y + 8).any(|y| blue(x, y)));
+        assert!(near(x0 + 212, y0 + 40), "{target}: no curve at 45 degrees");
+        assert!(
+            !near(x0 + 90, y0 + 90),
+            "{target}: painted towards the centre"
+        );
+    }
+}
+
 /// Twenty 480 mm squares fit the picture budget; with what 10 mm borders add, they do not.
 #[test]
 fn borders_count_towards_the_picture_budget() {
