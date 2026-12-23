@@ -69,10 +69,14 @@ DocumentSpec
         └── break: page | column | section
 ```
 
-Paragraph runs are `text`, `field`, `equation`, `image`, or `line_break`. Text runs may combine a
-named style with explicit run formatting; explicit values win. Paragraphs may reference a named
-list and zero-based level. Table cells support rectangular `col_span` and `row_span`; covered cells
-must be omitted from later rows/cells.
+Paragraph runs are `text`, `hyperlink`, `field`, `equation`, `image`, or `line_break`.
+A `hyperlink` run requires a single-line, nonblank `text` label and an absolute HTTPS `url`
+with a host and no user information or whitespace. Each value accepts 1 to 4096 Unicode scalars.
+Both formats reject control characters, U+FFFE and U+FFFF in either value.
+
+Text runs may combine a named style with explicit run formatting. Explicit values win.
+Paragraphs may reference a named list and zero-based level. Table cells support rectangular
+`col_span` and `row_span`. Omit covered cells from later rows and cells.
 
 Ordered lists request the Digit format. HWP compose refuses a declared marker/start that the
 existing NUMBERING fallback cannot preserve; every supplied level must match its default marker
