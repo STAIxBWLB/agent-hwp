@@ -152,8 +152,8 @@ fn write_fontfaces(out: &mut String, header: &DocHeader) {
     out.push_str("</hh:fontfaces>");
 }
 
-/// Inverse of edge_and_leader_code for border edges (#892) and tab leaders (#896).
-fn edge_and_leader_name(code: u8) -> &'static str {
+/// Inverse of edge_and_leader_code for border edges (#892), tab leaders (#896) and column dividers (#876).
+pub(crate) fn edge_and_leader_name(code: u8) -> &'static str {
     match code {
         2 => "DOT",
         3 => "DASH",

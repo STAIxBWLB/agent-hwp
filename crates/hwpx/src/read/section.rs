@@ -698,7 +698,7 @@ fn parse_col_pr(
                 {
                     def.divider = Some(hwp_model::BorderLine {
                         line_type: attr(&c, "type")
-                            .map_or(1, |t| crate::read::header::line_type_code(&t)),
+                            .map_or(1, |t| crate::read::header::edge_and_leader_code(&t)),
                         width: attr(&c, "width")
                             .map_or(1, |w| crate::read::header::width_index(&w)),
                         color: attr(&c, "color").map_or(0, |v| parse_color(&v)),
