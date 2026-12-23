@@ -459,7 +459,8 @@ start and width of all 465 nested segments in them. [Issue
 #912](https://github.com/STAIxBWLB/agent-hwp/issues/912) records the hashes and the measured
 ranges. The limit 1440 is fitted: a result of 1380 falls back and 1480 does not. Headers and footers
 in landscape, multi-column or gutter sections, captions, text boxes and notes are unmeasured and
-keep their previous line boxes. Stored caches are not changed.
+keep their previous line boxes. Only retained native caches stay unchanged; when a conversion has no
+body line caches, it recomputes the cells too, even if they carried their own cache.
 
 A vertically merged cell that needs more height than the rows it covers makes the table taller by
 the difference, added to its last row; merged cells are taken by their end row. In 113 tables saved

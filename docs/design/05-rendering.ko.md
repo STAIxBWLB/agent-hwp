@@ -229,11 +229,12 @@ v_pos += line_advance
 
 표 높이 공식(정품 실측 도출):
 ```
-줄블록(문단) = 마지막 줄.v_pos + 마지막 줄.line_height       // para_line_block
-rowH        = margins[2](상) + Σ문단 줄블록 + margins[3](하)
-표 높이     = Σ_행 max(row_span==1 셀의 rowH) + 566
+줄블록(셀)    = 마지막 문단의 마지막 줄 v_pos + line_height       // para_line_block
+필요 높이(셀) = margins[2](상) + 줄블록 + margins[3](하)
+rowH          = row_span==1 셀들의 필요 높이 중 최댓값
+표 높이       = Σ rowH + 병합 셀 부족분 + 566
 ```
-`row_span!=1` 셀은 행 높이 계산에서 제외, 전부 병합인 행은 폴백 `141+1000+141`.
+`v_pos`는 셀 안에서 계속 이어지므로 마지막 줄의 하단이 셀 전체를 포함하고, 문단 높이를 더하지 않는다. `row_span==1` 셀이 없는 행은 폴백 `141+1000+141`을 쓴다. 그다음 병합 셀(`row_span>1`)을 끝나는 행 순서로 처리해, 필요 높이가 걸친 행의 합보다 크면 차이를 마지막으로 걸친 행에 더한다(07 규칙, #912). 렌더러의 `measure_table_rows`와 달리 저장된 `cell.height`는 여기서 쓰지 않는다([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)).
 
 ---
 

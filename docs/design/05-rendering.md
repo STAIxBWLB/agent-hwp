@@ -574,13 +574,18 @@ line bottom is what the row measures, including when it is the cell's last parag
 The table height formula (derived from genuine measurements):
 
 ```
-line block (paragraph) = last line.v_pos + last line.line_height       // para_line_block
-rowH                   = margins[2] (top) + Σ paragraph line blocks + margins[3] (bottom)
-table height           = Σ_rows max(rowH of cells with row_span==1) + 566
+line block (cell) = v_pos + line_height of the last line of its last paragraph   // para_line_block
+need (cell)       = margins[2] (top) + line block + margins[3] (bottom)
+rowH              = max need over cells with row_span==1
+table height      = Σ rowH + merged-cell deficits + 566
 ```
 
-Cells with `row_span!=1` are excluded from the row height computation, and a fully merged row falls
-back to `141+1000+141`.
+`v_pos` runs on through a cell, so the last line's bottom covers the whole cell and paragraph heights
+are not summed. A row with no `row_span==1` cell falls back to `141+1000+141`. After that, merged
+cells (`row_span>1`) are taken by their end row: when a cell's need exceeds the rows it covers, the
+difference goes to its last covered row (rule 07, #912). The stored `cell.height` is not used here,
+unlike in the renderer's `measure_table_rows`
+([#954](https://github.com/STAIxBWLB/agent-hwp/issues/954)).
 
 ---
 
