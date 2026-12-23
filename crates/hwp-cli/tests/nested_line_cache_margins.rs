@@ -66,9 +66,9 @@ fn band<'a>(doc: &'a Document, id: &[u8; 4]) -> &'a [Paragraph] {
 }
 
 /// The document of the issue: both margins 20 mm, 30 pt before, 10 pt after, a 40 mm column.
-fn composed() -> Document {
-    let spec = TempPath::new("nested-cache", "issue.yaml");
-    let output = TempPath::new("nested-cache", "issue.hwp");
+fn composed(name: &str) -> Document {
+    let spec = TempPath::new("nested-cache", &format!("{name}.yaml"));
+    let output = TempPath::new("nested-cache", &format!("{name}.hwp"));
     let paragraph = r#"{type: paragraph, style: inset, runs: [{type: text, text: "가나다라마바사아자차카타파하"}]}"#;
     std::fs::write(
         &spec,
@@ -99,7 +99,7 @@ sections:
 /// Values Hangul saved for this document (issue #912, first table).
 #[test]
 fn composed_header_and_footer_lines_use_the_paragraph_box() {
-    let doc = composed();
+    let doc = composed("bands");
     let body = doc.sections[0].paragraphs.last().unwrap();
     let body_box = boxes(body);
     assert_eq!(body_box.len(), 1);
@@ -117,7 +117,7 @@ fn composed_header_and_footer_lines_use_the_paragraph_box() {
 
 #[test]
 fn composed_cell_lines_wrap_in_the_narrow_box() {
-    let doc = composed();
+    let doc = composed("cell");
     let paragraph = &tables(&doc)[0].cells[0].paragraphs[0];
     assert_eq!(
         (paragraph.line_segs[0].v_pos, boxes(paragraph)),
