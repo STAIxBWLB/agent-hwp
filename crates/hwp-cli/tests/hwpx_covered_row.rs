@@ -1614,6 +1614,109 @@ fn form_bindings_report_the_input_limit_before_the_covered_row() {
     assert!(!out.exists() && !receipt.exists());
 }
 
+/// #904: the repair comes from the snapshot the binding reads, not from the live file. The live file
+/// is replaced once the snapshot is complete, while the long document is still loading.
+#[cfg(unix)]
+#[test]
+fn form_bindings_describe_the_snapshot_not_the_live_file() {
+    let scratch_dir = scratch("guard-bindings-swap");
+    let dir: &Path = &scratch_dir;
+    let gap = old_gap_with(dir, false, "{{ allocation }}");
+    let long = dir.join("long.hwpx");
+    let filler = r#"<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>x</hp:t></hp:run></hp:p>"#
+        .repeat(50_000);
+    rewrite_section(&gap, &long, |xml| {
+        xml.replace("</hs:sec>", &format!("{filler}</hs:sec>"))
+    });
+    let size = std::fs::metadata(&long).unwrap().len();
+    let op = json!([{"op":"apply_form_bindings","plan":{
+        "version":1,"source_sha256":"0".repeat(64),"structural_sha256":"0".repeat(64),
+        "bindings":[],"repeats":[],"constraints":[]},
+        "values":{},"receipt":dir.join("receipt.json")}]);
+    let ops = dir.join("ops.json");
+    std::fs::write(&ops, op.to_string()).unwrap();
+
+    for attempt in 0..5 {
+        let input = dir.join(format!("live-{attempt}.hwpx"));
+        std::fs::copy(&long, &input).unwrap();
+        let other = dir.join("other.bin");
+        std::fs::write(&other, "no document").unwrap();
+        let out_dir = dir.join(format!("out-{attempt}"));
+        std::fs::create_dir(&out_dir).unwrap();
+        let mut child = ahwp()
+            .arg("edit")
+            .arg(&input)
+            .arg("--ops")
+            .arg(&ops)
+            .arg("-o")
+            .arg(out_dir.join("bound.hwpx"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let copied = || {
+            std::fs::read_dir(&out_dir).unwrap().flatten().any(|entry| {
+                std::fs::metadata(entry.path().join("input.snapshot"))
+                    .is_ok_and(|metadata| metadata.len() == size)
+            })
+        };
+        while !copied() && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The snapshot step compares the live file once more right after its last byte.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::rename(&other, &input).unwrap();
+        let result = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if stderr.contains("snapshot 중 바뀌었습니다") {
+            continue;
+        }
+        assert!(!result.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("입력의 표에") && !stderr.contains("input.snapshot"),
+            "the covered row of the snapshot is refused: {stderr}"
+        );
+        return;
+    }
+    panic!("the live file was always replaced before the snapshot was complete");
+}
+
+/// #904: the early protection check of an in-place edit reads no content, so the package limits
+/// come before a full read. The file is sparse: hashing its 64 GiB would use up the CPU limit.
+#[cfg(unix)]
+#[test]
+fn in_place_edit_reports_the_entry_limit_before_reading_the_content() {
+    use std::io::{Seek, SeekFrom};
+    let scratch_dir = scratch("guard-in-place-limit");
+    let input = scratch_dir.join("many.hwpx");
+    let mut end = b"PK\x05\x06".to_vec();
+    end.extend([0; 4]);
+    end.extend(5_000u16.to_le_bytes());
+    end.extend(5_000u16.to_le_bytes());
+    end.extend([0; 10]);
+    let mut file = std::fs::File::create(&input).unwrap();
+    file.write_all(b"PK\x03\x04").unwrap();
+    file.seek(SeekFrom::Start(64 << 30)).unwrap();
+    file.write_all(&end).unwrap();
+    drop(file);
+    let result = std::process::Command::new("sh")
+        .args(["-c", "ulimit -t 5; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("edit")
+        .arg(&input)
+        .arg("-o")
+        .arg(&input)
+        .args(["--set-meta", "title=probe"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("엔트리 수가 제한을 초과합니다"),
+        "refused for the entry limit, not stopped while reading ({}): {stderr}",
+        result.status
+    );
+}
+
 /// #904: an in-place edit of a signature-marked HWPX is refused for its protection, as before the
 /// guard, even when the input also holds a covered row.
 #[test]
