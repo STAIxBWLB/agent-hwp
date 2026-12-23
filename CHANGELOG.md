@@ -30,6 +30,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
   and invalid series colors. Series with an unsupported grouping appear unstacked.
 
+- Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
+  and HWPX. Identical labels can point to different destinations, including
+  addresses with multiple query parameters (#886).
+
 **Fixed**
 
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its

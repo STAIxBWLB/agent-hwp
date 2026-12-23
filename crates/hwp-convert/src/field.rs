@@ -922,11 +922,11 @@ pub(crate) fn field_instance_id(command: &str) -> u32 {
     if h == 0 { 1 } else { h }
 }
 
-/// Inline hyperlink parts for streaming Markdown insertion: FIELD_START, FIELD_END and %hlk control.
+/// Inline hyperlink parts for Markdown and structured authoring: FIELD_START, FIELD_END and %hlk control.
 /// The caller inserts display text between them, applies blue underline, then calls
 /// `relink_ctrl_index`. Unlike anchored `create_hyperlink`, this inserts directly at
 /// the current parsing position.
-pub(crate) fn hyperlink_field_parts(url: &str) -> (HwpChar, HwpChar, Control) {
+pub fn hyperlink_field_parts(url: &str) -> (HwpChar, HwpChar, Control) {
     let ctrl_id = *b"%hlk";
     (
         HwpChar::ExtCtrl {
@@ -988,7 +988,7 @@ pub fn relink_ctrl_index(para: &mut Paragraph) {
 /// Find or add the blue-underlined character shape used by hyperlink display text.
 /// Genuine work_report hyperlinks use a separate blue-underlined charPr; native testing shows
 /// this shape is required for Hangul to recognize/display links. Reuse an existing shape.
-fn hyperlink_char_shape(doc: &mut Document) -> CharShapeId {
+pub fn hyperlink_char_shape(doc: &mut Document) -> CharShapeId {
     const BLUE: u32 = 0x00FF_0000; // COLORREF 0x00BBGGRR = RGB(0,0,255)
     if let Some(i) = doc
         .header

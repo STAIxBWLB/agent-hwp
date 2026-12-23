@@ -141,10 +141,8 @@ fn scalar_bounds_round_trip() {
     let dir = workspace("bounds");
     let url = format!("https://a/{}", "가".repeat(4086));
     let long = "나".repeat(4096);
-    let input = spec(json!([
-        paragraph(json!([link("가", "https://a")])),
-        table(vec![paragraph(json!([link(&long, &url)]))])
-    ]));
+    let p = paragraph(json!([link("가", "https://a"), link(&long, &url)]));
+    let input = spec(json!([p, table(vec![p.clone()])]));
     for file in ["bounds.hwpx", "bounds.hwp"] {
         let doc = compose(&dir, &input, file);
         let ps = paragraphs(&doc);
@@ -153,8 +151,10 @@ fn scalar_bounds_round_trip() {
             .flat_map(|p| &p.controls)
             .filter_map(hwp_convert::hyperlink_url)
             .collect();
-        assert_eq!(urls, ["https://a", &url]);
-        assert_eq!(hwp_convert::list_fields(&doc)[1].value, long);
+        assert_eq!(urls, ["https://a", &url, "https://a", &url]);
+        let fields = hwp_convert::list_fields(&doc);
+        let labels: Vec<_> = fields.iter().map(|f| f.value.as_str()).collect();
+        assert_eq!(labels, ["가", &long, "가", &long]);
     }
 }
 
