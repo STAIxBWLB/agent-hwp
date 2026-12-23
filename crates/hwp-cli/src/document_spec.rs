@@ -842,25 +842,21 @@ pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
     untag(&mut wire);
     if !wrapped {
         strip_local_tags(&mut wire);
-    } else if let Some(body) = wire.get_mut("document") {
-        strip_local_tags(body);
-    }
-    let check = |tree: &serde_yaml::Value, allow_replay: bool| {
-        if wrapped {
-            tree.get("document").map_or(Ok(false), |body| {
-                check_scalars(body, &V1_SCHEMA, "$.document", allow_replay)
-            })
-        } else {
-            check_scalars(tree, &V1_SCHEMA, "$", allow_replay)
+    } else {
+        if let Some(body) = wire.get_mut("document") {
+            strip_local_tags(body);
         }
-    };
+        strip_shape_tags(&mut wire);
+    }
+    let root: &serde_json::Value = if wrapped { &V2_RULES } else { &V1_SCHEMA };
+    let check =
+        |tree: &serde_yaml::Value, allow_replay| check_scalars(tree, root, "$", allow_replay);
     if check(&wire, true)? {
         use serde::de::DeserializeSeed;
         let pass = DecimalPass {
             value: &mut wire,
-            rule: &V1_SCHEMA,
+            rule: root,
             format,
-            wrapped,
         };
         match format {
             SpecInputFormat::Json => pass
@@ -887,6 +883,53 @@ static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::
     ))
     .expect("embedded DocumentSpec v1 schema")
 });
+
+/// The part of a v2 spec that takes the v1 scalar rules: the `document`, and the shapes with their
+/// labels. `true` leaves a value to the typed pass, as in JSON Schema.
+static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    use serde_json::json;
+    let shape = json!({"properties": {
+        "corner_radius_percent": {"type": "integer", "minimum": 0, "maximum": 50},
+        "gradient": {"properties": {
+            "angle_deg": {"type": "integer", "minimum": 0, "maximum": 360}
+        }},
+        "text": {"properties": {"blocks": {"items": {"$ref": "#/$defs/paragraph"}}}}
+    }});
+    let mut alone = shape.clone();
+    alone["properties"]["type"] = json!({"const": "shape"});
+    let group = json!({"properties": {
+        "type": {"const": "group"},
+        "children": {"items": {"properties": {"shape": shape}}}
+    }});
+    let content = json!({"type": ["object", "null"], "oneOf": [alone, group],
+        "additionalProperties": true});
+    let visual = json!({"type": ["object", "null"], "properties": {"content": content},
+        "additionalProperties": true});
+    json!({
+        "properties": {
+            "document": *V1_SCHEMA,
+            "visuals": {"type": ["array", "null"], "items": visual}
+        },
+        "additionalProperties": true
+    })
+});
+
+/// Local tags carry no meaning in a shape or a group either.
+fn strip_shape_tags(wire: &mut serde_yaml::Value) {
+    let visuals = wire.get_mut("visuals").and_then(|v| v.as_sequence_mut());
+    for content in visuals
+        .into_iter()
+        .flatten()
+        .filter_map(|visual| visual.get_mut("content"))
+    {
+        if matches!(
+            content.get("type").and_then(|t| t.as_str()),
+            Some("shape" | "group")
+        ) {
+            strip_local_tags(content);
+        }
+    }
+}
 
 fn untag(value: &mut serde_yaml::Value) {
     while let serde_yaml::Value::Tagged(tag) = value {
@@ -950,7 +993,6 @@ struct DecimalPass<'a> {
     value: &'a mut serde_yaml::Value,
     rule: &'a serde_json::Value,
     format: SpecInputFormat,
-    wrapped: bool,
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for DecimalPass<'_> {
@@ -958,6 +1000,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for DecimalPass<'_> {
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         use serde_yaml::Value;
         match self.value {
+            _ if *self.rule == true => serde::de::IgnoredAny::deserialize(d).map(|_| ()),
             Value::Mapping(_) => d.deserialize_map(self),
             Value::Sequence(_) => d.deserialize_seq(self),
             Value::Number(n) if n.is_f64() && self.rule["type"] == "integer" => {
@@ -985,24 +1028,15 @@ impl<'de> serde::de::Visitor<'de> for DecimalPass<'_> {
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let rule = object_rule(self.rule, self.value.as_mapping().expect("map visitor"));
         while let Some(key) = map.next_key::<String>()? {
-            if self.wrapped && key != "document" {
-                map.next_value::<serde::de::IgnoredAny>()?;
-                continue;
-            }
             let child = self
                 .value
                 .get_mut(key.as_str())
                 .ok_or_else(|| serde::de::Error::custom("unexpected document key"))?;
-            let sub = if self.wrapped {
-                &V1_SCHEMA
-            } else {
-                field_rule(rule, &key)
-            };
+            let sub = field_rule(rule, &key);
             map.next_value_seed(DecimalPass {
                 value: child,
                 rule: sub,
                 format: self.format,
-                wrapped: false,
             })?;
         }
         Ok(())
@@ -1014,7 +1048,6 @@ impl<'de> serde::de::Visitor<'de> for DecimalPass<'_> {
                 value: child,
                 rule,
                 format: self.format,
-                wrapped: false,
             })?;
         }
         Ok(())
@@ -1063,6 +1096,9 @@ fn check_scalars(
         }],
     };
     let rule = resolve_rule(rule);
+    if *rule == true {
+        return Ok(false);
+    }
     match value {
         Value::Null
             if !rule["type"]
