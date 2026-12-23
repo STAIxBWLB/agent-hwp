@@ -834,6 +834,13 @@ pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
                 .map_err(|error| parse_issue(format, error))?
         }
     };
+    // Outside the v2 `document` a tag may name an enum variant, so only the root loses its own.
+    untag(&mut wire);
+    if !wrapped {
+        strip_local_tags(&mut wire);
+    } else if let Some(body) = wire.get_mut("document") {
+        strip_local_tags(body);
+    }
     let check = |tree: &serde_yaml::Value, allow_replay: bool| {
         if wrapped {
             tree.get("document").map_or(Ok(false), |body| {
@@ -876,6 +883,24 @@ static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::
     ))
     .expect("embedded DocumentSpec v1 schema")
 });
+
+fn untag(value: &mut serde_yaml::Value) {
+    while let serde_yaml::Value::Tagged(tag) = value {
+        *value = std::mem::take(&mut tag.value);
+    }
+}
+
+/// A local YAML tag (`!pct`) carries no meaning in a v1 body. Drop it before the checks and the
+/// typed pass: serde refuses an internally tagged enum (a block or a run) in `Value::Tagged`.
+fn strip_local_tags(value: &mut serde_yaml::Value) {
+    use serde_yaml::Value;
+    untag(value);
+    match value {
+        Value::Mapping(fields) => fields.values_mut().for_each(strip_local_tags),
+        Value::Sequence(items) => items.iter_mut().for_each(strip_local_tags),
+        _ => {}
+    }
+}
 
 fn resolve_rule(rule: &serde_json::Value) -> &serde_json::Value {
     match rule["$ref"].as_str() {
@@ -1035,7 +1060,6 @@ fn check_scalars(
     };
     let rule = resolve_rule(rule);
     match value {
-        Value::Tagged(tag) => return check_scalars(&tag.value, rule, path, allow_replay),
         Value::Null
             if !rule["type"]
                 .as_array()

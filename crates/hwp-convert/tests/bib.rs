@@ -2705,3 +2705,87 @@ fn dated_citations_and_reference_list_are_stable() {
         escape_expected_citation("Dean (2024) (Dean, 2024, p. 4) (2024)")
     );
 }
+
+#[test]
+fn parser_emphasis_cannot_partially_expand_a_bracketed_group() {
+    let entries = sample_entries();
+    for source in ["[see ____@en____]", r"[see \___@en___]", "[see __@en___]"] {
+        let result = resolve_citations(source, &entries, &BibliographyOptions::default(), 4);
+        assert!(
+            matches!(&result, Err(BibliographyError::UnsupportedCitationForm { key, line: 5 }) if key == "en"),
+            "{source:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn unmatched_tilde_runs_preserve_literal_text() {
+    let entries = sample_entries();
+    for source in ["~~@en~", "~@en~~", "[see ~~@en~]", "[see ~@en~~]"] {
+        let result =
+            resolve_citations(source, &entries, &BibliographyOptions::default(), 0).unwrap();
+        assert_eq!(result.markdown, source);
+        assert!(result.used_keys.is_empty());
+    }
+}
+
+#[test]
+fn parser_delimiters_keep_resolved_and_literal_siblings_separate() {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let entries = sample_entries();
+    let options = BibliographyOptions::default();
+    let resolve = |s: &str| resolve_citations(s, &entries, &options, 0);
+    let expanded = resolve("@en").unwrap().markdown;
+    for marker in ["_", "~"] {
+        for left in 1..=5 {
+            for right in 1..=5 {
+                for escape in ["", "\\"] {
+                    let before = format!("{escape}{}", marker.repeat(left));
+                    let after = marker.repeat(right);
+                    let source =
+                        format!("한 {before}@en{after} and `@en` [@en](url) ![@en](img) @en");
+                    let mut depth = 0;
+                    let mut formatted = false;
+                    let key = source.find("@en").unwrap();
+                    for (event, range) in
+                        Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+                    {
+                        match event {
+                            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough) => {
+                                depth += 1
+                            }
+                            Event::End(
+                                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough,
+                            ) => depth -= 1,
+                            Event::Text(_) if range.contains(&key) => {
+                                formatted = depth > 0 && range.start == key;
+                                break;
+                            }
+                            _ => (),
+                        }
+                    }
+                    let result = resolve(&source).unwrap();
+                    let first = if formatted { &expanded } else { "@en" };
+                    assert_eq!(
+                        result.markdown,
+                        format!(
+                            "한 {before}{first}{after} and `@en` [@en](url) ![@en](img) {expanded}"
+                        ),
+                        "{source:?}"
+                    );
+                    assert_eq!(result.used_keys, ["en"]);
+                    let group = format!("[see {before}@en{after}]");
+                    let outcome = resolve(&group);
+                    if formatted {
+                        assert!(
+                            matches!(&outcome, Err(BibliographyError::UnsupportedCitationForm { key, line: 1 }) if key == "en"),
+                            "{group:?}: {outcome:?}"
+                        );
+                    } else {
+                        assert_eq!(outcome.unwrap().markdown, group);
+                    }
+                }
+            }
+        }
+    }
+}
