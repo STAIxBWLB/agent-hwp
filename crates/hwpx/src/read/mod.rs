@@ -266,14 +266,16 @@ fn resolve_charts(
     use hwp_model::{ChartData, Control, Paragraph};
     fn visit(
         paragraphs: &mut [Paragraph],
-        load: &mut impl FnMut(&str) -> Option<std::sync::Arc<ChartData>>,
+        load: &mut impl FnMut(&str) -> Option<(std::sync::Arc<ChartData>, bool)>,
     ) {
         for paragraph in paragraphs {
             for control in &mut paragraph.controls {
                 let caption = match control {
                     Control::Generic(generic) => {
                         if let Some(chart) = &mut generic.chart {
-                            chart.data = chart.part_id.as_deref().and_then(&mut *load);
+                            let part = chart.part_id.as_deref().and_then(&mut *load);
+                            chart.reversed_categories = part.as_ref().is_some_and(|p| p.1);
+                            chart.data = part.map(|p| p.0);
                         }
                         for list in &mut generic.paragraph_lists {
                             visit(&mut list.paragraphs, load);
@@ -341,7 +343,7 @@ fn resolve_charts(
                                 .ok()?,
                         ),
                     }
-                    .map(std::sync::Arc::new)
+                    .map(|(data, reversed)| (std::sync::Arc::new(data), reversed))
                 })
                 .clone()
         });

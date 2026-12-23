@@ -3971,6 +3971,7 @@ pub(crate) fn chart_control(
         },
         part_id: None,
         data: Some(std::sync::Arc::new(chart_data(data))),
+        reversed_categories: false,
     };
     hwp_model::Control::Generic(hwp_model::GenericControl {
         ctrl_id: *b"chrt",

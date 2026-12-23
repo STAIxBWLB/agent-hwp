@@ -211,6 +211,7 @@ fn chart_page(
         &mut page,
         &mut RenderIssueAccumulator::new(),
         data,
+        false,
         [0., 0., w, h],
     );
     Ok((page, fit))
@@ -324,12 +325,18 @@ fn paint_labels(canvas: &mut Canvas<'_>, plot: Box2) -> bool {
     omitted == 0
 }
 
+/// Height of the row that holds a horizontal chart's value labels.
+const VALUE_LABELS: f32 = 11.0;
+
 struct Canvas<'a> {
     labels: Vec<Label>,
     page: &'a mut PageList,
     fonts: &'a mut FontStore,
     doc: &'a Document,
     issues: &'a mut RenderIssueAccumulator,
+    /// `hwp_model::Chart::reversed_categories`: the first bar category is at the top and the value
+    /// labels are above the plot. Otherwise a bar chart runs from the bottom up.
+    reversed_categories: bool,
 }
 
 impl Canvas<'_> {
@@ -390,6 +397,7 @@ pub(crate) fn draw(
     page: &mut PageList,
     issues: &mut RenderIssueAccumulator,
     data: &ChartData,
+    reversed_categories: bool,
     [x, y, w, h]: [f32; 4],
 ) -> bool {
     let mut canvas = Canvas {
@@ -398,6 +406,7 @@ pub(crate) fn draw(
         fonts,
         doc,
         issues,
+        reversed_categories,
     };
     let frame = Box2 { x, y, w, h };
     canvas.rect(frame, 0x00ffffff);
@@ -415,6 +424,14 @@ pub(crate) fn draw(
     }
     if data.legend != ChartLegend::None {
         legend(&mut canvas, data, frame, &mut plot, circular);
+    }
+    let value_axis = data.axes.as_ref().and_then(|axes| axes.y.as_ref());
+    if data.kind == ChartKind::Bar
+        && reversed_categories
+        && value_axis.and_then(|axis| axis.visible) != Some(false)
+    {
+        // The value labels leave the row below the plot for one above it.
+        plot.y += VALUE_LABELS;
     }
     if plot.w < 8.0 || plot.h < 8.0 {
         for (s, series) in data.series.iter().enumerate() {
@@ -530,9 +547,15 @@ fn legend(canvas: &mut Canvas<'_>, data: &ChartData, frame: Box2, plot: &mut Box
     } else {
         0.0
     };
+    let shown = labels.len().min(limit);
+    // Clustered bars stack upwards, and the legend lists them from the top down.
+    let backwards = data.kind == ChartKind::Bar
+        && data.stacking == ChartStacking::None
+        && !canvas.reversed_categories;
     for (i, label) in labels.into_iter().take(limit).enumerate() {
-        let xx = x + spacing * i as f32;
-        let yy = y + if horizontal { 0.0 } else { 12.0 * i as f32 };
+        let slot = if backwards { shown - 1 - i } else { i } as f32;
+        let xx = x + spacing * slot;
+        let yy = y + if horizontal { 0.0 } else { 12.0 * slot };
         canvas.rect(
             Box2 {
                 x: xx,
@@ -632,6 +655,11 @@ fn axis_ticks(
     let tick_format = y_axis
         .and_then(|axis| axis.number_format.as_deref())
         .or((data.stacking == ChartStacking::Percent).then_some("0%"));
+    let value_labels = if canvas.reversed_categories {
+        plot.y - 4.0
+    } else {
+        plot.y + plot.h + VALUE_LABELS
+    };
     for step in 0..=4 {
         let relative = step as f32 / 4.0;
         let value = lo + (hi - lo) * f64::from(relative);
@@ -642,7 +670,7 @@ fn axis_ticks(
                 canvas.path(&[(x, plot.y), (x, plot.y + plot.h)], GRID, false);
             }
             if show_y {
-                canvas.text(&label, x, plot.y + plot.h + 11.0, 7.0, true, plot.w / 5.0);
+                canvas.text(&label, x, value_labels, 7.0, true, plot.w / 5.0);
             }
         } else {
             let y = plot.y + (1.0 - relative) * plot.h;
@@ -678,6 +706,11 @@ fn axis_ticks(
         for (i, label) in data.categories.iter().enumerate().step_by(step) {
             let middle = (i as f32 + 0.5) * category_space;
             if horizontal {
+                let middle = if canvas.reversed_categories {
+                    middle
+                } else {
+                    plot.h - middle
+                };
                 canvas.text(label, plot.x - 18.0, plot.y + middle + 2.0, 7.0, true, 31.0);
             } else {
                 canvas.text(
@@ -691,10 +724,16 @@ fn axis_ticks(
             }
         }
     }
+    // `draw` moved the plot down by this much; the axis titles stay where they were.
+    let raised = if horizontal && canvas.reversed_categories && show_y {
+        VALUE_LABELS
+    } else {
+        0.0
+    };
     canvas.text(
         if show_x { &data.x_label } else { "" },
         plot.x + plot.w / 2.0,
-        plot.y + plot.h + 23.0,
+        plot.y + plot.h + 23.0 - raised,
         8.0,
         true,
         plot.w,
@@ -702,7 +741,7 @@ fn axis_ticks(
     canvas.text(
         if show_y { &data.y_label } else { "" },
         plot.x + 4.0,
-        plot.y - 2.0,
+        plot.y - 2.0 - raised,
         8.0,
         false,
         plot.w,
@@ -797,6 +836,11 @@ fn axes(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
                 ChartKind::Column | ChartKind::Bar => {
                     let start =
                         position - group * bar / 2. + if stacked { 0. } else { bar * sidx as f32 };
+                    let start = if horizontal && !canvas.reversed_categories {
+                        plot.h - start - bar
+                    } else {
+                        start
+                    };
                     if let Some((text, pos)) = annotation {
                         let end = if pos == ChartLabelPosition::Center {
                             (val + zero) * 0.5
@@ -970,6 +1014,7 @@ mod tests {
                 &mut page,
                 &mut RenderIssueAccumulator::new(),
                 &data,
+                false,
                 [0.0, 0.0, 370.0, 200.0],
             );
             let color = data.display_color(0);
@@ -1058,6 +1103,7 @@ mod chart_option_tests {
                             &mut page,
                             &mut issues,
                             &data,
+                            false,
                             [0., 0., 400., 220.],
                         );
                         let drawn = page
@@ -1177,6 +1223,7 @@ mod chart_option_tests {
             &mut page,
             &mut RenderIssueAccumulator::new(),
             &data,
+            false,
             [0., 0., 449., 139.],
         );
         let bars: Vec<_> = page
@@ -1228,6 +1275,7 @@ mod chart_option_tests {
                     &mut page,
                     &mut RenderIssueAccumulator::new(),
                     &data,
+                    false,
                     [0., 0., 500., 200.],
                 );
                 let ticks: Vec<_> = page
