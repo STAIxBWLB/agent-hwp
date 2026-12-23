@@ -215,7 +215,7 @@ fn floating_table_in_another_section_does_not_change_inline_caches() {
 }
 
 #[test]
-fn synthesized_cells_follow_the_measured_rule_and_uncached_ones_keep_their_height() {
+fn synthesized_and_uncached_cells_follow_the_measured_spacing_rule() {
     let mut source = hwp_convert::from_markdown("Anchor\n");
     let fill_color = 0x0034_5678;
     let fill = add_fill(&mut source, fill_color);
@@ -258,20 +258,19 @@ fn synthesized_cells_follow_the_measured_rule_and_uncached_ones_keep_their_heigh
     );
     assert_eq!(
         (first.v_pos, second.v_pos),
-        (500, 500 + 1600 + 500),
-        "each paragraph starts after its space-before, without space-after (#912, #933)"
+        (500, 500 + 1600 + 700 + 500),
+        "both spaces before and the first space after contribute (#912, #933)"
     );
     assert_eq!(uncached.len(), 1);
     assert!(
-        (uncached[0].3 - 28.0).abs() < 0.01,
-        "the cacheless renderer adds no paragraph spacing: {uncached:?}"
+        (uncached[0].3 - 45.0).abs() < 0.01,
+        "33 pt to the second line, 10 pt of text and 2 pt of cell margins: {uncached:?}"
     );
     let synthesized = rectangles(&layout(&cached), fill_color);
     assert_eq!(synthesized.len(), 1);
-    // The saved cache holds both 5 pt spaces before. The cacheless renderer path is separate and
-    // does not add them yet, so the two heights differ by exactly that.
+    // The last 7 pt space-after contributes to neither height (#933).
     assert!(
-        (synthesized[0].3 - uncached[0].3 - 10.0).abs() < 0.01,
+        (synthesized[0].3 - uncached[0].3).abs() < 0.01,
         "cached {synthesized:?}, uncached {uncached:?}"
     );
 }

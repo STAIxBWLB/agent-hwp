@@ -199,7 +199,8 @@ fn table_cells_follow_the_measured_margin_and_spacing_rule() {
         panic!("table")
     };
     // #912: the paragraph margins (1000 and 2000) come off the width, and each paragraph,
-    // the first one included, starts after its space-before (500).
+    // the first one included, starts after its space-before (500). The first
+    // paragraph also contributes its space-after (1400 / 2) to the next start (#933).
     let lines: Vec<_> = table.cells[0]
         .paragraphs
         .iter()
@@ -209,7 +210,7 @@ fn table_cells_follow_the_measured_margin_and_spacing_rule() {
     let width = CELL_WIDTH - 200 - 3000;
     assert_eq!(
         lines,
-        [(500, 1000, width), (500 + ADVANCE + 500, 1000, width)]
+        [(500, 1000, width), (500 + ADVANCE + 700 + 500, 1000, width)]
     );
 }
 

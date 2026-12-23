@@ -939,3 +939,15 @@ fn an_unmeasured_header_keeps_its_saved_lines_in_place() {
     assert_eq!(list[0].line_segs[0].v_pos, 0);
     assert_eq!(list[1].line_segs, [SAVED_LINE]);
 }
+
+#[test]
+fn a_cached_header_suffix_with_extreme_hanging_indent_is_remeasured() {
+    let mut saved = partly_cached("extreme-indent", Place::Header, &[false, true], |doc| {
+        let id = shape(doc, [0, 0, 1600, 0]);
+        doc.header.para_shapes[id.0 as usize].indent = i32::MIN;
+        list_mut(doc, Place::Header)[1].para_shape = id;
+    });
+    let list = list_mut(&mut saved, Place::Header);
+    assert_eq!(starts(list), [1600, 4800]);
+    assert_ne!(list[1].line_segs[0].seg_width, SAVED_LINE.seg_width);
+}
