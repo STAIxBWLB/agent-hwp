@@ -437,6 +437,43 @@ body paragraphs all came from one earlier ahwp output. The synthesis rule is
 shared across paragraph lists. Endnotes have measurements for first-line indent
 only. Hanging indents in endnotes and both signs in shape captions and hidden comments remain unmeasured.
 
+**Line box of header, footer and cell paragraphs (#912)**
+
+In a synthesized cache, a header, footer or table-cell paragraph takes its line box from the
+container width: the body width for a header or footer, and the cell width minus the left and right
+cell margins for a cell. Round that width down to a multiple of 4 HWPUNIT, then subtract half of
+each stored paragraph margin without rounding again. `col_start` is half the stored left margin. If
+the result is under 1440, write `col_start` 0 and `seg_width` 1440. Text wraps at the same width.
+`v_pos` starts at 0 in each list, and every paragraph, the first included, starts half its stored
+space-before further down. Space-after follows a paragraph's last line in Hangul's files, but
+synthesis does not add it yet (#933).
+
+| Inner width | Left / right (HWPUNIT) | Start | Width |
+| ---: | ---: | ---: | ---: |
+| 7980 | 1001 / 600 | 1001 | 6379 |
+| 7980 | 3000 / 3000 | 3000 | 1980 |
+| 7980 | 3300 / 3200 | 3300 | 1480 |
+| 7980 | 3300 / 3300 | 0 | 1440 |
+
+Hangul 12.30.0, macOS 27.2.1, Save As HWP from three cacheless HWPX probes. The rule gives the
+start and width of all 465 nested segments in them. [Issue
+#912](https://github.com/STAIxBWLB/agent-hwp/issues/912) records the hashes and the measured
+ranges. The limit 1440 is fitted: a result of 1380 falls back and 1480 does not. Headers and footers
+in landscape, multi-column or gutter sections, captions, text boxes and notes are unmeasured and
+keep their previous line boxes. Only retained native caches stay unchanged; when a conversion has no
+body line caches, it recomputes the cells too, even if they carried their own cache. A header or
+footer in the measured geometry that holds only some line caches keeps those before its first
+paragraph without one, places the next paragraph below them, and recomputes the rest. This is ahwp's
+choice to avoid overlapping lines; no file saved by Hangul was measured for it.
+
+A vertically merged cell that needs more height than the rows it covers makes the table taller by
+the difference, added to its last row; merged cells are taken by their end row. In 113 tables saved
+by Hangul where a merged cell needs more, 71 stored heights equal the rows plus that difference,
+none equals the rows without it, and 42 match neither (issue #912). The saved cell heights do not
+show which row grows; in a two-row probe Hangul 12.30.0 drew it in the last one. ahwp 2.8.0 already lacked this for long
+text in a merged cell: the next body paragraph started beside the cell. The body flow
+(`lineseg::table_height`) and the renderer (`measure_table_rows`) follow the same order.
+
 **T4 line fill and pagination (#643).**
 
 The 16-entry report was regenerated as HWP and cacheless HWPX with HCR Batang and HCR Dotum. Both ahwp and Hancom rendered 10 lines in each of the 48 body paragraphs of 40 sentences, with all 480 normalized body lines matching in order. Both Hancom exports have 562 nonempty PDF extraction rows by the historical count, 20 pages including the TOC, and all 16 TOC entries on their listed pages. macOS Hancom Office opened both formats and both HWPX cache probes without repair or tamper warnings. Save As preserved all nine attributes of the 480 injected HWPX body segments. An 11-line control preserved all 528 text offsets and rendered line texts, while Hancom recomputed the vertical position of 508 segments and paginated to 22 pages (ahwp rendered 21). In 11 deduplicated local Hancom HWPX packages, all 1,515 saved segments had all nine attributes. All 974 arrays had strictly increasing text offsets starting at zero. The probe establishes cache consumption for body paragraphs on this sample.

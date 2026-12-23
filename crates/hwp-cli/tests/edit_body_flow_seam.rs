@@ -168,7 +168,10 @@ fn assert_resynthesized(label: &str, original: &Document, edited: &Document, fir
 /// Mark saved suffix caches so resynthesis remains observable even when it produces the
 /// same geometry as the genuine file. The prefix and its vertical cursor stay untouched.
 fn source_with_marked_suffix(name: &str) -> (PathBuf, Document) {
-    let mut document = input();
+    mark_suffix(input(), name)
+}
+
+fn mark_suffix(mut document: Document, name: &str) -> (PathBuf, Document) {
     for paragraph in &mut document.sections[0].paragraphs[TABLE_PARAGRAPH..] {
         for line in &mut paragraph.line_segs {
             line.seg_width += 1;
@@ -194,17 +197,19 @@ fn source_with_marked_suffix(name: &str) -> (PathBuf, Document) {
     (source, saved)
 }
 
+/// Wraps to several lines in the edited cell with any font.
+fn long_cell_text() -> String {
+    ["대피 경로와 안전지점을 지도 한 장에 통합해 표시하고 상태 변화를 실시간으로 갱신한다."; 4]
+        .join(" ")
+}
+
 #[test]
 fn growing_table_edit_continues_the_kept_prefix() {
     let (source, original) = source_with_marked_suffix("grow-source.hwp");
-    let long = "대피 경로와 안전지점을 지도 한 장에 통합해 표시하고 상태 변화를 실시간으로 갱신한다. \
-                대피 경로와 안전지점을 지도 한 장에 통합해 표시하고 상태 변화를 실시간으로 갱신한다. \
-                대피 경로와 안전지점을 지도 한 장에 통합해 표시하고 상태 변화를 실시간으로 갱신한다. \
-                대피 경로와 안전지점을 지도 한 장에 통합해 표시하고 상태 변화를 실시간으로 갱신한다.";
     let (_, edited) = edit_path(
         &source,
         "grow.hwp",
-        &["--set-cell", &format!("1:2:2={long}")],
+        &["--set-cell", &format!("1:2:2={}", long_cell_text())],
     );
 
     assert_prefix_restored("grow", &original, &edited, TABLE_PARAGRAPH);
@@ -229,12 +234,44 @@ fn growing_table_edit_continues_the_kept_prefix() {
 
 #[test]
 fn shrinking_table_edit_continues_the_kept_prefix() {
-    let (source, original) = source_with_marked_suffix("shrink-source.hwp");
+    // The fixture's cell already holds one line, so grow it first: the edit has to lose height.
+    let (_, grown) = edit(
+        "shrink-grown.hwp",
+        &["--set-cell", &format!("1:2:2={}", long_cell_text())],
+    );
+    let (source, original) = mark_suffix(grown, "shrink-source.hwp");
+    let lines = |document: &Document| {
+        cell_at(table(&body(document)[TABLE_PARAGRAPH], 0), 2, 2).paragraphs[0]
+            .line_segs
+            .len()
+    };
+    assert!(lines(&original) > 1, "the source cell is grown");
     let (_, edited) = edit_path(&source, "shrink.hwp", &["--set-cell", "1:2:2=통합"]);
+    assert_eq!(lines(&edited), 1, "the edit shrinks the cell");
 
     assert_prefix_restored("shrink", &original, &edited, TABLE_PARAGRAPH);
     assert_flow_forward("shrink", body(&edited));
     assert_resynthesized("shrink", &original, &edited, TABLE_PARAGRAPH);
+}
+
+/// One line replaced by one line leaves the table as tall as it was. The new cell line equals the
+/// one Hangul saved (#912), so the paragraphs after the table keep their saved records (#540 G3).
+#[test]
+fn height_neutral_table_edit_keeps_the_saved_suffix() {
+    let (source, original) = source_with_marked_suffix("neutral-source.hwp");
+    let (_, edited) = edit_path(&source, "neutral.hwp", &["--set-cell", "1:2:2=통합"]);
+
+    let saved = &cell_at(table(&body(&original)[TABLE_PARAGRAPH], 0), 2, 2).paragraphs[0];
+    let new = &cell_at(table(&body(&edited)[TABLE_PARAGRAPH], 0), 2, 2).paragraphs[0];
+    assert_ne!(new.chars, saved.chars, "the edit changes the cell");
+    assert_eq!(new.line_segs, saved.line_segs, "Hangul's own cell line");
+    for index in TABLE_PARAGRAPH + 1..body(&original).len() {
+        assert_eq!(
+            body(&edited)[index].line_segs,
+            body(&original)[index].line_segs,
+            "body paragraph {index} did not move"
+        );
+    }
 }
 
 /// #509 finding 1: a body insertion must not cost the untouched prefix its saved records.
@@ -630,8 +667,9 @@ fn cell_at(table: &hwp_model::Table, row: u16, col: u16) -> &hwp_model::Cell {
         .expect("target cell exists")
 }
 
+/// Line width of a cell paragraph without margins: the inner width, down to a multiple of 4 (#912).
 fn cell_content_width(cell: &hwp_model::Cell) -> i32 {
-    (cell.width.0 - i32::from(cell.margins[0]) - i32::from(cell.margins[1])).max(1)
+    (cell.width.0 - i32::from(cell.margins[0]) - i32::from(cell.margins[1])) / 4 * 4
 }
 
 fn assert_same_paragraph_refs(before: &Paragraph, after: &Paragraph) {

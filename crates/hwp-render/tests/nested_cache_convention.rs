@@ -190,7 +190,7 @@ fn last_control(doc: &Document) -> &Control {
 }
 
 #[test]
-fn table_cells_keep_prior_nested_cache_geometry() {
+fn table_cells_follow_the_measured_margin_and_spacing_rule() {
     let mut doc = document();
     let control = Control::Table(table(paragraphs(&doc)));
     doc.sections[0].paragraphs[0].controls.push(control);
@@ -198,7 +198,19 @@ fn table_cells_keep_prior_nested_cache_geometry() {
     let Control::Table(table) = last_control(&doc) else {
         panic!("table")
     };
-    assert_prior_convention(&table.cells[0].paragraphs, CELL_WIDTH - 200, "table cell");
+    // #912: the paragraph margins (1000 and 2000) come off the width, and each paragraph,
+    // the first one included, starts after its space-before (500).
+    let lines: Vec<_> = table.cells[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.line_segs)
+        .map(|seg| (seg.v_pos, seg.col_start, seg.seg_width))
+        .collect();
+    let width = CELL_WIDTH - 200 - 3000;
+    assert_eq!(
+        lines,
+        [(500, 1000, width), (500 + ADVANCE + 500, 1000, width)]
+    );
 }
 
 #[test]
@@ -299,7 +311,11 @@ fn picture_caption_nested_in_table_caption_keeps_its_own_cursor() {
     );
 }
 
-fn assert_native_cell_width(cell_margins: [u16; 4], table_margins: [u16; 4], expected: i32) {
+/// `container` is the cell width minus the cell margins that apply. The sample's paragraph margins
+/// take 3000 from it, and a line narrower than 1440 falls back to 1440 (#912).
+fn assert_native_cell_width(cell_margins: [u16; 4], table_margins: [u16; 4], container: i32) {
+    let width = container / 4 * 4 - 3000;
+    let expected = if width < 1440 { 1440 } else { width };
     let mut doc = document();
     let mut object = table(paragraphs(&doc));
     object.inner_margins = table_margins;
@@ -347,4 +363,85 @@ fn native_cell_margin_sentinel_inherits_explicit_zero_table_margins() {
 #[test]
 fn native_cell_and_table_margin_sentinels_keep_base_raw_width() {
     assert_native_cell_width([0, u16::MAX, 100, 100], [u16::MAX; 4], 1);
+}
+
+fn header(paragraphs: Vec<Paragraph>) -> GenericControl {
+    GenericControl {
+        ctrl_id: *b"head",
+        gso_shapes: Vec::new(),
+        ..text_box(paragraphs)
+    }
+}
+
+/// #912 was measured on a portrait single-column section without a gutter. Other page geometries
+/// keep the prior header cache.
+#[test]
+fn headers_of_unmeasured_page_geometries_keep_prior_nested_cache_geometry() {
+    for case in ["portrait", "landscape", "gutter", "columns"] {
+        let mut doc = document();
+        let mut control = header(paragraphs(&doc));
+        let page = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+            .find_map(|c| match c {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .expect("page");
+        let width = page.width.0 - page.margin_left.0 - page.margin_right.0;
+        match case {
+            "landscape" => page.attr |= 1,
+            "gutter" => page.gutter = HwpUnit(1000),
+            _ => {}
+        }
+        if case == "columns" {
+            let columns = doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|p| &mut p.controls)
+                .find_map(|c| match c {
+                    Control::Generic(g) => g.column_def.as_mut(),
+                    _ => None,
+                });
+            match columns {
+                Some(columns) => columns.count = 2,
+                None => {
+                    let mut columns = header(Vec::new());
+                    columns.ctrl_id = *b"cold";
+                    columns.paragraph_lists.clear();
+                    columns.column_def = Some(hwp_model::ColumnDef {
+                        count: 2,
+                        kind: 0,
+                        direction: 0,
+                        same_width: true,
+                        gap: 0,
+                        widths: Vec::new(),
+                        divider: None,
+                    });
+                    doc.sections[0].paragraphs[0]
+                        .controls
+                        .push(Control::Generic(columns));
+                }
+            }
+        }
+        control.ctrl_id = *b"head";
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Generic(control));
+        synthesize(&mut doc);
+        let Control::Generic(generic) = last_control(&doc) else {
+            panic!("header")
+        };
+        let paras = &generic.paragraph_lists[0].paragraphs;
+        if case == "portrait" {
+            let seg = &paras[0].line_segs[0];
+            assert_eq!(
+                (seg.v_pos, seg.col_start, seg.seg_width),
+                (500, 1000, width / 4 * 4 - 3000)
+            );
+        } else {
+            assert_prior_convention(paras, width, case);
+        }
+    }
 }
