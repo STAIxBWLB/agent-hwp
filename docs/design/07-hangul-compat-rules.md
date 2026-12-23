@@ -1105,7 +1105,8 @@ convert repair only when convert repairs that table, and otherwise advises rebui
 source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
 including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
 `paper anonymize`) refuses an input that holds a table convert repairs, before it resolves any
-address or writes any report, with the table locations and the repair: `convert` (whose row
+address or writes any report, with the table locations (`merge`: of the first
+affected input; `template`: the first one and a count) and the repair: `convert` (whose row
 renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
 route when convert refuses the document for a formula field (#904). The check keys on the format
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also

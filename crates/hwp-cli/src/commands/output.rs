@@ -435,7 +435,7 @@ fn reject_output_alias(
             destination.display()
         );
     }
-    reject_unsafe_alias(Some(input), destination, snapshot)?;
+    reject_unsafe_alias(Some(input), destination, snapshot.identity())?;
     Ok(())
 }
 
@@ -1141,13 +1141,15 @@ impl std::error::Error for InPlaceProtectionRefusal {}
 
 /// The in-place protection check of [`StagedOutput::new`] alone, so a command can give the
 /// protection verdict before an earlier refusal hides it (#904: an in-place edit of a protected
-/// document is refused for its protection first, whatever else the input holds). Path problems are
-/// left to the staging step, which reports them as before.
+/// document is refused for its protection first, whatever else the input holds). It reads only the
+/// metadata of the destination, so the package limits still come before a full read. Path problems
+/// are left to the staging step, which reports them as before.
 pub(crate) fn refuse_in_place_protection(input: &Path, destination: &Path) -> anyhow::Result<()> {
-    let Ok(snapshot) = inspect_destination(destination) else {
+    let Ok(existing) = inspect_destination_metadata(destination) else {
         return Ok(());
     };
-    if let Ok(true) = reject_unsafe_alias(Some(input), destination, &snapshot)
+    let identity = existing.as_ref().map(|(_, identity)| identity);
+    if let Ok(true) = reject_unsafe_alias(Some(input), destination, identity)
         && let Ok(format) = crate::format::detect(input)
     {
         let verdict = super::protection::read(input, format)?;
@@ -1161,8 +1163,8 @@ pub(crate) fn refuse_in_place_protection(input: &Path, destination: &Path) -> an
 impl StagedOutput {
     fn new(emitted: Emitted, destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
         let snapshot = inspect_destination(destination).map_err(PathOutputFailure)?;
-        let in_place =
-            reject_unsafe_alias(input, destination, &snapshot).map_err(PathOutputFailure)?;
+        let in_place = reject_unsafe_alias(input, destination, snapshot.identity())
+            .map_err(PathOutputFailure)?;
         if in_place
             && let Some(input) = input
             && let Ok(format) = crate::format::detect(input)
@@ -2087,7 +2089,20 @@ impl Drop for StagedOutput {
     }
 }
 
-fn inspect_destination(destination: &Path) -> anyhow::Result<DestinationSnapshot> {
+impl DestinationSnapshot {
+    fn identity(&self) -> Option<&FileIdentity> {
+        match self {
+            Self::Missing => None,
+            Self::Regular { identity, .. } => Some(identity),
+        }
+    }
+}
+
+/// The checks of [`inspect_destination`] that read no content: `None` when nothing is there, else
+/// a regular file that is no symbolic link and has no other hard link.
+fn inspect_destination_metadata(
+    destination: &Path,
+) -> anyhow::Result<Option<(fs::Metadata, FileIdentity)>> {
     match fs::symlink_metadata(destination) {
         Ok(metadata) => {
             let file_type = metadata.file_type();
@@ -2110,24 +2125,31 @@ fn inspect_destination(destination: &Path) -> anyhow::Result<DestinationSnapshot
                     destination.display()
                 );
             }
-            let content = inspect_file_content(destination, &metadata)?;
-            Ok(DestinationSnapshot::Regular {
-                identity,
-                content,
-                permission_state: PermissionState::from_metadata(&metadata),
-                #[cfg(not(windows))]
-                permissions: metadata.permissions(),
-                #[cfg(windows)]
-                dacl: windows_security_descriptor(
-                    destination,
-                    windows_sys::Win32::Security::DACL_SECURITY_INFORMATION,
-                )?,
-            })
+            Ok(Some((metadata, identity)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DestinationSnapshot::Missing),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e)
             .with_context(|| format!("출력 경로를 확인할 수 없습니다: {}", destination.display())),
     }
+}
+
+fn inspect_destination(destination: &Path) -> anyhow::Result<DestinationSnapshot> {
+    let Some((metadata, identity)) = inspect_destination_metadata(destination)? else {
+        return Ok(DestinationSnapshot::Missing);
+    };
+    let content = inspect_file_content(destination, &metadata)?;
+    Ok(DestinationSnapshot::Regular {
+        identity,
+        content,
+        permission_state: PermissionState::from_metadata(&metadata),
+        #[cfg(not(windows))]
+        permissions: metadata.permissions(),
+        #[cfg(windows)]
+        dacl: windows_security_descriptor(
+            destination,
+            windows_sys::Win32::Security::DACL_SECURITY_INFORMATION,
+        )?,
+    })
 }
 
 fn inspect_file_content(
@@ -2308,7 +2330,7 @@ fn recheck_destination(destination: &Path, snapshot: &DestinationSnapshot) -> an
 fn reject_unsafe_alias(
     input: Option<&Path>,
     destination: &Path,
-    destination_snapshot: &DestinationSnapshot,
+    destination_identity: Option<&FileIdentity>,
 ) -> anyhow::Result<bool> {
     let Some(input) = input else {
         return Ok(false);
@@ -2323,7 +2345,7 @@ fn reject_unsafe_alias(
                 input.display()
             );
         }
-        if !matches!(destination_snapshot, DestinationSnapshot::Regular { .. }) {
+        if destination_identity.is_none() {
             anyhow::bail!("제자리 출력 입력 파일이 없습니다: {}", input.display());
         }
         return Ok(true);
@@ -2346,11 +2368,7 @@ fn reject_unsafe_alias(
                 .with_context(|| format!("입력 경로를 확인할 수 없습니다: {}", input.display()));
         }
     };
-    let DestinationSnapshot::Regular {
-        identity: destination_identity,
-        ..
-    } = destination_snapshot
-    else {
+    let Some(destination_identity) = destination_identity else {
         return Ok(false);
     };
     let input_identity = FileIdentity::from_metadata(&input_followed, input)?;
@@ -2363,7 +2381,7 @@ fn reject_unsafe_alias(
                 destination.display()
             );
         }
-        // inspect_destination established a link count of one. The same regular-file identity
+        // inspect_destination_metadata established a link count of one. The same regular-file identity
         // therefore represents another spelling of the same directory entry, such as `./file`
         // or an absolute path, rather than a hard-link alias.
         return Ok(true);

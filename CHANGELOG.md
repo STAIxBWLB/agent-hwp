@@ -42,8 +42,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   (#904): a table with a row in which no cell starts, which Hancom cannot open, whose cells all
   start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
   stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
-  it. The refusal names each table by its body paragraph and its number among the
-  objects there, as `validate` now does too, and describes the repair in words: copy the document to
+  it. The refusal locates a table by its body paragraph and its number among the
+  objects there, as `validate` now does too. It lists every such table of the input. `merge` stops at
+  the first input that has one, and `template` gives the first table and the number of others. It
+  describes the repair in words: copy the document to
   a new regular file with its real extension, whatever its name and whether it is a symbolic link,
   then `convert` that copy to a new file (over MCP the matching tools). When a formula field makes
   convert refuse, or the `edit` batch splits a cell, the new file is an `.hwp` that is fixed in Hangul

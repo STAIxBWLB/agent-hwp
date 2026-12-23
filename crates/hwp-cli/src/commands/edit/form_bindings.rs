@@ -91,7 +91,7 @@ pub(super) fn execute(
             crate::commands::output::refuse_covered_row_document(
                 &original,
                 format == OutputFormat::Hwpx,
-                input,
+                snapshot,
                 crate::commands::covered_row_repair::RepairOperation::Rerun,
                 None,
             )?;
