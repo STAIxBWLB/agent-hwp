@@ -49,10 +49,13 @@ fn document(sections: &[&[String]]) -> Document {
     doc
 }
 
+/// A new path per call: the tests of one process run in parallel and may reuse a name.
 fn tmp(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let call = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("hwpx-object-ids-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name)
+    dir.join(format!("{call}-{name}"))
 }
 
 fn entry(path: &Path, name: &str) -> String {

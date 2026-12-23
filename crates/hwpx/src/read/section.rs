@@ -2233,6 +2233,7 @@ fn parse_chart_control(
             placement,
             part_id,
             data: None,
+            reversed_categories: false,
         })),
         hwpx_raw_xml: Some(raw),
         container_box: None,
