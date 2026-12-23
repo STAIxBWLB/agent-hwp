@@ -2855,6 +2855,68 @@ mod tests {
         assert_eq!(h, 141 + 1000 + 141 + TABLE_BLOCK_PADDING);
     }
 
+    /// `cells` as (first row, row span, last line `v_pos`), each cell in its own column.
+    fn spanned_table(rows: u16, cells: &[(u16, u16, i32)]) -> Table {
+        let mut table = table_with(cell_with(&[0]));
+        table.rows = rows;
+        table.cols = cells.len() as u16;
+        table.cells = cells
+            .iter()
+            .enumerate()
+            .map(|(col, &(row, row_span, last))| Cell {
+                row,
+                row_span,
+                col: col as u16,
+                ..cell_with(&[last])
+            })
+            .collect();
+        table
+    }
+
+    /// #912: when a merged cell needs more than the rows it covers, the table grows by the
+    /// difference (71 tables saved by Hangul, issue #912).
+    #[test]
+    fn table_height_includes_a_merged_cell_taller_than_its_rows() {
+        let row = 141 + 1000 + 141;
+        let need = 141 + (8000 + 1000) + 141;
+        let height = |rows, cells: &[_]| table_height(&spanned_table(rows, cells));
+        assert_eq!(
+            height(2, &[(0, 2, 8000), (0, 1, 0), (1, 1, 0)]),
+            need + TABLE_BLOCK_PADDING
+        );
+        // A row outside the merged cell keeps its own height.
+        assert_eq!(
+            height(3, &[(0, 2, 8000), (0, 1, 0), (1, 1, 0), (2, 1, 0)]),
+            need + row + TABLE_BLOCK_PADDING
+        );
+        // A merged cell that fits adds nothing.
+        assert_eq!(
+            height(2, &[(0, 2, 1000), (0, 1, 0), (1, 1, 0)]),
+            2 * row + TABLE_BLOCK_PADDING
+        );
+    }
+
+    /// Merged cells are taken by their end row, whatever their order: the row the first one grew
+    /// counts for the next one that covers it.
+    #[test]
+    fn table_height_takes_merged_cells_by_their_end_row() {
+        let row = 141 + 1000 + 141;
+        let need = 141 + (8000 + 1000) + 141;
+        for cells in [
+            [(0, 2, 8000), (1, 2, 8000), (0, 1, 0), (1, 1, 0), (2, 1, 0)],
+            [(1, 2, 8000), (0, 2, 8000), (0, 1, 0), (1, 1, 0), (2, 1, 0)],
+        ] {
+            // Row 1 grows to `need - row`, so rows 1 and 2 lack `row - row` = 0 of `need`.
+            assert_eq!(
+                table_height(&spanned_table(3, &cells)),
+                need + row + TABLE_BLOCK_PADDING
+            );
+        }
+        // Spans and rows past the grid come from untrusted files.
+        let wild = spanned_table(2, &[(0, u16::MAX, i32::MAX), (9, 2, 8000), (0, 1, 0)]);
+        assert_eq!(table_height(&wild), i32::MAX);
+    }
+
     #[test]
     fn table_height_empty_cell_falls_back() {
         // With no paragraphs, the cell line block is zero; only margins remain and fallback does not panic.

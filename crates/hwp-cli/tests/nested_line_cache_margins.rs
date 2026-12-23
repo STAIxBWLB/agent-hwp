@@ -246,6 +246,45 @@ fn text_after_a_table_clears_its_taller_cells() {
     );
 }
 
+/// The same for a vertically merged cell that is taller than the rows it covers.
+#[test]
+fn text_after_a_table_clears_a_tall_merged_cell() {
+    let mut doc = hwp_convert::from_markdown("Anchor\n\n| A | B |\n| --- | --- |\n| C | D |\n");
+    let tall = shape(&mut doc, [0, 0, 1200, 0]);
+    let host = doc.sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    for control in &mut doc.sections[0].paragraphs[host].controls {
+        if let Control::Table(table) = control {
+            table.cells.retain(|cell| (cell.row, cell.col) != (1, 0));
+            table.row_cell_counts = vec![2, 1];
+            let merged = &mut table.cells[0];
+            merged.row_span = 2;
+            merged.paragraphs = vec![letter(tall); 12];
+        }
+    }
+    doc.sections[0].paragraphs.truncate(host + 1);
+    doc.sections[0].paragraphs.push(letter(ParaShapeId(0)));
+    let source = TempPath::new("nested-cache", "merged.hwpx");
+    let target = TempPath::new("nested-cache", "merged.hwp");
+    hwpx::write_document(&doc, &source).unwrap();
+    run("convert", &source, &target);
+    let saved = hwp5::read_document(&target).unwrap().document;
+    let merged = &tables(&saved)[0].cells[0];
+    assert_eq!(merged.row_span, 2);
+    let last = merged.paragraphs.last().unwrap().line_segs.last().unwrap();
+    let content = last.v_pos + last.line_height;
+    let body = &saved.sections[0].paragraphs;
+    let anchor = body[host].line_segs[0].v_pos;
+    let next = body[host + 1].line_segs[0].v_pos;
+    assert!(
+        next >= anchor + content,
+        "the next paragraph starts at {next}, beside the merged cell ({anchor} + {content})"
+    );
+}
+
 /// The paragraph lists of the composed document a hostile space-before is tried in.
 #[derive(Clone, Copy, Debug)]
 enum Place {
