@@ -750,6 +750,14 @@ fn mcp_report_only(name: &str, tool: &str, mut args: Value, refused: bool) {
             message.contains("report") && (message.contains("output") || message.contains("-o")),
             "{message}"
         );
+        if tool == "hwp_edit" {
+            assert!(
+                message.contains("report 경로가 output 경로")
+                    && !message.contains("--report")
+                    && !message.contains("-o 경로"),
+                "{message}"
+            );
+        }
         if refused {
             let original = baseline["result"]["content"][0]["text"].as_str().unwrap();
             assert!(message.contains(original), "{message} lost {original}");
@@ -856,25 +864,59 @@ fn markdown_ledger_can_replace_an_unrelated_file_in_the_media_directory() {
     assert_eq!(std::fs::read(f.path("out.media/image1.png")).unwrap(), png);
 }
 
-#[test]
-fn mcp_redact_keeps_protection_and_names_the_report_conflict() {
+fn append_part(input: &std::path::Path, entry: &str) {
     use std::io::Write;
-    let f = Fixture::new("protected-redact");
-    let input = f.path("signed.hwpx");
-    std::fs::copy(f.path("in.hwpx"), &input).unwrap();
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&input)
+        .open(input)
         .unwrap();
     let mut zip = zip::ZipWriter::new_append(file).unwrap();
-    zip.start_file(
-        "META-INF/documentsignatures.xml",
-        zip::write::SimpleFileOptions::default(),
-    )
-    .unwrap();
+    zip.start_file(entry, zip::write::SimpleFileOptions::default())
+        .unwrap();
     zip.write_all(b"<synthetic/>").unwrap();
     drop(zip.finish().unwrap());
+}
+
+#[test]
+fn mcp_redact_staged_refusal_retains_reason_and_report_hint() {
+    let f = Fixture::new("staged-redact");
+    let input = f.path("second.hwpx");
+    std::fs::copy(f.path("in.hwpx"), &input).unwrap();
+    // A second package document is detected during the staged metadata scan.
+    append_part(&input, "Contents/other.hpf");
+    let output = f.path(&format!("{NFC_NAME}.hwpx"));
+    let report = f.path(&format!("{NFD_NAME}.hwpx"));
+    let mut args = json!({"input":input,"output":output,"metadata_only":true});
+    let baseline = mcp_tool(&f.dir, "hwp_redact", args.clone());
+    let original = baseline["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(original.contains("unrecognized_metadata"), "{original}");
+    args["report"] = json!(report);
+    let reply = mcp_tool(&f.dir, "hwp_redact", args);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(original), "{text} lost {original}");
+    assert!(!output.exists(), "JSON left under output");
+    if volume_folds_normalization(&f) {
+        assert!(
+            text.contains(
+                "보고서를 저장하지 못했습니다. --report에 -o와 다른 쓰기 가능한 경로를 지정하세요."
+            ),
+            "{text}"
+        );
+        assert!(!report.exists());
+    } else {
+        assert_eq!(text, original);
+        assert!(report.is_file());
+    }
+}
+
+#[test]
+fn mcp_redact_keeps_protection_and_names_the_report_conflict() {
+    let f = Fixture::new("protected-redact");
+    let input = f.path("signed.hwpx");
+    std::fs::copy(f.path("in.hwpx"), &input).unwrap();
+    append_part(&input, "META-INF/documentsignatures.xml");
     let output = f.path(&format!("{NFC_NAME}.hwpx"));
     let report = f.path(&format!("{NFD_NAME}.hwpx"));
     let reply = mcp_tool(
