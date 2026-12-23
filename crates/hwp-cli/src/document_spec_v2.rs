@@ -1,4 +1,4 @@
-//! DocumentSpec 2.0 rich-visual extension.
+//! DocumentSpec 2.x rich-visual extension.
 //!
 //! Version 2 wraps a DocumentSpec v1 document and adds
 //! target-aware visual objects. Every fallback is explicit, deterministic, and
@@ -30,6 +30,8 @@ const MAX_TOTAL_SVG_RENDER_WORK: u64 = 400_000_000;
 pub enum SpecVersionV2 {
     #[serde(rename = "2.0")]
     V2,
+    #[serde(rename = "2.1")]
+    V21,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -130,6 +132,9 @@ pub enum VisualPlacement {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VisualContent {
+    Chart {
+        data: Box<hwp_model::ChartData>,
+    },
     Image {
         path: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,6 +255,18 @@ pub fn compile_spec_v2(
     dry_run: bool,
     roots: &[PathBuf],
 ) -> Result<CompiledSpecV2, ComposeError> {
+    compile_spec_v2_with_fonts(spec, base_dir, output, dry_run, roots, None)
+}
+
+/// Keep MCP rendering isolated to the caller's font files, including an empty set.
+pub fn compile_spec_v2_with_fonts(
+    spec: &DocumentSpecV2,
+    base_dir: &Path,
+    output: &Path,
+    dry_run: bool,
+    roots: &[PathBuf],
+    font_files: Option<&[PathBuf]>,
+) -> Result<CompiledSpecV2, ComposeError> {
     let target = TargetFormat::from_output(output)?;
     let CompiledSpec {
         mut document,
@@ -265,21 +282,35 @@ pub fn compile_spec_v2(
     )?;
     validate_v2(spec, base_dir, &document)?;
 
+    let mut warnings = base_report.warnings;
+    let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
     let mut reports = Vec::with_capacity(spec.visuals.len());
     let mut assets = AssetStore::new(base_dir, roots);
     for (index, visual) in spec.visuals.iter().enumerate() {
-        let report = compile_visual(&mut document, visual, index, target, &mut assets)?;
+        let report = compile_visual(
+            &mut document,
+            visual,
+            index,
+            target,
+            &mut assets,
+            &mut chart_fonts,
+            &mut warnings,
+        )?;
         reports.push(report);
     }
     if spec.report_blocks.section_strips {
         hwp_convert::report_blocks::apply_section_strips(&mut document);
     }
     document.meta.source_format = "document-spec-v2".to_string();
-    document.meta.source_version = "2.0".to_string();
+    document.meta.source_version = match spec.version {
+        SpecVersionV2::V2 => "2.0",
+        SpecVersionV2::V21 => "2.1",
+    }
+    .into();
     Ok(CompiledSpecV2 {
         document,
         report: ComposeReportV2 {
-            schema_version: SpecVersionV2::V2,
+            schema_version: spec.version,
             base_schema_version: document_spec::SpecVersion::V1,
             dry_run,
             deterministic: true,
@@ -299,7 +330,7 @@ pub fn compile_spec_v2(
             equations: base_report.equations,
             fields: base_report.fields,
             visuals: reports,
-            warnings: Vec::new(),
+            warnings,
         },
     })
 }
@@ -323,7 +354,7 @@ impl TargetFormat {
             _ => Err(validation_issue(
                 "unsupported_output_format",
                 "$.output",
-                "DocumentSpec 2.0 output must be .hwp or .hwpx",
+                "DocumentSpec 2.x output must be .hwp or .hwpx",
             )),
         }
     }
@@ -576,6 +607,15 @@ fn validate_v2(
             }
             _ => {}
         }
+        if spec.version == SpecVersionV2::V2
+            && matches!(visual.content, VisualContent::Chart { .. })
+        {
+            issues.push(issue(
+                "chart_requires_v2_1",
+                format!("{path}.content.type"),
+                "chart visuals require version 2.1",
+            ));
+        }
         validate_content(&visual.content, base_dir, &path, &mut issues);
     }
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
@@ -601,6 +641,15 @@ fn validate_content(
     issues: &mut Vec<SpecIssue>,
 ) {
     match content {
+        VisualContent::Chart { data } => {
+            if let Err(message) = hwpx::validate_chart_part(data) {
+                issues.push(issue(
+                    "invalid_value",
+                    format!("{path}.content.data"),
+                    message,
+                ));
+            }
+        }
         VisualContent::Svg { path: asset } => {
             if !valid_asset_path(asset) {
                 issues.push(issue(
@@ -684,10 +733,15 @@ fn compile_visual(
     index: usize,
     target: TargetFormat,
     assets: &mut AssetStore<'_>,
+    chart_fonts: &mut hwp_render::ChartFonts<'_>,
+    warnings: &mut Vec<String>,
 ) -> Result<VisualReport, ComposeError> {
     let path = format!("$.visuals[{index}]");
     let dimensions = dimensions(visual.width_mm, visual.height_mm)?;
     let description = target_description(visual.title.as_deref(), &visual.alt);
+    if let VisualContent::Chart { data } = &visual.content {
+        document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
+    }
     let requested_policy = target.policy(visual.policy);
     let (native, native_reason) = native_capability(&visual.content, target);
     let (fallback, fallback_reason) = fallback_capability(&visual.content);
@@ -696,10 +750,12 @@ fn compile_visual(
             (VisualRepresentation::Native, native_reason.to_string())
         }
         VisualPolicy::RequiredNative => {
-            return Err(compile_error(
-                &path,
-                format!("native_unavailable: {native_reason}"),
-            ));
+            let mut message = format!("native_unavailable: {native_reason}");
+            if target == TargetFormat::Hwp && matches!(visual.content, VisualContent::Chart { .. })
+            {
+                message.push_str(". HWP에 차트를 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요.");
+            }
+            return Err(compile_error(&path, message));
         }
         VisualPolicy::PreferNative if native => {
             (VisualRepresentation::Native, native_reason.to_string())
@@ -767,10 +823,45 @@ fn compile_visual(
             VisualContent::TextBox { text, fill, border } => {
                 attach_text_box(document, visual, text, fill, border, &description)?
             }
+            VisualContent::Chart { data } => attach_control(
+                document,
+                visual.location,
+                document_spec::chart_control(
+                    data,
+                    visual.width_mm,
+                    visual.height_mm,
+                    Some(description),
+                ),
+            )?,
             VisualContent::Svg { .. } => unreachable!(),
         }
     } else {
         let media = match &visual.content {
+            VisualContent::Chart { data } => {
+                let (png, diagnostics) = hwp_render::render_chart_png(
+                    document,
+                    &document_spec::chart_data(data),
+                    dimensions.width_px,
+                    dimensions.height_px,
+                    chart_fonts,
+                )
+                .map_err(|e| compile_error(&path, e))?;
+                assets.total_bytes = assets.total_bytes.saturating_add(png.len() as u64);
+                if png.len() as u64 > document_spec::MAX_ASSET_BYTES
+                    || assets.total_bytes > document_spec::MAX_TOTAL_ASSET_BYTES
+                {
+                    return Err(compile_error(
+                        &path,
+                        "chart_picture exceeds the asset byte budget",
+                    ));
+                }
+                warnings.extend(
+                    diagnostics
+                        .into_iter()
+                        .map(|d| format!("{}: {d}", visual.id)),
+                );
+                png
+            }
             VisualContent::Svg { .. } => hwp_convert::svg::rasterize_svg_png(
                 &svg.expect("SVG asset loaded").canonical,
                 dimensions.width_px,
@@ -803,6 +894,10 @@ fn compile_visual(
 
 fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'static str) {
     match content {
+        VisualContent::Chart { .. } if target == TargetFormat::Hwpx => {
+            (true, "native_hwpx_chart_available")
+        }
+        VisualContent::Chart { .. } => (false, "chart_control_unrepresentable"),
         VisualContent::Image { crop, rotation, .. } => {
             if crop.is_none() && *rotation == Rotation::Deg0 {
                 (true, "exact_raster_embedding_available")
@@ -820,6 +915,7 @@ fn native_capability(content: &VisualContent, target: TargetFormat) -> (bool, &'
 
 fn fallback_capability(content: &VisualContent) -> (bool, &'static str) {
     match content {
+        VisualContent::Chart { .. } => (true, "chart_picture"),
         VisualContent::Image { .. } => (true, "deterministic_raster_fallback_available"),
         VisualContent::Svg { .. } => (true, "sanitized_svg_to_png_fallback_available"),
         VisualContent::TextBox { .. } => (
@@ -831,6 +927,7 @@ fn fallback_capability(content: &VisualContent) -> (bool, &'static str) {
 
 fn visual_kind(content: &VisualContent) -> &'static str {
     match content {
+        VisualContent::Chart { .. } => "chart",
         VisualContent::Image { .. } => "image",
         VisualContent::Svg { .. } => "svg",
         VisualContent::TextBox { .. } => "text_box",
@@ -870,7 +967,7 @@ fn semantic_sha256(
 /// Validates a bounded, closed SVG subset. External references, scripts,
 /// event handlers, CSS URLs, DTDs, processing instructions, and text nodes are
 /// rejected. The function never dereferences a network or filesystem resource.
-/// Share the SVG implementation in `hwp_convert::svg` with from_html.
+/// This function and `from_html` share the implementation in `hwp_convert::svg`.
 pub fn sanitize_svg(input: &str) -> Result<String, ComposeError> {
     hwp_convert::svg::sanitize_svg(input).map_err(|e| compile_error("$.visuals", e))
 }
@@ -899,6 +996,9 @@ fn fallback_png(
                 dimensions,
                 path,
             )
+        }
+        VisualContent::Chart { .. } => {
+            Err(compile_error(path, "chart requires the chart renderer"))
         }
         VisualContent::Svg { .. } => Err(compile_error(
             path,
@@ -1630,7 +1730,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
         for raw_field in ["path", "title", "alt", "description", "output"] {
             assert!(
@@ -1648,15 +1748,15 @@ mod tests {
         for (bytes, expected) in [
             (
                 include_bytes!("../../../schemas/document-spec-v1.schema.json").as_slice(),
-                "8638b31dd90ee35a9839cd594177dd1629fecaf1a0393f43c96ac6668ee021f6",
+                "c5245a72867c8c6c22e2aad4c1ec8d2dc1694382e9ab8d6e9457a23f4831937f",
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "3f042e35b8fb72c629887ea808a684996b03b83f1783a0e1b83bb4f785c9d57c",
+                "3c8f9b12f5c671f1bcdafd875b6904e1675575f941b5c74491f052412e63fb48",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "45c20f499a6df18e25890b6fbd8cedb61f2f06ce519207fe49ac079e96989821",
+                "f5464522f14096cc06486db00c52bda7366bdfc4774d5a4440d8a23350267e60",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

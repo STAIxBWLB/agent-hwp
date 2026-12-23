@@ -12,3 +12,14 @@ ahwp compose examples/document-spec-v2/native-text-box.json -o /tmp/native-text-
 ```
 
 `visual.svg` is validated, canonicalized, and rasterized. Only the generated PNG is embedded.
+
+## Charts in 2.1
+
+`chart-options.json` uses editable charts in HWPX and explicitly allows pictures in HWP.
+The compiled section starts with an empty paragraph at index 0. The five visuals occupy
+paragraphs 0, 2, 4, 6 and 8. Each caption follows its chart in a separate paragraph.
+
+```bash
+ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwpx
+ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
+```
