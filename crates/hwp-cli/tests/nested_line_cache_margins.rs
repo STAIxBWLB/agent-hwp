@@ -1,0 +1,247 @@
+//! #912: synthesized header, footer and table-cell line caches follow the paragraph's margins and
+//! space-before the way Hangul saves them.
+//!
+//! No assertion depends on glyph widths: they pin the line box and the first line, and texts are
+//! either one letter or far longer than the narrow box.
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+use std::path::Path;
+use std::process::Command;
+
+use hwp_model::{
+    CharShapeId, Control, Document, HwpChar, HwpUnit, LineSeg, ParaShapeId, Paragraph, Table,
+};
+use temp_path::TempPath;
+
+fn run(command: &str, input: &Path, output: &Path) {
+    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .arg(command)
+        .arg(input)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn boxes(paragraph: &Paragraph) -> Vec<(i32, i32)> {
+    let mut boxes: Vec<_> = paragraph
+        .line_segs
+        .iter()
+        .map(|seg| (seg.col_start, seg.seg_width))
+        .collect();
+    boxes.dedup();
+    boxes
+}
+
+fn tables(doc: &Document) -> Vec<&Table> {
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The header or footer list with this control id.
+fn band<'a>(doc: &'a Document, id: &[u8; 4]) -> &'a [Paragraph] {
+    doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            Control::Generic(g) if g.ctrl_id == *id => Some(&g.paragraph_lists[0].paragraphs[..]),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {}", String::from_utf8_lossy(id)))
+}
+
+/// The document of the issue: both margins 20 mm, 30 pt before, 10 pt after, a 40 mm column.
+fn composed() -> Document {
+    let spec = TempPath::new("nested-cache", "issue.yaml");
+    let output = TempPath::new("nested-cache", "issue.hwp");
+    let paragraph = r#"{type: paragraph, style: inset, runs: [{type: text, text: "가나다라마바사아자차카타파하"}]}"#;
+    std::fs::write(
+        &spec,
+        format!(
+            r#"version: "1.0"
+page: {{width_mm: 210, height_mm: 297, margin_left_mm: 20, margin_right_mm: 20, margin_top_mm: 20, margin_bottom_mm: 20}}
+styles:
+  inset: {{font_size_pt: 10, margin_left_mm: 20, margin_right_mm: 20, spacing_before_pt: 30, spacing_after_pt: 10}}
+sections:
+  - id: main
+    header: {{default: [{paragraph}]}}
+    footer: {{default: [{paragraph}]}}
+    blocks:
+      - type: table
+        columns: [{{width_mm: 40}}]
+        rows:
+          - cells:
+              - blocks: [{paragraph}]
+      - {paragraph}
+"#
+        ),
+    )
+    .unwrap();
+    run("compose", &spec, &output);
+    hwp5::read_document(&output).unwrap().document
+}
+
+/// Values Hangul saved for this document (issue #912, first table).
+#[test]
+fn composed_header_and_footer_lines_use_the_paragraph_box() {
+    let doc = composed();
+    let body = doc.sections[0].paragraphs.last().unwrap();
+    let body_box = boxes(body);
+    assert_eq!(body_box.len(), 1);
+    for id in [b"head", b"foot"] {
+        let paragraph = &band(&doc, id)[0];
+        assert_eq!(
+            (paragraph.line_segs[0].v_pos, boxes(paragraph)),
+            (3000, vec![(5669, 36850)]),
+            "{}",
+            String::from_utf8_lossy(id)
+        );
+        assert_eq!(boxes(paragraph), body_box, "the body already had this box");
+    }
+}
+
+#[test]
+fn composed_cell_lines_wrap_in_the_narrow_box() {
+    let doc = composed();
+    let paragraph = &tables(&doc)[0].cells[0].paragraphs[0];
+    assert_eq!(
+        (paragraph.line_segs[0].v_pos, boxes(paragraph)),
+        (3000, vec![(0, 1440)])
+    );
+    assert!(
+        paragraph.line_segs.len() > 1,
+        "14 syllables do not fit in 14.4 pt"
+    );
+}
+
+/// `left`, `right`, `before` and `after` in HWPUNIT, stored doubled.
+fn shape(doc: &mut Document, [left, right, before, after]: [i32; 4]) -> ParaShapeId {
+    let mut shape = doc.header.para_shapes[0].clone();
+    shape.margin_left = left * 2;
+    shape.margin_right = right * 2;
+    shape.spacing_top = before * 2;
+    shape.spacing_bottom = after * 2;
+    shape.indent = 0;
+    shape.line_spacing_type = 0;
+    shape.line_spacing = 160;
+    shape.line_spacing_old = 160;
+    doc.header.para_shapes.push(shape);
+    ParaShapeId(doc.header.para_shapes.len() as u16 - 1)
+}
+
+fn letter(shape: ParaShapeId) -> Paragraph {
+    Paragraph {
+        para_shape: shape,
+        chars: vec![HwpChar::Text('X')],
+        char_shape_runs: vec![(0, CharShapeId(0))],
+        ..Default::default()
+    }
+}
+
+/// One one-cell table per case, the case's paragraph repeated in the cell, written as HWPX and
+/// converted to HWP5.
+fn converted(name: &str, cases: &[(i32, [i32; 4])], paragraphs: usize) -> Document {
+    let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
+    doc.header.char_shapes[0].base_size = 1000;
+    let anchor = doc.sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    let host = doc.sections[0].paragraphs[anchor].clone();
+    doc.sections[0].paragraphs.truncate(anchor);
+    for &(width, values) in cases {
+        let shape = shape(&mut doc, values);
+        let mut host = host.clone();
+        for control in &mut host.controls {
+            if let Control::Table(table) = control {
+                table.cells.truncate(1);
+                table.rows = 1;
+                table.row_cell_counts = vec![1];
+                table.inner_margins = [510, 510, 141, 141];
+                let cell = &mut table.cells[0];
+                cell.width = HwpUnit(width);
+                cell.margins = [510, 510, 141, 141];
+                cell.paragraphs = vec![letter(shape); paragraphs];
+            }
+        }
+        doc.sections[0].paragraphs.push(host);
+        doc.sections[0].paragraphs.push(letter(ParaShapeId(0)));
+    }
+    let source = TempPath::new("nested-cache", &format!("{name}.hwpx"));
+    let target = TempPath::new("nested-cache", &format!("{name}.hwp"));
+    hwpx::write_document(&doc, &source).unwrap();
+    run("convert", &source, &target);
+    hwp5::read_document(&target).unwrap().document
+}
+
+/// Measured in Hangul (`s912-a.hwp`, `s912-c.hwp`); the cell margins are 510 on each side.
+#[test]
+fn cell_line_box_rounds_the_container_and_then_subtracts_the_margins() {
+    let measured = [
+        // Inner 7983 rounds down to 7980; the result 6379 is not rounded again.
+        ((9003, [1001, 600, 0, 0]), (1001, 6379)),
+        ((9003, [1001, 602, 0, 0]), (1001, 6377)),
+        ((9003, [1003, 0, 0, 0]), (1003, 6977)),
+        ((9000, [3000, 3000, 0, 0]), (3000, 1980)),
+        // 1480 is kept, 1380 falls back.
+        ((9000, [3300, 3200, 0, 0]), (3300, 1480)),
+        ((9000, [3300, 3300, 0, 0]), (0, 1440)),
+        ((9000, [4000, 4000, 0, 0]), (0, 1440)),
+    ];
+    let doc = converted("boxes", &measured.map(|(case, _)| case), 1);
+    let actual: Vec<_> = tables(&doc)
+        .iter()
+        .map(|table| boxes(&table.cells[0].paragraphs[0]))
+        .collect();
+    assert_eq!(actual, measured.map(|(_, line_box)| vec![line_box]));
+}
+
+#[test]
+fn every_cell_paragraph_starts_after_its_space_before() {
+    let doc = converted("spacing", &[(14173, [0, 0, 500, 0])], 3);
+    let starts: Vec<_> = tables(&doc)[0].cells[0]
+        .paragraphs
+        .iter()
+        .map(|p| p.line_segs[0].v_pos)
+        .collect();
+    // 10 pt text at 160%: each line advances 1600.
+    assert_eq!(starts, [500, 2600, 4700]);
+}
+
+/// The body paragraph after a table must start below the grown cell content.
+#[test]
+fn text_after_a_table_clears_its_taller_cells() {
+    let bottom = |seg: &LineSeg| seg.v_pos + seg.line_height;
+    let doc = converted("flow", &[(14173, [0, 0, 1200, 0])], 4);
+    let body = &doc.sections[0].paragraphs;
+    let host = body
+        .iter()
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    let cell = &tables(&doc)[0].cells[0];
+    let content = bottom(cell.paragraphs.last().unwrap().line_segs.last().unwrap());
+    assert_eq!(content, 4 * 1200 + 3 * 1600 + 1000);
+    let grid = content + 141 + 141;
+    let anchor = body[host].line_segs[0].v_pos;
+    let next = body[host + 1].line_segs[0].v_pos;
+    assert!(
+        next >= anchor + grid,
+        "the next paragraph starts at {next}, inside the table ({anchor} + {grid})"
+    );
+}

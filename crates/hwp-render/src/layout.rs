@@ -8561,8 +8561,8 @@ fn compute_cell_render_linesegs(
     v: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<hwp_model::LineSeg> {
-    // Keep paragraph margins within the rendered cell box. These temporary
-    // widths never change the prior full-width caches written to native files.
+    // Keep paragraph margins within the rendered cell box. These temporary lines are
+    // never written: the caches saved in native files come from `lineseg::fill_list` (#912).
     let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
     let left = shape.map_or(0, |shape| shape.margin_left.max(0) / 2);
     let right = shape.map_or(0, |shape| shape.margin_right.max(0) / 2);

@@ -620,8 +620,12 @@ fn synthesize_linesegs_inner(
                 .map_or(42520, |pg| {
                     pg.width.0 - pg.margin_left.0 - pg.margin_right.0
                 });
+            let body = ListBody {
+                width,
+                measured: has_measured_body(&snap.sections[si]),
+            };
             for para in &mut section.paragraphs {
-                fill_nested(para, width, &snap, store, warnings, nested_caches);
+                fill_nested(para, body, &snap, store, warnings, nested_caches);
             }
         }
         let mut flow = doc.clone();
@@ -661,20 +665,9 @@ fn synthesize_linesegs_inner(
                 .saturating_sub(pg.margin_right.0)
         });
         // B13: the measured paragraph geometry is for a portrait, single-column body with
-        // zero gutter. Keep nested lists and other page geometries on their existing paths.
-        let measured_body_width = page
-            .filter(|pg| pg.attr & 1 == 0 && pg.gutter.0 == 0)
-            .filter(|_| {
-                !snap.sections[si]
-                    .paragraphs
-                    .iter()
-                    .flat_map(|p| &p.controls)
-                    .any(|control| {
-                        matches!(control, Control::Generic(g)
-                        if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
-                    })
-            })
-            .map(|_| body_width.div_euclid(4) * 4);
+        // zero gutter. Keep other page geometries on their existing path.
+        let measured_body = has_measured_body(&snap.sections[si]);
+        let measured_body_width = measured_body.then(|| body_width.div_euclid(4) * 4);
         // Body height excludes the top/bottom margins and, as of #423, the header/footer bands:
         // the same box `layout_document_pages` draws in. Genuine multipage caches are
         // page-relative: body vertpos resets on every page, and its maximum 59668 is below body
@@ -774,7 +767,10 @@ fn synthesize_linesegs_inner(
             if section_anchors.is_none() {
                 fill_nested(
                     &mut doc.sections[si].paragraphs[pi],
-                    body_width,
+                    ListBody {
+                        width: body_width,
+                        measured: measured_body,
+                    },
                     &snap,
                     store,
                     warnings,
@@ -850,7 +846,7 @@ fn synthesize_linesegs_inner(
                     store,
                     &snap,
                     &mut doc.sections[si].paragraphs[pi],
-                    line_width,
+                    LineBox::full(&snap, src, line_width),
                     CacheArea::Body(content_h),
                     &mut v_pos,
                     warnings,
@@ -1041,6 +1037,96 @@ fn saved_generic_list_width(ctrl_id: [u8; 4], header: &[u8], body_width: i32) ->
     (width > 0).then_some(width)
 }
 
+/// Whether a section has the page geometry rule B13 was measured on: portrait, one column, no
+/// gutter. The header and footer list rule (#912) was measured on the same geometry only.
+fn has_measured_body(section: &hwp_model::Section) -> bool {
+    section
+        .section_def()
+        .and_then(|d| d.page.as_ref())
+        .is_some_and(|pg| pg.attr & 1 == 0 && pg.gutter.0 == 0)
+        && !section
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .any(|control| {
+                matches!(control, Control::Generic(g)
+                    if g.column_def.as_ref().is_some_and(|columns| columns.count != 1))
+            })
+}
+
+/// The section body a nested list belongs to.
+#[derive(Clone, Copy)]
+struct ListBody {
+    /// Body width in HWPUNIT, before rounding.
+    width: i32,
+    /// [`has_measured_body`] of the section.
+    measured: bool,
+}
+
+/// Where a paragraph's lines sit in their container, in HWPUNIT.
+#[derive(Clone, Copy)]
+struct LineBox {
+    col_start: i32,
+    width: i32,
+}
+
+impl LineBox {
+    /// The given width as it is, starting at the paragraph's left margin.
+    fn full(doc: &Document, para: &Paragraph, width: i32) -> Self {
+        Self {
+            col_start: paragraph_left_margin(doc, para),
+            width,
+        }
+    }
+}
+
+/// Half the stored left margin (paragraph shape margins are stored in twice HWPUNIT).
+fn paragraph_left_margin(doc: &Document, para: &Paragraph) -> i32 {
+    doc.header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.margin_left / 2).max(0))
+}
+
+/// Line width Hangul falls back to when the margins leave less than this (#912). The value is
+/// measured; as a limit it is fitted: 1380 falls back and 1480 does not.
+const NARROW_LIST_LINE: i32 = 1440;
+
+/// Line box of a header, footer or table-cell paragraph (#912): the container width is rounded
+/// down to a multiple of 4 HWPUNIT, then both paragraph margins come off, unrounded. Evidence: 465
+/// of 465 nested LINE_SEG records in three Hancom Save As files
+/// (`corpus/hancom-repro/issue-912/`).
+fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
+    let left = paragraph_left_margin(doc, para);
+    let right = doc
+        .header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.margin_right / 2).max(0));
+    let width = (container.div_euclid(4) * 4)
+        .saturating_sub(left)
+        .saturating_sub(right);
+    if width < NARROW_LIST_LINE {
+        return LineBox {
+            col_start: 0,
+            width: NARROW_LIST_LINE,
+        };
+    }
+    LineBox {
+        col_start: left,
+        width,
+    }
+}
+
+/// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list
+/// has it too, unlike the first body paragraph of a page that hosts a floating object.
+fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
+    doc.header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.spacing_top / 2).max(0))
+}
+
 /// Synthesize every nested paragraph list: table captions/cells, controls within cells
 /// (including nested tables), picture captions, object paragraph lists and object captions.
 /// This matches the lists where hwp-convert walk_para_lists can insert paragraphs.
@@ -1051,7 +1137,7 @@ fn saved_generic_list_width(ctrl_id: [u8; 4], header: &[u8], body_width: i32) ->
 /// while looking up paragraph and character properties.
 fn fill_nested(
     para: &mut Paragraph,
-    body_width: i32,
+    body: ListBody,
     snap: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
@@ -1061,13 +1147,13 @@ fn fill_nested(
         match ctrl {
             Control::Table(t) => {
                 if let Some(cap) = &mut t.caption {
-                    let w = caption_width(cap.width, body_width);
+                    let w = caption_width(cap.width, body.width);
                     fill_list(
                         &mut cap.paragraphs,
                         w,
                         CacheArea::Nested,
                         caches.text_list(),
-                        body_width,
+                        body,
                         snap,
                         store,
                         warnings,
@@ -1081,7 +1167,7 @@ fn fill_nested(
                         w,
                         CacheArea::Cell,
                         caches.cell(),
-                        body_width,
+                        body,
                         snap,
                         store,
                         warnings,
@@ -1090,13 +1176,13 @@ fn fill_nested(
             }
             Control::Picture(pic) => {
                 if let Some(cap) = &mut pic.caption {
-                    let w = caption_width(cap.width, body_width);
+                    let w = caption_width(cap.width, body.width);
                     fill_list(
                         &mut cap.paragraphs,
                         w,
                         CacheArea::Nested,
                         caches.text_list(),
-                        body_width,
+                        body,
                         snap,
                         store,
                         warnings,
@@ -1107,37 +1193,39 @@ fn fill_nested(
                 let fallback_width = g
                     .gso_shapes
                     .first()
-                    .map_or(body_width, |s| (s.w - 566).max(1));
+                    .map_or(body.width, |s| (s.w - 566).max(1));
                 for list in &mut g.paragraph_lists {
                     let width = if g.raw_children.is_empty() {
                         fallback_width
                     } else {
-                        saved_generic_list_width(g.ctrl_id, &list.header_data, body_width)
+                        saved_generic_list_width(g.ctrl_id, &list.header_data, body.width)
                             .unwrap_or(fallback_width)
                     };
                     fill_list(
                         &mut list.paragraphs,
                         width,
                         if matches!(&g.ctrl_id, b"head" | b"foot") {
-                            CacheArea::HeaderFooter
+                            CacheArea::HeaderFooter {
+                                measured: body.measured,
+                            }
                         } else {
                             CacheArea::Nested
                         },
                         caches.text_list(),
-                        body_width,
+                        body,
                         snap,
                         store,
                         warnings,
                     );
                 }
                 if let Some(cap) = &mut g.caption {
-                    let w = caption_width(cap.width, body_width);
+                    let w = caption_width(cap.width, body.width);
                     fill_list(
                         &mut cap.paragraphs,
                         w,
                         CacheArea::Nested,
                         caches.text_list(),
-                        body_width,
+                        body,
                         snap,
                         store,
                         warnings,
@@ -1168,7 +1256,7 @@ fn fill_list(
     width: i32,
     area: CacheArea,
     caches: ListCaches,
-    body_width: i32,
+    body: ListBody,
     snap: &Document,
     store: &mut FontStore,
     warnings: &mut RenderIssueAccumulator,
@@ -1178,7 +1266,7 @@ fn fill_list(
     // every later cache was measured against a position that no longer holds (#509).
     let mut past_seam = false;
     for para in paras.iter_mut() {
-        fill_nested(para, body_width, snap, store, warnings, caches);
+        fill_nested(para, body, snap, store, warnings, caches);
         let keep = match caches {
             ListCaches::Recompute => false,
             ListCaches::KeepInPlace => !para.line_segs.is_empty(),
@@ -1197,11 +1285,18 @@ fn fill_list(
         past_seam = true;
         // Do not paginate inside lists (content_h=MAX); synthesize_linesegs handles overflow
         // at the table/object level.
-        let mut segs = synthesize_paragraph(store, snap, para, width, area, &mut v, warnings);
+        let line_box = if area.follows_list_rule() {
+            v = v.saturating_add(list_space_before(snap, para));
+            list_line_box(snap, para, width)
+        } else {
+            LineBox::full(snap, para, width)
+        };
+        let mut segs = synthesize_paragraph(store, snap, para, line_box, area, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
         }
         para.line_segs = segs;
+        // A measured list also adds the paragraph's space-after here, after its last line (#933).
     }
 }
 
@@ -1406,9 +1501,9 @@ pub(crate) fn paragraph_advance(doc: &Document, para: &Paragraph, base: i32) -> 
     line_advance_hu(base, ls_type, ls_val)
 }
 
-/// Retain the prior nested-list synthesis convention: full supplied box width,
-/// list-cumulative line advances, and no body paragraph before/after gaps.
-/// This compatibility fallback is not evidence for additional native cell geometry.
+/// Render-only lines for a cacheless box paragraph: full supplied box width,
+/// list-cumulative line advances, and no paragraph before/after gaps. Saved header, footer and
+/// cell caches follow the measured rule instead ([`list_line_box`], #912).
 pub(crate) fn compute_box_linesegs(
     store: &mut FontStore,
     doc: &Document,
@@ -1439,7 +1534,7 @@ pub(crate) fn compute_linesegs(
     compute_linesegs_from_items(
         doc,
         para,
-        line_width,
+        LineBox::full(doc, para, line_width),
         body_height,
         true,
         v_pos,
@@ -1452,7 +1547,10 @@ pub(crate) fn compute_linesegs(
 #[derive(Clone, Copy)]
 enum CacheArea {
     Body(i32),
-    HeaderFooter,
+    /// A header or footer list; `measured` is [`has_measured_body`] of its section.
+    HeaderFooter {
+        measured: bool,
+    },
     /// A list nested in another control that is not a table cell: a table, picture or generic
     /// caption, a text box or other generic paragraph list, or a note.
     Nested,
@@ -1463,6 +1561,15 @@ enum CacheArea {
 }
 
 impl CacheArea {
+    /// Whether the list follows the measured margin and spacing rule (#912, [`list_line_box`]).
+    /// Captions, text boxes and notes are unmeasured and keep the full supplied width.
+    fn follows_list_rule(self) -> bool {
+        matches!(
+            self,
+            CacheArea::Cell | CacheArea::HeaderFooter { measured: true }
+        )
+    }
+
     /// Whether this list's tab stops are measured from the container's left edge (#898). The
     /// renderer does that only for body and table-cell paragraphs - captions, text boxes, other
     /// generic lists, headers, footers and notes keep the line-start origin
@@ -1616,7 +1723,7 @@ fn synthesize_paragraph(
     store: &mut FontStore,
     doc: &Document,
     para: &mut Paragraph,
-    line_width: i32,
+    line_box: LineBox,
     area: CacheArea,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
@@ -1634,7 +1741,7 @@ fn synthesize_paragraph(
     let (lines, tabs) = compute_linesegs_from_items(
         doc,
         para,
-        line_width,
+        line_box,
         height,
         area.measures_tab_origin(),
         v_pos,
@@ -1820,7 +1927,7 @@ fn tab_control(gap: f32, stop: Option<crate::tab::TabStop>) -> HwpChar {
 fn compute_linesegs_from_items(
     doc: &Document,
     para: &Paragraph,
-    line_width: i32,
+    line_box: LineBox,
     body_height: Option<i32>,
     measured_list: bool,
     v_pos: &mut i32,
@@ -1833,7 +1940,7 @@ fn compute_linesegs_from_items(
     let line_advance = metrics.advance;
     let line_spacing = line_advance.saturating_sub(base).max(0);
     let baseline_gap = metrics.baseline_gap;
-    let seg_width = line_width.max(1);
+    let seg_width = line_box.width.max(1);
     // Reduce line width by the renderer's indent (layout::line_indents): positive indent
     // affects the first line, hanging indent subsequent lines. Without subtracting it,
     // synthesized lines exceed the paragraph's right edge. List-marker width requires shaping
@@ -1888,7 +1995,7 @@ fn compute_linesegs_from_items(
     // and a table cell's list - whose renderer takes the origin from the container's left edge;
     // every other list keeps the line-start origin. The paragraph shape narrows that further: a
     // left-aligned or justified paragraph without a right margin.
-    let ml_hu = ps.map_or(0, |p| p.margin_left / 2).max(0);
+    let ml_hu = line_box.col_start;
     // `Some` marks the measured first line, `None` any other one. A measured line can start on
     // the column edge, so the distance is never a stand-in for the flag.
     let line_inset_pt = |committed: usize| {
@@ -2131,7 +2238,7 @@ mod advance_tests {
             let (lines, _) = super::compute_linesegs_from_items(
                 &doc,
                 &para,
-                2500,
+                super::LineBox::full(&doc, &para, 2500),
                 body_height,
                 true,
                 &mut 0,
@@ -2497,7 +2604,10 @@ mod tests {
         let mut issues = RenderIssueAccumulator::new();
         fill_nested(
             &mut parent,
-            20000,
+            ListBody {
+                width: 20000,
+                measured: true,
+            },
             &snap,
             &mut fonts,
             &mut issues,
@@ -2533,7 +2643,7 @@ mod tests {
 
     #[test]
     fn native_margin_single_horizontal_sentinel_keeps_the_other_side_zero() {
-        assert_eq!(native_test_width([u16::MAX, 0, 20, 30]), 5000 - 510);
+        assert_eq!(native_test_width([u16::MAX, 0, 20, 30]), 4488);
     }
 
     #[test]
@@ -2546,10 +2656,11 @@ mod tests {
 
     #[test]
     fn native_margin_zero_and_ordinary_values_are_unchanged_controls() {
+        // The line width is the container's rounded down to a multiple of 4 (#912).
         for margins in [[0, 0, 0, 0], [0, 250, 10, 20], [200, 300, 40, 50]] {
             assert_eq!(
                 native_test_width(margins),
-                5000 - i32::from(margins[0]) - i32::from(margins[1])
+                (5000 - i32::from(margins[0]) - i32::from(margins[1])) / 4 * 4
             );
             assert_eq!(
                 native_test_height(margins),
