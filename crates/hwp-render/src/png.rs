@@ -338,12 +338,9 @@ fn render_page(
                         let mut paint = Paint::default();
                         paint.set_color_rgba8(r, g, b, 255);
                         paint.anti_alias = true;
-                        let dash = (s.dash.len() >= 2)
-                            .then(|| tiny_skia::StrokeDash::new(s.dash.clone(), 0.0))
-                            .flatten();
                         let stroke = Stroke {
                             width: s.width.max(0.05),
-                            dash,
+                            dash: stroke_dash(s),
                             ..Stroke::default()
                         };
                         pixmap.stroke_path(&path, &paint, &stroke, t, None);
@@ -353,6 +350,13 @@ fn render_page(
         }
     }
     Ok(pixmap)
+}
+
+/// The dash pattern of a stroke; `None` draws it solid.
+pub(crate) fn stroke_dash(stroke: &crate::display::Stroke) -> Option<tiny_skia::StrokeDash> {
+    (stroke.dash.len() >= 2)
+        .then(|| tiny_skia::StrokeDash::new(stroke.dash.clone(), 0.0))
+        .flatten()
 }
 
 /// Gradient to tiny-skia shader, relative to the path bbox (pt). `fill_path` applies its own

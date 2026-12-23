@@ -1861,7 +1861,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "da62fc9b3a2afa147cd4f1151caa36f30074bbbddb629a2d2254ad428302a0b6",
+                "dcd162aef6faafec5a2df2d0b9a2cf5dab8e830b338cdd2918c72c775685cbe1",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

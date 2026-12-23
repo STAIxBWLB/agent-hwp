@@ -103,7 +103,8 @@ is refused, and `prefer_native` or `force_visual_fallback` renders the shape or 
 picture, with `shape_picture` in the reason. The picture cannot be edited, so keep the source spec.
 Borders and arrowheads reach outside the stated box. The picture includes them and keeps the shape at
 its stated size, so the picture is larger than the box; the report gives its size in `dimensions`,
-and the limit on the total pixels of one spec counts it.
+and the limit on the total pixels of one spec counts it. A dashed or dotted outline of over a million
+dashes is refused, because the picture could not show it.
 
 A group holds shapes only, not pictures. Draw a simple icon from shapes, or place an image visual and a
 shape in the same paragraph. `ahwp render` stacks several inline objects of one paragraph from the left

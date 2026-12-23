@@ -1025,6 +1025,67 @@ fn borders_count_towards_the_picture_budget() {
     refused(&dir, &square(border(10.0)), "out.hwp", "limit_exceeded");
 }
 
+/// The picture of the largest box is wider than the box, and the report schema allows that for
+/// this picture only.
+#[test]
+fn the_report_schema_accepts_the_picture_of_the_largest_box() {
+    let dir = workspace("largest-picture");
+    let accepts = |report: &Value| schema_accepts("document-report-v2.schema.json", report);
+    for border in [
+        json!(null),
+        json!({"style": "solid", "width_mm": 10.0, "color": "#112233"}),
+    ] {
+        let mut content = json!({"type": "shape", "kind": "rect", "fill": "#112233"});
+        if !border.is_null() {
+            content["border"] = border;
+        }
+        let mut spec = single(content);
+        let visual = &mut spec["visuals"][0];
+        (visual["width_mm"], visual["height_mm"]) = (json!(500), json!(500));
+        visual["policy"] = json!({"hwp": "prefer_native"});
+        let mut report = report(compose(&dir, &spec, "out.hwp", true));
+        let width = report["visuals"][0]["dimensions"]["width_mm"].as_f64();
+        assert!(width.unwrap() > 500.0, "{report}");
+        assert!(accepts(&report), "{report}");
+
+        report["visuals"][0]["dimensions"]["width_mm"] = json!(1100);
+        assert!(!accepts(&report), "{report}");
+    }
+    let mut native = report(compose(&dir, &example(), "out.hwpx", true));
+    assert!(accepts(&native), "{native}");
+    let mut old = native.clone();
+    old["schema_version"] = json!("2.0");
+    assert!(!accepts(&old), "shapes need 2.1");
+    native["visuals"][0]["dimensions"]["width_mm"] = json!(500.1);
+    assert!(!accepts(&native), "{native}");
+}
+
+/// The rasterizer draws no outline of over a million dashes, so such a picture is refused and
+/// not written blank.
+#[test]
+fn an_outline_the_picture_cannot_show_is_refused() {
+    let dir = workspace("dashes");
+    let zigzag = |style: &str| {
+        let points = (0..1000).map(|i| {
+            let step = f64::from(i) / 100.0;
+            if i % 2 == 0 {
+                [0.0, step]
+            } else {
+                [500.0, 480.0 + step]
+            }
+        });
+        let mut spec = single(json!({"type": "shape", "kind": "polygon",
+            "points_mm": points.collect::<Vec<_>>(),
+            "border": {"style": style, "width_mm": 0.1, "color": "#112233"}}));
+        let visual = &mut spec["visuals"][0];
+        (visual["width_mm"], visual["height_mm"]) = (json!(500), json!(500));
+        visual["policy"] = json!({"hwp": "prefer_native"});
+        spec
+    };
+    report(compose(&dir, &zigzag("solid"), "solid.hwp", false));
+    refused(&dir, &zigzag("dot"), "dot.hwp", "too many dashes");
+}
+
 /// The first page of `out.hwpx` at 254 dpi, ten pixels a millimetre.
 fn render_page(dir: &Path) -> image::RgbaImage {
     render_file(dir, "out.hwpx")

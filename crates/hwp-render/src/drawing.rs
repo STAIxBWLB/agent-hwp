@@ -153,9 +153,8 @@ pub fn render_drawing_png(
     };
     let frame = DrawingFrame::new(&object.gso_shapes, size);
     let (width_px, height_px) = frame.pixels();
-    if width_px.max(height_px) > 8192
-        || u64::from(width_px) * u64::from(height_px) > 16 * 1024 * 1024
-    {
+    // The most `width_px` and `height_px` hold in document-report-v2.schema.json.
+    if width_px.max(height_px) > 4096 {
         return Err("shape picture exceeds image bounds".into());
     }
     if let Some(group) = &mut object.container_box {
@@ -195,6 +194,31 @@ pub fn render_drawing_png(
         |item| matches!(item, Item::Glyphs { run, .. } if run.glyphs.iter().any(|g| g.id == 0)),
     ) {
         warnings.push("shape_font_missing_glyph".into());
+    }
+    // The rasterizer leaves out, without an error, a dashed line of over a million dashes.
+    let undrawable = |item: &Item| {
+        let Item::Path {
+            commands,
+            stroke: Some(stroke),
+            ..
+        } = item
+        else {
+            return false;
+        };
+        crate::png::stroke_dash(stroke)
+            .zip(crate::png::outline(commands))
+            .is_some_and(|(dash, path)| {
+                let b = path.bounds();
+                b.width().max(b.height()) > 0. && path.dash(&dash, 96. / 72.).is_none()
+            })
+    };
+    if list
+        .pages
+        .iter()
+        .flat_map(|page| &page.items)
+        .any(undrawable)
+    {
+        return Err("shape outline has too many dashes to draw; use a solid border".into());
     }
     let rendered = crate::png::render_png(&list, 96.).map_err(|e| e.to_string())?;
     let picture = rendered.first().ok_or("the drawing has no page")?;
