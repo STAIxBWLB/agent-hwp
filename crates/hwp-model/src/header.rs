@@ -468,7 +468,10 @@ pub struct TabItem {
     pub pos: i32,
     /// 탭 종류: 0 왼쪽, 1 오른쪽, 2 가운데, 3 소수점.
     pub kind: u8,
-    /// 채움(리더) 선 종류 코드(테두리선 종류계: 0=없음, 1=실선, 2=DASH …).
+    /// Leader (fill) line code, as HWP5 stores it. Tab leaders do not use the shared line table:
+    /// Hangul pairs the HWPX name `DOT` with 2 (drawn as dashes) and `DASH` with 3 (drawn as
+    /// dots), measured in #896. The other measured codes are 0 none, 1 solid, 4 `DASH_DOT`,
+    /// 5 `DASH_DOT_DOT` and 6 `LONG_DASH`; docs/design/07 lists every measured leader.
     pub fill: u8,
 }
 

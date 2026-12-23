@@ -245,27 +245,7 @@ pub struct CompiledSpecV2 {
 }
 
 pub fn parse_spec_v2(input: &str, format: SpecInputFormat) -> Result<DocumentSpecV2, ComposeError> {
-    if input.len() > document_spec::MAX_SPEC_BYTES {
-        return Err(validation_issue(
-            "limit_exceeded",
-            "$",
-            format!(
-                "spec is {} bytes; maximum is {}",
-                input.len(),
-                document_spec::MAX_SPEC_BYTES
-            ),
-        ));
-    }
-    match format {
-        SpecInputFormat::Json => serde_json::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-        SpecInputFormat::Yaml => serde_yaml::from_str(input).map_err(|error| ComposeError::Parse {
-            format,
-            message: error.to_string(),
-        }),
-    }
+    document_spec::parse_wire(input, format, true)
 }
 
 pub fn compile_spec_v2(

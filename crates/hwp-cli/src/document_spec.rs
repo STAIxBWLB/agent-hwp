@@ -797,6 +797,17 @@ pub struct CompiledSpec {
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
+    parse_wire(input, format, false)
+}
+
+/// Buffer both wire formats before serde loses the distinction between absent
+/// fields and explicit nulls. YAML's value type also rejects duplicate map keys
+/// when driven by the JSON deserializer.
+pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
+    input: &str,
+    format: SpecInputFormat,
+    wrapped: bool,
+) -> Result<T, ComposeError> {
     if input.len() > MAX_SPEC_BYTES {
         return Err(ComposeError::Validation {
             issues: vec![SpecIssue {
@@ -807,7 +818,7 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
             }],
         });
     }
-    match format {
+    let mut wire: serde_yaml::Value = match format {
         SpecInputFormat::Json => {
             let mut reader = serde_json::Deserializer::from_str(input);
             let spec = serde_path_to_error::deserialize(&mut reader)
@@ -816,13 +827,258 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
                 format,
                 message: error.to_string(),
             })?;
-            Ok(spec)
+            spec
         }
         SpecInputFormat::Yaml => {
             serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(input))
-                .map_err(|error| parse_issue(format, error))
+                .map_err(|error| parse_issue(format, error))?
+        }
+    };
+    let check = |tree: &serde_yaml::Value, allow_replay: bool| {
+        if wrapped {
+            tree.get("document").map_or(Ok(false), |body| {
+                check_scalars(body, &V1_SCHEMA, "$.document", allow_replay)
+            })
+        } else {
+            check_scalars(tree, &V1_SCHEMA, "$", allow_replay)
+        }
+    };
+    if check(&wire, true)? {
+        use serde::de::DeserializeSeed;
+        let pass = DecimalPass {
+            value: &mut wire,
+            rule: &V1_SCHEMA,
+            format,
+            wrapped,
+        };
+        match format {
+            SpecInputFormat::Json => pass
+                .deserialize(&mut serde_json::Deserializer::from_str(input))
+                .map_err(|e| ComposeError::Parse {
+                    format,
+                    message: e.to_string(),
+                })?,
+            SpecInputFormat::Yaml => pass
+                .deserialize(serde_yaml::Deserializer::from_str(input))
+                .map_err(|e| ComposeError::Parse {
+                    format,
+                    message: e.to_string(),
+                })?,
+        }
+        check(&wire, false)?;
+    }
+    serde_path_to_error::deserialize(wire).map_err(|error| parse_issue(format, error))
+}
+
+static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../schemas/document-spec-v1.schema.json"
+    ))
+    .expect("embedded DocumentSpec v1 schema")
+});
+
+fn resolve_rule(rule: &serde_json::Value) -> &serde_json::Value {
+    match rule["$ref"].as_str() {
+        Some(reference) => {
+            &V1_SCHEMA["$defs"][reference
+                .strip_prefix("#/$defs/")
+                .expect("local v1 definition")]
+        }
+        None => rule,
+    }
+}
+
+/// A decimal is integral iff shifting its point by the exponent leaves
+/// only zero digits to the right. No floating conversion or exponent-sized
+/// allocation. v1 values that fit any integer field also fit i64.
+fn decimal_integer(token: &str) -> Option<i64> {
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    let unsigned = mantissa.trim_start_matches(['+', '-']);
+    let (whole, frac) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let digits = format!("{whole}{frac}");
+    if !digits.bytes().all(|d| d.is_ascii_digit()) || digits.is_empty() {
+        return None;
+    }
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some(0);
+    }
+    let trimmed = significant.trim_end_matches('0');
+    let shift = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_sub(frac.len() as i64)?
+        .checked_add((significant.len() - trimmed.len()) as i64)?;
+    let scale = 10i64.checked_pow(u32::try_from(shift).ok()?)?;
+    let n = trimmed.parse::<i64>().ok()?.checked_mul(scale)?;
+    Some(if token.starts_with('-') { -n } else { n })
+}
+
+/// The first parse establishes scalar types, duplicate-key checks, and union
+/// discriminators, which may follow the numbers. Replay the same input to read
+/// floating tokens at integer fields verbatim.
+struct DecimalPass<'a> {
+    value: &'a mut serde_yaml::Value,
+    rule: &'a serde_json::Value,
+    format: SpecInputFormat,
+    wrapped: bool,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for DecimalPass<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        use serde_yaml::Value;
+        match self.value {
+            Value::Mapping(_) => d.deserialize_map(self),
+            Value::Sequence(_) => d.deserialize_seq(self),
+            Value::Number(n) if n.is_f64() && self.rule["type"] == "integer" => {
+                let integer = match self.format {
+                    SpecInputFormat::Json => {
+                        decimal_integer(<&serde_json::value::RawValue>::deserialize(d)?.get())
+                    }
+                    SpecInputFormat::Yaml => decimal_integer(&String::deserialize(d)?),
+                };
+                if let Some(i) = integer {
+                    *self.value = Value::from(i);
+                }
+                Ok(())
+            }
+            _ => serde::de::IgnoredAny::deserialize(d).map(|_| ()),
         }
     }
+}
+
+impl<'de> serde::de::Visitor<'de> for DecimalPass<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the original document structure")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let rule = object_rule(self.rule, self.value.as_mapping().expect("map visitor"));
+        while let Some(key) = map.next_key::<String>()? {
+            if self.wrapped && key != "document" {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
+            }
+            let child = self
+                .value
+                .get_mut(key.as_str())
+                .ok_or_else(|| serde::de::Error::custom("unexpected document key"))?;
+            let sub = if self.wrapped {
+                &V1_SCHEMA
+            } else {
+                field_rule(rule, &key)
+            };
+            map.next_value_seed(DecimalPass {
+                value: child,
+                rule: sub,
+                format: self.format,
+                wrapped: false,
+            })?;
+        }
+        Ok(())
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let rule = resolve_rule(&self.rule["items"]);
+        for child in self.value.as_sequence_mut().expect("sequence visitor") {
+            seq.next_element_seed(DecimalPass {
+                value: child,
+                rule,
+                format: self.format,
+                wrapped: false,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn field_rule<'a>(rule: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    resolve_rule(
+        rule["properties"]
+            .get(name)
+            .unwrap_or(&rule["additionalProperties"]),
+    )
+}
+
+fn object_rule<'a>(
+    rule: &'a serde_json::Value,
+    value: &serde_yaml::Mapping,
+) -> &'a serde_json::Value {
+    let Some(branches) = rule["oneOf"].as_array() else {
+        return rule;
+    };
+    let tag = value.get("type").and_then(serde_yaml::Value::as_str);
+    branches
+        .iter()
+        .map(resolve_rule)
+        .find(|branch| branch["properties"]["type"]["const"].as_str() == tag)
+        .unwrap_or(rule)
+}
+
+/// Walk only the type rules that serde cannot enforce. Blocks and runs use
+/// tagged oneOf branches. Other constraints still belong to the typed compiler.
+/// Return true at the first floating integer field to request exact token replay.
+fn check_scalars(
+    value: &serde_yaml::Value,
+    rule: &serde_json::Value,
+    path: &str,
+    allow_replay: bool,
+) -> Result<bool, ComposeError> {
+    use serde_yaml::Value;
+    let invalid = |message: &str| ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: "invalid_value".into(),
+            path: path.into(),
+            message: message.into(),
+            measured_tenths_mm: None,
+        }],
+    };
+    let rule = resolve_rule(rule);
+    match value {
+        Value::Tagged(tag) => return check_scalars(&tag.value, rule, path, allow_replay),
+        Value::Null
+            if !rule["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|ty| ty == "null")) =>
+        {
+            return Err(invalid(
+                "null is not allowed here. Please omit the field if optional or provide a value of its declared type.",
+            ));
+        }
+        Value::Number(n) if rule["type"] == "integer" => {
+            if allow_replay && n.is_f64() {
+                return Ok(true);
+            }
+            if !n.as_i64().is_some_and(|i| {
+                i >= rule["minimum"].as_i64().expect("v1 minimum")
+                    && i <= rule["maximum"].as_i64().expect("v1 maximum")
+            }) {
+                return Err(invalid(
+                    "Expected an integer. Use a whole number within the declared range.",
+                ));
+            }
+        }
+        Value::Sequence(items) => {
+            for (i, item) in items.iter().enumerate() {
+                if check_scalars(item, &rule["items"], &format!("{path}[{i}]"), allow_replay)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Value::Mapping(fields) => {
+            let rule = object_rule(rule, fields);
+            for (key, child) in fields {
+                if let Some(name) = key.as_str() {
+                    let sub = field_rule(rule, name);
+                    if check_scalars(child, sub, &format!("{path}.{name}"), allow_replay)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 /// Tagged blocks buffer their fields before the run visitor sees them. Keep

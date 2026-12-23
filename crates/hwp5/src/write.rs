@@ -4682,6 +4682,26 @@ fn is_modeled_tab_slot(raw: &RawEntry) -> bool {
             if child.tag == u16::MAX && child.data.is_empty() && child.children.is_empty())
 }
 
+/// Whether the document configures no tab definition, so the writer adds the three legacy
+/// defaults (rule A10).
+fn writes_default_tab_defs(h: &hwp_model::DocHeader) -> bool {
+    h.tab_defs.is_empty()
+        && (h.tab_stops.is_empty()
+            || matches!(h.tab_stops.as_slice(), [def] if def.attr == 0 && def.items.is_empty()))
+}
+
+/// The tab definition id a paragraph property is written with. Hangul reads a reference to an id
+/// the file does not define as an empty definition (#906). The legacy defaults at ids 1 and 2 turn
+/// on automatic tabs, so an undefined reference to them is written as id 0, which is empty. Every
+/// other undefined id already gets an empty definition of its own in [`tab_defs_for_write`].
+pub fn tab_def_id_for_write(h: &hwp_model::DocHeader, id: u16) -> u16 {
+    if matches!(id, 1 | 2) && writes_default_tab_defs(h) {
+        0
+    } else {
+        id
+    }
+}
+
 /// A native record owns its id, including empty payloads, reserved bytes, odd positions and children.
 /// A mixed merge can leave empty slots before the next native record. Encode those
 /// slots and any modeled suffix, keeping paragraph references and ID_MAPPINGS aligned.
@@ -4693,9 +4713,7 @@ pub fn tab_defs_for_write(h: &hwp_model::DocHeader) -> Result<Vec<RawEntry>> {
         .max()
         .unwrap_or(0);
     // Preserve the three legacy defaults for documents without configured stops (rule A10).
-    let defaults = h.tab_defs.is_empty()
-        && (h.tab_stops.is_empty()
-            || matches!(h.tab_stops.as_slice(), [def] if def.attr == 0 && def.items.is_empty()));
+    let defaults = writes_default_tab_defs(h);
     let count = referenced
         .max(h.tab_defs.len())
         .max(h.tab_stops.len())
@@ -4888,7 +4906,15 @@ fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Result<Vec<Recor
         });
     }
     for ps in &h.para_shapes {
-        children.push(emit_para_shape(ps));
+        let tab_def_id = tab_def_id_for_write(h, ps.tab_def_id);
+        if tab_def_id == ps.tab_def_id {
+            children.push(emit_para_shape(ps));
+        } else {
+            children.push(emit_para_shape(&ParaShape {
+                tab_def_id,
+                ..ps.clone()
+            }));
+        }
     }
     for st in &h.styles {
         children.push(emit_style(st));
