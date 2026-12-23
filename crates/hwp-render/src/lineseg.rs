@@ -1340,7 +1340,7 @@ fn fill_list(
 /// margins, the affect bit, a caption, text or a second object leave the text-only line, since no
 /// sample covers them (#410). The caller adds paragraph spacing after this adjustment
 /// (#933), including the 300 HU of space-after in all four picture probes.
-fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
+pub(crate) fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
     let [seg] = segs else {
         return;
     };
@@ -1988,7 +1988,7 @@ fn compute_linesegs_from_items(
     // and is not included here; a marker wider than the hanging indent can lengthen the first line.
     let ps = doc.header.para_shapes.get(para.para_shape.0 as usize);
     let first_indent_hu = ps.map_or(0, |p| p.indent.max(0) / 2);
-    let rest_indent_hu = ps.map_or(0, |p| (-p.indent).max(0) / 2);
+    let rest_indent_hu = ps.map_or(0, |p| -(p.indent / 2).min(0));
     let line_limit_pt = |committed: usize| {
         let indent = if committed == 0 {
             first_indent_hu

@@ -108,7 +108,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   merged cells overlap in rows, the renderer no longer makes the table taller than they need.
 - Generated HWP line caches now include the space after a table-cell paragraph
   before placing the next one, including after an inline picture. The renderer
-  uses the same spacing for uncached cell text (#933).
+  uses the same spacing and picture height for uncached cells (#933).
+- Converting a partly cached header or footer with the most negative hanging
+  indent no longer overflows when recomputing a saved line (#933).
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;

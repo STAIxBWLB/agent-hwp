@@ -8748,7 +8748,7 @@ fn layout_box_para_iter<'a>(
             BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
-        let synthesized;
+        let mut synthesized;
         let was_uncached = para.line_segs.is_empty();
         // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
         // geometry is outside the measured body/cell cases.
@@ -8772,6 +8772,9 @@ fn layout_box_para_iter<'a>(
                 &mut v,
                 warnings,
             );
+            // Keep the cursor from the same lines we draw, including B24 picture growth.
+            crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            uncached_next_v = v;
             synthesized.as_slice()
         } else {
             para.line_segs.as_slice()
@@ -9199,11 +9202,6 @@ fn layout_box_para_iter<'a>(
         if synthesize_uncached && was_uncached && projected_lines.is_none() {
             // Match fill_list for synthesized cell lines (#933). Generic wrapping
             // already includes spacing. Saved and projected positions stand alone.
-            if let Some(last) = line_segs.last() {
-                uncached_next_v = last
-                    .v_pos
-                    .saturating_add(crate::lineseg::paragraph_metrics(doc, para).advance);
-            }
             if !line_segs.is_empty() || para.chars.is_empty() {
                 uncached_next_v =
                     uncached_next_v.saturating_add(crate::lineseg::cell_space_after(doc, para));
@@ -14899,7 +14897,7 @@ mod cell_render_cache_tests {
                 width - 2000
             );
         }
-        let native = crate::lineseg::compute_box_linesegs(
+        let unadjusted = crate::lineseg::compute_box_linesegs(
             &mut store,
             &doc,
             para,
@@ -14908,12 +14906,12 @@ mod cell_render_cache_tests {
             &mut warnings,
         );
         assert_eq!(
-            native[0].seg_width, width,
-            "native synthesis retains its prior full-width bytes"
+            unadjusted[0].seg_width, width,
+            "the render-only helper uses the supplied width"
         );
         assert_eq!(
-            native[0].col_start, 1000,
-            "native synthesis retains its prior col_start"
+            unadjusted[0].col_start, 1000,
+            "the render-only helper keeps the paragraph start"
         );
     }
 }
