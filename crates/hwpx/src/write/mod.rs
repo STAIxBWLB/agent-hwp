@@ -83,6 +83,10 @@ pub fn write_document_with_report_with_limits(
     opts: &HwpxWriteOptions,
     limits: &PackageLimits,
 ) -> Result<WriteReport> {
+    // Refuse a table row past the u16 cell-count limit before any output is created, so a
+    // document ahwp wrote always reads back (#901).
+    check_table_row_cell_counts(doc)?;
+
     let mut report = WriteReport::new();
 
     // 본문 먼저 직렬화 (BinData 수집 포함)
@@ -397,6 +401,82 @@ fn split_dir_stem_ext(name: &str) -> (String, String, String) {
         Some((stem, ext)) if !stem.is_empty() => (dir, stem.to_string(), format!(".{ext}")),
         _ => (dir, fname.to_string(), String::new()),
     }
+}
+
+/// Refuses a table whose row holds more than u16::MAX starting cells, recursively through
+/// nested tables, captions and object paragraph lists. The error names the owning body
+/// paragraph (구역 N 문단 M), as [`crate::write::covered_rows::CoveredRowFormula`] does.
+///
+/// Cells with `row >= table.rows` are skipped, matching the reader, which counts only rows
+/// inside the declared grid: a cell past the grid neither fills a `row_cell_counts` slot nor
+/// refuses a write, so a table the reader accepts always writes back (#901).
+///
+/// Both HWPX writers run this before publishing anything: `write_document_with_report_with_limits`
+/// and `patch::rewrite_document_staged`, so a document `ahwp` wrote always reads back.
+///
+/// The walk covers tables held in the model. A table that exists only inside a
+/// verbatim `hwpx_raw_xml` capture in hand-written JSON IR is never parsed by
+/// this check, so it is not counted; widening it would need a second XML
+/// parser for raw captures (#901).
+pub(crate) fn check_table_row_cell_counts(doc: &Document) -> Result<()> {
+    use hwp_model::{Control, Paragraph, Table};
+    fn check_table(table: &Table, location: &str) -> Result<()> {
+        let mut counts: std::collections::HashMap<u16, u64> = std::collections::HashMap::new();
+        for cell in &table.cells {
+            if cell.row >= table.rows {
+                continue;
+            }
+            let count = counts.entry(cell.row).or_default();
+            *count += 1;
+            if *count > u64::from(u16::MAX) {
+                return Err(crate::error::HwpxError::TableRowCellCountOverflow {
+                    row: cell.row,
+                    count: *count,
+                    location: location.to_string(),
+                });
+            }
+        }
+        if let Some(caption) = &table.caption {
+            check_paragraphs(&caption.paragraphs, location)?;
+        }
+        for cell in &table.cells {
+            check_paragraphs(&cell.paragraphs, location)?;
+        }
+        Ok(())
+    }
+    fn check_paragraphs(paragraphs: &[Paragraph], location: &str) -> Result<()> {
+        for paragraph in paragraphs {
+            for control in &paragraph.controls {
+                match control {
+                    Control::Table(table) => check_table(table, location)?,
+                    Control::Picture(picture) => {
+                        if let Some(caption) = &picture.caption {
+                            check_paragraphs(&caption.paragraphs, location)?;
+                        }
+                    }
+                    Control::Generic(generic) => {
+                        if let Some(caption) = &generic.caption {
+                            check_paragraphs(&caption.paragraphs, location)?;
+                        }
+                        for list in &generic.paragraph_lists {
+                            check_paragraphs(&list.paragraphs, location)?;
+                        }
+                    }
+                    Control::SectionDef(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+    for (section, paragraphs) in doc.sections.iter().enumerate() {
+        for (paragraph, body) in paragraphs.paragraphs.iter().enumerate() {
+            check_paragraphs(
+                std::slice::from_ref(body),
+                &format!(" (구역 {section} 문단 {paragraph}의 표)"),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// hwp5 출신 등 패키지 경로가 아닌 바이너리 이름을 OPC part 파일명으로 정제한다.

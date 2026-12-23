@@ -100,7 +100,23 @@ fn read_document_impl(
                 hwpx_section_xmlns.push(decl);
             }
         }
-        let (section, sec_warnings) = section::parse_section(&xml)?;
+        // A table-row overflow raised at any nesting depth gets the entry that
+        // holds it here, once, instead of threading the name through every
+        // nested paragraph reader (#901).
+        let (section, sec_warnings) = match section::parse_section(&xml) {
+            Err(crate::error::HwpxError::TableRowCellCountOverflow {
+                row,
+                count,
+                location,
+            }) if location.is_empty() => {
+                return Err(crate::error::HwpxError::TableRowCellCountOverflow {
+                    row,
+                    count,
+                    location: format!(" ({entry})"),
+                });
+            }
+            other => other?,
+        };
         warnings.extend(sec_warnings.into_iter().map(|w| format!("[{entry}] {w}")));
         sections.push(section);
     }
