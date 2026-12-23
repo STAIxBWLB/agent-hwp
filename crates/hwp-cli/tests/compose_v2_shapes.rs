@@ -1061,12 +1061,12 @@ fn the_report_schema_accepts_the_picture_of_the_largest_box() {
 }
 
 /// The rasterizer draws no outline of over a million dashes, so such a picture is refused and
-/// not written blank.
+/// not written blank. The limit holds for the whole picture: a group cannot multiply the work.
 #[test]
 fn an_outline_the_picture_cannot_show_is_refused() {
     let dir = workspace("dashes");
-    let zigzag = |style: &str| {
-        let points = (0..1000).map(|i| {
+    let zigzag = |style: &str, count: i32| {
+        let points = (0..count).map(|i| {
             let step = f64::from(i) / 100.0;
             if i % 2 == 0 {
                 [0.0, step]
@@ -1082,8 +1082,19 @@ fn an_outline_the_picture_cannot_show_is_refused() {
         visual["policy"] = json!({"hwp": "prefer_native"});
         spec
     };
-    report(compose(&dir, &zigzag("solid"), "solid.hwp", false));
-    refused(&dir, &zigzag("dot"), "dot.hwp", "too many dashes");
+    report(compose(&dir, &zigzag("solid", 1000), "solid.hwp", false));
+    refused(&dir, &zigzag("dot", 1000), "dot.hwp", "too many dashes");
+    let group = |children: usize| {
+        let mut spec = zigzag("dot", 150);
+        let mut shape = spec["visuals"][0]["content"].take();
+        shape.as_object_mut().unwrap().remove("type");
+        let child = json!({"x_mm": 0, "y_mm": 0, "width_mm": 500, "height_mm": 500,
+            "shape": shape});
+        spec["visuals"][0]["content"] = json!({"type": "group", "children": vec![child; children]});
+        spec
+    };
+    report(compose(&dir, &group(2), "few.hwp", false));
+    refused(&dir, &group(20), "many.hwp", "too many dashes");
 }
 
 /// The first page of `out.hwpx` at 254 dpi, ten pixels a millimetre.
@@ -1225,6 +1236,156 @@ fn a_label_taller_than_the_stored_range_is_reported() {
             "{target}: {warnings:?}"
         );
     }
+}
+
+/// One visual per label, each a rectangle without padding. `height` is in HWPUNIT.
+fn boxed_labels(dir: &Path, labels: impl IntoIterator<Item = (Value, f64, i32)>) -> Value {
+    let mut spec = in_fixture_font(dir, json!([]));
+    let blank = spec["visuals"][0].take();
+    let visuals = labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, (blocks, width_mm, height))| {
+            let mut visual = blank.clone();
+            visual["id"] = json!(format!("v{i}"));
+            visual["width_mm"] = json!(width_mm);
+            visual["height_mm"] = json!(f64::from(height) * 25.4 / 7200.0);
+            visual["content"] = json!({"type": "shape", "kind": "rect", "fill": "#FFFFFF",
+                "text": {"blocks": blocks, "padding_mm": 0, "vertical_align": "top"}});
+            visual
+        });
+    spec["visuals"] = visuals.collect();
+    let style = |size: i32, more: Value| {
+        let mut style = json!({"font_family": FAMILY, "font_size_pt": size,
+            "line_height_percent": 160, "spacing_before_pt": 0, "spacing_after_pt": 0});
+        style
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        style
+    };
+    spec["document"]["styles"] = json!({
+        "Label": style(10, json!({})),
+        "Small": style(10, json!({})),
+        "Mid": style(20, json!({})),
+        "Big": style(48, json!({})),
+        "Tight": style(10, json!({"line_height_percent": 100})),
+        "Before": style(10, json!({"spacing_before_pt": 24})),
+        "After": style(10, json!({"spacing_after_pt": 12})),
+        "Both": style(10, json!({"spacing_before_pt": 6, "spacing_after_pt": 9})),
+        "Margins": style(10, json!({"margin_left_mm": 5, "margin_right_mm": 10})),
+    });
+    spec
+}
+
+/// Which visuals the fit check reports.
+fn reported(dir: &Path, spec: &Value, target: &str) -> Vec<bool> {
+    let warnings = compile(dir, spec.clone(), target).report.warnings;
+    assert!(
+        !warnings.iter().any(|w| w.contains("unchecked")),
+        "{warnings:?}"
+    );
+    (0..spec["visuals"].as_array().unwrap().len())
+        .map(|i| {
+            let start = format!("shape_text_fit: $.visuals[{i}].content ");
+            warnings.iter().any(|w| w.starts_with(&start))
+        })
+        .collect()
+}
+
+/// Each label ends where Hangul 12.30 saved the end of its last line, in HWPUNIT, for the same
+/// text sizes, breaks and paragraph spacing in a text box without padding (#879). A box that high
+/// is clean and a slightly lower one is reported.
+#[test]
+fn the_fit_check_ends_a_label_where_hangul_does() {
+    let dir = workspace("measured");
+    let run = |style: &str, text: &str| json!({"type": "text", "text": text, "style": style});
+    let (small, mid, big) = (run("Small", "A"), run("Mid", "A"), run("Big", "A"));
+    let br = json!({"type": "line_break"});
+    let para =
+        |style: &str, runs: &[&Value]| json!({"type": "paragraph", "style": style, "runs": runs});
+    let cases = [
+        (json!([para("Small", &[&small, &big])]), 4800),
+        (json!([para("Small", &[&big, &small])]), 4800),
+        (json!([para("Tight", &[&small, &big])]), 4800),
+        (json!([para("Small", &[&small, &run("Big", "  ")])]), 4800),
+        (json!([para("Big", &[&small])]), 1000),
+        (json!([para("Before", &[&small])]), 3400),
+        (json!([para("After", &[&small])]), 1000),
+        (
+            json!([
+                para("After", &[&small]),
+                para("Before", &[&small]),
+                para("Both", &[&small]),
+                para("Both", &[&small]),
+            ]),
+            // The last line at 10800 less the 300 the measured second paragraph had below it.
+            11500,
+        ),
+        (json!([para("Small", &[&small, &mid, &br, &small])]), 4200),
+        (
+            json!([para("Small", &[&small, &br, &big, &br, &small])]),
+            10280,
+        ),
+        (json!([para("Mid", &[&br, &br, &small])]), 7400),
+        (json!([para("Big", &[&small, &br])]), 2600),
+    ];
+    let spec = |change: i32| {
+        let labels = cases.iter().map(|(b, end)| (b.clone(), 60.0, end + change));
+        boxed_labels(&dir, labels)
+    };
+    for target in ["out.hwpx", "out.hwp"] {
+        assert_eq!(reported(&dir, &spec(2), target), [false; 12], "{target}");
+        assert_eq!(reported(&dir, &spec(-4), target), [true; 12], "{target}");
+    }
+}
+
+/// Paragraph margins narrow the lines of a label, so it takes as many as in a box that much
+/// narrower.
+#[test]
+fn paragraph_margins_narrow_a_label() {
+    let dir = workspace("margins");
+    let lines = |style: &str, width: f64| {
+        let text = "A".repeat(60);
+        let blocks = json!([{"type": "paragraph", "style": style,
+            "runs": [{"type": "text", "text": text}]}]);
+        let boxes = (0..40).map(|n| (blocks.clone(), width, n * 1600 + 1002));
+        let reported = reported(&dir, &boxed_labels(&dir, boxes), "out.hwpx");
+        reported.iter().filter(|short| **short).count() + 1
+    };
+    let (margins, narrow, wide) = (
+        lines("Margins", 60.0),
+        lines("Small", 45.0),
+        lines("Small", 60.0),
+    );
+    assert_eq!(margins, narrow);
+    assert!(narrow > wide, "{narrow} {wide}");
+}
+
+/// The picture shows a larger second run whole, where the same run alone is drawn.
+#[test]
+fn a_larger_later_run_is_drawn_whole() {
+    let dir = workspace("mixed");
+    let ink = |texts: &[&str]| {
+        let runs: Vec<_> = texts
+            .iter()
+            .map(|style| {
+                json!({"type": "text", "text": "A", "style": style,
+                    "color": if *style == "Big" { "#FF0000" } else { "#0000FF" }})
+            })
+            .collect();
+        let blocks = json!([{"type": "paragraph", "style": "Small", "runs": runs}]);
+        let compiled = compile(&dir, boxed_labels(&dir, [(blocks, 60.0, 4802)]), "out.hwp");
+        let picture = &compiled.document.bin_streams[0].data;
+        let image = image::load_from_memory(picture).unwrap().to_rgba8();
+        paint_box(&image, [255, 0, 0])
+    };
+    let (alone, mixed) = (ink(&["Big"]), ink(&["Small", "Big"]));
+    assert_eq!(
+        (alone.1, alone.3),
+        (mixed.1, mixed.3),
+        "{alone:?} {mixed:?}"
+    );
 }
 
 /// The line after a manual break is drawn where the fit check measured it: one line further

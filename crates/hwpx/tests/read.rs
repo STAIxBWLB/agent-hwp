@@ -420,8 +420,8 @@ fn scaled_group_children_are_read_in_group_coordinates() {
     assert_eq!(container.description.as_deref(), Some("group"));
 }
 
-/// A matrix entry is an unbounded decimal. One that leaves the HWPUNIT range is reported and not
-/// applied, and offsets that add up past the range stop at its end (#879).
+/// A matrix entry is an unbounded decimal. One that is no finite number or leaves the HWPUNIT range
+/// is reported and its transform not applied, and offsets that add up past the range stop at its end (#879).
 #[test]
 fn group_transforms_out_of_range_are_not_applied() {
     let rect = |e3: &str, scale: &str, offset: &str| {
@@ -435,12 +435,15 @@ fn group_transforms_out_of_range_are_not_applied() {
 <hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">
   <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">
     <hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="0" horzOffset="0"/>
-      {}{}<hp:container id="5">{far}{}</hp:container>
+      {}{}{}{}{}<hp:container id="5">{far}{}</hp:container>
     </hp:container>
   </hp:run></hp:p>
 </hs:sec>"##,
         rect("1e12", "1", ""),
         rect("7", "1e9", ""),
+        rect("7", "1e400", ""),
+        rect("1e400", "2", ""),
+        rect("7", "x", ""),
         rect("7", "1", far),
     );
     let (section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
@@ -448,7 +451,7 @@ fn group_transforms_out_of_range_are_not_applied() {
         .iter()
         .filter(|w| w.contains("transform is out of range"))
         .count();
-    assert_eq!(reported, 2, "{warnings:?}");
+    assert_eq!(reported, 5, "{warnings:?}");
     let Some(Control::Generic(group)) = section.paragraphs[0].controls.first() else {
         panic!("group control");
     };
@@ -460,6 +463,9 @@ fn group_transforms_out_of_range_are_not_applied() {
     assert_eq!(
         boxes,
         [
+            (0, 0, 2000, 1000),
+            (0, 0, 2000, 1000),
+            (0, 0, 2000, 1000),
             (0, 0, 2000, 1000),
             (0, 0, 2000, 1000),
             (i32::MAX, i32::MAX, 2000, 1000)
