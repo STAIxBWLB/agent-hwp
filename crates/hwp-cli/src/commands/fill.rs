@@ -238,7 +238,13 @@ pub fn execute_forms(
     }
     let original = load_document(input)?;
     // #877: once, on the loaded source, before any value is resolved (the output is .hwpx).
-    crate::commands::output::refuse_covered_row_document(&original, true, None)?;
+    crate::commands::output::refuse_covered_row_document(
+        &original,
+        true,
+        input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
+        None,
+    )?;
     let mut doc = original.clone();
     let fill = hwp_convert::fill_form_fields(&mut doc, values)
         .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
@@ -293,7 +299,11 @@ pub fn execute_values(
 
     // #877: once, before any value is resolved. The placeholder patch always writes an HWPX
     // package, whatever the output name (an extensionless `-o review` included).
-    crate::commands::output::refuse_covered_row_path(input, true)?;
+    crate::commands::output::refuse_covered_row_path(
+        input,
+        true,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
+    )?;
     hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
     let mut report_warnings = Vec::new();
     // #904: the patch reads a private snapshot, and the guard checks that same snapshot, so the
@@ -303,12 +313,17 @@ pub fn execute_values(
     // strict check).
     let snapshot_input = symlink_target_for_distinct_output(input, output);
     let (_, counts) = crate::commands::output::write_with_private_input_snapshot(
+        crate::commands::output::Emitted::Hwpx,
         output,
         &snapshot_input,
         hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
         crate::commands::output::SnapshotOutputMode::Publish,
         |snapshot, staged, _| {
-            crate::commands::output::refuse_covered_row_path(snapshot, true)?;
+            crate::commands::output::refuse_covered_row_path(
+                snapshot,
+                true,
+                crate::commands::covered_row_repair::RepairOperation::Rerun,
+            )?;
             hwpx::patch::fill_placeholders(snapshot, staged, values)
                 .map_err(|e| anyhow::anyhow!("fill 실패: {e}"))
         },
@@ -450,6 +465,7 @@ fn publish_unchanged(
         return Ok(written);
     }
     crate::commands::output::write_with_private_input_snapshot(
+        crate::commands::output::Emitted::hwpx_if(same_format == "hwpx"),
         output,
         input,
         hwp_cli::certification::MAX_INPUT_BYTES,
@@ -509,6 +525,8 @@ fn fill_tables_ir(
     crate::commands::output::refuse_covered_row_document(
         &doc,
         crate::commands::output::is_hwpx_destination(output),
+        input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
         None,
     )?;
     let original = doc.clone();
@@ -679,13 +697,18 @@ fn fill_parts_ir(
     };
 
     let (_, mut report) = crate::commands::output::write_with_private_input_snapshot(
+        crate::commands::output::Emitted::hwpx_if(target == FileFormat::Hwpx),
         output,
         input,
         snapshot_limit,
         crate::commands::output::SnapshotOutputMode::Publish,
         |snapshot, staged, _| {
             // #904: on the bounded snapshot, after its size limit, before any conversion.
-            crate::commands::output::refuse_covered_row_path(snapshot, target == FileFormat::Hwpx)?;
+            crate::commands::output::refuse_covered_row_path(
+                snapshot,
+                target == FileFormat::Hwpx,
+                crate::commands::covered_row_repair::RepairOperation::Rerun,
+            )?;
             // Nested native transactions use Win32 filesystem calls. Canonicalizing the
             // existing private directory gives them extended-length paths on Windows.
             let workspace = std::fs::canonicalize(
@@ -756,6 +779,8 @@ fn fill_parts_same_format(
     crate::commands::output::refuse_covered_row_document(
         &doc,
         crate::commands::output::is_hwpx_destination(output),
+        input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
         None,
     )?;
     let original = doc.clone();
@@ -1163,6 +1188,7 @@ fn write_ir_fill(
             .is_some_and(|extension| extension.eq_ignore_ascii_case("hwp"));
     if hwp_source_and_output {
         let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+            crate::commands::output::Emitted::Other,
             output,
             input,
             hwp_cli::certification::MAX_INPUT_BYTES,
@@ -1173,6 +1199,9 @@ fn write_ir_fill(
         Ok(report)
     } else {
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(
+                crate::commands::output::is_hwpx_destination(output),
+            ),
             output,
             Some(input),
             |staged| write_staged(input, staged),

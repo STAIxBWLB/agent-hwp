@@ -3,6 +3,9 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use crate::commands::covered_row_repair::{
+    Language, RepairFacts, RepairOperation, covered_row_repair,
+};
 use anyhow::Context as _;
 use hwp_cli::cli::SpecFormatArg;
 use hwp_cli::document_spec::SpecInputFormat;
@@ -188,6 +191,7 @@ fn execute_expanded(
                 SnapshotOutputMode::Publish
             };
             let (hash, _) = crate::commands::output::write_with_private_input_snapshot(
+                crate::commands::output::Emitted::Hwpx,
                 output,
                 path,
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
@@ -229,6 +233,9 @@ fn execute_expanded(
                 SnapshotOutputMode::Publish
             };
             let (hash, mut report) = crate::commands::output::write_with_private_input_snapshot(
+                crate::commands::output::Emitted::hwpx_if(
+                    crate::commands::output::is_hwpx_destination(output),
+                ),
                 output,
                 path,
                 hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
@@ -378,7 +385,9 @@ fn validate_reference_counts(
 fn strict_reference_gate(input: &Path, output: &Path) -> anyhow::Result<()> {
     let read = hwpx::read_document(input).context("reference read failed")?;
     reject_read_warnings("template reference read", &read.warnings)?;
+    // A discarded proof: the reference itself went through `refuse_covered_row_reference`.
     crate::commands::output::validate_without_publish(
+        crate::commands::output::Emitted::Other,
         output,
         Some(input),
         |staged| {
@@ -443,16 +452,12 @@ fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Resu
     let Some(tables) = crate::commands::output::covered_row_document_locations(&doc) else {
         return Ok(());
     };
-    // `convert` refuses a document whose covered-row table holds a formula field (#877).
-    let repair = if hwpx::check_covered_row_formulas(&doc).is_err() {
-        "Convert refuses it because such a table holds a formula field: make an .hwp copy with \
-         `ahwp convert <reference> -o copy.hwp` (Hancom opens the .hwp form), fix the merge and check \
-         the cells the formula names in Hancom, save it, convert it back to .hwpx and point the \
-         template at that file"
-    } else {
-        "Repair it with `ahwp convert <reference> -o repaired.hwpx` and point the template at \
-         repaired.hwpx"
-    };
+    let repair = covered_row_repair(&RepairFacts::new(
+        &doc,
+        reference,
+        RepairOperation::TemplateReference,
+    ))
+    .render(Language::English);
     // Bounded: the first table and a count, so the envelope stays under its diagnostic budget.
     let first = tables
         .first()

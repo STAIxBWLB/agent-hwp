@@ -286,6 +286,8 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
     crate::commands::output::refuse_covered_row_document(
         &original,
         output_format == FileFormat::Hwpx,
+        request.input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
         None,
     )?;
     let mut doc = original.clone();
@@ -458,6 +460,7 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
 
     let result = match input_format {
         FileFormat::Hwp5 => crate::commands::output::write_with_private_input_snapshot(
+            crate::commands::output::Emitted::Other,
             request.output,
             request.input,
             hwp_cli::certification::MAX_INPUT_BYTES,
@@ -471,12 +474,14 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         )
         .map(|_| ()),
         FileFormat::Hwpx if request.dry_run => crate::commands::output::validate_without_publish(
+            crate::commands::output::Emitted::Hwpx,
             request.output,
             Some(request.input),
             |staged| write_staged(request.input, staged),
             verify_staged,
         ),
         FileFormat::Hwpx => crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Hwpx,
             request.output,
             Some(request.input),
             |staged| write_staged(request.input, staged),
@@ -1150,6 +1155,7 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
             &[("-o", request.output)],
         )?;
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             path,
             None,
             |staged| {

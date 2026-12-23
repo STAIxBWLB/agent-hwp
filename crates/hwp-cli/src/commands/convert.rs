@@ -336,8 +336,8 @@ fn refuse_covered_row_formula(
     target: ConvertFormat,
 ) -> anyhow::Result<()> {
     if matches!(target, ConvertFormat::Hwpx) {
-        hwpx::check_covered_row_formulas(document)
-            .map_err(|refusal| anyhow::anyhow!("{}: {refusal}", input.display()))?;
+        crate::commands::output::refuse_covered_row_formulas(document, input)
+            .with_context(|| input.display().to_string())?;
     }
     Ok(())
 }
@@ -753,7 +753,7 @@ fn execute_with_preloaded_document(
     let renumbered_tables = if matches!(target, ConvertFormat::Hwpx)
         && matches!(preservation_context, PreservationContext::Convert)
     {
-        hwpx::project_covered_rows(&mut doc)?
+        crate::commands::output::project_covered_rows(&mut doc, input)?
     } else {
         0
     };
@@ -992,6 +992,7 @@ fn execute_with_preloaded_document(
             }
         };
         let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+            crate::commands::output::Emitted::hwpx_if(matches!(target, ConvertFormat::Hwpx)),
             output,
             input,
             snapshot_limit,
@@ -1013,6 +1014,7 @@ fn execute_with_preloaded_document(
         report
     } else {
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(matches!(target, ConvertFormat::Hwpx)),
             output,
             Some(input),
             |staged| write_staged(input, staged),
@@ -1188,6 +1190,7 @@ pub(crate) fn write_loss_report(
 ) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(report)?;
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         path,
         None,
         |staged| {
@@ -2253,6 +2256,7 @@ mod tests {
         std::fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             &destination,
             None,
             |staged| {

@@ -1007,11 +1007,17 @@ included), before it resolves any address or writes any report, with the table l
 renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
 route when convert refuses the document for a formula field (#904). The check keys on the format
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
-refuses a gap the operation itself creates, keyed on the bytes written, and an unreadable staged
-package fails that check. One report is still written: `edit --report` and MCP `hwp_edit`'s
-`report` record the refusal as edit-report-v1, as for any refused edit. Operation notes: `split --pages` adds the Hancom re-save
+refuses a gap the operation itself creates, and an unreadable staged package fails that check. The
+caller hands that check the format its writer emitted (`output::Emitted`), never the destination
+suffix or the ZIP signature, so `convert --to docx -o out.hwpx` publishes. One report is still written: `edit --report` and MCP `hwp_edit`'s
+`report` record the refusal as edit-report-v1, as for any refused edit. The repair has one source, `commands/covered_row_repair.rs`: it takes the input kind,
+the protection, whether a formula field blocks convert, the operation and the caller (CLI or MCP),
+and returns ordered steps and notes that every refusal, `validate` and the `template` envelope
+render. The invariant is that the printed steps work on the input they were printed for;
+`tests/hwpx_covered_row_guard.rs` runs them. JSON IR input is repaired with `ahwp new --from`
+(MCP `hwp_new`), because `convert` does not read it. Operation notes: `split --pages` adds the Hancom re-save
 step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
-`--split-cell` points to a `.hwp` copy, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
+`--split-cell` splits a `.hwp` copy first and converts that, and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
 per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an
 in-place edit of a protected document gets its protection refusal first, and form bindings apply
 their 64 MiB input limit before the check. A byte copy is not a document writer: MCP

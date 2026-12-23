@@ -70,6 +70,7 @@ pub(super) fn execute(
     // Capture every destination baseline before any prepare/write work. Publication uses
     // those same snapshots and the existing atomic-set identity/rollback machinery.
     let (_, (preview, preservation)) = output::write_snapshot_output_set(
+        crate::commands::output::Emitted::hwpx_if(format == OutputFormat::Hwpx),
         input,
         &edit.ops_input.as_deref().into_iter().collect::<Vec<_>>(),
         64 * 1024 * 1024,
@@ -90,6 +91,8 @@ pub(super) fn execute(
             crate::commands::output::refuse_covered_row_document(
                 &original,
                 format == OutputFormat::Hwpx,
+                input,
+                crate::commands::covered_row_repair::RepairOperation::Rerun,
                 None,
             )?;
             let prepared = prepare_binding_plan(&original, hash, &request.plan, &request.values)

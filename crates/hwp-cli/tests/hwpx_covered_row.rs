@@ -351,8 +351,9 @@ fn assert_refused(args: &[&std::ffi::OsStr], out: &Path, what: &str) {
         "{what} must refuse a covered-row table: {stderr}"
     );
     assert!(
-        stderr.contains("ahwp convert") && stderr.contains("rowCnt"),
-        "{what}: the refusal names the table and the convert repair: {stderr}"
+        (stderr.contains("`ahwp convert ") || stderr.contains("`ahwp new --from "))
+            && stderr.contains("rowCnt"),
+        "{what}: the refusal names the table and the repair: {stderr}"
     );
     assert!(
         stderr.contains("입력의 표에"),
@@ -551,7 +552,7 @@ fn mcp_edit_and_redact_refuse_a_covered_row_input() {
         json!({"input":old,"output":out,"set_meta":[{"key":"title","value":"probe"}],"verify":true}),
     );
     assert_eq!(response["result"]["isError"], true, "hwp_edit: {response}");
-    assert!(response.to_string().contains("ahwp convert"), "{response}");
+    assert!(response.to_string().contains("`hwp_convert "), "{response}");
     assert!(!out.exists(), "hwp_edit publishes nothing");
     let out = dir.join("mcp-red.hwpx");
     let response = mcp_call(dir, "hwp_redact", json!({"input":old,"output":out}));
@@ -559,7 +560,7 @@ fn mcp_edit_and_redact_refuse_a_covered_row_input() {
         response["result"]["isError"], true,
         "hwp_redact: {response}"
     );
-    assert!(response.to_string().contains("ahwp convert"), "{response}");
+    assert!(response.to_string().contains("`hwp_convert "), "{response}");
     assert!(!out.exists(), "hwp_redact publishes nothing");
 }
 
@@ -903,7 +904,7 @@ fn template_refuses_a_covered_row_reference_in_its_envelope() {
         let text = response.to_string();
         assert_eq!(response["result"]["isError"], true, "{mode}: {response}");
         assert!(
-            text.contains("covered_row_table") && text.contains("ahwp convert"),
+            text.contains("covered_row_table") && text.contains("`hwp_convert "),
             "{mode}: {text}"
         );
         assert!(!out.exists());
@@ -1155,7 +1156,7 @@ fn split_cell_refusal_points_to_the_hwp_copy_that_works() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        !result.status.success() && stderr.contains(".hwp 사본에서 나누세요"),
+        !result.status.success() && stderr.contains("셀 나누기를 .hwp 사본에서 먼저"),
         "the split-cell refusal points to the .hwp copy: {stderr}"
     );
     // The repair removes the two-row merge, so the retry has nothing to split.
@@ -1220,7 +1221,7 @@ fn split_pages_refusal_gives_the_layout_step() {
     };
     let pages = run(&["--pages", "1"]);
     assert!(
-        pages.contains("입력의 표에") && pages.contains("한글에서 열어 저장한 뒤"),
+        pages.contains("입력의 표에") && pages.contains("한글에서 열어 저장하세요"),
         "split --pages gets the layout step: {pages}"
     );
     let sections = run(&[]);
@@ -1665,8 +1666,8 @@ fn encrypted_covered_row_input_names_the_password_route() {
         "the guard refuses: {stderr}"
     );
     assert!(
-        stderr.contains("--password-stdin") && stderr.contains("password 인자"),
-        "the repair names both password routes: {stderr}"
+        stderr.contains("repaired.hwpx --password-stdin`"),
+        "the repair command takes the password: {stderr}"
     );
     assert!(
         stderr.contains("평문"),
@@ -2003,7 +2004,7 @@ fn split_formula_refusal_names_the_repaired_document() {
         ("range", run(&["--from", "at:0.0"])),
     ] {
         assert!(
-            stderr.contains("-o repaired.hwpx") && stderr.contains("repaired.hwpx가 최종 문서"),
+            stderr.contains("`ahwp convert <사본>.hwp -o repaired.hwpx`"),
             "split {what} names how repaired.hwpx is made on the formula route: {stderr}"
         );
     }

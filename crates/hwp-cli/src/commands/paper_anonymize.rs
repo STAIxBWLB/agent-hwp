@@ -130,9 +130,11 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         crate::commands::output::refuse_covered_row_path(
             request.input,
             format == crate::format::FileFormat::Hwpx,
+            crate::commands::covered_row_repair::RepairOperation::Rerun,
         )?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(format == crate::format::FileFormat::Hwpx),
             output,
             None,
             |staged| {

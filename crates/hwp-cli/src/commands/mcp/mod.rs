@@ -294,7 +294,7 @@ fn call_tool_with_read_limits(
     limits: hwp5::read::DocumentReadLimits,
 ) -> Value {
     let result = hwp5::read::with_document_read_limits(limits, service_read_limit, || {
-        dispatch_tool(name, args, ctx)
+        crate::commands::covered_row_repair::as_mcp(|| dispatch_tool(name, args, ctx))
     });
     match result {
         Ok(content) => json!({"content": content, "isError": false}),
@@ -1155,8 +1155,10 @@ fn tool_put_file(args: &Value, ctx: &dyn FileAuthority) -> Result<Vec<Value>, St
     }
     // The shared output helper handles staging, fsync and readback verification as on other paths.
     // An upload is a byte copy, not a document writer: the covered-row guard stays off (#904).
-    crate::commands::output::write_byte_copy(
+    crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         &path,
+        None,
         |staged| {
             std::fs::write(staged, &bytes)?;
             Ok(())

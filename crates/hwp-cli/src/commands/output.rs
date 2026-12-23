@@ -12,6 +12,10 @@ use std::time::SystemTime;
 use anyhow::Context as _;
 use sha2::{Digest as _, Sha256};
 
+use super::covered_row_repair::{
+    Language, RepairFacts, RepairInput, RepairOperation, covered_row_repair, is_encrypted,
+};
+
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const ALIAS_PROBE_CONTEXT: &str = "output_alias_probe 실패: 출력 별칭 검사에 필요한 파일 상태를 읽지 못했습니다. 출력을 게시하지 않았습니다. 출력 디렉터리의 읽기·쓰기 권한과 디스크 여유 공간을 확인한 뒤 다시 실행하세요";
@@ -46,12 +50,13 @@ impl std::error::Error for PathOutputFailure {
 /// Direct paths to the same regular file (`file`, `./file`, absolute paths) are allowed, but
 /// symlink and hard-link aliases are refused because the directory entry to replace is ambiguous.
 pub(crate) fn write_validated<T>(
+    emitted: Emitted,
     destination: &Path,
     input: Option<&Path>,
     writer: impl FnOnce(&Path) -> anyhow::Result<T>,
     verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
 ) -> anyhow::Result<T> {
-    let mut staged = StagedOutput::new(destination, input)?;
+    let mut staged = StagedOutput::new(emitted, destination, input)?;
     let value = writer(staged.path())?;
     staged.sync_file().map_err(PathOutputFailure)?;
     verifier(staged.path(), &value)
@@ -65,37 +70,17 @@ pub(crate) fn write_validated<T>(
     Ok(value)
 }
 
-/// [`write_validated`] for a byte copy that is not a document writer (MCP `hwp_put_file` storing an
-/// upload). The covered-row output guard is off: a damaged `.hwpx` upload must stay reachable for
-/// `hwp_validate`, which reports it, and `hwp_convert`, which repairs it (#904).
-pub(crate) fn write_byte_copy<T>(
-    destination: &Path,
-    writer: impl FnOnce(&Path) -> anyhow::Result<T>,
-    verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
-) -> anyhow::Result<T> {
-    let mut staged = StagedOutput::new(destination, None)?;
-    staged.covered_rows_checked.set(true);
-    let value = writer(staged.path())?;
-    staged.sync_file().map_err(PathOutputFailure)?;
-    verifier(staged.path(), &value)
-        .with_context(|| format!("출력 검증 실패 (대상: {})", destination.display()))?;
-    staged.sync_file().map_err(PathOutputFailure)?;
-    if let Some(warning) = staged.publish().map_err(PathOutputFailure)? {
-        eprintln!("경고: {warning}");
-    }
-    Ok(value)
-}
-
 /// Run the same private sibling staging and verification path as
 /// [`write_validated`] but discard the verified stage instead of publishing it.
 /// Used by dry-run commands that must prove the real writer/package path.
 pub(crate) fn validate_without_publish<T>(
+    emitted: Emitted,
     destination: &Path,
     input: Option<&Path>,
     writer: impl FnOnce(&Path) -> anyhow::Result<T>,
     verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
 ) -> anyhow::Result<T> {
-    let staged = StagedOutput::new(destination, input)?;
+    let staged = StagedOutput::new(emitted, destination, input)?;
     let value = writer(staged.path())?;
     staged.sync_file().map_err(PathOutputFailure)?;
     verifier(staged.path(), &value)
@@ -116,6 +101,7 @@ pub(crate) enum SnapshotOutputMode {
 /// private output path; hash, validation, and publish therefore share one
 /// source snapshot and one command-start destination baseline.
 pub(crate) fn write_with_private_input_snapshot<T>(
+    emitted: Emitted,
     destination: &Path,
     input: &Path,
     max_bytes: u64,
@@ -123,7 +109,7 @@ pub(crate) fn write_with_private_input_snapshot<T>(
     writer: impl FnOnce(&Path, &Path, &str) -> anyhow::Result<T>,
     verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
 ) -> anyhow::Result<(String, T)> {
-    let mut staged = StagedOutput::new(destination, Some(input))?;
+    let mut staged = StagedOutput::new(emitted, destination, Some(input))?;
     let (snapshot_path, hash) =
         copy_input_snapshot(input, max_bytes, &staged.workspace).map_err(PathOutputFailure)?;
     let value = writer(&snapshot_path, staged.path(), &hash)?;
@@ -151,6 +137,7 @@ pub(crate) fn read_private_input_snapshot<T>(
     reader: impl FnOnce(&Path, &str) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let workspace = StagedOutput::create_workspace(
+        Emitted::Other,
         &std::env::temp_dir().join("ahwp-input"),
         DestinationSnapshot::Missing,
     )?;
@@ -159,9 +146,11 @@ pub(crate) fn read_private_input_snapshot<T>(
 }
 
 /// Snapshot-bound multi-file counterpart of the single-output transaction.
+/// `first` is the format of the first entry; the others are reports.
 /// The first entry supplies the native stage; false entries are verified but not published.
 /// Additional immutable inputs include reviewed operation files read before this transaction.
 pub(crate) fn write_snapshot_output_set<T>(
+    first: Emitted,
     input: &Path,
     additional_immutable_inputs: &[&Path],
     max_bytes: u64,
@@ -179,7 +168,11 @@ pub(crate) fn write_snapshot_output_set<T>(
     }
     let mut staged = destinations
         .iter()
-        .map(|(destination, _)| StagedOutput::new(destination, Some(input)))
+        .enumerate()
+        .map(|(index, (destination, _))| {
+            let emitted = if index == 0 { first } else { Emitted::Other };
+            StagedOutput::new(emitted, destination, Some(input))
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let (snapshot, hash) = copy_input_snapshot(input, max_bytes, &staged[0].workspace)?;
     let paths: Vec<_> = staged
@@ -507,7 +500,7 @@ pub(crate) fn write_validated_files(
     outputs: &[(PathBuf, Vec<u8>)],
     input: Option<&Path>,
 ) -> anyhow::Result<Option<String>> {
-    write_validated_files_avoiding(outputs, input, &[])
+    write_validated_files_avoiding(|_| Emitted::Other, outputs, input, &[])
 }
 
 /// A file a command published EARLIER, in a transaction of its own, that a later output set must
@@ -536,6 +529,7 @@ impl PublishedFile {
 /// A destination in this set that turns out to be one of `already_published` is refused before
 /// anything in the set replaces it, even when no name comparison could have told.
 pub(crate) fn write_validated_files_avoiding(
+    emitted: impl Fn(usize) -> Emitted,
     outputs: &[(PathBuf, Vec<u8>)],
     input: Option<&Path>,
     already_published: &[PublishedFile],
@@ -566,7 +560,8 @@ pub(crate) fn write_validated_files_avoiding(
 
     let mut staged = outputs
         .iter()
-        .map(|(destination, _)| StagedOutput::new(destination, input))
+        .enumerate()
+        .map(|(index, (destination, _))| StagedOutput::new(emitted(index), destination, input))
         .collect::<anyhow::Result<Vec<_>>>()?;
     for ((_, bytes), output) in outputs.iter().zip(&staged) {
         fs::write(output.path(), bytes).with_context(|| {
@@ -868,6 +863,7 @@ struct StagedOutput {
     staged: PathBuf,
     snapshot: DestinationSnapshot,
     preserve_workspace: bool,
+    emitted: Emitted,
     /// #877: set once the staged `.hwpx` passed [`refuse_covered_rows`].
     covered_rows_checked: std::cell::Cell<bool>,
 }
@@ -903,27 +899,6 @@ pub(crate) fn covered_row_document_locations(
     (!tables.is_empty()).then_some(tables)
 }
 
-/// The refusal for `doc`, or `None` when it holds no table the guard acts on. When `convert`
-/// refuses the document for a formula field in such a table (`hwpx::check_covered_row_formulas`),
-/// the repair named is the `.hwp` route instead of `convert`.
-fn covered_row_refusal(
-    doc: &hwp_model::Document,
-    source: Option<&str>,
-) -> Option<CoveredRowRefusal> {
-    let tables = covered_row_document_locations(doc)?;
-    let tables: Vec<String> = tables
-        .iter()
-        .map(|table| match source {
-            Some(source) => format!("{source}: {}", table.korean()),
-            None => table.korean(),
-        })
-        .collect();
-    let formula = hwpx::check_covered_row_formulas(doc).is_err();
-    Some(CoveredRowRefusal(covered_row_input_message(
-        &tables, formula,
-    )))
-}
-
 /// #877 preflight: refuses, before the command resolves any address, writes any report or ledger
 /// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
 /// `ahwp convert` repairs. `source` names the input when a command has several (merge).
@@ -932,22 +907,89 @@ fn covered_row_refusal(
 pub(crate) fn refuse_covered_row_document(
     doc: &hwp_model::Document,
     writes_hwpx: bool,
+    input: &Path,
+    operation: RepairOperation,
     source: Option<&str>,
 ) -> anyhow::Result<()> {
     if !writes_hwpx {
         return Ok(());
     }
-    covered_row_refusal(doc, source).map_or(Ok(()), |refusal| Err(refusal.into()))
+    let Some(tables) = covered_row_document_locations(doc) else {
+        return Ok(());
+    };
+    let tables: Vec<String> = tables
+        .iter()
+        .map(|table| match source {
+            Some(source) => format!("{source}: {}", table.korean()),
+            None => table.korean(),
+        })
+        .collect();
+    let repair = covered_row_repair(&RepairFacts::new(doc, input, operation));
+    Err(CoveredRowRefusal(format!(
+        "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
+        tables.join("; "),
+        repair.render(Language::Korean)
+    ))
+    .into())
 }
 
 /// [`refuse_covered_row_document`] for a command that has not loaded its input yet.
-pub(crate) fn refuse_covered_row_path(input: &Path, writes_hwpx: bool) -> anyhow::Result<()> {
+pub(crate) fn refuse_covered_row_path(
+    input: &Path,
+    writes_hwpx: bool,
+    operation: RepairOperation,
+) -> anyhow::Result<()> {
     if !writes_hwpx {
         return Ok(());
     }
-    read_guard_input(input)
-        .and_then(|doc| covered_row_refusal(&doc, None))
-        .map_or(Ok(()), |refusal| Err(refusal.into()))
+    read_guard_input(input).map_or(Ok(()), |doc| {
+        refuse_covered_row_document(&doc, true, input, operation, None)
+    })
+}
+
+/// The refusal of a table `convert` and `new` cannot renumber for its formula field, with the
+/// repair.
+fn covered_row_formula_refusal(
+    cause: hwpx::CoveredRowFormula,
+    input: RepairInput,
+    protected: bool,
+) -> anyhow::Error {
+    let repair = covered_row_repair(&RepairFacts {
+        input,
+        protected,
+        formula: true,
+        operation: RepairOperation::Create,
+        caller: super::covered_row_repair::caller(),
+    });
+    anyhow::anyhow!("{cause}\n{}", repair.render(Language::Korean))
+}
+
+/// [`hwpx::check_covered_row_formulas`] with the repair for the document at `input`.
+pub(crate) fn refuse_covered_row_formulas(
+    doc: &hwp_model::Document,
+    input: &Path,
+) -> anyhow::Result<()> {
+    hwpx::check_covered_row_formulas(doc).map_err(|cause| {
+        covered_row_formula_refusal(cause, RepairInput::of(input), is_encrypted(input))
+    })
+}
+
+/// [`hwpx::project_covered_rows`] for the document at `input` (`convert`).
+pub(crate) fn project_covered_rows(
+    doc: &mut hwp_model::Document,
+    input: &Path,
+) -> anyhow::Result<usize> {
+    refuse_covered_row_formulas(doc, input)?;
+    Ok(hwpx::project_covered_rows(doc)?)
+}
+
+/// [`hwpx::project_covered_rows`] for a document built from text (`new`, `paper build`).
+pub(crate) fn project_covered_rows_from(
+    doc: &mut hwp_model::Document,
+    input: RepairInput,
+) -> anyhow::Result<usize> {
+    hwpx::project_covered_rows(doc)
+        .map_err(|cause| covered_row_formula_refusal(cause, input, false))
 }
 
 /// #877: a covered-row refusal. Its text holds only table locations and the repair, never document
@@ -963,72 +1005,31 @@ impl std::fmt::Display for CoveredRowRefusal {
 
 impl std::error::Error for CoveredRowRefusal {}
 
-/// Appends an operation-specific retry note to a [`CoveredRowRefusal`]; other errors pass as is.
-pub(crate) fn with_covered_row_hint(error: anyhow::Error, hint: &str) -> anyhow::Error {
-    match error.downcast::<CoveredRowRefusal>() {
-        Ok(refusal) => CoveredRowRefusal(format!("{} {hint}", refusal.0)).into(),
-        Err(error) => error,
-    }
+/// The format of a staged file, as the caller's writer emitted it. The covered-row output guard
+/// keys on this, never on the destination suffix or the staged bytes: `convert --to docx -o
+/// out.hwpx` writes a ZIP that is not an HWPX package (#904).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Emitted {
+    Hwpx,
+    /// Any other format, and a byte copy no document writer made (MCP `hwp_put_file`): a damaged
+    /// `.hwpx` upload must stay reachable for `hwp_validate` and `hwp_convert`.
+    Other,
 }
 
-/// #904: adds password guidance to a [`CoveredRowRefusal`] for an encrypted `input` (`split` and
-/// `merge`, the guarded commands that unlock one): the repair command needs the password too (`--password-stdin`, or the per-call `password` over MCP), and
-/// the repaired copy it writes is not encrypted. Other errors and unencrypted inputs pass as is.
-pub(crate) fn with_password_hint(error: anyhow::Error, input: &Path) -> anyhow::Error {
-    if !error.is::<CoveredRowRefusal>() {
-        return error;
+impl Emitted {
+    pub(crate) fn hwpx_if(writes_hwpx: bool) -> Self {
+        if writes_hwpx { Self::Hwpx } else { Self::Other }
     }
-    let encrypted = crate::format::detect(input)
-        .ok()
-        .and_then(|format| super::protection::read(input, format).ok())
-        .is_some_and(|verdict| verdict.reasons.contains(&"encrypted"));
-    if !encrypted {
-        return error;
-    }
-    // A formula table makes `convert` to `.hwpx` refuse, so the password goes with the `.hwp`
-    // copy that route starts from; otherwise with the direct `.hwpx` repair.
-    let formula = error
-        .downcast_ref::<CoveredRowRefusal>()
-        .is_some_and(|refusal| refusal.0.contains(hwpx::write::covered_rows::FORMULA_ROUTE));
-    let hint = if formula {
-        "입력이 암호로 보호돼 있으므로 .hwp 사본을 만들 때 암호를 넘기세요: CLI는 `ahwp convert <입력> -o <사본>.hwp --password-stdin`, \
-         MCP는 hwp_convert 호출의 password 인자. 그 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
-    } else {
-        "입력이 암호로 보호돼 있으므로 고칠 때도 암호를 넘기세요: CLI는 `ahwp convert <입력> -o repaired.hwpx --password-stdin`, \
-         MCP는 hwp_convert 호출의 password 인자. 고친 사본은 암호 없이(평문으로) 저장되니 보관 위치에 주의하세요"
-    };
-    with_covered_row_hint(error, hint)
-}
-
-/// The refusal for an input that holds such a table: the tables and the repair, `convert` or, when
-/// `convert` refuses the document for a formula field, the `.hwp` route.
-pub(crate) fn covered_row_input_message(tables: &[String], formula: bool) -> String {
-    if formula {
-        return format!(
-            "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
-            tables.join("; "),
-            hwpx::write::covered_rows::FORMULA_ROUTE
-        );
-    }
-    format!(
-        "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. \
-         먼저 `ahwp convert <입력> -o repaired.hwpx`로 표를 한글 형식으로 고친 뒤 repaired.hwpx로 다시 실행하세요 \
-         (.hwp 출력은 이 행을 그대로 둡니다). 변환은 빈 행을 지우고 그 아래 행 번호를 당기므로, 다시 실행하기 전에 \
-         repaired.hwpx에서 셀 주소(행 번호)를 다시 읽고, 양식 바인딩은 discovery와 계획 검토를 새로 하세요",
-        tables.join("; ")
-    )
 }
 
 /// #877: the output guard, for a gap the operation itself creates (the input guard has already
-/// refused an input that held one). It reads the staged bytes after the writer and before any
-/// verifier or publication, and lists only tables `covered_rows::projects` accepts. It keys on
-/// the format actually written ([`is_staged_hwpx`]), not the destination suffix, so an
-/// extensionless `.hwpx` write is checked too (#904). A staged HWPX package it cannot read is an
-/// error, never a clean scan. Tables inside captured XML the writer copies as is
-/// (`hp:container`) are not checked; `validate` reports them. `write_byte_copy` (MCP
-/// `hwp_put_file`) skips this guard by design.
-fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> {
-    if !is_staged_hwpx(staged, destination)? {
+/// refused an input that held one). It reads the staged HWPX after the writer and before any
+/// verifier or publication, and lists only tables `covered_rows::projects` accepts. A staged
+/// package it cannot read is an error, never a clean scan. Tables inside captured XML the writer
+/// copies as is (`hp:container`) are not checked; `validate` reports them.
+fn refuse_covered_rows(staged: &Path) -> anyhow::Result<()> {
+    // A staged path that is not a regular file is reported by `sync_file`'s own metadata check.
+    if !fs::symlink_metadata(staged).is_ok_and(|metadata| metadata.file_type().is_file()) {
         return Ok(());
     }
     let read = hwpx::read_structure(staged).map_err(|_| {
@@ -1045,32 +1046,6 @@ fn refuse_covered_rows(staged: &Path, destination: &Path) -> anyhow::Result<()> 
         tables.join("; ")
     ))
     .into())
-}
-
-/// Whether the staged bytes are an HWPX package: a ZIP whose first entry is the stored
-/// `mimetype` holding `application/hwp+zip`, which every HWPX writer emits first (OWPML package
-/// rule; `hwpx::write`), or any ZIP bound for a `.hwpx` destination (a package-preserving patch
-/// keeps its input's entry order).
-fn is_staged_hwpx(staged: &Path, destination: &Path) -> anyhow::Result<bool> {
-    use std::io::Read;
-    let mut head = Vec::with_capacity(128);
-    // A staged path that is not a regular file is reported by `sync_file`'s own metadata check.
-    if !fs::symlink_metadata(staged).is_ok_and(|metadata| metadata.file_type().is_file()) {
-        return Ok(false);
-    }
-    let Ok(file) = fs::File::open(staged) else {
-        return Ok(false);
-    };
-    file.take(128)
-        .read_to_end(&mut head)
-        .map_err(|_| output_helper_error("표 행 검사", "임시 출력을 읽을 수 없습니다"))?;
-    const MIME: &[u8] = b"application/hwp+zip";
-    if !head.starts_with(b"PK\x03\x04") {
-        return Ok(false);
-    }
-    Ok(is_hwpx_destination(destination)
-        || (head.get(30..38) == Some(b"mimetype".as_slice())
-            && head.windows(MIME.len()).any(|window| window == MIME)))
 }
 
 /// Fixed helper diagnostics shared by all callers, including binding commands.
@@ -1112,7 +1087,7 @@ pub(crate) fn refuse_in_place_protection(input: &Path, destination: &Path) -> an
 }
 
 impl StagedOutput {
-    fn new(destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
+    fn new(emitted: Emitted, destination: &Path, input: Option<&Path>) -> anyhow::Result<Self> {
         let snapshot = inspect_destination(destination).map_err(PathOutputFailure)?;
         let in_place =
             reject_unsafe_alias(input, destination, &snapshot).map_err(PathOutputFailure)?;
@@ -1125,11 +1100,15 @@ impl StagedOutput {
                 return Err(InPlaceProtectionRefusal(verdict).into());
             }
         }
-        Self::create_workspace(destination, snapshot)
+        Self::create_workspace(emitted, destination, snapshot)
             .map_err(|error| PathOutputFailure(error).into())
     }
 
-    fn create_workspace(destination: &Path, snapshot: DestinationSnapshot) -> anyhow::Result<Self> {
+    fn create_workspace(
+        emitted: Emitted,
+        destination: &Path,
+        snapshot: DestinationSnapshot,
+    ) -> anyhow::Result<Self> {
         let parent = destination
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -1158,6 +1137,7 @@ impl StagedOutput {
                         staged,
                         snapshot,
                         preserve_workspace: false,
+                        emitted,
                         covered_rows_checked: std::cell::Cell::new(false),
                     });
                 }
@@ -1183,8 +1163,8 @@ impl StagedOutput {
     }
 
     fn sync_file(&self) -> anyhow::Result<()> {
-        if !self.covered_rows_checked.get() {
-            refuse_covered_rows(&self.staged, &self.destination)?;
+        if self.emitted == Emitted::Hwpx && !self.covered_rows_checked.get() {
+            refuse_covered_rows(&self.staged)?;
             self.covered_rows_checked.set(true);
         }
         let metadata = fs::symlink_metadata(&self.staged).map_err(|_| {
@@ -1498,7 +1478,7 @@ impl StagedOutputPair {
         input: Option<&Path>,
         sidecar_destination: &Path,
     ) -> anyhow::Result<Self> {
-        let file = StagedOutput::new(destination, input)?;
+        let file = StagedOutput::new(Emitted::Other, destination, input)?;
         let sidecar = StagedDirectory::new(sidecar_destination)?;
         Ok(Self { file, sidecar })
     }
@@ -3051,15 +3031,21 @@ mod tests {
         for (destination, _) in &destinations {
             fs::write(destination, b"original").unwrap();
         }
-        let result =
-            write_snapshot_output_set(&input, &[], 1024, &destinations, |snapshot, stages, _| {
+        let result = write_snapshot_output_set(
+            Emitted::Other,
+            &input,
+            &[],
+            1024,
+            &destinations,
+            |snapshot, stages, _| {
                 assert_eq!(fs::read(snapshot)?, b"source");
                 fs::write(&destinations[changed].0, b"external update")?;
                 for stage in stages {
                     fs::write(stage, b"candidate")?;
                 }
                 Ok(())
-            });
+            },
+        );
         assert!(
             result.is_err(),
             "command-start destination {changed} must not be overwritten after external mutation"
@@ -3103,12 +3089,19 @@ mod tests {
             let folded = receipt.exists();
             fs::remove_file(&native).unwrap();
             let outputs = vec![(native.clone(), false), (receipt.clone(), true)];
-            let result = write_snapshot_output_set(&input, &[], 1024, &outputs, |_, stages, _| {
-                for stage in stages {
-                    fs::write(stage, b"candidate")?;
-                }
-                Ok(())
-            });
+            let result = write_snapshot_output_set(
+                Emitted::Other,
+                &input,
+                &[],
+                1024,
+                &outputs,
+                |_, stages, _| {
+                    for stage in stages {
+                        fs::write(stage, b"candidate")?;
+                    }
+                    Ok(())
+                },
+            );
             if folded {
                 assert!(
                     result.is_err(),
@@ -3161,22 +3154,35 @@ mod tests {
         gap
     }
 
-    /// #904: the staged guard keys on the bytes written, so an HWPX package bound for an
-    /// extensionless destination is still checked.
+    /// #904: the staged guard keys on the format the caller says it emitted, never on the
+    /// destination name: an extensionless HWPX write is checked, and the same bytes published as
+    /// a byte copy are not.
     #[test]
-    fn staged_guard_checks_an_hwpx_package_without_the_suffix() {
-        let dir = test_dir("staged-guard-noext");
+    fn staged_guard_keys_on_the_emitted_format() {
+        let dir = test_dir("staged-guard-emitted");
         let gap = covered_row_package(&dir);
-        let refused = refuse_covered_rows(&gap, &dir.join("review"));
+        let publish = |emitted: Emitted, name: &str| {
+            write_validated(
+                emitted,
+                &dir.join(name),
+                None,
+                |staged| {
+                    fs::copy(&gap, staged)?;
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )
+        };
+        let refused = publish(Emitted::Hwpx, "review");
         assert!(
             refused
                 .as_ref()
                 .is_err_and(|error| error.downcast_ref::<CoveredRowRefusal>().is_some()),
             "an extensionless HWPX write is checked: {refused:?}"
         );
-        let other = dir.join("plain");
-        fs::write(&other, b"not a package").unwrap();
-        assert!(refuse_covered_rows(&other, &dir.join("review")).is_ok());
+        assert!(!dir.join("review").exists());
+        publish(Emitted::Other, "copy.hwpx").unwrap();
+        assert!(dir.join("copy.hwpx").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3188,7 +3194,7 @@ mod tests {
         let mut bytes = b"PK\x03\x04".to_vec();
         bytes.extend_from_slice(&[0u8; 60]);
         fs::write(&broken, &bytes).unwrap();
-        let result = refuse_covered_rows(&broken, &broken);
+        let result = refuse_covered_rows(&broken);
         assert!(result.is_err(), "an unreadable staged .hwpx fails the scan");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3237,7 +3243,7 @@ mod tests {
         let destination = dir.join("PRIVATE_471-output.hwpx");
         fs::write(&destination, b"original").unwrap();
         let error = {
-            let staged = StagedOutput::new(&destination, None).unwrap();
+            let staged = StagedOutput::new(Emitted::Other, &destination, None).unwrap();
             staged.sync_file().unwrap_err()
         };
         assert_eq!(fs::read(&destination).unwrap(), b"original");
@@ -3252,7 +3258,7 @@ mod tests {
         let destination = dir.join("PRIVATE_471-output.hwpx");
         fs::write(&destination, b"original").unwrap();
         let error = {
-            let staged = StagedOutput::new(&destination, None).unwrap();
+            let staged = StagedOutput::new(Emitted::Other, &destination, None).unwrap();
             fs::create_dir(staged.path()).unwrap();
             staged.sync_file().unwrap_err()
         };
@@ -3299,6 +3305,7 @@ mod tests {
             .collect::<String>();
 
         let (hash, observed) = write_with_private_input_snapshot(
+            Emitted::Other,
             &destination,
             &input,
             1024,
@@ -3328,6 +3335,7 @@ mod tests {
         fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = write_with_private_input_snapshot(
+            Emitted::Other,
             &destination,
             &input,
             1024,
@@ -3356,6 +3364,7 @@ mod tests {
         fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| -> anyhow::Result<()> {
@@ -3378,6 +3387,7 @@ mod tests {
         fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3404,6 +3414,7 @@ mod tests {
         fs::write(&other, b"OTHER").unwrap();
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3433,6 +3444,7 @@ mod tests {
         let original_modified = fs::metadata(&destination).unwrap().modified().unwrap();
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3462,6 +3474,7 @@ mod tests {
         let writer_called = Cell::new(false);
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |_| {
@@ -3483,6 +3496,7 @@ mod tests {
         let dir = test_dir("private-workspace");
         let destination = dir.join("result.hwpx");
         write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3672,6 +3686,7 @@ mod tests {
         let expected = windows_dacl_sddl(&destination);
 
         write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -3700,6 +3715,7 @@ mod tests {
         windows_set_sddl_dacl(&destination, "D:P(A;;FA;;;OW)");
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3733,6 +3749,7 @@ mod tests {
         fs::write(&ordinary, b"ORDINARY").unwrap();
 
         write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -3866,6 +3883,7 @@ mod tests {
         fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
 
         write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3895,6 +3913,7 @@ mod tests {
         fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
 
         let result = write_validated(
+            Emitted::Other,
             &destination,
             None,
             |staged| {
@@ -3919,7 +3938,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, destination)| {
-                let staged = StagedOutput::new(destination, None).unwrap();
+                let staged = StagedOutput::new(Emitted::Other, destination, None).unwrap();
                 fs::write(staged.path(), format!("NEW-{index}")).unwrap();
                 staged.sync_file().unwrap();
                 staged
@@ -4172,7 +4191,7 @@ mod tests {
             (dir.join("fragment.bin"), b"FRAGMENT".to_vec()),
             (dir.join(NFD_NAME), b"REPORT".to_vec()),
         ];
-        let result = write_validated_files_avoiding(&outputs, None, &[earlier]);
+        let result = write_validated_files_avoiding(|_| Emitted::Other, &outputs, None, &[earlier]);
         if folds {
             let error = format!("{:#}", result.expect_err("the earlier file was replaced"));
             assert!(error.contains("앞서 따로 게시한 파일"), "{error}");
@@ -4204,7 +4223,7 @@ mod tests {
             (dir.join("a.bin"), b"A".to_vec()),
             (dir.join("b.bin"), b"B".to_vec()),
         ];
-        write_validated_files_avoiding(&outputs, None, &[earlier]).unwrap();
+        write_validated_files_avoiding(|_| Emitted::Other, &outputs, None, &[earlier]).unwrap();
         assert_eq!(fs::read(dir.join("a.bin")).unwrap(), b"A");
         assert_eq!(fs::read(dir.join("ledger.bin")).unwrap(), b"LEDGER");
         fs::remove_dir_all(dir).unwrap();
@@ -4519,6 +4538,7 @@ mod tests {
         symlink(&original, &symlink_path).unwrap();
         assert!(
             write_validated(
+                Emitted::Other,
                 &symlink_path,
                 None,
                 |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -4531,6 +4551,7 @@ mod tests {
         fs::hard_link(&original, &hardlink_path).unwrap();
         assert!(
             write_validated(
+                Emitted::Other,
                 &hardlink_path,
                 None,
                 |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -4546,6 +4567,7 @@ mod tests {
         // SAFETY: CString::new rejected interior NULs, and c_path outlives the call.
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
         let err = write_validated(
+            Emitted::Other,
             &fifo_path,
             None,
             |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -4568,6 +4590,7 @@ mod tests {
         fs::write(&document, b"ORIGINAL").unwrap();
 
         write_validated(
+            Emitted::Other,
             &document,
             Some(&document),
             |staged| fs::write(staged, b"NEW").map_err(Into::into),
@@ -4578,6 +4601,7 @@ mod tests {
 
         let lexical_alias = dir.join(".").join("document.hwpx");
         write_validated(
+            Emitted::Other,
             &document,
             Some(&lexical_alias),
             |staged| fs::write(staged, b"NEWER").map_err(Into::into),
@@ -4590,6 +4614,7 @@ mod tests {
         fs::hard_link(&document, &alias).unwrap();
         assert!(
             write_validated(
+                Emitted::Other,
                 &alias,
                 Some(&document),
                 |staged| fs::write(staged, b"BAD").map_err(Into::into),

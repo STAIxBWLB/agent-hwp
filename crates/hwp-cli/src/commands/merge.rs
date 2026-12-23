@@ -199,9 +199,10 @@ pub(crate) fn execute(
         crate::commands::output::refuse_covered_row_document(
             &document,
             format == MergeFormat::Hwpx,
+            input,
+            crate::commands::covered_row_repair::RepairOperation::Rerun,
             Some(&format!("입력 {}", ordinal + 1)),
-        )
-        .map_err(|error| crate::commands::output::with_password_hint(error, input))?;
+        )?;
         if format == MergeFormat::Hwp && source_format != FileFormat::Hwp5 {
             // Defaults belong to this converted input's palette. Apply them before the
             // graft shifts nonzero references, and never normalize genuine HWP5 shapes.
@@ -293,8 +294,13 @@ pub(crate) fn execute(
         Ok(())
     };
 
-    let report =
-        crate::commands::output::write_validated(output, None, write_staged, verify_staged)?;
+    let report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(format == MergeFormat::Hwpx),
+        output,
+        None,
+        write_staged,
+        verify_staged,
+    )?;
 
     Ok(report)
 }
@@ -406,6 +412,7 @@ mod tests {
         std::fs::write(&destination, b"ORIGINAL").unwrap();
 
         let result = crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             &destination,
             None,
             |staged| {

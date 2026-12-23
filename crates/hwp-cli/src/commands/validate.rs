@@ -10,6 +10,9 @@ use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use serde_json::{Value, json};
 
+use crate::commands::covered_row_repair::{
+    Language, RepairFacts, RepairOperation, covered_row_repair,
+};
 use crate::format::{FileFormat, detect};
 
 /// Builds the structural validation result as a JSON object (shared by the CLI and MCP; no
@@ -188,7 +191,7 @@ fn validate_hwpx(
         Ok(r) => {
             warnings.extend(r.warnings);
             if covered_rows {
-                errors.extend(covered_row_errors(&r.document));
+                errors.extend(covered_row_errors(&r.document, path));
             }
         }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
@@ -199,34 +202,38 @@ fn validate_hwpx(
 /// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
 /// table with the repair that works for it: `ahwp convert` for a table it brings to the native
 /// form (`covered_rows::projects`); for such a table holding a formula field, which `convert`
-/// refuses, the `.hwp` route (`covered_rows::FORMULA_ROUTE`); a rebuild at the source for a table inside captured XML (the
+/// refuses, the `.hwp` route (both from `covered_row_repair`); a rebuild at the source for a table inside captured XML (the
 /// writer copies that XML as is) and for any other grid (no cells, or a cell at or beyond
 /// `rowCnt`), which `convert` leaves as it is. `convert` refuses the whole document when any table
 /// it would change holds a formula (`hwpx::check_covered_row_formulas`, the check `convert` runs),
 /// so in that document no table gets the direct convert repair: each is pointed at the formula
 /// table and the `.hwp` route, which repairs every table at once.
-fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
+fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
+    let locations = covered_row_locations(doc);
+    if locations.is_empty() {
+        return Vec::new();
+    }
+    let route = covered_row_repair(&RepairFacts::new(doc, path, RepairOperation::Validate))
+        .render(Language::Korean);
     let blocker = hwpx::check_covered_row_formulas(doc).err();
-    covered_row_locations(doc)
+    locations
         .into_iter()
         .map(|table| {
             let blocked;
             let repair = if table.in_captured_xml {
                 "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
             } else if table.formula {
-                hwpx::write::covered_rows::FORMULA_ROUTE
+                &route
             } else if table.convertible
                 && let Some(formula) = &blocker
             {
                 blocked = format!(
-                    "`ahwp convert`는 구역 {} 문단 {}의 표에 계산식 필드가 있어 이 문서 전체를 거부합니다. {}",
-                    formula.section,
-                    formula.paragraph,
-                    hwpx::write::covered_rows::FORMULA_ROUTE
+                    "변환은 구역 {} 문단 {}의 표에 계산식 필드가 있어 이 문서 전체를 거부합니다. {route}",
+                    formula.section, formula.paragraph
                 );
                 &blocked
             } else if table.convertible {
-                "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 변환은 그 행을 지우고 아래 행 번호를 당기므로, 행 번호로 셀을 지정하는 작업은 출력에서 주소를 다시 읽으세요"
+                &route
             } else {
                 "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. 표를 만든 원본에서 다시 만들어 내보내세요"
             };

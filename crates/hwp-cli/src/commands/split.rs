@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context as _;
 use hwp_cli::cli::PasswordArgs;
 use hwp_convert::document_split::{PageRange, SplitOutcome};
@@ -429,48 +430,16 @@ pub(crate) fn execute(
     crate::commands::output::refuse_covered_row_document(
         &document,
         source_format == crate::format::FileFormat::Hwpx,
+        input,
+        match range {
+            Some(request) => RepairOperation::SplitRange {
+                source_sha256: request.source_sha256.is_some(),
+            },
+            None if !pages.is_empty() => RepairOperation::SplitPages,
+            None => RepairOperation::Rerun,
+        },
         None,
-    )
-    .map_err(|error| crate::commands::output::with_password_hint(error, input))
-    .map_err(|error| {
-        // With a formula table the repair goes through an `.hwp` copy, so name the document the
-        // anchor, hash and layout steps below apply to: that copy converted back to repaired.hwpx.
-        let formula = error
-            .downcast_ref::<crate::commands::output::CoveredRowRefusal>()
-            .is_some_and(|refusal| refusal.0.contains(hwpx::write::covered_rows::FORMULA_ROUTE));
-        let repaired = if formula {
-            "한글에서 고쳐 저장한 .hwp 사본을 `ahwp convert <사본>.hwp -o repaired.hwpx`로 변환하면 \
-             repaired.hwpx가 최종 문서입니다. "
-        } else {
-            ""
-        };
-        if let Some(request) = range {
-            // A typed range selects by anchors in the source; `convert` renumbers rows, so the
-            // anchors and the source hash both belong to the repaired file.
-            let hash = if request.source_sha256.is_some() {
-                " `--source-sha256`도 repaired.hwpx의 해시로 새로 고치세요"
-            } else {
-                ""
-            };
-            return crate::commands::output::with_covered_row_hint(
-                error,
-                &format!(
-                    "{repaired}범위 분할은 repaired.hwpx에서 `--from`/`--to` 앵커를 다시 고르세요.{hash}"
-                ),
-            );
-        }
-        if pages.is_empty() {
-            return error;
-        }
-        // Page modes read the saved line layout, which `convert` does not write by default.
-        crate::commands::output::with_covered_row_hint(
-            error,
-            &format!(
-                "{repaired}쪽 단위 분할은 저장된 줄 배치가 필요한데 `ahwp convert`는 기본으로 줄 배치를 쓰지 \
-                 않습니다. repaired.hwpx를 한글에서 열어 저장한 뒤, 쪽 범위를 다시 확인하고 분할하세요"
-            ),
-        )
-    })?;
+    )?;
 
     // The range report is a second output of the same transaction, so it gets the same alias
     // guard the loss report does, before any work.
@@ -655,6 +624,12 @@ pub(crate) fn execute(
     // D-16: publish the whole fragment set in one transaction — never per
     // member inside the build loop above, which has no outer transaction.
     crate::commands::output::write_validated_files_avoiding(
+        // The fragments take the source format; an entry after them is the range report.
+        |index| {
+            crate::commands::output::Emitted::hwpx_if(
+                index < destinations.len() && source_format == crate::format::FileFormat::Hwpx,
+            )
+        },
         &fragment_bytes,
         Some(input),
         &published_alone,

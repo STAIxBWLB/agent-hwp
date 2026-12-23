@@ -19,7 +19,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
   stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
   it. An `edit` JSON IR input is checked too. The refusal names the tables and the repair: `ahwp
-  convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before any
+  convert` (`ahwp new --from` for JSON IR), or the `.hwp` route when a formula field makes convert
+  refuse, as steps that run on that input: with `--password-stdin` for an encrypted one, and as MCP
+  tool calls in an MCP response. `validate`, `convert` and `new --from` print the same steps. It comes before any
   address is resolved or any report is written, except the edit-report-v1 refusal record that
   `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the
   repair. An in-place edit of a protected document still gets its protection refusal first, and

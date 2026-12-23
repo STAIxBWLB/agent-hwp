@@ -83,7 +83,8 @@ fn drop_covered_rows(table: &Table) -> Option<Table> {
 
 /// A table [`project_covered_rows`] would renumber holds a formula field (`%fmu`) in one of its
 /// cells. Formula commands address cells by row (`=SUM(A3,B3)`), so renumbering the rows would
-/// silently point the formula at other cells; the commands refuse such a document instead.
+/// silently point the formula at other cells; the commands refuse such a document instead. The
+/// message names the cause only; the CLI adds the repair (#904).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoveredRowFormula {
     /// Section index of the body paragraph that owns the table.
@@ -97,18 +98,11 @@ impl std::fmt::Display for CoveredRowFormula {
         write!(
             f,
             "셀이 시작하지 않는 행이 있는 표에 계산식 필드가 있어 HWPX로 쓸 수 없습니다 (구역 {} 문단 {}의 표): \
-             행 번호를 당기면 계산식이 다른 셀을 가리킵니다\n\
-             해결: {}",
-            self.section, self.paragraph, FORMULA_ROUTE
+             행 번호를 당기면 계산식이 다른 셀을 가리킵니다",
+            self.section, self.paragraph
         )
     }
 }
-
-/// The recovery route for a covered-row table holding a formula, shared with `validate`. Hancom
-/// cannot open the `.hwpx` form of such a table, but it opens the `.hwp` form, which keeps the row.
-pub const FORMULA_ROUTE: &str = "HWPX 입력이면 `ahwp convert <입력> -o <사본>.hwp`로 .hwp를 만들어(.hwp는 그 행을 유지해 한글이 엽니다) \
-     한글에서 그 표의 병합을 고치고 계산식이 가리키는 셀을 확인해 저장한 뒤, 그 .hwp를 다시 .hwpx로 변환하세요. \
-     `new --from`·`paper build` 입력이면 원본의 표 격자에서 모든 행에 셀이 시작하도록 고치세요";
 
 impl std::error::Error for CoveredRowFormula {}
 

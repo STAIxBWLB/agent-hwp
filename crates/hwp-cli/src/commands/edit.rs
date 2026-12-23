@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context;
 use hwp_cli::cli::EditArgs;
 use hwp_cli::i18n::{Lang, ReportLabel as Label};
@@ -1516,6 +1517,7 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
     if let Some(path) = &plan.report {
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             path,
             None,
             |staged| {
@@ -1536,9 +1538,9 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
     Ok(())
 }
 
-/// #904: a covered-row refusal for a plan that splits a cell also says why the split has to be
-/// done on an `.hwp` copy: dropping the covered row shortens the spans that crossed it.
-fn with_split_cell_hint(plan: &EditPlan, error: anyhow::Error) -> anyhow::Error {
+/// The covered-row repair this batch needs: dropping the row also shortens the merges that crossed
+/// it, so a batch that splits cells has its split done in the repair.
+fn covered_row_operation(plan: &EditPlan) -> RepairOperation {
     let splits = plan
         .operations
         .iter()
@@ -1547,17 +1549,11 @@ fn with_split_cell_hint(plan: &EditPlan, error: anyhow::Error) -> anyhow::Error 
             .typed_operations
             .iter()
             .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
-    if !splits {
-        return error;
+    if splits {
+        RepairOperation::SplitCell
+    } else {
+        RepairOperation::Rerun
     }
-    // Dropping the covered row also shortens the spans that crossed it, so a cell merged only
-    // across that row is no longer merged and has nothing to split.
-    crate::commands::output::with_covered_row_hint(
-        error,
-        "변환은 빈 행을 가로지른 병합도 줄이므로, 그 행에만 걸친 병합 셀은 변환 뒤 나눌 셀이 없습니다. \
-         원래의 셀 나누기가 필요하면 변환 전에 .hwp 사본에서 나누세요 \
-         (`ahwp edit <입력> -o split.hwp --split-cell ...`, .hwp는 그 행을 유지합니다)",
-    )
 }
 
 const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출력을 게시하지 않습니다 \
@@ -1598,8 +1594,11 @@ fn execute_with_policy(
     if writes_hwpx && !binds {
         crate::commands::output::refuse_in_place_protection(input, output)?;
     }
-    crate::commands::output::refuse_covered_row_path(input, writes_hwpx && !binds)
-        .map_err(|error| with_split_cell_hint(plan, error))?;
+    crate::commands::output::refuse_covered_row_path(
+        input,
+        writes_hwpx && !binds,
+        covered_row_operation(plan),
+    )?;
     if plan
         .typed_operations
         .iter()
@@ -1647,13 +1646,20 @@ fn execute_with_policy(
         // section below), so it needs its own dry-run gate.
         let report = if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::Hwpx,
                 output,
                 Some(input),
                 writer,
                 verifier,
             )?
         } else {
-            crate::commands::output::write_validated(output, Some(input), writer, verifier)?
+            crate::commands::output::write_validated(
+                crate::commands::output::Emitted::Hwpx,
+                output,
+                Some(input),
+                writer,
+                verifier,
+            )?
         };
         for (entry, n) in &report.counts {
             legacy_notice!(legacy_notices, "치환(패키지 보존): {entry} ({n}건)");
@@ -1690,9 +1696,10 @@ fn execute_with_policy(
     crate::commands::output::refuse_covered_row_document(
         &doc,
         output_format == OutputFormat::Hwpx,
+        input,
+        covered_row_operation(plan),
         None,
-    )
-    .map_err(|error| with_split_cell_hint(plan, error))?;
+    )?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.
@@ -2837,6 +2844,7 @@ fn execute_with_policy(
     let writer_report =
         if output_format == OutputFormat::Hwp && original_doc.meta.source_format == "hwp5" {
             let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+                crate::commands::output::Emitted::Other,
                 output,
                 input,
                 hwp_cli::certification::MAX_INPUT_BYTES,
@@ -2847,6 +2855,7 @@ fn execute_with_policy(
             report
         } else if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),
@@ -2854,6 +2863,7 @@ fn execute_with_policy(
             )?
         } else {
             crate::commands::output::write_validated(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),

@@ -907,10 +907,15 @@ macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 
 표 위치와 복구 방법을 알리며 거부한다. 복구 방법은 `convert`(행 번호를 당기므로 고친 파일에서 주소와 양식
 discovery를 다시 읽는다), 또는 계산식 필드 때문에 convert가 문서를 거부하면 `.hwp` 경로다(#904). 검사는
 출력 이름이 아니라 명령이 쓰는 형식을 기준으로 하므로 `.hwp` 출력은 달라지지 않고, 작업 자체가 만든 빈 행은
-스테이징 출력 검사가 쓴 바이트를 기준으로 거부하며, 다시 읽을 수 없는 스테이징 패키지는 그 검사에서
-실패한다. 보고서는 하나만 쓴다: `edit --report`와 MCP `hwp_edit`의 `report`는 다른 거부된 편집처럼 거부를
-edit-report-v1로 기록한다. 작업별 안내: `split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위
-분할은 앵커 재선택과 `--source-sha256` 갱신을, `--split-cell`은 `.hwp` 사본을, `split`·`merge`가 푼 암호 입력은
+스테이징 출력 검사가 거부하며, 다시 읽을 수 없는 스테이징 패키지는 그 검사에서 실패한다. 그 검사는
+출력 확장자나 ZIP 시그니처가 아니라 호출자가 넘긴 writer의 출력 형식(`output::Emitted`)을 기준으로 하므로
+`convert --to docx -o out.hwpx`는 그대로 게시된다. 보고서는 하나만 쓴다: `edit --report`와 MCP `hwp_edit`의 `report`는 다른 거부된 편집처럼 거부를
+edit-report-v1로 기록한다. 복구 안내의 출처는 `commands/covered_row_repair.rs` 하나다. 입력 종류, 보호 여부,
+계산식 필드가 convert를 막는지, 작업, 호출자(CLI 또는 MCP)를 받아 순서 있는 단계와 덧붙임을 돌려주고, 모든 거부
+메시지와 `validate`, `template` 오류가 그 값을 표시한다. 출력한 단계는 그 안내를 받은 입력에서 실제로 동작해야
+하며, `tests/hwpx_covered_row_guard.rs`가 그 단계를 실행한다. `convert`는 JSON IR을 읽지 않으므로 JSON IR 입력은
+`ahwp new --from`(MCP `hwp_new`)으로 고친다. 작업별 안내: `split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위
+분할은 앵커 재선택과 `--source-sha256` 갱신을, `--split-cell`은 `.hwp` 사본에서 먼저 나누고 변환하는 순서를, `split`·`merge`가 푼 암호 입력은
 `--password-stdin`(MCP는 호출별 `password`)과 고친 사본이 평문이라는 경고를 덧붙인다. 기존 순서 유지:
 보호된 문서의 제자리 편집은 보호 거부가 먼저이고, 양식 바인딩은 64 MiB 입력 제한을 먼저 적용한다. 바이트
 복사는 문서 writer가 아니다: MCP `hwp_put_file`은 손상된 업로드를 저장해 `hwp_validate`와
