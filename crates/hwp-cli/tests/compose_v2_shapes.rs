@@ -1092,7 +1092,7 @@ fn an_outline_the_picture_cannot_show_is_refused() {
     // 999,998 dashes by the exact length. The rasterizer adds the length up in `f32`, gets over a
     // million and draws nothing.
     let mut near = zigzag("dot", 774);
-    let mut points = vec![[1.0, 1.0], [477.25, 491.50928]].repeat(387);
+    let mut points = [[1.0, 1.0], [477.25, 491.50928]].repeat(387);
     points[773][0] = 477.35;
     near["visuals"][0]["content"]["points_mm"] = json!(points);
     refused(&dir, &near, "near.hwp", "too many dashes");
