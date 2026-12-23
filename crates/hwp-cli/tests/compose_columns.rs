@@ -715,7 +715,13 @@ fn grown_and_captioned_tables_clear_the_next_region() {
                 line.line_height
             ));
         }
-        for (format, doc) in [("HWP", &cached), ("HWPX", &plain)] {
+        // A saved anchor may still hold the height before cell growth or a caption.
+        let mut stale = cached.clone();
+        let old = &mut stale.sections[0].paragraphs[1].line_segs[0];
+        old.line_height = cell.height.0;
+        old.text_height = cell.height.0;
+        old.baseline_gap = cell.height.0 * 85 / 100;
+        for (format, doc) in [("HWP", &cached), ("HWPX", &plain), ("retained", &stale)] {
             let actual = divider_origin(doc).unwrap();
             if (actual - expected).abs() > 0.03 {
                 errors.push(format!(

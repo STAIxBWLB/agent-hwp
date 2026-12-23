@@ -4735,7 +4735,7 @@ fn equal_zero_positions_after_a_return_open_a_new_page() {
         p.line_segs[0].seg_width = 40000;
         p.line_segs[0].flags = 0x60000;
     }
-    paras[6].line_segs[0].line_height = 50000;
+    paras[6].line_segs[0].line_height = 60000;
     let next = paras[3].controls[0].clone();
     paras[7].controls.push(next);
     let lines = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
