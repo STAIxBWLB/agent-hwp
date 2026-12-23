@@ -1,10 +1,12 @@
 //! #901: a table row holds at most u16::MAX cells. The reader must refuse a
 //! row with 65,536 cells with a typed error (no panic, no wrapped count),
-//! and the writer must refuse the same table from IR before writing a file.
-//! The refusal is checked in every container the walk visits (body, table
-//! cell, table/picture/generic caption, generic paragraph list), from
-//! JSON IR as well as from a native Document, and the package-rewrite path
-//! shares the same pre-write check.
+//! naming the section entry that holds it, and the writer must refuse the
+//! same table from IR before writing a file. The refusal is checked in every
+//! container the walk visits (body, table cell, table/picture/generic
+//! caption, generic paragraph list), from JSON IR as well as from a native
+//! Document, and the package-rewrite path shares the same pre-write check.
+//! The write check covers tables held in the model only: a table inside a
+//! verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not counted.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -48,6 +50,69 @@ fn write_hwpx_with_row_cells(path: &PathBuf, n: usize) {
     zip.start_file("Contents/section0.xml", deflated).unwrap();
     zip.write_all(section.as_bytes()).unwrap();
     zip.finish().unwrap();
+}
+
+/// Writes a package whose `Contents/section0.xml` is the given section markup.
+fn write_hwpx_with_section(path: &PathBuf, section: &str) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(b"application/hwp+zip").unwrap();
+    zip.start_file("version.xml", deflated).unwrap();
+    zip.write_all(br#"<version major="1" minor="4" micro="0" buildNumber="0"/>"#)
+        .unwrap();
+    zip.start_file("Contents/header.xml", deflated).unwrap();
+    zip.write_all(HEADER_XML.as_bytes()).unwrap();
+    zip.start_file("Contents/section0.xml", deflated).unwrap();
+    zip.write_all(section.as_bytes()).unwrap();
+    zip.finish().unwrap();
+}
+
+const SECTION_HEAD: &str = r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">"##;
+const PARA_OPEN: &str = r##"<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">"##;
+const PARA_CLOSE: &str = "</hp:run></hp:p>";
+const TBL_OPEN: &str = r##"<hp:tbl id="1" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="0" noAdjust="0"><hp:inMargin left="0" right="0" top="0" bottom="0"/>"##;
+const TBL_CLOSE: &str = "</hp:tbl>";
+const TC_OPEN: &str = r##"<hp:tc><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="1000"/><hp:subList>"##;
+const TC_CLOSE: &str = "</hp:subList></hp:tc>";
+
+/// A 1x1 table whose only row holds `n` empty cells.
+fn oversized_table_xml(n: usize) -> String {
+    let mut cells = String::new();
+    for i in 0..n {
+        let _ = write!(
+            cells,
+            r##"<hp:tc><hp:cellAddr colAddr="{}" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="1000"/><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>x</hp:t></hp:run></hp:p></hp:subList></hp:tc>"##,
+            i % 65535
+        );
+    }
+    format!("{TBL_OPEN}{cells}{TBL_CLOSE}")
+}
+
+/// Asserts that reading `path` refuses with the typed overflow error naming
+/// the section entry that holds the oversized table.
+fn assert_nested_overflow(path: &PathBuf) {
+    let err = match hwpx::read_document(path) {
+        Ok(_) => panic!("nested oversized table must be refused, not panic or wrap"),
+        Err(err) => err,
+    };
+    match err {
+        hwpx::HwpxError::TableRowCellCountOverflow {
+            row,
+            count,
+            location,
+        } => {
+            assert_eq!(row, 0, "error must name the overflowing row");
+            assert_eq!(count, 65_536, "error must name the offending count");
+            assert_eq!(
+                location, " (Contents/section0.xml)",
+                "nested overflow must still name the section entry"
+            );
+        }
+        other => panic!("expected TableRowCellCountOverflow, got: {other}"),
+    }
 }
 
 fn find_table(doc: &hwp_model::Document) -> &hwp_model::Table {
@@ -245,6 +310,34 @@ fn read_refuses_65536_cells_in_one_row_with_typed_error() {
         }
         other => panic!("expected TableRowCellCountOverflow, got: {other}"),
     }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The oversized table sits in a cell of an outer table: the refusal must
+/// still name the section entry, not an empty location.
+#[test]
+fn read_refuses_oversized_table_nested_in_a_cell() {
+    let inner = oversized_table_xml(65_536);
+    let section = format!(
+        "{SECTION_HEAD}{PARA_OPEN}{TBL_OPEN}{TC_OPEN}{PARA_OPEN}{inner}{PARA_CLOSE}{TC_CLOSE}{TBL_CLOSE}{PARA_CLOSE}</hs:sec>"
+    );
+    let path = tmp("read-nested-cell.hwpx");
+    write_hwpx_with_section(&path, &section);
+    assert_nested_overflow(&path);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The oversized table sits in a table caption: the refusal must still name
+/// the section entry, not an empty location.
+#[test]
+fn read_refuses_oversized_table_nested_in_a_caption() {
+    let inner = oversized_table_xml(65_536);
+    let section = format!(
+        "{SECTION_HEAD}{PARA_OPEN}{TBL_OPEN}<hp:caption side=\"TOP\" textDirection=\"HORIZONTAL\" width=\"1000\" lastWidth=\"1000\" gap=\"0\"><hp:subList>{PARA_OPEN}{inner}{PARA_CLOSE}</hp:subList></hp:caption>{TBL_CLOSE}{PARA_CLOSE}</hs:sec>"
+    );
+    let path = tmp("read-nested-caption.hwpx");
+    write_hwpx_with_section(&path, &section);
+    assert_nested_overflow(&path);
     let _ = std::fs::remove_file(&path);
 }
 

@@ -413,6 +413,11 @@ fn split_dir_stem_ext(name: &str) -> (String, String, String) {
 ///
 /// Both HWPX writers run this before publishing anything: `write_document_with_report_with_limits`
 /// and `patch::rewrite_document_staged`, so a document `ahwp` wrote always reads back.
+///
+/// The walk covers tables held in the model. A table that exists only inside a
+/// verbatim `hwpx_raw_xml` capture in hand-written JSON IR is never parsed by
+/// this check, so it is not counted; widening it would need a second XML
+/// parser for raw captures (#901).
 pub(crate) fn check_table_row_cell_counts(doc: &Document) -> Result<()> {
     use hwp_model::{Control, Paragraph, Table};
     fn check_table(table: &Table, location: &str) -> Result<()> {
