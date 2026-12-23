@@ -58,13 +58,17 @@ pub(crate) fn material_from_built(
         );
     }
     reject_shared_distinguishing_roles(&doc, &map, map_path)?;
+    let blind_review_applies = venue.blind_review.as_ref().is_some_and(|rule| {
+        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
+    });
+    if blind_review_applies {
+        reject_shared_identifying_roles(&doc, &map, map_path)?;
+    }
     let mut material = material_from_document(&doc, &map, venue.caption_language.as_deref());
     if venue.page_limit.is_some() {
         material.page_count = Some(hwp_render::count_pages(&doc, &Default::default()));
     }
-    if venue.blind_review.as_ref().is_some_and(|rule| {
-        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
-    }) {
+    if blind_review_applies {
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_built(path, &map)?;
     }
@@ -265,7 +269,10 @@ pub(super) fn reference_entries_from_document(
 /// indistinguishable to a style-only read, so `lint --venue --map` refuses
 /// the map instead of checking one role and silently dropping the other.
 /// Body/body_first/reference sharing stays supported, as does sharing among
-/// roles this lint never reads.
+/// roles this lint never reads. The three roles built lint reads without
+/// distinguishing them (`author_en`, `affiliation`, `affiliation_en`) join
+/// this refusal only when the blind-review rule applies; see
+/// `reject_shared_identifying_roles`.
 fn is_distinguishing(role: PaperRole) -> bool {
     field_name(role).is_some()
         || heading_level(role).is_some()
@@ -302,6 +309,53 @@ fn reject_shared_distinguishing_roles(
             continue;
         }
         seen.insert(id, *role);
+    }
+    Ok(())
+}
+
+/// When the blind-review rule applies, `author_en`, `affiliation` and
+/// `affiliation_en` are identifying roles read by the blind-review scan.
+/// If one of them shares its style with a role outside
+/// `IDENTIFYING_ROLES`, every paragraph in that style would count as
+/// identifying, so the map is refused instead of reporting a finding
+/// for ordinary body text. Sharing among identifying roles only (for
+/// example `affiliation` with `affiliation_en`) stays accepted. This
+/// refusal runs only under the blind-review rule; without it, sharing
+/// these roles is accepted as before.
+fn reject_shared_identifying_roles(
+    doc: &Document,
+    map: &PaperMap,
+    map_path: &Path,
+) -> anyhow::Result<()> {
+    use crate::commands::paper_anonymize::IDENTIFYING_ROLES;
+    let mut by_style: BTreeMap<u16, Vec<PaperRole>> = BTreeMap::new();
+    for (role, proposal) in &map.roles {
+        if let Some(id) = resolved_role_style_id(doc, proposal) {
+            by_style.entry(id).or_default().push(*role);
+        }
+    }
+    for roles in by_style.values() {
+        for role in roles {
+            if !IDENTIFYING_ROLES.contains(role)
+                && roles
+                    .iter()
+                    .any(|other| IDENTIFYING_ROLES.contains(other))
+            {
+                let identifying = roles
+                    .iter()
+                    .find(|other| IDENTIFYING_ROLES.contains(other))
+                    .copied()
+                    .expect("guarded above");
+                let role = serde_json::to_value(role)?;
+                let identifying = serde_json::to_value(identifying)?;
+                anyhow::bail!(
+                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요",
+                    role.as_str().unwrap_or_default(),
+                    identifying.as_str().unwrap_or_default(),
+                    map_path.display()
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -707,6 +761,41 @@ mod tests {
         ]);
         reject_shared_distinguishing_roles(&doc, &map, std::path::Path::new("map.json"))
             .expect("sharing among roles the lint does not read must be accepted");
+    }
+
+    #[test]
+    fn identifying_role_sharing_with_non_identifying_role_is_refused() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // Affiliation on the body style: under the blind-review rule every
+        // body paragraph would count as identifying.
+        let map = role_map(&[
+            (PaperRole::Affiliation, body_id, "본문"),
+            (PaperRole::Body, body_id, "본문"),
+        ]);
+        let err = reject_shared_identifying_roles(&doc, &map, std::path::Path::new("map.json"))
+            .expect_err("affiliation sharing the body style must be refused");
+        let message = err.to_string();
+        assert!(
+            message.contains("affiliation") && message.contains("body"),
+            "refusal must name both roles: {message}"
+        );
+        assert!(
+            message.contains("map.json"),
+            "refusal must name the map path: {message}"
+        );
+    }
+
+    #[test]
+    fn identifying_roles_sharing_among_themselves_are_accepted() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // Affiliation and affiliation_en are both identifying; sharing
+        // between them does not implicate any non-identifying paragraph.
+        let map = role_map(&[
+            (PaperRole::Affiliation, body_id, "본문"),
+            (PaperRole::AffiliationEn, body_id, "본문"),
+        ]);
+        reject_shared_identifying_roles(&doc, &map, std::path::Path::new("map.json"))
+            .expect("sharing among identifying roles must be accepted");
     }
 
     #[test]

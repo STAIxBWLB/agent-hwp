@@ -133,9 +133,12 @@ cannot be told apart by style alone, so built lint refuses the map and asks for 
 role instead of reporting clean on the dropped role. The refused field roles are `title`,
 `title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`
 and `bio`, plus every heading role. The three front-matter roles `author_en`, `affiliation`
-and `affiliation_en` are not refused: built lint reads them but does not distinguish them, so
-sharing their style with the body is accepted and may raise a blind-review finding. Sharing
-among roles built lint does not read (captions, table text, and similar) is accepted.
+and `affiliation_en` are not refused on their own: built lint reads them but does not
+distinguish them. When the profile's blind-review rule applies, one of these roles sharing
+its style with a role that does not identify the authors is refused instead, because every
+paragraph in that style would count as identifying; sharing among these identifying roles
+only is accepted. Sharing among roles built lint does not read (captions, table text, and
+similar) is accepted.
 
 ### Render and inspect the pages
 

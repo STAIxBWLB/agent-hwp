@@ -22,7 +22,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Built-document lint checks every paper role that shares a style among the body, body-first
   and reference roles instead of keeping only the last role per style id, and refuses a lint
   map whose front-matter field or heading role shares a style with any other role (naming both
-  roles and the map) instead of reporting clean on the dropped role (#840).
+  roles and the map) instead of reporting clean on the dropped role. Under the blind-review
+  rule it also refuses a map where `author_en`, `affiliation` or `affiliation_en` shares its
+  style with a role that does not identify the authors, while sharing among identifying roles
+  only stays accepted (#840).
 
 - Citation scanning follows Markdown emphasis and strikethrough boundaries, so
   unsupported groups report the key and line before any partial expansion.
