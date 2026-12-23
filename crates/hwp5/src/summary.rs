@@ -69,25 +69,30 @@ fn read_filetime(b: &[u8], off: usize) -> Option<u64> {
 
 /// Parses metadata from the summary stream's bytes (best effort).
 pub fn parse_summary(data: &[u8]) -> Metadata {
+    parse_summary_with_writer(data).0
+}
+
+pub(crate) fn parse_summary_with_writer(data: &[u8]) -> (Metadata, bool) {
+    let mut written_by_ahwp = false;
     let mut meta = Metadata::default();
     // Header: byteorder(2) format(2) osver(4) clsid(16) sectioncount(4) = 28,
     // then the first section's FMTID(16) and section offset(4).
     let Some(0xFFFE) = u16_at(data, 0) else {
-        return meta;
+        return (meta, false);
     };
     let Some(section_count) = u32_at(data, 24) else {
-        return meta;
+        return (meta, false);
     };
     if section_count == 0 {
-        return meta;
+        return (meta, false);
     }
     // First section offset (after the 16-byte FMTID at position 28).
     let Some(sec_off) = u32_at(data, 28 + 16).map(|v| v as usize) else {
-        return meta;
+        return (meta, false);
     };
     // Section: section_size(4) prop_count(4), then a table of [pid(4) offset(4)].
     let Some(prop_count) = u32_at(data, sec_off + 4).map(|v| v as usize) else {
-        return meta;
+        return (meta, false);
     };
     let table = sec_off + 8;
     for i in 0..prop_count {
@@ -104,12 +109,22 @@ pub fn parse_summary(data: &[u8]) -> Metadata {
             PID_KEYWORDS => meta.keywords = read_lpwstr(data, abs),
             PID_COMMENTS => meta.description = read_lpwstr(data, abs),
             PID_LASTAUTHOR => meta.last_saved_by = read_lpwstr(data, abs),
+            // HwpSummaryInformation application (summary_stream). Compare the
+            // fixed stamp without allocating from a file-supplied length.
+            0x09 => {
+                let stamp = "hwp-cli".encode_utf16().chain([0]);
+                written_by_ahwp = u32_at(data, abs) == Some(VT_LPWSTR)
+                    && u32_at(data, abs + 4) == Some(8)
+                    && stamp
+                        .enumerate()
+                        .all(|(i, u)| u16_at(data, abs + 8 + i * 2) == Some(u));
+            }
             PID_CREATE_DTM => meta.create_time = read_filetime(data, abs),
             PID_LASTSAVE_DTM => meta.modify_time = read_filetime(data, abs),
             _ => {}
         }
     }
-    meta
+    (meta, written_by_ahwp)
 }
 
 /// Applies `edit` to the properties in a stored summary stream and returns the new stream (#694).

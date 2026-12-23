@@ -492,7 +492,8 @@ fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
             - page.margin_footer.0;
         let (prefix, body) = section.paragraphs.split_at(10);
         let last = prefix.last().unwrap().line_segs.last().unwrap();
-        let top = last.v_pos + last.line_height;
+        // Design rule B22 measures 1136 HU after the last full-width line.
+        let top = last.v_pos + last.line_height + 1136;
         let mut prev = -1;
         let mut band = 0;
         let mut used_full = false;
@@ -514,6 +515,34 @@ fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
         assert!(
             used_full && lines >= 115,
             "later columns must reclaim the prefix space"
+        );
+        let layout = layout_rows(&dir, "spill.hwp");
+        let mut right = false;
+        let mut later = false;
+        for page_rows in layout["pages"].as_array().unwrap() {
+            for row in page_rows["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["source_chars"].is_object())
+            {
+                let x = row["box"]["x0"].as_f64().unwrap();
+                let y = row["box"]["y1"].as_f64().unwrap();
+                let bottom = page.height.0 - page.margin_bottom.0 - page.margin_footer.0;
+                assert!(
+                    y <= f64::from(bottom) / 100.0 + 1.0,
+                    "single={single} {row:?}"
+                );
+                if page_rows["page"] == 1 {
+                    right |= x > 305.0;
+                } else {
+                    later |= x < 290.0;
+                }
+            }
+        }
+        assert!(
+            right && later,
+            "expected right column and continuation page"
         );
     }
 }

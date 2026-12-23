@@ -159,6 +159,7 @@ pub fn read_hml_with_limits(bytes: &[u8], limits: &HmlLimits) -> Result<HmlReadR
     let html = std::mem::take(&mut lower.html);
     let mut document = lower_sections(&html, &lower.section_starts)?;
     document.meta = DocMeta {
+        written_by_ahwp: false,
         source_format: "hml".to_string(),
         source_version: lower.version.clone(),
     };

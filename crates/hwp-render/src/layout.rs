@@ -1079,6 +1079,10 @@ fn switch_admits_a_table(section: &Section) -> bool {
     })
 }
 
+/// B22 (#787): measured distance from the last full-width saved line
+/// bottom to the top of the two-column region, in HWPUNIT.
+pub(crate) const COLUMN_SWITCH_GAP: i32 = 1136;
+
 /// The column definition a body paragraph carries, if any.
 pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     para.controls.iter().find_map(|control| match control {
@@ -1095,11 +1099,11 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32, authored: bool
     };
     let mut multi = false;
     let mut switches = 0;
-    let mut explicit = false;
-    let mut plain = true;
+    let mut explicit_break = false;
+    let mut cacheless = true;
     for (i, para) in section.paragraphs.iter().enumerate() {
-        explicit |= para.header.break_type & 8 != 0;
-        plain &= para.line_segs.is_empty() && !crate::lineseg::hosts_floating_body_object(para);
+        explicit_break |= para.header.break_type & 8 != 0;
+        cacheless &= para.line_segs.is_empty() && !crate::lineseg::hosts_floating_body_object(para);
         if let Some(def) = body_column_definition(para) {
             if !(1..=4).contains(&def.count)
                 || def.direction != 0
@@ -1113,13 +1117,17 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32, authored: bool
             }
             if i > 0 {
                 switches += 1;
-                explicit |= para.header.break_type & 2 != 0 && para.header.break_type & 4 == 0;
-                plain &= para.header.break_type & 4 == 0;
             }
             multi |= def.count > 1;
         }
     }
-    multi && (authored || explicit || switches > 1 || (first.count > 1 && switches > 0) || plain)
+    // Bit 1 is also present in native COLDEF paragraphs. For a single
+    // transition out of a foreign full-width prefix, only B22 can admit
+    // the switch. The #881 save establishes the separate return case.
+    multi
+        && (authored
+            || switches > 1
+            || (first.count > 1 && (switches > 0 || explicit_break || cacheless)))
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
@@ -1838,16 +1846,13 @@ fn layout_document_pages(
         let mut col_band = 0usize;
         // A previously measured switch, including a B23 fallback on a
         // later pass, keeps its exact saved-line geometry (#787, #789).
-        let measured_switch = measured_two_column_switch(section);
-        let flowing = measured_switch.is_none()
-            && flowing_columns(
-                section,
-                body_width,
-                matches!(
-                    doc.meta.source_format.as_str(),
-                    "document-spec-v1" | "document-spec-v2"
-                ),
+        let authored = doc.meta.written_by_ahwp
+            || matches!(
+                doc.meta.source_format.as_str(),
+                "document-spec-v1" | "document-spec-v2"
             );
+        let measured_switch = measured_two_column_switch(section);
+        let flowing = measured_switch.is_none() && flowing_columns(section, body_width, authored);
         let column_switch = measured_switch
             .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
         store.switch_table_unfit = false;
@@ -2027,7 +2032,9 @@ fn layout_document_pages(
             // spacing. Measure the first group from that same origin. A
             // mid-page switch is admitted only after a saved line.
             let group_top = if switch_here.is_some() && paras_on_page > 0 {
-                last_line_bottom.map_or(content_bottom, |bottom| bottom + 11.36)
+                last_line_bottom.map_or(content_bottom, |bottom| {
+                    bottom + COLUMN_SWITCH_GAP as f32 / 100.0
+                })
             } else {
                 content_bottom
             };
@@ -2823,7 +2830,10 @@ fn layout_document_pages(
                     equation_flow.active = true;
                     equation_flow.shift = band_origin - stored_top;
                 }
-                if is_boundary && has_flow_in_current_band {
+                if is_boundary
+                    && (has_flow_in_current_band
+                        || (flowing && saved_page_break && paras_on_page > 1))
+                {
                     // Finish the current page/column background slice before
                     // crossing the boundary (GC-9), without drawing its lower edge.
                     if let Some(top) = bg_slice_top {

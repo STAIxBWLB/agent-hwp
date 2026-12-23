@@ -147,6 +147,7 @@ pub fn from_html_with(html: &str, opts: &HtmlImportOptions) -> Result<Document, 
 
     Ok(Document {
         meta: DocMeta {
+            written_by_ahwp: false,
             source_format: "html".to_string(),
             source_version: String::new(),
         },

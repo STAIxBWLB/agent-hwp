@@ -579,6 +579,57 @@ fn synthesize_linesegs_with_prepass_page_limit(
     )
 }
 
+/// Body offsets stay relative to the active region. Both columns on the
+/// switch page share a reduced height. The first column on a new page
+/// regains the full body (B22, #789 jtv3, and the #881 return control).
+#[derive(Default)]
+struct ColumnPage {
+    count: u16,
+    column: u16,
+    top: i32,
+    bottom: i32,
+}
+
+impl ColumnPage {
+    fn start_region(&mut self, count: u16) {
+        self.top = self.bottom;
+        self.count = count;
+        self.column = 0;
+    }
+
+    fn next_page(&mut self) {
+        self.column = 0;
+        self.top = 0;
+        self.bottom = 0;
+    }
+
+    fn next_column(&mut self) {
+        self.column += 1;
+        if self.column >= self.count {
+            self.next_page();
+        }
+    }
+
+    /// Move an intact line or table. If even an empty column in the
+    /// remaining space is too short, skip to the next page.
+    fn fit(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
+        let available = body.saturating_sub(self.top);
+        if v.saturating_add(height) <= available {
+            return false;
+        }
+        if height > available && self.top > 0 {
+            self.next_page();
+            *v = 0;
+            return true;
+        }
+        if *v > 0 {
+            self.next_column();
+            *v = 0;
+        }
+        false
+    }
+}
+
 fn synthesize_linesegs_inner(
     doc: &mut Document,
     store: &mut FontStore,
@@ -697,6 +748,7 @@ fn synthesize_linesegs_inner(
             body_width as f32 / 100.0,
             true,
         );
+        let mut region = authored_columns.then(ColumnPage::default);
         let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
@@ -780,7 +832,32 @@ fn synthesize_linesegs_inner(
                 v_pos = seed.v_pos_hu;
             }
             let src = &snap.sections[si].paragraphs[pi];
-            if authored_columns && let Some(def) = crate::layout::body_column_definition(src) {
+            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
+            if let Some(page) = &mut region {
+                if explicit_break || anchor.is_some_and(|a| a.starts_page) {
+                    page.next_page();
+                } else if src.header.break_type & 8 != 0 {
+                    page.next_column();
+                }
+            }
+            if let Some(page) = &mut region
+                && let Some(def) = crate::layout::body_column_definition(src)
+            {
+                // B22 (#787): the new origin below full-width text follows
+                // the last saved line bottom, independent of line spacing.
+                if page.count == 1 && def.count == 2 && pi > 0 && !explicit_break {
+                    let previous = &doc.sections[si].paragraphs[pi - 1];
+                    if previous.controls.is_empty()
+                        && let Some(last) = previous.line_segs.last()
+                    {
+                        page.bottom = page
+                            .top
+                            .saturating_add(last.v_pos)
+                            .saturating_add(last.line_height)
+                            .saturating_add(crate::layout::COLUMN_SWITCH_GAP);
+                    }
+                }
+                page.start_region(def.count);
                 let count = i32::from(def.count.max(1));
                 column_width =
                     Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
@@ -829,7 +906,9 @@ fn synthesize_linesegs_inner(
                 .flatten();
             let fit_total = inline_fit.map_or(table_total, |block| table_total.max(block));
             // Other table blocks retain the existing whole-table page-fit fallback.
-            if section_anchors.is_none()
+            let mut force_page = false;
+            if region.is_none()
+                && section_anchors.is_none()
                 && fit_total > 0
                 && v_pos > 0
                 && v_pos.saturating_add(fit_total) > content_h
@@ -838,9 +917,13 @@ fn synthesize_linesegs_inner(
             }
             // A table anchor's cache starts at the incoming cursor after the preceding paragraph.
             // Genuine first-paragraph sample: body advance 1600, then table-anchor v_pos=1600.
-            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
             if let Some(anchor) = anchor {
                 v_pos = anchor.v_pos;
+            }
+            if let Some(page) = &mut region
+                && fit_total > 0
+            {
+                force_page = page.fit(&mut v_pos, fit_total, content_h);
             }
             let anchor_v = v_pos;
             let mut segs = if let Some(source) = floating_source {
@@ -876,6 +959,7 @@ fn synthesize_linesegs_inner(
                     &mut doc.sections[si].paragraphs[pi],
                     line_width,
                     CacheArea::Body(content_h),
+                    region.as_mut(),
                     &mut v_pos,
                     warnings,
                 )
@@ -920,7 +1004,7 @@ fn synthesize_linesegs_inner(
                     0
                 };
             }
-            if anchor.is_some_and(|anchor| anchor.starts_page)
+            if (force_page || anchor.is_some_and(|anchor| anchor.starts_page))
                 && let Some(first) = segs.first_mut()
             {
                 // HWP 5.0 §4.3.4 (PARA_LINE_SEG): bit0 marks the first line of a page.
@@ -941,6 +1025,9 @@ fn synthesize_linesegs_inner(
             } else {
                 body_cursor(anchor_v, line_cursor, table_total, sp_bottom)
             };
+            if let Some(page) = &mut region {
+                page.bottom = page.bottom.max(page.top.saturating_add(v_pos));
+            }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
                 if unchanged {
@@ -1221,7 +1308,7 @@ fn fill_list(
         past_seam = true;
         // Do not paginate inside lists (content_h=MAX); synthesize_linesegs handles overflow
         // at the table/object level.
-        let mut segs = synthesize_paragraph(store, snap, para, width, area, &mut v, warnings);
+        let mut segs = synthesize_paragraph(store, snap, para, width, area, None, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
         }
@@ -1465,6 +1552,7 @@ pub(crate) fn compute_linesegs(
         para,
         line_width,
         body_height,
+        None,
         true,
         v_pos,
         &items,
@@ -1636,12 +1724,14 @@ fn page_number_em(doc: &Document, para: &Paragraph, index: usize, pos: u32) -> O
 
 /// Only install new tab controls when rebuilding this paragraph's line cache.
 /// Native paragraphs whose existing lines are kept or translated bypass this path.
+#[allow(clippy::too_many_arguments)]
 fn synthesize_paragraph(
     store: &mut FontStore,
     doc: &Document,
     para: &mut Paragraph,
     line_width: i32,
     area: CacheArea,
+    region: Option<&mut ColumnPage>,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
@@ -1660,6 +1750,7 @@ fn synthesize_paragraph(
         para,
         line_width,
         height,
+        region,
         area.measures_tab_origin(),
         v_pos,
         &items,
@@ -1846,6 +1937,7 @@ fn compute_linesegs_from_items(
     para: &Paragraph,
     line_width: i32,
     body_height: Option<i32>,
+    mut region: Option<&mut ColumnPage>,
     measured_list: bool,
     v_pos: &mut i32,
     items: &[InlineItem],
@@ -1893,14 +1985,20 @@ fn compute_linesegs_from_items(
     // can break the last line of a page differently. No local genuine sample
     // breaks a paragraph at the body bottom, so neither rule is established:
     // the cache keeps the block its own saved fields define (#423).
-    let place = |segs: &mut Vec<LineSeg>, v_pos: &mut i32, start: u32| {
-        if let Some(height) = body_height
-            && *v_pos > 0
-            && (*v_pos).saturating_add(base) > height
-        {
-            *v_pos = 0;
+    let mut place = |segs: &mut Vec<LineSeg>, v_pos: &mut i32, start: u32| {
+        let mut force_page = false;
+        if let Some(height) = body_height {
+            if let Some(page) = region.as_deref_mut() {
+                force_page = page.fit(v_pos, base, height);
+            } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
+                *v_pos = 0;
+            }
         }
-        segs.push(make(start, *v_pos));
+        let mut line = make(start, *v_pos);
+        if force_page {
+            line.flags |= 1;
+        }
+        segs.push(line);
         *v_pos = (*v_pos).saturating_add(line_advance);
     };
 
@@ -2157,6 +2255,7 @@ mod advance_tests {
                 &para,
                 2500,
                 body_height,
+                None,
                 true,
                 &mut 0,
                 &items,

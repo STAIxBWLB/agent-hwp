@@ -169,6 +169,10 @@ pub struct DocMeta {
     pub source_format: String,
     /// Original file version, such as "5.1.0.1".
     pub source_version: String,
+    /// Read-time layout hint from the file's application stamp. It does
+    /// not establish trust or change document content or JSON output.
+    #[serde(skip)]
+    pub written_by_ahwp: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
