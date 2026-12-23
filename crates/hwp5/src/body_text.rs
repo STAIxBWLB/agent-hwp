@@ -779,6 +779,9 @@ pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlaceme
         horz_rel_to: ((attr >> 8) & 0x3) as u8,
         vert_align: ((attr >> 5) & 0x7) as u8,
         horz_align: ((attr >> 10) & 0x7) as u8,
+        // The table's text wrap, bits 21-23 (#802): the placement is derived only for
+        // tables, and the HWPX writer emits the wrap from it.
+        text_wrap: hwp_model::control::hwp5_wrap_from_attr(attr),
         vert_offset,
         horz_offset,
         z_order,
@@ -786,9 +789,6 @@ pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlaceme
         height,
         out_margins,
         picture_settings: None,
-        // Tables keep text_wrap at its default here: this placement is derived from the
-        // raw common_data on the .hwp read path, and the HWPX writer emits the wrap from
-        // the placement only for HWPX-origin tables (#802).
         ..Default::default()
     })
 }

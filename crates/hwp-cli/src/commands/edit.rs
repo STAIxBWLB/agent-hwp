@@ -5996,6 +5996,7 @@ fn canonical_document(
                             width: hwpx::write::section::written_table_width(table) as i32,
                             height: hwpx::write::section::written_table_height(table) as i32,
                             out_margins: [283; 4],
+                            text_wrap: hwp_model::TextWrap::TopAndBottom,
                             ..Default::default()
                         });
                     }
