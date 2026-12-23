@@ -1160,6 +1160,12 @@ fn read_field_command(reader: &mut XmlReader<'_>) -> Result<Option<String>> {
                 let s = t.xml10_content();
                 command.get_or_insert_with(String::new).push_str(&s);
             }
+            // The writer escapes query separators and other XML punctuation.
+            Event::GeneralRef(r) if in_command => {
+                if let Some(ch) = resolve_entity(r) {
+                    command.get_or_insert_with(String::new).push(ch);
+                }
+            }
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"stringParam" => {
                 in_command = false
             }
@@ -2233,6 +2239,7 @@ fn parse_chart_control(
             placement,
             part_id,
             data: None,
+            reversed_categories: false,
         })),
         hwpx_raw_xml: Some(raw),
         container_box: None,

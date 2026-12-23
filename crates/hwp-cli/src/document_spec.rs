@@ -428,6 +428,10 @@ pub struct ListRefSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSpec {
+    Hyperlink {
+        text: String,
+        url: String,
+    },
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1987,6 +1991,21 @@ impl Validator<'_> {
                 }
                 self.validate_run_format(format, path);
             }
+            RunSpec::Hyperlink { text, url } => {
+                let len = text.chars().count();
+                self.text_chars = self.text_chars.saturating_add(len);
+                if len > MAX_SHORT_TEXT_CHARS
+                    || text.trim().is_empty()
+                    || invalid_hyperlink_chars(text)
+                {
+                    self.issue("invalid_text", format!("{path}.text"),
+                        "공백만 있는 링크, 줄바꿈, 제어 문자, U+FFFE, U+FFFF는 허용되지 않습니다. 한 줄로 표시할 문구를 1~4096자로 입력하세요.");
+                }
+                if !validate_hyperlink_url(url) {
+                    self.issue("invalid_value", format!("{path}.url"),
+                        "호스트가 있는 HTTPS 주소를 1~4096자로 입력하세요. 사용자 정보, 공백, 제어 문자, U+FFFE, U+FFFF는 제외하세요.");
+                }
+            }
             RunSpec::Field { name, value, style } => {
                 if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
                     self.issue(
@@ -2589,6 +2608,30 @@ fn physical_page_size(page: PageSpec) -> (f32, f32) {
             page.width_mm.min(page.height_mm),
         ),
     }
+}
+
+// XML 1.0 excludes U+FFFE and U+FFFF. Reject them before HWPX escaping
+// can drop part of the label or destination, with the same rule for HWP.
+fn invalid_hyperlink_chars(value: &str) -> bool {
+    static INVALID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cc}\p{Zl}\p{Zp}￾￿]").unwrap());
+    INVALID.is_match(value)
+}
+
+// Check the authored authority before URL parsing can repair missing slashes,
+// strip whitespace or discard empty credentials. Keep the original spelling.
+fn validate_hyperlink_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    scheme.eq_ignore_ascii_case("https")
+        && !authority.is_empty()
+        && !authority.contains(['@', '\\'])
+        && url.chars().count() <= MAX_SHORT_TEXT_CHARS
+        && !url.chars().any(char::is_whitespace)
+        && !invalid_hyperlink_chars(url)
+        && url::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
 }
 
 fn contains_disallowed_text_control(value: &str) -> bool {
@@ -3319,6 +3362,16 @@ impl<'a> BlockCompiler<'a> {
                     current_shape = shape;
                     append_text(&mut paragraph, text);
                 }
+                RunSpec::Hyperlink { text, url } => {
+                    let (start, end, control) = hwp_convert::field::hyperlink_field_parts(url);
+                    let shape = hwp_convert::field::hyperlink_char_shape(&mut self.document);
+                    paragraph.chars.push(start);
+                    paragraph.controls.push(control);
+                    set_run_shape(&mut paragraph, shape);
+                    append_text(&mut paragraph, text);
+                    paragraph.chars.push(end);
+                    self.counts.fields += 1;
+                }
                 RunSpec::Field { name, value, style } => {
                     let shape = self.char_shape_for_style(style.as_deref().or(style_name))?;
                     append_field(&mut paragraph, name, value, shape)?;
@@ -3353,6 +3406,12 @@ impl<'a> BlockCompiler<'a> {
                     hwp_model::ctrl_char::LINE_BREAK,
                 )),
             }
+        }
+        if runs
+            .iter()
+            .any(|run| matches!(run, RunSpec::Hyperlink { .. }))
+        {
+            hwp_convert::field::relink_ctrl_index(&mut paragraph);
         }
         Ok(paragraph)
     }
@@ -3971,6 +4030,7 @@ pub(crate) fn chart_control(
         },
         part_id: None,
         data: Some(std::sync::Arc::new(chart_data(data))),
+        reversed_categories: false,
     };
     hwp_model::Control::Generic(hwp_model::GenericControl {
         ctrl_id: *b"chrt",
@@ -5701,7 +5761,7 @@ sections:
             .collect::<String>();
         assert_eq!(
             actual,
-            "c5245a72867c8c6c22e2aad4c1ec8d2dc1694382e9ab8d6e9457a23f4831937f"
+            "a55d4090daf58414f67355283fd0fd2e4ff792a7748be7148c24e871a8797be6"
         );
     }
 }

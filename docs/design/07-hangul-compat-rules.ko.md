@@ -884,6 +884,21 @@ Hancom Office macOS 저장본은 `chartIDRef="Chart/chart1.xml"`로 패키지 �
 TOP/LEFT 정렬이 기록된다. 렌더러는 이 조건의 최상위 한 단 본문 차트에 B20/B23의 공통
 기준 틀을 적용한다. 한컴에서 HWP로 다시 저장하면 이 차트는 OLE로 기록된다.
 
+가로 막대 차트(`c:barDir val="bar"`)는 항목 축의 `c:orientation`을 따른다(#938). macOS 한컴오피스
+12.30.0에서 항목 North·South, 계열 Before·After, 아래쪽 범례, 값 축 `minMax`로 실측했다.
+
+| 묶는 방식 | 항목 축 | 막대, 위에서 아래로 | 값 눈금 글자 | 범례, 왼쪽부터 |
+|---|---|---|---|---|
+| 묶은 막대 | `minMax` | South/After, South/Before, North/After, North/Before | 아래 | After, Before |
+| 묶은 막대 | `maxMin` | North/Before, North/After, South/Before, South/After | 위 | Before, After |
+| 누적 | `minMax` | South, North (조각은 Before, After) | 아래 | Before, After |
+| 누적 | `maxMin` | North, South (조각은 Before, After) | 위 | Before, After |
+
+`ahwp`는 `minMax`를 쓴다. 렌더러는 표의 네 경우를 모두 그리고, 100% 누적은 누적과 같게, `.hwp`에
+넣는 차트 그림은 `minMax`로 그린다. 범례가 다른 위치에 있을 때도 아래쪽 범례와 같은 경우에 순서를
+뒤집는데, 이는 우리의 선택이며 실측이 아니다. `maxMin` 차트의 축 제목 위치, 뒤집힌 값 축, `autoZero`가
+아닌 `c:crosses`도 실측하지 않았다.
+
 ## 셀이 시작하지 않는 행이 있는 HWPX 표 (#877)
 
 macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 위에서 내려오는 행 병합 셀이 완전히

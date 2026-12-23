@@ -25,6 +25,21 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 네이티브 하이퍼링크
+
+본문이나 표 셀 문단에 `hyperlink` 런을 넣으면 HWP와 HWPX 모두 편집 가능한
+하이퍼링크 필드를 저장한다. 표시 문구에는 파란색 밑줄이 생긴다. 같은 문구라도
+런마다 다른 주소를 지정할 수 있다. 일반 텍스트 런의 URL은 그대로 표시된다.
+
+```json
+{"type":"hyperlink","text":"안내서 열기","url":"https://example.org/guide"}
+```
+
+`text`와 `url`은 각각 유니코드 문자 1~4096자로 입력한다. 표시 문구는 한 줄로
+쓰고 공백 이외의 문자를 포함해야 한다. 주소는 호스트가 있는 HTTPS 절대 주소여야
+하며 사용자 정보와 공백을 넣을 수 없다. 두 값 모두 제어 문자를 허용하지 않는다.
+합성 시 주소에 접속하지 않는다. [본문과 표 예제](../../examples/document-spec-v1/hyperlinks.json)를 참고한다.
+
 ### 글자 모양과 탭 정지점
 
 [`typography.json`](../../examples/document-spec-v1/typography.json)은 아래 네 필드를 한 쪽에 모아

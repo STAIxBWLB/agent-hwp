@@ -30,7 +30,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
   and invalid series colors. Series with an unsupported grouping appear unstacked.
 
+- Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
+  and HWPX. Identical labels can point to different destinations, including
+  addresses with multiple query parameters (#886).
+
 **Fixed**
+
+- Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
+  the series of a clustered chart, with its legend, are reversed to match. A chart whose category
+  axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This
+  applies to renders and to the chart picture in an `.hwp`; the native chart data is unchanged. The
+  JSON document model records a reversed axis as `reversed_categories` (#938).
 
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
@@ -39,8 +49,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
 
+- Composed HWPX tabs use the alignment and leader of the stop the text reaches,
+  even when a long run skips an earlier stop (#908). Compose reports missing or
+  substituted fonts and layout limits encountered while measuring these tabs.
+
 - `edit --verify` now accepts HWP output when a table with one unset dimension
   reads back at the cell grid's width and height. The writer is unchanged (#916).
+
+- Full and surgical HWPX writes reserve the IDs of raw objects before assigning new
+  IDs in the same section, including IDs with single quotes or another paragraph
+  namespace prefix (#858).
 
 - Built-document lint checks every paper role that shares a style among the body, body-first
   and reference roles instead of keeping only the last role per style id, and refuses a lint

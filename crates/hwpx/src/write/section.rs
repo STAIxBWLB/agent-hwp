@@ -15,6 +15,7 @@ use hwp_model::{
 };
 
 use crate::write::templates::{color_attr, esc};
+use quick_xml::events::BytesStart;
 
 // HWP5 range-tag record id (HWP 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
@@ -82,9 +83,10 @@ impl BinCollector {
         Some(self.allocate(ext, mime, bytes))
     }
 
-    fn register_chart(&mut self, doc: &Document, data: &hwp_model::ChartData) -> Option<String> {
+    fn register_chart(&mut self, doc: &Document, chart: &hwp_model::Chart) -> Option<String> {
+        let data = chart.data.as_deref()?;
         data.validate().ok()?;
-        let bytes = crate::chart::write(data);
+        let bytes = crate::chart::write(data, chart.reversed_categories);
         if bytes.len() > crate::chart::MAX_PART {
             return None;
         }
@@ -175,7 +177,7 @@ pub fn write_section_with_report(
     )
 }
 
-/// Drawing-object ids held outside the section being written: ids written in earlier sections
+/// Drawing-object ids unavailable to fresh objects: ids written in earlier sections
 /// (tables, pictures, equations, shapes, charts and raw captured objects), or held in the package
 /// sections a surgical rewrite leaves alone. A fresh object id skips them, so object ids stay
 /// unique across the document (#850). Field and memo ids are not covered.
@@ -206,44 +208,65 @@ const OBJECT_ELEMENTS: &[&str] = &[
 
 impl ObjectIds {
     /// Also avoid the ids of the raw captured objects (`hwpx_raw_xml`) in `section`, which are
-    /// written as they are. A full write reserves those of the sections after the one it writes.
+    /// written as they are. The package writers also reserve later sections in advance.
     pub fn reserve_raw(&mut self, section: &Section) {
-        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds) {
+        self.reserve_raw_in(section, &[]);
+    }
+
+    pub(crate) fn reserve_raw_in(&mut self, section: &Section, xmlns: &[String]) {
+        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds, root: &BytesStart<'_>) {
             for para in paragraphs {
                 for control in &para.controls {
                     if let Control::Generic(g) = control
                         && let Some(raw) = &g.hwpx_raw_xml
+                        && writes_hwpx_raw_xml(g).is_some()
                     {
-                        ids.reserve_xml(raw);
+                        ids.reserve_xml_in(raw, Some(root));
                     }
                     for list in object_lists(control) {
-                        walk(list, ids);
+                        walk(list, ids, root);
                     }
                 }
             }
         }
-        walk(&section.paragraphs, self);
+        // The fragment alone cannot distinguish a paragraph alias from a vendor prefix.
+        let root = BytesStart::from_content(format!("sec {}", xmlns.join(" ")), 3);
+        walk(&section.paragraphs, self, &root);
     }
 
     /// Also avoid every object id written in `section_xml`: the `id` of each element in
     /// [`OBJECT_ELEMENTS`], raw captured objects included. A surgical rewrite passes the source
     /// XML of the sections it leaves alone.
     pub fn reserve_xml(&mut self, section_xml: &str) {
-        let mut rest = section_xml;
-        while let Some(at) = rest.find("<hp:") {
-            rest = &rest[at + 4..];
-            let name_end = rest
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(rest.len());
-            if !OBJECT_ELEMENTS.contains(&&rest[..name_end]) {
+        self.reserve_xml_in(section_xml, None);
+    }
+
+    fn reserve_xml_in(&mut self, section_xml: &str, root: Option<&BytesStart<'_>>) {
+        use quick_xml::{XmlVersion, events::Event, name::ResolveResult, reader::NsReader};
+
+        let mut reader = NsReader::from_str(section_xml);
+        if let Some(root) = root {
+            // Reuse the declarations carried onto the emitted section.
+            let _ = reader.resolver_mut().push(root);
+        }
+        while let Ok((namespace, event)) = reader.read_resolved_event() {
+            let tag = match event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let paragraph = match namespace {
+                ResolveResult::Bound(ns) => ns.as_ref() == crate::patch::HWPX_PARAGRAPH_NAMESPACE,
+                // The writer always supplies hp on the section, outside raw captures.
+                ResolveResult::Unknown(prefix) => prefix == "hp",
+                ResolveResult::Unbound => false,
+            };
+            if !paragraph || !OBJECT_ELEMENTS.contains(&tag.local_name().as_ref()) {
                 continue;
             }
-            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-            if let Some(id) = tag
-                .split_whitespace()
-                .find_map(|attr| attr.strip_prefix("id=\""))
-                .and_then(|value| value.split('"').next())
-                .and_then(|value| value.parse::<u32>().ok())
+            if let Ok(Some(attr)) = tag.try_get_attribute("id")
+                && let Ok(value) = attr.normalized_value(XmlVersion::Implicit1_0)
+                && let Ok(id) = value.trim().parse::<u32>()
             {
                 self.taken.insert(id);
             }
@@ -332,6 +355,9 @@ pub fn write_section_with_object_ids(
         out.push_str(decl);
     }
     out.push('>');
+    // Both full and surgical writes can allocate an ID before reaching a raw
+    // object later in this section. Its verbatim ID cannot be reassigned.
+    objects.reserve_raw_in(section, &doc.hwpx_section_xmlns);
     let mut ids = IdSeq {
         elsewhere: std::mem::take(&mut objects.taken),
         ..IdSeq::default()
@@ -458,7 +484,7 @@ struct IdSeq {
     kept: std::collections::BTreeSet<u32>,
     /// Object ids that several objects of the document share; none of them is kept.
     duplicated: std::collections::BTreeSet<u32>,
-    /// Object ids held outside this section ([`ObjectIds`]); a fresh object id skips them.
+    /// Object IDs held by raw captures or other sections. A fresh object ID skips them.
     elsewhere: std::collections::BTreeSet<u32>,
     /// Object ids this section writes.
     written: std::collections::BTreeSet<u32>,
@@ -673,11 +699,10 @@ fn write_paragraph(
     // the rest (annual p.6 ring not rendered, hardware-confirmed: 35 shapes/run, ellipses after the 22nd lost).
     // Force a run split before the limit so every shape renders.
     let mut run_shapes = 0usize;
-    // Pending XML queue and ordinal for inline tabs in the paragraph. A tab must be emitted as a nested
-    // <hp:tab .../> **inside** <hp:t> (genuine mixed content). Hangul ignores a bare sibling tab outside t
-    // as zero width (D3 tight-spacing defect). At InlineCtrl(9) build the XML from the paragraph tab
-    // definition, queue it and push a '\t' sentinel into the text buffer. flush_text then replaces the
-    // sentinel with the queued XML inside the open <hp:t> (position preserved).
+    // For InlineCtrl(9), compose takes the type and leader from the measured payload.
+    // Imported or unmeasured tabs fall back to the paragraph tab definition by ordinal.
+    // Queue the XML and put a tab sentinel in the text buffer. flush_text replaces it
+    // inside <hp:t> because Hangul treats a sibling <hp:tab> as zero width (D3).
     let mut pending_tabs: Vec<String> = Vec::new();
     let mut tab_ordinal = 0usize;
 
@@ -744,12 +769,11 @@ fn write_paragraph(
                 }
                 _ => {}
             },
-            HwpChar::InlineCtrl { code, .. } => match *code {
+            HwpChar::InlineCtrl { code, payload } => match *code {
                 9 => {
-                    // Build the tab XML now (the Nth entry of the paragraph tab definition), queue it and push only
-                    // a '\t' sentinel into the buffer. flush_text does the actual emission inside <hp:t>.
+                    // Queue the resolved XML for flush_text to emit inside <hp:t>.
                     open_run!(cur_shape);
-                    pending_tabs.push(tab_xml(doc, para, tab_ordinal));
+                    pending_tabs.push(tab_xml(doc, para, tab_ordinal, payload));
                     tab_ordinal += 1;
                     text_buf.push('\t');
                 }
@@ -1051,11 +1075,7 @@ fn write_paragraph(
                         let chart = g.chart.as_deref().expect("checked chart");
                         if let Some(raw) = &g.hwpx_raw_xml {
                             out.push_str(raw);
-                        } else if let Some(key) = chart
-                            .data
-                            .as_deref()
-                            .and_then(|data| bins.register_chart(doc, data))
-                        {
+                        } else if let Some(key) = bins.register_chart(doc, chart) {
                             out.push_str(&chart_wrapper(
                                 chart,
                                 &format!("Chart/{key}.xml"),
@@ -1161,19 +1181,30 @@ const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
-/// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
-/// shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
-/// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
-/// Attribute order (width, leader, type) also matches genuine output.
-fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
-    let item = doc
+/// Compose fills the #902 payload with the reached stop's one-based type
+/// and leader. Imported controls can describe an earlier layout, so retain
+/// the ordinal rule for those. Without a measurement, use the definition item
+/// or the default left tab. Keep the cacheless HWPX width and attribute order.
+fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize, payload: &[u8]) -> String {
+    let definition = doc
         .header
         .para_shapes
         .get(para.para_shape.0 as usize)
         .map(|ps| ps.tab_def_id)
-        .and_then(|id| doc.header.tab_stops.get(id as usize))
-        .and_then(|td| td.items.get(ordinal));
-    let (kind, fill) = item.map_or((0, 0), |it| (it.kind, it.fill));
+        .and_then(|id| doc.header.tab_stops.get(id as usize));
+    let Some(definition) = definition.filter(|def| !def.items.is_empty()) else {
+        return DEFAULT_TAB_XML.to_owned();
+    };
+    let (kind, fill) = match (doc.meta.source_format.as_str(), payload) {
+        (
+            "document-spec-v1" | "document-spec-v2",
+            [_, _, _, _, fill, wire @ 1..=4, 32, 0, 32, 0, 32, 0],
+        ) => (wire - 1, *fill),
+        _ => definition
+            .items
+            .get(ordinal)
+            .map_or((0, 0), |it| (it.kind, it.fill)),
+    };
     format!(
         r##"<hp:tab width="{}" leader="{}" type="{}"/>"##,
         DEFAULT_TAB_WIDTH,
@@ -1774,7 +1805,7 @@ pub fn generated_chart_part<'a>(doc: &Document, control: &'a GenericControl) -> 
     }
     let href = format!("Chart/{part}.xml");
     let data = chart.data.as_deref()?;
-    let bytes = crate::chart::write(data);
+    let bytes = crate::chart::write(data, chart.reversed_categories);
     if doc
         .hwpx_opf_extra_items
         .iter()
