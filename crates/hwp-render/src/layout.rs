@@ -8982,7 +8982,7 @@ fn layout_box_para_iter<'a>(
                 if let Some(seg) = line_segs.last() {
                     let gap_pt = seg.baseline_gap as f32 / 100.0;
                     let v_pos = seg.v_pos.saturating_sub(v_origin);
-                    let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                    let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     let baseline_y = stored.max(flow_floor + gap_pt);
                     content_bottom = content_bottom
                         .max(baseline_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0));
@@ -8995,7 +8995,7 @@ fn layout_box_para_iter<'a>(
             // guard exists to remove (#222). Zero for a well-formed cache.
             let para_shift = line_segs.get(selected.start).map_or(0.0, |first| {
                 let v_pos = first.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + first.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(first.baseline_gap) as f32 / 100.0;
                 (flow_floor + first.baseline_gap as f32 / 100.0 - stored).max(0.0)
             });
             // A cached run that restarts inside the paragraph is Hancom continuing
@@ -9015,7 +9015,7 @@ fn layout_box_para_iter<'a>(
                 }
                 let gap_pt = seg.baseline_gap as f32 / 100.0;
                 let v_pos = seg.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                 if previous_v.is_some_and(|previous| seg.v_pos < previous) {
                     run_shift = run_shift.max(content_bottom + gap_pt - stored - para_shift);
                 }
@@ -9053,11 +9053,11 @@ fn layout_box_para_iter<'a>(
                     inline_shape,
                     warnings,
                 );
-                // The following cell line already owns this break. Advancing
+                // The following cached line already owns this break. Advancing
                 // here as well would raise flow_floor and push each subsequent
-                // line below its saved position, into the next row (#884).
-                if matches!(text_kind, BoxTextKind::Cell)
-                    && i + 1 < line_segs.len()
+                // line below its saved position: into the next row of a table
+                // (#884), or past the bottom of a shape (#879).
+                if i + 1 < line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(next)) if *next == line_end)
                 {
                     items.pop();

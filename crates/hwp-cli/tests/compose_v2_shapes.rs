@@ -444,6 +444,22 @@ fn hwp_gets_a_picture_or_a_refusal_and_never_a_flattened_group() {
         .filter(|c| matches!(c, Control::Picture(_)))
         .count();
     assert_eq!(pictures, 5);
+    // The reported pixels are those of the picture, which includes the outer half of a border.
+    let sizes: Vec<_> = document
+        .bin_streams
+        .iter()
+        .map(|stream| {
+            let image = image::load_from_memory(&stream.data).unwrap();
+            json!([image.width(), image.height()])
+        })
+        .collect();
+    let reported: Vec<_> = report["visuals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| json!([v["dimensions"]["width_px"], v["dimensions"]["height_px"]]))
+        .collect();
+    assert_eq!(sizes, reported);
 
     for index in [0, 4] {
         spec["visuals"][index]["policy"]["hwp"] = json!("required_native");
@@ -841,4 +857,171 @@ fn the_published_schemas_accept_the_example_and_its_reports() {
             "{kind}"
         );
     }
+}
+
+/// `spec` compiled for `target` with the fixture face as the only font, as pictures in HWP.
+fn compile(dir: &Path, mut spec: Value, target: &str) -> hwp_cli::document_spec_v2::CompiledSpecV2 {
+    for visual in spec["visuals"].as_array_mut().unwrap() {
+        visual["policy"] = json!({"hwp": "prefer_native"});
+    }
+    hwp_cli::document_spec_v2::compile_spec_v2_with_fonts(
+        &serde_json::from_value(spec).unwrap(),
+        dir,
+        &dir.join(target),
+        true,
+        &[],
+        Some(&[dir.join("fixture.ttf")]),
+    )
+    .unwrap()
+}
+
+/// The line positions of a label this tall reach the end of the stored range.
+#[test]
+fn a_label_taller_than_the_stored_range_is_reported() {
+    let dir = workspace("huge");
+    let mut spec = in_fixture_font(
+        &dir,
+        json!([{"x_mm": 0, "y_mm": 0, "width_mm": 40, "height_mm": 20,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(2200)}}]),
+    );
+    spec["document"]["styles"]["Label"]["font_size_pt"] = json!(1000);
+    spec["document"]["styles"]["Label"]["line_height_percent"] = json!(1000);
+    for target in ["out.hwpx", "out.hwp"] {
+        let warnings = compile(&dir, spec.clone(), target).report.warnings;
+        assert!(
+            warnings.iter().any(|w| w.starts_with("shape_text_fit: ")),
+            "{target}: {warnings:?}"
+        );
+    }
+}
+
+/// The line after a manual break is drawn where the fit check measured it: one line further
+/// down, not two. An 11 mm box holds two 10 pt lines at 160 %, which end at 26 of its 31 pt.
+#[test]
+fn a_line_break_advances_a_label_by_one_line() {
+    let dir = workspace("break");
+    let label = |lines: usize| {
+        let mut text = fixture_label(lines);
+        text["padding_mm"] = json!(0);
+        text["vertical_align"] = json!("top");
+        json!({"kind": "rect", "fill": "#FFFFFF", "text": text})
+    };
+    let ink = |spec: Value| {
+        let compiled = compile(&dir, spec, "out.hwp");
+        let clipped = compiled
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.contains("shape_text_fit"));
+        assert!(!clipped, "{:?}", compiled.report.warnings);
+        let picture = &compiled.document.bin_streams[0].data;
+        let mut image = image::load_from_memory(picture).unwrap().to_rgba8();
+        // The glyphs are a few pixels high, so count the pixels an edge only half covers.
+        for pixel in image.pixels_mut().filter(|p| p.0[1] < 160) {
+            pixel.0 = [255, 0, 0, 255];
+        }
+        paint_box(&image, [255, 0, 0])
+    };
+    let sized = |mut spec: Value| {
+        spec["document"]["styles"]["Label"]["color"] = json!("#FF0000");
+        spec["document"]["styles"]["Label"]["line_height_percent"] = json!(160);
+        spec["visuals"][0]["height_mm"] = json!(11);
+        spec
+    };
+    let child = |lines| {
+        sized(in_fixture_font(
+            &dir,
+            json!([{"x_mm": 0, "y_mm": 0, "width_mm": 40, "height_mm": 11,
+                "shape": label(lines)}]),
+        ))
+    };
+    let alone = |lines| {
+        let mut spec = child(lines);
+        spec["visuals"][0]["content"] = label(lines);
+        spec["visuals"][0]["content"]["type"] = json!("shape");
+        spec
+    };
+    for (one, two) in [(child(1), child(2)), (alone(1), alone(2))] {
+        let (one, two) = (ink(one), ink(two));
+        assert_eq!(one.1, two.1, "{one:?} {two:?}");
+        // 16 pt at 96 dpi.
+        assert!(two.3.abs_diff(one.3 + 21) <= 1, "{one:?} {two:?}");
+    }
+}
+
+/// The template has a style of this name, and the one the spec defines comes after it.
+#[test]
+fn a_label_uses_the_style_the_spec_defines() {
+    let dir = workspace("style");
+    let mut spec = in_fixture_font(
+        &dir,
+        json!([{"x_mm": 0, "y_mm": 0, "width_mm": 18, "height_mm": 12,
+        "shape": {"kind": "rect", "fill": "#DDEEFF", "text": {"blocks": [
+            {"type": "paragraph", "style": "바탕글", "runs": [{"type": "text", "text": "A"}]}
+        ]}}}]),
+    );
+    spec["document"]["styles"] =
+        json!({"바탕글": {"font_family": FAMILY, "font_size_pt": 20, "color": "#FF0000"}});
+    spec["document"]["sections"][0]["blocks"][0]["style"] = json!("바탕글");
+    let document = compile(&dir, spec, "out.hwpx").document;
+    let body = document.sections[0]
+        .paragraphs
+        .iter()
+        .find(|p| p.chars.iter().any(|c| matches!(c, HwpChar::Text('A'))))
+        .unwrap();
+    let Some(Control::Generic(group)) = document.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find(|c| matches!(c, Control::Generic(g) if g.container_box.is_some()))
+    else {
+        panic!("the group is missing");
+    };
+    let label = &group.paragraph_lists[0].paragraphs[0];
+    assert_eq!(label.style, body.style);
+    assert_eq!(label.para_shape, body.para_shape);
+    assert_eq!(label.char_shape_runs, body.char_shape_runs);
+}
+
+/// Every picture reports the substitutions of its own text, the ones already seen included.
+#[test]
+fn font_warnings_belong_to_the_picture_that_uses_the_font() {
+    let dir = workspace("fonts");
+    let mut spec = in_fixture_font(&dir, json!([]));
+    let styled = |name: &str| {
+        let mut text = fixture_label(1);
+        text["blocks"][0]["style"] = json!(name);
+        json!({"type": "shape", "kind": "rect", "fill": "#DDEEFF", "text": text})
+    };
+    let chart = json!({"type": "chart", "data": {"kind": "column", "categories": ["A"],
+        "series": [{"name": "A", "values": [1.0]}]}});
+    spec["document"]["styles"] =
+        json!({"Label": {"font_family": "Absent One"}, "Other": {"font_family": "Absent Two"}});
+    let contents = [styled("Label"), styled("Other"), chart, styled("Label")];
+    let visual = spec["visuals"][0].clone();
+    spec["visuals"] = contents
+        .into_iter()
+        .enumerate()
+        .map(|(index, content)| {
+            let mut visual = visual.clone();
+            visual["id"] = json!(format!("v{index}"));
+            visual["content"] = content;
+            (visual["width_mm"], visual["height_mm"]) = (json!(120), json!(80));
+            visual
+        })
+        .collect();
+    let warnings = compile(&dir, spec, "out.hwp").report.warnings;
+    let names = |index: usize, family: &str| {
+        warnings
+            .iter()
+            .any(|w| w.starts_with(&format!("v{index}: ")) && w.contains(family))
+    };
+    let seen: Vec<_> = (0..4)
+        .map(|index| (names(index, "Absent One"), names(index, "Absent Two")))
+        .collect();
+    assert_eq!(
+        seen,
+        [(true, false), (false, true), (false, false), (true, false)],
+        "{warnings:#?}"
+    );
 }

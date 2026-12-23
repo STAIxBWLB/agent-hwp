@@ -592,8 +592,10 @@ impl TextCompiler<'_> {
             .styles
             .keys()
             .filter_map(|name| {
+                // The last row of that name: the template has styles too, and a spec may define
+                // one of theirs again. Body paragraphs use the spec's row, which comes later.
                 let header = &self.document.header;
-                let id = header.styles.iter().position(|s| s.name == *name)?;
+                let id = header.styles.iter().rposition(|s| s.name == *name)?;
                 Some((name, hwp_model::StyleId(u16::try_from(id).ok()?)))
             })
             .collect();

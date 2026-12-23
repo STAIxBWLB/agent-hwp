@@ -13,6 +13,7 @@ pub fn drawing_text_overflow(
     scope: &mut ChartFonts<'_>,
 ) -> Result<Vec<usize>, String> {
     let mut shell = shell(document, control.clone(), 0, 0);
+    scope.start_visual();
     lay_out_text(&mut shell, scope)?;
     let Some(Control::Generic(object)) = shell.sections[0].paragraphs[0].controls.get(1) else {
         return Err("drawing text needs a drawing object".into());
@@ -28,13 +29,13 @@ pub fn drawing_text_overflow(
                 .paragraphs
                 .iter()
                 .flat_map(|p| &p.line_segs)
-                .map(|line| line.v_pos + line.line_height)
+                .map(|line| i64::from(line.v_pos) + i64::from(line.line_height))
                 .max()
                 .unwrap_or(0);
             owner.is_some_and(|owner| {
                 let shape = &object.gso_shapes[owner];
                 let [_, _, top, below] = shape.text_margins.unwrap_or_default();
-                bottom > shape.h - i32::from(top) - i32::from(below)
+                bottom > i64::from(shape.h) - i64::from(top) - i64::from(below)
             })
         })
         .map(|(index, _)| index)
@@ -86,6 +87,7 @@ pub fn render_drawing_png(
     let mut warnings = Vec::new();
     let mut no_fonts = FontStore::new_isolated();
     let fonts = if has_text {
+        scope.start_visual();
         lay_out_text(&mut shell, scope)?;
         warnings = scope
             .resolution_warnings(document)

@@ -777,7 +777,7 @@ fn compile_visual(
     warnings: &mut Vec<String>,
 ) -> Result<VisualReport, ComposeError> {
     let path = format!("$.visuals[{index}]");
-    let dimensions = dimensions(visual.width_mm, visual.height_mm)?;
+    let mut dimensions = dimensions(visual.width_mm, visual.height_mm)?;
     let description = target_description(visual.title.as_deref(), &visual.alt);
     if let VisualContent::Chart { data } = &visual.content {
         document_spec::report_chart_positions(data, &format!("{path}.content.data"), warnings);
@@ -926,6 +926,10 @@ fn compile_visual(
                 )
                 .map_err(|e| compile_error(&path, e))?;
                 assets.count_picture(&png, "shape_picture", &path)?;
+                // Half of the border lies outside the box, and the picture includes it.
+                if let Some((width, height)) = hwp_convert::image_pixel_size(&png) {
+                    (dimensions.width_px, dimensions.height_px) = (width, height);
+                }
                 warnings.extend(
                     diagnostics
                         .into_iter()

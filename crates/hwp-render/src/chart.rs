@@ -86,7 +86,16 @@ impl<'a> ChartFonts<'a> {
         Ok(self.store.as_mut().expect("initialized above"))
     }
 
-    /// How each family used so far was resolved; an error when one has no font at all.
+    /// Forgets which families were asked for, so that [`Self::resolution_warnings`] names those of
+    /// one visual. The loaded fonts stay.
+    pub(crate) fn start_visual(&mut self) {
+        if let Some(store) = &mut self.store {
+            store.forget_resolutions();
+        }
+    }
+
+    /// How each family used since [`Self::start_visual`] was resolved; an error when one has no
+    /// font at all.
     pub(crate) fn resolution_warnings(&mut self, doc: &Document) -> Result<Vec<String>, String> {
         let isolated = self.files.is_some();
         self.store(doc)?
@@ -127,6 +136,7 @@ pub fn render_chart_png(
         return Err("chart picture exceeds image bounds".into());
     }
     let mut warnings = Vec::new();
+    scope.start_visual();
     let (page, fit) = chart_page(
         doc,
         data,
