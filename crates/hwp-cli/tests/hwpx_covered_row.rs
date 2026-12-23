@@ -1137,11 +1137,11 @@ fn template_covered_row_diagnostic_stays_within_its_budget() {
     assert!(!out.exists());
 }
 
-/// `--split-cell` on a covered-row input: the refusal explains that converting removes a merge
-/// that spans only the dropped row (the retry on repaired.hwpx has nothing to split) and points to
-/// splitting an `.hwp` copy first, which works.
+/// `--split-cell` on a covered-row input: the refusal explains that converting shortens the
+/// merge (the retry on the converted file has nothing to split). `hwpx_covered_row_guard.rs` runs
+/// the manual route it prints instead.
 #[test]
-fn split_cell_refusal_points_to_the_hwp_copy_that_works() {
+fn split_cell_refusal_explains_why_convert_alone_is_not_the_repair() {
     let scratch_dir = scratch("guard-split-cell-retry");
     let dir: &Path = &scratch_dir;
     let gap = old_gap(dir, false);
@@ -1156,8 +1156,8 @@ fn split_cell_refusal_points_to_the_hwp_copy_that_works() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        !result.status.success() && stderr.contains("셀 나누기를 .hwp 사본에서 먼저"),
-        "the split-cell refusal points to the .hwp copy: {stderr}"
+        !result.status.success() && stderr.contains("병합도 줄어"),
+        "the split-cell refusal says what convert does to the merge: {stderr}"
     );
     // The repair removes the two-row merge, so the retry has nothing to split.
     let repaired = dir.join("repaired.hwpx");
@@ -1181,21 +1181,6 @@ fn split_cell_refusal_points_to_the_hwp_copy_that_works() {
         !retry.status.success(),
         "the merge is gone after convert: {}",
         String::from_utf8_lossy(&retry.stderr)
-    );
-    // The advised route: split the .hwp copy, which keeps the row.
-    let hwp = dir.join("split.hwp");
-    let split = ahwp()
-        .arg("edit")
-        .arg(&gap)
-        .arg("-o")
-        .arg(&hwp)
-        .args(["--split-cell", "0:0:0"])
-        .output()
-        .unwrap();
-    assert!(
-        split.status.success(),
-        "splitting an .hwp copy works: {}",
-        String::from_utf8_lossy(&split.stderr)
     );
 }
 

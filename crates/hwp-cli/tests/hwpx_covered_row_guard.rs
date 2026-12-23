@@ -136,9 +136,9 @@ fn save_in_hangul(dir: &Path, name: &str) {
     std::fs::rename(dir.join("saved.hwp"), dir.join(name)).unwrap();
 }
 
-/// Runs every printed step on `input`; `fill` gives the operation's own placeholders. Returns the
-/// file the last command wrote.
-fn repair(dir: &Path, refusal: &str, input: &Path, fill: &[(&str, &[&str])]) -> PathBuf {
+/// Runs every printed step on `input` and returns the file the last command wrote. The steps may
+/// name the input, the copy and nothing else: the caller's own options are never a placeholder.
+fn repair(dir: &Path, refusal: &str, input: &Path) -> PathBuf {
     let steps = steps(refusal);
     let mut result: Option<String> = None;
     for (index, step) in steps.iter().enumerate() {
@@ -150,8 +150,6 @@ fn repair(dir: &Path, refusal: &str, input: &Path, fill: &[(&str, &[&str])]) -> 
                         arguments.push(input.to_str().unwrap().to_owned());
                     } else if ["<사본>.hwp", "<copy>.hwp"].contains(&word) {
                         arguments.push("copy.hwp".to_owned());
-                    } else if let Some((_, values)) = fill.iter().find(|(name, _)| *name == word) {
-                        arguments.extend(values.iter().map(|value| (*value).to_owned()));
                     } else {
                         arguments.push(word.to_owned());
                     }
@@ -265,7 +263,7 @@ fn repair_of_a_plain_input_runs() {
     let input = old_gap(&dir, false);
     let refusal = refused(&dir, &retitle(&input));
     assert!(!dir.join("out.hwpx").exists());
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &retitle(&repaired));
 }
 
@@ -275,7 +273,7 @@ fn repair_of_a_password_protected_input_runs() {
     let input = protect(&dir, &old_gap(&dir, false));
     let refusal = refused(&dir, &split(&input, &["--password-stdin"]));
     assert!(refusal.contains("평문"), "the copy is plaintext: {refusal}");
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &split(&repaired, &[]));
 }
 
@@ -285,7 +283,7 @@ fn repair_of_a_formula_input_runs() {
     let input = gap_formula(&dir);
     let refusal = refused(&dir, &retitle(&input));
     assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &retitle(&repaired));
 }
 
@@ -295,7 +293,7 @@ fn repair_of_a_password_protected_formula_input_runs() {
     let input = protect(&dir, &gap_formula(&dir));
     let refusal = refused(&dir, &split(&input, &["--password-stdin"]));
     assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &split(&repaired, &[]));
 }
 
@@ -304,7 +302,7 @@ fn repair_of_a_json_ir_input_runs() {
     let dir = scratch("repair-json");
     let input = json_ir(&dir, &old_gap(&dir, false));
     let refusal = refused(&dir, &retitle(&input));
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &retitle(&repaired));
 }
 
@@ -314,7 +312,7 @@ fn repair_of_a_json_ir_formula_input_runs() {
     let input = json_ir(&dir, &gap_formula(&dir));
     let refusal = refused(&dir, &retitle(&input));
     assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &retitle(&repaired));
 }
 
@@ -332,7 +330,7 @@ fn repair_of_an_hwp_input_runs() {
         succeeds(&dir, &words(&[&"convert", &source, &"-o", &input]));
         let refusal = refused(&dir, &retitle(&input));
         assert_eq!(has_manual_step(&refusal), formula, "{refusal}");
-        let repaired = repair(&dir, &refusal, &input, &[]);
+        let repaired = repair(&dir, &refusal, &input);
         succeeds(&dir, &retitle(&repaired));
     }
 }
@@ -355,7 +353,7 @@ fn repair_of_a_password_protected_hwp_input_runs() {
         let mut arguments = merge(&input);
         arguments.push("--password-stdin".into());
         let refusal = refused(&dir, &arguments);
-        let repaired = repair(&dir, &refusal, &input, &[]);
+        let repaired = repair(&dir, &refusal, &input);
         succeeds(&dir, &merge(&repaired));
     }
 }
@@ -367,21 +365,21 @@ fn repair_printed_by_convert_and_new_runs() {
     let input = gap_formula(&dir);
     let convert = |input: &Path| words(&[&"convert", &input, &"-o", &"out.hwpx"]);
     let refusal = convert_refusal(&dir, &convert(&input));
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &convert(&repaired));
 
     let dir = scratch("repair-new");
     let input = json_ir(&dir, &gap_formula(&dir));
     let new = words(&[&"new", &"--from", &input, &"-o", &"out.hwpx"]);
     let refusal = convert_refusal(&dir, &new);
-    repair(&dir, &refusal, &input, &[]);
+    repair(&dir, &refusal, &input);
 
     let dir = scratch("repair-convert-password");
     let input = protect(&dir, &gap_formula(&dir));
     let mut arguments = convert(&input);
     arguments.push("--password-stdin".into());
     let refusal = convert_refusal(&dir, &arguments);
-    repair(&dir, &refusal, &input, &[]);
+    repair(&dir, &refusal, &input);
 }
 
 fn convert_refusal(dir: &Path, arguments: &[String]) -> String {
@@ -400,7 +398,7 @@ fn repair_of_a_page_split_runs() {
     let input = old_gap(&dir, false);
     let refusal = refused(&dir, &split(&input, &["--pages", "1"]));
     assert_eq!(steps(&refusal).last(), Some(&Step::Manual), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     let retry = run_in(&dir, &split(&repaired, &["--pages", "1"]));
     let stderr = String::from_utf8_lossy(&retry.stderr);
     assert!(!stderr.contains("rowCnt"), "{stderr}");
@@ -421,7 +419,7 @@ fn repair_of_a_range_split_runs() {
         refusal.contains("--source-sha256") && refusal.contains("앵커"),
         "{refusal}"
     );
-    let repaired = repair(&dir, &refusal, &input, &[]);
+    let repaired = repair(&dir, &refusal, &input);
     succeeds(&dir, &range(&repaired));
 }
 
@@ -433,27 +431,169 @@ fn repair_of_a_template_reference_runs() {
         let fill = words(&[&"template", &template, &"--data", &data, &"-o", &"out.hwpx"]);
         let refusal = refused(&dir, &fill);
         let reference = dir.join("reference.hwpx");
-        let repaired = repair(&dir, &refusal, &reference, &[]);
+        let repaired = repair(&dir, &refusal, &reference);
         std::fs::rename(repaired, &reference).unwrap();
         succeeds(&dir, &fill);
     }
 }
 
-/// Dropping the covered row also removes a merge that only crossed that row, so the split itself
-/// is part of the repair.
+/// The (row, column) address of the cell that holds `text`, read from the file.
+fn address_of(path: &Path, text: &str) -> (u32, u32) {
+    let xml = section0(path);
+    let at = xml
+        .find(&format!(">{text}</hp:t>"))
+        .unwrap_or_else(|| panic!("a cell holds {text}"));
+    let end = xml[at..].find("<hp:cellSpan").unwrap() + at;
+    let cell = &xml[at..end];
+    (
+        attr_values(cell, "rowAddr")[0],
+        attr_values(cell, "colAddr")[0],
+    )
+}
+
+fn cell(path: &Path, text: &str) -> String {
+    let (row, col) = address_of(path, text);
+    format!("0:{row}:{col}")
+}
+
+fn row_span(path: &Path, text: &str) -> u32 {
+    let xml = section0(path);
+    let at = xml.find(&format!(">{text}</hp:t>")).unwrap();
+    attr_values(&xml[at..], "rowSpan")[0]
+}
+
+fn edit_with(input: &Path, options: &[&str]) -> Vec<String> {
+    let mut arguments = words(&[&"edit", &input, &"-o", &"out.hwpx", &"--verify"]);
+    arguments.extend(options.iter().map(|word| (*word).to_owned()));
+    arguments
+}
+
+/// The repair of an edit batch that splits a cell: the manual `.hwp` copy route, without the
+/// caller's options. [`save_in_hangul`] splits cell `A` of the copy and leaves `B` merged, so a
+/// batch that splits `A` has that split already and any other batch is rerun whole.
+fn assert_split_route(refusal: &str) {
+    for option in ["--split-cell", "split_cell", "--ops", "셀나누기"] {
+        assert!(!refusal.contains(option), "{option} is printed: {refusal}");
+    }
+    let steps = steps(refusal);
+    assert!(
+        matches!(steps.as_slice(), [_, Step::Manual, _]),
+        "write a copy, save it in Hangul, convert it: {steps:?}"
+    );
+    assert!(
+        refusal.contains("이미 나눈 셀"),
+        "the refusal says to leave out a split that is made: {refusal}"
+    );
+}
+
 #[test]
 fn repair_of_a_split_cell_edit_runs() {
     let dir = scratch("repair-split-cell");
     let input = old_gap(&dir, false);
-    let mut arguments = words(&[&"edit", &input, &"-o", &"out.hwpx"]);
-    let options = ["--split-cell", "0:0:0"];
-    arguments.extend(options.map(str::to_owned));
-    let refusal = refused(&dir, &arguments);
-    let repaired = repair(&dir, &refusal, &input, &[("<셀나누기>", &options)]);
-    assert_eq!(
-        shape(&section0(&repaired)).row_cnt,
-        3,
-        "the split gave the empty row a cell, so no row was dropped"
+    // The save in Hangul made the only split: nothing of the batch is left to run.
+    let refusal = refused(
+        &dir,
+        &edit_with(&input, &["--split-cell", &cell(&input, "A")]),
+    );
+    let repaired = repair(&dir, &refusal, &input);
+    assert_split_route(&refusal);
+    assert_eq!(row_span(&repaired, "A"), 1, "the split is made");
+    // It did not make this one: the batch is rerun whole.
+    let refusal = refused(
+        &dir,
+        &edit_with(&input, &["--split-cell", &cell(&input, "B")]),
+    );
+    let repaired = repair(&dir, &refusal, &input);
+    assert_eq!(row_span(&repaired, "B"), 2, "the merge is still there");
+    succeeds(
+        &dir,
+        &edit_with(&repaired, &["--split-cell", &cell(&repaired, "B")]),
+    );
+    assert_eq!(row_span(&dir.join("out.hwpx"), "B"), 1);
+}
+
+#[test]
+fn repair_of_a_merge_then_split_edit_runs() {
+    let dir = scratch("repair-merge-split");
+    let input = old_gap(&dir, false);
+    let batch = |input: &Path| {
+        let (row, left) = address_of(input, "c");
+        let (_, right) = address_of(input, "d");
+        edit_with(
+            input,
+            &[
+                "--merge-cells",
+                &format!("0:{row}:{left}:{row}:{right}"),
+                "--split-cell",
+                &format!("0:{row}:{left}"),
+            ],
+        )
+    };
+    let refusal = refused(&dir, &batch(&input));
+    let repaired = repair(&dir, &refusal, &input);
+    assert_split_route(&refusal);
+    succeeds(&dir, &batch(&repaired));
+}
+
+#[test]
+fn repair_of_a_split_cell_ops_edit_runs() {
+    let dir = scratch("repair-split-ops");
+    let input = old_gap(&dir, false);
+    let title = json!({"op": "set_meta", "key": "title", "value": "probe"});
+    let batch = |input: &Path, operations: Value| {
+        std::fs::write(dir.join("ops.json"), operations.to_string()).unwrap();
+        edit_with(input, &["--ops", "ops.json"])
+    };
+    let (row, col) = address_of(&input, "A");
+    let split = json!({"op": "split_cell", "table": 0, "row": row, "col": col});
+    let refusal = refused(&dir, &batch(&input, json!([split, title])));
+    let repaired = repair(&dir, &refusal, &input);
+    assert_split_route(&refusal);
+    assert_eq!(row_span(&repaired, "A"), 1, "the split is made");
+    succeeds(&dir, &batch(&repaired, json!([title])));
+}
+
+/// `edit` takes no password, so an encrypted input is refused before its tables are read. The
+/// plaintext `.hwp` copy the user makes to edit it keeps the row and gets the same route.
+#[test]
+fn repair_of_a_split_cell_edit_of_a_protected_input_runs() {
+    let dir = scratch("repair-split-password");
+    let source = old_gap(&dir, false);
+    let protected = protect(&dir, &source);
+    let options = ["--split-cell", &cell(&source, "B")];
+    let result = run_in(&dir, &edit_with(&protected, &options));
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("HWP_PASSWORD_REQUIRED_OR_INVALID"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("해결:"), "no repair is printed: {stderr}");
+    let input = dir.join("opened.hwp");
+    let open = words(&[&"convert", &protected, &"-o", &input, &"--password-stdin"]);
+    succeeds(&dir, &open);
+    let refusal = refused(&dir, &edit_with(&input, &options));
+    let repaired = repair(&dir, &refusal, &input);
+    assert_split_route(&refusal);
+    succeeds(
+        &dir,
+        &edit_with(&repaired, &["--split-cell", &cell(&repaired, "B")]),
+    );
+}
+
+#[test]
+fn repair_of_a_json_ir_split_cell_edit_runs() {
+    let dir = scratch("repair-split-json");
+    let source = old_gap(&dir, false);
+    let input = json_ir(&dir, &source);
+    let refusal = refused(
+        &dir,
+        &edit_with(&input, &["--split-cell", &cell(&source, "B")]),
+    );
+    let repaired = repair(&dir, &refusal, &input);
+    assert_split_route(&refusal);
+    succeeds(
+        &dir,
+        &edit_with(&repaired, &["--split-cell", &cell(&repaired, "B")]),
     );
 }
 
@@ -471,7 +611,7 @@ fn repair_printed_by_validate_runs() {
         };
         let (ok, report) = validated(&input);
         assert!(!ok, "{report}");
-        repair(&dir, &report, &input, &[]);
+        repair(&dir, &report, &input);
     }
 }
 
@@ -569,6 +709,38 @@ fn mcp_repair_of_a_formula_input_runs() {
 #[test]
 fn mcp_repair_of_a_json_ir_input_runs() {
     mcp_repair_runs("mcp-json", |dir| json_ir(dir, &old_gap(dir, false)));
+}
+
+#[test]
+fn mcp_repair_of_a_split_cell_edit_runs() {
+    for (name, json_input) in [("mcp-split", false), ("mcp-split-json", true)] {
+        let dir = scratch(name);
+        let source = old_gap(&dir, false);
+        let input = if json_input {
+            json_ir(&dir, &source)
+        } else {
+            source.clone()
+        };
+        let batch = |input: &Path, addresses: &[(u32, u32)]| {
+            let splits: Vec<Value> = addresses
+                .iter()
+                .map(|(row, col)| json!({"table": 0, "row": row, "col": col}))
+                .collect();
+            json!({"input": input, "output": dir.join("out.hwpx"), "split_cell": splits})
+        };
+        let both = [address_of(&source, "A"), address_of(&source, "B")];
+        let response = mcp_call(&dir, "hwp_edit", batch(&input, &both));
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        let refusal = tool_text(&response);
+        let repaired = repair_over_mcp(&dir, &refusal, &input);
+        assert_split_route(&refusal);
+        // The save in Hangul made the split of A; the one of B is still needed.
+        assert_eq!(row_span(&repaired, "A"), 1);
+        let rest = [address_of(&repaired, "B")];
+        let response = mcp_call(&dir, "hwp_edit", batch(&repaired, &rest));
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        assert_eq!(row_span(&dir.join("out.hwpx"), "B"), 1);
+    }
 }
 
 #[test]
