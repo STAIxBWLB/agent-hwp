@@ -18,6 +18,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   group spanning its key reports the key and source line. Strikethrough around the
   complete group still works (#853).
 
+- A DocumentSpec YAML integer field accepts a whole-number float such as `50.0` under a local tag
+  (`!pct 50.0`) or inside a tagged mapping or sequence, as it already did without the tag (#942).
+
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column

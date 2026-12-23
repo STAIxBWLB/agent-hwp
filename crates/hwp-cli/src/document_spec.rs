@@ -929,6 +929,12 @@ impl<'de> serde::de::DeserializeSeed<'de> for DecimalPass<'_> {
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         use serde_yaml::Value;
         match self.value {
+            // The event deserializer skips a local tag, so only the buffered side unwraps it.
+            Value::Tagged(tag) => DecimalPass {
+                value: &mut tag.value,
+                ..self
+            }
+            .deserialize(d),
             Value::Mapping(_) => d.deserialize_map(self),
             Value::Sequence(_) => d.deserialize_seq(self),
             Value::Number(n) if n.is_f64() && self.rule["type"] == "integer" => {
