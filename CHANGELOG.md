@@ -36,6 +36,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Built-document lint resets the reference-list walk at each section boundary, so body paragraphs
+  in a later section no longer count as reference entries after a bibliography in an earlier one.
+  The blind-review guide now describes what the built-copy scan checks (metadata, history and
+  identifying-role paragraphs) and recommends `paper anonymize -o` when it reports findings, and
+  the refusal for an identifying role sharing a style with a non-identifying role names the
+  blind-review rule and the same next step (#841).
+
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This
