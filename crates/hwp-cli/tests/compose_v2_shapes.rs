@@ -569,6 +569,8 @@ fn invalid_shapes_are_refused_at_their_path() {
         (
             json!({"type": "group", "children": [
             {"x_mm": 0, "y_mm": 0, "width_mm": 0.001, "height_mm": 5,
+             "shape": {"kind": "rect", "fill": "#112233"}},
+            {"x_mm": 20, "y_mm": 0, "width_mm": 5, "height_mm": 5,
              "shape": {"kind": "rect", "fill": "#112233"}}]}),
             "$.visuals[0].content.children[0].shape",
         ),
@@ -576,16 +578,27 @@ fn invalid_shapes_are_refused_at_their_path() {
             json!({"type": "group", "children": []}),
             "$.visuals[0].content.children",
         ),
+        // Hangul 12.30 does not draw the label of a group of one.
+        (
+            json!({"type": "group", "children": [
+            {"x_mm": 0, "y_mm": 0, "width_mm": 11, "height_mm": 5,
+             "shape": {"kind": "rect", "fill": "#112233"}}]}),
+            "$.visuals[0].content.children",
+        ),
         (
             json!({"type": "group", "children": [
             {"x_mm": 30, "y_mm": 0, "width_mm": 11, "height_mm": 5,
+             "shape": {"kind": "rect", "fill": "#112233"}},
+            {"x_mm": 20, "y_mm": 0, "width_mm": 5, "height_mm": 5,
              "shape": {"kind": "rect", "fill": "#112233"}}]}),
             "$.visuals[0].content.children[0]",
         ),
         (
             json!({"type": "group", "children": [
             {"x_mm": 0, "y_mm": 0, "width_mm": 11, "height_mm": 5,
-             "shape": {"kind": "rect", "fill": "blue"}}]}),
+             "shape": {"kind": "rect", "fill": "blue"}},
+            {"x_mm": 20, "y_mm": 0, "width_mm": 5, "height_mm": 5,
+             "shape": {"kind": "rect", "fill": "#112233"}}]}),
             "$.visuals[0].content.children[0].shape.fill",
         ),
     ] {
@@ -609,8 +622,14 @@ fn invalid_shapes_are_refused_at_their_path() {
 const FAMILY: &str = "HWP Layout Fixture";
 
 /// `single` with its text in a synthetic face that covers only `A`, written to `dir`, so the
-/// result does not depend on the fonts of this machine.
-fn in_fixture_font(dir: &Path, children: Value) -> Value {
+/// result does not depend on the fonts of this machine. One child gets a small white neighbour,
+/// because a group needs two.
+fn in_fixture_font(dir: &Path, mut children: Value) -> Value {
+    if let [_] = children.as_array().unwrap()[..] {
+        children.as_array_mut().unwrap().push(json!(
+            {"x_mm": 39, "y_mm": 0, "width_mm": 1, "height_mm": 1,
+             "shape": {"kind": "rect", "fill": "#FFFFFF"}}));
+    }
     fs::write(dir.join("fixture.ttf"), font::weight_font(FAMILY, 400)).unwrap();
     let mut spec = single(json!({"type": "group", "children": children}));
     spec["document"]["styles"] = json!({"Label": {"font_family": FAMILY}});

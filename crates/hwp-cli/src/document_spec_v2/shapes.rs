@@ -17,6 +17,9 @@ use crate::document_spec::{
     SectionSpec, SpecIssue, StyleSpec,
 };
 
+/// Hangul 12.30 lays out no label in a group of one shape: the label stays in the file but is
+/// not drawn.
+const MIN_CHILDREN: usize = 2;
 const MAX_CHILDREN: usize = 500;
 const MAX_POINTS: usize = 1000;
 const MIN_BORDER_MM: f32 = 0.1;
@@ -207,11 +210,13 @@ impl Check<'_> {
     }
 
     fn group(&mut self, group: &GroupSpec, width: f32, height: f32, path: &str) {
-        if group.children.is_empty() || group.children.len() > MAX_CHILDREN {
+        if !(MIN_CHILDREN..=MAX_CHILDREN).contains(&group.children.len()) {
             self.refuse(
                 "invalid_group",
                 format!("{path}.children"),
-                format!("a group needs 1 to {MAX_CHILDREN} children"),
+                format!(
+                    "a group needs {MIN_CHILDREN} to {MAX_CHILDREN} children; use a shape for one"
+                ),
             );
             return;
         }

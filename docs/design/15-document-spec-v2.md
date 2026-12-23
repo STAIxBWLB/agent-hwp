@@ -68,8 +68,8 @@ DocumentSpec validation still rejects unsupported options.
 
 ## Shapes and groups in 2.1
 
-`content.type = shape` draws one shape in the visual's box. `content.type = group` draws up to 500
-shapes that move and scale as one object. Each entry of `children` gives a box in millimetres from the
+`content.type = shape` draws one shape in the visual's box. `content.type = group` draws 2 to 500
+shapes that move and scale as one object; Hangul does not draw the label of a group of one. Each entry of `children` gives a box in millimetres from the
 top left of the group and a `shape`. A child box must stay inside the group, and later children paint
 over earlier ones. Version 2.0 refuses both types with `shape_requires_v2_1`.
 
