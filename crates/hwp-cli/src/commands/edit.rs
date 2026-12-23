@@ -8253,17 +8253,30 @@ mod tests {
             placement.height = grid.1;
             native.common_data = hwp5::write::synthesized_table_common_data(native);
             native.table_tail = vec![0, 0];
-            if width > 0 || height > 0 {
+            assert_eq!(
+                signature(&base),
+                signature(&materialized),
+                "unset dimension ({width}, {height}) materializes both grid totals"
+            );
+            for (w, h) in [(grid.0 + 1, grid.1), (grid.0, grid.1 + 1)] {
+                let mut wrong = materialized.clone();
+                let size = table(&mut wrong).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
                 assert_ne!(
                     signature(&base),
-                    signature(&materialized),
-                    "mixed placement ({width}, {height}) must not hide its positive dimension loss"
+                    signature(&wrong),
+                    "wrong readback ({w}, {h})"
                 );
-            } else {
-                assert_eq!(
-                    signature(&base),
+
+                let mut positive = base.clone();
+                let size = table(&mut positive).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
+                assert_ne!(
+                    signature(&positive),
                     signature(&materialized),
-                    "wholly unset placement ({width}, {height}) materializes the grid"
+                    "positive pair must compare exactly"
                 );
             }
 
