@@ -121,6 +121,9 @@ Without `--bib`, `paper build` removes the template's sample reference list when
 safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
 list.
 
+A map may assign several roles to one style. Built lint checks every role that shares a style, so a
+shared style never silently drops one role's check.
+
 ### Render and inspect the pages
 
 Render the built copy for a page-by-page check. PDF is convenient for scrolling and counting pages;

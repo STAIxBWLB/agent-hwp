@@ -76,7 +76,10 @@ fn material_from_document(
     caption_language: Option<&str>,
 ) -> PaperLintMaterial {
     let roles = resolved_roles(doc, map);
-    let role_of = |paragraph: &Paragraph| roles.get(&paragraph.style.0).copied();
+    let roles_of = |paragraph: &Paragraph| -> Vec<PaperRole> {
+        roles.get(&paragraph.style.0).cloned().unwrap_or_default()
+    };
+    let role_of = |paragraph: &Paragraph| roles_of(paragraph).first().copied();
     let mut material = PaperLintMaterial {
         built_document: true,
         ..PaperLintMaterial::default()
@@ -85,29 +88,27 @@ fn material_from_document(
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
         let text = paragraph.own_text();
-        let role = role_of(paragraph);
-        let Some(role) = role else {
-            continue;
-        };
-        if heading_level(role).is_some()
-            || matches!(
-                role,
-                PaperRole::ReferenceHeading
-                    | PaperRole::AppendixHeading
-                    | PaperRole::BioHeading
-                    | PaperRole::AbstractHeading
-            )
-        {
-            continue;
-        }
         if text.trim().is_empty() {
             continue;
         }
-        if let Some(field) = field_name(role) {
-            fields
-                .entry(field)
-                .or_default()
-                .push(text.trim().to_owned());
+        for role in roles_of(paragraph) {
+            if heading_level(role).is_some()
+                || matches!(
+                    role,
+                    PaperRole::ReferenceHeading
+                        | PaperRole::AppendixHeading
+                        | PaperRole::BioHeading
+                        | PaperRole::AbstractHeading
+                )
+            {
+                continue;
+            }
+            if let Some(field) = field_name(role) {
+                fields
+                    .entry(field)
+                    .or_default()
+                    .push(text.trim().to_owned());
+            }
         }
     }
 
@@ -137,10 +138,26 @@ fn material_from_document(
     }
     material.references = reference_entries_from_document(
         doc,
-        role_of,
+        |paragraph| {
+            roles_of(paragraph)
+                .into_iter()
+                .find(|role| {
+                    heading_level(*role).is_some()
+                        || matches!(role, PaperRole::Reference | PaperRole::ReferenceHeading)
+                })
+                .or_else(|| role_of(paragraph))
+        },
         |_, role| role.and_then(heading_level),
-        |_, role| matches!(role, Some(PaperRole::Body | PaperRole::BodyFirst)),
-        |_, role| role == Some(PaperRole::Reference),
+        |paragraph, role| {
+            role.is_some_and(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
+                || roles_of(paragraph)
+                    .iter()
+                    .any(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
+        },
+        |paragraph, role| {
+            role == Some(PaperRole::Reference)
+                || roles_of(paragraph).contains(&PaperRole::Reference)
+        },
     );
     if !material.references.is_empty() {
         material
@@ -226,11 +243,16 @@ pub(super) fn reference_entries_from_document(
 }
 
 /// Map roles whose style is present in this document under the same name.
-fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, PaperRole> {
-    map.roles
-        .iter()
-        .filter_map(|(role, proposal)| resolved_role_style_id(doc, proposal).map(|id| (id, *role)))
-        .collect()
+/// Several roles may share one style id; keep every one so a check is never
+/// dropped because a later role overwrote an earlier one.
+fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, Vec<PaperRole>> {
+    let mut roles: BTreeMap<u16, Vec<PaperRole>> = BTreeMap::new();
+    for (role, proposal) in &map.roles {
+        if let Some(id) = resolved_role_style_id(doc, proposal) {
+            roles.entry(id).or_default().push(*role);
+        }
+    }
+    roles
 }
 
 fn unresolved_roles(doc: &Document, map: &PaperMap) -> Vec<PaperRole> {
@@ -495,6 +517,102 @@ mod tests {
             .map(HwpChar::Text)
             .chain(std::iter::once(HwpChar::CharCtrl(13)))
             .collect();
+    }
+
+    fn shared_style_map(
+        doc: &Document,
+        heading_id: usize,
+        body_id: usize,
+        reference_id: usize,
+        shared: bool,
+    ) -> hwp_cli::paper_map::PaperMap {
+        let proposal = |name: &str, id: usize| hwp_cli::paper_map::RoleProposal {
+            style: hwp_cli::paper_map::PaperStyle {
+                id,
+                name: name.to_owned(),
+                english_name: name.to_owned(),
+                kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                body_paragraphs: 1,
+            },
+            confidence: hwp_cli::paper_map::Confidence::High,
+            evidence: hwp_cli::paper_map::NameEvidence::Reviewed,
+        };
+        let mut roles = BTreeMap::new();
+        roles.insert(
+            PaperRole::ReferenceHeading,
+            proposal(&doc.header.styles[heading_id].name.clone(), heading_id),
+        );
+        roles.insert(PaperRole::Body, proposal("본문", body_id));
+        roles.insert(
+            PaperRole::Reference,
+            proposal(
+                if shared { "본문" } else { "참고문헌" },
+                if shared { body_id } else { reference_id },
+            ),
+        );
+        hwp_cli::paper_map::PaperMap {
+            contract: hwp_cli::paper_map::PaperMapContract::V1,
+            template_sha256: String::new(),
+            roles,
+            missing: Vec::new(),
+            unmapped: Vec::new(),
+            sections: Vec::new(),
+            sample_body: None,
+            header_footer_slots: Vec::new(),
+            summary: hwp_model::Metadata::default(),
+            caption_label: BTreeMap::new(),
+            caption_placement: BTreeMap::new(),
+            caption_en_layout: hwp_cli::paper_map::CaptionEnglishLayout::default(),
+            number_by_section: false,
+            native_caption_numbers: false,
+        }
+    }
+
+    /// A map where Reference and Body share one style: the same paragraph
+    /// under that style must count as a reference entry in a bibliography and
+    /// as a body entry under a References heading, not only as one role.
+    #[test]
+    fn shared_style_checks_every_role() {
+        let mut doc = hwp_convert::from_markdown("References\n\nShared source (Kim, 2025).\n");
+        let body_id = usize::from(doc.sections[0].paragraphs[1].style.0);
+        let heading_id = 1;
+        doc.header.styles[body_id].name = "본문".to_owned();
+        doc.sections[0].paragraphs[0].style = hwp_model::StyleId(heading_id as u16);
+        let map = shared_style_map(&doc, heading_id, body_id, body_id, true);
+        let material = material_from_document(&doc, &map, None);
+        assert!(
+            material
+                .references
+                .iter()
+                .any(|entry| entry.text.contains("Shared source")),
+            "reference role sharing the body style must be checked too"
+        );
+    }
+
+    #[test]
+    fn distinct_styles_still_check_each_role() {
+        let mut doc = hwp_convert::from_markdown("References\n\nDistinct source (Kim, 2025).\n");
+        let body_id = usize::from(doc.sections[0].paragraphs[1].style.0);
+        doc.header.styles[body_id].name = "본문".to_owned();
+        let reference_id = doc.header.styles.len();
+        let mut reference = doc.sections[0].paragraphs[1].clone();
+        reference.style = hwp_model::StyleId(reference_id as u16);
+        doc.header.styles.push(hwp_model::Style {
+            name: "참고문헌".to_owned(),
+            ..Default::default()
+        });
+        doc.sections[0].paragraphs[1] = reference;
+        let heading_id = 1;
+        doc.sections[0].paragraphs[0].style = hwp_model::StyleId(heading_id as u16);
+        let map = shared_style_map(&doc, heading_id, body_id, reference_id, false);
+        let material = material_from_document(&doc, &map, None);
+        assert!(
+            material
+                .references
+                .iter()
+                .any(|entry| entry.text.contains("Distinct source")),
+            "control without a shared style must still find the entry"
+        );
     }
 
     #[test]
