@@ -766,7 +766,13 @@ fn native_column_prefix_positions_the_edited_suffix() {
             let seed = BodySeed {
                 section: 0,
                 paragraph: edit,
-                v_pos_hu: hwp_render::lineseg::saved_body_cursor(&paras[edit - 1], 0).unwrap(),
+                v_pos_hu: hwp_render::lineseg::saved_body_cursor(
+                    &paras[edit - 1],
+                    original.header.para_shapes[paras[edit - 1].para_shape.0 as usize]
+                        .spacing_bottom
+                        / 2,
+                )
+                .unwrap(),
             };
             let flow = BodyFlow {
                 seeds: if seeded {
@@ -836,4 +842,16 @@ fn column_objects_without_flow_geometry_are_diagnosed() {
             refused(&dir, &input, file, "column layout");
         }
     }
+}
+
+#[test]
+fn column_visual_added_after_v1_compilation_cannot_disable_flow() {
+    let dir = workspace("visual");
+    let mut input: Value = serde_json::from_str(include_str!(
+        "../../../examples/document-spec-v2/chart-options.json"
+    ))
+    .unwrap();
+    input["document"]["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    input["visuals"].as_array_mut().unwrap().truncate(1);
+    refused(&dir, &input, "visual.hwpx", "column layout");
 }
