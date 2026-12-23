@@ -332,11 +332,14 @@ fn has_tabs(paragraphs: &[hwp_model::Paragraph]) -> bool {
 
 /// Use the same resolved inline controls as HWP5 (#902), including aligned
 /// fields and nested lists. Restore the original caches because HWPX always
-/// emits any line segments present in cells and text boxes.
-fn measure_hwpx_tabs(
+/// emits any line segments present in cells and text boxes. Report font
+/// substitutions and layout limits that can affect the chosen stop.
+fn write_measured_hwpx_tabs(
     document: &hwp_model::Document,
-    fonts: &mut hwp_render::FontStore,
-) -> hwp_model::Document {
+    staged: &Path,
+    mut fonts: hwp_render::FontStore,
+    mut issues: hwp_render::RenderIssueAccumulator,
+) -> anyhow::Result<hwp_model::WriteReport> {
     fn restore(original: &[hwp_model::Paragraph], measured: &mut [hwp_model::Paragraph]) {
         for (source, target) in original.iter().zip(measured) {
             target.line_segs.clone_from(&source.line_segs);
@@ -355,15 +358,16 @@ fn measure_hwpx_tabs(
     }
 
     let mut measured = document.clone();
-    hwp_render::lineseg::synthesize_linesegs(
-        &mut measured,
-        fonts,
-        &mut hwp_render::RenderIssueAccumulator::new(),
-    );
+    hwp_render::lineseg::synthesize_linesegs(&mut measured, &mut fonts, &mut issues);
+    issues.absorb(fonts.issues.finish());
     for (old, new) in document.sections.iter().zip(&mut measured.sections) {
         restore(&old.paragraphs, &mut new.paragraphs);
     }
-    measured
+    let mut report = hwpx::write_document_with_report(&measured, staged)?;
+    report
+        .warnings
+        .extend(super::convert::render_issue_messages(&issues.finish()));
+    Ok(report)
 }
 
 /// The writer used by both compose versions; the `report_blocks.toc` layout pass
@@ -381,23 +385,23 @@ fn compose_writer(
             }
             None => crate::commands::convert::write_hwp_structural(document, staged),
         }
-    } else {
-        let measured;
-        let document = if document
-            .header
-            .tab_stops
+    } else if document
+        .header
+        .tab_stops
+        .iter()
+        .any(|def| !def.items.is_empty())
+        && document
+            .sections
             .iter()
-            .any(|def| !def.items.is_empty())
-            && document
-                .sections
-                .iter()
-                .any(|section| has_tabs(&section.paragraphs))
-        {
-            measured = measure_hwpx_tabs(document, &mut compose_fonts(font_files)?);
-            &measured
-        } else {
-            document
-        };
+            .any(|section| has_tabs(&section.paragraphs))
+    {
+        write_measured_hwpx_tabs(
+            document,
+            staged,
+            compose_fonts(font_files)?,
+            hwp_render::RenderIssueAccumulator::new(),
+        )
+    } else {
         Ok(hwpx::write_document_with_report(document, staged)?)
     }
 }
@@ -506,6 +510,42 @@ fn compose_error(error: document_spec::ComposeError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_placement_budget_stop_reaches_hwpx_report() {
+        // An equation changes the pen before the tab, forcing a placement pass.
+        let input = serde_json::json!({
+            "version":"1.0",
+            "styles":{"Row":{"tab_stops":[{"position_mm":60,"align":"right"}]}},
+            "sections":[{"blocks":[{"type":"paragraph","style":"Row","runs":[
+                {"type":"equation","script":"x"},
+                {"type":"text","text":"\t7"}
+            ]}]}]
+        });
+        let spec = document_spec::parse_spec(&input.to_string(), SpecInputFormat::Json).unwrap();
+        let output =
+            std::env::temp_dir().join(format!("ahwp-tab-budget-{}.hwpx", std::process::id()));
+        let compiled =
+            document_spec::compile_spec(&spec, Path::new("."), &output, false, false, &[]).unwrap();
+        let mut issues = hwp_render::RenderIssueAccumulator::new();
+        issues.set_page_limit(0);
+        let report = write_measured_hwpx_tabs(
+            &compiled.document,
+            &output,
+            hwp_render::FontStore::new_isolated(),
+            issues,
+        )
+        .unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("layout_budget_exceeded")),
+            "{:?}",
+            report.warnings
+        );
+    }
 
     fn composed_equations_with_native_line_cache(
         name: &str,
