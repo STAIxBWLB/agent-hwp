@@ -732,3 +732,108 @@ fn grown_and_captioned_tables_clear_the_next_region() {
     }
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+#[test]
+fn native_column_prefix_positions_the_edited_suffix() {
+    use hwp_render::lineseg::{
+        BodyFlow, BodySeed, NativeBodyCache, synthesize_native_linesegs_seeded,
+    };
+    let dir = workspace("prefix");
+    let input = spec(
+        json!([para("Title"),change(),para("Left"),para("More"),{"type":"break","kind":"column"},para("Right"),para("End")]),
+    );
+    let original = compose(&dir, &input, "prefix.hwp");
+    let paras = &original.sections[0].paragraphs;
+    assert_eq!(paras.len(), 6);
+    let width = paras[2].line_segs[0].seg_width;
+    assert!(width < paras[1].line_segs[0].seg_width);
+    let mut errors = vec![];
+    for edit in 3..6 {
+        for seeded in [false, true] {
+            let mut doc = original.clone();
+            let p = &mut doc.sections[0].paragraphs[edit];
+            p.chars.insert(0, hwp_model::HwpChar::Text('A'));
+            let source: Vec<_> = paras
+                .iter()
+                .enumerate()
+                .map(|(i, p)| NativeBodyCache {
+                    original: Some(p),
+                    unchanged: i != edit,
+                    floating_original: None,
+                    successor_v_pos: None,
+                })
+                .collect();
+            let seed = BodySeed {
+                section: 0,
+                paragraph: edit,
+                v_pos_hu: hwp_render::lineseg::saved_body_cursor(&paras[edit - 1], 0).unwrap(),
+            };
+            let flow = BodyFlow {
+                seeds: if seeded {
+                    std::slice::from_ref(&seed)
+                } else {
+                    &[]
+                },
+                preserve_nested: true,
+            };
+            let kept = synthesize_native_linesegs_seeded(
+                &mut doc,
+                &mut hwp_render::FontStore::new_isolated(),
+                &mut Default::default(),
+                &flow,
+                &[source],
+            );
+            assert_eq!(kept.len(), edit);
+            for (i, p) in doc.sections[0].paragraphs.iter().enumerate().skip(edit) {
+                let l = p.line_segs[0];
+                let want = paras[i].line_segs[0];
+                if (l.seg_width, l.v_pos) != (width, want.v_pos) {
+                    errors.push((edit, seeded, i, l.seg_width, l.v_pos, width, want.v_pos));
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn column_fields_keep_the_divider_and_line_width() {
+    let dir = workspace("fields");
+    for file in ["fields.hwpx", "fields.hwp"] {
+        for run in [
+            json!({"type":"hyperlink","text":"Link","url":"https://example.org/"}),
+            json!({"type":"field","name":"title","value":"Here"}),
+        ] {
+            let input = spec(
+                json!([para("Title"), change(),{"type":"paragraph","runs":[run]},para("More")]),
+            );
+            let doc = compose(&dir, &input, file);
+            assert!(divider_origin(&doc).is_some(), "{file} {run}");
+            if file.ends_with(".hwp") {
+                let ps = &doc.sections[0].paragraphs;
+                assert!(ps[2].line_segs[0].seg_width < ps[1].line_segs[0].seg_width);
+            }
+        }
+    }
+}
+
+#[test]
+fn column_objects_without_flow_geometry_are_diagnosed() {
+    let dir = workspace("support");
+    image::RgbImage::new(14, 1)
+        .save(dir.join("band.png"))
+        .unwrap();
+    for file in ["unsupported.hwpx", "unsupported.hwp"] {
+        for object in [
+            json!({"type":"equation","script":"x"}),
+            json!({"type":"image","path":"band.png","width_mm":30,"height_mm":10}),
+            json!({"type":"chart","width_mm":30,"height_mm":20,"data":{"kind":"bar","categories":["A"],"series":[{"name":"S","values":[1]}]}}),
+        ] {
+            if file.ends_with(".hwp") && object["type"] == "chart" {
+                continue;
+            }
+            let input = spec(json!([para("Head"), change(), object]));
+            refused(&dir, &input, file, "column layout");
+        }
+    }
+}
