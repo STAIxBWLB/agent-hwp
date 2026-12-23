@@ -41,8 +41,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
   IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). TIGHT and THROUGH share SQUARE's code in
   `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802). The default wrap is
-  TOP_AND_BOTTOM, as in every fixture: a table or equation without a placement, and a `hp:tbl`
-  without `textWrap`, keep the 0x082A high half. A TIGHT or THROUGH table written to `.hwp`, and
+  TOP_AND_BOTTOM, as in every fixture: a table without a placement, and a `hp:tbl`
+  without `textWrap`, keep the 0x082A high half. When a `.hwp` table's placement wrap is
+  edited after the read, only bits 21-23 of its stored object-common attributes are
+  patched; an unedited table stays byte-identical. A TIGHT or THROUGH table written to `.hwp`, and
   an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
   changing silently. A table placement now always writes `text_wrap` in JSON IR, SQUARE
   included, so a SQUARE table survives a JSON round trip. A table exported by 2.8.0 omits the field whether the

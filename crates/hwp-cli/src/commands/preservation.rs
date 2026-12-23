@@ -260,8 +260,8 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 /// - `new` (CLI `--from <JSON IR>`, MCP `hwp_new` with `document_json`): the JSON can carry any
 ///   wrap. Its own advice: TIGHT/THROUGH keep only in `.hwpx` and codes 4-7 only in `.hwp`, so
 ///   create that format and `convert` it without strict. JSON holding both kinds has no such
-///   format: setting the TIGHT/THROUGH pictures' `"text_wrap"` to `"Square"` lets `.hwp` keep
-///   the codes 4-7 (with or without `common_data`), and a later non-strict `convert` reaches
+///   format: setting the TIGHT/THROUGH pictures' and tables' `"text_wrap"` to `"Square"`
+///   lets `.hwp` keep the codes 4-7 (with or without `common_data`), and a later non-strict `convert` reaches
 ///   `.hwpx`. No other command writes `.hwp` or `.hwpx` from JSON IR: `cat`, `render` and `edit`
 ///   load it, but `edit` cannot write from it (it needs a source `.hwp` or `.hwpx`), and
 ///   `convert`, `split`, `merge` and `fill` (CLI and MCP) refuse it as input. `--toc` takes

@@ -2272,8 +2272,6 @@ fn parse_equation(
     let mut saw_position = false;
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
-        // Only TOP_AND_BOTTOM is measured in the paired fixtures; other wraps stay HWPX-only (#802).
-        text_wrap: hwp_model::TextWrap::TopAndBottom,
         ..Default::default()
     };
     let mut description = None;

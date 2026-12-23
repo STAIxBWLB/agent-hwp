@@ -3,9 +3,8 @@
 //! THROUGH 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3. TIGHT and THROUGH
 //! share SQUARE's code, so a .hwp round trip keeps only the code, not the name.
 //!
-//! The default wrap is TOP_AND_BOTTOM: every `hp:tbl` and `hp:equation` in the
-//! fixtures carries it, and a placement-free table keeps the 0x082A high half in
-//! the .hwp attribute word.
+//! The default wrap is TOP_AND_BOTTOM: every `hp:tbl` in the fixtures carries it,
+//! and a placement-free table keeps the 0x082A high half in the .hwp attribute word.
 
 #[path = "common/temp_path.rs"]
 mod temp_path;
@@ -25,28 +24,6 @@ fn tmp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("table-text-wrap-{}-{}", std::process::id(), name));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
-}
-
-fn write_equation_hwpx(path: &Path, text_wrap: Option<&str>) {
-    let wrap_attr = text_wrap.map_or(String::new(), |w| format!(r#" textWrap="{w}""#));
-    let section = format!(
-        r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:equation id="1" zOrder="0" numberingType="EQUATION"{wrap_attr} textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" lineMode="CHAR" baseUnit="1000" textColor="#000000" baseLine="0" version="Equation Version 60" font="HancomEQN"><hp:sz width="2000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:script>x = 1</hp:script></hp:equation></hp:run></hp:p></hs:sec>"##
-    );
-    let file = std::fs::File::create(path).unwrap();
-    let mut zip = ZipWriter::new(file);
-    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    zip.start_file("mimetype", stored).unwrap();
-    zip.write_all(b"application/hwp+zip").unwrap();
-    zip.start_file("version.xml", deflated).unwrap();
-    zip.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.5" application="Hancom Office Hangul" appVersion="9.1.1.4321"/>"#)
-        .unwrap();
-    zip.start_file("Contents/header.xml", deflated).unwrap();
-    zip.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>"#)
-        .unwrap();
-    zip.start_file("Contents/section0.xml", deflated).unwrap();
-    zip.write_all(section.as_bytes()).unwrap();
-    zip.finish().unwrap();
 }
 
 fn write_hwpx(path: &Path, text_wrap: Option<&str>) {
@@ -86,28 +63,19 @@ fn new_from_markdown(markdown: &Path, output: &Path) {
     );
 }
 
-fn first_attr_of(path: &Path, kind: &str) -> u32 {
+fn first_table_attr(path: &Path) -> u32 {
     let result = hwp5::read_document(path).expect("read .hwp");
     for section in &result.document.sections {
         for paragraph in &section.paragraphs {
             for control in &paragraph.controls {
-                let common = match control {
-                    hwp_model::Control::Table(table) => {
-                        assert_eq!(kind, "table", "first control is not a {kind}");
-                        &table.common_data
-                    }
-                    hwp_model::Control::Generic(generic) if generic.ctrl_id == *b"eqed" => {
-                        assert_eq!(kind, "equation", "first control is not a {kind}");
-                        &generic.data
-                    }
-                    _ => continue,
-                };
-                assert!(common.len() >= 4, "{kind} common data too short");
-                return u32::from_le_bytes(common[..4].try_into().unwrap());
+                if let hwp_model::Control::Table(table) = control {
+                    assert!(table.common_data.len() >= 4, "table common data too short");
+                    return u32::from_le_bytes(table.common_data[..4].try_into().unwrap());
+                }
             }
         }
     }
-    panic!("no {kind} found in .hwp");
+    panic!("no table found in .hwp");
 }
 
 fn convert(input: &Path, output: &Path) {
@@ -203,55 +171,9 @@ fn markdown_table_keeps_the_082a_high_half_in_hwp() {
     let output = tmp("markdown-table.hwp");
     new_from_markdown(&markdown, &output);
     assert_eq!(
-        first_attr_of(&output, "table") & 0xFFFF_0000,
+        first_table_attr(&output) & 0xFFFF_0000,
         0x082A_0000,
         "placement-free Markdown table must keep the default TOP_AND_BOTTOM high half"
-    );
-}
-
-#[test]
-fn default_equation_keeps_the_082a_high_half_in_hwp() {
-    let markdown = tmp("default-equation.md");
-    std::fs::write(&markdown, "$$\\frac{a}{b}$$\n").unwrap();
-    let output = tmp("default-equation.hwp");
-    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
-        .args(["new", "--from"])
-        .arg(&markdown)
-        .args(["--math", "latex", "-o"])
-        .arg(&output)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "new --math latex failed: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let attr = first_attr_of(&output, "equation");
-    assert_eq!(
-        (attr >> 21) & 0x7,
-        1,
-        "default equation must keep wrap TOP_AND_BOTTOM (bits 21-23 = 1)"
-    );
-    assert_eq!(
-        attr & 0x0F00_0000,
-        0x0C00_0000,
-        "default equation keeps the 0x0C high byte (bit 26 is the equation flag)"
-    );
-}
-
-#[test]
-fn hwpx_equation_top_and_bottom_keeps_code_one_in_hwp() {
-    // Only TOP_AND_BOTTOM is measured in the paired fixtures; other wraps stay HWPX-only
-    // and refuse publication (hwpx_to_hwp_verify.rs). An inline TOP_AND_BOTTOM equation
-    // must keep wrap code 1 in .hwp, not fall to the Square default (#802).
-    let input = tmp("equation-top-and-bottom.hwpx");
-    write_equation_hwpx(&input, Some("TOP_AND_BOTTOM"));
-    let output = tmp("equation-top-and-bottom.hwp");
-    convert(&input, &output);
-    assert_eq!(
-        (first_attr_of(&output, "equation") >> 21) & 0x7,
-        1,
-        "hp:equation textWrap=TOP_AND_BOTTOM must keep bits 21-23 = 1"
     );
 }
 
@@ -725,50 +647,6 @@ fn square_table_hwp_json_round_trip_keeps_square() {
     );
 }
 
-/// Legacy JSON IR exported by 2.8.0 omitted `text_wrap` from an equation placement written
-/// for a TOP_AND_BOTTOM equation, so `ahwp new --from` to .hwp must still write wrap code 1
-/// (#802).
-#[test]
-fn legacy_json_equation_without_text_wrap_writes_top_and_bottom() {
-    let input = tmp("legacy-equation.hwpx");
-    write_equation_hwpx(&input, Some("TOP_AND_BOTTOM"));
-    let json_path = tmp("legacy-equation.json");
-    convert(&input, &json_path);
-    let mut ir: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&json_path).unwrap()).unwrap();
-    let mut stripped = false;
-    for paragraph in ir["sections"][0]["paragraphs"].as_array_mut().unwrap() {
-        for control in paragraph["controls"].as_array_mut().unwrap() {
-            if let Some(equation) = control
-                .get_mut("Generic")
-                .and_then(|g| g.get_mut("equation"))
-                .and_then(|e| e.get_mut("placement"))
-                .and_then(|p| p.as_object_mut())
-            {
-                stripped |= equation.remove("text_wrap").is_some();
-            }
-        }
-    }
-    assert!(
-        stripped,
-        "TOP_AND_BOTTOM equation JSON must carry text_wrap"
-    );
-    std::fs::write(&json_path, ir.to_string()).unwrap();
-    let output = tmp("legacy-equation-out.hwp");
-    run_ok(&[
-        "new".as_ref(),
-        "--from".as_ref(),
-        json_path.as_os_str(),
-        "-o".as_ref(),
-        output.as_os_str(),
-    ]);
-    assert_eq!(
-        (first_attr_of(&output, "equation") >> 21) & 0x7,
-        1,
-        "legacy JSON without text_wrap must write the equation as TOP_AND_BOTTOM"
-    );
-}
-
 /// A raw `Hwp5Code` above 7 in a table placement is not a code any reader produces, so
 /// writing it to .hwp must report `text_wrap_unrepresentable` instead of masking it into a
 /// different code (#802). Code 7 stays representable.
@@ -845,7 +723,7 @@ fn changed_wrap_on_common_data_table_patches_attr_bits() {
                         "seeded common_data carries the stale TOP_AND_BOTTOM bits"
                     );
                     table.placement = Some(hwp_model::GsoPlacement {
-                        text_wrap: wrap.clone(),
+                        text_wrap: wrap,
                         ..hwp_model::GsoPlacement::default()
                     });
                     seeded = true;

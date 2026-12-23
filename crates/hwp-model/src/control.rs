@@ -861,7 +861,7 @@ pub struct Equation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_name: Option<String>,
     /// Common object placement when available in the source.
-    #[serde(default, with = "equation_placement")]
+    #[serde(default)]
     pub placement: Option<GsoPlacement>,
     /// Comment stored in the common object header.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1212,51 +1212,9 @@ mod table_placement {
     }
 }
 
-/// Equation placements, like table placements, always write `text_wrap`, SQUARE included, so a
-/// JSON IR round trip keeps a SQUARE equation distinct from one that predates the field (#802).
-/// On read, only a *missing* `text_wrap` is the equation default TOP_AND_BOTTOM: 2.8.0 omitted
-/// the field for both the Square default and TOP_AND_BOTTOM equations, so legacy JSON reads as
-/// the equation default. An explicit `"Square"` stays Square.
-mod equation_placement {
-    use super::{GsoPlacement, TextWrap};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
-    pub fn serialize<S>(placement: &Option<GsoPlacement>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match placement {
-            Some(p) => {
-                let mut value = serde_json::to_value(p).map_err(serde::ser::Error::custom)?;
-                value["text_wrap"] =
-                    serde_json::to_value(p.text_wrap).map_err(serde::ser::Error::custom)?;
-                value.serialize(serializer)
-            }
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<GsoPlacement>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
-        let Some(mut value) = raw else {
-            return Ok(None);
-        };
-        let had_text_wrap = value.get("text_wrap").is_some();
-        let mut placement: GsoPlacement =
-            serde_json::from_value(std::mem::take(&mut value)).map_err(de::Error::custom)?;
-        if !had_text_wrap {
-            placement.text_wrap = TextWrap::TopAndBottom;
-        }
-        Ok(Some(placement))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Equation, GsoPlacement, Table, TablePageBreak, TextWrap};
+    use super::{Cell, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
 
     /// A table placement serializes `text_wrap` always, SQUARE included, so a SQUARE table
@@ -1354,70 +1312,6 @@ mod tests {
         let table: Table = serde_json::from_value(table_with_wrap_json(Some("Square"))).unwrap();
         assert_eq!(
             table.placement.unwrap().text_wrap,
-            TextWrap::Square,
-            "an explicit \"Square\" is a real wrap, not a missing field"
-        );
-    }
-
-    fn equation_with_wrap_json(text_wrap: Option<&str>) -> serde_json::Value {
-        let mut json = serde_json::json!({
-            "script": "x = 1",
-            "width": 2000,
-            "height": 1000,
-            "inline": true,
-            "x": 0,
-            "y": 0,
-            "placement": {
-                "treat_as_char": true,
-                "affect_line_spacing": false,
-                "flow_with_text": true,
-                "hold_anchor": false,
-                "vert_rel_to": 2,
-                "horz_rel_to": 3,
-                "vert_align": 0,
-                "horz_align": 0,
-                "vert_offset": 0,
-                "horz_offset": 0,
-                "z_order": 0,
-                "width": 2000,
-                "height": 1000,
-                "out_margins": [0, 0, 0, 0]
-            }
-        });
-        if let Some(wrap) = text_wrap {
-            json["placement"]["text_wrap"] = serde_json::Value::String(wrap.to_owned());
-        }
-        json
-    }
-
-    #[test]
-    fn an_equation_placement_without_text_wrap_reads_as_top_and_bottom() {
-        let equation: Equation = serde_json::from_value(equation_with_wrap_json(None)).unwrap();
-        assert_eq!(
-            equation.placement.unwrap().text_wrap,
-            TextWrap::TopAndBottom,
-            "a missing text_wrap reads as the equation default"
-        );
-    }
-
-    #[test]
-    fn an_equation_placement_always_serializes_text_wrap_including_square() {
-        let equation: Equation =
-            serde_json::from_value(equation_with_wrap_json(Some("Square"))).unwrap();
-        let json = serde_json::to_value(&equation).unwrap();
-        assert_eq!(
-            json["placement"]["text_wrap"],
-            serde_json::Value::String("Square".to_owned()),
-            "a SQUARE equation placement must write text_wrap: {json}"
-        );
-    }
-
-    #[test]
-    fn an_explicit_square_equation_wrap_stays_square() {
-        let equation: Equation =
-            serde_json::from_value(equation_with_wrap_json(Some("Square"))).unwrap();
-        assert_eq!(
-            equation.placement.unwrap().text_wrap,
             TextWrap::Square,
             "an explicit \"Square\" is a real wrap, not a missing field"
         );

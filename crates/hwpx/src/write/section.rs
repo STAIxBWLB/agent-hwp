@@ -1932,7 +1932,6 @@ fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
                 flow_with_text: eq.inline,
                 vert_rel_to: 2,
                 horz_rel_to: 3,
-                text_wrap: hwp_model::TextWrap::TopAndBottom,
                 vert_offset: eq.y,
                 horz_offset: eq.x,
                 width: eq.width.max(0),
