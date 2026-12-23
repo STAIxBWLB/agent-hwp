@@ -245,3 +245,95 @@ fn text_after_a_table_clears_its_taller_cells() {
         "the next paragraph starts at {next}, inside the table ({anchor} + {grid})"
     );
 }
+
+/// The paragraph lists of the composed document a hostile space-before is tried in.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Header,
+    Cell,
+}
+
+fn list_mut(doc: &mut Document, place: Place) -> &mut Vec<Paragraph> {
+    doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|control| match control {
+            Control::Generic(g) if matches!(place, Place::Header) && &g.ctrl_id == b"head" => {
+                Some(&mut g.paragraph_lists[0].paragraphs)
+            }
+            Control::Table(table) if matches!(place, Place::Cell) => {
+                Some(&mut table.cells[0].paragraphs)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Converts a cacheless HWPX whose list holds one letter after `FAR` HWPUNIT and then `chars`
+/// after `before`. Returns the saved lines of the second paragraph.
+fn far_down(name: &str, place: Place, before: i32, chars: Vec<HwpChar>) -> Vec<LineSeg> {
+    let mut doc = composed(name);
+    let first = letter(shape(&mut doc, [0, 0, FAR, 0]));
+    let mut second = letter(shape(&mut doc, [0, 0, before, 0]));
+    second.chars = chars;
+    *list_mut(&mut doc, place) = vec![first, second];
+    let source = TempPath::new("nested-cache", &format!("{name}-far.hwpx"));
+    let target = TempPath::new("nested-cache", &format!("{name}-far.hwp"));
+    hwpx::write_document(&doc, &source).unwrap();
+    run("convert", &source, &target);
+    let mut saved = hwp5::read_document(&target).unwrap().document;
+    let list = list_mut(&mut saved, place);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].line_segs[0].v_pos, FAR, "{place:?}");
+    list[1].line_segs.clone()
+}
+
+/// The largest space-before a paragraph shape can store: two of them pass `i32::MAX`.
+const FAR: i32 = i32::MAX / 2;
+
+fn assert_one_line_at_the_limit(name: &str, place: Place, chars: Vec<HwpChar>) {
+    let lines = far_down(name, place, FAR, chars);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].v_pos, i32::MAX);
+}
+
+/// Only the later lines pass the limit, so the per-line position is reached.
+fn assert_later_lines_at_the_limit(name: &str, place: Place) {
+    // The first paragraph's 10 pt line advances 1600.
+    let before = i32::MAX - 1000 - FAR - 1600;
+    let lines = far_down(name, place, before, vec![HwpChar::Text('가'); 400]);
+    assert!(lines.len() > 1);
+    assert_eq!(lines[0].v_pos, i32::MAX - 1000);
+    assert_eq!(lines[1].v_pos, i32::MAX);
+}
+
+#[test]
+fn header_line_at_the_position_limit_converts() {
+    assert_one_line_at_the_limit("far-line-head", Place::Header, vec![HwpChar::Text('X')]);
+}
+
+#[test]
+fn cell_line_at_the_position_limit_converts() {
+    assert_one_line_at_the_limit("far-line-cell", Place::Cell, vec![HwpChar::Text('X')]);
+}
+
+#[test]
+fn empty_header_paragraph_at_the_position_limit_converts() {
+    assert_one_line_at_the_limit("far-empty-head", Place::Header, Vec::new());
+}
+
+#[test]
+fn empty_cell_paragraph_at_the_position_limit_converts() {
+    assert_one_line_at_the_limit("far-empty-cell", Place::Cell, Vec::new());
+}
+
+#[test]
+fn later_header_lines_at_the_position_limit_convert() {
+    assert_later_lines_at_the_limit("far-lines-head", Place::Header);
+}
+
+#[test]
+fn later_cell_lines_at_the_position_limit_convert() {
+    assert_later_lines_at_the_limit("far-lines-cell", Place::Cell);
+}
