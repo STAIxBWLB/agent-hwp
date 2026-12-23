@@ -161,6 +161,7 @@ fn scalar_bounds_round_trip() {
 #[test]
 fn invalid_links_are_atomic_path_specific_and_private() {
     let dir = workspace("invalid");
+    let mut missed = Vec::new();
     for (field, values) in [
         (
             "url",
@@ -180,15 +181,32 @@ fn invalid_links_are_atomic_path_specific_and_private() {
                 "https://a/b\n",
                 "https://a:99999",
                 "https://[bad]",
+                "https://a/b￾c",
+                "https://a/b￿c",
                 &format!("https://a/{}", "a".repeat(4087)),
             ],
         ),
         (
             "text",
-            vec!["", " ", "\t", "a\rb", "a\nb", "a\0b", &"가".repeat(4097)],
+            vec![
+                "",
+                " ",
+                "\t",
+                "a\rb",
+                "a\nb",
+                "a\0b",
+                "a￾b",
+                "a￿b",
+                &"가".repeat(4097),
+            ],
         ),
     ] {
-        for bad in values {
+        let code = if field == "text" {
+            "invalid_text"
+        } else {
+            "invalid_value"
+        };
+        for (case, bad) in values.into_iter().enumerate() {
             let mut l = link("안내", "https://example.org");
             l[field] = json!(bad);
             let p = paragraph(json!([l]));
@@ -212,14 +230,17 @@ fn invalid_links_are_atomic_path_specific_and_private() {
                             String::from_utf8_lossy(&result.stderr),
                             String::from_utf8_lossy(&result.stdout)
                         );
-                        assert_eq!(result.status.code(), Some(1), "{msg}");
-                        assert!(
-                            msg.contains(&path)
-                                && !msg.contains("secret")
-                                && !msg.contains("user:"),
-                            "{path}: {msg}"
-                        );
-                        assert_eq!(fs::read(&target).unwrap(), b"unchanged");
+                        assert!(!msg.contains("secret") && !msg.contains("user:"));
+                        if result.status.code() != Some(1)
+                            || !msg.contains(&path)
+                            || !msg.contains(code)
+                        {
+                            missed.push(format!("{path} case {case}, {file}, dry={dry}"));
+                        }
+                        if fs::read(&target).unwrap() != b"unchanged" {
+                            missed.push(format!("{path} case {case} overwrote {file}"));
+                            fs::write(&target, b"unchanged").unwrap();
+                        }
                         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 2);
                     }
                     fs::remove_file(target).unwrap();
@@ -227,6 +248,7 @@ fn invalid_links_are_atomic_path_specific_and_private() {
             }
         }
     }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
 #[test]
