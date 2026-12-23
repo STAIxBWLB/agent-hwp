@@ -2028,6 +2028,20 @@ fn color_hex(c: u32) -> String {
 }
 
 // gso placement/line style codes to OWPML names (inverse of reader vert_rel_to_code/line_style_code etc.).
+fn wrap_name(wrap: hwp_model::TextWrap) -> &'static str {
+    use hwp_model::TextWrap;
+    match wrap {
+        TextWrap::Square => "SQUARE",
+        TextWrap::Tight => "TIGHT",
+        TextWrap::Through => "THROUGH",
+        TextWrap::TopAndBottom => "TOP_AND_BOTTOM",
+        TextWrap::BehindText => "BEHIND_TEXT",
+        TextWrap::InFrontOfText => "IN_FRONT_OF_TEXT",
+        // An HWP5 code with no measured OWPML name is written as the default the
+        // writer previously hardcoded; the code itself stays in the placement.
+        TextWrap::Hwp5Code(_) => "TOP_AND_BOTTOM",
+    }
+}
 fn vert_rel_to_name(code: u8) -> &'static str {
     match code {
         1 => "PAGE",
@@ -2658,9 +2672,12 @@ fn write_table(
     // Floating tables (treatAsChar=0) use allowOverlap=1, the same value as gso_pos_xml's genuine measured rule
     // (:1352). Giving 0 to a floating object sometimes makes Hangul fail to place it.
     let allow_overlap = u32::from(treat_as_char == 0);
+    // The table's text wrap from its placement; a placement-free table keeps the genuine
+    // default the writer previously hardcoded (#802).
+    let text_wrap = pl.map_or("TOP_AND_BOTTOM", |p| wrap_name(p.text_wrap));
     let _ = write!(
         out,
-        r##"<hp:tbl id="{}" zOrder="{z_order}" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="{page_break}" repeatHeader="{repeat_header}" rowCnt="{}" colCnt="{}" cellSpacing="{}" borderFillIDRef="{}" noAdjust="{no_adjust}"><hp:sz width="{sz_w}" widthRelTo="ABSOLUTE" height="{sz_h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat_as_char}" affectLSpacing="{affect_lspacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="0" vertRelTo="{vert_rel}" horzRelTo="{horz_rel}" vertAlign="{vert_align}" horzAlign="{horz_align}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{}" right="{}" top="{}" bottom="{}"/>"##,
+        r##"<hp:tbl id="{}" zOrder="{z_order}" numberingType="TABLE" textWrap="{text_wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="{page_break}" repeatHeader="{repeat_header}" rowCnt="{}" colCnt="{}" cellSpacing="{}" borderFillIDRef="{}" noAdjust="{no_adjust}"><hp:sz width="{sz_w}" widthRelTo="ABSOLUTE" height="{sz_h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="{treat_as_char}" affectLSpacing="{affect_lspacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="0" vertRelTo="{vert_rel}" horzRelTo="{horz_rel}" vertAlign="{vert_align}" horzAlign="{horz_align}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{}" right="{}" top="{}" bottom="{}"/>"##,
         ids.object(hwp_model::table_instance_id(table)),
         table.rows,
         table.cols,

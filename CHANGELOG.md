@@ -12,6 +12,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A table's `textWrap` now survives conversion instead of being dropped. The HWPX reader carries
+  `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer
+  encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
+  IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). TIGHT and THROUGH share SQUARE's code in
+  `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802).
+
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
   count, and the writer refuses the same table from IR before any output is written, so a

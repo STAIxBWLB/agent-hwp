@@ -5817,7 +5817,7 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
     let mut w = ByteWriter::new();
     if let Some(pl) = &table.placement {
         // HWPX origin: synthesize from hp:pos/hp:sz/hp:outMargin and zOrder placement. Previously
-        // forcing 0x082A2210 (treat-as-character off) made inline tables float outside body flow,
+        // forcing 0x080A2210 (treat-as-character off) made inline tables float outside body flow,
         // causing Hangul relayout overlaps/blank pages.
         w.write_u32(caption_object_attr(
             pl.synth_attr(),
@@ -5863,7 +5863,7 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
         // Markdown origin: floating sample values calculated from cell sizes, preserving prior
         // behavior.
         let (total_w, total_h) = table_grid_totals(table);
-        w.write_u32(caption_object_attr(0x082A_2210, table.caption.is_some())); // Attributes.
+        w.write_u32(caption_object_attr(0x080A_2210, table.caption.is_some())); // Attributes.
         w.write_u32(0); // Vertical offset.
         w.write_u32(0); // Horizontal offset.
         w.write_i32(total_w);
@@ -6161,7 +6161,7 @@ mod tests {
             };
             let id = 0x3000_0010u32;
             let mut expected = Vec::new();
-            expected.extend_from_slice(&(0x0c2a_2310u32 | u32::from(inline)).to_le_bytes());
+            expected.extend_from_slice(&(0x0c0a_2310u32 | u32::from(inline)).to_le_bytes());
             for value in [-300i32, 125, 9921, 2268, 0] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }

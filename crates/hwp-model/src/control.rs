@@ -597,8 +597,10 @@ pub fn apply_picture_placement(attr: u32, p: &GsoPlacement) -> u32 {
 }
 
 impl GsoPlacement {
-    /// hwp5 개체 공통 속성 attr(u32)로 합성. 상위 16비트는 관측 상수(0x082a:
-    /// widthRelTo/heightRelTo=ABSOLUTE, textWrap 등)로 둔다.
+    /// Synthesizes the HWP5 object-common attr word. The high half keeps the observed
+    /// constants (0x080a: widthRelTo/heightRelTo=ABSOLUTE) and encodes the placement's
+    /// text wrap in bits 21-23 via [`hwp5_wrap_code`] (#802, rule B20). A wrap with no
+    /// measured HWP5 code (TIGHT, THROUGH) is stored as SQUARE, as Hancom stored them.
     pub fn synth_attr(&self) -> u32 {
         let mut low: u32 = 0;
         low |= u32::from(self.treat_as_char); // bit0
@@ -608,7 +610,8 @@ impl GsoPlacement {
         low |= (u32::from(self.horz_rel_to) & 0x3) << 8; // bits8-9
         low |= (u32::from(self.horz_align) & 0x7) << 10; // bits10-12
         low |= u32::from(self.flow_with_text) << 13; // bit13
-        0x082a_0000 | low
+        let wrap = hwp5_wrap_code(self.text_wrap).unwrap_or(0);
+        0x080a_0000 | ((wrap & 0x7) << 21) | low
     }
 }
 
@@ -1167,7 +1170,7 @@ pub struct ParagraphList {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, GsoPlacement, Table, TablePageBreak};
+    use super::{Cell, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
 
     /// Rule B20 (#633): an unedited native picture stays byte-identical. For every combination
@@ -1273,10 +1276,12 @@ mod tests {
 
     /// 정품 한라대 .hwp 실측 표 공통 속성 attr를 비트 합성으로 재현하는지 확인한다.
     /// (글자처럼 취급 보존 — 인라인 표가 떠 있는 개체로 빠지던 버그의 회귀 방지.)
+    /// The genuine inline-table samples carry wrap bits 21-23 = 0 (SQUARE), so the
+    /// high half is 0x080a, not the former constant 0x082a which forced wrap=1.
     #[test]
     fn 표_공통속성_attr_정품값_재현() {
         // 인라인 표(제목바·본문·꼬리말): treatAsChar=1, vertRelTo=PARA(2),
-        // horzRelTo=PARA(3), flowWithText=1 → 0x082a2311
+        // horzRelTo=PARA(3), flowWithText=1 → 0x080a2311
         let inline = GsoPlacement {
             treat_as_char: true,
             flow_with_text: true,
@@ -1284,21 +1289,34 @@ mod tests {
             horz_rel_to: 3,
             ..Default::default()
         };
-        assert_eq!(inline.synth_attr(), 0x082a_2311);
+        assert_eq!(inline.synth_attr(), 0x080a_2311);
 
-        // 표지/꼬리말 3x3: flowWithText=0 → 0x082a0311
+        // 표지/꼬리말 3x3: flowWithText=0 → 0x080a0311
         let cover = GsoPlacement {
             flow_with_text: false,
             ..inline.clone()
         };
-        assert_eq!(cover.synth_attr(), 0x082a_0311);
+        assert_eq!(cover.synth_attr(), 0x080a_0311);
 
-        // 목차 박스: treatAsChar=0(떠 있음) → 0x082a2310
+        // 목차 박스: treatAsChar=0(떠 있음) → 0x080a2310
         let toc = GsoPlacement {
             treat_as_char: false,
             ..inline
         };
-        assert_eq!(toc.synth_attr(), 0x082a_2310);
+        assert_eq!(toc.synth_attr(), 0x080a_2310);
+
+        // #802: a named wrap lands in bits 21-23; TIGHT/THROUGH store as SQUARE.
+        let mut top = inline;
+        top.text_wrap = TextWrap::TopAndBottom;
+        assert_eq!(top.synth_attr(), 0x082a_2311);
+        top.text_wrap = TextWrap::BehindText;
+        assert_eq!(top.synth_attr(), 0x084a_2311);
+        top.text_wrap = TextWrap::InFrontOfText;
+        assert_eq!(top.synth_attr(), 0x086a_2311);
+        top.text_wrap = TextWrap::Tight;
+        assert_eq!(top.synth_attr(), 0x080a_2311);
+        top.text_wrap = TextWrap::Through;
+        assert_eq!(top.synth_attr(), 0x080a_2311);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {

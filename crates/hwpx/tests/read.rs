@@ -580,8 +580,8 @@ fn 표_배치정보_보존() {
     assert_eq!(pl.width, 18279); // <hp:sz> — 병합 셀 합산 아님
     assert_eq!(pl.height, 3931);
     assert_eq!(pl.out_margins, [283, 283, 283, 283]);
-    // 합성 attr = 정품 인라인 표 값
-    assert_eq!(pl.synth_attr(), 0x082a_2311);
+    // 합성 attr = 정품 인라인 표 값 (Square wrap, bits 21-23 = 0)
+    assert_eq!(pl.synth_attr(), 0x080a_2311);
 }
 
 /// 그림 z-순서(<hp:pic zOrder>)가 보존되는지 — 누락하면 머리말/본문 로고 겹침 순서가
