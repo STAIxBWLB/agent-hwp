@@ -1283,6 +1283,17 @@ fn fill_list(
     let mut past_seam = false;
     for para in paras.iter_mut() {
         fill_nested(para, body, snap, store, warnings, caches);
+        // #933, s912-a tables 10 and 11: the previous paragraph's
+        // space-after and the next one's space-before add. A final
+        // space-after affects only this cursor, never the stored cell height.
+        let after = if matches!(area, CacheArea::Cell) {
+            snap.header
+                .para_shapes
+                .get(para.para_shape.0 as usize)
+                .map_or(0, |shape| (shape.spacing_bottom / 2).max(0))
+        } else {
+            0
+        };
         let keep = match own {
             ListCaches::Recompute => false,
             ListCaches::KeepInPlace => !para.line_segs.is_empty(),
@@ -1292,7 +1303,7 @@ fn fill_list(
             if own == ListCaches::KeepMeasured {
                 // The retained prefix moves the cursor: the paragraph after it has to start below
                 // it, and that is the height the table is measured from.
-                if let Some(bottom) = saved_list_cursor(para, 0) {
+                if let Some(bottom) = saved_list_cursor(para, after) {
                     v = bottom;
                 }
             }
@@ -1310,9 +1321,9 @@ fn fill_list(
         let mut segs = synthesize_paragraph(store, snap, para, line_box, area, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
+            v = v.saturating_add(after);
         }
         para.line_segs = segs;
-        // A measured list also adds the paragraph's space-after here, after its last line (#933).
     }
 }
 
@@ -1324,9 +1335,8 @@ fn fill_list(
 /// affect-line-spacing bit clear) store `(3402, 3402, 2892)` and `(6803, 6803, 5783)` with the
 /// font spacing 600 or 300. Only that shape is raised: a picture shorter than the text line, outer
 /// margins, the affect bit, a caption, text or a second object leave the text-only line, since no
-/// sample covers them (#410). The following paragraph's offset in those samples also includes
-/// 300 HU that the cell path does not add (the paragraph's space-after in all four, so one value);
-/// that stays unencoded until a probe varies it.
+/// sample covers them (#410). The caller adds paragraph spacing after this adjustment
+/// (#933), including the 300 HU of space-after in all four picture probes.
 fn raise_inline_picture_line(para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
     let [seg] = segs else {
         return;
