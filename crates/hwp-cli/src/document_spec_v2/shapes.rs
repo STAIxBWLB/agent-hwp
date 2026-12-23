@@ -757,12 +757,18 @@ fn stored_points(points: &[[f32; 2]], w: i32, h: i32) -> impl Iterator<Item = (i
         .map(move |&[x, y]| (hwp(x).min(w), hwp(y).min(h)))
 }
 
-/// Whether the points span no area. The box is at most a few 10^6 HWPUNIT, so `i64` holds.
+/// Whether the points span no area. Points outside the box, refused on their own, reach this too,
+/// so the products of two differences need `i128`.
 fn on_one_line(points: &[(i32, i32)]) -> bool {
     let Some(&(x, y)) = points.first() else {
         return true;
     };
-    let from = |&(px, py): &(i32, i32)| (i64::from(px - x), i64::from(py - y));
+    let from = |&(px, py): &(i32, i32)| {
+        (
+            i128::from(px) - i128::from(x),
+            i128::from(py) - i128::from(y),
+        )
+    };
     let Some((ux, uy)) = points.iter().map(from).find(|&v| v != (0, 0)) else {
         return true;
     };
