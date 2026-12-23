@@ -36,6 +36,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `convert --out-dir` with a password converts each protected input once. It converted and reported
+  them twice before (#913).
 - Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
   bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
   anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it

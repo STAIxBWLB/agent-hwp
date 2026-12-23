@@ -498,15 +498,16 @@ fn run_multi_inner(
             // Consume every retained protected document first. Plain/JSON
             // reloads cannot then overlap an input-order-later HWPX semantic
             // tree whose size is deliberately treated as the full batch cap.
-            for (input, document) in inputs.iter().zip(documents.iter_mut()) {
+            let mut unprotected = Vec::new();
+            for (input, document) in inputs.iter().zip(documents) {
                 if document.is_some() {
-                    convert_member(input, document.take())?;
+                    convert_member(input, document)?;
+                } else {
+                    unprotected.push(input);
                 }
             }
-            for (input, document) in inputs.iter().zip(documents) {
-                if document.is_none() {
-                    convert_member(input, None)?;
-                }
+            for input in unprotected {
+                convert_member(input, None)?;
             }
             Ok(())
         }
@@ -747,8 +748,9 @@ fn execute_with_preloaded_document(
     // #877: a table row in which no cell starts cannot be carried in HWPX. `convert` to `.hwpx`
     // brings every such table to the Hancom-native form once, before anything is written,
     // reported or verified, so the output and every report describe the same table.
-    // Only `convert` itself normalises; `fill` reaches this path with `PreservationContext::Fill`
-    // and writes as on main.
+    // Only `convert` itself normalises. `fill` reaches this path with `PreservationContext::Fill`:
+    // its input guard has refused such a table, and the staged-output check covers what it writes
+    // (#904).
     let mut doc = doc;
     let renumbered_tables = if matches!(target, ConvertFormat::Hwpx)
         && matches!(preservation_context, PreservationContext::Convert)

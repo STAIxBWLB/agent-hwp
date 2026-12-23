@@ -23,9 +23,11 @@ pub fn validate_json(path: &Path) -> Value {
 }
 
 /// [`validate_json`] plus the #877 covered-row finding: the `ahwp validate` command and MCP
-/// `hwp_validate`. The commands that validate a file before publishing it (fill, template, paper
-/// anonymize, corpus) keep [`validate_json`], so they accept the same files as before; issue #904
-/// decides their behavior.
+/// `hwp_validate`. The commands that validate a file before publishing it (`fill`, `template`,
+/// `paper build`, `paper anonymize`) keep [`validate_json`]. They need no second finding (#904):
+/// the input guard refuses a covered row in an existing document, `paper build` brings one from a
+/// manuscript to the native form, and the staged-output check refuses any that is left.
+/// `corpus` keeps it too, and does not count covered rows.
 pub(crate) fn validate_report(path: &Path) -> Value {
     validate_json_with(path, true)
 }
