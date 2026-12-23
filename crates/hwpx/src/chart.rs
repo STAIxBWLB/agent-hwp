@@ -260,6 +260,9 @@ fn plot_axes<'a>(
     group: &Element,
     kind: ChartKind,
 ) -> (Option<&'a Element>, Option<&'a Element>) {
+    if matches!(kind, ChartKind::Pie | ChartKind::Doughnut) {
+        return (None, None);
+    }
     let mut ids = group
         .children
         .iter()
@@ -348,6 +351,8 @@ fn import_series_style(data: &mut ChartData, index: usize, node: &Element) {
 }
 
 /// Read the core chart or return None if its data cannot be represented.
+/// Ignore plot axes on pie and doughnut charts. Omit each chart or axis title
+/// exceeding ChartData::MAX_LABEL_CHARS and each invalid series color independently.
 /// Unsupported styling is omitted independently. In particular, unsupported
 /// groupings render as unstacked series. The original XML is retained separately.
 pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
@@ -409,12 +414,6 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
                     .or_else(|| points(tx)?.into_iter().next())
             })
             .unwrap_or_default();
-        let color = node.get("spPr").and_then(|style| {
-            let fill = style
-                .get("solidFill")
-                .or_else(|| style.get("ln")?.get("solidFill"))?;
-            Some(format!("#{}", fill.get("srgbClr")?.value("val")?))
-        });
         series_nodes.push(node);
         series.push(ChartSeries {
             point_colors: Vec::new(),
@@ -423,7 +422,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
             name,
             values,
             x_values,
-            color,
+            color: None,
         });
     }
     let legend = match chart
@@ -445,15 +444,33 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         data_labels: None,
         axes: None,
         kind,
-        title: label(chart, "title"),
+        title: String::new(),
         categories,
         series,
         legend,
-        x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
-        y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
+        x_label: String::new(),
+        y_label: String::new(),
     };
     result.validate().ok()?;
 
+    try_style(&mut result, |d| &mut d.title, label(chart, "title"));
+    if let Some(axis) = x_axis {
+        try_style(&mut result, |d| &mut d.x_label, label(axis, "title"));
+    }
+    if let Some(axis) = y_axis {
+        try_style(&mut result, |d| &mut d.y_label, label(axis, "title"));
+    }
+    // Resolve the entire palette before importing sparse point colors.
+    for (index, node) in series_nodes.iter().enumerate() {
+        if let Some(color) = node.get("spPr").and_then(|style| {
+            let fill = style
+                .get("solidFill")
+                .or_else(|| style.get("ln")?.get("solidFill"))?;
+            Some(format!("#{}", fill.get("srgbClr")?.value("val")?))
+        }) {
+            try_style(&mut result, |d| &mut d.series[index].color, Some(color));
+        }
+    }
     let stacking = match series_root.val("grouping") {
         Some("stacked") => ChartStacking::Stacked,
         Some("percentStacked") => ChartStacking::Percent,

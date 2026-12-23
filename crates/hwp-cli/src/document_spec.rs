@@ -2888,6 +2888,7 @@ pub(crate) struct BlockCompiler<'a> {
     asset_paths: BTreeMap<PathBuf, EmbeddedAsset>,
     asset_bytes: u64,
     counts: BlockCounts,
+    chart_warnings: Vec<String>,
     cell_fills: Option<BTreeMap<CellFillKey, hwp_model::BorderFillId>>,
 }
 
@@ -2914,6 +2915,7 @@ impl<'a> BlockCompiler<'a> {
             asset_paths: BTreeMap::new(),
             asset_bytes: 0,
             counts: BlockCounts::default(),
+            chart_warnings: Vec::new(),
             cell_fills: None,
         }
     }
@@ -3224,6 +3226,7 @@ impl<'a> BlockCompiler<'a> {
                         message: "chart_control_unrepresentable: HWP 출력에는 v2.1 차트의 그림 대체 정책이 필요합니다".into(),
                     });
                 }
+                report_chart_positions(data, &format!("{path}.data"), &mut self.chart_warnings);
                 append_control(
                     &mut paragraph,
                     hwp_model::ctrl_char::OBJECT,
@@ -4052,6 +4055,7 @@ impl<'a> Compiler<'a> {
         self.report.images = counts.images;
         self.report.equations = counts.equations;
         self.report.fields = counts.fields;
+        self.report.warnings.append(&mut self.blocks.chart_warnings);
         Ok(CompiledSpec {
             document: self.blocks.into_document(),
             report: self.report,
@@ -4077,13 +4081,13 @@ impl<'a> Compiler<'a> {
                     paragraphs,
                     extras: Vec::new(),
                 });
+                // Repeated headers and footers share the original source paths.
+                let reported = self.blocks.chart_warnings.len();
                 paragraphs = vec![self.compile_section_anchor(section, page, section_index)?];
+                self.blocks.chart_warnings.truncate(reported);
                 continue;
             }
             let path = format!("$.sections[{section_index}].blocks[{block_index}]");
-            if let BlockSpec::Chart { data, .. } = block {
-                report_chart_positions(data, &format!("{path}.data"), &mut self.report.warnings);
-            }
             paragraphs.extend(self.blocks.compile_block(block, &path)?);
         }
         output.push(hwp_model::Section {

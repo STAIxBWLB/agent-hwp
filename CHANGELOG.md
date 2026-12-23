@@ -21,12 +21,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Series labels follow their own visibility setting. Point overrides preserve the intended
   visibility, placement and number format in Hangul. Zero slices keep requested labels.
   Percent-stacked axes default to percentages in previews and HWP pictures. Compose reports
-  label position changes, and the v2 example keeps each chart above its caption.
+  label position changes in table cells, headers and footers as well as body charts.
+  The v2 example keeps each chart above its caption.
   HWPX axis titles and settings follow the chart even when axis definitions are reversed.
   Undersized pictures suggest increasing the dimensions or removing the title or legend.
   Font errors identify the missing family or unreadable file and explain how to supply it.
   HWPX import keeps readable chart data and supported styles when other options are
-  unsupported. Series with an unsupported grouping appear unstacked.
+  unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
+  and invalid series colors. Series with an unsupported grouping appear unstacked.
 
 **Fixed**
 
