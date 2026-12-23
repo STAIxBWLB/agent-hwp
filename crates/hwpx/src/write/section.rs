@@ -15,6 +15,7 @@ use hwp_model::{
 };
 
 use crate::write::templates::{color_attr, esc};
+use quick_xml::events::BytesStart;
 
 // HWP5 range-tag record id (HWP 5.0 §4.3.5); the payload has no verified HWPX mapping.
 const PARA_RANGE_TAG: u16 = 0x10 + 54;
@@ -176,7 +177,7 @@ pub fn write_section_with_report(
     )
 }
 
-/// Drawing-object ids held outside the section being written: ids written in earlier sections
+/// Drawing-object ids unavailable to fresh objects: ids written in earlier sections
 /// (tables, pictures, equations, shapes, charts and raw captured objects), or held in the package
 /// sections a surgical rewrite leaves alone. A fresh object id skips them, so object ids stay
 /// unique across the document (#850). Field and memo ids are not covered.
@@ -207,44 +208,65 @@ const OBJECT_ELEMENTS: &[&str] = &[
 
 impl ObjectIds {
     /// Also avoid the ids of the raw captured objects (`hwpx_raw_xml`) in `section`, which are
-    /// written as they are. A full write reserves those of the sections after the one it writes.
+    /// written as they are. The package writers also reserve later sections in advance.
     pub fn reserve_raw(&mut self, section: &Section) {
-        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds) {
+        self.reserve_raw_in(section, &[]);
+    }
+
+    pub(crate) fn reserve_raw_in(&mut self, section: &Section, xmlns: &[String]) {
+        fn walk(paragraphs: &[Paragraph], ids: &mut ObjectIds, root: &BytesStart<'_>) {
             for para in paragraphs {
                 for control in &para.controls {
                     if let Control::Generic(g) = control
                         && let Some(raw) = &g.hwpx_raw_xml
+                        && writes_hwpx_raw_xml(g).is_some()
                     {
-                        ids.reserve_xml(raw);
+                        ids.reserve_xml_in(raw, Some(root));
                     }
                     for list in object_lists(control) {
-                        walk(list, ids);
+                        walk(list, ids, root);
                     }
                 }
             }
         }
-        walk(&section.paragraphs, self);
+        // The fragment alone cannot distinguish a paragraph alias from a vendor prefix.
+        let root = BytesStart::from_content(format!("sec {}", xmlns.join(" ")), 3);
+        walk(&section.paragraphs, self, &root);
     }
 
     /// Also avoid every object id written in `section_xml`: the `id` of each element in
     /// [`OBJECT_ELEMENTS`], raw captured objects included. A surgical rewrite passes the source
     /// XML of the sections it leaves alone.
     pub fn reserve_xml(&mut self, section_xml: &str) {
-        let mut rest = section_xml;
-        while let Some(at) = rest.find("<hp:") {
-            rest = &rest[at + 4..];
-            let name_end = rest
-                .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-                .unwrap_or(rest.len());
-            if !OBJECT_ELEMENTS.contains(&&rest[..name_end]) {
+        self.reserve_xml_in(section_xml, None);
+    }
+
+    fn reserve_xml_in(&mut self, section_xml: &str, root: Option<&BytesStart<'_>>) {
+        use quick_xml::{XmlVersion, events::Event, name::ResolveResult, reader::NsReader};
+
+        let mut reader = NsReader::from_str(section_xml);
+        if let Some(root) = root {
+            // Reuse the declarations carried onto the emitted section.
+            let _ = reader.resolver_mut().push(root);
+        }
+        while let Ok((namespace, event)) = reader.read_resolved_event() {
+            let tag = match event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let paragraph = match namespace {
+                ResolveResult::Bound(ns) => ns.as_ref() == crate::patch::HWPX_PARAGRAPH_NAMESPACE,
+                // The writer always supplies hp on the section, outside raw captures.
+                ResolveResult::Unknown(prefix) => prefix == "hp",
+                ResolveResult::Unbound => false,
+            };
+            if !paragraph || !OBJECT_ELEMENTS.contains(&tag.local_name().as_ref()) {
                 continue;
             }
-            let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
-            if let Some(id) = tag
-                .split_whitespace()
-                .find_map(|attr| attr.strip_prefix("id=\""))
-                .and_then(|value| value.split('"').next())
-                .and_then(|value| value.parse::<u32>().ok())
+            if let Ok(Some(attr)) = tag.try_get_attribute("id")
+                && let Ok(value) = attr.normalized_value(XmlVersion::Implicit1_0)
+                && let Ok(id) = value.trim().parse::<u32>()
             {
                 self.taken.insert(id);
             }
@@ -333,6 +355,9 @@ pub fn write_section_with_object_ids(
         out.push_str(decl);
     }
     out.push('>');
+    // Both full and surgical writes can allocate an ID before reaching a raw
+    // object later in this section. Its verbatim ID cannot be reassigned.
+    objects.reserve_raw_in(section, &doc.hwpx_section_xmlns);
     let mut ids = IdSeq {
         elsewhere: std::mem::take(&mut objects.taken),
         ..IdSeq::default()
@@ -459,7 +484,7 @@ struct IdSeq {
     kept: std::collections::BTreeSet<u32>,
     /// Object ids that several objects of the document share; none of them is kept.
     duplicated: std::collections::BTreeSet<u32>,
-    /// Object ids held outside this section ([`ObjectIds`]); a fresh object id skips them.
+    /// Object IDs held by raw captures or other sections. A fresh object ID skips them.
     elsewhere: std::collections::BTreeSet<u32>,
     /// Object ids this section writes.
     written: std::collections::BTreeSet<u32>,

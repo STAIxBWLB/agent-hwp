@@ -347,3 +347,110 @@ fn a_surgical_rewrite_of_several_sections_avoids_later_raw_ids() {
     assert!(ids.contains(&3), "the raw container keeps id 3: {ids:?}");
     assert_distinct(&ids, "rewrite of several sections");
 }
+
+#[test]
+fn clash_free_section_keeps_its_bytes() {
+    use sha2::{Digest, Sha256};
+    let doc = document(&[&[table_xml(0), raw_container_xml(37)]]);
+    let out = tmp("clash-free.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let xml = entry(&out, "Contents/section0.xml");
+    let digest: [u8; 32] = Sha256::digest(xml.as_bytes()).into();
+    // SHA-256 of the complete section written at 0a682d77.
+    assert_eq!(
+        digest,
+        [
+            58, 5, 209, 90, 101, 9, 199, 96, 246, 110, 168, 183, 253, 87, 234, 125, 188, 100, 107,
+            79, 108, 250, 6, 218, 223, 227, 191, 26, 190, 169, 87, 73
+        ]
+    );
+}
+
+#[test]
+fn fresh_table_avoids_raw_id_in_same_section() {
+    let doc = document(&[&[table_xml(0), raw_container_xml(3)]]);
+    let out = tmp("same-section.hwpx");
+    hwpx::write_document(&doc, &out).unwrap();
+    let ids = package_object_ids(&out, 1);
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&3));
+    assert_distinct(&ids, "same section");
+}
+
+#[test]
+fn surgical_rewrite_avoids_raw_id_in_same_section() {
+    let source = tmp("same-source.hwpx");
+    hwpx::write_document(
+        &document(&[&[table_xml(71), raw_container_xml(3)]]),
+        &source,
+    )
+    .unwrap();
+    let doc = document(&[&[table_xml(0), raw_container_xml(3)]]);
+    let out = tmp("same-rewrite.hwpx");
+    hwpx::patch::rewrite_document_staged(
+        &source,
+        &out,
+        &doc,
+        &hwpx::patch::DirtyEntries {
+            sections: Some(vec![0]),
+            header: false,
+            content_hpf: false,
+        },
+        &hwpx::package::PackageLimits::default(),
+    )
+    .unwrap();
+    let ids = package_object_ids(&out, 1);
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&3) && !ids.contains(&71));
+    assert_distinct(&ids, "same section rewrite");
+}
+
+fn table_before_raw(name: &str, raw: &str) -> u32 {
+    let mut doc = document(&[&[table_xml(0), raw_container_xml(3)]]);
+    doc.hwpx_section_xmlns
+        .push(r#"xmlns:alt="http://www.hancom.co.kr/hwpml/2011/paragraph""#.into());
+    doc.hwpx_section_xmlns
+        .push(r#"xmlns:ext="urn:other""#.into());
+    let capture = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Generic(g) => g.hwpx_raw_xml.as_mut(),
+            _ => None,
+        })
+        .unwrap();
+    *capture = raw.to_owned();
+    let out = tmp(name);
+    hwpx::write_document(&doc, &out).unwrap();
+    let xml = entry(&out, "Contents/section0.xml");
+    assert!(xml.contains(raw));
+    table_ids(&xml)[0]
+}
+
+#[test]
+fn single_quoted_raw_id_is_reserved() {
+    assert_ne!(
+        table_before_raw("single.hwpx", "<hp:container id = '3'/>"),
+        3
+    );
+}
+
+#[test]
+fn inherited_paragraph_prefix_reserves_raw_id() {
+    assert_ne!(
+        table_before_raw("alias.hwpx", r#"<alt:container id="3"></alt:container>"#),
+        3
+    );
+}
+
+#[test]
+fn unrelated_markup_does_not_move_the_fresh_id() {
+    assert_eq!(
+        table_before_raw(
+            "foreign.hwpx",
+            r#"<hp:container id="37"><alt:rect xmlns:alt="urn:other" id="3"/><ext:rect id="3"/></hp:container>"#
+        ),
+        3
+    );
+}
