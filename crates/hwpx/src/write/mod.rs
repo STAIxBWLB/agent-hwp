@@ -1,7 +1,7 @@
-//! IR → HWPX 패키지 쓰기.
+//! Write an HWPX package from the IR.
 //!
-//! 패키지 규칙: `mimetype`이 **첫 엔트리이며 무압축(stored)**, 나머지는
-//! deflate. 항목 구성은 한글 저장 기준 표본을 따른다.
+//! Store mimetype first without compression. Deflate the remaining entries
+//! in the order found in packages saved by Hangul.
 
 pub mod covered_rows;
 pub mod header;
@@ -20,29 +20,29 @@ use crate::error::Result;
 use crate::package::{PackageLimits, validate_output_entries};
 use section::BinCollector;
 
-/// writer가 문서에 별도 값이 없을 때 방출하는 표준 version.xml.
+/// Standard version.xml emitted when the document supplies none.
 ///
-/// 저장 후 재읽기 semantic 검증이 writer가 materialize한 정확한 기본값만
-/// 정규화할 수 있도록 공개한다.
+/// Exposed so readback verification can normalize only the exact default
+/// materialized by the writer.
 pub const DEFAULT_VERSION_XML: &str = templates::VERSION_XML;
 
-/// writer가 문서에 별도 값이 없을 때 방출하는 표준 settings.xml.
+/// Standard settings.xml emitted when the document supplies none.
 pub const DEFAULT_SETTINGS_XML: &str = templates::SETTINGS_XML;
 
 #[derive(Default)]
 pub struct HwpxWriteOptions {
-    /// 줄 배치(linesegarray) 보존 여부. 한글은 줄 배치가 내용과 정합하지
-    /// 않으면 "변조" 보안 경고를 띄우므로(한컴 공식: 수정 시 제거 권장)
-    /// 기본 false. 무수정 왕복에만 true.
+    /// Keep linesegarray only on unchanged round trips. Hangul warns about tampering
+    /// when line layout disagrees with content. Hancom recommends removing it after
+    /// edits, so the default is false.
     pub preserve_linesegs: bool,
 }
 
-/// 문서를 HWPX 파일로 저장한다 (줄 배치 제거 — 한글이 재계산).
+/// Write HWPX without line layouts so Hangul recalculates them.
 pub fn write_document(doc: &Document, path: &Path) -> Result<Vec<String>> {
     write_document_with_report(doc, path).map(WriteReport::into_legacy_warnings)
 }
 
-/// 옵션 지정 저장.
+/// Write with the supplied options.
 pub fn write_document_with(
     doc: &Document,
     path: &Path,
@@ -51,7 +51,7 @@ pub fn write_document_with(
     write_document_with_report_with(doc, path, opts).map(WriteReport::into_legacy_warnings)
 }
 
-/// 옵션과 패키지 자원 제한을 지정해 저장한다.
+/// Write with explicit options and package resource limits.
 pub fn write_document_with_limits(
     doc: &Document,
     path: &Path,
@@ -89,19 +89,18 @@ pub fn write_document_with_report_with_limits(
 
     let mut report = WriteReport::new();
 
-    // 본문 먼저 직렬화 (BinData 수집 포함)
+    // Serialize the body first to collect BinData.
     let mut bins = BinCollector::default();
-    // hwpx 원본이면 OPF 매니페스트의 원본 id/href로 seed한다(외과 수술 경로
-    // patch.rs의 시드와 같은 의미). 원문 캡처된 개체(hp:container 등) 안의
-    // binaryItemIDRef는 원본 id를 그대로 방출하므로, collector가 원본 id 체계를
-    // 알아야 그 참조가 원본 바이트를 계속 가리킨다. 소스 바이너리 전부가 seed되면
-    // 아래 미참조 바이너리 passthrough는 자연히 no-op이 된다.
+    // Seed the collector with original OPF IDs and hrefs as in patch.rs.
+    // Captured objects such as hp:container retain their binaryItemIDRef,
+    // so those IDs must still point to the original bytes. Once every source
+    // binary is seeded, the unreferenced binary pass below has nothing to add.
     if !doc.hwpx_bin_manifest.is_empty() {
         let mut used_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut seeded_hrefs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for (id, href) in &doc.hwpx_bin_manifest {
             let Some(stream) = doc.bin_streams.iter().find(|s| s.name == *href) else {
-                continue; // 매니페스트에만 있고 스트림이 없으면 시드할 바이트가 없다
+                continue; // No stream to seed for a manifest-only entry.
             };
             if !seeded_hrefs.insert(stream.name.as_str()) {
                 continue;
@@ -124,15 +123,15 @@ pub fn write_document_with_report_with_limits(
     // One object id state for the whole document, so fresh object ids do not repeat across
     // sections (#850).
     let mut object_ids = section::ObjectIds::default();
+    // The section writer reserves its own captures. Reserve all later sections
+    // once up front so the first section also avoids their IDs.
+    for later in doc.sections.iter().skip(1) {
+        object_ids.reserve_raw_in(later, &doc.hwpx_section_xmlns);
+    }
     let sections: Vec<String> = doc
         .sections
         .iter()
-        .enumerate()
-        .map(|(index, s)| {
-            // Raw captured objects of later sections keep their ids; avoid them too.
-            for later in &doc.sections[index + 1..] {
-                object_ids.reserve_raw(later);
-            }
+        .map(|s| {
             section::write_section_with_object_ids(
                 doc,
                 s,
@@ -145,7 +144,7 @@ pub fn write_document_with_report_with_limits(
         .collect();
     let header_xml = header::write_header(&doc.header, doc.sections.len().max(1), &mut report);
 
-    // 미리보기 텍스트 (선두 1KB 근사)
+    // Preview the first 1,000 characters.
     let mut preview = doc.plain_text();
     preview.truncate(
         preview
@@ -154,13 +153,12 @@ pub fn write_document_with_report_with_limits(
             .map_or(preview.len(), |(i, _)| i),
     );
 
-    // BinCollector가 수집하지 않은(참조되지 않는) 바이너리를 패키지에 복원한다.
-    // hwpx 원본(BinData/ 이름)은 엔트리 정체성(이름+바이트) 기준으로 건너뛴다 —
-    // 같은 바이트가 이미 방출됐어도 원본 이름이 출력에 없으면 원본 이름으로 보존한다
-    // (엔트리 유실 방지). hwp5 출신 등 패키지 이름이 아닌 스트림은 기존처럼 바이트
-    // 동일 판정(BinCollector dedup 규칙)으로 건너뛴다. 이름은 hwpx 원본이면
-    // `BinData/...`를 그대로, hwp5 출신 등이면 `BinData/<파일명>`을 쓰되 이번
-    // 패키지에서 이미 쓴 이름과 충돌하면 `_2`, `_3`… 접미를 붙인다.
+    // Restore binaries the collector did not visit. For HWPX BinData entries,
+    // match both name and bytes so equal bytes under another name cannot
+    // erase the original entry. For streams without package names (including
+    // HWP5), use the byte comparison from BinCollector. Keep original HWPX
+    // paths and place other file names under BinData/, adding _2, _3 and
+    // higher suffixes to avoid collisions.
     let mut written_names: std::collections::BTreeSet<String> = bins
         .items
         .iter()
@@ -168,7 +166,7 @@ pub fn write_document_with_report_with_limits(
         .collect();
     let mut used_ids: std::collections::BTreeSet<String> =
         bins.items.iter().map(|(id, ..)| id.clone()).collect();
-    // (id, href, mime, bytes) — content_hpf 매니페스트와 패키지 방출이 함께 쓴다.
+    // The content.hpf manifest and the package share (id, href, mime, bytes).
     let mut passthrough_bins: Vec<(String, String, String, &[u8])> = Vec::new();
     for stream in &doc.bin_streams {
         if stream.name.starts_with("BinData/") {
@@ -232,8 +230,8 @@ pub fn write_document_with_report_with_limits(
         .as_deref()
         .unwrap_or(templates::SETTINGS_XML);
 
-    // 원본 패키지 잉여 엔트리 pass-through. META-INF 3종은 표준 위치에서 원본
-    // 바이트로 대체하고, 나머지는 표준 시퀀스 뒤에 원본 순서대로 방출한다.
+    // Preserve extra package entries. Restore the three original META-INF files
+    // in place and append the remaining entries in source order.
     let extra_map: std::collections::BTreeMap<&str, &[u8]> = doc
         .hwpx_extra_entries
         .iter()
@@ -251,7 +249,7 @@ pub fn write_document_with_report_with_limits(
         .get("META-INF/manifest.xml")
         .copied()
         .unwrap_or(templates::MANIFEST_XML.as_bytes());
-    // 표준 시퀀스에 속하지 않아 뒤에 그대로 방출할 잉여 엔트리(원본 순서).
+    // Entries outside the standard sequence, in source order.
     let standard_names: std::collections::BTreeSet<&str> = [
         "mimetype",
         "version.xml",
@@ -277,8 +275,8 @@ pub fn write_document_with_report_with_limits(
         .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
         .collect();
 
-    // 실제 파일을 만들기 전에 생성 패키지도 읽기 경로와 같은 크기·중복 정책으로
-    // 검증한다. 직렬화된 XML과 이미 수집된 바이너리만 계상하므로 출력은 남지 않는다.
+    // Before creating the output, apply the same size and duplicate checks as the reader
+    // using only the serialized XML and the collected binary data.
     let mut output_entries: Vec<(String, u64)> = vec![
         ("mimetype".to_string(), templates::MIMETYPE.len() as u64),
         ("version.xml".to_string(), version_xml.len() as u64),
@@ -330,10 +328,10 @@ pub fn write_document_with_report_with_limits(
 
     let file = File::create(path)?;
     let mut zip = zip::ZipWriter::new(file);
-    // Compose는 동일 입력에서 byte-identical 출력을 보장한다. `zip`의 기본 옵션은
-    // 빌드 feature에 따라 현재 시각을 기록하므로, 모든 새 HWPX 엔트리를 DOS ZIP
-    // epoch(1980-01-01 00:00:00)로 고정한다. 기존 패키지 엔트리를 raw-copy하는
-    // patch 경로는 이 writer를 사용하지 않으므로 원본 timestamp 보존 계약과 독립적이다.
+    // Compose must produce identical bytes for identical input. Some zip features
+    // default to the current time. Pin new entries to the DOS ZIP epoch (1980-01-01
+    // 00:00:00). The patch path copies existing entries directly, preserving their
+    // original timestamps independently of this writer.
     let fixed_timestamp = zip::DateTime::default();
     let stored = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
@@ -342,7 +340,7 @@ pub fn write_document_with_report_with_limits(
         .compression_method(CompressionMethod::Deflated)
         .last_modified_time(fixed_timestamp);
 
-    // 1. mimetype — 반드시 첫 엔트리 + 무압축
+    // Store mimetype first and uncompressed.
     zip.start_file("mimetype", stored)?;
     zip.write_all(templates::MIMETYPE.as_bytes())?;
 
@@ -352,9 +350,9 @@ pub fn write_document_with_report_with_limits(
         Ok(())
     };
 
-    // version.xml — 슬롯이 있으면 원문 pass-through, 없으면 기본 상수(바이트 동일).
+    // Use the original version.xml when present, otherwise the default bytes.
     put(&mut zip, "version.xml", version_xml.as_bytes())?;
-    // META-INF 3종 — 원본 패키지에 있으면 원본 바이트, 없으면 템플릿(바이트 동일).
+    // Prefer the three original META-INF entries to their default templates.
     put(&mut zip, "META-INF/container.rdf", container_rdf)?;
     put(&mut zip, "META-INF/container.xml", container_xml)?;
     put(&mut zip, "META-INF/manifest.xml", manifest_xml)?;
@@ -370,7 +368,7 @@ pub fn write_document_with_report_with_limits(
     for (_, href, _, bytes) in &bins.items {
         put(&mut zip, href, bytes)?;
     }
-    // 참조되지 않아 collector가 수집하지 않은 원본 바이너리 복원.
+    // Restore unreferenced source binaries the collector did not visit.
     for (_, href, _, bytes) in &passthrough_bins {
         put(&mut zip, href, bytes)?;
     }
@@ -378,10 +376,10 @@ pub fn write_document_with_report_with_limits(
     if let Some(preview_image) = &doc.hwpx_preview_image {
         put(&mut zip, "Preview/PrvImage.png", preview_image)?;
     }
-    // settings.xml — 슬롯이 있으면 원문 pass-through, 없으면 기본 상수(바이트 동일).
+    // Use the original settings.xml when present, otherwise the default bytes.
     put(&mut zip, "settings.xml", settings_xml.as_bytes())?;
-    // writer가 재생성하지 않는 원본 패키지 잉여 엔트리(DocOptions·스크립트 등)를
-    // 원본 순서·바이트 그대로 방출한다.
+    // Pass through entries the writer does not regenerate (DocOptions, scripts,
+    // and others) in their original order with their original bytes.
     for (name, bytes) in &trailing_extras {
         put(&mut zip, name, bytes)?;
     }
@@ -390,8 +388,8 @@ pub fn write_document_with_report_with_limits(
     Ok(report)
 }
 
-/// 패키지 경로를 (디렉터리 접두, 확장자 없는 파일명 stem, 확장자)로 나눈다.
-/// 예: `BinData/image1.png` → ("BinData/", "image1", ".png").
+/// Split a package path into directory prefix, file stem and extension.
+/// For example, `BinData/image1.png` yields ("BinData/", "image1", ".png").
 fn split_dir_stem_ext(name: &str) -> (String, String, String) {
     let (dir, fname) = match name.rsplit_once('/') {
         Some((d, f)) => (format!("{d}/"), f),
@@ -479,7 +477,7 @@ pub(crate) fn check_table_row_cell_counts(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-/// hwp5 출신 등 패키지 경로가 아닌 바이너리 이름을 OPC part 파일명으로 정제한다.
+/// Sanitize a stream name without a package path (such as HWP5) for an OPC part.
 fn sanitize_bin_name(name: &str) -> String {
     name.chars()
         .map(|c| {
