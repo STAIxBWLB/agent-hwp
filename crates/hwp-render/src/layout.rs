@@ -8762,7 +8762,8 @@ fn layout_box_para_iter<'a>(
         {
             let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
                 .saturating_add(v_origin)
-                .max(uncached_next_v);
+                .max(uncached_next_v)
+                .saturating_add(crate::lineseg::list_space_before(doc, para));
             synthesized = compute_cell_render_linesegs(
                 store,
                 doc,
@@ -8796,6 +8797,8 @@ fn layout_box_para_iter<'a>(
                 // transient cursor steps by its line spacing for whatever follows.
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
                 if synthesize_uncached {
+                    uncached_next_v = uncached_next_v
+                        .saturating_add(crate::lineseg::list_space_before(doc, para));
                     let line_bottom = origin_y
                         + (uncached_next_v.saturating_add(metrics.height) - v_origin) as f32
                             / 100.0;
@@ -9193,13 +9196,17 @@ fn layout_box_para_iter<'a>(
         // would otherwise stack every paragraph of a cell on the first one
         // (#222). No-op for cell-cumulative caches, which already sit below.
         flow_floor = flow_floor.max(content_bottom);
-        if synthesize_uncached && was_uncached {
-            // Retain the prior nested-list cursor: line advance only. Body
-            // paragraph before/after gaps are not established for native cells.
+        if synthesize_uncached && was_uncached && projected_lines.is_none() {
+            // Match fill_list for synthesized cell lines (#933). Generic wrapping
+            // already includes spacing. Saved and projected positions stand alone.
             if let Some(last) = line_segs.last() {
                 uncached_next_v = last
                     .v_pos
                     .saturating_add(crate::lineseg::paragraph_metrics(doc, para).advance);
+            }
+            if !line_segs.is_empty() || para.chars.is_empty() {
+                uncached_next_v =
+                    uncached_next_v.saturating_add(crate::lineseg::cell_space_after(doc, para));
             } else if inline_table.is_some() {
                 // The mixed paragraph used generic wrapping. Its measured bottom
                 // is the start of the next uncached line, including a blank line.

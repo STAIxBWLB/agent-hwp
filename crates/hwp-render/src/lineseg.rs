@@ -1134,11 +1134,20 @@ fn list_line_box(doc: &Document, para: &Paragraph, container: i32) -> LineBox {
 
 /// Space before a header, footer or table-cell paragraph (#912). The first paragraph of the list
 /// has it too, unlike the first body paragraph of a page that hosts a floating object.
-fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
+pub(crate) fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
     doc.header
         .para_shapes
         .get(para.para_shape.0 as usize)
         .map_or(0, |shape| (shape.spacing_top / 2).max(0))
+}
+
+/// #933, s912-a tables 10 and 11: add space-after to the cursor for the next
+/// paragraph, never to the measured bottom of the current cell.
+pub(crate) fn cell_space_after(doc: &Document, para: &Paragraph) -> i32 {
+    doc.header
+        .para_shapes
+        .get(para.para_shape.0 as usize)
+        .map_or(0, |shape| (shape.spacing_bottom / 2).max(0))
 }
 
 /// Synthesize every nested paragraph list: table captions/cells, controls within cells
@@ -1283,14 +1292,8 @@ fn fill_list(
     let mut past_seam = false;
     for para in paras.iter_mut() {
         fill_nested(para, body, snap, store, warnings, caches);
-        // #933, s912-a tables 10 and 11: the previous paragraph's
-        // space-after and the next one's space-before add. A final
-        // space-after affects only this cursor, never the stored cell height.
         let after = if matches!(area, CacheArea::Cell) {
-            snap.header
-                .para_shapes
-                .get(para.para_shape.0 as usize)
-                .map_or(0, |shape| (shape.spacing_bottom / 2).max(0))
+            cell_space_after(snap, para)
         } else {
             0
         };
