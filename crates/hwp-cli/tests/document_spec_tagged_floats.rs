@@ -55,6 +55,36 @@ fn integral_float_inside_a_tagged_sequence_is_accepted() {
     }
 }
 
+/// Blocks and runs are internally tagged enums, which serde refuses to read from
+/// `Value::Tagged` even when they hold no float.
+#[test]
+fn integral_float_inside_a_tagged_block_run_or_cell_is_accepted() {
+    let blocks = |block: &str, run: &str, percent: &str| {
+        format!(
+            "blocks:
+      - {block}{{type: paragraph, runs: [{run}{{type: text, text: a, char_width_percent: {percent}}}]}}
+      - {block}{{type: table, columns: [{{width_mm: 40}}], rows: [{{cells: [{{blocks: [{block}{{type: paragraph, runs: [{run}{{type: text, text: b, char_width_percent: {percent}}}]}}]}}]}}]}}"
+        )
+    };
+    let plain = parse("blocks: []", &blocks("", "", "95")).expect("untagged blocks");
+    let plain = serde_json::to_value(plain).unwrap();
+    let wrong: Vec<_> = [
+        ("!b ", "", "95.0"),
+        ("", "!r ", "95.0"),
+        ("!b ", "!r ", "!pct 95.0"),
+        ("!b ", "!r ", "95"),
+    ]
+    .into_iter()
+    .filter_map(
+        |(block, run, percent)| match parse("blocks: []", &blocks(block, run, percent)) {
+            Ok(spec) if serde_json::to_value(&spec).unwrap() == plain => None,
+            other => Some((block, run, percent, other.err())),
+        },
+    )
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn integral_float_inside_a_tagged_v2_document_is_accepted() {
     let body = SPEC.replace("60", "50.0").replace('\n', "\n  ");
