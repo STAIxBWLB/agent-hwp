@@ -453,9 +453,32 @@ mod tests {
     /// Writes `doc` as raw HWP5 records with paragraph 0's trailing char 13 removed, bypassing
     /// the writer's own repair, so the file carries the #660 b2-marker defect.
     fn write_unterminated_fixture(path: &Path) {
-        use std::io::Write as _;
         let document = hwp_convert::from_markdown("MARKER after table\n");
         hwp5::write_document(&document, path, &hwp5::WriteOptions::default()).unwrap();
+        patch_section0(path, |roots| {
+            let para = roots
+                .iter_mut()
+                .find(|n| n.tag == hwp5::record::tag::PARA_HEADER)
+                .unwrap();
+            let text = para
+                .children
+                .iter_mut()
+                .find(|n| n.tag == hwp5::record::tag::PARA_TEXT)
+                .unwrap();
+            assert_eq!(
+                text.data[text.data.len() - 2..],
+                [13, 0],
+                "fixture: text ends in 13"
+            );
+            text.data.truncate(text.data.len() - 2);
+            let nchars = u32::from_le_bytes(para.data[0..4].try_into().unwrap()) - 1;
+            para.data[0..4].copy_from_slice(&nchars.to_le_bytes());
+        });
+    }
+
+    /// Edits the records of the first section in place, bypassing the writer's own repairs.
+    fn patch_section0(path: &Path, edit: impl FnOnce(&mut Vec<hwp5::record::RecordNode>)) {
+        use std::io::Write as _;
         let mut container = hwp5::Hwp5Container::open(path).unwrap();
         let compressed = container.file_header().is_compressed();
         let bytes = container.read_record_stream("/BodyText/Section0").unwrap();
@@ -463,23 +486,7 @@ mod tests {
         let mut roots = hwp5::record::scan_stream(&bytes, hwp5::record::ScanMode::Strict)
             .unwrap()
             .roots;
-        let para = roots
-            .iter_mut()
-            .find(|n| n.tag == hwp5::record::tag::PARA_HEADER)
-            .unwrap();
-        let text = para
-            .children
-            .iter_mut()
-            .find(|n| n.tag == hwp5::record::tag::PARA_TEXT)
-            .unwrap();
-        assert_eq!(
-            text.data[text.data.len() - 2..],
-            [13, 0],
-            "fixture: text ends in 13"
-        );
-        text.data.truncate(text.data.len() - 2);
-        let nchars = u32::from_le_bytes(para.data[0..4].try_into().unwrap()) - 1;
-        para.data[0..4].copy_from_slice(&nchars.to_le_bytes());
+        edit(&mut roots);
         let raw = hwp5::record::RecordNode::serialize_forest(&roots);
         let encoded = if compressed {
             hwp5::codec::compress(&raw)
@@ -514,6 +521,44 @@ mod tests {
             }),
             "{result}"
         );
+    }
+
+    /// #913: Hangul refuses a `.hwp` whose cell spans past the last row. `validate` fails it, and
+    /// an edit elsewhere in the document repairs the table it copies from the source.
+    #[test]
+    fn row_span_past_the_last_row_is_a_validate_error_in_hwp() {
+        fn last_cell(nodes: &mut [hwp5::record::RecordNode]) -> Option<&mut Vec<u8>> {
+            nodes.iter_mut().rev().find_map(|node| {
+                if node.tag == hwp5::record::tag::LIST_HEADER {
+                    Some(&mut node.data)
+                } else {
+                    last_cell(&mut node.children)
+                }
+            })
+        }
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("hwp913-overlong-{}.hwp", std::process::id()));
+        let edited_path = dir.join(format!("hwp913-edited-{}.hwp", std::process::id()));
+        let options = hwp5::WriteOptions::default();
+        let document = hwp_convert::from_markdown("Body.\n\n| A |\n|---|\n| b |\n");
+        hwp5::write_document(&document, &path, &options).unwrap();
+        patch_section0(&path, |roots| {
+            let cell = last_cell(roots).expect("a cell");
+            assert_eq!(cell[10..16], [1, 0, 1, 0, 1, 0], "fixture: row 1, spans 1");
+            cell[14] = 3;
+        });
+        let result = validate_json(&path);
+        let original = hwp5::read_document(&path).unwrap().document;
+        let mut edited = original.clone();
+        edited.sections[0].paragraphs[0].para_shape.0 += 1;
+        hwp5::rewrite_document_with_report(&path, &original, &edited, &edited_path, &options)
+            .unwrap();
+        let repaired = validate_json(&edited_path);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&edited_path).unwrap();
+        assert_eq!(result["valid"], false, "{result}");
+        assert!(result["errors"].to_string().contains("행 병합"), "{result}");
+        assert_eq!(repaired["valid"], true, "{repaired}");
     }
 
     /// A terminated document (the writer's normal output) stays valid.

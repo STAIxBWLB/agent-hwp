@@ -2166,3 +2166,114 @@ fn placeholder_fill_reads_a_symlinked_template() {
     );
     assert!(out.exists(), "the filled document is published");
 }
+
+/// Every table cell of `path` as (row, row span), with the table's row count.
+fn hwp_grid(path: &Path) -> (u16, Vec<(u16, u16)>) {
+    let doc = hwp5::read_document(path).unwrap().document;
+    let table = doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .find_map(|control| match control {
+            hwp_model::Control::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("a table");
+    let cells = table.cells.iter().map(|c| (c.row, c.row_span)).collect();
+    (table.rows, cells)
+}
+
+/// #913: Hangul opens an `.hwpx` whose cell spans past `rowCnt`, and refuses the `.hwp` of the
+/// same table. `validate` warns about the first, and every `.hwp` output ends the span at the
+/// last row.
+#[test]
+fn a_row_span_past_the_table_is_cut_in_hwp_output() {
+    let scratch_dir = scratch("overlong");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, TWO_ROWS_ONE_COL, "fresh.hwpx");
+    let overlong = dir.join("overlong.hwpx");
+    rewrite_section(&fresh, &overlong, |xml| {
+        let at = xml.rfind("rowSpan=\"1\"").unwrap();
+        format!("{}rowSpan=\"3\"{}", &xml[..at], &xml[at + 11..])
+    });
+    for (command, extra) in [
+        ("convert", &[][..]),
+        ("edit", &["--set-meta", "title=probe", "--verify"][..]),
+    ] {
+        let out = dir.join(format!("{command}.hwp"));
+        let result = ahwp()
+            .arg(command)
+            .arg(&overlong)
+            .arg("-o")
+            .arg(&out)
+            .args(extra)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{command}: {stderr}");
+        assert_eq!(hwp_grid(&out), (2, vec![(0, 1), (1, 1)]), "{command}");
+        assert!(stderr.contains("행 병합"), "{command} reports it: {stderr}");
+        let (valid, errors) = validate(&out);
+        assert!(valid, "{command}: {errors}");
+    }
+    let result = ahwp()
+        .args(["validate", "--json"])
+        .arg(&overlong)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["valid"], true, "Hangul opens it: {report}");
+    assert!(
+        report["warnings"].to_string().contains("행 병합"),
+        "validate warns about the span: {report}"
+    );
+}
+
+/// #913: Hangul opens a `.hwp` with a cell that starts past the last row and drops that cell.
+/// `validate` says so, and does not take the cell for a damaged caption.
+#[test]
+fn validate_describes_a_stray_cell_in_hwp_as_lost() {
+    let scratch_dir = scratch("stray-hwp");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, TWO_ROWS_ONE_COL, "fresh.hwpx");
+    let stray = dir.join("stray.hwpx");
+    rewrite_section(&fresh, &stray, |xml| {
+        xml.replace("rowAddr=\"1\"", "rowAddr=\"5\"")
+    });
+    let out = dir.join("stray.hwp");
+    let result = ahwp()
+        .arg("convert")
+        .arg(&stray)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let (valid, errors) = validate(&out);
+    assert!(!valid, "the cell is lost in Hangul");
+    assert!(
+        errors.contains("셀을 버립니다") && !errors.contains("캡션") && !errors.contains("손상"),
+        "{errors}"
+    );
+    assert_eq!(hwp_grid(&out), (2, vec![(0, 1), (5, 1)]));
+}
+
+/// #913: Hangul drops a table without cells from a `.hwp`, so `validate` keeps the rebuild advice
+/// and offers no `.hwp` route.
+#[test]
+fn validate_offers_no_hwp_route_for_a_table_without_cells() {
+    let scratch_dir = scratch("empty-grid");
+    let dir: &Path = &scratch_dir;
+    let fresh = new_from(dir, TWO_ROWS_ONE_COL, "fresh.hwpx");
+    let empty = dir.join("empty.hwpx");
+    rewrite_section(&fresh, &empty, |xml| {
+        let (start, end) = (xml.find("<hp:tr>").unwrap(), xml.rfind("</hp:tr>").unwrap());
+        format!("{}<hp:tr></hp:tr><hp:tr>{}", &xml[..start], &xml[end..])
+    });
+    let (valid, errors) = validate(&empty);
+    assert!(!valid);
+    assert!(
+        errors.contains("원본에서 다시 만들어") && !errors.contains(".hwp 파일"),
+        "{errors}"
+    );
+}
