@@ -1388,17 +1388,17 @@ pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
 /// first table (one row, two columns, two lines in one cell) gives (141+(3200+2000)+141)+566
 /// = 5482+566 = 6048, also matching genuine advance. Both yield the same 566 (2.0mm) constant.
 ///
-/// Skip row_span>1 cells rather than assigning their full height to their starting row.
 /// Derive row heights from row_span==1 cells, matching genuine single-row height measurements.
 /// If a row has no single-row cells because all are merged, use a safe fallback height.
+/// A merged cell that needs more than the rows it covers adds the difference to its last row,
+/// taking merged cells by their end row (#912: 71 tables saved by Hangul grow by exactly that
+/// difference, and none leaves it out).
 fn table_height(table: &Table) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
+    // (end row, first row, needed height) of every merged cell.
+    let mut merged = Vec::new();
     for cell in &table.cells {
-        // Do not force a merged cell's height onto its starting row; use the fallback below.
-        if cell.row_span != 1 {
-            continue;
-        }
         let r = usize::from(cell.row);
         if r >= row_heights.len() {
             continue;
@@ -1412,16 +1412,28 @@ fn table_height(table: &Table) -> i32 {
         let cell_h = i32::from(margins[2])
             .saturating_add(block)
             .saturating_add(i32::from(margins[3]));
-        if cell_h > row_heights[r] {
-            row_heights[r] = cell_h;
+        if cell.row_span > 1 {
+            let end = (r + usize::from(cell.row_span)).min(row_heights.len());
+            merged.push((end, r, cell_h));
+        } else if cell.row_span == 1 {
+            row_heights[r] = row_heights[r].max(cell_h);
         }
     }
+    merged.sort_unstable();
+    let mut merged = merged.into_iter().peekable();
     // Rows containing only row_span>1 cells have zero height; use one fallback line to prevent overlap.
     let fallback = 141 + 1000 + 141; // Top margin + one line (lh) + bottom margin, using genuine defaults.
-    let sum = row_heights.iter().fold(0i32, |total, &h| {
-        total.saturating_add(if h > 0 { h } else { fallback })
-    });
-    sum.saturating_add(TABLE_BLOCK_PADDING)
+    // `tops[r]` is where row r starts; the last entry is the height of all rows.
+    let mut tops = vec![0i32];
+    for (row, &height) in row_heights.iter().enumerate() {
+        let height = if height > 0 { height } else { fallback };
+        let mut bottom = tops[row].saturating_add(height);
+        while let Some((_, first, needed)) = merged.next_if(|&(end, ..)| end == row + 1) {
+            bottom = bottom.max(tops[first].saturating_add(needed));
+        }
+        tops.push(bottom);
+    }
+    tops[row_heights.len()].saturating_add(TABLE_BLOCK_PADDING)
 }
 
 /// One cell paragraph's line-block height (HWPUNIT): last line.v_pos + last line.line_height.

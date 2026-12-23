@@ -461,6 +461,12 @@ ranges. The limit 1440 is fitted: a result of 1380 falls back and 1480 does not.
 in landscape, multi-column or gutter sections, captions, text boxes and notes are unmeasured and
 keep their previous line boxes. Stored caches are not changed.
 
+A vertically merged cell that needs more height than the rows it covers makes the table taller by
+the difference, added to its last row; merged cells are taken by their end row. In 113 tables saved
+by Hangul where a merged cell needs more, 71 stored heights equal the rows plus that difference,
+none equals the rows without it, and 42 match neither (issue #912). The saved cell heights do not
+show which row grows; in a two-row probe Hangul 12.30.0 drew it in the last one.
+
 **T4 line fill and pagination (#643).**
 
 The 16-entry report was regenerated as HWP and cacheless HWPX with HCR Batang and HCR Dotum. Both ahwp and Hancom rendered 10 lines in each of the 48 body paragraphs of 40 sentences, with all 480 normalized body lines matching in order. Both Hancom exports have 562 nonempty PDF extraction rows by the historical count, 20 pages including the TOC, and all 16 TOC entries on their listed pages. macOS Hancom Office opened both formats and both HWPX cache probes without repair or tamper warnings. Save As preserved all nine attributes of the 480 injected HWPX body segments. An 11-line control preserved all 528 text offsets and rendered line texts, while Hancom recomputed the vertical position of 508 segments and paginated to 22 pages (ahwp rendered 21). In 11 deduplicated local Hancom HWPX packages, all 1,515 saved segments had all nine attributes. All 974 arrays had strictly increasing text offsets starting at zero. The probe establishes cache consumption for body paragraphs on this sample.
