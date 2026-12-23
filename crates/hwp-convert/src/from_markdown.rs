@@ -145,8 +145,8 @@ pub(crate) fn validate_authored_list_item(start: u32, item: u32) -> Result<(), S
     Ok(())
 }
 
-/// Table object placement (배치) — whether a table is laid out inline with the text flow
-/// ("글자처럼 취급", treatAsChar=1) or floats anchored to its paragraph (treatAsChar=0).
+/// Table object placement, whether a table is laid out inline with the text flow
+/// (treatAsChar=1) or floats anchored to its paragraph (treatAsChar=0).
 /// Only floating tables can split across pages; an inline table is placed as one character
 /// and cannot divide (write/section.rs GE-8 note).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2155,7 +2155,7 @@ pub fn from_paper_manuscript_blocks_report_without_math(
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<(Document, Vec<String>, Vec<usize>), String> {
     let (document, warnings, equation_number_paragraphs, _) =
-        from_paper_manuscript_blocks_report_inner(md, opts, markup, false)?;
+        from_paper_manuscript_blocks_report_inner(md, opts, markup, false, false)?;
     Ok((document, warnings, equation_number_paragraphs))
 }
 
@@ -2167,7 +2167,34 @@ pub fn from_paper_manuscript_blocks_report_with_math(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
 ) -> Result<PaperManuscriptMathReport, String> {
-    from_paper_manuscript_blocks_report_inner(md, opts, markup, true)
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, true, false)
+}
+
+/// Import a manuscript for venue reference checks. Resolve labels in the original
+/// captions before suppressing Markdown image loads and fallback alt text in the entry list.
+pub fn paper_reference_document(
+    md: &str,
+    opts: &MarkdownImportOptions<'_>,
+    markup: &PaperMarkupOptions<'_>,
+    enable_math: bool,
+) -> Result<Document, String> {
+    from_paper_manuscript_blocks_report_inner(md, opts, markup, enable_math, true)
+        .map(|(document, _, _, _)| document)
+}
+
+fn reference_body(markdown: &str, math: bool) -> String {
+    let mut output = String::with_capacity(markdown.len());
+    let mut cursor = 0;
+    let options = markdown_options(math);
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        if range.start >= cursor && matches!(event, Event::Start(Tag::Image { .. })) {
+            output.push_str(&markdown[cursor..range.start]);
+            output.push_str("![]()");
+            cursor = range.end;
+        }
+    }
+    output.push_str(&markdown[cursor..]);
+    output
 }
 
 fn from_paper_manuscript_blocks_report_inner(
@@ -2175,6 +2202,7 @@ fn from_paper_manuscript_blocks_report_inner(
     opts: &MarkdownImportOptions,
     markup: &PaperMarkupOptions<'_>,
     enable_math: bool,
+    for_references: bool,
 ) -> Result<PaperManuscriptMathReport, String> {
     let PreparedPaperMarkup {
         markdown,
@@ -2182,6 +2210,11 @@ fn from_paper_manuscript_blocks_report_inner(
         equation_numbers,
         warnings: mut markup_warnings,
     } = prepare_paper_markup(md, markup, enable_math)?;
+    let markdown = if for_references {
+        reference_body(&markdown, enable_math)
+    } else {
+        markdown
+    };
     let (mut document, mut warnings, hard_error, conversions) = from_markdown_inner(
         &markdown,
         opts,
@@ -2362,8 +2395,8 @@ fn from_markdown_inner(
         // Close even an empty document with one paragraph. The writer guarantees the paragraph-end char.
         b.paragraphs.push(Paragraph::default());
     }
-    // Splice leading frames (두문) in front of the body BEFORE section-control injection, so the
-    // 두문 table becomes paragraph 0 and receives secd/cold/pgnp (D-02/D-03; Pattern 5 —
+    // Splice leading frames in front of the body BEFORE section-control injection, so the
+    // leading table becomes paragraph 0 and receives secd/cold/pgnp (D-02/D-03; Pattern 5 —
     // inject_section_controls does not inspect the paragraph it decorates).
     if let Some(fields) = opts.frames {
         let leading = crate::frames::leading_frames(fields);
@@ -2389,7 +2422,7 @@ fn from_markdown_inner(
     if let Some(preset) = opts.preset {
         official::apply_profile(&mut header, preset);
     }
-    // Splice trailing frames (결문) after the body AND after `apply_profile` — `apply_profile`
+    // Splice trailing frames after the body AND after `apply_profile` — `apply_profile`
     // overwrites every existing char shape's `base_size` by table position (official.rs), so a
     // 22pt bold shape allocated before it would be immediately clobbered back to the profile's
     // body size. Allocating (value-deduped) after profile sizing keeps the frame's own typography
