@@ -135,10 +135,8 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
             "원고의 YAML 머리말이 올바르지 않습니다: {error}. title과 허용된 키를 확인하세요"
         )
     })?;
-    let source_line_offset = text[..text.len() - markdown.len()]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count();
+    let source_line_offset =
+        hwp_convert::bib::count_line_breaks(&text.as_bytes()[..text.len() - markdown.len()]);
     let resolved_bibliography = request
         .bibliography
         .map(|path| {
