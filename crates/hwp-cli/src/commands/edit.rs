@@ -6320,6 +6320,17 @@ fn canonical_document(
                 .cmp(&right.name)
                 .then_with(|| left.data.cmp(&right.data))
         });
+        // The writer points a reference to an undefined id at the empty definition (#906).
+        // Apply the same rule before the missing slots are filled below.
+        let written_tab_ids: Vec<u16> = canonical
+            .header
+            .para_shapes
+            .iter()
+            .map(|shape| hwp5::write::tab_def_id_for_write(&canonical.header, shape.tab_def_id))
+            .collect();
+        for (shape, id) in canonical.header.para_shapes.iter_mut().zip(written_tab_ids) {
+            shape.tab_def_id = id;
+        }
         // The writer supplies native defaults for both omitted and unconfigured HWPX
         // tab tables. Fill only missing modeled slots before comparing the two views.
         // Retain every supplied item and native payload, even when they disagree (#896).
