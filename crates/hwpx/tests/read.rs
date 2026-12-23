@@ -903,9 +903,40 @@ fn parses_colpr_divider() {
     assert_eq!(col.kind, 1); // BALANCED
     assert_eq!(col.gap, 1417);
     let d = col.divider.expect("divider");
-    assert_eq!(d.line_type, 3, "DOT");
+    assert_eq!(d.line_type, 2, "DOT");
     assert_eq!(d.width, 6, "0.4 mm maps to width index 6");
     assert_eq!(d.color, 0x0000_00FF, "#FF0000 converts to BGR");
+
+    // Every line name, as the COLDEF divider byte Hangul saves for it (#876).
+    for (code, name) in [
+        "NONE",
+        "SOLID",
+        "DOT",
+        "DASH",
+        "DASH_DOT",
+        "DASH_DOT_DOT",
+        "LONG_DASH",
+        "CIRCLE",
+        "DOUBLE_SLIM",
+        "SLIM_THICK",
+        "THICK_SLIM",
+        "SLIM_THICK_SLIM",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let named = xml.replace("type=\"DOT\"", &format!("type=\"{name}\""));
+        let (section, _) = hwpx::read::section::parse_section(&named).unwrap();
+        let read = section.paragraphs[0].controls.iter().find_map(|c| match c {
+            Control::Generic(g) => g.column_def.as_ref()?.divider,
+            _ => None,
+        });
+        assert_eq!(
+            read.map(|line| usize::from(line.line_type)),
+            Some(code),
+            "{name}"
+        );
+    }
 
     // An empty colPr has no divider and preserves the default document behavior.
     let xml_plain = r##"<?xml version="1.0"?>

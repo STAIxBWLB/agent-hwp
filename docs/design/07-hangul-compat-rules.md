@@ -1000,3 +1000,33 @@ convert repair only when convert repairs that table, and otherwise advises rebui
 source. The validation that other commands run before publishing does not include this check, and
 those commands write such a table as before: how they should treat it is issue #904. Unverified:
 Windows Hancom, and columns in which no cell starts.
+
+## HWP5 column definitions without a native payload (#876)
+
+A column definition read from HWPX (`hp:colPr`) or built by the IR carries no native COLDEF
+payload. The HWP5 writer used to write the one-column default for it, so a two-column `.hwpx`
+became a one-column `.hwp` without a warning. It now builds the 12-byte payload from
+`column_def` in the layout the reader decodes (한글문서파일형식 5.0 §4.3.10.2): attribute u16
+(kind bits 0-1, count bits 2-9, direction bits 10-11, same-width bit 12), gap i16, a second
+attribute u16 written as 0, divider type u8, divider width index u8 and divider COLORREF u32.
+Evidence: the payload built from the parsed definition of the Hancom-saved two-column COLDEF in
+`fixtures/samples/journal-template.hwp` (`08 10 dc 08 00 00 01 01 00 00 00 00`) equals that
+record byte for byte. A native payload is written unchanged, and a missing or one-column
+definition still writes the one-column default bytes. Unequal column widths need a longer layout
+that ahwp does not write yet (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
+outside i16 and a divider width outside the 0-15 table are clamped or left out with a warning.
+The warning advises `.hwpx` only for the count and the gap: ahwp's HWPX path drops unequal widths
+(GE-3) and writes an out-of-range divider width as 0.12 mm. `edit --verify` ignores a multi-column
+payload only when it equals what the writer builds from the definition, which stays compared.
+
+The divider names follow the pairing of border edges (#892) and tab leaders (#896), not the shared
+line table: `DOT` is code 2 and `DASH` is code 3. Measured on 2026-12-23 with Hancom Office HWP for
+macOS 12.30.0: a probe with one two-column definition per `hp:colLine` type (0.4 mm, `#112233`) was
+saved as `.hwp`, and that file was saved again as `.hwpx`. COLDEF byte 6 is NONE 0, SOLID 1, DOT 2,
+DASH 3, DASH_DOT 4, DASH_DOT_DOT 5, LONG_DASH 6, CIRCLE 7, DOUBLE_SLIM 8, SLIM_THICK 9,
+THICK_SLIM 10 and SLIM_THICK_SLIM 11; byte 7 is `06` and bytes 8-11 are `11 22 33 00`. The second
+save gives the same names back. For NONE, Hangul keeps the width and the colour, while ahwp writes
+zeros. The files stay local: probe `badad0f540af1083f47951f59980c17d537b98313dee327b18aee61211bd2295`,
+`.hwp` `f12f6af65848073c4ddc4431140eb07f3ba9a046ca7c392a9a4572ea60268b56`, `.hwpx`
+`e54090da4bdfb61641dd55cdc9055b625a9070022d06d6cbca07f0d0afe54440` (SHA-256). Unverified: other
+divider widths, and Hangul for Windows.

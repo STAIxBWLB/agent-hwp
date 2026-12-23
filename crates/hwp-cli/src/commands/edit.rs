@@ -6091,10 +6091,22 @@ fn canonical_document(
                                 equation.placement = None;
                             }
                         }
-                    } else if matches!(target, Some(SemanticTarget::Hwp))
-                        && hwp5::write::is_materialized_default_column_def(generic)
-                    {
-                        generic.data.clear();
+                    } else if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // The payload the writer built is an encoding of `column_def`, which
+                        // stays compared, so a lost or changed column setting still differs.
+                        if hwp5::write::is_materialized_default_column_def(generic)
+                            || hwp5::write::is_built_multi_column_payload(generic)
+                        {
+                            generic.data.clear();
+                        }
+                        // HWPX states "no divider" as a `NONE` line; COLDEF states it as type 0,
+                        // which reads back as no divider.
+                        if generic.ctrl_id == *b"cold"
+                            && let Some(def) = &mut generic.column_def
+                            && def.divider.is_some_and(|line| line.line_type == 0)
+                        {
+                            def.divider = None;
+                        }
                     }
                     for list in &mut generic.paragraph_lists {
                         for paragraph in &mut list.paragraphs {
@@ -10417,6 +10429,87 @@ mod tests {
             .expect("column definition");
         column.data[0] ^= 1;
         assert_ne!(signature(&source), signature(&custom_column));
+    }
+
+    /// A multi-column payload the HWP5 writer built from `column_def` is representation, but a
+    /// changed count, gap or payload byte is a real difference.
+    #[test]
+    fn hwp_generated_multi_column_payload_is_ignored_but_a_changed_column_is_not() {
+        fn signature(doc: &hwp_model::Document) -> SemanticSignature {
+            semantic_signature_for(doc, Some(SemanticTarget::Hwp))
+        }
+        fn cold(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(generic) if generic.ctrl_id == *b"cold" => {
+                        Some(generic)
+                    }
+                    _ => None,
+                })
+                .expect("column definition")
+        }
+
+        let spec = hwp_cli::document_spec::parse_spec(
+            r#"{
+              "version":"1.0",
+              "sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"본문"}]}]}]
+            }"#,
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let mut source = hwp_cli::document_spec::compile_spec(
+            &spec,
+            std::path::Path::new("."),
+            std::path::Path::new("out.hwp"),
+            false,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let column = cold(&mut source);
+        column.data.clear();
+        column.column_def = Some(hwp_model::ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 2268,
+            widths: Vec::new(),
+            divider: None,
+        });
+        let output = std::env::temp_dir().join(format!(
+            "hwp-cli-hwp-canonical-columns-{}.hwp",
+            std::process::id()
+        ));
+        let write_read = |doc: &hwp_model::Document| {
+            crate::commands::convert::write_hwp_structural(doc, &output).unwrap();
+            let read = crate::commands::cat::load_document(&output).unwrap();
+            let _ = std::fs::remove_file(&output);
+            read
+        };
+        let materialized = write_read(&source);
+        assert_eq!(signature(&source), signature(&materialized));
+
+        // Changed settings, written consistently (payload and definition agree with each other).
+        for (count, gap) in [(3, 2268), (2, 1134), (1, 0)] {
+            let mut changed = source.clone();
+            let def = cold(&mut changed).column_def.as_mut().unwrap();
+            def.count = count;
+            def.gap = gap;
+            assert_ne!(
+                signature(&source),
+                signature(&write_read(&changed)),
+                "count {count}, gap {gap}"
+            );
+        }
+        // A payload the writer would not build for its definition stays compared.
+        let mut custom = materialized;
+        cold(&mut custom).data[4] ^= 1;
+        assert_ne!(signature(&source), signature(&custom));
     }
 
     fn generated_floating_picture_documents(

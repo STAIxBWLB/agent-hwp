@@ -377,8 +377,8 @@ thing in the IR.
 attr2 u16, divider type u8 at offset 6, divider width index u8 at 7, divider COLORREF u32 at 8.
 Ground truth: the two-column COLDEF of `fixtures/samples/journal-template.hwp` is
 `08 10 dc 08 00 00 01 01 00 00 00 00`, and the same document saved by Hancom without 구분선 넣기
-differs only in bytes 6-7 (`00 00`). The divider color was black in both, so the COLORREF byte
-order is the spec's, not yet observed on a colored divider. When same width is off, the spec puts
+differs only in bytes 6-7 (`00 00`). A Hancom save of a `#112233` divider confirms the COLORREF
+byte order (`11 22 33 00`, #876). When same width is off, the spec puts
 per-column widths before attr2; no Hancom sample confirms it, so the reader leaves `widths` and
 `divider` unset for that layout.
 
