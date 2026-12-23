@@ -1012,11 +1012,21 @@ attribute u16 written as 0, divider type u8, divider width index u8 and divider 
 Evidence: the payload built from the parsed definition of the Hancom-saved two-column COLDEF in
 `fixtures/samples/journal-template.hwp` (`08 10 dc 08 00 00 01 01 00 00 00 00`) equals that
 record byte for byte. A native payload is written unchanged, and a missing or one-column
-definition still writes the one-column default bytes. Unequal column widths have no genuine
-sample (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
+definition still writes the one-column default bytes. Unequal column widths need a longer layout
+that ahwp does not write yet (GG-17), so they are written as equal columns with a warning; a count above 255, a gap
 outside i16 and a divider width outside the 0-15 table are clamped or left out with a warning.
 The warning advises `.hwpx` only for the count and the gap: ahwp's HWPX path drops unequal widths
 (GE-3) and writes an out-of-range divider width as 0.12 mm. `edit --verify` ignores a multi-column
 payload only when it equals what the writer builds from the definition, which stays compared.
-Unverified: divider types, widths and colours other than the sample's solid 0.12 mm black line
-are written at the same offsets the reader decodes, without a Hancom save of each.
+
+The divider names follow the pairing of border edges (#892) and tab leaders (#896), not the shared
+line table: `DOT` is code 2 and `DASH` is code 3. Measured on 2026-12-23 with Hancom Office HWP for
+macOS 12.30.0: a probe with one two-column definition per `hp:colLine` type (0.4 mm, `#112233`) was
+saved as `.hwp`, and that file was saved again as `.hwpx`. COLDEF byte 6 is NONE 0, SOLID 1, DOT 2,
+DASH 3, DASH_DOT 4, DASH_DOT_DOT 5, LONG_DASH 6, CIRCLE 7, DOUBLE_SLIM 8, SLIM_THICK 9,
+THICK_SLIM 10 and SLIM_THICK_SLIM 11; byte 7 is `06` and bytes 8-11 are `11 22 33 00`. The second
+save gives the same names back. For NONE, Hangul keeps the width and the colour, while ahwp writes
+zeros. The files stay local: probe `badad0f540af1083f47951f59980c17d537b98313dee327b18aee61211bd2295`,
+`.hwp` `f12f6af65848073c4ddc4431140eb07f3ba9a046ca7c392a9a4572ea60268b56`, `.hwpx`
+`e54090da4bdfb61641dd55cdc9055b625a9070022d06d6cbca07f0d0afe54440` (SHA-256). Unverified: other
+divider widths, and Hangul for Windows.

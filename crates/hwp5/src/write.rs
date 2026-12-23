@@ -3787,10 +3787,10 @@ const DEFAULT_COLD_DATA: [u8; 12] = [
 /// - bytes 2..4, gap i16 (HWPUNIT);
 /// - bytes 4..6, second attribute u16, 0 in every genuine sample;
 /// - byte 6, divider line type (0 none); byte 7, divider width index (0-15); bytes 8..12,
-///   divider COLORREF.
+///   divider COLORREF. All twelve HWPX line names were measured on a Hangul save (#876).
 ///
 /// Settings this layout cannot carry are reported, never dropped silently: unequal column widths
-/// (the width list's placement has no genuine sample, GG-17) are written as equal columns with a
+/// (their longer layout is not written yet, GG-17) are written as equal columns with a
 /// warning, and a count, gap or divider outside the field ranges is clamped or left out with a
 /// warning.
 fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteReport) -> Vec<u8> {
@@ -3807,9 +3807,8 @@ fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteRep
     }
     if !def.same_width || !def.widths.is_empty() {
         report.warning(format!(
-            "단 정의: 너비가 다른 단 {count}개는 .hwp에 기록할 수 없어 같은 너비로 썼습니다 \
-             (단 수·간격은 유지). ahwp는 .hwpx에도 단별 너비를 쓰지 못하므로, 너비가 필요하면 \
-             원본 파일을 보관하세요"
+            "단 정의: 너비가 다른 단을 .hwp에 기록할 수 없어 너비가 같은 단 {count}개로 썼습니다. \
+             ahwp는 .hwpx에도 단별 너비를 쓰지 못하므로, 원래 너비가 필요하면 원본 파일을 보관하세요"
         ));
     }
     let gap = i16::try_from(def.gap).unwrap_or_else(|_| {

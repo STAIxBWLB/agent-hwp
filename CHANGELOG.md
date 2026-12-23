@@ -19,6 +19,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   one-column documents are written as before. Unequal column widths are written as equal columns
   with a warning. `edit --verify` accepts the built definition and still fails when a column
   setting is lost.
+- A dashed or dotted column divider keeps its style between `.hwpx` and `.hwp` (#876). Hangul pairs
+  the `hp:colLine` name `DOT` with HWP5 code 2 (dashes) and `DASH` with code 3 (dots), as on table
+  borders; ahwp had the two swapped, in `.hwpx` renders too.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as

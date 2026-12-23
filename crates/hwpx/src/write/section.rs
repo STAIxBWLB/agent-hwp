@@ -1615,7 +1615,7 @@ fn write_col_ctrl(out: &mut String, col: Option<&hwp_model::ColumnDef>) {
             let _ = write!(
                 out,
                 r##"<hp:ctrl><hp:colPr id="" type="{ty}" layout="{layout}" colCount="{count}" sameSz="{same}" sameGap="{gap}"><hp:colLine type="{}" width="{}" color="{}"/></hp:colPr></hp:ctrl>"##,
-                crate::write::header::line_type_name(d.line_type),
+                crate::write::header::edge_and_leader_name(d.line_type),
                 crate::write::header::width_mm_attr(d),
                 note_line_color(d.color),
             );

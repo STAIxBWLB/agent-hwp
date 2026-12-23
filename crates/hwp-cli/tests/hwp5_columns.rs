@@ -222,4 +222,99 @@ fn unequal_widths_fail_verify_and_the_warning_names_no_false_route() {
             && !stderr.contains(".hwpx로 저장"),
         "the warning names a route that works: {stderr}"
     );
+    assert!(
+        stderr.contains("너비가 같은 단 2개") && !stderr.contains("간격"),
+        "the warning states what is written and claims no gap: {stderr}"
+    );
+    // What the warning states is what the file holds. The per-column gap 2268 is not kept.
+    let written: Vec<(u16, i32, bool)> = column_defs(&hwp5::read_document(&out).unwrap().document)
+        .iter()
+        .map(|def| (def.count, def.gap, def.same_width))
+        .collect();
+    assert_eq!(written, [(2, 0, true)]);
+}
+
+/// The `hp:colLine` type names of a `.hwpx`, in document order.
+fn col_line_types(path: &Path) -> Vec<String> {
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("Contents/section0.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml.split("<hp:colLine type=\"")
+        .skip(1)
+        .map(|rest| rest[..rest.find('"').unwrap()].to_string())
+        .collect()
+}
+
+/// Hangul pairs the divider name `DOT` with COLDEF code 2 and `DASH` with 3, as on border edges
+/// (#892) and tab leaders (#896). Each direction is checked against the native code, so a swap in
+/// both the reader and the writer cannot cancel out.
+#[test]
+fn dash_and_dot_dividers_use_the_codes_hangul_saves() {
+    let scratch = temp_path::TempPath::new("hwp5-columns", "divider-codes");
+    std::fs::create_dir(&scratch).unwrap();
+    let dir: &Path = &scratch;
+    let mut failures = Vec::new();
+    for (name, code) in [("SOLID", 1_u8), ("DOT", 2), ("DASH", 3)] {
+        // .hwpx -> .hwp: the whole payload Hangul saves for this definition.
+        let input = hwpx_with_columns(
+            dir,
+            name,
+            &format!(
+                r##"<hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="1002"><hp:colLine type="{name}" width="0.4 mm" color="#112233"/></hp:colPr>"##
+            ),
+        );
+        let hwp = dir.join(format!("{name}.hwp"));
+        run(ahwp().arg("convert").arg(&input).arg("-o").arg(&hwp));
+        let doc = hwp5::read_document(&hwp).unwrap().document;
+        let payload = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                Control::Generic(g) if g.ctrl_id == *b"cold" => Some(g.data.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let hangul = [
+            0x08, 0x10, 0xea, 0x03, 0, 0, code, 0x06, 0x11, 0x22, 0x33, 0,
+        ];
+        if payload != hangul {
+            failures.push(format!("{name} to .hwp: {payload:02x?}"));
+        }
+
+        // .hwp -> .hwpx: from a native payload that holds the code.
+        let mut doc = hwp5::read_document(&samples("journal-template.hwp"))
+            .unwrap()
+            .document;
+        for control in doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|para| &mut para.controls)
+        {
+            if let Control::Generic(g) = control
+                && g.column_def.as_ref().is_some_and(|def| def.count == 2)
+            {
+                g.data[6] = code;
+            }
+        }
+        let native = dir.join(format!("native-{name}.hwp"));
+        hwp5::write_document_with_report(&doc, &native, &hwp5::WriteOptions::default()).unwrap();
+        let out = dir.join(format!("native-{name}.hwpx"));
+        run(ahwp().arg("convert").arg(&native).arg("-o").arg(&out));
+        let types = col_line_types(&out);
+        if types != [name] {
+            failures.push(format!("code {code} to .hwpx: {types:?}"));
+        }
+
+        // .hwpx -> .hwpx keeps the name.
+        let again = dir.join(format!("{name}-again.hwpx"));
+        run(ahwp().arg("convert").arg(&input).arg("-o").arg(&again));
+        assert_eq!(col_line_types(&again), [name]);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
