@@ -660,7 +660,7 @@ fn geometry(shape: &ShapeSpec, [x, y, w, h]: [i32; 4]) -> ShapeGeom {
             angle_deg: gradient.angle_deg,
             center_x: 0,
             center_y: 0,
-            step: 255,
+            step: 50,
             stops: vec![
                 (0.0, color(&gradient.stops[0])),
                 (1.0, color(&gradient.stops[1])),

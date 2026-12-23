@@ -1814,7 +1814,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            6
         );
         for raw_field in ["path", "title", "alt", "description", "output"] {
             assert!(
@@ -1836,11 +1836,11 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "3c8f9b12f5c671f1bcdafd875b6904e1675575f941b5c74491f052412e63fb48",
+                "7eaf55b68b1a3d9eb4ecf7916ec1e2585033256d86c21918a9eb95a32a0f3f90",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),
-                "f5464522f14096cc06486db00c52bda7366bdfc4774d5a4440d8a23350267e60",
+                "da62fc9b3a2afa147cd4f1151caa36f30074bbbddb629a2d2254ad428302a0b6",
             ),
         ] {
             assert_eq!(sha256_hex(bytes), expected);

@@ -66,7 +66,7 @@
       ],
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
-        "kind": { "enum": ["image", "svg", "text_box", "chart"] },
+        "kind": { "enum": ["image", "svg", "text_box", "chart", "shape", "group"] },
         "requested_policy": {
           "enum": ["required_native", "prefer_native", "force_visual_fallback"]
         },
@@ -79,6 +79,9 @@
             "chart_control_unrepresentable; chart_picture",
             "exact_raster_embedding_available",
             "native_hwpx_rectangle_text_box_available",
+            "native_hwpx_shape_available",
+            "forced_by_policy; shape_picture",
+            "native_shape_unavailable_for_hwp; shape_picture",
             "crop_or_rotation_requires_raster_fallback; deterministic_raster_fallback_available",
             "forced_by_policy; deterministic_raster_fallback_available",
             "svg_requires_deterministic_png_fallback; sanitized_svg_to_png_fallback_available",
@@ -93,6 +96,39 @@
         "dimensions": { "$ref": "#/$defs/dimensions" }
       },
       "oneOf": [
+        {
+          "properties": {
+            "kind": { "enum": ["shape", "group"] },
+            "requested_policy": { "enum": ["required_native", "prefer_native"] },
+            "target_format": { "const": "hwpx" },
+            "resolved_representation": { "const": "native" },
+            "capability_reason": { "const": "native_hwpx_shape_available" }
+          },
+          "not": { "anyOf": [
+            { "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] },
+            { "required": ["media_sha256"] }, { "required": ["media_type"] }
+          ] }
+        },
+        {
+          "required": ["media_sha256", "media_type"],
+          "properties": {
+            "kind": { "enum": ["shape", "group"] },
+            "resolved_representation": { "const": "visual_fallback" },
+            "media_type": { "const": "image/png" }
+          },
+          "not": { "anyOf": [{ "required": ["source_sha256"] }, { "required": ["sanitized_svg_sha256"] }] },
+          "oneOf": [
+            { "properties": {
+              "requested_policy": { "const": "prefer_native" },
+              "target_format": { "const": "hwp" },
+              "capability_reason": { "const": "native_shape_unavailable_for_hwp; shape_picture" }
+            } },
+            { "properties": {
+              "requested_policy": { "const": "force_visual_fallback" },
+              "capability_reason": { "const": "forced_by_policy; shape_picture" }
+            } }
+          ]
+        },
         {
           "properties": {
             "kind": { "const": "chart" },

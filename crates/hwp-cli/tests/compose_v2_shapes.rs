@@ -59,6 +59,30 @@ fn compose(dir: &Path, spec: &Value, target: &str, dry: bool) -> Output {
     cmd.output().unwrap()
 }
 
+/// Whether the published `schemas/<name>` accepts `value`.
+fn schema_accepts(name: &str, value: &Value) -> bool {
+    let load = |name: &str| -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../schemas")
+            .join(name);
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let v1 = "document-spec-v1.schema.json";
+    let registry = jsonschema::Registry::new()
+        .add(
+            format!("https://hwp-cli.staix.net/schemas/{v1}"),
+            jsonschema::Resource::from_contents(load(v1)),
+        )
+        .unwrap()
+        .prepare()
+        .unwrap();
+    jsonschema::options()
+        .with_registry(&registry)
+        .build(&load(name))
+        .unwrap()
+        .is_valid(value)
+}
+
 #[track_caller]
 fn report(output: Output) -> Value {
     assert!(
@@ -349,6 +373,7 @@ fn version_2_0_refuses_shapes_by_name() {
         let mut spec = single(content);
         spec["version"] = json!("2.0");
         refused(&dir, &spec, "out.hwpx", "shape_requires_v2_1");
+        assert!(!schema_accepts("document-spec-v2.schema.json", &spec));
     }
 }
 
@@ -439,7 +464,19 @@ fn invalid_shapes_are_refused_at_their_path() {
             "$.visuals[0].content.children[0].shape.fill",
         ),
     ] {
-        refused(&dir, &single(content), "out.hwpx", reason);
+        let spec = single(content);
+        refused(&dir, &spec, "out.hwpx", reason);
+        // JSON Schema cannot compare a point, a padding or a child box with the box around it.
+        let runtime_only = [
+            "$.visuals[0].content.points_mm[1]",
+            "$.visuals[0].content.text.padding_mm",
+            "$.visuals[0].content.children[0]",
+        ];
+        assert_eq!(
+            schema_accepts("document-spec-v2.schema.json", &spec),
+            runtime_only.contains(&reason),
+            "{spec}"
+        );
     }
 }
 
@@ -537,4 +574,37 @@ fn render_paints_children_in_place_and_in_order() {
     // The overlap belongs to the later child.
     let overlap = image.get_pixel(green.0 + 20, green.1 + 20).0;
     assert_eq!(overlap[..3], [0, 255, 0]);
+}
+
+#[test]
+fn the_published_schemas_accept_the_example_and_its_reports() {
+    let dir = workspace("schema");
+    let mut spec = example();
+    assert!(schema_accepts("document-spec-v2.schema.json", &spec));
+    for policy in ["prefer_native", "force_visual_fallback"] {
+        for visual in spec["visuals"].as_array_mut().unwrap() {
+            visual["policy"] = json!({"hwp": policy, "hwpx": policy});
+        }
+        for target in ["hwp", "hwpx"] {
+            let report = report(compose(&dir, &spec, &format!("{policy}.{target}"), false));
+            assert!(
+                schema_accepts("document-report-v2.schema.json", &report),
+                "{policy} {target}: {report}"
+            );
+        }
+    }
+    for kind in [
+        "chevron",
+        "pentagon_arrow",
+        "hexagon",
+        "triangle",
+        "speech_bubble",
+        "ribbon",
+    ] {
+        let spec = single(json!({"type": "shape", "kind": kind, "fill": "#112233"}));
+        assert!(
+            schema_accepts("document-spec-v2.schema.json", &spec),
+            "{kind}"
+        );
+    }
 }
