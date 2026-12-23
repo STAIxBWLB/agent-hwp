@@ -413,8 +413,8 @@ struct Measured {
 }
 
 /// The saved height of the table's line and the distance from it to the next paragraph, after a
-/// cacheless conversion to `.hwp`.
-fn table_line(case: &Measured) -> (i32, i32) {
+/// cacheless conversion to `.hwp`. `adjust` gets the finished table and a plain paragraph shape.
+fn table_line(case: &Measured, adjust: impl Fn(&mut Table, ParaShapeId)) -> (i32, i32) {
     let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
     doc.header.char_shapes[0].base_size = 1000;
     let plain = shape(&mut doc, [0, 0, 0, 0]);
@@ -462,6 +462,7 @@ fn table_line(case: &Measured) -> (i32, i32) {
             table.row_cell_counts = (0..3)
                 .map(|row| table.cells.iter().filter(|cell| cell.row == row).count() as u16)
                 .collect();
+            adjust(table, plain);
         }
     }
     doc.sections[0].paragraphs.truncate(host + 1);
@@ -526,12 +527,89 @@ fn an_inline_table_line_is_as_tall_as_its_rows_and_outer_margins() {
             12648,
         ),
     ];
-    let actual: Vec<_> = cases.iter().map(|c| (c.case, table_line(c))).collect();
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|c| (c.case, table_line(c, |_, _| {})))
+        .collect();
     let measured: Vec<_> = cases
         .iter()
         .map(|c| (c.case, (c.line, c.line + 600)))
         .collect();
     assert_eq!(actual, measured);
+}
+
+/// The second sample of issue #954: every cell stores 3000 and the outer margins are 141 unless
+/// the case says otherwise.
+#[test]
+fn an_inline_table_line_counts_uneven_cells_spacing_and_captions() {
+    type Adjust = fn(&mut Table, ParaShapeId);
+    fn store(table: &mut Table, row: u16, col: u16, height: i32) {
+        let cell = table
+            .cells
+            .iter_mut()
+            .find(|cell| (cell.row, cell.col) == (row, col))
+            .unwrap();
+        cell.height = HwpUnit(height);
+    }
+    fn caption(table: &mut Table, shape: ParaShapeId, side: hwp_model::CaptionSide) {
+        table.caption = Some(hwp_model::Caption {
+            side,
+            direction: hwp_model::CaptionDirection::Horizontal,
+            gap: 850,
+            width: None,
+            last_width: 18000,
+            paragraphs: vec![letter(shape)],
+        });
+    }
+    let cases: [(&'static str, bool, i32, Adjust); 8] = [
+        ("first row 3000 and 2000", false, 9282, |t, _| {
+            store(t, 0, 1, 2000)
+        }),
+        ("first row 5000 and 3000", false, 11282, |t, _| {
+            store(t, 0, 0, 5000)
+        }),
+        ("interlocked spans", true, 11282, |t, _| {
+            store(t, 0, 0, 5000);
+            store(t, 1, 1, 8000);
+            t.cells.retain(|cell| (cell.row, cell.col) != (2, 1));
+            t.cells
+                .iter_mut()
+                .find(|cell| (cell.row, cell.col) == (1, 1))
+                .unwrap()
+                .row_span = 2;
+            t.row_cell_counts = vec![2, 1, 1];
+        }),
+        ("merged cell stores 9000", true, 12282, |t, _| {
+            store(t, 0, 0, 9000)
+        }),
+        ("merged cell stores 4000", true, 9282, |t, _| {
+            store(t, 0, 0, 4000)
+        }),
+        ("cell spacing 283", false, 10414, |t, _| {
+            t.cell_spacing = 283
+        }),
+        ("caption above", false, 11132, |t, shape| {
+            caption(t, shape, hwp_model::CaptionSide::Top);
+        }),
+        ("caption below", false, 11132, |t, shape| {
+            caption(t, shape, hwp_model::CaptionSide::Bottom);
+        }),
+    ];
+    let actual = cases.map(|(case, merged, line, adjust)| {
+        let table = Measured {
+            case,
+            rows: [(3000, 1); 3],
+            merged,
+            stored_object: 9000,
+            margins: [141, 141],
+            line,
+        };
+        (case, table_line(&table, adjust))
+    });
+    assert_eq!(
+        actual,
+        cases.map(|(case, _, line, _)| (case, (line, line + 600)))
+    );
 }
 
 /// The paragraph lists of the composed document a hostile space-before is tried in.
