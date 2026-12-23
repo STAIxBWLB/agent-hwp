@@ -240,6 +240,45 @@ fn read_colors(node: &Element, len: usize) -> Option<BTreeMap<usize, String>> {
     (!colors.is_empty()).then_some(colors)
 }
 
+/// Axis definitions may appear in either order. The group's axId references
+/// select the pair. Category charts keep the category as logical X even for
+/// horizontal bars. Scatter uses two value axes, so axPos determines direction.
+/// Leave missing or ambiguous roles unset instead of guessing from XML order.
+fn plot_axes<'a>(
+    plot: &'a Element,
+    group: &Element,
+    kind: ChartKind,
+) -> (Option<&'a Element>, Option<&'a Element>) {
+    let mut ids = group
+        .children
+        .iter()
+        .filter(|e| e.name == "axId")
+        .filter_map(|e| e.value("val"));
+    let pair = [ids.next(), ids.next()];
+    let mut x = None;
+    let mut y = None;
+    for axis in &plot.children {
+        let slot = match (kind, axis.name.as_str()) {
+            (ChartKind::Scatter, "valAx") => match axis.val("axPos") {
+                Some("b" | "t") => &mut x,
+                Some("l" | "r") => &mut y,
+                _ => continue,
+            },
+            (ChartKind::Scatter, _) => continue,
+            (_, "catAx") => &mut x,
+            (_, "valAx") => &mut y,
+            _ => continue,
+        };
+        if pair[0].is_some() && !axis.val("axId").is_some_and(|id| pair.contains(&Some(id))) {
+            continue;
+        }
+        if slot.replace(axis).is_some() {
+            return (None, None);
+        }
+    }
+    (x, y)
+}
+
 pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
     let root = tree(xml)?;
     if root.name != "chartSpace" {
@@ -343,12 +382,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         None if chart.get("legend").is_some() => ChartLegend::Right,
         None => ChartLegend::None,
     };
-    let mut axes = plot
-        .children
-        .iter()
-        .filter(|child| matches!(child.name.as_str(), "catAx" | "valAx"));
-    let x_axis = axes.next();
-    let y_axis = axes.next();
+    let (x_axis, y_axis) = plot_axes(plot, series_root, kind);
     let x = x_axis.and_then(|axis| read_axis(axis, false));
     let y = y_axis.and_then(|axis| read_axis(axis, true));
     let mut result = ChartData {

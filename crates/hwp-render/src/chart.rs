@@ -197,7 +197,7 @@ fn chart_page(
         0.
     };
     if w < 57. + side || h < 47. + header + row {
-        return Err("chart picture has no room for the plot".into());
+        return Err("chart picture has no room for the plot: width_mm 또는 height_mm 값을 늘리거나 제목 또는 범례를 제거하세요.".into());
     }
     let fonts = scope.store(doc)?;
     let mut page = PageList {
