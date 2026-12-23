@@ -23,11 +23,13 @@ pub(crate) enum RepairInput {
 }
 
 impl RepairInput {
-    /// What the bytes of `path` are, and whether its name hides that from the loader.
-    pub(crate) fn of(path: &Path) -> Self {
-        let native = crate::format::detect(path).is_ok()
-            || crate::format::detect_legacy(path).is_ok_and(|legacy| legacy.is_some());
-        let named_json = path
+    /// What the bytes at `content` are, and whether the name of `input` hides that from the
+    /// loader. They differ when a command reads a private snapshot: its name says nothing about
+    /// the file the reader has to repair.
+    pub(crate) fn of(content: &Path, input: &Path) -> Self {
+        let native = crate::format::detect(content).is_ok()
+            || crate::format::detect_legacy(content).is_ok_and(|legacy| legacy.is_some());
+        let named_json = input
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
         match (native, named_json) {
@@ -82,10 +84,17 @@ pub(crate) struct RepairFacts {
 }
 
 impl RepairFacts {
-    pub(crate) fn new(doc: &hwp_model::Document, input: &Path, operation: RepairOperation) -> Self {
+    /// `content` is the file `doc` was read from, `input` the file the caller was given
+    /// ([`RepairInput::of`]).
+    pub(crate) fn new(
+        doc: &hwp_model::Document,
+        content: &Path,
+        input: &Path,
+        operation: RepairOperation,
+    ) -> Self {
         Self {
-            input: RepairInput::of(input),
-            protected: is_encrypted(input),
+            input: RepairInput::of(content, input),
+            protected: is_encrypted(content),
             formula: hwpx::check_covered_row_formulas(doc).is_err(),
             operation,
             caller: caller(),

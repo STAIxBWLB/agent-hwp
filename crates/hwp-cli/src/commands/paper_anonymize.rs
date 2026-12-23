@@ -129,6 +129,7 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
         // The writer keeps the input format (from the bytes), whatever the output name.
         crate::commands::output::refuse_covered_row_path(
             request.input,
+            request.input,
             format == crate::format::FileFormat::Hwpx,
             crate::commands::covered_row_repair::RepairOperation::Rerun,
         )?;

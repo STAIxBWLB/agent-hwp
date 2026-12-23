@@ -198,7 +198,7 @@ fn execute_expanded(
                 output_mode,
                 |snapshot, staged, _| {
                     // #904: on the bounded snapshot, after its size limit, in every output mode.
-                    refuse_covered_row_reference(snapshot, output)?;
+                    refuse_covered_row_reference(snapshot, path, output)?;
                     hwpx::patch::fill_template_values(snapshot, staged, placeholders, fields)
                         .map_err(|_| {
                             sanitized_downstream("reference_fill_rejected", "/source/bindings")
@@ -242,7 +242,7 @@ fn execute_expanded(
                 output_mode,
                 |snapshot, staged, _| {
                     // #904: on the bounded snapshot, after its size limit, in every output mode.
-                    refuse_covered_row_reference(snapshot, output)?;
+                    refuse_covered_row_reference(snapshot, path, output)?;
                     strict_reference_gate(snapshot, staged).map_err(|_| {
                         sanitized_downstream(
                             "unsupported_reference_object",
@@ -436,8 +436,13 @@ fn recheck_reference(path: &Path, base_dir: &Path, roots: &[PathBuf]) -> anyhow:
 
 /// #877: the shared input guard, inside the `template_spec` error envelope. A reference document
 /// with a table `ahwp convert` repairs is refused before anything is staged, in a normal run and a
-/// dry run alike, with content-free locations and the repair.
-fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Result<()> {
+/// dry run alike, with content-free locations and the repair. `snapshot` holds the bytes to check,
+/// `reference` is the file the template names.
+fn refuse_covered_row_reference(
+    snapshot: &Path,
+    reference: &Path,
+    output: &Path,
+) -> anyhow::Result<()> {
     // #877 is HWPX-only: an `.hwp` destination keeps its previous gate outcome.
     if !output
         .extension()
@@ -446,7 +451,7 @@ fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Resu
     {
         return Ok(());
     }
-    let Some(doc) = crate::commands::output::read_guard_input(reference) else {
+    let Some(doc) = crate::commands::output::read_guard_input(snapshot) else {
         return Ok(());
     };
     let Some(tables) = crate::commands::output::covered_row_document_locations(&doc) else {
@@ -454,6 +459,7 @@ fn refuse_covered_row_reference(reference: &Path, output: &Path) -> anyhow::Resu
     };
     let repair = covered_row_repair(&RepairFacts::new(
         &doc,
+        snapshot,
         reference,
         RepairOperation::TemplateReference,
     ))

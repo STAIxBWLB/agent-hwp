@@ -1616,6 +1616,7 @@ fn execute_with_policy(
     }
     crate::commands::output::refuse_covered_row_path(
         input,
+        input,
         writes_hwpx && !binds,
         covered_row_operation(plan),
     )?;

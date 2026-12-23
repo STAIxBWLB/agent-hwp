@@ -301,6 +301,7 @@ pub fn execute_values(
     // package, whatever the output name (an extensionless `-o review` included).
     crate::commands::output::refuse_covered_row_path(
         input,
+        input,
         true,
         crate::commands::covered_row_repair::RepairOperation::Rerun,
     )?;
@@ -310,17 +311,21 @@ pub fn execute_values(
     // input cannot change between the check and the bytes patched. The snapshot takes regular
     // files only, so a symlinked template written to another destination is snapshotted from its
     // target, as the patcher's own open followed the link before (an in-place write keeps the
-    // strict check).
+    // strict check). The package limits are checked on the opened input before it is copied.
     let snapshot_input = symlink_target_for_distinct_output(input, output);
-    let (_, counts) = crate::commands::output::write_with_private_input_snapshot(
+    let (_, counts) = crate::commands::output::write_with_checked_input_snapshot(
         crate::commands::output::Emitted::Hwpx,
         output,
         &snapshot_input,
         hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes,
+        |source| {
+            hwpx::patch::preflight_package(source).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))
+        },
         crate::commands::output::SnapshotOutputMode::Publish,
         |snapshot, staged, _| {
             crate::commands::output::refuse_covered_row_path(
                 snapshot,
+                input,
                 true,
                 crate::commands::covered_row_repair::RepairOperation::Rerun,
             )?;
@@ -706,6 +711,7 @@ fn fill_parts_ir(
             // #904: on the bounded snapshot, after its size limit, before any conversion.
             crate::commands::output::refuse_covered_row_path(
                 snapshot,
+                input,
                 target == FileFormat::Hwpx,
                 crate::commands::covered_row_repair::RepairOperation::Rerun,
             )?;

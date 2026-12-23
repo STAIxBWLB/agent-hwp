@@ -4,7 +4,7 @@
 //! and verification both succeed is the final path replaced, preserving existing output on failure.
 
 use std::fs;
-use std::io::{Read as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -109,9 +109,35 @@ pub(crate) fn write_with_private_input_snapshot<T>(
     writer: impl FnOnce(&Path, &Path, &str) -> anyhow::Result<T>,
     verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
 ) -> anyhow::Result<(String, T)> {
+    write_with_checked_input_snapshot(
+        emitted,
+        destination,
+        input,
+        max_bytes,
+        |_| Ok(()),
+        mode,
+        writer,
+        verifier,
+    )
+}
+
+/// [`write_with_private_input_snapshot`] that runs `check` on the opened input before any byte is
+/// copied, so an input the command cannot take is refused without a private copy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_with_checked_input_snapshot<T>(
+    emitted: Emitted,
+    destination: &Path,
+    input: &Path,
+    max_bytes: u64,
+    check: impl FnOnce(&mut fs::File) -> anyhow::Result<()>,
+    mode: SnapshotOutputMode,
+    writer: impl FnOnce(&Path, &Path, &str) -> anyhow::Result<T>,
+    verifier: impl FnOnce(&Path, &T) -> anyhow::Result<()>,
+) -> anyhow::Result<(String, T)> {
     let mut staged = StagedOutput::new(emitted, destination, Some(input))?;
     let (snapshot_path, hash) =
-        copy_input_snapshot(input, max_bytes, &staged.workspace).map_err(PathOutputFailure)?;
+        copy_checked_input_snapshot(input, max_bytes, &staged.workspace, check)
+            .map_err(PathOutputFailure)?;
     let value = writer(&snapshot_path, staged.path(), &hash)?;
     if mode != SnapshotOutputMode::PlanOnly {
         staged.sync_file().map_err(PathOutputFailure)?;
@@ -253,6 +279,17 @@ fn copy_input_snapshot(
     max_bytes: u64,
     workspace: &Path,
 ) -> anyhow::Result<(PathBuf, String)> {
+    copy_checked_input_snapshot(input, max_bytes, workspace, |_| Ok(()))
+}
+
+/// [`copy_input_snapshot`] with a check of the opened source before the copy is created. The copy
+/// reads the same handle.
+fn copy_checked_input_snapshot(
+    input: &Path,
+    max_bytes: u64,
+    workspace: &Path,
+    check: impl FnOnce(&mut fs::File) -> anyhow::Result<()>,
+) -> anyhow::Result<(PathBuf, String)> {
     let mut source = fs::File::open(input)
         .with_context(|| format!("입력 snapshot을 열 수 없습니다: {}", input.display()))?;
     let opened = source
@@ -290,6 +327,11 @@ fn copy_input_snapshot(
             max_bytes
         );
     }
+
+    check(&mut source)?;
+    source
+        .rewind()
+        .with_context(|| format!("입력 snapshot을 읽을 수 없습니다: {}", input.display()))?;
 
     let snapshot_path = workspace.join("input.snapshot");
     let mut snapshot = fs::OpenOptions::new()
@@ -910,6 +952,18 @@ pub(crate) fn refuse_covered_row_document(
     operation: RepairOperation,
     source: Option<&str>,
 ) -> anyhow::Result<()> {
+    refuse_covered_row_content(doc, writes_hwpx, input, input, operation, source)
+}
+
+/// [`refuse_covered_row_document`] for a `doc` read from `content`, a private copy of `input`.
+fn refuse_covered_row_content(
+    doc: &hwp_model::Document,
+    writes_hwpx: bool,
+    content: &Path,
+    input: &Path,
+    operation: RepairOperation,
+    source: Option<&str>,
+) -> anyhow::Result<()> {
     if !writes_hwpx {
         return Ok(());
     }
@@ -923,7 +977,7 @@ pub(crate) fn refuse_covered_row_document(
             None => table.korean(),
         })
         .collect();
-    let repair = covered_row_repair(&RepairFacts::new(doc, input, operation));
+    let repair = covered_row_repair(&RepairFacts::new(doc, content, input, operation));
     Err(CoveredRowRefusal(format!(
         "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
         tables.join("; "),
@@ -932,8 +986,11 @@ pub(crate) fn refuse_covered_row_document(
     .into())
 }
 
-/// [`refuse_covered_row_document`] for a command that has not loaded its input yet.
+/// [`refuse_covered_row_document`] for a command that has not loaded its input yet. The document
+/// is read from `content`: `input` itself, or the private snapshot the command made of it. The
+/// repair is about `input`, whose name the snapshot does not keep.
 pub(crate) fn refuse_covered_row_path(
+    content: &Path,
     input: &Path,
     writes_hwpx: bool,
     operation: RepairOperation,
@@ -941,8 +998,8 @@ pub(crate) fn refuse_covered_row_path(
     if !writes_hwpx {
         return Ok(());
     }
-    read_guard_input(input).map_or(Ok(()), |doc| {
-        refuse_covered_row_document(&doc, true, input, operation, None)
+    read_guard_input(content).map_or(Ok(()), |doc| {
+        refuse_covered_row_content(&doc, true, content, input, operation, None)
     })
 }
 
@@ -969,7 +1026,7 @@ pub(crate) fn refuse_covered_row_formulas(
     input: &Path,
 ) -> anyhow::Result<()> {
     hwpx::check_covered_row_formulas(doc).map_err(|cause| {
-        covered_row_formula_refusal(cause, RepairInput::of(input), is_encrypted(input))
+        covered_row_formula_refusal(cause, RepairInput::of(input, input), is_encrypted(input))
     })
 }
 

@@ -213,7 +213,7 @@ fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
     if locations.is_empty() {
         return Vec::new();
     }
-    let facts = RepairFacts::new(doc, path, RepairOperation::Validate);
+    let facts = RepairFacts::new(doc, path, path, RepairOperation::Validate);
     let route = covered_row_repair(&facts).render(Language::Korean);
     let unconvertible = |captured_xml| {
         covered_row_repair(&RepairFacts {
