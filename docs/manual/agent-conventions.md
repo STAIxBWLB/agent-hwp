@@ -456,9 +456,12 @@ one that names the `--ops` file. The check resolves relative paths and symlinks 
 covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
 `--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
 the message names both arguments. Give the report its own path and run again.
-Two new names that only the volume treats as one (`한글` in NFC and NFD on macOS) are recognized once
-one of the files exists: the run still fails without writing the report over the document, but a
-document that was already published stays.
+Some volumes treat two new names as one file (for example, NFC and NFD spellings of
+`한글` on macOS). The conflict becomes visible once one file exists. If a dry run or refusal
+writes only the report, the command removes that report and returns an error. If the document
+was already published, it stays intact. Markdown conversion also refuses a `--loss-report`
+path that names a picture extracted by this run, including under a custom `--media-dir`.
+The extracted picture stays intact.
 
 ### Native edits inside saved HWP5 controls
 

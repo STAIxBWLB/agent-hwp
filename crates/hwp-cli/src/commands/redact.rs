@@ -1166,7 +1166,11 @@ fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
         )?;
         // The pre-write check protects an already published document. A dry
         // run or refusal can instead create the first file under both names.
-        crate::commands::output::withdraw_report_on_output("--report", path, request.output)?;
+        crate::commands::output::withdraw_report_on_output(
+            ("--report", "-o"),
+            path,
+            request.output,
+        )?;
     } else if request.dry_run && request.print_dry_run_report {
         println!("{}", String::from_utf8(bytes)?);
     }

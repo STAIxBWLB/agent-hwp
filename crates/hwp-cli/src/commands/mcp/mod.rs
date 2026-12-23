@@ -2092,8 +2092,12 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         // run() does; apply_form_bindings keeps its receipt as its only artifact.
         let mut message = format!("{error:#}");
         if requested_report.is_some()
-            && let Err(write_error) =
-                crate::commands::edit::emit_refused_report(&plan, &output, &error)
+            && let Err(write_error) = crate::commands::edit::emit_refused_report(
+                &plan,
+                &output,
+                &error,
+                ("report", "output"),
+            )
         {
             message.push_str(&format!("\n편집 보고서: {write_error:#}"));
         }
@@ -2112,7 +2116,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
             &[("output", &output)],
         )
         .map_err(|error| format!("{error:#}"))?;
-        crate::commands::edit::emit_edit_report(&plan, &report, &output)
+        crate::commands::edit::emit_edit_report(&plan, &report, &output, ("report", "output"))
             .map_err(|error| format!("{error:#}"))?;
     }
     Ok(vec![text_content(
@@ -5858,7 +5862,7 @@ mod tests {
         let report =
             crate::commands::edit::execute(source, cli_out, &plan).expect("CLI --ops 편집");
         if report_path.is_some() {
-            crate::commands::edit::emit_edit_report(&plan, &report, cli_out)
+            crate::commands::edit::emit_edit_report(&plan, &report, cli_out, ("--report", "-o"))
                 .expect("CLI --ops 보고서");
         }
         let _ = std::fs::remove_file(&ops_path);

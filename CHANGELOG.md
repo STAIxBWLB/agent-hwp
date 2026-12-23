@@ -56,7 +56,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Dry runs and refused edits remove a JSON report that the filesystem also exposes as
   the requested document. Strict legacy conversion does the same for its loss report.
   Markdown conversion protects extracted pictures in default and custom media directories
-  from being overwritten by the loss report (#945).
+  from being overwritten by the loss report (#945). MCP edit errors name the arguments
+  `report` and `output` when both paths reach the same file.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
