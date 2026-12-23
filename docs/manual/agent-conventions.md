@@ -451,6 +451,15 @@ Hancom Office can save certificate-signed HWPX. The package rewrite gate current
 
 `verify_mismatch` (1.3) is what `--verify` reports when the re-read output differs from the edited document. Nothing is published. `counts` names only count invariants (`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`) and never document content. Before 1.3 this refusal was `unclassified`.
 
+A report path that names the input or the output is refused before anything is written, and so is
+one that names the `--ops` file. The check resolves relative paths and symlinks first, and it
+covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
+`--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
+the message names both arguments. Give the report its own path and run again.
+Two new names that only the volume treats as one (`한글` in NFC and NFD on macOS) are recognized once
+one of the files exists: the run still fails without writing the report over the document, but a
+document that was already published stays.
+
 ### Native edits inside saved HWP5 controls
 
 When both input and output are `.hwp`, edits can update text or table cells inside a saved

@@ -8,7 +8,7 @@ use hwp_cli::terminal_output::OutputPolicy;
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::commands::cat::{LoadOptions, load_document_with_options, resolve_password_args};
 use hwp_cli::certification::{
@@ -159,21 +159,20 @@ fn run_with_report_with_options(
             }
             if let Some(report_path) = report_path {
                 ensure_report_destination(
+                    "--report",
                     report_path,
-                    "렌더 보고서",
                     input,
                     outputs.iter().map(|(path, _)| path.as_path()),
+                    None,
                 )?;
             }
             if let Some(layout_path) = layout_path {
                 ensure_report_destination(
+                    "--layout-json",
                     layout_path,
-                    "레이아웃 JSON",
                     input,
-                    outputs
-                        .iter()
-                        .map(|(path, _)| path.as_path())
-                        .chain(report_path),
+                    outputs.iter().map(|(path, _)| path.as_path()),
+                    report_path,
                 )?;
             }
             publish_render_set(&outputs, input)?;
@@ -184,11 +183,17 @@ fn run_with_report_with_options(
                     path.display()
                 ))?;
             }
+            ensure_reports_not_published(
+                report_path,
+                layout_path,
+                outputs.iter().map(|(path, _)| path.as_path()),
+            )?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report
@@ -222,21 +227,20 @@ fn run_with_report_with_options(
                 .collect::<Vec<_>>();
             if let Some(report_path) = report_path {
                 ensure_report_destination(
+                    "--report",
                     report_path,
-                    "렌더 보고서",
                     input,
                     outputs.iter().map(|(path, _)| path.as_path()),
+                    None,
                 )?;
             }
             if let Some(layout_path) = layout_path {
                 ensure_report_destination(
+                    "--layout-json",
                     layout_path,
-                    "레이아웃 JSON",
                     input,
-                    outputs
-                        .iter()
-                        .map(|(path, _)| path.as_path())
-                        .chain(report_path),
+                    outputs.iter().map(|(path, _)| path.as_path()),
+                    report_path,
                 )?;
             }
             publish_render_set(&outputs, input)?;
@@ -245,11 +249,17 @@ fn run_with_report_with_options(
                 let label = Label::RenderedOutput.text(policy.language());
                 policy.confirmation(&format!("{label}: {}", path.display()))?;
             }
+            ensure_reports_not_published(
+                report_path,
+                layout_path,
+                outputs.iter().map(|(path, _)| path.as_path()),
+            )?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report
@@ -274,18 +284,20 @@ fn run_with_report_with_options(
             report(&result.report, policy);
             if let Some(report_path) = report_path {
                 ensure_report_destination(
+                    "--report",
                     report_path,
-                    "렌더 보고서",
                     input,
                     std::iter::once(output),
+                    None,
                 )?;
             }
             if let Some(layout_path) = layout_path {
                 ensure_report_destination(
+                    "--layout-json",
                     layout_path,
-                    "레이아웃 JSON",
                     input,
-                    std::iter::once(output).chain(report_path),
+                    std::iter::once(output),
+                    report_path,
                 )?;
             }
             write_render_bytes(output, input, &result.data)?;
@@ -297,11 +309,13 @@ fn run_with_report_with_options(
                 Lang::Ko => format!("{pages}쪽, {bytes}바이트"),
             };
             policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
+            ensure_reports_not_published(report_path, layout_path, std::iter::once(output))?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report.expect("report path guarantees an input report"),
@@ -548,57 +562,47 @@ fn write_layout(
     Ok(())
 }
 
-/// The destination vetting both `--report` and `--layout-json` route through: a published
-/// side file may never alias the input document or any render output, so it cannot clobber the
-/// thing it describes. `label` only names the artifact in the message; the rule is one rule.
-fn ensure_report_destination<'a>(
-    report_path: &Path,
-    label: &str,
-    input: &Path,
+/// After the render outputs are published: neither side file may reach one of them.
+fn ensure_reports_not_published<'a>(
+    report_path: Option<&Path>,
+    layout_path: Option<&Path>,
     outputs: impl IntoIterator<Item = &'a Path>,
 ) -> anyhow::Result<()> {
-    if paths_alias(report_path, input) {
-        anyhow::bail!(
-            "{label} 경로가 입력 문서를 덮어쓸 수 있어 거부합니다: {}",
-            report_path.display()
-        );
-    }
-    for output in outputs {
-        if paths_alias(report_path, output) {
-            anyhow::bail!(
-                "{label} 경로가 렌더 출력과 같거나 별칭이라 거부합니다: {}",
-                report_path.display()
-            );
+    let published: Vec<(&str, &Path)> = outputs.into_iter().map(|path| ("-o", path)).collect();
+    for (flag, path) in [("--report", report_path), ("--layout-json", layout_path)] {
+        if let Some(path) = path {
+            crate::commands::output::reject_report_over_published(flag, path, &published)?;
         }
     }
     Ok(())
 }
 
-fn paths_alias(left: &Path, right: &Path) -> bool {
-    let left_absolute = lexical_absolute(left);
-    let right_absolute = lexical_absolute(right);
-    if left_absolute.is_some() && left_absolute == right_absolute {
-        return true;
-    }
-    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
+/// The layout JSON is written before the render report, which may not reach it either.
+fn ensure_report_not_on_layout(
+    report_path: &Path,
+    layout_path: Option<&Path>,
+) -> anyhow::Result<()> {
+    let published: Vec<(&str, &Path)> = layout_path
+        .map(|path| ("--layout-json", path))
+        .into_iter()
+        .collect();
+    crate::commands::output::reject_report_over_published("--report", report_path, &published)
 }
 
-fn lexical_absolute(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    Some(normalized)
+/// The destination vetting both `--report` and `--layout-json` route through: a published
+/// side file may never alias the input document, any render output or the other side file, so it
+/// cannot clobber the thing it describes.
+fn ensure_report_destination<'a>(
+    flag: &str,
+    path: &Path,
+    input: &Path,
+    outputs: impl IntoIterator<Item = &'a Path>,
+    other_report: Option<&Path>,
+) -> anyhow::Result<()> {
+    let mut others = vec![("INPUT", input)];
+    others.extend(outputs.into_iter().map(|output| ("-o", output)));
+    others.extend(other_report.map(|report| ("--report", report)));
+    crate::commands::output::reject_report_aliases(flag, path, &others)
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
