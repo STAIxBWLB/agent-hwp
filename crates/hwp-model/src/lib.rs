@@ -1,18 +1,18 @@
-//! HWP/HWPX 공유 문서 모델(IR).
+//! Shared HWP/HWPX document model (IR).
 //!
-//! 본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서(한글 문서 파일 형식 5.0,
-//! <https://store.hancom.com/etc/hwpDownload.do>, © (주)한글과컴퓨터)를 참고하여 개발하였습니다.
+//! This product was developed with reference to the public Hangul document format
+//! specification 5.0 (.hwp, <https://store.hancom.com/etc/hwpDownload.do>, © Hancom Inc.).
 //!
-//! 설계 원칙 (계획 문서 참조):
-//! - L0(포맷별 무손실 표현) — L1(이 크레이트의 의미 IR) — L2(파생 표현)의 3계층 중 L1.
-//! - HWP 5.0과 HWPX(OWPML)는 의미론적으로 거의 동형이므로,
-//!   IR은 "공통 조상"이 아니라 HWP 의미 모델 그 자체를 충실히 옮긴다.
-//! - 모르는 데이터는 버리지 않는다: `OpaqueRecord`/`tail` 보존.
-//! - 위치 단위는 WCHAR(UTF-16 코드 유닛, 확장 컨트롤 = 8) —
-//!   [`paragraph::char_kind`]가 분류의 단일 진실 공급원.
+//! Design principles
+//! - This crate provides the semantic IR (L1) between the lossless representations
+//!   of each format (L0) and derived representations (L2).
+//! - HWP 5.0 and HWPX (OWPML) share nearly all semantics, so the IR models HWP directly.
+//! - Preserve unknown data in `OpaqueRecord` and `tail`.
+//! - Count positions in WCHARs (UTF-16 code units, eight per extended control).
+//!   Use [`paragraph::char_kind`] for character classification.
 //!
-//! 이 크레이트는 의존성을 극도로 아낀다(serde만). 모든 크레이트가 여기에
-//! 의존하므로 이 API의 안정성이 곧 전체 프로젝트의 안정성이다.
+//! This crate depends only on serde. All other crates rely on this API,
+//! so its stability affects the entire project.
 
 pub mod chart;
 pub mod control;
@@ -31,7 +31,10 @@ pub mod slot;
 pub mod text;
 pub mod units;
 
-pub use chart::{Chart, ChartData, ChartKind, ChartLegend, ChartSeries};
+pub use chart::{
+    Chart, ChartAxes, ChartAxis, ChartData, ChartKind, ChartLabelPosition, ChartLabels,
+    ChartLegend, ChartSeries, ChartStacking,
+};
 pub use control::{
     BinRef, Caption, CaptionDirection, CaptionSide, Cell, ColumnDef, ContainerBox, Control,
     Equation, GenericControl, GradientSpec, GsoPlacement, HWP5_GENERATED_FLOATING_PICTURE_ATTR,

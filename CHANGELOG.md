@@ -10,6 +10,26 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
+  and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
+  explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
+  blocks before writing. A refused HWP chart visual names both policies that permit a picture.
+  Chart labels use positions supported by each chart group. Render reports flag labels
+  that do not fit, and sparse point colors retain the series defaults at other indexes.
+  Series labels follow their own visibility setting. Point overrides preserve the intended
+  visibility, placement and number format in Hangul. Zero slices keep requested labels.
+  Percent-stacked axes default to percentages in previews and HWP pictures. Compose reports
+  label position changes in table cells, headers and footers as well as body charts.
+  The v2 example keeps each chart above its caption.
+  HWPX axis titles and settings follow the chart even when axis definitions are reversed.
+  Undersized pictures suggest increasing the dimensions or removing the title or legend.
+  Font errors identify the missing family or unreadable file and explain how to supply it.
+  HWPX import keeps readable chart data and supported styles when other options are
+  unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
+  and invalid series colors. Series with an unsupported grouping appear unstacked.
+
 **Fixed**
 
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
@@ -18,6 +38,13 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   document `ahwp` wrote always reads back. The writer's check covers tables held in the model; a
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
+
+- `edit --verify` now accepts HWP output when a table with one unset dimension
+  reads back at the cell grid's width and height. The writer is unchanged (#916).
+
+- Full and surgical HWPX writes reserve the IDs of raw objects before assigning new
+  IDs in the same section, including IDs with single quotes or another paragraph
+  namespace prefix (#858).
 
 - Citation scanning follows Markdown emphasis and strikethrough boundaries, so
   unsupported groups report the key and line before any partial expansion.

@@ -2150,6 +2150,7 @@ fn parse_chart_control(
     remaining: &[u8],
 ) -> Result<GenericControl> {
     let part_id = attr(start, "chartIDRef");
+    let mut description = None;
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
         ..Default::default()
@@ -2162,6 +2163,10 @@ fn parse_chart_control(
                 Event::Start(tag) | Event::Empty(tag) => {
                     let name = tag.local_name();
                     match name.as_ref().as_bytes() {
+                        b"shapeComment" if matches!(event, Event::Start(_)) => {
+                            description = Some(read_element_text(reader, b"shapeComment")?);
+                            continue;
+                        }
                         b"sz" => {
                             placement.width = attr_i32(tag, "width").unwrap_or(0).max(0);
                             placement.height = attr_i32(tag, "height").unwrap_or(0).max(0);
@@ -2224,6 +2229,7 @@ fn parse_chart_control(
         column_def: None,
         caption: None,
         chart: Some(Box::new(hwp_model::Chart {
+            description,
             placement,
             part_id,
             data: None,

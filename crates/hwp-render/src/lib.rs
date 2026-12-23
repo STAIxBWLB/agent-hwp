@@ -1,14 +1,15 @@
-//! IR → PNG/SVG/PDF 페이지 렌더러.
+//! Render document IR to PNG, SVG or PDF pages.
 //!
-//! 파이프라인: IR → Layout([`layout`] — LineSegLayouter) →
-//! [`display::DisplayList`] → 백엔드([`png`] tiny-skia / [`svg`] / [`pdf`]).
-//! 세 백엔드 모두 같은 DisplayList를 소비한다.
+//! The LineSegLayouter in [`layout`] converts the IR to a [`display::DisplayList`].
+//! The [`png`] (tiny-skia), [`svg`] and [`pdf`] backends all consume
+//! the same display list.
 //!
-//! v1 범위: lineseg 기반 텍스트 렌더링 (굵게/기울임/크기/색/자간/장평,
-//! 가운데/오른쪽 정렬). 표·이미지·장식은 M5.
+//! The initial renderer used line segments for text weight, slant, size, color,
+//! spacing, width and alignment. M5 covers tables, images and decorations.
 
 mod border;
 mod chart;
+pub use chart::{ChartFonts, chart_labels_fit, render_chart_png};
 pub mod diff;
 pub mod display;
 pub mod equation;
@@ -41,8 +42,8 @@ pub use issues::{
     RenderIssueStage, RenderIssueSummary,
 };
 
-/// 지원 렌더 해상도 범위. 너무 낮은 값은 무의미한 1px 출력을 만들고, 너무 높은
-/// 값은 작은 문서도 과도한 래스터 메모리를 요구하므로 모든 호출 경로에서 공통 적용한다.
+/// All render paths share these resolution limits to avoid single-pixel output
+/// at low resolutions and excessive raster memory use at high resolutions.
 pub const MIN_DPI: f32 = 36.0;
 pub const MAX_DPI: f32 = 600.0;
 
@@ -57,7 +58,7 @@ pub fn validate_dpi(dpi: f32) -> Result<f32, RenderError> {
 
 pub struct RenderOptions {
     pub dpi: f32,
-    /// 추가 폰트 디렉터리
+    /// Additional font directories.
     pub font_dirs: Vec<std::path::PathBuf>,
 }
 
@@ -71,14 +72,14 @@ impl Default for RenderOptions {
 }
 
 pub struct RenderOutput {
-    /// 페이지별 래스터 (PNG 인코딩 전)
+    /// Page rasters before PNG encoding.
     pub pages: Vec<tiny_skia::Pixmap>,
-    /// 레이아웃된 전체 페이지 수. 선택 렌더에서는 `pages.len()`보다 클 수 있다.
+    /// Total pages laid out. A page selection can make this greater than `pages.len()`.
     pub total_pages: usize,
-    /// 원문을 보관하지 않는 source-bounded 렌더 진단.
+    /// Source-bounded render diagnostics that retain no original text.
     pub report: RenderIssueReport,
-    /// 선택된 페이지에서 관측한 구조화 진단. `not_detected`는 해당 렌더러의 보수적
-    /// 검사에서 발견하지 못했다는 뜻이며 다른 renderer와의 동일성을 보증하지 않는다.
+    /// Structured diagnostics for the selected pages. A `not_detected` result means
+    /// the conservative check found no issue. It does not guarantee parity with other renderers.
     pub diagnostics: RenderDiagnostics,
 }
 
@@ -120,10 +121,10 @@ pub struct Collision {
 }
 
 pub struct SvgOutput {
-    /// 페이지별 SVG 문서
+    /// One SVG document per page.
     pub pages: Vec<String>,
     pub report: RenderIssueReport,
-    /// 렌더 중 관측한 글꼴 해석 결과 (폰트 게이트용). PNG `diagnostics.fonts`와 동일 출처.
+    /// Font resolution results for the font gate, from the same source as PNG `diagnostics.fonts`.
     pub fonts: Vec<FontResolution>,
     pub font_resolution_complete: bool,
 }
@@ -242,12 +243,12 @@ fn build_display_list_with_font_scope_bounded(
     Ok((list, issues, store.resolutions, store.resolutions_complete))
 }
 
-/// 문서 전체를 PNG(래스터)로 렌더링한다.
+/// Render the entire document to PNG rasters.
 pub fn render_document(doc: &Document, opts: &RenderOptions) -> Result<RenderOutput, RenderError> {
     render_document_pages(doc, opts, None)
 }
 
-/// 문서에서 선택한 1-기반 페이지만 PNG로 렌더링한다. `None`이면 전체 페이지.
+/// Render selected one-based page numbers to PNG. Pass `None` for all pages.
 pub fn render_document_pages(
     doc: &Document,
     opts: &RenderOptions,
@@ -269,8 +270,8 @@ pub fn render_document_pages(
     })
 }
 
-/// 인증 전용 격리 렌더. 시스템 글꼴을 탐색하지 않고 `opts.font_dirs`만 사용한다.
-/// 선택/픽셀/DPI 상한은 일반 렌더와 동일하다.
+/// Render for certification using only `opts.font_dirs`, without system font discovery.
+/// The usual page selection, pixel and DPI limits apply.
 pub fn render_document_pages_isolated(
     doc: &Document,
     opts: &RenderOptions,
@@ -295,7 +296,7 @@ pub fn render_document_pages_isolated(
     })
 }
 
-/// 인증 전용 레이아웃 예산을 적용한 격리 렌더.
+/// Render in isolation with the certification layout budget.
 pub fn render_document_pages_isolated_bounded(
     doc: &Document,
     opts: &RenderOptions,
@@ -321,13 +322,13 @@ pub fn render_document_pages_isolated_bounded(
     })
 }
 
-/// 기준 PNG를 픽스맵으로 읽는다 (`hwp diff`의 기준 이미지 로드용).
+/// Load a reference PNG as a pixmap for `hwp diff`.
 pub fn load_png(path: &std::path::Path) -> Result<tiny_skia::Pixmap, RenderError> {
     tiny_skia::Pixmap::load_png(path)
         .map_err(|e| RenderError::Backend(format!("PNG 로드 실패 ({}): {e}", path.display())))
 }
 
-/// 문서 전체를 SVG로 렌더링한다.
+/// Render the entire document to SVG.
 pub fn render_document_svg(doc: &Document, opts: &RenderOptions) -> SvgOutput {
     let (list, report, fonts, font_resolution_complete) = build_display_list(doc, opts);
     SvgOutput {
@@ -339,11 +340,11 @@ pub fn render_document_svg(doc: &Document, opts: &RenderOptions) -> SvgOutput {
 }
 
 pub struct PdfOutput {
-    /// 단일 멀티페이지 PDF 바이트
+    /// Bytes of a single multipage PDF.
     pub data: Vec<u8>,
-    /// 경고 + 폰트 해석 리포트
+    /// Warnings and font resolution report.
     pub report: RenderIssueReport,
-    /// 렌더 중 관측한 글꼴 해석 결과 (폰트 게이트용). PNG `diagnostics.fonts`와 동일 출처.
+    /// Font resolution results for the font gate, from the same source as PNG `diagnostics.fonts`.
     pub fonts: Vec<FontResolution>,
     pub font_resolution_complete: bool,
 }
@@ -357,8 +358,8 @@ pub struct PdfValidationOutput {
     pub expected_text: String,
 }
 
-/// 문서를 단일 멀티페이지 PDF로 렌더링한다 (폰트 임베드 + 검색 가능 텍스트).
-/// `pages`는 1-기반 페이지 번호 목록; `None`이면 전체 페이지.
+/// Render a single multipage PDF with embedded fonts and searchable text.
+/// Pass one-based page numbers in `pages` or `None` for all pages.
 pub fn render_document_pdf(
     doc: &Document,
     opts: &RenderOptions,
@@ -463,12 +464,12 @@ fn finish_pdf_with_text_trace(
     })
 }
 
-/// 렌더 시 페이지 수 (PDF 페이지 선택 검증용).
+/// Count rendered pages for PDF page selection validation.
 pub fn count_pages(doc: &Document, opts: &RenderOptions) -> usize {
     build_display_list(doc, opts).0.pages.len()
 }
 
-/// 인증용 명시 글꼴 집합으로 레이아웃만 수행해 페이지 수를 preflight한다.
+/// Preflight the page count with layout only, using an explicit font set for certification.
 pub fn count_pages_isolated(
     doc: &Document,
     opts: &RenderOptions,
@@ -480,7 +481,7 @@ pub fn count_pages_isolated(
         .len()
 }
 
-/// 인증 전용 예산 안에서 레이아웃하고 페이지 수를 계산한다.
+/// Lay out and count pages within the certification budget.
 pub fn count_pages_isolated_bounded(
     doc: &Document,
     opts: &RenderOptions,
@@ -557,8 +558,8 @@ fn diagnose_pages(
                     else {
                         continue;
                     };
-                    // 같은 줄의 인접 run은 정상이다. 서로 다른 기준선의 글리프 상자가
-                    // 상당히 겹치는 경우만 잠재 충돌로 보고한다.
+                    // Adjacent runs on one line are expected. Flag potential collisions only
+                    // when glyph boxes on different baselines overlap substantially.
                     if (left_y - right_y).abs() <= left_run.size_pt.min(right_run.size_pt) * 0.25 {
                         continue;
                     }

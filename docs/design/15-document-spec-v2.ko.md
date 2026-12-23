@@ -6,7 +6,7 @@
 
 `schemas/document-spec-v2.schema.json`이 규범적 입력 계약, `schemas/document-report-v2.schema.json`이
 규범적 compose 리포트 계약이다. `hwp_cli::document_spec_v2`가 둘의 닫힌 Rust/serde 구현이다.
-DocumentSpec v1은 그대로이며 v2의 `document` 속성 아래에 중첩된다.
+v2의 `document` 속성에 DocumentSpec v1 본문을 넣는다.
 
 v2는 writer와 쓰기 후 검증기가 **증명할 수 있는** 시각 연산만 의도적으로 고정한다.
 
@@ -14,8 +14,9 @@ v2는 writer와 쓰기 후 검증기가 **증명할 수 있는** 시각 연산�
 - fallback이 명시적으로 허용됐을 때의 결정론적 crop·회전·리사이즈 후 PNG 변환
 - bounded·닫힌 SVG 기하 부분집합을 결정론적 PNG로 래스터화
 - HWPX의 네이티브 인라인 사각형 글상자
+- 2.1부터 인라인 차트 시각 객체
 
-차트, 다이어그램, 임의 도형, 부유 배치, SVG 텍스트, 그리고 모든 암묵적 시각 fallback은 이 버전
+다이어그램, 임의 도형, 부유 배치, SVG 텍스트, 그리고 모든 암묵적 시각 fallback은 이 버전
 밖이다. 결정론적 폰트·렌더링 계약이나 네이티브 writer 계약이 생긴 뒤의 이후 스키마 버전이 필요하다.
 
 ## 타겟 정책
@@ -29,6 +30,33 @@ v2는 writer와 쓰기 후 검증기가 **증명할 수 있는** 시각 연산�
 생략된 타겟은 `required_native`가 기본이다. deprecated된 CLI/MCP `allow_visual_fallback` 플래그는
 DocumentSpec v1 호환 입력으로만 남아 있다. v2와 함께 주면 typed `policy_conflict`이며, 타겟별 v2
 정책을 절대 덮어쓰지 않는다.
+
+## 2.1 차트 시각 객체
+
+`content.type = chart`일 때 `content.data`는 v1의 `$defs/chartData` 정의를 참조한다. 각 시각
+객체에 ID, 문단 위치, 크기, 대체 텍스트와 형식별 정책을 지정한다. `document` 안의 차트 블록에는
+시각 객체 정책이 없다. HWP dry run과 실제 쓰기 모두 이 블록을 `chart_control_unrepresentable`로
+거부한다.
+
+HWPX에서 네이티브 차트를 선택하면 `native_hwpx_chart_available`을 기록한다. HWP에서 차트를
+그림으로 렌더하려면 `prefer_native` 또는 `force_visual_fallback`을 명시한다. 해당 객체의 사유에는
+`chart_picture`가 포함된다. 그림에서 차트 값을 편집할 수 없으므로 수정할 때 쓸 원본 사양을 보관한다.
+렌더링 글꼴은 `chart_font_resolved`와 `chart_font_substituted`로 확인한다. 필요한 글꼴을 찾지 못하면
+`chart_font_missing`으로 실패한다. 글꼴 폴더를 `HWP_FONT_DIR`로 지정하거나 격리 글꼴 목록에 해당 파일을 추가한다.
+`chart_font_load`에 표시된 파일 경로를 확인하거나 격리 글꼴 목록에서 읽을 수 있는 글꼴 파일로 교체한다.
+`chart_label_fit` 경고가 있으면 지정한 크기에서 레이블이 어떻게
+보이는지 확인한다. 한글에서 네이티브 차트를 편집하고 저장한 뒤 다시 열었을 때 데이터와 표시가
+유지되는지는 별도로 검증해야 한다.
+
+[한글에서 묶은 가로 막대 차트를 확인한 결과](https://github.com/STAIxBWLB/agent-hwp/pull/934#issuecomment-7975623952),
+레이블 설정이 있는 계열은 차트 기본값을 무시하며 표시를 명시한 경우에만 값을 보여 준다.
+저장할 때 계열의 표시 여부를 명시하고, 표시할 각 점에 숫자 형식과 지원하는 위치를 기록한다.
+불러온 차트에 점마다 다른 스타일이 있으면 미리보기에서는 계열 스타일 하나를 사용한다.
+
+HWPX 차트의 데이터를 읽을 수 있으면 값과 지원하는 스타일은 유지하고 지원하지 않는 스타일만
+항목별로 제외한다. 누적 방식을 지원하지 않으면 계열을 누적하지 않고 표시한다. 점 번호가 없거나
+범위를 벗어난 레이블은 무시하고, 번호가 중복된 점에는 개별 레이블 설정을 적용하지 않는다.
+원본 차트 파트는 보존한다. DocumentSpec 검증에서는 지원하지 않는 옵션을 계속 거부한다.
 
 ## 접근성과 배치
 

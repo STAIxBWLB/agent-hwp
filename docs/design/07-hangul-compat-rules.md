@@ -613,6 +613,20 @@ from coincidence; cross-measurement is the only way to fix such a constant. (Lim
 base 1000 with 160% line spacing, so a different cell font size may make it inaccurate. The current
 writer always uses body 1000, so it is safe.)
 
+### HWP5 verification of a partially specified table size (#916)
+
+When a table has no native common data and either dimension is nonpositive,
+`edit --verify` expects the HWP5 writer's cell-grid totals for **both** dimensions.
+A different width or height still fails verification. A positive pair is compared
+exactly, and an existing native payload never triggers this fallback. This changes
+only the comparison. HWP5 output bytes and HWPX verification are unchanged.
+
+On 2026-12-23, Hangul 12.30.0 on macOS 27.2.1 saved three cacheless HWPX probes
+with a 2 × 2 grid as HWP. Stored sizes of 42520 × 0 and 30000 × 0 both became
+42520 × 3400 HWPUNIT (SHA-256 prefixes `c49353f44a6a` and `d1ed84c2e992`).
+The 30000 × 5000 control also became 42520 × 3400 (`451a757c52a5`). The writer
+continues to preserve fully positive sizes by design.
+
 ### Render-only cacheless CELL breaks (#689)
 
 In the local #677 `cell-notes` probe, Hancom exports the 63 labelled lines and both note anchors
