@@ -12,6 +12,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- Composed HWPX tabs use the alignment and leader of the stop the text reaches,
+  even when a long run skips an earlier stop (#908).
+
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
   count, and the writer refuses the same table from IR before any output is written, so a

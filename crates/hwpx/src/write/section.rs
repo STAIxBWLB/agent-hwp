@@ -744,12 +744,11 @@ fn write_paragraph(
                 }
                 _ => {}
             },
-            HwpChar::InlineCtrl { code, .. } => match *code {
+            HwpChar::InlineCtrl { code, payload } => match *code {
                 9 => {
-                    // Build the tab XML now (the Nth entry of the paragraph tab definition), queue it and push only
-                    // a '\t' sentinel into the buffer. flush_text does the actual emission inside <hp:t>.
+                    // Queue the resolved XML for flush_text to emit inside <hp:t>.
                     open_run!(cur_shape);
-                    pending_tabs.push(tab_xml(doc, para, tab_ordinal));
+                    pending_tabs.push(tab_xml(doc, para, tab_ordinal, payload));
                     tab_ordinal += 1;
                     text_buf.push('\t');
                 }
@@ -1161,19 +1160,26 @@ const DEFAULT_TAB_WIDTH: i32 = 4000;
 
 /// `<hp:tab .../>` XML for the paragraph's `ordinal`th (0-based) tab.
 ///
-/// Kind/fill come from the same-ordinal entry of the tab definition referenced by the paragraph
-/// shape (`tab_def_id` to `tab_stops`). Genuine: TOC paragraph to tabPr id=3 to RIGHT/DASH to `type="2" leader="3"`.
-/// Without a definition or enough entries, use the genuine default tab (left, no fill: `type="1" leader="0"`).
-/// Attribute order (width, leader, type) also matches genuine output.
-fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize) -> String {
-    let item = doc
+/// The #902 inline payload carries the reached stop's one-based type and
+/// leader. Without a measured control, use the same-ordinal definition item
+/// or the default left tab. Keep the cacheless HWPX width and attribute order.
+fn tab_xml(doc: &Document, para: &Paragraph, ordinal: usize, payload: &[u8]) -> String {
+    let definition = doc
         .header
         .para_shapes
         .get(para.para_shape.0 as usize)
         .map(|ps| ps.tab_def_id)
-        .and_then(|id| doc.header.tab_stops.get(id as usize))
-        .and_then(|td| td.items.get(ordinal));
-    let (kind, fill) = item.map_or((0, 0), |it| (it.kind, it.fill));
+        .and_then(|id| doc.header.tab_stops.get(id as usize));
+    let Some(definition) = definition.filter(|def| !def.items.is_empty()) else {
+        return DEFAULT_TAB_XML.to_owned();
+    };
+    let (kind, fill) = match payload {
+        [_, _, _, _, fill, wire @ 1..=4, 32, 0, 32, 0, 32, 0] => (wire - 1, *fill),
+        _ => definition
+            .items
+            .get(ordinal)
+            .map_or((0, 0), |it| (it.kind, it.fill)),
+    };
     format!(
         r##"<hp:tab width="{}" leader="{}" type="{}"/>"##,
         DEFAULT_TAB_WIDTH,

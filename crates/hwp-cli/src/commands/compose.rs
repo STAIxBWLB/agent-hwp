@@ -1,4 +1,4 @@
-//! `hwp compose` - DocumentSpec v1을 검증하고 네이티브 HWP/HWPX로 합성한다.
+//! Validate DocumentSpec v1/v2 and compose a native HWP or HWPX document.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -170,17 +170,10 @@ fn spec_version(input: &str, format: SpecInputFormat) -> Option<String> {
     .and_then(|value| value.get("version")?.as_str().map(str::to_string))
 }
 
-/// Check before staging and in dry runs. Use the same isolated files or
-/// synthesis directories as the writer, and disclose uncertain font metrics.
-fn check_keeps(
-    document: &hwp_model::Document,
+fn compose_fonts(
     font_files: Option<&[std::path::PathBuf]>,
-    warnings: &mut Vec<String>,
-) -> anyhow::Result<()> {
-    if !hwp_render::layout::has_body_keeps(document) {
-        return Ok(());
-    }
-    let mut store = if let Some(files) = font_files {
+) -> anyhow::Result<hwp_render::FontStore> {
+    let store = if let Some(files) = font_files {
         let mut store = hwp_render::FontStore::new_isolated();
         for file in files {
             store.load_file(file).with_context(|| {
@@ -194,6 +187,20 @@ fn check_keeps(
         crate::commands::convert::load_synthesis_dirs(&mut store, &dirs);
         store
     };
+    Ok(store)
+}
+
+/// Check before staging and in dry runs. Use the same isolated files or
+/// synthesis directories as the writer, and disclose uncertain font metrics.
+fn check_keeps(
+    document: &hwp_model::Document,
+    font_files: Option<&[std::path::PathBuf]>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if !hwp_render::layout::has_body_keeps(document) {
+        return Ok(());
+    }
+    let mut store = compose_fonts(font_files)?;
     let overflow = hwp_render::layout::oversized_keep_group(document, &mut store);
     let fonts = store.issues.finish().font_coverage();
     let fallback = if !fonts.substitution_free() {
@@ -305,7 +312,61 @@ fn execute_spec_v2_with_source(
     Ok(report)
 }
 
-/// The writer DocumentSpec v2 compose publishes with; the `report_blocks.toc` layout pass
+fn has_tabs(paragraphs: &[hwp_model::Paragraph]) -> bool {
+    paragraphs.iter().any(|p| {
+        p.chars.iter().any(|ch| {
+            matches!(
+                ch,
+                hwp_model::HwpChar::InlineCtrl {
+                    code: hwp_model::ctrl_char::TAB,
+                    ..
+                }
+            )
+        }) || p
+            .controls
+            .iter()
+            .flat_map(hwp_model::memo::nested_paragraph_lists)
+            .any(has_tabs)
+    })
+}
+
+/// Use the same resolved inline controls as HWP5 (#902), including aligned
+/// fields and nested lists. Restore the original caches because HWPX always
+/// emits any line segments present in cells and text boxes.
+fn measure_hwpx_tabs(
+    document: &hwp_model::Document,
+    fonts: &mut hwp_render::FontStore,
+) -> hwp_model::Document {
+    fn restore(original: &[hwp_model::Paragraph], measured: &mut [hwp_model::Paragraph]) {
+        for (source, target) in original.iter().zip(measured) {
+            target.line_segs.clone_from(&source.line_segs);
+            let before = source
+                .controls
+                .iter()
+                .flat_map(hwp_model::memo::nested_paragraph_lists);
+            let after = target
+                .controls
+                .iter_mut()
+                .flat_map(hwp_model::memo::nested_paragraph_lists_mut);
+            for (old, new) in before.zip(after) {
+                restore(old, new);
+            }
+        }
+    }
+
+    let mut measured = document.clone();
+    hwp_render::lineseg::synthesize_linesegs(
+        &mut measured,
+        fonts,
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    for (old, new) in document.sections.iter().zip(&mut measured.sections) {
+        restore(&old.paragraphs, &mut new.paragraphs);
+    }
+    measured
+}
+
+/// The writer used by both compose versions; the `report_blocks.toc` layout pass
 /// measures candidates through this same function.
 fn compose_writer(
     document: &hwp_model::Document,
@@ -321,6 +382,22 @@ fn compose_writer(
             None => crate::commands::convert::write_hwp_structural(document, staged),
         }
     } else {
+        let measured;
+        let document = if document
+            .header
+            .tab_stops
+            .iter()
+            .any(|def| !def.items.is_empty())
+            && document
+                .sections
+                .iter()
+                .any(|section| has_tabs(&section.paragraphs))
+        {
+            measured = measure_hwpx_tabs(document, &mut compose_fonts(font_files)?);
+            &measured
+        } else {
+            document
+        };
         Ok(hwpx::write_document_with_report(document, staged)?)
     }
 }
@@ -356,19 +433,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     let writer_report = crate::commands::output::write_validated(
         output,
         source_path,
-        |staged| {
-            if write_hwp {
-                if let Some(font_files) = font_files {
-                    crate::commands::convert::write_hwp_structural_isolated(
-                        &document, staged, font_files,
-                    )
-                } else {
-                    crate::commands::convert::write_hwp_structural(&document, staged)
-                }
-            } else {
-                Ok(hwpx::write_document_with_report(&document, staged)?)
-            }
-        },
+        |staged| compose_writer(&document, staged, write_hwp, font_files),
         |staged, writer_report| {
             crate::commands::reject_preservation_loss("compose", &writer_report.preservation)?;
             if font_files.is_some() {

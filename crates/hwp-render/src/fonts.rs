@@ -1,8 +1,8 @@
-//! 폰트 해석 체인.
+//! Font resolution.
 //!
-//! 해석 순서: 문서의 FACE_NAME 이름 → 대체 글꼴 이름 → 한국어 폴백
-//! 목록 → 임의의 시스템 글꼴. **조용한 대체 금지** — 모든 해석 결과를
-//! 리포트에 남긴다(픽셀 정확도가 폰트에 좌우되므로).
+//! Try the document's FACE_NAME, its alternate name, Korean fallback families,
+//! then an available system font. Report every decision because font metrics
+//! affect rendering accuracy.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use crate::issues::{RenderIssueAccumulator, RenderIssueCode};
 
 pub const MAX_FONT_RESOLUTIONS: usize = 512;
 
-/// 한국어 문서용 폴백 글꼴 (분류 불가 시, 우선순위순).
+/// Korean fallback families in priority order for an unclassified face.
 const FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "함초롬돋움",
@@ -27,7 +27,7 @@ const FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// 고딕(산세리프) 계열 폴백 — 요청 글꼴이 고딕/돋움/헤드라인일 때.
+/// Sans-serif fallbacks for Gothic, Dotum and headline faces.
 const GOTHIC_FALLBACKS: &[&str] = &[
     "함초롬돋움",
     "Apple SD Gothic Neo",
@@ -40,7 +40,7 @@ const GOTHIC_FALLBACKS: &[&str] = &[
     "Noto Sans KR",
 ];
 
-/// 명조(세리프) 계열 폴백 — 요청 글꼴이 명조/바탕/신명조일 때.
+/// Serif fallbacks for Myeongjo, Batang and Sinmyeongjo faces.
 const SERIF_FALLBACKS: &[&str] = &[
     "함초롬바탕",
     "AppleMyungjo",
@@ -58,8 +58,8 @@ enum FontClass {
     Serif,
 }
 
-/// 글꼴 이름으로 고딕/명조 계열을 추정한다(한국어 키워드 + 라틴 키워드).
-/// 대체 폴백을 같은 계열로 골라 글리프 모양 차이를 줄인다(고딕→고딕, 명조→명조).
+/// Infer Gothic or Myeongjo from Korean and Latin keywords in the family name.
+/// Prefer fallbacks in the same class to preserve the appearance of glyphs.
 fn classify(name: &str) -> Option<FontClass> {
     let lower = name.to_ascii_lowercase();
     const GOTHIC: &[&str] = &["돋움", "돋음", "고딕", "헤드라인", "굴림"];
@@ -80,7 +80,7 @@ fn classify(name: &str) -> Option<FontClass> {
 pub struct LoadedFont {
     pub data: Arc<Vec<u8>>,
     pub index: u32,
-    /// 해석된 패밀리 이름 (리포트용)
+    /// Resolved family name for the report.
     pub family: String,
 }
 
@@ -108,10 +108,10 @@ enum FontCacheKey {
     },
 }
 
-/// 렌더 중 실제로 관측한 글꼴 해석 결과.
+/// Font resolution observed during rendering.
 ///
-/// 기존의 사람이 읽는 `report` 문자열과 별개인 안정된 기계 판독 표면이다. 인증기는
-/// 이 값만 사용하며 보고 문자열을 파싱하지 않는다.
+/// The certifier consumes these stable fields directly and never parses the
+/// human-readable report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontResolution {
     pub requested: String,
@@ -137,19 +137,19 @@ pub enum FontResolutionOutcome {
     /// directly requested family.
     Substituted,
     Missing,
-    /// 주 글꼴에 특정 글리프가 없어 문자 단위 폴백을 사용한 경우.
+    /// A missing glyph in the primary face required a per-character fallback.
     CoverageSubstituted,
 }
 
 pub struct FontStore {
     db: Database,
-    /// fontdb ID → 로드된 폰트
+    /// Loaded fonts keyed by fontdb ID.
     loaded: HashMap<fontdb::ID, Arc<LoadedFont>>,
     /// Resolution cache keyed by requested family, alternate family, and weight.
     resolved: HashMap<FontCacheKey, Option<FontSelection>>,
-    /// 문서 문자열을 보관하지 않는 source-bounded 해석 진단.
+    /// Source-bounded resolution diagnostics without document text.
     pub issues: RenderIssueAccumulator,
-    /// 기계 판독 가능한 해석 결과. 같은 요청은 캐시되므로 한 번만 기록된다.
+    /// Machine-readable results. The cache records each request only once.
     pub resolutions: Vec<FontResolution>,
     pub resolutions_complete: bool,
     /// Table-cell content heights from the layout measure pass, for one document
@@ -182,8 +182,8 @@ impl FontStore {
         Self::from_database(db)
     }
 
-    /// 시스템 글꼴을 전혀 읽지 않는 격리 resolver. 인증 경로는 명시적으로 지정한
-    /// 디렉터리만 `load_dir`로 추가해 환경별 ambient fallback을 차단한다.
+    /// Isolated resolver without system fonts. Certification uses only the
+    /// directories explicitly added through `load_dir`.
     pub fn new_isolated() -> Self {
         Self::from_database(Database::new())
     }
@@ -203,21 +203,21 @@ impl FontStore {
         }
     }
 
-    /// 추가 폰트 디렉터리 로드 (`--font-dir`).
+    /// Load an additional font directory (`--font-dir`).
     pub fn load_dir(&mut self, dir: &std::path::Path) {
         self.db.load_fonts_dir(dir);
         self.resolved.clear();
     }
 
-    /// 한 파일을 호출 순서대로 적재한다. 인증기는 검증된 manifest 정렬 순서를 그대로
-    /// 사용해 디렉터리 열거 순서가 face 선택에 영향을 주지 않게 한다.
+    /// Load one file in call order. Certification follows the verified manifest
+    /// order so directory enumeration cannot affect face selection.
     pub fn load_file(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         let result = self.db.load_font_file(path);
         self.resolved.clear();
         result
     }
 
-    /// 문서의 (언어 슬롯, 글꼴 ID)를 실제 폰트로 해석한다.
+    /// Resolve a document language slot and font ID to a loaded font.
     pub fn resolve(
         &mut self,
         doc: &Document,
@@ -257,8 +257,8 @@ impl FontStore {
         self.resolve_by_name(requested, alt, bold)
     }
 
-    /// 문서 글꼴 표를 거치지 않는 외부 패밀리 이름(WMF LOGFONT 등)을 본문과 같은
-    /// 후보/폴 벡 규칙으로 해석한다. 대체는 기존 `font_substituted` 이슈로 표면화된다.
+    /// Resolve an external family name such as WMF LOGFONT using the body text
+    /// fallback rules. Substitution emits the same `font_substituted` issue.
     pub(crate) fn resolve_family_selection(
         &mut self,
         name: &str,
@@ -267,7 +267,7 @@ impl FontStore {
         self.resolve_by_name(name.to_string(), None, bold)
     }
 
-    /// 패밀리 이름(+대체 이름) 해석 공통 경로. 캐시·이슈·해석 로그는 여기서만 다룬다.
+    /// Resolve a family and alternate name, maintaining the cache, issues and log.
     fn resolve_by_name(
         &mut self,
         requested: String,
@@ -291,7 +291,7 @@ impl FontStore {
         if let Some(alt) = &alt {
             candidates.push(alt);
         }
-        // 요청 글꼴 계열(고딕/명조)을 같은 계열 폴백으로 — 모양 차이 최소화.
+        // Prefer the requested serif or sans-serif class to preserve glyph shape.
         let class = classify(&requested).or_else(|| alt.as_deref().and_then(classify));
         candidates.extend(match class {
             Some(FontClass::Gothic) => GOTHIC_FALLBACKS,
@@ -334,7 +334,7 @@ impl FontStore {
                 break;
             }
         }
-        // 최후 수단: 시스템 기본 산세리프 (CI 등 한국어 폰트 부재 환경)
+        // Last resort on systems without a Korean font, including some CI images.
         if result.is_none()
             && let Some(id) = self.db.query(&Query {
                 families: &[Family::SansSerif],
@@ -374,9 +374,9 @@ impl FontStore {
         result
     }
 
-    /// 주어진 문자에 (.notdef 아닌) 글리프가 있는 커버리지 폴백 글꼴을 찾는다
-    /// (함초롬 우선 → CJK 폴백). 주 글꼴이 특정 글자를 못 가질 때 그 글자만 이
-    /// 글꼴로 바꿔 두부(□) 글리프를 방지한다. 문자별 결과를 캐시한다.
+    /// Find a face covering the character with a glyph other than .notdef.
+    /// Prefer HCR, then CJK fallbacks. Replace only the missing character
+    /// and cache the result per character.
     pub fn font_covering(&mut self, c: char) -> Option<Arc<LoadedFont>> {
         self.font_covering_with_style(c, false)
     }
@@ -527,7 +527,7 @@ impl Default for FontStore {
     }
 }
 
-/// 글꼴이 해당 문자에 (.notdef 아닌) 글리프를 갖는지.
+/// Whether the font covers this character with a glyph other than .notdef.
 fn font_has_char(font: &LoadedFont, c: char) -> bool {
     rustybuzz::ttf_parser::Face::parse(&font.data, font.index)
         .ok()
