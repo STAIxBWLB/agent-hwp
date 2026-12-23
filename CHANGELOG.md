@@ -117,6 +117,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table. Text after a table also starts below a vertically merged cell that is taller than the rows
   it covers; it used to overlap the cell, in 2.8.0 also for a merged cell with long text. When two
   merged cells overlap in rows, the renderer no longer makes the table taller than they need.
+- Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
+  without saved lines and the table has rows stored taller than their text (#954). The table's line
+  now has the height Hangul gives it: each row takes its stored height or its text's, whichever is
+  more, plus cell spacing, the table's own outer margins and a caption above or below. The stored
+  height of the whole table now only counts, as a minimum, when a cell holds another object.
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;
