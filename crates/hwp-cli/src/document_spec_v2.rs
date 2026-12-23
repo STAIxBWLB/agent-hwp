@@ -644,7 +644,7 @@ fn validate_v2(
             ));
         }
         validate_content(&visual.content, base_dir, &path, &mut issues);
-        shapes::validate(spec, visual, base_dir, &path, &mut issues);
+        shapes::validate(spec, visual, &path, &mut issues);
         if visual.width_mm.is_finite()
             && visual.height_mm.is_finite()
             && visual.width_mm > 0.0

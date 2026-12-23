@@ -9618,6 +9618,28 @@ fn cached_line_width(
     items_width(visible, tabs, inset)
 }
 
+/// Whether a line of `para` is wider than a list `width` HWPUNIT wide leaves for it. Line breaking
+/// prevents that except for a glyph wider than the line and in a very narrow list, whose lines
+/// Hangul breaks as if it were wider (#879).
+pub(crate) fn text_leaves_list_sideways(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> bool {
+    let tabs = crate::tab::tab_stops(doc, para);
+    let (first, rest) = line_indents(&para_geometry(doc, para), 0.0);
+    para.line_segs.iter().enumerate().any(|(i, seg)| {
+        let next = para.line_segs.get(i + 1).map(|next| next.text_start);
+        let range = (seg.text_start, next.unwrap_or(u32::MAX));
+        let mut items = crate::shape::shape_range(store, doc, para, range, warnings);
+        let room = seg.seg_width.min(width) as f32 / 100.0 - if i == 0 { first } else { rest };
+        // The spaces that end a line are invisible, on the last line too.
+        cached_line_width(&mut items, &tabs, true, None) > room.max(1.0) + 0.05
+    })
+}
+
 /// Natural width of one line, from its start. `inset` names that start: `None` when the line
 /// keeps its own origin, `Some(distance)` when it is the measured first line `distance` pt from
 /// the column's left edge, so a tab lands where placement puts it (#898).

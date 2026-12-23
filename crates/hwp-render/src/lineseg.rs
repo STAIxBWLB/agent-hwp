@@ -1256,7 +1256,7 @@ fn fill_nested(
 /// with known text margins owns. A shape that states its text margins gives its own text the width
 /// between them; the children of a group differ in size (#879). A child without margins gives its
 /// whole width, as `layout::text_box_inset` does.
-fn shape_text_widths(object: &hwp_model::GenericControl) -> Vec<Option<i32>> {
+pub(crate) fn shape_text_widths(object: &hwp_model::GenericControl) -> Vec<Option<i32>> {
     object
         .text_owners()
         .into_iter()
@@ -1330,6 +1330,7 @@ pub(crate) fn synthesize_drawing_text(
 /// that holds no character takes the size in effect where it starts.
 fn size_lines_by_largest_run(doc: &Document, para: &Paragraph, segs: &mut [LineSeg], v: &mut i32) {
     let starts: Vec<u32> = segs.iter().map(|seg| seg.text_start).collect();
+    let length = para.wchar_len();
     for (i, seg) in segs.iter_mut().enumerate() {
         let end = starts.get(i + 1).copied().unwrap_or(u32::MAX);
         let runs = &para.char_shape_runs;
@@ -1337,7 +1338,7 @@ fn size_lines_by_largest_run(doc: &Document, para: &Paragraph, segs: &mut [LineS
             .partition_point(|(from, _)| *from <= seg.text_start)
             .saturating_sub(1);
         // The run after the last character shapes only the paragraph's end.
-        let end = end.min(para.wchar_len().max(seg.text_start + 1));
+        let end = end.min(length.max(seg.text_start + 1));
         let size = runs[first.min(runs.len())..]
             .iter()
             .enumerate()

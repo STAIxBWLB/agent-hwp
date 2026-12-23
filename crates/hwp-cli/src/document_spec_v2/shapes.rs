@@ -162,14 +162,32 @@ impl ShapeText {
 pub(super) fn validate(
     spec: &DocumentSpecV2,
     visual: &VisualSpec,
-    base_dir: &Path,
     path: &str,
     issues: &mut Vec<SpecIssue>,
 ) {
+    if !matches!(
+        visual.content,
+        VisualContent::Shape(_) | VisualContent::Group(_)
+    ) {
+        return;
+    }
     let path = format!("{path}.content");
     let mut check = Check {
-        spec,
-        base_dir,
+        label: DocumentSpec {
+            version: spec.document.version,
+            metadata: Default::default(),
+            page: Default::default(),
+            styles: spec.document.styles.clone(),
+            lists: BTreeMap::new(),
+            sections: vec![SectionSpec {
+                id: Some("shape".into()),
+                page: None,
+                header: None,
+                footer: None,
+                page_number: None,
+                blocks: Vec::new(),
+            }],
+        },
         text_chars: 0,
         issues,
     };
@@ -180,7 +198,7 @@ pub(super) fn validate(
         VisualContent::Group(group) => {
             check.group(group, visual.width_mm, visual.height_mm, &path);
         }
-        _ => return,
+        _ => {}
     }
     if check.text_chars > MAX_VISUAL_TEXT {
         check.refuse(
@@ -192,8 +210,8 @@ pub(super) fn validate(
 }
 
 struct Check<'a> {
-    spec: &'a DocumentSpecV2,
-    base_dir: &'a Path,
+    /// The document's styles, and the blocks of the label being checked.
+    label: DocumentSpec,
     text_chars: usize,
     issues: &'a mut Vec<SpecIssue>,
 }
@@ -438,24 +456,9 @@ impl Check<'_> {
             return;
         }
         // The document's own rules for paragraphs, runs and style names.
-        let document = DocumentSpec {
-            version: self.spec.document.version,
-            metadata: Default::default(),
-            page: Default::default(),
-            styles: self.spec.document.styles.clone(),
-            lists: BTreeMap::new(),
-            sections: vec![SectionSpec {
-                id: Some("shape".into()),
-                page: None,
-                header: None,
-                footer: None,
-                page_number: None,
-                blocks: text.blocks.clone(),
-            }],
-        };
-        if let Err(error) =
-            document_spec::validate_spec_in_width(&document, self.base_dir, Some(width))
-        {
+        let sections = &mut self.label.sections;
+        sections[0].blocks.clone_from(&text.blocks);
+        if let Err(error) = document_spec::validate_blocks_in_width(&self.label, width) {
             for mut found in error.issues() {
                 let rest = found
                     .path
@@ -565,7 +568,7 @@ pub(super) fn picture_frame(visual: &VisualSpec) -> Option<hwp_render::DrawingFr
     Some(hwp_render::DrawingFrame::new(&shapes, size))
 }
 
-/// Names every shape whose text is taller than the room its box leaves.
+/// Names every shape whose text needs more height or width than its box leaves.
 pub(super) fn report_text_fit(
     document: &hwp_model::Document,
     control: &Control,
@@ -587,7 +590,7 @@ pub(super) fn report_text_fit(
                 _ => String::new(),
             };
             format!(
-                "shape_text_fit: {path}.content{child} 글이 도형 높이를 넘습니다. 도형을 키우거나 글, 글자 크기, padding_mm을 줄이세요."
+                "shape_text_fit: {path}.content{child} 글이 도형의 높이나 너비를 넘습니다. 도형을 키우거나 글, 글자 크기, padding_mm을 줄이세요."
             )
         })),
         Err(error) => warnings.push(format!(

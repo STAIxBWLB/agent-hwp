@@ -8,7 +8,7 @@ use crate::{
     issues::RenderIssueAccumulator,
 };
 
-/// The indices of the control's paragraph lists whose text is taller than its box.
+/// The indices of the control's paragraph lists whose text leaves its box, below or at a side.
 ///
 /// `document` supplies the styles and fonts; `control` must describe its shapes in `gso_shapes`.
 pub fn drawing_text_overflow(
@@ -22,13 +22,16 @@ pub fn drawing_text_overflow(
     let Some(Control::Generic(object)) = shell.sections[0].paragraphs[0].controls.get(1) else {
         return Err("drawing text needs a drawing object".into());
     };
+    let fonts = scope.store(&shell).map_err(about_shapes)?;
+    let mut issues = RenderIssueAccumulator::new();
+    let widths = crate::lineseg::shape_text_widths(object);
     let owners = object.text_owners();
     Ok(object
         .paragraph_lists
         .iter()
-        .zip(owners)
+        .zip(owners.into_iter().zip(widths))
         .enumerate()
-        .filter(|(_, (list, owner))| {
+        .filter(|(_, (list, (owner, width)))| {
             let bottom = list
                 .paragraphs
                 .iter()
@@ -36,11 +39,23 @@ pub fn drawing_text_overflow(
                 .map(|line| i64::from(line.v_pos) + i64::from(line.line_height))
                 .max()
                 .unwrap_or(0);
-            owner.is_some_and(|owner| {
+            let too_tall = owner.is_some_and(|owner| {
                 let shape = &object.gso_shapes[owner];
                 let [_, _, top, below] = shape.text_margins.unwrap_or_default();
                 bottom > i64::from(shape.h) - i64::from(top) - i64::from(below)
-            })
+            });
+            too_tall
+                || width.is_some_and(|width| {
+                    list.paragraphs.iter().any(|paragraph| {
+                        crate::layout::text_leaves_list_sideways(
+                            fonts,
+                            &shell,
+                            paragraph,
+                            width,
+                            &mut issues,
+                        )
+                    })
+                })
         })
         .map(|(index, _)| index)
         .collect())

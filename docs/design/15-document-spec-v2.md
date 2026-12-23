@@ -95,8 +95,8 @@ or 90.
 `text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
 hyperlinks inside a shape are refused. `vertical_align` defaults to `center` and `padding_mm` to 1 (at
 most 231.19). The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
-reports `shape_text_fit` with the path of the shape or child whose text needs more height than the
-box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
+reports `shape_text_fit` with the path of the shape or child whose text needs more height or
+width than the box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
 The check and the `.hwp` picture follow the lines Hangul saves for a text box: a line is as tall as the
 largest character size on it, and paragraph spacing and margins count. `ahwp render` of the `.hwpx` file
 is less exact until Hangul has saved it: it takes every line height from the paragraph's first run and

@@ -1183,6 +1183,23 @@ pub(crate) fn validate_spec_in_width(
     _base_dir: &Path,
     body_width_mm: Option<f32>,
 ) -> Result<(), ComposeError> {
+    validate_with(spec, body_width_mm, false)
+}
+
+/// [`validate_spec_in_width`] for a document whose style table was checked elsewhere: the text of
+/// one of many shapes that share the table.
+pub(crate) fn validate_blocks_in_width(
+    spec: &DocumentSpec,
+    body_width_mm: f32,
+) -> Result<(), ComposeError> {
+    validate_with(spec, Some(body_width_mm), true)
+}
+
+fn validate_with(
+    spec: &DocumentSpec,
+    body_width_mm: Option<f32>,
+    styles_checked: bool,
+) -> Result<(), ComposeError> {
     let mut validator = Validator {
         spec,
         issues: Vec::new(),
@@ -1191,6 +1208,7 @@ pub(crate) fn validate_spec_in_width(
         cells: 0,
         text_chars: 0,
         body_width_override: body_width_mm,
+        styles_checked,
     };
     validator.validate();
     if validator.issues.is_empty() {
@@ -1210,6 +1228,7 @@ struct Validator<'a> {
     cells: usize,
     text_chars: usize,
     body_width_override: Option<f32>,
+    styles_checked: bool,
 }
 
 impl Validator<'_> {
@@ -1281,43 +1300,12 @@ impl Validator<'_> {
                 );
             }
         }
-        if self.spec.styles.len() > 256 {
-            self.issue(
-                "limit_exceeded",
-                "$.styles",
-                "at most 256 styles are allowed",
-            );
+        if !self.styles_checked {
+            self.validate_styles();
         }
         if self.spec.lists.len() > 256 {
             self.issue("limit_exceeded", "$.lists", "at most 256 lists are allowed");
         }
-        for (name, style) in &self.spec.styles {
-            let path = format!("$.styles.{name}");
-            if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-                self.issue(
-                    "invalid_name",
-                    &path,
-                    format!("style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
-                );
-            }
-            if let Some(parent) = &style.based_on {
-                if parent.is_empty() || parent.chars().count() > MAX_NAME_CHARS {
-                    self.issue(
-                        "invalid_name",
-                        format!("{path}.based_on"),
-                        format!("base style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
-                    );
-                } else if !self.spec.styles.contains_key(parent) {
-                    self.issue(
-                        "unknown_reference",
-                        format!("{path}.based_on"),
-                        format!("style {parent:?} does not exist"),
-                    );
-                }
-            }
-            self.validate_style(style, &path);
-        }
-        self.validate_style_cycles();
         for (name, list) in &self.spec.lists {
             let path = format!("$.lists.{name}");
             if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
@@ -1459,6 +1447,43 @@ impl Validator<'_> {
                 ),
             );
         }
+    }
+
+    fn validate_styles(&mut self) {
+        if self.spec.styles.len() > 256 {
+            self.issue(
+                "limit_exceeded",
+                "$.styles",
+                "at most 256 styles are allowed",
+            );
+        }
+        for (name, style) in &self.spec.styles {
+            let path = format!("$.styles.{name}");
+            if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+                self.issue(
+                    "invalid_name",
+                    &path,
+                    format!("style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
+                );
+            }
+            if let Some(parent) = &style.based_on {
+                if parent.is_empty() || parent.chars().count() > MAX_NAME_CHARS {
+                    self.issue(
+                        "invalid_name",
+                        format!("{path}.based_on"),
+                        format!("base style name must be 1..={MAX_NAME_CHARS} Unicode scalars"),
+                    );
+                } else if !self.spec.styles.contains_key(parent) {
+                    self.issue(
+                        "unknown_reference",
+                        format!("{path}.based_on"),
+                        format!("style {parent:?} does not exist"),
+                    );
+                }
+            }
+            self.validate_style(style, &path);
+        }
+        self.validate_style_cycles();
     }
 
     fn validate_page(&mut self, page: &PageSpec, path: &str) {
