@@ -482,6 +482,7 @@ fn write_report(
     };
     let bytes = serde_json::to_vec_pretty(&report)?;
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         report_path,
         None,
         |staged| {
@@ -538,6 +539,7 @@ fn write_layout(
     let bytes =
         serde_json::to_vec_pretty(&hwp_cli::render_layout::layout_json(&list, &map, selected))?;
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         layout_path,
         None,
         |staged| {
@@ -634,6 +636,7 @@ pub(crate) fn write_render_bytes(
     bytes: &[u8],
 ) -> anyhow::Result<()> {
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         destination,
         Some(input),
         |staged| {

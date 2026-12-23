@@ -1,0 +1,430 @@
+//! #904: the one source of the repair for a table with a row in which no cell starts.
+//!
+//! The repair is described in words, never as a command to copy: a printed command failed for a
+//! file name or an option it could not know. The text names commands, tools and options by their
+//! bare names only. Every refusal, the `validate` advice, the staged-output check and the template
+//! envelope render the value [`covered_row_repair`] returns; nothing else words a covered-row
+//! repair. `tests/hwpx_covered_row_guard.rs` performs the described routes.
+
+use std::cell::Cell;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RepairInput {
+    /// A document file (`.hwpx`, `.hwp`, HWPML, HWP 3.x), under any name and through any link. The
+    /// loader trusts a `.json` name and `convert` refuses some links, so its repair always starts
+    /// from a new regular file with the real extension; the text never depends on either.
+    Document,
+    /// JSON IR, which only `new --from` and `hwp_new` turn into a document. They repair every
+    /// table except one that holds a formula field.
+    JsonIr,
+    /// Markdown, HTML or a manuscript: the table is repaired in that source.
+    Source,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RepairOperation {
+    /// Rerun on the repaired file: edit, fill, redact, merge, anonymize.
+    Rerun,
+    /// An edit whose batch splits cells. Dropping the row also shortens the merge to split, so
+    /// the merge is repaired by hand.
+    SplitCell,
+    SplitPages,
+    SplitRange {
+        source_sha256: bool,
+    },
+    /// `convert`, `new` and `paper build`: the repaired file is the output they were asked for.
+    Create,
+    Validate,
+    TemplateReference,
+    /// The edit itself left the gap; its input held none.
+    CreatesGap,
+    /// `validate` found a table `convert` does not change: inside captured XML, or a grid without
+    /// cells or with a cell outside `rowCnt`.
+    ValidateUnconvertible {
+        captured_xml: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Caller {
+    Cli,
+    Mcp,
+}
+
+/// What a refusal knows about the document it refuses.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RepairFacts {
+    pub(crate) input: RepairInput,
+    /// The input is encrypted, so reading it needs the password.
+    pub(crate) protected: bool,
+    /// A covered-row table holds a formula field, so `convert` to `.hwpx` refuses the document.
+    pub(crate) formula: bool,
+    pub(crate) operation: RepairOperation,
+    pub(crate) caller: Caller,
+}
+
+impl RepairFacts {
+    /// `doc` was read from the document file at `content`; the caller has ruled out JSON IR.
+    pub(crate) fn new(
+        doc: &hwp_model::Document,
+        content: &Path,
+        operation: RepairOperation,
+    ) -> Self {
+        Self {
+            input: RepairInput::Document,
+            protected: is_encrypted(content),
+            formula: hwpx::check_covered_row_formulas(doc).is_err(),
+            operation,
+            caller: caller(),
+        }
+    }
+}
+
+fn is_encrypted(input: &Path) -> bool {
+    crate::format::detect(input)
+        .ok()
+        .and_then(|format| super::protection::read(input, format).ok())
+        .is_some_and(|verdict| verdict.reasons.contains(&"encrypted"))
+}
+
+thread_local! {
+    static CALLER: Cell<Caller> = const { Cell::new(Caller::Cli) };
+}
+
+pub(crate) fn caller() -> Caller {
+    CALLER.get()
+}
+
+/// Runs an MCP tool call. Refusals raised inside name MCP tools, not CLI commands.
+pub(crate) fn as_mcp<T>(call: impl FnOnce() -> T) -> T {
+    struct Restore(Caller);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CALLER.set(self.0);
+        }
+    }
+    let _restore = Restore(CALLER.replace(Caller::Mcp));
+    call()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Language {
+    Korean,
+    English,
+}
+
+/// One sentence of a repair, in Korean and English.
+type Sentence = (&'static str, &'static str);
+
+/// The sentences of a repair, in the order to follow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Repair(Vec<Sentence>);
+
+impl Repair {
+    pub(crate) fn render(&self, language: Language) -> String {
+        let mut text = String::from(match language {
+            Language::Korean => "해결:",
+            Language::English => "Repair:",
+        });
+        for (korean, english) in &self.0 {
+            text.push(' ');
+            text.push_str(match language {
+                Language::Korean => korean,
+                Language::English => english,
+            });
+        }
+        text
+    }
+}
+
+pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
+    match facts.operation {
+        RepairOperation::CreatesGap => {
+            return Repair(vec![(
+                "모든 행에 셀이 시작하도록 병합 범위를 바꾸거나, 출력을 .hwp로 지정하세요.",
+                "Change the merge so that a cell starts in every row, or write .hwp.",
+            )]);
+        }
+        RepairOperation::ValidateUnconvertible { captured_xml: true } => {
+            return Repair(vec![(
+                "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 \
+                 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 \
+                 내보내세요.",
+                "The table is inside an object kept as raw XML (such as hp:container), which \
+                 converting copies as it is. Fix the table where the object was made and export it \
+                 again.",
+            )]);
+        }
+        RepairOperation::ValidateUnconvertible {
+            captured_xml: false,
+        } => {
+            return Repair(vec![(
+                "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. \
+                 표를 만든 원본에서 다시 만들어 내보내세요.",
+                "The table has no cell, or a cell that starts outside rowCnt, so converting does not \
+                 fix it. Build it again at its source and export it.",
+            )]);
+        }
+        _ => {}
+    }
+    if facts.input == RepairInput::Source {
+        return Repair(vec![(
+            "원본의 표 격자에서 모든 행에 셀이 시작하도록 고친 뒤 다시 실행하세요.",
+            "Change the table in the source so that a cell starts in every row, then rerun.",
+        )]);
+    }
+
+    // The `.hwp` form keeps the row and Hangul opens it, so it takes every input.
+    let json = facts.input == RepairInput::JsonIr;
+    let by_hand = json || facts.formula || facts.operation == RepairOperation::SplitCell;
+    let mut text: Vec<Sentence> = Vec::new();
+    if json {
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "`new --from`으로 이 JSON IR에서 새 .hwp 파일을 만드세요(`convert`는 JSON IR을 읽지 \
+                 않습니다).",
+                "Use `new --from` to create a new .hwp file from this JSON IR (`convert` does not \
+                 read JSON IR).",
+            ),
+            Caller::Mcp => (
+                "이 JSON IR을 `hwp_new`의 `json`으로 넘겨 새 .hwp 파일을 만드세요.",
+                "Pass this JSON IR as `json` to `hwp_new` to create a new .hwp file.",
+            ),
+        });
+    } else {
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "먼저 입력 문서를 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 새 일반 파일로 \
+                 복사하고, 그 사본으로 작업하세요.",
+                "First copy the input document to a new regular file with the extension of its real \
+                 format (such as .hwpx or .hwp), and work on that copy.",
+            ),
+            Caller::Mcp => (
+                "먼저 입력 문서를 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 새 일반 파일로 \
+                 복사하고(직접 복사할 수 없으면 원래 문서를 `hwp_put_file`로 새 이름에 올리세요), 그 \
+                 사본으로 작업하세요.",
+                "First copy the input document to a new regular file with the extension of its real \
+                 format (such as .hwpx or .hwp), and work on that copy. If you cannot copy files, \
+                 upload the original document under a new name with `hwp_put_file`.",
+            ),
+        });
+        text.push(match (facts.caller, by_hand) {
+            (Caller::Cli, false) => (
+                "`convert`로 사본을 변환해 새 .hwpx 파일을 만드세요.",
+                "Use `convert` to write the copy to a new .hwpx file.",
+            ),
+            (Caller::Cli, true) => (
+                "`convert`로 사본을 변환해 새 .hwp 파일을 만드세요.",
+                "Use `convert` to write the copy to a new .hwp file.",
+            ),
+            // MCP converts strictly by default, which refuses some of these inputs; the CLI does
+            // not.
+            (Caller::Mcp, false) => (
+                "`hwp_convert`를 `strict`를 끈 채 호출해 사본에서 새 .hwpx 파일을 만드세요.",
+                "Call `hwp_convert` with `strict` off to write the copy to a new .hwpx file.",
+            ),
+            (Caller::Mcp, true) => (
+                "`hwp_convert`를 `strict`를 끈 채 호출해 사본에서 새 .hwp 파일을 만드세요.",
+                "Call `hwp_convert` with `strict` off to write the copy to a new .hwp file.",
+            ),
+        });
+    }
+    // JSON IR is never encrypted.
+    if facts.protected && !json {
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "사본에도 입력의 암호가 걸려 있으니 `--password-stdin`으로 넘기세요.",
+                "The copy has the password of the input: give it with `--password-stdin`.",
+            ),
+            Caller::Mcp => (
+                "사본에도 입력의 암호가 걸려 있으니 그 호출의 `password`로 넘기세요.",
+                "The copy has the password of the input: give it as `password` of that call.",
+            ),
+        });
+    }
+    if by_hand {
+        text.push(if facts.formula {
+            (
+                "한글에서 그 .hwp 파일을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고치고, \
+                 계산식이 가리키는 셀을 확인한 뒤 저장하세요.",
+                "Open that .hwp file in Hancom (it opens the .hwp form), fix the merge, check the \
+                 cells the formula names and save it.",
+            )
+        } else {
+            (
+                "한글에서 그 .hwp 파일을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고친 뒤 \
+                 저장하세요.",
+                "Open that .hwp file in Hancom (it opens the .hwp form), fix the merge and save it.",
+            )
+        });
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "그다음 `convert`로 그 .hwp 파일을 변환해 새 .hwpx 파일을 만드세요.",
+                "Then use `convert` to write that .hwp file to a new .hwpx file.",
+            ),
+            Caller::Mcp => (
+                "그다음 `hwp_convert`를 `strict`를 끈 채 호출해 그 .hwp 파일에서 새 .hwpx 파일을 만드세요.",
+                "Then call `hwp_convert` with `strict` off to write that .hwp file to a new .hwpx file.",
+            ),
+        });
+    }
+    text.push(if json {
+        (
+            "새 파일의 이름은 이미 있는 파일과 겹치지 않게 정하세요.",
+            "Give each new file a name that no existing file has.",
+        )
+    } else {
+        (
+            "사본과 새 파일의 이름은 입력이나 이미 있는 파일과 겹치지 않게 정하세요.",
+            "Give the copy and each new file a name that differs from the input and from every \
+             existing file.",
+        )
+    });
+    if facts.caller == Caller::Mcp {
+        text.push((
+            "모든 경로는 작업 폴더 안이어야 합니다.",
+            "Every path has to be in the workspace.",
+        ));
+    }
+    if facts.protected && !json {
+        text.push((
+            "입력과 달리 변환한 새 파일은 암호 없는 평문이니 보관 위치에 주의하세요.",
+            "Unlike the input, the converted files are plaintext.",
+        ));
+    }
+    match facts.operation {
+        RepairOperation::Rerun | RepairOperation::Validate => text.push((
+            "그다음 새 파일로 작업하세요. 빈 행을 지우고 그 아래 행 번호를 당기므로 셀 주소를 다시 \
+             읽고, 양식 바인딩은 discovery와 계획 검토를 새로 하세요.",
+            "Then work on the new file, and read cell addresses again: row numbers change.",
+        )),
+        RepairOperation::SplitCell => text.push((
+            "바로 .hwpx로 바꾸면 빈 행과 함께 나눌 병합도 줄어들어 병합을 먼저 고칩니다. 그다음 새 \
+             파일에서 셀 주소를 다시 읽고 아직 필요한 편집만 실행하세요. 병합을 고치면서 이미 나눈 \
+             셀이 있으면 그 셀 나누기는 빼세요.",
+            "Writing .hwpx directly would shorten the merge to split along with the empty row. Then \
+             read cell addresses again on the new file and run only the edits still needed: leave \
+             out a split that fixing the merge already made.",
+        )),
+        // Page mode reads the saved line layout, which `convert` does not write.
+        RepairOperation::SplitPages => text.push((
+            "쪽 단위 분할에는 저장된 줄 배치가 필요하므로, 새 파일을 한글에서 열어 저장하세요. 그다음 \
+             쪽 범위를 다시 확인하고 새 파일을 분할하세요.",
+            "Splitting by page needs a saved line layout: open the new file in Hancom and save it. \
+             Then check the page ranges again and split the new file.",
+        )),
+        RepairOperation::SplitRange { source_sha256 } => {
+            text.push((
+                "그다음 새 파일에서 범위의 시작과 끝 앵커를 다시 고르세요.",
+                "Then select the range anchors again on the new file.",
+            ));
+            if source_sha256 {
+                text.push(match facts.caller {
+                    Caller::Cli => (
+                        "`--source-sha256`도 새 파일의 해시로 바꾸세요.",
+                        "Change `--source-sha256` to the hash of the new file too.",
+                    ),
+                    Caller::Mcp => (
+                        "`source_sha256`도 새 파일의 해시로 바꾸세요.",
+                        "Change `source_sha256` to the hash of the new file too.",
+                    ),
+                });
+            }
+        }
+        RepairOperation::TemplateReference => text.push((
+            "그다음 템플릿의 참조 경로를 새 파일로 바꾸세요.",
+            "Then point the template at the new file.",
+        )),
+        RepairOperation::Create
+        | RepairOperation::CreatesGap
+        | RepairOperation::ValidateUnconvertible { .. } => {}
+    }
+    Repair(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #904: the text of every combination, in both languages, describes the repair and holds
+    /// nothing to copy: no invocation, tool call, placeholder, invented file name or edit option.
+    #[test]
+    fn no_repair_text_holds_anything_to_copy() {
+        for facts in every_combination() {
+            for language in [Language::Korean, Language::English] {
+                let text = covered_row_repair(&facts).render(language);
+                for printed in [
+                    "ahwp",
+                    "<",
+                    ">",
+                    "{",
+                    "}",
+                    "repaired",
+                    " -o",
+                    "--split-cell",
+                    "split_cell",
+                    "--ops",
+                    "hwp_edit",
+                ] {
+                    assert!(!text.contains(printed), "{printed}: {facts:?}: {text}");
+                }
+                assert!(!text.contains("  "), "{facts:?}: {text}");
+                let route = !matches!(
+                    facts.operation,
+                    RepairOperation::CreatesGap | RepairOperation::ValidateUnconvertible { .. }
+                );
+                let copies = text.contains("새 일반 파일") || text.contains("new regular file");
+                assert_eq!(
+                    copies,
+                    route && facts.input == RepairInput::Document,
+                    "{facts:?}: {text}"
+                );
+            }
+        }
+    }
+
+    fn every_combination() -> Vec<RepairFacts> {
+        let mut all = Vec::new();
+        for input in [
+            RepairInput::Document,
+            RepairInput::JsonIr,
+            RepairInput::Source,
+        ] {
+            for operation in [
+                RepairOperation::Rerun,
+                RepairOperation::SplitCell,
+                RepairOperation::SplitPages,
+                RepairOperation::SplitRange {
+                    source_sha256: false,
+                },
+                RepairOperation::SplitRange {
+                    source_sha256: true,
+                },
+                RepairOperation::Create,
+                RepairOperation::Validate,
+                RepairOperation::TemplateReference,
+                RepairOperation::CreatesGap,
+                RepairOperation::ValidateUnconvertible {
+                    captured_xml: false,
+                },
+                RepairOperation::ValidateUnconvertible { captured_xml: true },
+            ] {
+                for protected in [false, true] {
+                    for formula in [false, true] {
+                        for caller in [Caller::Cli, Caller::Mcp] {
+                            all.push(RepairFacts {
+                                input,
+                                protected,
+                                formula,
+                                operation,
+                                caller,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        all
+    }
+}
