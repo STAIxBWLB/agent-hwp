@@ -85,13 +85,7 @@ fn the_diagram_example_keeps_every_child_in_order() {
         .join("../../examples/document-spec-v2/shape-diagrams.json");
     let spec: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert!(schema_accepts("document-spec-v2.schema.json", &spec));
-    let report = report(compose(&dir, &spec, "out.hwpx", false));
-    assert!(
-        warnings(&report)
-            .iter()
-            .all(|w| !w.contains("shape_text_fit:")),
-        "{report}"
-    );
+    report(compose(&dir, &spec, "out.hwpx", false));
     let groups = drawings(&dir.join("out.hwpx"));
     let visuals = spec["visuals"].as_array().unwrap();
     assert_eq!(groups.len(), visuals.len());
@@ -1360,6 +1354,76 @@ fn paragraph_margins_narrow_a_label() {
     );
     assert_eq!(margins, narrow);
     assert!(narrow > wide, "{narrow} {wide}");
+}
+
+/// Hangul breaks the lines of a very narrow box as if it were wider, so its text can leave the box
+/// at the side while its lines still fit in height.
+#[test]
+fn a_label_wider_than_its_box_is_reported() {
+    let dir = workspace("narrow");
+    let text = |text: &str| {
+        json!([{"type": "paragraph", "style": "Small",
+            "runs": [{"type": "text", "text": text}]}])
+    };
+    // 10 pt letters in boxes of 3 mm, 1 mm and 60 mm, all high enough for the lines Hangul writes.
+    let cases = [
+        ("A", 3.0),
+        ("AA", 3.0),
+        ("AAAA", 3.0),
+        ("A", 1.0),
+        ("AA", 60.0),
+    ];
+    let spec = boxed_labels(&dir, cases.map(|(t, width)| (text(t), width, 8000)));
+    for target in ["out.hwpx", "out.hwp"] {
+        assert_eq!(
+            reported(&dir, &spec, target),
+            [false, true, true, true, false],
+            "{target}"
+        );
+    }
+}
+
+/// The labels of the example fit their shapes, measured in the fixture face, which has only `A`.
+#[test]
+fn the_diagram_example_leaves_room_for_its_labels() {
+    let dir = workspace("diagram-fit");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/document-spec-v2/shape-diagrams.json");
+    let mut spec: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    in_fixture_font(&dir, json!([]));
+    for style in spec["document"]["styles"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        style["font_family"] = json!(FAMILY);
+    }
+    use_fixture_letters(&mut spec);
+    let warnings = compile(&dir, spec, "out.hwpx").report.warnings;
+    assert!(
+        warnings.iter().all(|w| !w.contains("shape_text_fit")),
+        "{warnings:?}"
+    );
+}
+
+/// Turns every letter of the text in `value` into `A`.
+fn use_fixture_letters(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "text"
+                    && let Some(text) = value.as_str()
+                {
+                    let letter = |c: char| if c.is_whitespace() { c } else { 'A' };
+                    *value = json!(text.chars().map(letter).collect::<String>());
+                } else {
+                    use_fixture_letters(value);
+                }
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(use_fixture_letters),
+        _ => {}
+    }
 }
 
 /// The picture shows a larger second run whole, where the same run alone is drawn.
