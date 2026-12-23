@@ -369,6 +369,7 @@ fn hwpx_container_children_render_at_container_origin() {
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
     doc.sections[0].paragraphs[0]
         .controls
@@ -395,6 +396,8 @@ fn hwpx_container_children_render_at_container_origin() {
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -464,6 +467,8 @@ fn hwpx_container_skipped_objects_raise_typed_loss() {
                 anchored: false,
                 skipped_objects: 2,
                 text_boxes: Vec::new(),
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -523,6 +528,8 @@ fn hwpx_container_child_text_layout_in_owning_boxes() {
                 skipped_objects: 0,
                 // The first list belongs to box (0, 0), the second to box (0, 4000).
                 text_boxes: vec![Some([0, 0, 4000, 2000]), Some([0, 4000, 4000, 2000])],
+                authored: false,
+                description: None,
             }),
         }));
 
@@ -1467,6 +1474,7 @@ fn 글상자_내부_개요_번호_마커_렌더() {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,
@@ -1516,6 +1524,7 @@ fn nested_non_anchored_shape_is_placed_at_parent_origin_plus_its_own_offset() {
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     };
 
     // Inner shape (the A3-page-1 `id="25"` construct): stored at a small, deliberately
@@ -3445,6 +3454,7 @@ fn generic_shape_caption_is_rendered() {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,

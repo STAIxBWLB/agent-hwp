@@ -7421,6 +7421,70 @@ pub(super) fn verify_loaded_output(
     verify_loaded_output_projected(output, doc, Some(expected), true, None)
 }
 
+/// The group a builder described completely and the HWPX writer therefore writes from the model.
+fn authored_group(control: &hwp_model::Control) -> Option<&hwp_model::GenericControl> {
+    match control {
+        hwp_model::Control::Generic(generic) => Some(generic).filter(|generic| {
+            generic.hwpx_raw_xml.is_none()
+                && generic.container_box.as_ref().is_some_and(|c| c.authored)
+        }),
+        _ => None,
+    }
+}
+
+fn has_authored_group(document: &hwp_model::Document) -> bool {
+    fn any(paragraphs: &[hwp_model::Paragraph]) -> bool {
+        paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
+            authored_group(control).is_some()
+                || match control {
+                    hwp_model::Control::Table(table) => {
+                        table.cells.iter().any(|cell| any(&cell.paragraphs))
+                    }
+                    hwp_model::Control::Generic(generic) => generic
+                        .paragraph_lists
+                        .iter()
+                        .any(|list| any(&list.paragraphs)),
+                    _ => false,
+                }
+        })
+    }
+    document.sections.iter().any(|s| any(&s.paragraphs))
+}
+
+/// A group read from HWPX keeps its XML and is never `authored` (#879). Where the written document
+/// holds an authored group in the same place, those two differences are how the group is stored;
+/// its box, children, text and description stay compared. Groups that came from a file are left
+/// alone, so their XML is still checked.
+fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_model::Paragraph]) {
+    use hwp_model::Control::{Generic, Table};
+    for (expected, actual) in expected.iter().zip(actual) {
+        for (expected, actual) in expected.controls.iter().zip(&mut actual.controls) {
+            let authored = authored_group(expected).is_some();
+            match (expected, actual) {
+                (Table(expected), Table(actual)) => {
+                    for (expected, actual) in expected.cells.iter().zip(&mut actual.cells) {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                (Generic(expected), Generic(actual)) => {
+                    if authored && let Some(group) = &mut actual.container_box {
+                        group.authored = true;
+                        actual.hwpx_raw_xml = None;
+                    }
+                    let lists = expected
+                        .paragraph_lists
+                        .iter()
+                        .zip(&mut actual.paragraph_lists);
+                    for (expected, actual) in lists {
+                        match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn verify_loaded_output_projected(
     output: &Path,
     doc: &hwp_model::Document,
@@ -7446,6 +7510,13 @@ fn verify_loaded_output_projected(
         {
             verify_composed_hwp_numbering(expected, doc)?;
         }
+        let mut written = std::borrow::Cow::Borrowed(doc);
+        if matches!(target, Some(SemanticTarget::Hwpx)) && has_authored_group(expected) {
+            for (expected, actual) in expected.sections.iter().zip(&mut written.to_mut().sections) {
+                match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
+            }
+        }
+        let doc = written.as_ref();
         let projected = reported.filter(|_| matches!(target, Some(SemanticTarget::Hwpx)));
         let (expected_signature, actual_signature) = match projected {
             Some(reported) => (

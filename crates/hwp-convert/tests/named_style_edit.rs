@@ -1346,6 +1346,8 @@ fn update_refuses_captured_container_and_unsupported_xml_users_before_mutation()
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: vec![None],
+                authored: false,
+                description: None,
             });
         }
         let mut ancestor = para("PRIVATE_CAPTURED_ANCESTOR", 1, 0, &[(0, 0)]);

@@ -368,6 +368,7 @@ fn parse_paragraph(
                                     kind,
                                     round_ratio,
                                     text_wrap_code(attr(e, "textWrap").as_deref()),
+                                    false,
                                     &mut generic,
                                     warnings,
                                 )?;
@@ -1772,6 +1773,7 @@ fn collect_container(
     let mut own = (0i32, 0i32);
     let mut sz = (0i32, 0i32);
     let mut anchored = false;
+    let mut description = None;
     // Nested containers without pos, observed in genuine files, still inherit accumulated parent
     // offsets.
     let mut child_off = base;
@@ -1796,6 +1798,10 @@ fn collect_container(
                     }
                     b"caption" if !is_empty => {
                         generic.caption = Some(parse_caption(reader, &e, warnings)?);
+                    }
+                    b"shapeComment" if !is_empty && depth == 0 => {
+                        let value = read_element_text(reader, b"shapeComment")?;
+                        description = (!value.is_empty()).then_some(value);
                     }
                     b"subList" if !is_empty => {
                         generic
@@ -1834,6 +1840,7 @@ fn collect_container(
                             kind,
                             round_ratio,
                             text_wrap_code(attr(&e, "textWrap").as_deref()),
+                            true,
                             generic,
                             warnings,
                         )?;
@@ -1889,6 +1896,8 @@ fn collect_container(
             anchored,
             skipped_objects: *skipped,
             text_boxes: std::mem::take(text_boxes),
+            authored: false,
+            description,
         });
     }
     Ok(())
@@ -1908,7 +1917,8 @@ fn shape_kind(name: &[u8]) -> Option<ShapeKind> {
 }
 
 /// Parses a shape's hp:pos offsets, hp:sz size, hp:lineShape border, hp:fillBrush/hp:winBrush fill,
-/// hp:pt* points, and subList text into gso_shapes.
+/// hp:pt* points, and subList text into gso_shapes. `in_group` marks a child of `hp:container`,
+/// whose box comes from its rendering matrices.
 #[allow(clippy::too_many_arguments)]
 fn collect_shape(
     reader: &mut XmlReader<'_>,
@@ -1916,6 +1926,7 @@ fn collect_shape(
     kind: ShapeKind,
     round_ratio: u8,
     text_wrap: Option<hwp_model::TextWrap>,
+    in_group: bool,
     generic: &mut GenericControl,
     warnings: &mut Vec<String>,
 ) -> Result<()> {
@@ -1936,12 +1947,39 @@ fn collect_shape(
     let mut out_margins: Option<[u16; 4]> = None;
     let mut image_fill_dropped = false;
     let mut text_margins: Option<[u16; 4]> = None;
+    let mut text_vert_align: Option<u8> = None;
+    // A group child has no `hp:pos` and no `hp:sz` in Hangul-saved files (#879): `hp:orgSz` holds
+    // its unscaled size and `hp:renderingInfo` maps that into the group. `pos`/`sz` win when present.
+    let (mut has_pos, mut has_sz) = (false, false);
+    let mut org = (0i32, 0i32);
+    let mut translate = (0f64, 0f64);
+    let mut last_pair = [[1f64, 0., 0., 0., 1., 0.]; 2];
     let mut read_attrs = |e: &BytesStart<'_>| match e.local_name().as_ref().as_bytes() {
         b"textMargin" => {
             let side = |k| attr_i32(e, k).unwrap_or(0).clamp(0, i32::from(u16::MAX)) as u16;
             text_margins = Some([side("left"), side("right"), side("top"), side("bottom")]);
         }
+        b"orgSz" => {
+            org.0 = attr_i32(e, "width").unwrap_or(0);
+            org.1 = attr_i32(e, "height").unwrap_or(0);
+        }
+        name @ (b"transMatrix" | b"scaMatrix" | b"rotMatrix") if in_group => {
+            let mut m = [1f64, 0., 0., 0., 1., 0.];
+            for (slot, key) in m.iter_mut().zip(["e1", "e2", "e3", "e4", "e5", "e6"]) {
+                if let Some(v) = attr(e, key).and_then(|v| v.parse::<f64>().ok())
+                    && v.is_finite()
+                {
+                    *slot = v;
+                }
+            }
+            match name {
+                b"transMatrix" => translate = (m[2], m[5]),
+                b"scaMatrix" => last_pair[0] = m,
+                _ => last_pair[1] = m,
+            }
+        }
         b"pos" => {
+            has_pos = true;
             x = attr_offset_i32(e, "horzOffset").unwrap_or(x);
             y = attr_offset_i32(e, "vertOffset").unwrap_or(y);
             if attr(e, "treatAsChar").as_deref() == Some("1") {
@@ -1970,6 +2008,7 @@ fn collect_shape(
             out_margins = Some([side("left"), side("right"), side("top"), side("bottom")]);
         }
         b"sz" => {
+            has_sz = true;
             w = attr_i32(e, "width").unwrap_or(w);
             h = attr_i32(e, "height").unwrap_or(h);
         }
@@ -2009,6 +2048,11 @@ fn collect_shape(
         // Arc carries geometry in center/ax1/ax2 points relative to the bounding box and in encounter
         // order, inverse to the writer. The renderer uses the center plus two conjugate axes to draw the
         // arc.
+        b"startPt" | b"endPt" if matches!(kind, ShapeKind::Line) => {
+            if let (Some(px), Some(py)) = (attr_i32(e, "x"), attr_i32(e, "y")) {
+                points.push((px, py));
+            }
+        }
         b"center" | b"ax1" | b"ax2" if matches!(kind, ShapeKind::Arc) => {
             if let (Some(px), Some(py)) = (attr_i32(e, "x"), attr_i32(e, "y")) {
                 points.push((px, py));
@@ -2026,6 +2070,12 @@ fn collect_shape(
                 if n == b"caption" {
                     generic.caption = Some(parse_caption(reader, &e, warnings)?);
                 } else if n == b"subList" {
+                    text_vert_align = match attr(&e, "vertAlign").as_deref() {
+                        Some("TOP") => Some(0),
+                        Some("CENTER") => Some(1),
+                        Some("BOTTOM") => Some(2),
+                        _ => None,
+                    };
                     let mut list = ParagraphList {
                         header_data: Vec::new(),
                         paragraphs: Vec::new(),
@@ -2071,6 +2121,34 @@ fn collect_shape(
         }
     }
 
+    if in_group {
+        // The translation times the last scale/rotation pair, the rule the HWP5 reader applies to
+        // the same matrices. In every genuine group measured for #879 the children placed this way
+        // span exactly the group's own `hp:sz`.
+        let [s, r] = last_pair;
+        let turned = [r[1], r[3], s[1], s[3]].iter().any(|v| v.abs() > 1e-6)
+            || [r[0], r[4], s[0], s[4]].iter().any(|v| *v <= 0.0);
+        let (sx, sy) = if turned {
+            // ponytail: a rotated or mirrored child is placed upright and unscaled; the model has
+            // no rotation, and no genuine group in the corpus holds one.
+            warnings.push("group child rotation is not applied".to_string());
+            (1.0, 1.0)
+        } else {
+            (s[0] * r[0], s[4] * r[4])
+        };
+        if !has_pos {
+            x = (translate.0 + s[2]).round() as i32;
+            y = (translate.1 + s[5]).round() as i32;
+        }
+        if !has_sz {
+            w = (f64::from(org.0) * sx).round() as i32;
+            h = (f64::from(org.1) * sy).round() as i32;
+            for p in &mut points {
+                p.0 = (f64::from(p.0) * sx).round() as i32;
+                p.1 = (f64::from(p.1) * sy).round() as i32;
+            }
+        }
+    }
     // Horizontal/vertical lines may have a zero extent on one axis; accept either w or h.
     if w != 0 || h != 0 || !points.is_empty() {
         generic.gso_shapes.push(ShapeGeom {
@@ -2099,6 +2177,7 @@ fn collect_shape(
             }),
             image_fill_dropped,
             text_margins,
+            text_vert_align,
         });
     }
     Ok(())

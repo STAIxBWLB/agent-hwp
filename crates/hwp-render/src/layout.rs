@@ -4857,6 +4857,28 @@ fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
     (left, width)
 }
 
+/// Moves a drawing object's text, `items` laid out from the top of the `(top, height)` box down to
+/// `text_bottom`, to the vertical alignment the object states (`hp:subList@vertAlign`, #879).
+/// Text taller than the box stays at the top.
+// ponytail: the top and bottom text margins are ignored, as in `text_box_inset`. With equal
+// ones centered text lands where it should; bottom text sits one margin low.
+fn align_shape_text(
+    items: &mut [Item],
+    vert_align: Option<u8>,
+    (top, height): (f32, f32),
+    text_bottom: f32,
+) {
+    let spare = (top + height - text_bottom).max(0.0);
+    let dy = match vert_align {
+        Some(1) => spare * 0.5,
+        Some(2) => spare,
+        _ => return,
+    };
+    for item in items {
+        translate_item_in_place(item, 0.0, dy);
+    }
+}
+
 /// The text margins of an HWP5 text-box LIST_HEADER: left/right/top/bottom u16 at @8..@16, as
 /// Hancom saved them for `textbox.hwpx` (Tb: 1417/567/283/283) and as
 /// `lineseg::saved_generic_list_width` reads them.
@@ -6097,17 +6119,26 @@ fn layout_para_objects<'s>(
                         // Laid out per list, but numbered across all of them, as for the
                         // text box above.
                         let mut first = 0;
+                        let owners = g.text_owners();
                         for (i, list) in g.paragraph_lists.iter().enumerate() {
                             // The owning box is relative to the container origin; translate it to page coordinates.
                             // None means the container itself owns the text, so use the container box.
-                            let (tx, ty, tw) = match cb.text_boxes.get(i).copied().flatten() {
-                                Some([sx, sy, sw, _]) => (
+                            let (tx, ty, tw, th) = match cb.text_boxes.get(i).copied().flatten() {
+                                Some([sx, sy, sw, sh]) => (
                                     (origin.0 + sx) as f32 / 100.0,
                                     (origin.1 + sy) as f32 / 100.0,
                                     (sw as f32 / 100.0).max(8.0),
+                                    sh as f32 / 100.0,
                                 ),
-                                None => (bx, by, bw),
+                                None => (bx, by, bw, bh),
                             };
+                            // A child's text keeps its own margins and alignment, as a single
+                            // text box's does (rule B19): the line boxes Hangul saves for the
+                            // children are width - L - R wide.
+                            let owner = owners[i].map(|child| &g.gso_shapes[child]);
+                            let (tdx, tw) =
+                                text_box_inset(owner.and_then(|child| child.text_margins), tw);
+                            let start = page.items.len();
                             let mut box_list_state = crate::list::ListState::default();
                             let inner = layout_box_para_iter(
                                 doc,
@@ -6116,7 +6147,7 @@ fn layout_para_objects<'s>(
                                 list.paragraphs
                                     .iter()
                                     .map(|para| (para, BoxParaSelection::All)),
-                                tx,
+                                tx + tdx,
                                 ty,
                                 tw,
                                 warnings,
@@ -6131,6 +6162,12 @@ fn layout_para_objects<'s>(
                                 None,
                                 notes,
                                 None,
+                            );
+                            align_shape_text(
+                                &mut page.items[start..],
+                                owner.and_then(|child| child.text_vert_align),
+                                (ty, th),
+                                inner,
                             );
                             first += list.paragraphs.len();
                             flow_end = flow_end.max(inner);
@@ -6201,6 +6238,7 @@ fn layout_para_objects<'s>(
                     let (tdx, tw) = text_box_inset(source.text_margins, bw);
                     let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                     let mut box_list_state = crate::list::ListState::default();
+                    let start = page.items.len();
                     let inner = layout_box_para_iter(
                         doc,
                         store,
@@ -6225,6 +6263,12 @@ fn layout_para_objects<'s>(
                         None,
                         notes,
                         anchor.map(|a| a.nested()).as_ref(),
+                    );
+                    align_shape_text(
+                        &mut page.items[start..],
+                        source.text_vert_align,
+                        (by, bh),
+                        inner,
                     );
                     flow_end = flow_end.max(inner);
                 }
@@ -12580,6 +12624,7 @@ mod certification_budget_tests {
             description: None,
             image_fill_dropped: false,
             text_margins: None,
+            text_vert_align: None,
         }
     }
 

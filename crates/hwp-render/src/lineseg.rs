@@ -1108,9 +1108,20 @@ fn fill_nested(
                     .gso_shapes
                     .first()
                     .map_or(body_width, |s| (s.w - 566).max(1));
-                for list in &mut g.paragraph_lists {
+                // A shape that states its text margins gives its own text the width between them;
+                // the children of a group differ in size (#879).
+                let own_widths: Vec<_> = g
+                    .text_owners()
+                    .into_iter()
+                    .map(|owner| {
+                        let shape = &g.gso_shapes[owner?];
+                        let [left, right, ..] = shape.text_margins?;
+                        Some((shape.w - i32::from(left) - i32::from(right)).max(1))
+                    })
+                    .collect();
+                for (list, own_width) in g.paragraph_lists.iter_mut().zip(own_widths) {
                     let width = if g.raw_children.is_empty() {
-                        fallback_width
+                        own_width.unwrap_or(fallback_width)
                     } else {
                         saved_generic_list_width(g.ctrl_id, &list.header_data, body_width)
                             .unwrap_or(fallback_width)

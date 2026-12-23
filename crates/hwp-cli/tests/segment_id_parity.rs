@@ -337,6 +337,7 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
         description: None,
         image_fill_dropped: false,
         text_margins: None,
+        text_vert_align: None,
     });
     let mut container = generic(*b"cont");
     container.container_box = Some(hwp_model::ContainerBox {
@@ -347,6 +348,8 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
         anchored: false,
         skipped_objects: 0,
         text_boxes: Vec::new(),
+        authored: false,
+        description: None,
     });
     let mut equation = generic(*b"eqed");
     equation.equation = Some(Box::new(hwp_model::Equation {

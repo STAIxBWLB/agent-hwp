@@ -119,6 +119,7 @@ fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32) {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: margins,
+                text_vert_align: None,
             }],
             equation: None,
             column_def: None,

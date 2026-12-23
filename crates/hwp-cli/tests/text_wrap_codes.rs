@@ -204,6 +204,7 @@ fn document(site: Site, wrap: Option<TextWrap>) -> Document {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: Some([283; 4]),
+                text_vert_align: None,
             });
             push_control(para, 11, *b"gso ", Control::Generic(g));
         }

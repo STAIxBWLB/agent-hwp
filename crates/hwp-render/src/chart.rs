@@ -49,7 +49,7 @@ impl<'a> ChartFonts<'a> {
             store: None,
         }
     }
-    fn store(&mut self, doc: &Document) -> Result<&mut FontStore, String> {
+    pub(crate) fn store(&mut self, doc: &Document) -> Result<&mut FontStore, String> {
         if self.store.is_none() {
             if let Some(files) = self.files {
                 let mut fonts = FontStore::new_isolated();
@@ -84,6 +84,29 @@ impl<'a> ChartFonts<'a> {
             }
         }
         Ok(self.store.as_mut().expect("initialized above"))
+    }
+
+    /// How each family used so far was resolved; an error when one has no font at all.
+    pub(crate) fn resolution_warnings(&mut self, doc: &Document) -> Result<Vec<String>, String> {
+        let isolated = self.files.is_some();
+        self.store(doc)?
+            .resolutions
+            .iter()
+            .map(|resolution| match resolution.outcome {
+                crate::fonts::FontResolutionOutcome::Matched => Ok(format!(
+                    "chart_font_resolved: {}",
+                    resolution.resolved.as_deref().unwrap_or_default()
+                )),
+                crate::fonts::FontResolutionOutcome::Missing => {
+                    Err(missing_chart_font(&resolution.requested, isolated))
+                }
+                _ => Ok(format!(
+                    "chart_font_substituted: {} -> {}",
+                    resolution.requested,
+                    resolution.resolved.as_deref().unwrap_or_default()
+                )),
+            })
+            .collect()
     }
 }
 
@@ -121,23 +144,7 @@ pub fn render_chart_png(
     {
         warnings.push("chart_font_missing_glyph".into());
     }
-    let isolated = scope.files.is_some();
-    for resolution in &scope.store(doc)?.resolutions {
-        match resolution.outcome {
-            crate::fonts::FontResolutionOutcome::Matched => warnings.push(format!(
-                "chart_font_resolved: {}",
-                resolution.resolved.as_deref().unwrap_or_default()
-            )),
-            crate::fonts::FontResolutionOutcome::Missing => {
-                return Err(missing_chart_font(&resolution.requested, isolated));
-            }
-            _ => warnings.push(format!(
-                "chart_font_substituted: {} -> {}",
-                resolution.requested,
-                resolution.resolved.as_deref().unwrap_or_default()
-            )),
-        }
-    }
+    warnings.extend(scope.resolution_warnings(doc)?);
     let list = crate::display::DisplayList { pages: vec![page] };
     let rendered = crate::png::render_png(&list, 96.).map_err(|e| e.to_string())?;
     let bytes = rendered[0].encode_png().map_err(|e| e.to_string())?;

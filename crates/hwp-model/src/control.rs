@@ -957,6 +957,11 @@ pub struct ShapeGeom {
     /// when the shape has no drawText or the source did not carry the element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_margins: Option<[u16; 4]>,
+    /// Vertical alignment of the shape's own text (`hp:drawText/hp:subList@vertAlign`): 0 top,
+    /// 1 center, 2 bottom, the codes `Cell::vert_align` uses. `None` when the shape has no
+    /// drawText or the source did not state one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_vert_align: Option<u8>,
 }
 
 /// hwpx hp:container 자체 상자(HWPUNIT, PAPER 기준 pos/sz + treatAsChar).
@@ -980,6 +985,40 @@ pub struct ContainerBox {
     /// 비어 있으면 비컨테이너 경로·텍스트 없는 컨테이너이며 평탄 조판으로 폴한다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_boxes: Vec<Option<[i32; 4]>>,
+    /// Set only by a builder whose `gso_shapes` describe every child completely, so the HWPX
+    /// writer may write the group from them (#879). A container read from a file never sets it:
+    /// its children can carry nested groups, rotation and scale the model does not hold, and it
+    /// is rewritten from `hwpx_raw_xml` or not at all.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub authored: bool,
+    /// The description of the group itself (`hp:shapeComment` of the `hp:container`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl GenericControl {
+    /// For each paragraph list of a drawing object, the index in `gso_shapes` of the shape that
+    /// owns it. A single shape owns all its text. In a group, lists and children are in the same
+    /// order, with `None` for text the group itself owns or whose child was not read.
+    pub fn text_owners(&self) -> Vec<Option<usize>> {
+        let Some(group) = &self.container_box else {
+            let owner = (self.gso_shapes.len() == 1).then_some(0);
+            return vec![owner; self.paragraph_lists.len()];
+        };
+        let boxes = &group.text_boxes;
+        let mut next = 0;
+        (0..self.paragraph_lists.len())
+            .map(|list| {
+                let owner = boxes.get(list).copied().flatten()?;
+                let found = self.gso_shapes[next..]
+                    .iter()
+                    .position(|s| s.text_margins.is_some() && [s.x, s.y, s.w, s.h] == owner)?
+                    + next;
+                next = found + 1;
+                Some(found)
+            })
+            .collect()
+    }
 }
 
 fn is_zero_u8(v: &u8) -> bool {

@@ -442,6 +442,7 @@ fn text_box_notes_are_drawn(native_hwp: bool) {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: None,
+                text_vert_align: None,
             }]
         },
         equation: None,
