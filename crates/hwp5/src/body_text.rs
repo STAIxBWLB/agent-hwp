@@ -650,7 +650,13 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
     let mut current_caption: Option<Caption> = None;
     // Distinguish caption and cell LIST_HEADER records using pyhwp's measured
     // ordering: a header before TABLE is a caption; later headers are cells.
-    // A header after the declared cell count is also treated as a caption.
+    // A header after the declared cell count is also treated as a caption, if the object-common
+    // attribute says the table has one (bit 29). Without that bit it is a cell the row counts
+    // leave out, such as one that starts past the last row (#913).
+    let captioned = table
+        .common_data
+        .get(..4)
+        .is_some_and(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) & 0x2000_0000 != 0);
     let mut seen_table_record = false;
     let mut declared_cells: Option<usize> = None;
 
@@ -674,7 +680,9 @@ fn parse_table(common_data: Vec<u8>, children: &[RecordNode], warnings: &mut Vec
             }
             tag::LIST_HEADER => {
                 let filled = declared_cells.is_some_and(|d| {
-                    d > 0 && table.cells.len() + usize::from(current_cell.is_some()) >= d
+                    captioned
+                        && d > 0
+                        && table.cells.len() + usize::from(current_cell.is_some()) >= d
                 });
                 let is_caption = (!seen_table_record || filled)
                     && table.caption.is_none()

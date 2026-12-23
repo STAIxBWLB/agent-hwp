@@ -64,6 +64,9 @@ fn validate_json_with(path: &Path, covered_rows: bool) -> Value {
                     // #830: captioned HWP5 objects need both the common-header caption bit and
                     // the last caption paragraph flag for Hancom to open them.
                     errors.extend(hwp5::structure_check::caption_flag_errors(&r.document));
+                    // #913: Hancom refuses a cell whose row span ends past the last row, and
+                    // drops a cell that starts past it.
+                    errors.extend(hwp5::structure_check::cell_row_errors(&r.document));
                 }
                 Err(e) => errors.push(format!("파싱 실패: {e}")),
             }
@@ -194,10 +197,27 @@ fn validate_hwpx(
             warnings.extend(r.warnings);
             if covered_rows {
                 errors.extend(covered_row_errors(&r.document, path));
+                warnings.extend(long_row_span_warnings(&r.document));
             }
         }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
     }
+}
+
+/// #913: Hancom opens an HWPX table with a cell whose `rowSpan` reaches past `rowCnt`, and refuses
+/// the `.hwp` of the same table, so this is a warning here and an error for `.hwp`. The `.hwp`
+/// writer cuts the span. A cell that starts past the last row is not named here.
+fn long_row_span_warnings(doc: &hwp_model::Document) -> Vec<String> {
+    hwp5::structure_check::cells_outside_rows(doc)
+        .iter()
+        .filter(|cell| !cell.is_stray())
+        .map(|cell| {
+            format!(
+                "{} (한글은 이 .hwpx 파일을 엽니다. ahwp는 .hwp로 저장할 때 병합을 마지막 행까지로 줄입니다)",
+                cell.korean()
+            )
+        })
+        .collect()
 }
 
 /// #877: Hancom refuses an HWPX table whose `rowCnt` is larger than the number of rows in which a

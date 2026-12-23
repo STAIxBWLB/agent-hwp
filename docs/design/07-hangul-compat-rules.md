@@ -1156,6 +1156,25 @@ their 64 MiB input limit before the check. A byte copy is not a document writer:
 `hwp_put_file` stores a damaged upload so `hwp_validate` and `hwp_convert` can reach it.
 Unverified: Windows Hancom, and columns in which no cell starts.
 
+Cells that do not fit the rows of their table (#913). Hancom Office on macOS (12.30.0) on synthetic
+two-row tables:
+
+| Table | `.hwpx` | `.hwp` written from it |
+|---|---|---|
+| A cell in the last row has `rowSpan="3"` | opens, drawn as if the span ended at the last row; a save keeps the value | refused |
+| Rows but no cells | refused | opens without the table; a save drops it |
+| Second-row cells start past the last row | not checked | opens with the first row only; a save drops those cells |
+
+Rule: the HWP5 writer ends a row span at the last row of the table and warns. It repairs the records
+it is about to write, so tables kept from a source `.hwp` or as raw records are covered; an unchanged
+`.hwp` that is copied to `.hwp` stays byte-identical. The HWPX writer keeps the value. `validate`
+reports the span as an error in `.hwp` and as a warning in `.hwpx`. It reports a cell that starts past
+the last row of a `.hwp` table as lost, not as a file Hancom refuses. The reader took such a cell for
+a caption. It now does so only when the table's common attribute has the caption bit (bit 29). A
+table without cells, or with a cell outside `rowCnt`, keeps the advice to rebuild it at the source:
+the `.hwp` route loses the table or the cells. A table inside `hp:container` keeps its advice too,
+because converting to `.hwp` drops that table. Not checked: column spans past the last column.
+
 ## HWP5 column definitions without a native payload (#876)
 
 A column definition read from HWPX (`hp:colPr`) or built by the IR carries no native COLDEF
