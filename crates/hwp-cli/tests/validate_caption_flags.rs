@@ -296,6 +296,11 @@ fn assert_equation_advice(report: &str) {
         report.contains("다시 빌드하세요") && report.contains(ROUTE_LOSS),
         "{report}"
     );
+    // The drawing-object advice says the object is always lost, which is wrong for an equation.
+    assert!(
+        report.contains("배치에 따라 수식이 사라지고") && !report.contains("개체가 사라지고"),
+        "{report}"
+    );
 }
 
 /// The writer cannot synthesize a captioned drawing object, so this checks the IR the reader
