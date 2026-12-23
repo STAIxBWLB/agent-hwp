@@ -297,15 +297,19 @@ pub fn execute_values(
         );
     }
 
-    // #877: once, before any value is resolved. The placeholder patch always writes an HWPX
-    // package, whatever the output name (an extensionless `-o review` included).
-    crate::commands::output::refuse_covered_row_path(
-        input,
-        input,
-        true,
-        crate::commands::covered_row_repair::RepairOperation::Rerun,
-    )?;
-    hwp_model::slot_lookup(values).map_err(|e| anyhow::anyhow!("fill 실패: {e}"))?;
+    // #877: a covered-row table is refused before conflicting slot names, so only a request with such
+    // names reads the input here. Any other request is checked once, on the snapshot below. The
+    // placeholder patch always writes an HWPX package, whatever the output name (an extensionless
+    // `-o review` included).
+    if let Err(error) = hwp_model::slot_lookup(values) {
+        crate::commands::output::refuse_covered_row_path(
+            input,
+            input,
+            true,
+            crate::commands::covered_row_repair::RepairOperation::Rerun,
+        )?;
+        anyhow::bail!("fill 실패: {error}");
+    }
     let mut report_warnings = Vec::new();
     // #904: the patch reads a private snapshot, and the guard checks that same snapshot, so the
     // input cannot change between the check and the bytes patched. The snapshot takes regular

@@ -43,7 +43,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
   stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
   it. An `edit` JSON IR input is checked too, except a replacement-only batch, which cannot write
-  `.hwpx` at all (#955). The refusal names the tables and describes the repair in words: `convert`
+  `.hwpx` at all (#955). The refusal names each table by its body paragraph and its number among the
+  objects there, as `validate` now does too, and describes the repair in words: `convert`
   to a new file (`new --from` for JSON IR; over MCP the matching tools), or a manual `.hwp` copy
   fixed in Hangul when a formula field makes convert refuse or the `edit` batch splits a cell. It
   says how to give a password, that a native file named `*.json` needs its real extension first, and

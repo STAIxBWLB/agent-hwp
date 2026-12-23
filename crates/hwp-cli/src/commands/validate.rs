@@ -257,6 +257,8 @@ pub(crate) struct CoveredRowTable {
     pub(crate) paragraph: usize,
     /// Content-free path from that body paragraph to a nested table; empty for a body table.
     pub(crate) path: String,
+    /// The table's place among the objects of its own paragraph, from 0, as in `path`.
+    pub(crate) object: usize,
     pub(crate) rows: u16,
     pub(crate) owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
@@ -271,8 +273,8 @@ pub(crate) struct CoveredRowTable {
 impl CoveredRowTable {
     pub(crate) fn korean(&self) -> String {
         format!(
-            "구역 {} 문단 {}{} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
-            self.section, self.paragraph, self.path, self.rows, self.owned
+            "구역 {} 문단 {}{} > 개체 {} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
+            self.section, self.paragraph, self.path, self.object, self.rows, self.owned
         )
     }
 
@@ -280,8 +282,8 @@ impl CoveredRowTable {
     /// path stays in its Korean form, as `korean` writes it.
     pub(crate) fn english(&self) -> String {
         format!(
-            "section {} paragraph {}{} table: rowCnt {} exceeds the {} rows in which a cell starts",
-            self.section, self.paragraph, self.path, self.rows, self.owned
+            "section {} paragraph {}{} > object {} table: rowCnt {} exceeds the {} rows in which a cell starts",
+            self.section, self.paragraph, self.path, self.object, self.rows, self.owned
         )
     }
 }
@@ -337,6 +339,7 @@ pub(crate) fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRow
                                 section: walk.section,
                                 paragraph: body,
                                 path: here.clone(),
+                                object: ordinal,
                                 rows: table.rows,
                                 owned,
                                 // Captured XML is copied as is: convert cannot repair it.

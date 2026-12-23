@@ -124,15 +124,6 @@ pub fn run(request: &AnonymizeRequest<'_>) -> anyhow::Result<()> {
             .flatten()
             .collect();
         crate::commands::output::reject_output_aliases(output, &inputs)?;
-        // #877: on the original, before scrub deletes mapped paragraphs (which could drop the
-        // table's host) and before anything is written.
-        // The writer keeps the input format (from the bytes), whatever the output name.
-        crate::commands::output::refuse_covered_row_path(
-            request.input,
-            request.input,
-            format == crate::format::FileFormat::Hwpx,
-            crate::commands::covered_row_repair::RepairOperation::Rerun,
-        )?;
         let scanned = RefCell::new(None);
         let written = crate::commands::output::write_validated(
             crate::commands::output::Emitted::hwpx_if(format == crate::format::FileFormat::Hwpx),
@@ -727,6 +718,16 @@ fn scrub(
     names: &[String],
 ) -> anyhow::Result<Value> {
     let original = cat::load_document(input)?;
+    // #904: on the loaded document that is scrubbed, before mapped paragraphs are deleted (which
+    // could drop the table's host). The writer keeps the input format (from the bytes), whatever
+    // the output name.
+    crate::commands::output::refuse_covered_row_document(
+        &original,
+        format == FileFormat::Hwpx,
+        input,
+        crate::commands::covered_row_repair::RepairOperation::Rerun,
+        None,
+    )?;
     let blocked = redact::name_locations(input, &original, format).map_err(|_| {
         anyhow::anyhow!(
             "문서 이력·메모·변경 추적 작성자가 있는지 끝까지 확인하지 못해 출력을 쓰지 않습니다. 한컴에서 사본을 다시 저장한 뒤 다시 실행하세요"
