@@ -8756,7 +8756,8 @@ fn layout_box_para_iter<'a>(
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
-            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32 + v_origin)
+            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
+                .saturating_add(v_origin)
                 .max(uncached_next_v);
             synthesized = compute_cell_render_linesegs(
                 store,
@@ -8920,7 +8921,7 @@ fn layout_box_para_iter<'a>(
                 if let Some(seg) = line_segs.last() {
                     let gap_pt = seg.baseline_gap as f32 / 100.0;
                     let v_pos = seg.v_pos.saturating_sub(v_origin);
-                    let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                    let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     let baseline_y = stored.max(flow_floor + gap_pt);
                     content_bottom = content_bottom
                         .max(baseline_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0));
@@ -8933,7 +8934,7 @@ fn layout_box_para_iter<'a>(
             // guard exists to remove (#222). Zero for a well-formed cache.
             let para_shift = line_segs.get(selected.start).map_or(0.0, |first| {
                 let v_pos = first.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + first.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(first.baseline_gap) as f32 / 100.0;
                 (flow_floor + first.baseline_gap as f32 / 100.0 - stored).max(0.0)
             });
             // A cached run that restarts inside the paragraph is Hancom continuing
@@ -8953,7 +8954,7 @@ fn layout_box_para_iter<'a>(
                 }
                 let gap_pt = seg.baseline_gap as f32 / 100.0;
                 let v_pos = seg.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                 if previous_v.is_some_and(|previous| seg.v_pos < previous) {
                     run_shift = run_shift.max(content_bottom + gap_pt - stored - para_shift);
                 }
