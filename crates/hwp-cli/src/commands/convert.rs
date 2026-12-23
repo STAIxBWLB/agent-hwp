@@ -725,21 +725,13 @@ fn execute_with_preloaded_document(
         None => infer_format(output)?,
     };
     if let Some(report_path) = loss_report {
-        // Combine canonicalization, resolving dot segments and symlink spellings, with
-        // output.rs identity-based alias detection. Raw Path comparison misses spellings
-        // such as sub/../in.hwpx; path comparison alone misses hard-link aliases.
-        // Reports must not overwrite the input; matching the output would let document
-        // publication silently overwrite the report. Refuse both cases.
-        let report_normalized = normalize_for_alias_compare(report_path);
-        for other in [input, output] {
-            if report_normalized == normalize_for_alias_compare(other) {
-                anyhow::bail!(
-                    "--loss-report 경로가 입력/출력과 같을 수 없습니다: {}",
-                    report_path.display()
-                );
-            }
-        }
-        crate::commands::output::reject_output_aliases(report_path, &[input, output])?;
+        // A report must not overwrite the input, and one that matches the output would be
+        // replaced by the document or replace it.
+        crate::commands::output::reject_report_aliases(
+            "--loss-report",
+            report_path,
+            &[("INPUT", input), ("-o", output)],
+        )?;
     }
     let (doc, preloaded_source_sha256, legacy_losses) = match preloaded {
         Some(preloaded) => (
@@ -837,6 +829,11 @@ fn execute_with_preloaded_document(
             preservation: legacy_losses.clone(),
         };
         if let Some(report_path) = loss_report {
+            crate::commands::output::reject_report_over_published(
+                "--loss-report",
+                report_path,
+                &[("-o", output)],
+            )?;
             write_loss_report(report_path, &report.preservation)?;
         }
         return Ok(report);
@@ -966,6 +963,11 @@ fn execute_with_preloaded_document(
         // Record before strict refusal so failed conversions leave decision evidence.
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &report.preservation)?;
+            crate::commands::output::withdraw_report_on_output(
+                "--loss-report",
+                report_path,
+                output,
+            )?;
         }
         if matches!(target, ConvertFormat::Hwp | ConvertFormat::Hwpx) {
             if preserve_same_native_container || strict {
