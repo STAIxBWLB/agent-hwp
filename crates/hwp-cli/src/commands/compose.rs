@@ -334,6 +334,7 @@ fn execute_spec_v2_with_source(
     }
     let document = document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
         |staged| compose_writer(&document, staged, write_hwp, font_files),
@@ -475,6 +476,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
 
     let document = compiled.document;
     let writer_report = crate::commands::output::write_validated(
+        crate::commands::output::Emitted::hwpx_if(!write_hwp),
         output,
         source_path,
         |staged| compose_writer(&document, staged, write_hwp, font_files),

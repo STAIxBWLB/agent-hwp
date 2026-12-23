@@ -5,6 +5,7 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::commands::covered_row_repair::RepairInput;
 use anyhow::Context as _;
 use hwp_cli::i18n::{Lang, ReportLabel};
 use hwp_cli::paper_map::{
@@ -548,10 +549,11 @@ pub(crate) fn run(request: Request<'_>, policy: &OutputPolicy) -> anyhow::Result
         // starts is brought to the Hancom-native form once, before the `.hwpx` is written or
         // verified (as `new --from` and `convert` do; the `.hwp` output keeps the row).
         if output_format == PaperOutputFormat::Hwpx {
-            hwpx::project_covered_rows(&mut built)?;
+            output::project_covered_rows_from(&mut built, RepairInput::Source)?;
         }
 
         let reported_losses = output::write_validated(
+            crate::commands::output::Emitted::hwpx_if(output_format == PaperOutputFormat::Hwpx),
             request.output,
             None,
             |staged| {

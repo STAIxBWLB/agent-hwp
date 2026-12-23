@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context;
 use hwp_cli::cli::EditArgs;
 use hwp_cli::i18n::{Lang, ReportLabel as Label};
@@ -1531,6 +1532,7 @@ pub(crate) fn emit_edit_report(
     if let Some(path) = &plan.report {
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
+            crate::commands::output::Emitted::Other,
             path,
             None,
             |staged| {
@@ -1554,6 +1556,24 @@ pub(crate) fn emit_edit_report(
         println!("{}", serde_json::to_string_pretty(&report_v1)?);
     }
     Ok(())
+}
+
+/// The covered-row repair this batch needs: dropping the row also shortens the merges that crossed
+/// it, so a batch that splits cells gets the manual route, in which the merge is fixed by hand.
+fn covered_row_operation(plan: &EditPlan) -> RepairOperation {
+    let splits = plan
+        .operations
+        .iter()
+        .any(|op| matches!(op, EditOperation::SplitCell(_)))
+        || plan
+            .typed_operations
+            .iter()
+            .any(|op| matches!(op, TypedEditOperation::SplitCell { .. }));
+    if splits {
+        RepairOperation::SplitCell
+    } else {
+        RepairOperation::Rerun
+    }
 }
 
 const NO_APPLICABLE_EDITS_REASON: &str = "적용 가능한 편집이 없어 출력을 게시하지 않습니다 \
@@ -1602,6 +1622,24 @@ fn execute_with_policy(
             "JSON IR 입력을 편집해 HWP/HWPX로 바로 저장할 수 없습니다. 먼저 {route} 문서를 만든 뒤 그 문서를 편집하세요."
         );
     }
+    // #877/#904: before any address is resolved, any report or receipt is prepared or the document
+    // changes (IR flags, --ops, package-preserving replace, MCP). Form bindings check the
+    // snapshot inside their own transaction, after its 64 MiB input limit. An in-place edit of a
+    // protected document gets its protection verdict first, as it did before this guard.
+    let binds = plan
+        .typed_operations
+        .iter()
+        .any(|op| matches!(op, TypedEditOperation::ApplyFormBindings { .. }));
+    let writes_hwpx =
+        OutputFormat::from_path(output).is_ok_and(|format| format == OutputFormat::Hwpx);
+    if writes_hwpx && !binds {
+        crate::commands::output::refuse_in_place_protection(input, output)?;
+    }
+    crate::commands::output::refuse_covered_row_path(
+        input,
+        writes_hwpx && !binds,
+        covered_row_operation(plan),
+    )?;
     if plan
         .typed_operations
         .iter()
@@ -1649,13 +1687,20 @@ fn execute_with_policy(
         // section below), so it needs its own dry-run gate.
         let report = if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::Hwpx,
                 output,
                 Some(input),
                 writer,
                 verifier,
             )?
         } else {
-            crate::commands::output::write_validated(output, Some(input), writer, verifier)?
+            crate::commands::output::write_validated(
+                crate::commands::output::Emitted::Hwpx,
+                output,
+                Some(input),
+                writer,
+                verifier,
+            )?
         };
         for (entry, n) in &report.counts {
             legacy_notice!(legacy_notices, "치환(패키지 보존): {entry} ({n}건)");
@@ -1687,6 +1732,15 @@ fn execute_with_policy(
     }
 
     let mut doc = load_document(input)?;
+    // #904: again on the document that is edited, since the file may have changed after the check
+    // on the path above.
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        writes_hwpx,
+        input,
+        covered_row_operation(plan),
+        None,
+    )?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.
@@ -2831,6 +2885,7 @@ fn execute_with_policy(
     let writer_report =
         if output_format == OutputFormat::Hwp && original_doc.meta.source_format == "hwp5" {
             let (_, report) = crate::commands::output::write_with_private_input_snapshot(
+                crate::commands::output::Emitted::Other,
                 output,
                 input,
                 hwp_cli::certification::MAX_INPUT_BYTES,
@@ -2841,6 +2896,7 @@ fn execute_with_policy(
             report
         } else if plan.dry_run {
             crate::commands::output::validate_without_publish(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),
@@ -2848,6 +2904,7 @@ fn execute_with_policy(
             )?
         } else {
             crate::commands::output::write_validated(
+                crate::commands::output::Emitted::hwpx_if(output_format == OutputFormat::Hwpx),
                 output,
                 Some(input),
                 |staged| write_staged(input, staged),

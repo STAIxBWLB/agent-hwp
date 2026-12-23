@@ -50,6 +50,7 @@ pub(crate) fn run_inspect(
     })?;
     let map = if let Some(destination) = destination {
         let (_, map) = output::write_snapshot_output_set(
+            crate::commands::output::Emitted::Other,
             &source,
             &[],
             u64::MAX,

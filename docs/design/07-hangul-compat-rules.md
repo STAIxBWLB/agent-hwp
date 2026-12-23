@@ -1118,9 +1118,44 @@ with no cells, with a cell at or beyond
 HWPX table whose `rowCnt` exceeds the rows that own a cell, which includes the empty `<hp:tr/>`
 form, located by its owning body paragraph and a content-free cell or object path; it names the
 convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
-source. The validation that other commands run before publishing does not include this check, and
-those commands write such a table as before: how they should treat it is issue #904. Unverified:
-Windows Hancom, and columns in which no cell starts.
+source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
+including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
+`paper anonymize`) refuses an input that holds a table convert repairs, before it resolves any
+address or writes any report, with the table locations (`merge`: of the first
+affected input; `template`: the first one and a count) and the repair: `convert` (whose row
+renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
+route when convert refuses the document for a formula field (#904). The check keys on the format
+the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
+refuses a gap the operation itself creates, and an unreadable staged package fails that check. The
+caller hands that check the format its writer emitted (`output::Emitted`), never the destination
+suffix or the ZIP signature, so `convert --to docx -o out.hwpx` publishes. One report is still written: `edit --report` and MCP `hwp_edit`'s
+`report` record the refusal as edit-report-v1, as for any refused edit. The repair has one source, `commands/covered_row_repair.rs`: it takes the input kind,
+the protection, whether a formula field blocks convert, the operation and the caller (CLI or MCP),
+and returns the text that every refusal, the staged-output check, `validate` and the `template`
+envelope render. The text describes the repair in words. It names commands, tools and options by
+their bare names and never prints an invocation, a placeholder, an invented file name or the
+caller's own edit options: printed commands failed for a native file named `*.json` and for an
+input already named like the printed output. The repaired document goes to a new file whose name
+differs from the input and every existing file. The repair of a document
+always starts with one step: copy it to a new regular file with the extension of its real format,
+and work on that copy. The text is the same for every name and for a symbolic link, because the
+loader trusts a `.json` suffix and `convert` refuses to copy a symlinked `.hwp` to `.hwp`. JSON IR
+reaches this repair only through `new --from` (MCP `hwp_new`), since `edit` refuses it for native
+output (#955), and a covered-row refusal of `convert` or `fill` gives their signature error for it
+instead; that text says "this JSON IR" and creates a new `.hwp`. Over MCP the text also
+offers `hwp_put_file` to a caller that cannot copy files. MCP conversion turns `strict` off,
+because the strict default refuses some of these inputs. Operation notes: `split --pages` adds the
+Hancom re-save step for the line layout, a typed range selects its anchors again and refreshes
+`--source-sha256`, an edit batch that splits a cell takes the manual `.hwp` route of a formula
+table (convert would shorten the merge it wants to split; the text says to leave out a split that
+fixing the merge already made), and an encrypted input that `split` or `merge` unlocks names
+`--password-stdin` (MCP: the per-call `password`) and warns that the converted files are plaintext.
+`tests/hwpx_covered_row_guard.rs` performs each route and repeats the refused operation; saving in
+Hangul is simulated there. Order kept from before: an
+in-place edit of a protected document gets its protection refusal first, and form bindings apply
+their 64 MiB input limit before the check. A byte copy is not a document writer: MCP
+`hwp_put_file` stores a damaged upload so `hwp_validate` and `hwp_convert` can reach it.
+Unverified: Windows Hancom, and columns in which no cell starts.
 
 ## HWP5 column definitions without a native payload (#876)
 

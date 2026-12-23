@@ -53,6 +53,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   footer or note keeps its saved position instead of moving down one more line (#879).
 - `ahwp compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given.
   They were in the JSON report only, so a label cut off by its shape went unnoticed (#879).
+- Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
+  bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
+  anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
+  (#904): a table with a row in which no cell starts, which Hancom cannot open, whose cells all
+  start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
+  stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
+  it. The refusal locates a table by its body paragraph and its number among the
+  objects there, as `validate` now does too. It lists every such table of the input. `merge` stops at
+  the first input that has one, and `template` gives the first table and the number of others. It
+  describes the repair in words: copy the document to
+  a new regular file with its real extension, whatever its name and whether it is a symbolic link,
+  then `convert` that copy to a new file (over MCP the matching tools). When a formula field makes
+  convert refuse, or the `edit` batch splits a cell, the new file is an `.hwp` that is fixed in Hangul
+  and then converted. JSON IR that `new --from` refuses goes to a new `.hwp` first. The text says how
+  to give a password and
+  what to check again afterwards. `validate`, `convert` and `new --from` use the same text. It comes
+  before any address is resolved or any report is written, except the edit-report-v1 refusal record
+  that `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. An
+  in-place edit of a protected document still gets its protection refusal first, and form bindings
+  keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
+  `hwp_validate` and `hwp_convert` can reach it.
 - `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
   before applying edits (#955). Create the document with `ahwp new --from` or
   `hwp_new` first, then edit it. JSON and Markdown output remain available.
