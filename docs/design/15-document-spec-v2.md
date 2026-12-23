@@ -47,7 +47,7 @@ HWPX native selection reports `native_hwpx_chart_available`. HWP requires explic
 `prefer_native` or `force_visual_fallback` to render a picture. The affected visual's reason
 contains `chart_picture`. The picture cannot carry editable chart values. Keep the source spec
 for edits. Inspect `chart_font_resolved` and `chart_font_substituted` for the rendering fonts.
-Missing fonts fail with `chart_font_missing`. A `chart_label_fit` warning calls for checking the
+Missing fonts fail with `chart_font_missing`. Set `HWP_FONT_DIR` to the font directory or add the requested font to the isolated font list. A `chart_label_fit` warning calls for checking the
 rendered labels at the requested size. Native editing and save/reopen fidelity require separate
 verification in Hangul.
 

@@ -63,7 +63,12 @@ fn crowded_native_labels_warn_only_when_requested() {
         if let Some(issue) = warning {
             assert_eq!(issue["severity"], "warning");
             assert_eq!(issue["stage"], "layout");
-            assert_eq!(issue["count"], 1);
+            // Count omitted labels, not charts. At most four 10 pt labels
+            // fit the 40 pt plot. The actual font can reduce that count.
+            assert!(
+                (28..=32).contains(&issue["count"].as_u64().unwrap()),
+                "{issue}"
+            );
         }
         assert!(validator.is_valid(&report), "{report}");
     }

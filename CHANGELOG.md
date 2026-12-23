@@ -18,6 +18,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   blocks before writing.
   Chart labels use positions supported by each chart group. Render reports flag labels
   that do not fit, and sparse point colors retain the series defaults at other indexes.
+  Point labels inherit visibility separately from placement and number format. Zero slices
+  keep requested labels, and missing font errors identify the font and how to supply it.
 
 **Fixed**
 

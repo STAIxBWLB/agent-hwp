@@ -42,7 +42,7 @@ HWPX에서 네이티브 차트를 선택하면 `native_hwpx_chart_available`을 
 그림으로 렌더하려면 `prefer_native` 또는 `force_visual_fallback`을 명시한다. 해당 객체의 사유에는
 `chart_picture`가 포함된다. 그림에서 차트 값을 편집할 수 없으므로 수정할 때 쓸 원본 사양을 보관한다.
 렌더링 글꼴은 `chart_font_resolved`와 `chart_font_substituted`로 확인한다. 필요한 글꼴을 찾지 못하면
-`chart_font_missing`으로 실패한다. `chart_label_fit` 경고가 있으면 지정한 크기에서 레이블이 어떻게
+`chart_font_missing`으로 실패한다. 글꼴 폴더를 `HWP_FONT_DIR`로 지정하거나 격리 글꼴 목록에 해당 파일을 추가한다. `chart_label_fit` 경고가 있으면 지정한 크기에서 레이블이 어떻게
 보이는지 확인한다. 한글에서 네이티브 차트를 편집하고 저장한 뒤 다시 열었을 때 데이터와 표시가
 유지되는지는 별도로 검증해야 한다.
 

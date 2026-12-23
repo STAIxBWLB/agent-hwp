@@ -160,19 +160,44 @@ fn numbers(node: &Element) -> Option<Vec<f64>> {
         .collect()
 }
 
-fn read_labels(node: &Element) -> Option<ChartLabels> {
+fn read_labels(node: &Element, inherited: Option<&ChartLabels>) -> Option<ChartLabels> {
     let labels = node.get("dLbls")?;
-    Some(ChartLabels {
-        show: labels
-            .flag("showVal")
-            .or_else(|| labels.flag("delete").map(|v| !v))?,
-        position: match labels.val("dLblPos") {
-            Some("inEnd" | "b") => ChartLabelPosition::InsideEnd,
-            Some("ctr") => ChartLabelPosition::Center,
-            _ => ChartLabelPosition::OutsideEnd,
-        },
-        number_format: labels.number_format(),
-    })
+    let show = labels
+        .flag("showVal")
+        .or_else(|| labels.flag("delete").map(|v| !v));
+    let position = match labels.val("dLblPos") {
+        Some("inEnd" | "b") => Some(ChartLabelPosition::InsideEnd),
+        Some("ctr") => Some(ChartLabelPosition::Center),
+        Some("outEnd" | "t") => Some(ChartLabelPosition::OutsideEnd),
+        _ => None,
+    };
+    let number_format = labels.number_format();
+    if show.is_none() && position.is_none() && number_format.is_none() {
+        return None;
+    }
+    // An explicit show/delete defines a complete style in DocumentSpec. A style-only
+    // override must inherit visibility and unspecified fields: the renderer selects
+    // the series style as a whole before consulting chart defaults.
+    let mut style = if let Some(show) = show {
+        ChartLabels {
+            show,
+            ..Default::default()
+        }
+    } else {
+        inherited.cloned().unwrap_or_default()
+    };
+    if let Some(position) = position {
+        style.position = position;
+    }
+    if number_format.is_some() {
+        style.number_format = number_format;
+    }
+    // Point-only output repeats the effective style for native consumers, without
+    // showVal. Avoid promoting that copy to a new series override on re-export.
+    if show.is_none() && labels.get("dLbl").is_some() && inherited == Some(&style) {
+        return None;
+    }
+    Some(style)
 }
 
 fn read_axis(axis: &Element, value_axis: bool) -> Option<ChartAxis> {
@@ -244,11 +269,11 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
     let mut categories = Vec::new();
     let mut overrides = Vec::new();
     let mut series = Vec::new();
-    for node in series_root
+    let nodes = series_root
         .children
         .iter()
-        .filter(|node| node.name == "ser")
-    {
+        .filter(|node| node.name == "ser");
+    for node in nodes.clone() {
         if series.len() == ChartData::MAX_SERIES {
             return None;
         }
@@ -296,7 +321,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         overrides.push(read_colors(node, values.len()));
         series.push(ChartSeries {
             point_colors: Vec::new(),
-            data_labels: read_labels(node),
+            data_labels: None,
             point_labels,
             name,
             values,
@@ -333,7 +358,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         gap_width_percent: series_root
             .val("gapWidth")
             .and_then(|v| v.trim_end_matches('%').parse().ok()),
-        data_labels: read_labels(series_root),
+        data_labels: read_labels(series_root, None),
         axes: (x.is_some() || y.is_some()).then_some(ChartAxes { x, y }),
         kind,
         title: label(chart, "title"),
@@ -343,8 +368,11 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
         y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
     };
-    // Resolve sparse DrawingML overrides only after the complete series palette is known.
-    for (index, colors) in overrides.into_iter().enumerate() {
+    // Resolve sparse DrawingML overrides after chart defaults and the palette are known.
+    let mut defaults = result.data_labels.clone().unwrap_or_default();
+    defaults.position = result.label_position(result.data_labels.as_ref());
+    for (index, (node, colors)) in nodes.zip(overrides).enumerate() {
+        result.series[index].data_labels = read_labels(node, Some(&defaults));
         if let Some(mut colors) = colors {
             result.series[index].point_colors = (0..result.series[index].values.len())
                 .map(|point| {
@@ -792,5 +820,219 @@ mod tests {
         let area = String::from_utf8(write(&chart(ChartKind::Area))).unwrap();
         assert!(area.contains(&format!("<c:spPr>{fill}</c:spPr>")), "{area}");
         assert!(!area.contains("<a:ln"), "{area}");
+    }
+
+    #[test]
+    fn sparse_label_styles_inherit_visibility_without_losing_point_overrides() {
+        let sample = |shared: &str, chart: &str| {
+            let xml = format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+                <c:ser><c:idx val="0"/><c:order val="0"/>
+                <c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr></c:dPt>
+                <c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl>
+                <c:dLbl><c:idx val="2"/><c:showVal val="1"/></c:dLbl>{shared}</c:dLbls>
+                <c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt>
+                <c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numLit></c:val>
+                </c:ser>{chart}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#
+            );
+            let data = parse(xml.as_bytes()).unwrap();
+            let series = &data.series[0];
+            assert_eq!(series.point_labels, BTreeMap::from([(0, false), (2, true)]));
+            assert_eq!(series.point_colors[1], "#ABCDEF");
+            assert_eq!(series.point_colors[0], series.point_colors[2]);
+            assert_eq!(parse(&write(&data)), Some(data.clone()));
+            data
+        };
+        let center = r#"<c:dLblPos val="ctr"/>"#;
+        let format = r#"<c:numFmt formatCode="0.00%" sourceLinked="0"/>"#;
+        let on = r#"<c:dLbls><c:showVal val="1"/></c:dLbls>"#;
+        for (chart, show) in [("", false), (on, true)] {
+            for (style, position, number_format) in [
+                (center, ChartLabelPosition::Center, None),
+                (format, ChartLabelPosition::OutsideEnd, Some("0.00%")),
+                (
+                    &format!("{format}{center}"),
+                    ChartLabelPosition::Center,
+                    Some("0.00%"),
+                ),
+            ] {
+                let data = sample(style, chart);
+                assert_eq!(
+                    data.series[0].data_labels,
+                    Some(ChartLabels {
+                        show,
+                        position,
+                        number_format: number_format.map(str::to_owned)
+                    }),
+                    "series style {style}, chart {chart}"
+                );
+            }
+        }
+        let hidden = sample(r#"<c:delete val="1"/>"#, on);
+        assert!(!hidden.series[0].data_labels.as_ref().unwrap().show);
+        let chart = sample("", &format!("<c:dLbls>{format}{center}</c:dLbls>"));
+        assert_eq!(
+            chart.data_labels,
+            Some(ChartLabels {
+                show: false,
+                position: ChartLabelPosition::Center,
+                number_format: Some("0.00%".into()),
+            })
+        );
+        assert_eq!(chart.series[0].data_labels, None);
+        let inherited = sample(
+            format,
+            r#"<c:dLbls><c:dLblPos val="inEnd"/><c:showVal val="1"/></c:dLbls>"#,
+        );
+        assert_eq!(
+            inherited.series[0].data_labels.as_ref().unwrap().position,
+            ChartLabelPosition::InsideEnd
+        );
+    }
+
+    #[test]
+    fn chart_options_round_trip_alone_and_in_pairs() {
+        // Each mutation sets one field. Repeat the same mutation for singleton cases.
+        #[derive(Clone, Copy, Debug)]
+        enum Setting {
+            Show(bool, bool),
+            Position(bool, ChartLabelPosition),
+            Format(bool, &'static str),
+            Point(usize, bool),
+            Color,
+            Colors,
+            Visible(bool, bool),
+            Grid(bool, bool),
+            Min,
+            Max,
+            AxisFormat(&'static str),
+            Gap(u16),
+        }
+        use Setting::*;
+        impl Setting {
+            fn apply(self, data: &mut ChartData) {
+                fn label(data: &mut ChartData, series: bool) -> &mut ChartLabels {
+                    let style = if series {
+                        &mut data.series[0].data_labels
+                    } else {
+                        &mut data.data_labels
+                    };
+                    style.get_or_insert_default()
+                }
+                fn axis(data: &mut ChartData, y: bool) -> &mut ChartAxis {
+                    let axes = data.axes.get_or_insert_default();
+                    let options = if y { &mut axes.y } else { &mut axes.x };
+                    options.get_or_insert_default()
+                }
+                match self {
+                    Show(series, v) => label(data, series).show = v,
+                    Position(series, v) => label(data, series).position = v,
+                    Format(series, v) => label(data, series).number_format = Some(v.into()),
+                    Point(i, v) => {
+                        data.series[0].point_labels.insert(i, v);
+                    }
+                    Color => data.series[0].color = Some("#aa1122".into()),
+                    Colors => {
+                        data.series[0].point_colors = vec!["#Aa11cc".into(), "#446688".into()]
+                    }
+                    Visible(y, v) => axis(data, y).visible = Some(v),
+                    Grid(y, v) => axis(data, y).gridlines = Some(v),
+                    Min => axis(data, true).min = Some(-1.5),
+                    Max => axis(data, true).max = Some(4.5),
+                    AxisFormat(v) => axis(data, true).number_format = Some(v.into()),
+                    Gap(v) => data.gap_width_percent = Some(v),
+                }
+            }
+        }
+        use ChartKind::*;
+        for kind in [Column, Bar, Area, Line, Scatter, Pie, Doughnut] {
+            let axes = !matches!(kind, Pie | Doughnut);
+            let mut settings = vec![Color];
+            if kind != Area {
+                settings.push(Colors);
+            }
+            if axes {
+                settings.extend([Min, Max]);
+            }
+            if matches!(kind, Bar | Column) {
+                settings.extend([Gap(0), Gap(500)]);
+            }
+            for level in [false, true] {
+                for value in [false, true] {
+                    settings.extend([Show(level, value), Point(usize::from(level), value)]);
+                    if axes {
+                        settings.extend([Visible(level, value), Grid(level, value)]);
+                    }
+                }
+                for pos in [
+                    ChartLabelPosition::OutsideEnd,
+                    ChartLabelPosition::InsideEnd,
+                    ChartLabelPosition::Center,
+                ] {
+                    settings.push(Position(level, pos));
+                }
+                for fmt in ["0", "0.0", "0.00", "0%", "0.0%", "0.00%"] {
+                    settings.push(Format(level, fmt));
+                    if axes && level {
+                        settings.push(AxisFormat(fmt));
+                    }
+                }
+            }
+            for stacking in [
+                ChartStacking::None,
+                ChartStacking::Stacked,
+                ChartStacking::Percent,
+            ] {
+                if stacking != ChartStacking::None && !matches!(kind, Bar | Column | Area) {
+                    continue;
+                }
+                for (i, first) in settings.iter().enumerate() {
+                    for second in &settings[i..] {
+                        let mut data = ChartData {
+                            kind,
+                            stacking,
+                            axes: None,
+                            gap_width_percent: None,
+                            data_labels: None,
+                            title: String::new(),
+                            categories: Vec::new(),
+                            legend: ChartLegend::None,
+                            x_label: String::new(),
+                            y_label: String::new(),
+                            series: vec![ChartSeries {
+                                name: "S".into(),
+                                values: vec![1.0, 2.0],
+                                x_values: if kind == Scatter {
+                                    vec![1.0, 2.0]
+                                } else {
+                                    Vec::new()
+                                },
+                                point_colors: Vec::new(),
+                                point_labels: BTreeMap::new(),
+                                data_labels: None,
+                                color: None,
+                            }],
+                        };
+                        first.apply(&mut data);
+                        second.apply(&mut data);
+                        data.validate().unwrap();
+                        let xml = write(&data);
+                        data.canonicalize_options();
+                        let parsed = parse(&xml);
+                        assert_eq!(
+                            parsed.as_ref(),
+                            Some(&data),
+                            "{kind:?} {stacking:?} {first:?} {second:?}"
+                        );
+                        assert_eq!(
+                            write(&parsed.unwrap()),
+                            xml,
+                            "{kind:?} {stacking:?} {first:?} {second:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

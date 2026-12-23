@@ -27,6 +27,20 @@ pub struct ChartFonts<'a> {
     store: Option<FontStore>,
 }
 
+fn missing_chart_font(family: &str, isolated: bool) -> String {
+    let family = if family.is_empty() {
+        "기본 글꼴"
+    } else {
+        family
+    };
+    let remedy = if isolated {
+        "격리 글꼴 목록에 해당 글꼴 파일을 추가하세요."
+    } else {
+        "해당 글꼴이 있는 폴더를 HWP_FONT_DIR로 지정하세요."
+    };
+    format!("chart_font_missing: {family} 글꼴을 찾을 수 없습니다. {remedy}")
+}
+
 impl<'a> ChartFonts<'a> {
     pub fn new(files: Option<&'a [std::path::PathBuf]>) -> Self {
         Self {
@@ -35,7 +49,7 @@ impl<'a> ChartFonts<'a> {
             store: None,
         }
     }
-    fn store(&mut self) -> Result<&mut FontStore, String> {
+    fn store(&mut self, doc: &Document) -> Result<&mut FontStore, String> {
         if self.store.is_none() {
             if let Some(files) = self.files {
                 let mut fonts = FontStore::new_isolated();
@@ -45,7 +59,17 @@ impl<'a> ChartFonts<'a> {
                         .map_err(|e| format!("chart_font_load: {e}"))?;
                 }
                 if !fonts.use_first_family_as_sans() {
-                    return Err("chart_font_missing".into());
+                    let mut families: Vec<_> = doc
+                        .header
+                        .fonts
+                        .iter()
+                        .take(2)
+                        .filter_map(|slot| slot.first())
+                        .map(|face| face.name.as_str())
+                        .filter(|name| !name.is_empty())
+                        .collect();
+                    families.dedup();
+                    return Err(missing_chart_font(&families.join(", "), true));
                 }
                 self.store = Some(fonts);
             } else {
@@ -92,13 +116,16 @@ pub fn render_chart_png(
     {
         warnings.push("chart_font_missing_glyph".into());
     }
-    for resolution in &scope.store()?.resolutions {
+    let isolated = scope.files.is_some();
+    for resolution in &scope.store(doc)?.resolutions {
         match resolution.outcome {
             crate::fonts::FontResolutionOutcome::Matched => warnings.push(format!(
                 "chart_font_resolved: {}",
                 resolution.resolved.as_deref().unwrap_or_default()
             )),
-            crate::fonts::FontResolutionOutcome::Missing => return Err("chart_font_missing".into()),
+            crate::fonts::FontResolutionOutcome::Missing => {
+                return Err(missing_chart_font(&resolution.requested, isolated));
+            }
             _ => warnings.push(format!(
                 "chart_font_substituted: {} -> {}",
                 resolution.requested,
@@ -167,7 +194,7 @@ fn chart_page(
     if w < 57. + side || h < 47. + header + row {
         return Err("chart picture has no room for the plot".into());
     }
-    let fonts = scope.store()?;
+    let fonts = scope.store(doc)?;
     let mut page = PageList {
         width_pt: w,
         height_pt: h,
@@ -251,7 +278,7 @@ fn label(data: &ChartData, s: usize, i: usize) -> Option<(String, ChartLabelPosi
 fn paint_labels(canvas: &mut Canvas<'_>, plot: Box2) -> bool {
     // Bucket by baseline so the label cap (32 series x 512 points) stays affordable.
     let mut rows = std::collections::BTreeMap::<i32, Vec<Box2>>::new();
-    let mut fit = true;
+    let mut omitted = canvas.labels.len();
     for Label {
         text,
         x,
@@ -261,14 +288,12 @@ fn paint_labels(canvas: &mut Canvas<'_>, plot: Box2) -> bool {
     } in canvas.labels.drain(..)
     {
         let Some(run) = shape_plain(canvas.fonts, canvas.doc, &text, 8., ink, false) else {
-            fit = false;
             continue;
         };
         let w = run.width_pt + 2.;
         let h = 10.;
         let left = x - align * w;
         if w > plot.w || h > plot.h {
-            fit = false;
             continue;
         }
         let x = left.max(plot.x).min(plot.x + plot.w - w);
@@ -280,13 +305,18 @@ fn paint_labels(canvas: &mut Canvas<'_>, plot: Box2) -> bool {
             .flat_map(|(_, rects)| rects)
             .any(|r| x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y)
         {
-            fit = false;
             continue;
         }
+        omitted -= 1;
         rows.entry(row).or_default().push(rect);
         crate::layout::push_run(canvas.page, x + 1., y + 7.5, run, &[], canvas.issues);
     }
-    fit
+    for _ in 0..omitted {
+        canvas
+            .issues
+            .push(RenderIssueCode::ChartLabelFit, "chart label omitted");
+    }
+    omitted == 0
 }
 
 struct Canvas<'a> {
@@ -382,10 +412,14 @@ pub(crate) fn draw(
         legend(&mut canvas, data, frame, &mut plot, circular);
     }
     if plot.w < 8.0 || plot.h < 8.0 {
-        if has_visible_labels(data) {
-            canvas
-                .issues
-                .push(RenderIssueCode::ChartLabelFit, "chart plot too small");
+        for (s, series) in data.series.iter().enumerate() {
+            for i in 0..series.values.len() {
+                if label(data, s, i).is_some() {
+                    canvas
+                        .issues
+                        .push(RenderIssueCode::ChartLabelFit, "chart plot too small");
+                }
+            }
         }
         return false;
     }
@@ -441,13 +475,7 @@ pub(crate) fn draw(
         }
         axes(&mut canvas, data, plot);
     }
-    let fit = paint_labels(&mut canvas, bounds);
-    if !fit {
-        canvas
-            .issues
-            .push(RenderIssueCode::ChartLabelFit, "chart labels omitted");
-    }
-    fit
+    paint_labels(&mut canvas, bounds)
 }
 
 fn legend(canvas: &mut Canvas<'_>, data: &ChartData, frame: Box2, plot: &mut Box2, circular: bool) {
@@ -546,21 +574,8 @@ fn slices(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
         )
     };
     for (i, &value) in values.iter().enumerate() {
-        if value == 0.0 {
-            continue;
-        }
         let sweep = std::f32::consts::TAU * (value / total) as f32;
-        let segments = (sweep / 0.06).ceil().max(1.0) as usize;
-        let angles: Vec<_> = (0..=segments)
-            .map(|step| angle + sweep * step as f32 / segments as f32)
-            .collect();
-        let mut points: Vec<_> = angles.iter().map(|&a| point(a, 1.0)).collect();
-        if hole == 0.0 {
-            points.push(center);
-        } else {
-            points.extend(angles.iter().rev().map(|&a| point(a, hole)));
-        }
-        canvas.path(&points, data.point_color(0, i), true);
+        // A zero slice has no wedge but still owns a label at the current angle.
         if let Some((text, pos)) = label(data, 0, i) {
             let distance = match pos {
                 ChartLabelPosition::Center => 0.5 * (hole + 1.),
@@ -576,6 +591,20 @@ fn slices(canvas: &mut Canvas<'_>, data: &ChartData, plot: Box2) {
                 align: 0.5,
             });
         }
+        if value == 0.0 {
+            continue;
+        }
+        let segments = (sweep / 0.06).ceil().max(1.0) as usize;
+        let angles: Vec<_> = (0..=segments)
+            .map(|step| angle + sweep * step as f32 / segments as f32)
+            .collect();
+        let mut points: Vec<_> = angles.iter().map(|&a| point(a, 1.0)).collect();
+        if hole == 0.0 {
+            points.push(center);
+        } else {
+            points.extend(angles.iter().rev().map(|&a| point(a, hole)));
+        }
+        canvas.path(&points, data.point_color(0, i), true);
         angle += sweep;
     }
 }
@@ -958,6 +987,121 @@ mod tests {
 #[cfg(test)]
 mod chart_option_tests {
     use super::*;
+
+    #[test]
+    fn each_requested_label_is_drawn_or_reported() {
+        use serde_json::json;
+        let mut doc = Document::default();
+        let mut fonts = crate::fonts::tests::isolated_layout_font(&mut doc);
+        for kind in [
+            "pie", "doughnut", "bar", "column", "line", "area", "scatter",
+        ] {
+            let circular = matches!(kind, "pie" | "doughnut");
+            for stacking in ["none", "stacked", "percent"] {
+                if stacking != "none" && !matches!(kind, "bar" | "column" | "area") {
+                    continue;
+                }
+                for source in ["chart", "series", "point"] {
+                    for value in [2.0, 0.0, 1e-9, -2.0] {
+                        if value < 0.0 && (circular || stacking == "percent") {
+                            continue;
+                        }
+                        // A hidden positive point keeps the total valid. Coincident zeros
+                        // exercise both drawing the first label and counting every collision.
+                        let requested = if circular && value == 0.0 { 4 } else { 1 };
+                        let mut spec = json!({
+                            "kind":kind,"stacking":stacking,"legend":"none",
+                            "series":[{"name":"A","values":[value]}]
+                        });
+                        if circular {
+                            let mut values = vec![value; requested];
+                            values.push(1.0);
+                            spec["series"][0]["values"] = json!(values);
+                            spec["series"][0]["point_labels"][requested.to_string()] = json!(false);
+                        } else {
+                            spec["axes"] = json!({"x":{"visible":false},"y":{"visible":false,"gridlines":false}});
+                            if stacking != "none" {
+                                spec["series"].as_array_mut().unwrap().push(json!({
+                                    "name":"B","values":[1.0],"data_labels":{"show":false}
+                                }));
+                            }
+                        }
+                        match source {
+                            "chart" => spec["data_labels"] = json!({"show":true}),
+                            "series" => spec["series"][0]["data_labels"] = json!({"show":true}),
+                            _ => {
+                                for index in 0..requested {
+                                    spec["series"][0]["point_labels"][index.to_string()] =
+                                        json!(true);
+                                }
+                            }
+                        }
+                        let data: ChartData = serde_json::from_value(spec).unwrap();
+                        data.validate().unwrap();
+                        let mut page = PageList {
+                            width_pt: 400.,
+                            height_pt: 220.,
+                            items: vec![],
+                        };
+                        let mut issues = RenderIssueAccumulator::new();
+                        let fit = draw(
+                            &doc,
+                            &mut fonts,
+                            &mut page,
+                            &mut issues,
+                            &data,
+                            [0., 0., 400., 220.],
+                        );
+                        let drawn = page
+                            .items
+                            .iter()
+                            .filter(|item| matches!(item, Item::Glyphs { .. }))
+                            .count() as u64;
+                        let reported = issues
+                            .finish()
+                            .issues
+                            .iter()
+                            .filter(|i| i.code == crate::issues::RenderIssueCode::ChartLabelFit)
+                            .map(|i| i.count)
+                            .sum::<u64>();
+                        assert_eq!(
+                            drawn + reported,
+                            requested as u64,
+                            "{kind}/{stacking}/{source}/{value}: {drawn} drawn, {reported} reported"
+                        );
+                        assert_eq!(fit, reported == 0);
+                        if circular && value == 0.0 {
+                            assert_eq!((drawn, reported), (1, 3));
+                            assert_eq!(
+                                page.items
+                                    .iter()
+                                    .filter(|item| matches!(item, Item::Path { .. }))
+                                    .count(),
+                                1,
+                                "zero slices have no wedge"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_chart_font_names_the_family_and_isolated_remedy() {
+        let mut doc = Document::default();
+        let _fixture = crate::fonts::tests::isolated_layout_font(&mut doc);
+        let data: ChartData =
+            serde_json::from_str(r#"{"kind":"bar","series":[{"name":"A","values":[1]}]}"#).unwrap();
+        let error =
+            render_chart_png(&doc, &data, 360, 180, &mut ChartFonts::new(Some(&[]))).unwrap_err();
+        assert!(
+            error.starts_with("chart_font_missing")
+                && error.contains("HWP Layout Fixture")
+                && error.contains("격리 글꼴 목록"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn percent_stack_keeps_both_marks_but_suppresses_one_label() {
