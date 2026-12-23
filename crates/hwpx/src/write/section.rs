@@ -1896,6 +1896,7 @@ fn generated_equation_props(g: &GenericControl, eq: &Equation) -> Vec<String> {
                 flow_with_text: eq.inline,
                 vert_rel_to: 2,
                 horz_rel_to: 3,
+                text_wrap: hwp_model::TextWrap::TopAndBottom,
                 vert_offset: eq.y,
                 horz_offset: eq.x,
                 width: eq.width.max(0),
@@ -2673,7 +2674,19 @@ fn write_table(
     // (:1352). Giving 0 to a floating object sometimes makes Hangul fail to place it.
     let allow_overlap = u32::from(treat_as_char == 0);
     // The table's text wrap from its placement; a placement-free table keeps the genuine
-    // default the writer previously hardcoded (#802).
+    // default the writer previously hardcoded (#802). An HWP5 code with no HWPX name
+    // is written as TOP_AND_BOTTOM and reported, like pictures (#802).
+    if matches!(
+        pl.map(|p| p.text_wrap),
+        Some(hwp_model::TextWrap::Hwp5Code(_))
+    ) {
+        report.loss(
+            PreservationCode::TextWrapUnrepresentable,
+            PreservationResourceKind::Control,
+            PreservationDisposition::Unrepresentable,
+            1,
+        );
+    }
     let text_wrap = pl.map_or("TOP_AND_BOTTOM", |p| wrap_name(p.text_wrap));
     let _ = write!(
         out,

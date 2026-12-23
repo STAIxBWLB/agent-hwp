@@ -3269,6 +3269,7 @@ impl Builder {
                     flow_with_text: true,
                     vert_rel_to: 2,
                     horz_rel_to: 3,
+                    text_wrap: hwp_model::TextWrap::TopAndBottom,
                     ..Default::default()
                 }),
                 ..Equation::authored()

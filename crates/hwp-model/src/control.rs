@@ -1276,47 +1276,48 @@ mod tests {
 
     /// 정품 한라대 .hwp 실측 표 공통 속성 attr를 비트 합성으로 재현하는지 확인한다.
     /// (글자처럼 취급 보존 — 인라인 표가 떠 있는 개체로 빠지던 버그의 회귀 방지.)
-    /// The genuine inline-table samples carry wrap bits 21-23 = 0 (SQUARE), so the
-    /// high half is 0x080a, not the former constant 0x082a which forced wrap=1.
+    /// The genuine inline-table samples carry TOP_AND_BOTTOM in wrap bits 21-23,
+    /// so the high half is 0x082a, the former constant kept by default.
     #[test]
     fn 표_공통속성_attr_정품값_재현() {
         // 인라인 표(제목바·본문·꼬리말): treatAsChar=1, vertRelTo=PARA(2),
-        // horzRelTo=PARA(3), flowWithText=1 → 0x080a2311
+        // horzRelTo=PARA(3), flowWithText=1 → 0x082a2311
         let inline = GsoPlacement {
             treat_as_char: true,
             flow_with_text: true,
             vert_rel_to: 2,
             horz_rel_to: 3,
+            text_wrap: TextWrap::TopAndBottom,
             ..Default::default()
         };
-        assert_eq!(inline.synth_attr(), 0x080a_2311);
+        assert_eq!(inline.synth_attr(), 0x082a_2311);
 
-        // 표지/꼬리말 3x3: flowWithText=0 → 0x080a0311
+        // 표지/꼬리말 3x3: flowWithText=0 → 0x082a0311
         let cover = GsoPlacement {
             flow_with_text: false,
             ..inline.clone()
         };
-        assert_eq!(cover.synth_attr(), 0x080a_0311);
+        assert_eq!(cover.synth_attr(), 0x082a_0311);
 
-        // 목차 박스: treatAsChar=0(떠 있음) → 0x080a2310
+        // 목차 박스: treatAsChar=0(떠 있음) → 0x082a2310
         let toc = GsoPlacement {
             treat_as_char: false,
-            ..inline
+            ..inline.clone()
         };
-        assert_eq!(toc.synth_attr(), 0x080a_2310);
+        assert_eq!(toc.synth_attr(), 0x082a_2310);
 
         // #802: a named wrap lands in bits 21-23; TIGHT/THROUGH store as SQUARE.
-        let mut top = inline;
-        top.text_wrap = TextWrap::TopAndBottom;
-        assert_eq!(top.synth_attr(), 0x082a_2311);
-        top.text_wrap = TextWrap::BehindText;
-        assert_eq!(top.synth_attr(), 0x084a_2311);
-        top.text_wrap = TextWrap::InFrontOfText;
-        assert_eq!(top.synth_attr(), 0x086a_2311);
-        top.text_wrap = TextWrap::Tight;
-        assert_eq!(top.synth_attr(), 0x080a_2311);
-        top.text_wrap = TextWrap::Through;
-        assert_eq!(top.synth_attr(), 0x080a_2311);
+        let mut other = inline;
+        other.text_wrap = TextWrap::BehindText;
+        assert_eq!(other.synth_attr(), 0x084a_2311);
+        other.text_wrap = TextWrap::InFrontOfText;
+        assert_eq!(other.synth_attr(), 0x086a_2311);
+        other.text_wrap = TextWrap::Square;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
+        other.text_wrap = TextWrap::Tight;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
+        other.text_wrap = TextWrap::Through;
+        assert_eq!(other.synth_attr(), 0x080a_2311);
     }
 
     fn margin_table(inner: [u16; 4]) -> Table {

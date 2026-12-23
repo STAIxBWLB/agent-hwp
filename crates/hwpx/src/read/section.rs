@@ -1294,8 +1294,10 @@ fn parse_table(
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
         // hp:tbl@textWrap: a named wrap lands in the placement so the writers carry it
-        // (#802). An absent or unknown value keeps the Square default.
-        text_wrap: text_wrap_code(attr(start, "textWrap").as_deref()).unwrap_or_default(),
+        // (#802). An absent or unknown value keeps the TOP_AND_BOTTOM default every
+        // fixture carries, not Square.
+        text_wrap: text_wrap_code(attr(start, "textWrap").as_deref())
+            .unwrap_or(hwp_model::TextWrap::TopAndBottom),
         ..Default::default()
     };
 

@@ -5601,12 +5601,14 @@ fn equation_for_common_synthesis(
 
 fn default_equation_placement(equation: &hwp_model::Equation) -> hwp_model::GsoPlacement {
     // The default inline flags and outer margins come from the genuine
-    // equation-ampersand-groundtruth.hwp common object headers (table 69).
+    // equation-ampersand-groundtruth.hwp common object headers (table 69). The
+    // default wrap is TOP_AND_BOTTOM, as in every equation fixture (#802).
     hwp_model::GsoPlacement {
         treat_as_char: equation.inline,
         flow_with_text: true,
         vert_rel_to: 2,
         horz_rel_to: 3,
+        text_wrap: hwp_model::TextWrap::TopAndBottom,
         vert_offset: equation.y,
         horz_offset: equation.x,
         width: equation.width.max(0),
@@ -5863,7 +5865,7 @@ pub fn synthesized_table_common_data(table: &Table) -> Vec<u8> {
         // Markdown origin: floating sample values calculated from cell sizes, preserving prior
         // behavior.
         let (total_w, total_h) = table_grid_totals(table);
-        w.write_u32(caption_object_attr(0x080A_2210, table.caption.is_some())); // Attributes.
+        w.write_u32(caption_object_attr(0x082A_2210, table.caption.is_some())); // Attributes.
         w.write_u32(0); // Vertical offset.
         w.write_u32(0); // Horizontal offset.
         w.write_i32(total_w);
@@ -5911,6 +5913,18 @@ fn emit_table(
         // HWP5 origin: preserve original object-common attributes unchanged.
         w.write_bytes(&table.common_data);
     } else {
+        // A synthesized placement whose wrap has no HWP5 code (TIGHT/THROUGH) stores
+        // as SQUARE (#802), reported like the picture branch.
+        if let Some(placement) = &table.placement
+            && crate::body_text::text_wrap_code(placement.text_wrap).is_none()
+        {
+            report.loss(
+                PreservationCode::TextWrapUnrepresentable,
+                PreservationResourceKind::Control,
+                PreservationDisposition::Unrepresentable,
+                1,
+            );
+        }
         w.write_bytes(&synthesized_table_common_data(table));
     }
 
@@ -6161,7 +6175,7 @@ mod tests {
             };
             let id = 0x3000_0010u32;
             let mut expected = Vec::new();
-            expected.extend_from_slice(&(0x0c0a_2310u32 | u32::from(inline)).to_le_bytes());
+            expected.extend_from_slice(&(0x0c2a_2310u32 | u32::from(inline)).to_le_bytes());
             for value in [-300i32, 125, 9921, 2268, 0] {
                 expected.extend_from_slice(&value.to_le_bytes());
             }

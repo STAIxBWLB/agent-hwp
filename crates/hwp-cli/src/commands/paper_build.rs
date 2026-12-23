@@ -1312,7 +1312,7 @@ impl TableFitter<'_> {
 /// which misses a column every cell of which is merged, and give it a 283-unit outer margin on
 /// every side, which pushes a full-width grid past the column edge. The placement carries the
 /// fitted width, zero left and right outer margins, and otherwise the values the writer for
-/// `format` synthesizes: inline in HWPX, floating in HWP 5.0 (`0x080A2210`), page break CELL
+/// `format` synthesizes: inline in HWPX, floating in HWP 5.0 (`0x082A2210`), page break CELL
 /// with a repeated header (#868), outer top and bottom 283. Its height is the sum of the row
 /// heights, where a row-spanning cell raises the last row it covers until the rows it spans
 /// reach its own height, so a table whose every cell spans rows still gets a positive height.
@@ -1332,9 +1332,10 @@ fn fit_generated_table(
             treat_as_char: inline,
             flow_with_text: true,
             // PARA (2) vertically in both writers; horizontally PARA (3) in HWPX, COLUMN (2)
-            // in the HWP 5.0 floating attribute 0x080A2210.
+            // in the HWP 5.0 floating attribute 0x082A2210.
             vert_rel_to: 2,
             horz_rel_to: if inline { 3 } else { 2 },
+            text_wrap: hwp_model::TextWrap::TopAndBottom,
             width,
             height,
             out_margins: [0, 0, 283, 283],

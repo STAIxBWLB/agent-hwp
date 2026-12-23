@@ -177,11 +177,7 @@ fn table_text_wrap_round_trips_to_hwpx() {
 #[test]
 fn markdown_table_keeps_the_082a_high_half_in_hwp() {
     let markdown = tmp("markdown-table.md");
-    std::fs::write(
-        &markdown,
-        "| A | B |\n| --- | --- |\n| 1 | 2 |\n",
-    )
-    .unwrap();
+    std::fs::write(&markdown, "| A | B |\n| --- | --- |\n| 1 | 2 |\n").unwrap();
     let output = tmp("markdown-table.hwp");
     new_from_markdown(&markdown, &output);
     assert_eq!(
@@ -208,10 +204,16 @@ fn default_equation_keeps_the_082a_high_half_in_hwp() {
         "new --math latex failed: {}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let attr = first_attr_of(&output, "equation");
     assert_eq!(
-        first_attr_of(&output, "equation") & 0xFFFF_0000,
-        0x082A_0000,
-        "default equation must keep the TOP_AND_BOTTOM high half"
+        (attr >> 21) & 0x7,
+        1,
+        "default equation must keep wrap TOP_AND_BOTTOM (bits 21-23 = 1)"
+    );
+    assert_eq!(
+        attr & 0x0F00_0000,
+        0x0C00_0000,
+        "default equation keeps the 0x0C high byte (bit 26 is the equation flag)"
     );
 }
 

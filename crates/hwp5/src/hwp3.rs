@@ -662,6 +662,7 @@ impl<'a> Parser<'a> {
                 flow_with_text: true,
                 vert_rel_to: 2,
                 horz_rel_to: 3,
+                text_wrap: hwp_model::TextWrap::TopAndBottom,
                 width: unit(word(info, 42)).0,
                 height: unit(word(info, 44)).0,
                 ..Default::default()

@@ -16,7 +16,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `hp:tbl@textWrap` into the placement, the HWPX writer emits it back, and the `.hwp` writer
   encodes it in object-common attribute bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2,
   IN_FRONT_OF_TEXT 3, as measured on Hancom 12.30.0). TIGHT and THROUGH share SQUARE's code in
-  `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802).
+  `.hwp`, so a `.hwp` round trip keeps only the code for those two (#802). The default wrap is
+  TOP_AND_BOTTOM, as in every fixture: a table or equation without a placement, and a `hp:tbl`
+  without `textWrap`, keep the 0x082A high half. A TIGHT or THROUGH table written to `.hwp`, and
+  an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
+  changing silently. The JSON IR does not serialize a Square wrap, so a table exported by 2.8.0
+  from a TOP_AND_BOTTOM file has no `text_wrap` and now writes as TOP_AND_BOTTOM, not SQUARE.
 
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and

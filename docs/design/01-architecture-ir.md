@@ -259,7 +259,8 @@ and zOrder in order to synthesize the hwp5 CTRL_HEADER 40-byte common properties
 `synth_attr() -> u32` composes the bits:
 
 ```
-0x082a_0000
+0x080a_0000
+ | (text_wrap&7)<<21     // bits 21-23
  | treat_as_char        // bit0
  | affect_line_spacing<<2
  | (vert_rel_to&3)<<3    // bits 3-4
@@ -269,7 +270,10 @@ and zOrder in order to synthesize the hwp5 CTRL_HEADER 40-byte common properties
  | flow_with_text<<13    // bit13
 ```
 
-The upper 16 bits `0x082a` are an observed constant (widthRelTo and heightRelTo = ABSOLUTE and so on).
+The upper 16 bits `0x080a` are an observed constant (widthRelTo and heightRelTo = ABSOLUTE and so on),
+with the wrap code in bits 21-23 (SQUARE 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3;
+TIGHT and THROUGH store as SQUARE). The default wrap is TOP_AND_BOTTOM, so a default placement
+still composes the genuine `0x082a` high half.
 Losing this information makes the writer overwrite an inline table as a floating object, dropping it
 out of the text flow, so a regression test pins the genuine value (`0x082a2311` and similar).
 
