@@ -87,13 +87,14 @@ solid `fill` or a two-color `gradient`, and an optional `border` with one of six
 and an arc need a border and take neither a fill nor text. A shape with no fill, gradient, border or
 text is refused.
 
-The gradient's `angle_deg` is the angle Hangul stores. 0 and 180 run from the first color at the top to
-the second at the bottom, and 90 and 270 run from left to right. At other angles Hangul fades from a
-slanted line to both sides, while `ahwp render` draws one direction, so prefer 0 or 90.
+The gradient's `angle_deg` is the angle Hangul stores, in whole degrees. 0 and 180 run from the first
+color at the top to the second at the bottom, and 90 and 270 run from left to right. At other angles
+Hangul fades from a slanted line to both sides, while `ahwp render` draws one direction, so prefer 0
+or 90.
 
 `text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
-hyperlinks inside a shape are refused. `vertical_align` defaults to `center` and `padding_mm` to 1.
-The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
+hyperlinks inside a shape are refused. `vertical_align` defaults to `center` and `padding_mm` to 1 (at
+most 231.19). The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
 reports `shape_text_fit` with the path of the shape or child whose text needs more height than the
 box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
 

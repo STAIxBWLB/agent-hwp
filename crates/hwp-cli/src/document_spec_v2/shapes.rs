@@ -22,6 +22,8 @@ const MAX_POINTS: usize = 1000;
 const MIN_BORDER_MM: f32 = 0.1;
 const MAX_BORDER_MM: f32 = 10.0;
 const DEFAULT_PADDING_MM: f32 = 1.0;
+/// A text margin is stored in 16 bits: 65535 HWPUNIT.
+const MAX_PADDING_MM: f32 = 231.19;
 /// The least room, in millimetres, that padding must leave for text in either direction.
 const MIN_TEXT_ROOM_MM: f32 = 1.0;
 /// Decimal millimetres do not add up exactly in `f32`.
@@ -241,6 +243,14 @@ impl Check<'_> {
 
     fn shape(&mut self, shape: &ShapeSpec, width: f32, height: f32, path: &str) {
         use ShapeKindSpec::{Arc, Line, Polygon, Rect};
+        // A size that is not positive is refused where it is stated.
+        if (width > 0.0 && hwp(width) == 0) || (height > 0.0 && hwp(height) == 0) {
+            self.refuse(
+                "invalid_shape_size",
+                path.to_string(),
+                "the shape is smaller than one HWPUNIT (1/7200 inch) and would not be stored",
+            );
+        }
         let open = matches!(shape.kind, Line | Arc);
         let filled = match shape.fill.as_deref() {
             None | Some("none") => false,
@@ -260,11 +270,12 @@ impl Check<'_> {
             for (index, stop) in gradient.stops.iter().enumerate() {
                 self.color(stop, format!("{path}.gradient.stops[{index}]"));
             }
-            if !(0.0..=360.0).contains(&gradient.angle_deg) {
+            // Both formats store whole degrees.
+            if !(0.0..=360.0).contains(&gradient.angle_deg) || gradient.angle_deg.fract() != 0.0 {
                 self.refuse(
                     "invalid_gradient",
                     format!("{path}.gradient.angle_deg"),
-                    "gradient angle must be between 0 and 360 degrees",
+                    "gradient angle must be a whole number of degrees from 0 to 360",
                 );
             }
             if filled || open {
@@ -371,11 +382,13 @@ impl Check<'_> {
     fn text(&mut self, text: &ShapeText, width: f32, height: f32, path: &str) {
         let padding = text.padding();
         let room = width.min(height) - 2.0 * padding;
-        if !(padding >= 0.0 && room >= MIN_TEXT_ROOM_MM) {
+        if !((0.0..=MAX_PADDING_MM).contains(&padding) && room >= MIN_TEXT_ROOM_MM) {
             self.refuse(
                 "invalid_padding",
                 format!("{path}.padding_mm"),
-                format!("padding must leave at least {MIN_TEXT_ROOM_MM} mm for text"),
+                format!(
+                    "padding is 0 to {MAX_PADDING_MM} mm and must leave at least {MIN_TEXT_ROOM_MM} mm for text"
+                ),
             );
         }
         if text.blocks.is_empty() {

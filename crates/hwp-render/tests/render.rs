@@ -436,6 +436,29 @@ fn hwpx_container_children_render_at_container_origin() {
         "container는 unsupported_control_omitted 대상이 아니다: {:?}",
         report.issues
     );
+
+    // Coordinates a file may state but no page can hold must not overflow (#879).
+    let text = hwp_convert::from_markdown("a\n").sections.remove(0);
+    let Some(Control::Generic(group)) = doc.sections[0].paragraphs[0].controls.last_mut() else {
+        panic!("group control");
+    };
+    group.gso_shapes = vec![
+        shape(ShapeKind::Polygon, i32::MAX, i32::MAX, 5000, 3000),
+        shape(ShapeKind::Arc, i32::MAX, i32::MAX, 5000, 3000),
+    ];
+    for child in &mut group.gso_shapes {
+        child.points = vec![(i32::MAX, i32::MAX), (0, 0), (5000, 3000)];
+    }
+    let frame = group.container_box.as_mut().expect("container box");
+    (frame.x, frame.y) = (i32::MAX, i32::MAX);
+    frame.text_boxes = vec![Some([i32::MAX, i32::MAX, 5000, 3000])];
+    group.paragraph_lists = vec![hwp_model::ParagraphList {
+        header_data: Vec::new(),
+        paragraphs: text.paragraphs,
+    }];
+    let mut warns = hwp_render::RenderIssueAccumulator::new();
+    let list = hwp_render::layout::layout_document(&doc, &mut store, &mut warns);
+    assert!(!list.pages.is_empty());
 }
 
 /// An unparsed visible container child (skipped_objects > 0) must produce a typed

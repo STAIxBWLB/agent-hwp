@@ -6083,19 +6083,22 @@ fn layout_para_objects<'s>(
                     .iter()
                     .map(|s| {
                         let mut s2 = s.clone();
-                        s2.x += origin.0;
-                        s2.y += origin.1;
+                        s2.x = s2.x.saturating_add(origin.0);
+                        s2.y = s2.y.saturating_add(origin.1);
                         s2.anchored = false;
                         s2
                     })
                     .collect();
-                crate::shape_draw::draw_ir_shapes(&adjusted, page, warnings);
+                // A child is painted with its own text, so a later child covers both.
+                let mut unpainted = &adjusted[..];
                 let (bx, by) = (origin.0 as f32 / 100.0, origin.1 as f32 / 100.0);
                 let mut flow_end = by + bh;
                 // Lay out container text (single column in v1). With text_boxes, each list uses
                 // its owning child-shape box; otherwise lay it out flat in the container box.
                 if !g.paragraph_lists.is_empty() {
                     if cb.text_boxes.is_empty() {
+                        crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
+                        unpainted = &[];
                         let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                         let mut box_list_state = crate::list::ListState::default();
                         let inner = layout_box_para_iter(
@@ -6126,12 +6129,18 @@ fn layout_para_objects<'s>(
                         let mut first = 0;
                         let owners = g.text_owners();
                         for (i, list) in g.paragraph_lists.iter().enumerate() {
+                            // Up to the owner, or every child when no child is known to own it.
+                            let painted = adjusted.len() - unpainted.len();
+                            let through = owners[i].map_or(adjusted.len(), |child| child + 1);
+                            let (now, later) = unpainted.split_at(through.saturating_sub(painted));
+                            crate::shape_draw::draw_ir_shapes(now, page, warnings);
+                            unpainted = later;
                             // The owning box is relative to the container origin; translate it to page coordinates.
                             // None means the container itself owns the text, so use the container box.
                             let (tx, ty, tw, th) = match cb.text_boxes.get(i).copied().flatten() {
                                 Some([sx, sy, sw, sh]) => (
-                                    (origin.0 + sx) as f32 / 100.0,
-                                    (origin.1 + sy) as f32 / 100.0,
+                                    origin.0.saturating_add(sx) as f32 / 100.0,
+                                    origin.1.saturating_add(sy) as f32 / 100.0,
                                     (sw as f32 / 100.0).max(8.0),
                                     sh as f32 / 100.0,
                                 ),
@@ -6180,6 +6189,7 @@ fn layout_para_objects<'s>(
                         }
                     }
                 }
+                crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
                 if let Some(caption) = caption {
                     flow_end = flow_end.max(place_caption_block(
                         page,
@@ -6229,8 +6239,8 @@ fn layout_para_objects<'s>(
                             s2.x = (left * 100.0).round() as i32;
                             s2.y = (top * 100.0).round() as i32;
                         } else {
-                            s2.x += (nested_origin.0 * 100.0) as i32;
-                            s2.y += (nested_origin.1 * 100.0) as i32;
+                            s2.x = s2.x.saturating_add((nested_origin.0 * 100.0) as i32);
+                            s2.y = s2.y.saturating_add((nested_origin.1 * 100.0) as i32);
                         }
                         s2
                     })

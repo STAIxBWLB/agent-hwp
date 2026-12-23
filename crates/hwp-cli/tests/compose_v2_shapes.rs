@@ -1,4 +1,6 @@
 //! Native shapes and shape groups through the real `compose` command (#879).
+#[path = "../../hwp-render/tests/support/font.rs"]
+mod font;
 #[path = "common/temp_path.rs"]
 mod temp_path;
 
@@ -544,6 +546,17 @@ fn invalid_shapes_are_refused_at_their_path() {
             "$.visuals[0].content.text.padding_mm",
         ),
         (
+            json!({"type": "shape", "kind": "rect",
+            "gradient": {"stops": ["#112233", "#445566"], "angle_deg": 30.5}}),
+            "$.visuals[0].content.gradient.angle_deg",
+        ),
+        (
+            json!({"type": "group", "children": [
+            {"x_mm": 0, "y_mm": 0, "width_mm": 0.001, "height_mm": 5,
+             "shape": {"kind": "rect", "fill": "#112233"}}]}),
+            "$.visuals[0].content.children[0].shape",
+        ),
+        (
             json!({"type": "group", "children": []}),
             "$.visuals[0].content.children",
         ),
@@ -567,6 +580,7 @@ fn invalid_shapes_are_refused_at_their_path() {
             "$.visuals[0].content.points_mm[1]",
             "$.visuals[0].content.text.padding_mm",
             "$.visuals[0].content.children[0]",
+            "$.visuals[0].content.children[0].shape",
         ];
         assert_eq!(
             schema_accepts("document-spec-v2.schema.json", &spec),
@@ -576,38 +590,178 @@ fn invalid_shapes_are_refused_at_their_path() {
     }
 }
 
+const FAMILY: &str = "HWP Layout Fixture";
+
+/// `single` with its text in a synthetic face that covers only `A`, written to `dir`, so the
+/// result does not depend on the fonts of this machine.
+fn in_fixture_font(dir: &Path, children: Value) -> Value {
+    fs::write(dir.join("fixture.ttf"), font::weight_font(FAMILY, 400)).unwrap();
+    let mut spec = single(json!({"type": "group", "children": children}));
+    spec["document"]["styles"] = json!({"Label": {"font_family": FAMILY}});
+    spec["document"]["sections"][0]["blocks"][0]["style"] = json!("Label");
+    spec["document"]["sections"][0]["blocks"][0]["runs"][0]["text"] = json!("A");
+    spec
+}
+
+/// A label of `lines` lines in the fixture face.
+fn fixture_label(lines: usize) -> Value {
+    let mut runs = vec![json!({"type": "text", "text": "A"})];
+    for _ in 1..lines {
+        runs.push(json!({"type": "line_break"}));
+        runs.push(json!({"type": "text", "text": "A"}));
+    }
+    json!({"blocks": [{"type": "paragraph", "style": "Label", "runs": runs}]})
+}
+
 #[test]
 fn only_the_child_whose_label_overflows_is_reported() {
     let dir = workspace("fit");
-    let child = |x: i32, text: &str| {
+    let child = |x: i32, lines: usize| {
         json!({"x_mm": x, "y_mm": 0, "width_mm": 18, "height_mm": 12,
-            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": label(text)}})
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(lines)}})
     };
-    let long = "A label that cannot fit in a small box, however it wraps. ".repeat(8);
-    let spec = single(json!({"type": "group", "children": [child(0, "ok"), child(20, &long)]}));
-    for (target, dry) in [("dry.hwpx", true), ("out.hwpx", false)] {
-        let fit: Vec<_> = warnings(&report(compose(&dir, &spec, target, dry)))
+    let fit = |spec: &Value, target: &str, dry: bool| -> Vec<String> {
+        fs::write(dir.join("input.json"), spec.to_string()).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+        cmd.current_dir(&*dir).env("HWP_FONT_DIR", &*dir).args([
+            "compose",
+            "input.json",
+            "--report",
+            "-o",
+            target,
+        ]);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        warnings(&report(cmd.output().unwrap()))
             .into_iter()
             .filter(|w| w.contains("shape_text_fit"))
-            .collect();
-        assert_eq!(fit.len(), 1, "{fit:?}");
+            .collect()
+    };
+    // Twenty lines cannot fit in 12 mm, whatever the face.
+    let spec = in_fixture_font(&dir, json!([child(0, 1), child(20, 20)]));
+    for (target, dry) in [("dry.hwpx", true), ("out.hwpx", false)] {
+        let found = fit(&spec, target, dry);
+        assert_eq!(found.len(), 1, "{found:?}");
         assert!(
-            fit[0].contains("$.visuals[0].content.children[1]"),
-            "{fit:?}"
+            found[0].starts_with("shape_text_fit: $.visuals[0].content.children[1]"),
+            "{found:?}"
         );
     }
-    assert_eq!(
-        texts(&drawings(&dir.join("out.hwpx"))[0]),
-        ["ok", long.as_str()]
-    );
+    let kept = texts(&drawings(&dir.join("out.hwpx"))[0]);
+    assert_eq!(kept.concat().matches('A').count(), 21, "{kept:?}");
 
-    let clean = report(compose(&dir, &example(), "clean.hwpx", false));
-    assert!(
-        warnings(&clean)
-            .iter()
-            .all(|w| !w.contains("shape_text_fit")),
-        "{clean}"
+    let clean = in_fixture_font(&dir, json!([child(0, 1), child(20, 1)]));
+    assert_eq!(fit(&clean, "clean.hwpx", false), Vec::<String>::new());
+}
+
+#[test]
+fn text_that_no_font_can_measure_is_reported_as_unchecked() {
+    let dir = workspace("unchecked");
+    let spec = in_fixture_font(
+        &dir,
+        json!([{"x_mm": 0, "y_mm": 0, "width_mm": 18, "height_mm": 12,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(20)}}]),
     );
+    let spec = serde_json::from_value(spec).unwrap();
+    let fonts = [dir.join("fixture.ttf")];
+    for (files, code) in [
+        (&fonts[..], "shape_text_fit: "),
+        (&[], "shape_text_fit_unchecked: "),
+    ] {
+        let compiled = hwp_cli::document_spec_v2::compile_spec_v2_with_fonts(
+            &spec,
+            &dir,
+            &dir.join("out.hwpx"),
+            true,
+            &[],
+            Some(files),
+        )
+        .unwrap();
+        let fit: Vec<_> = compiled
+            .report
+            .warnings
+            .iter()
+            .filter(|w| w.contains("shape_text_fit"))
+            .collect();
+        assert!(fit.len() == 1 && fit[0].starts_with(code), "{fit:?}");
+    }
+}
+
+/// The stored text margin has 16 bits. A larger padding was cut to 65535 HWPUNIT without a word.
+#[test]
+fn padding_beyond_the_stored_range_is_refused() {
+    let dir = workspace("padding");
+    let spec = |padding: f64| {
+        let mut spec = single(json!({"type": "shape", "kind": "rect", "fill": "#112233",
+            "text": {"blocks": label("a")["blocks"], "padding_mm": padding}}));
+        spec["visuals"][0]["width_mm"] = json!(500);
+        spec["visuals"][0]["height_mm"] = json!(500);
+        spec
+    };
+    let (largest, beyond) = (spec(231.19), spec(232.0));
+    refused(
+        &dir,
+        &beyond,
+        "out.hwpx",
+        "$.visuals[0].content.text.padding_mm",
+    );
+    assert!(!schema_accepts("document-spec-v2.schema.json", &beyond));
+    assert!(schema_accepts("document-spec-v2.schema.json", &largest));
+    report(compose(&dir, &largest, "largest.hwpx", false));
+    assert_eq!(
+        drawings(&dir.join("largest.hwpx"))[0].gso_shapes[0].text_margins,
+        Some([65534; 4])
+    );
+}
+
+/// Hangul paints each object with its text, so an opaque later child hides an earlier label.
+#[test]
+fn a_later_child_covers_an_earlier_label() {
+    let dir = workspace("cover");
+    let square = |x: i32, fill: &str| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 18, "height_mm": 18,
+            "shape": {"kind": "rect", "fill": fill, "text": fixture_label(1)}})
+    };
+    let mut cover = square(0, "#00FF00");
+    cover["shape"].as_object_mut().unwrap().remove("text");
+    let spec = in_fixture_font(
+        &dir,
+        json!([square(0, "#FF0000"), cover, square(20, "#0000FF")]),
+    );
+    report(compose(&dir, &spec, "out.hwpx", false));
+    let image = render_page(&dir);
+    let foreign = |fill: [u8; 3]| {
+        let (x0, y0, x1, y1) = paint_box(&image, fill);
+        (y0 + 3..y1 - 3)
+            .flat_map(|y| (x0 + 3..x1 - 3).map(move |x| (x, y)))
+            .filter(|&(x, y)| image.get_pixel(x, y).0[..3] != fill)
+            .count()
+    };
+    assert!(foreign([0, 0, 255]) > 0, "an uncovered label is drawn");
+    assert_eq!(foreign([0, 255, 0]), 0, "the covered label shows through");
+}
+
+/// The first page of `out.hwpx` at 254 dpi, ten pixels a millimetre.
+fn render_page(dir: &Path) -> image::RgbaImage {
+    let out = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .current_dir(dir)
+        .args(["render", "out.hwpx", "-o", "page.png", "--dpi", "254"])
+        .arg("--font-dir")
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let page = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "png"))
+        .unwrap();
+    image::open(page).unwrap().to_rgba8()
 }
 
 /// The bounding box of every pixel of exactly `rgb`, as (x0, y0, x1, y1).
@@ -632,23 +786,7 @@ fn render_paints_children_in_place_and_in_order() {
         square(0, 0, "#FF0000"), square(5, 5, "#00FF00"), square(30, 10, "#0000FF")
     ]}));
     report(compose(&dir, &spec, "out.hwpx", false));
-    let out = Command::new(env!("CARGO_BIN_EXE_ahwp"))
-        .current_dir(&*dir)
-        .args(["render", "out.hwpx", "-o", "page.png", "--dpi", "254"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let page = fs::read_dir(&*dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|e| e == "png"))
-        .unwrap();
-    let image = image::open(page).unwrap().to_rgba8();
-    // 254 dpi is ten pixels a millimetre.
+    let image = render_page(&dir);
     let near = |a: u32, b: u32| a.abs_diff(b) <= 2;
     let (red, green, blue) = (
         paint_box(&image, [255, 0, 0]),

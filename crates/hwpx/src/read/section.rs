@@ -1795,7 +1795,8 @@ fn collect_container(
                         own.1 = attr_offset_i32(&e, "vertOffset").unwrap_or(0);
                         anchored = attr(&e, "treatAsChar").as_deref() == Some("1");
                         if depth > 0 {
-                            child_off = (base.0 + own.0, base.1 + own.1);
+                            child_off =
+                                (base.0.saturating_add(own.0), base.1.saturating_add(own.1));
                         }
                     }
                     b"sz" => {
@@ -1852,8 +1853,8 @@ fn collect_container(
                         )?;
                         // ShapeGeom.points are relative to the bounding box and must not be offset.
                         for s in &mut generic.gso_shapes[shape_base..] {
-                            s.x += child_off.0;
-                            s.y += child_off.1;
+                            s.x = s.x.saturating_add(child_off.0);
+                            s.y = s.y.saturating_add(child_off.1);
                         }
                         // Assign the offset-adjusted shape box to paragraphs contributed by that shape;
                         // fall back to the container box if the shape was discarded.
@@ -2141,6 +2142,22 @@ fn collect_shape(
             (1.0, 1.0)
         } else {
             (s[0] * r[0], s[4] * r[4])
+        };
+        // A transform that leaves the HWPUNIT range places nothing; the child stays unmoved and
+        // unscaled.
+        let reach =
+            |place: f64, size: i32, scale: f64| place.abs() + (f64::from(size) * scale).abs();
+        let fits = [
+            reach(translate.0 + s[2], org.0, sx),
+            reach(translate.1 + s[5], org.1, sy),
+        ]
+        .iter()
+        .all(|v| *v <= f64::from(i32::MAX));
+        let (translate, s, sx, sy) = if fits {
+            (translate, s, sx, sy)
+        } else {
+            warnings.push("group child transform is out of range and is not applied".to_string());
+            ((0.0, 0.0), [0.0; 6], 1.0, 1.0)
         };
         if !has_pos {
             x = (translate.0 + s[2]).round() as i32;

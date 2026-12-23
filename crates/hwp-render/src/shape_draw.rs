@@ -193,7 +193,10 @@ fn ir_shape_path(s: &ShapeGeom) -> Vec<PathCmd> {
     let pts_path = |close: bool| -> Vec<PathCmd> {
         let mut cmds = Vec::with_capacity(s.points.len() + 1);
         for (i, &(px, py)) in s.points.iter().enumerate() {
-            let (ax, ay) = ((s.x + px) as f32 / 100.0, (s.y + py) as f32 / 100.0);
+            let (ax, ay) = (
+                s.x.saturating_add(px) as f32 / 100.0,
+                s.y.saturating_add(py) as f32 / 100.0,
+            );
             cmds.push(if i == 0 {
                 PathCmd::MoveTo(ax, ay)
             } else {
@@ -228,7 +231,12 @@ fn ir_shape_path(s: &ShapeGeom) -> Vec<PathCmd> {
         // Arc: center/ax1/ax2(중심+켤레 두 축)로 1/4 타원호를 큐빅 베지에로 그린다.
         // 베지에는 어파인 불변이라 켤레 축(비수직 포함)에도 정확. points 없으면 타원 폴백.
         ShapeKind::Arc if s.points.len() >= 3 => {
-            let ab = |(px, py): (i32, i32)| ((s.x + px) as f64, (s.y + py) as f64);
+            let ab = |(px, py): (i32, i32)| {
+                (
+                    f64::from(s.x.saturating_add(px)),
+                    f64::from(s.y.saturating_add(py)),
+                )
+            };
             let (cx, cy) = ab(s.points[0]);
             let (a1x, a1y) = ab(s.points[1]);
             let (a2x, a2y) = ab(s.points[2]);
@@ -557,7 +565,7 @@ fn gradient_direction(g: &hwp_model::GradientSpec) -> f32 {
     }
     let (sin, cos) = f64::from(g.angle_deg).to_radians().sin_cos();
     // The side of the line the box centre is on, along the normal (-sin, cos).
-    let (dx, dy) = (f64::from(50 - g.center_x), f64::from(50 - g.center_y));
+    let (dx, dy) = (50.0 - f64::from(g.center_x), 50.0 - f64::from(g.center_y));
     let turn = if dy * cos - dx * sin >= 0.0 {
         90.0
     } else {
@@ -1232,6 +1240,21 @@ mod tests {
         assert_eq!(direction(90.0), left_to_right);
         assert_eq!(direction(180.0), top_to_bottom);
         assert_eq!(direction(270.0), left_to_right);
+    }
+
+    #[test]
+    fn a_gradient_centre_out_of_range_does_not_overflow() {
+        for center in [i32::MIN, i32::MAX] {
+            let direction = gradient_direction(&hwp_model::GradientSpec {
+                radial: false,
+                angle_deg: 30.0,
+                center_x: center,
+                center_y: center,
+                step: 50,
+                stops: vec![(0.0, 0x0000_00FF), (1.0, 0x00FF_0000)],
+            });
+            assert!((0.0..360.0).contains(&direction), "{direction}");
+        }
     }
 
     #[test]

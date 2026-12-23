@@ -420,6 +420,53 @@ fn scaled_group_children_are_read_in_group_coordinates() {
     assert_eq!(container.description.as_deref(), Some("group"));
 }
 
+/// A matrix entry is an unbounded decimal. One that leaves the HWPUNIT range is reported and not
+/// applied, and offsets that add up past the range stop at its end (#879).
+#[test]
+fn group_transforms_out_of_range_are_not_applied() {
+    let rect = |e3: &str, scale: &str, offset: &str| {
+        format!(
+            r#"<hp:rect id="2"><hp:orgSz width="2000" height="1000"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="{e3}" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="{scale}" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>{offset}</hp:rect>"#
+        )
+    };
+    let far = r#"<hp:pos treatAsChar="0" vertOffset="2147483647" horzOffset="2147483647"/>"#;
+    let xml = format!(
+        r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">
+  <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">
+    <hp:container id="1"><hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="0" horzOffset="0"/>
+      {}{}<hp:container id="5">{far}{}</hp:container>
+    </hp:container>
+  </hp:run></hp:p>
+</hs:sec>"##,
+        rect("1e12", "1", ""),
+        rect("7", "1e9", ""),
+        rect("7", "1", far),
+    );
+    let (section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+    let reported = warnings
+        .iter()
+        .filter(|w| w.contains("transform is out of range"))
+        .count();
+    assert_eq!(reported, 2, "{warnings:?}");
+    let Some(Control::Generic(group)) = section.paragraphs[0].controls.first() else {
+        panic!("group control");
+    };
+    let boxes: Vec<_> = group
+        .gso_shapes
+        .iter()
+        .map(|s| (s.x, s.y, s.w, s.h))
+        .collect();
+    assert_eq!(
+        boxes,
+        [
+            (0, 0, 2000, 1000),
+            (0, 0, 2000, 1000),
+            (i32::MAX, i32::MAX, 2000, 1000)
+        ]
+    );
+}
+
 /// hp:container는 자식 도형을 gso_shapes로 파싱한다: 최외곽 상자(pos/sz/
 /// treatAsChar)는 container_box에, 자식 도형은 컨테이너 원점 기준 상대좌표로,
 /// 중첩 컨테이너는 자신의 pos를 오프셋에 누적한다. 원문 XML은 hwpx_raw_xml에

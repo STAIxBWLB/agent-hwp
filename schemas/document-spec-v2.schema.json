@@ -176,7 +176,7 @@
         },
         "angle_deg": {
           "description": "The angle Hangul stores: 0 and 180 run from top to bottom, 90 and 270 from left to right.",
-          "type": "number",
+          "type": "integer",
           "minimum": 0,
           "maximum": 360
         }
@@ -215,7 +215,7 @@
           }
         },
         "vertical_align": { "enum": ["top", "center", "bottom"], "default": "center" },
-        "padding_mm": { "type": "number", "minimum": 0, "maximum": 250, "default": 1 }
+        "padding_mm": { "type": "number", "minimum": 0, "maximum": 231.19, "default": 1 }
       }
     },
     "shapeRules": {
