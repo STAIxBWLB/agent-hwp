@@ -444,7 +444,11 @@ cell margins for a cell. Round that width down to a multiple of 4 HWPUNIT, then 
 each stored paragraph margin without rounding again. `col_start` is half the stored left margin. If
 the result is under 1440, write `col_start` 0 and `seg_width` 1440. Text wraps at the same width.
 `v_pos` starts at 0 in each list, and every paragraph, the first included, starts half its stored
-space-before further down. Header and footer synthesis still omits space-after.
+space-before further down. Add half the preceding paragraph's stored space-after to that start.
+The last space-after does not increase table height. Hangul 12.30 saved the three paragraphs of
+both the header and footer in `s912-b.hwp` at 500, 2900 and 10100 HWPUNIT with stored spacing
+1000 before and 600 after. Rendering a list with no saved lines uses the same margins and spacing
+as synthesis (#950). Rendering a list with saved lines keeps its previous placement rules.
 
 | Inner width | Left / right (HWPUNIT) | Start | Width |
 | ---: | ---: | ---: | ---: |

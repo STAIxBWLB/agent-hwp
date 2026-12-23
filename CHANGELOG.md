@@ -122,6 +122,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses the same spacing and picture height for uncached cells (#933).
 - Converting a partly cached header or footer with the most negative hanging
   indent no longer overflows when recomputing a saved line (#933).
+- Rendering cells, headers and footers without saved lines now uses the same
+  paragraph margins and spacing as generated HWP lines. Generated header and
+  footer lines also include the space after the preceding paragraph (#950).
 - Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
   without saved lines and the table has rows stored taller than their text (#954). The table's line
   now has the height Hangul gives it: each row takes its stored height or its text's, whichever is

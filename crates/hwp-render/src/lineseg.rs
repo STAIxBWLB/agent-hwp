@@ -1161,7 +1161,7 @@ fn saved_generic_list_width(ctrl_id: [u8; 4], header: &[u8], body_width: i32) ->
 
 /// Whether a section has the page geometry rule B13 was measured on: portrait, one column, no
 /// gutter. The header and footer list rule (#912) was measured on the same geometry only.
-fn has_measured_body(section: &hwp_model::Section) -> bool {
+pub(crate) fn has_measured_body(section: &hwp_model::Section) -> bool {
     section
         .section_def()
         .and_then(|d| d.page.as_ref())
@@ -1249,9 +1249,9 @@ pub(crate) fn list_space_before(doc: &Document, para: &Paragraph) -> i32 {
         .map_or(0, |shape| (shape.spacing_top / 2).max(0))
 }
 
-/// #933, s912-a tables 10 and 11: add space-after to the cursor for the next
-/// paragraph, never to the measured bottom of the current cell.
-pub(crate) fn cell_space_after(doc: &Document, para: &Paragraph) -> i32 {
+/// #933 and #950: s912-a tables 10 and 11 and the s912-b header and footer
+/// add space-after to the next start, never to the final line height.
+pub(crate) fn list_space_after(doc: &Document, para: &Paragraph) -> i32 {
     doc.header
         .para_shapes
         .get(para.para_shape.0 as usize)
@@ -1400,8 +1400,8 @@ fn fill_list(
     let mut past_seam = false;
     for para in paras.iter_mut() {
         fill_nested(para, body, snap, store, warnings, caches);
-        let after = if matches!(area, CacheArea::Cell) {
-            cell_space_after(snap, para)
+        let after = if area.follows_list_rule() {
+            list_space_after(snap, para)
         } else {
             0
         };
@@ -1432,8 +1432,8 @@ fn fill_list(
         let mut segs = synthesize_paragraph(store, snap, para, line_box, area, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
-            v = v.saturating_add(after);
         }
+        v = v.saturating_add(after);
         para.line_segs = segs;
     }
 }
@@ -1662,45 +1662,30 @@ pub(crate) fn paragraph_advance(doc: &Document, para: &Paragraph, base: i32) -> 
     line_advance_hu(base, ls_type, ls_val)
 }
 
-/// Render-only lines for a cacheless box paragraph: full supplied box width,
-/// list-cumulative line advances, and no paragraph before/after gaps. Saved header, footer and
-/// cell caches follow the measured rule instead ([`list_line_box`], #912).
+/// Temporary lines use the writer's measured box (#912). The caller
+/// advances the list cursor by the shared before and after values (#950).
 pub(crate) fn compute_box_linesegs(
     store: &mut FontStore,
     doc: &Document,
     para: &Paragraph,
     width: i32,
+    cell: bool,
     v: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<LineSeg> {
-    compute_linesegs(store, doc, para, width, None, v, warnings)
-}
-
-/// Compute one paragraph's cache using a page-relative or cell-local cursor.
-/// Empty paragraphs still receive one line, as required by the HWP5 writer.
-pub(crate) fn compute_linesegs(
-    store: &mut FontStore,
-    doc: &Document,
-    para: &Paragraph,
-    line_width: i32,
-    body_height: Option<i32>,
-    v_pos: &mut i32,
-    warnings: &mut RenderIssueAccumulator,
-) -> Vec<LineSeg> {
-    let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
-    // Both callers of this helper measure: the render-only box caches, whose lists are cells,
-    // and the in-crate body cases. A synthesized list passes its own area instead
-    // (`synthesize_paragraph`), because a caption, a text box, a header, a footer and a note
-    // keep the line-start origin.
-    compute_linesegs_from_items(
+    let area = if cell {
+        CacheArea::Cell
+    } else {
+        CacheArea::HeaderFooter { measured: true }
+    };
+    measure_paragraph(
+        store,
         doc,
         para,
-        LineBox::full(doc, para, line_width),
-        body_height,
-        true,
-        v_pos,
-        &items,
-        &mut [],
+        list_line_box(doc, para, width),
+        area,
+        v,
+        warnings,
     )
     .0
 }
@@ -1878,17 +1863,16 @@ fn page_number_em(doc: &Document, para: &Paragraph, index: usize, pos: u32) -> O
         .then_some(shape.base_size as u32)
 }
 
-/// Only install new tab controls when rebuilding this paragraph's line cache.
-/// Native paragraphs whose existing lines are kept or translated bypass this path.
-fn synthesize_paragraph(
+/// Return line geometry and tab placements without modifying the source paragraph.
+fn measure_paragraph(
     store: &mut FontStore,
     doc: &Document,
-    para: &mut Paragraph,
+    para: &Paragraph,
     line_box: LineBox,
     area: CacheArea,
     v_pos: &mut i32,
     warnings: &mut RenderIssueAccumulator,
-) -> Vec<LineSeg> {
+) -> (Vec<LineSeg>, Vec<HwpChar>, Vec<TabSegment>) {
     let items = shape_range(store, doc, para, (0, para.wchar_len()), warnings);
     let mut fields = if items.iter().any(|i| matches!(i, InlineItem::Tab)) {
         tab_segments(doc, para, area)
@@ -1909,6 +1893,22 @@ fn synthesize_paragraph(
         &items,
         &mut fields,
     );
+    (lines, tabs, fields)
+}
+
+/// Only install new tab controls when rebuilding this paragraph's line cache.
+/// Native paragraphs whose existing lines are kept or translated bypass this path.
+fn synthesize_paragraph(
+    store: &mut FontStore,
+    doc: &Document,
+    para: &mut Paragraph,
+    line_box: LineBox,
+    area: CacheArea,
+    v_pos: &mut i32,
+    warnings: &mut RenderIssueAccumulator,
+) -> Vec<LineSeg> {
+    let (lines, tabs, fields) =
+        measure_paragraph(store, doc, para, line_box, area, v_pos, warnings);
     // shape_range emits one Tab per inline tab in source order. Replacing
     // eight WCHARs with eight WCHARs leaves every text and style offset intact.
     if !tabs.is_empty() {
@@ -2366,15 +2366,16 @@ mod advance_tests {
         };
         para.para_shape = doc.sections[0].paragraphs[0].para_shape;
         let mut v = 0;
-        let segs = super::compute_linesegs(
+        let segs = super::measure_paragraph(
             &mut store,
             &doc,
             &para,
-            (room * 100.0).floor() as i32,
-            Some(i32::MAX),
+            super::LineBox::full(&doc, &para, (room * 100.0).floor() as i32),
+            super::CacheArea::Body(i32::MAX),
             &mut v,
             &mut warns,
-        );
+        )
+        .0;
         let starts: Vec<u32> = segs.iter().map(|s| s.text_start).collect();
         assert_eq!(starts, [0, 3]);
     }
@@ -2456,15 +2457,16 @@ mod advance_tests {
             // Room for "aa" plus a sliver, so the separator overflows.
             let width = ((w + 0.1) * 100.0).ceil() as i32;
             let mut v = 0;
-            let segs = super::compute_linesegs(
+            let segs = super::measure_paragraph(
                 store,
                 &doc,
                 &para,
-                width,
-                Some(i32::MAX),
+                super::LineBox::full(&doc, &para, width),
+                super::CacheArea::Body(i32::MAX),
                 &mut v,
                 &mut warns,
-            );
+            )
+            .0;
             Some(segs.iter().map(|s| s.text_start).collect::<Vec<_>>())
         };
         let Some(space) = starts(&mut store, HwpChar::Text(' ')) else {
