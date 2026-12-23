@@ -4842,9 +4842,8 @@ fn draw_inline_table(
 /// after removing the left and right text margins (HWPUNIT). Hancom PDFs of
 /// `corpus/hancom-repro/issue-672/textbox.hwpx` (margins 283x4, 1417/567, 283/2834, 0x4) put
 /// the left-aligned line start at box left + L and the right-aligned end at box right - R, and
-/// its Save As caches store seg_width = box width - L - R. Top and bottom margins are not
-/// applied here (unmeasured for the text origin). A margin pair that leaves no room keeps the
-/// frame width.
+/// its Save As caches store seg_width = box width - L - R. The text origin sits T below the box
+/// top ([`text_box_top`]). A margin pair that leaves no room keeps the frame width.
 fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
     let Some([left, right, ..]) = margins else {
         return (0.0, box_width);
@@ -4857,18 +4856,24 @@ fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
     (left, width)
 }
 
-/// Moves a drawing object's text, `items` laid out from the top of the `(top, height)` box down to
-/// `text_bottom`, to the vertical alignment the object states (`hp:subList@vertAlign`, #879).
-/// Text taller than the box stays at the top.
-// ponytail: the top and bottom text margins are ignored, as in `text_box_inset`. With equal
-// ones centered text lands where it should; bottom text sits one margin low.
+/// The top text margin in pt (rule B19): the Hancom PDF of `issue-672/textbox.hwpx` starts the text
+/// 0, 2.9 and 5.7 pt below the box top for top margins of 0, 283 and 567 (#879).
+fn text_box_top(margins: Option<[u16; 4]>) -> f32 {
+    margins.map_or(0.0, |[_, _, top, _]| f32::from(top) / 100.0)
+}
+
+/// Moves a drawing object's text, `items` laid out from the top margin of the `(top, height)` box
+/// down to `text_bottom`, to the vertical alignment the object states (`hp:subList@vertAlign`,
+/// #879), inside its bottom text margin. Text taller than the room stays at the top.
 fn align_shape_text(
     items: &mut [Item],
     vert_align: Option<u8>,
+    margins: Option<[u16; 4]>,
     (top, height): (f32, f32),
     text_bottom: f32,
 ) {
-    let spare = (top + height - text_bottom).max(0.0);
+    let bottom = margins.map_or(0.0, |[_, _, _, bottom]| f32::from(bottom) / 100.0);
+    let spare = (top + height - bottom - text_bottom).max(0.0);
     let dy = match vert_align {
         Some(1) => spare * 0.5,
         Some(2) => spare,
@@ -5941,12 +5946,12 @@ fn layout_para_objects<'s>(
                 let mut max_bottom = by;
                 let mut box_list_state = crate::list::ListState::default();
                 // Rule B19: the text lays out inside the box minus the list header's text margins.
-                let (tdx, tw) = text_box_inset(
-                    g.paragraph_lists
-                        .first()
-                        .and_then(|l| hwp5_text_box_margins(&l.header_data)),
-                    bw,
-                );
+                let margins = g
+                    .paragraph_lists
+                    .first()
+                    .and_then(|l| hwp5_text_box_margins(&l.header_data));
+                let (tdx, tw) = text_box_inset(margins, bw);
+                let tdy = text_box_top(margins);
                 for (k, range) in columns.iter().enumerate() {
                     let (cx, cy) = if k == 0 {
                         (bx + tdx, by)
@@ -5963,7 +5968,7 @@ fn layout_para_objects<'s>(
                             .iter()
                             .map(|para| (*para, BoxParaSelection::All)),
                         cx,
-                        cy,
+                        cy + tdy,
                         tw,
                         warnings,
                         Some(&mut box_list_state),
@@ -6136,8 +6141,8 @@ fn layout_para_objects<'s>(
                             // text box's does (rule B19): the line boxes Hangul saves for the
                             // children are width - L - R wide.
                             let owner = owners[i].map(|child| &g.gso_shapes[child]);
-                            let (tdx, tw) =
-                                text_box_inset(owner.and_then(|child| child.text_margins), tw);
+                            let margins = owner.and_then(|child| child.text_margins);
+                            let (tdx, tw) = text_box_inset(margins, tw);
                             let start = page.items.len();
                             let mut box_list_state = crate::list::ListState::default();
                             let inner = layout_box_para_iter(
@@ -6148,7 +6153,7 @@ fn layout_para_objects<'s>(
                                     .iter()
                                     .map(|para| (para, BoxParaSelection::All)),
                                 tx + tdx,
-                                ty,
+                                ty + text_box_top(margins),
                                 tw,
                                 warnings,
                                 Some(&mut box_list_state),
@@ -6166,6 +6171,7 @@ fn layout_para_objects<'s>(
                             align_shape_text(
                                 &mut page.items[start..],
                                 owner.and_then(|child| child.text_vert_align),
+                                margins,
                                 (ty, th),
                                 inner,
                             );
@@ -6245,7 +6251,7 @@ fn layout_para_objects<'s>(
                         page,
                         flat.map(|para| (para, BoxParaSelection::All)),
                         bx + tdx,
-                        by,
+                        by + text_box_top(source.text_margins),
                         tw,
                         warnings,
                         Some(&mut box_list_state),
@@ -6267,6 +6273,7 @@ fn layout_para_objects<'s>(
                     align_shape_text(
                         &mut page.items[start..],
                         source.text_vert_align,
+                        source.text_margins,
                         (by, bh),
                         inner,
                     );

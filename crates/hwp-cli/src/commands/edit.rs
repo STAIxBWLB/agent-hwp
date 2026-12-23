@@ -6068,6 +6068,10 @@ fn canonical_document(
                         canonicalize_hwp_generic(generic);
                     }
                     if matches!(target, Some(SemanticTarget::Hwpx)) {
+                        // The writer centers the text of a shape that names no alignment.
+                        for owner in generic.text_owners().into_iter().flatten() {
+                            generic.gso_shapes[owner].text_vert_align.get_or_insert(1);
+                        }
                         // A text-bearing shape always gets an hp:textMargin, which reads back
                         // as Some; the writer's default for None is representation, not content.
                         if !generic.paragraph_lists.is_empty() {
@@ -9336,6 +9340,64 @@ mod tests {
             .secpr_raw_children
             .push("<hp:extension value=\"opaque\"/>".to_string());
         assert_ne!(signature(&base), signature(&changed));
+    }
+
+    /// A composed group is written from the model and read back as XML (#879): only that storage
+    /// difference is accepted, and a group that came from a file still has its XML compared.
+    #[test]
+    fn hwpx_verification_still_compares_the_content_of_groups() {
+        fn group(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(g) if g.container_box.is_some() => Some(g),
+                    _ => None,
+                })
+                .expect("the example holds a group")
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-group-{}.hwpx", std::process::id()));
+        let composed = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        hwpx::write_document(&composed, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |expected: &hwp_model::Document| {
+            verify_loaded_output(&output, &written, expected).map_err(|e| e.to_string())
+        };
+
+        assert_eq!(verify(&composed), Ok(()));
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes[1].fill ^= 0xff;
+        assert!(verify(&changed).is_err(), "a child's fill");
+        let mut changed = composed.clone();
+        group(&mut changed).gso_shapes.swap(0, 1);
+        assert!(verify(&changed).is_err(), "the order of the children");
+        let mut changed = composed.clone();
+        group(&mut changed).paragraph_lists.pop();
+        assert!(verify(&changed).is_err(), "a child's text");
+
+        assert_eq!(verify(&written), Ok(()));
+        let mut changed = written.clone();
+        group(&mut changed)
+            .hwpx_raw_xml
+            .as_mut()
+            .expect("a group read from a file keeps its XML")
+            .push(' ');
+        assert!(verify(&changed).is_err(), "the XML of a group from a file");
     }
 
     #[test]

@@ -23,3 +23,13 @@ paragraphs 0, 2, 4, 6 and 8. Each caption follows its chart in a separate paragr
 ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwpx
 ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
 ```
+
+## Shapes in 2.1
+
+`shapes.json` places a labelled box, an ellipse, an arrow, a chevron and a group of three
+overlapping circles. They are editable shapes in HWPX and pictures in HWP.
+
+```bash
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwpx
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
+```

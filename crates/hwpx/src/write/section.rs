@@ -2372,10 +2372,9 @@ fn write_shape_element(
                 p0.0, p0.1, p1.0, p1.1,
             );
         }
-        // Hangul saves a polygon as repeated `hc:pt`, closed by repeating the first point (#879).
+        // Hangul saves a polygon as repeated `hc:pt` (#879).
         ShapeKind::Polygon => {
-            let open = s.points.len() > 1 && s.points.first() != s.points.last();
-            for (px, py) in s.points.iter().chain(s.points.first().filter(|_| open)) {
+            for (px, py) in &s.points {
                 let _ = write!(out, r##"<hc:pt x="{px}" y="{py}"/>"##);
             }
         }

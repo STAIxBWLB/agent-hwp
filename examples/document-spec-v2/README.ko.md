@@ -22,3 +22,13 @@ ahwp compose examples/document-spec-v2/native-text-box.json -o /tmp/native-text-
 ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwpx
 ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
 ```
+
+## 2.1 도형
+
+`shapes.json`은 글자가 있는 상자, 타원, 화살표, 갈매기형, 겹친 원 세 개의 묶음을 배치한다.
+HWPX에서는 편집할 수 있는 도형으로, HWP에서는 그림으로 저장한다.
+
+```bash
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwpx
+ahwp compose examples/document-spec-v2/shapes.json --report -o shapes.hwp
+```

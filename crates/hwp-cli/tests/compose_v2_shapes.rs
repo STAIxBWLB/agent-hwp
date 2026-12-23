@@ -59,6 +59,56 @@ fn compose(dir: &Path, spec: &Value, target: &str, dry: bool) -> Output {
     cmd.output().unwrap()
 }
 
+/// The v2.0 text box states no alignment, and the output check re-reads the centering the
+/// writer adds.
+#[test]
+fn the_native_text_box_example_still_composes() {
+    let dir = workspace("text-box");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/document-spec-v2/native-text-box.json");
+    let spec = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let output = compose(&dir, &spec, "box.hwpx", false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Every child of a group wraps its text in its own width between its own margins.
+#[test]
+fn group_children_cache_lines_at_their_own_width() {
+    let dir = workspace("line-width");
+    let child = |x: i32, width: i32, padding: i32| {
+        let mut text = label("값");
+        text["padding_mm"] = json!(padding);
+        json!({"x_mm": x, "y_mm": 0, "width_mm": width, "height_mm": 20,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": text}})
+    };
+    let spec = single(json!({"type": "group", "children": [child(0, 30, 1), child(20, 20, 3)]}));
+    report(compose(&dir, &spec, "out.hwpx", false));
+    let mut doc = hwpx::read_document(&dir.join("out.hwpx")).unwrap().document;
+    hwp_render::lineseg::synthesize_linesegs(
+        &mut doc,
+        &mut hwp_render::FontStore::new_isolated(),
+        &mut hwp_render::RenderIssueAccumulator::new(),
+    );
+    let widths: Vec<_> = doc.sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .filter_map(|c| match c {
+            Control::Generic(g) if g.container_box.is_some() => Some(&g.paragraph_lists),
+            _ => None,
+        })
+        .flatten()
+        .map(|list| list.paragraphs[0].line_segs[0].seg_width)
+        .collect();
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - hu(28.0)).abs() <= 2, "{widths:?}");
+    assert!((widths[1] - hu(14.0)).abs() <= 2, "{widths:?}");
+}
+
 /// Whether the published `schemas/<name>` accepts `value`.
 fn schema_accepts(name: &str, value: &Value) -> bool {
     let load = |name: &str| -> Value {
@@ -437,6 +487,12 @@ fn invalid_shapes_are_refused_at_their_path() {
             json!({"type": "shape", "kind": "chevron", "fill": "#112233",
             "points_mm": [[0, 0], [5, 0], [0, 5]]}),
             "$.visuals[0].content.points_mm",
+        ),
+        (
+            json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": {"blocks": [
+                {"type": "paragraph", "runs": [{"type": "hyperlink", "text": "x",
+                    "url": "https://example.com/"}]}]}}),
+            "unsupported_shape_run",
         ),
         (
             json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": table}),

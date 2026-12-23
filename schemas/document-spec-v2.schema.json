@@ -174,7 +174,12 @@
           "maxItems": 2,
           "items": { "$ref": "#/$defs/color" }
         },
-        "angle_deg": { "type": "number", "minimum": 0, "maximum": 360 }
+        "angle_deg": {
+          "description": "The angle Hangul stores: 0 and 180 run from top to bottom, 90 and 270 from left to right.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360
+        }
       }
     },
     "shapeBorder": {

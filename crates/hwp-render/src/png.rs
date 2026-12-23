@@ -287,7 +287,7 @@ fn render_page(
                                 pixmap.fill_path(&path, &paint, sk_rule, t, None);
                             }
                             Fill::Gradient(grad) => {
-                                match gradient_shader(grad, commands, px_scale) {
+                                match gradient_shader(grad, commands) {
                                     Some(sh) => paint.shader = sh,
                                     None => {
                                         let (r, g, b) = grad
@@ -350,9 +350,9 @@ fn render_page(
     Ok(pixmap)
 }
 
-/// Gradient to tiny-skia shader. Relative to the path bbox (pt), with transform=px_scale to align
-/// with the device.
-fn gradient_shader(g: &Gradient, cmds: &[PathCmd], px_scale: f32) -> Option<Shader<'static>> {
+/// Gradient to tiny-skia shader, relative to the path bbox (pt). `fill_path` applies its own
+/// transform to the shader, so the shader must not carry the pixel scale itself.
+fn gradient_shader(g: &Gradient, cmds: &[PathCmd]) -> Option<Shader<'static>> {
     let (x0, y0, x1, y1) = path_bbox(cmds);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let stops: Vec<GradientStop> = g
@@ -366,7 +366,7 @@ fn gradient_shader(g: &Gradient, cmds: &[PathCmd], px_scale: f32) -> Option<Shad
     if stops.len() < 2 {
         return None;
     }
-    let xf = Transform::from_scale(px_scale, px_scale);
+    let xf = Transform::identity();
     if g.radial {
         let radius = ((x1 - x0).max(y1 - y0) / 2.0).max(0.1);
         RadialGradient::new(

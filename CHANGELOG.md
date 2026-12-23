@@ -33,9 +33,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose editable HTTPS hyperlinks in body paragraphs and table cells in HWP
   and HWPX. Identical labels can point to different destinations, including
   addresses with multiple query parameters (#886).
+- DocumentSpec 2.1 visuals can be native HWPX shapes and shape groups: rectangles, ellipses, lines
+  with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
+  editable text. HWP output gets one picture for each shape or group, or a refusal under
+  `required_native`. Compose reports a label that does not fit its shape (#879).
 
 **Fixed**
 
+- Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
+  text boxes apply their top and bottom margins, rounded corners have the full radius, linear
+  gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. Line
+  caches of grouped shapes use the width of each child (#879).
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This

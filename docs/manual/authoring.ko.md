@@ -8,7 +8,7 @@
 
 `compose`는 v1 JSON/YAML 명세를 문단·런·스타일·목록·표·수식·필드·머리말/꼬리말·쪽 번호·구역으로
 컴파일한다. v2는 그 문서를 감싸고 접근성 설명이 포함된 이미지, 닫힌 SVG→PNG fallback, HWPX 네이티브
-사각형 글상자를 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
+사각형 글상자, 네이티브 도형과 도형 묶음을 더한다. v2 fallback policy는 타겟별로 명시하며 생략하면 native-only로 실패한다.
 
 ```sh
 # 쓰지 않고 스키마·참조·표 span·자산·네이티브 지원 여부 확인

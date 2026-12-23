@@ -359,6 +359,67 @@ fn generic_shape_caption_is_parsed() {
     );
 }
 
+/// The children of a group that Hangul saved have no `hp:pos` or `hp:sz` (#879): `hp:orgSz` is the
+/// unscaled size, and the first `transMatrix` and the last `scaMatrix`/`rotMatrix` pair of
+/// `hp:renderingInfo` map it, and its points, into the group. The group keeps its own description
+/// and never takes a child's.
+#[test]
+fn scaled_group_children_are_read_in_group_coordinates() {
+    let info = |x: u32, y: u32, sx: &str, sy: &str| {
+        format!(
+            r#"<hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="{x}" e4="0" e5="1" e6="{y}"/><hc:scaMatrix e1="9" e2="0" e3="0" e4="0" e5="9" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="{sx}" e2="0" e3="0" e4="0" e5="{sy}" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>"#
+        )
+    };
+    let xml = format!(
+        r##"<?xml version="1.0"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core">
+  <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0">
+    <hp:container id="1">
+      <hp:rect id="2"><hp:orgSz width="2000" height="1000"/>{rect}
+        <hp:drawText lastWidth="2000"><hp:subList vertAlign="CENTER"><hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>a</hp:t></hp:run></hp:p></hp:subList></hp:drawText>
+        <hp:shapeComment>child</hp:shapeComment></hp:rect>
+      <hp:polygon id="3"><hp:orgSz width="300" height="200"/>{polygon}
+        <hc:pt x="0" y="0"/><hc:pt x="300" y="200"/><hc:pt x="0" y="200"/></hp:polygon>
+      <hp:line id="4"><hp:orgSz width="400" height="100"/>{line}
+        <hc:startPt x="0" y="0"/><hc:endPt x="400" y="100"/></hp:line>
+      <hp:sz width="6000" height="2400"/><hp:pos treatAsChar="1" vertOffset="0" horzOffset="0"/>
+      <hp:shapeComment>group</hp:shapeComment>
+    </hp:container>
+  </hp:run></hp:p>
+</hs:sec>"##,
+        rect = info(100, 200, "0.5", "2"),
+        polygon = info(300, 400, "2", "0.5"),
+        line = info(10, 20, "1", "3"),
+    );
+    let (section, warnings) = hwpx::read::section::parse_section(&xml).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let Some(Control::Generic(group)) = section.paragraphs[0].controls.first() else {
+        panic!("group control");
+    };
+    let boxes: Vec<_> = group
+        .gso_shapes
+        .iter()
+        .map(|s| (s.x, s.y, s.w, s.h))
+        .collect();
+    assert_eq!(
+        boxes,
+        [
+            (100, 200, 1000, 2000),
+            (300, 400, 600, 100),
+            (10, 20, 400, 300)
+        ]
+    );
+    assert_eq!(
+        group.gso_shapes[1].points,
+        [(0, 0), (600, 100), (0, 100)],
+        "polygon points follow the scale"
+    );
+    assert_eq!(group.gso_shapes[2].points, [(0, 0), (400, 300)]);
+    assert_eq!(group.gso_shapes[0].text_vert_align, Some(1));
+    let container = group.container_box.as_ref().expect("container box");
+    assert_eq!(container.description.as_deref(), Some("group"));
+}
+
 /// hp:container는 자식 도형을 gso_shapes로 파싱한다: 최외곽 상자(pos/sz/
 /// treatAsChar)는 container_box에, 자식 도형은 컨테이너 원점 기준 상대좌표로,
 /// 중첩 컨테이너는 자신의 pos를 오프셋에 누적한다. 원문 XML은 hwpx_raw_xml에

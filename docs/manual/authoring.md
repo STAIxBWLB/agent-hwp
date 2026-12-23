@@ -8,7 +8,8 @@ How to produce new HWP/HWPX files: from a DocumentSpec or TemplateSpec, as a Kor
 
 `compose` compiles a v1 JSON/YAML specification into paragraphs, runs, styles, lists, tables,
 equations, fields, headers/footers, page numbers and sections. v2 wraps that document and adds images
-with accessibility descriptions, a closed SVG→PNG fallback, and HWPX native rectangular text boxes.
+with accessibility descriptions, a closed SVG→PNG fallback, HWPX native rectangular text boxes, and
+native shapes and shape groups.
 The v2 fallback policy is stated per target; omitting it fails as native-only.
 
 ```sh

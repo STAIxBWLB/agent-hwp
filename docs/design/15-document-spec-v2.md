@@ -16,11 +16,12 @@ prove:
 - deterministic crop/rotation/resize to PNG when fallback is explicitly allowed;
 - a bounded, closed SVG geometry subset rasterized to deterministic PNG;
 - native inline rectangle text boxes in HWPX
-- inline chart visuals starting in 2.1.
+- inline chart visuals starting in 2.1;
+- native inline shapes and shape groups in HWPX starting in 2.1.
 
-Diagrams, arbitrary shapes, floating placement, SVG text, and any implicit visual fallback
-are outside this version. They require a later schema version after a deterministic font/rendering
-or native writer contract exists.
+Automatic diagram layout, connectors, freeform curves, shape rotation and opacity, floating placement,
+SVG text, and any implicit visual fallback are outside this version. They require a later schema
+version after a deterministic font/rendering or native writer contract exists.
 
 ## Target policy
 
@@ -64,6 +65,41 @@ It omits unsupported style groups independently. An unsupported grouping display
 the series unstacked. A missing or out-of-range point index is ignored, and a
 repeated index has no point label override. The original chart part is retained.
 DocumentSpec validation still rejects unsupported options.
+
+## Shapes and groups in 2.1
+
+`content.type = shape` draws one shape in the visual's box. `content.type = group` draws up to 500
+shapes that move and scale as one object. Each entry of `children` gives a box in millimetres from the
+top left of the group and a `shape`. A child box must stay inside the group, and later children paint
+over earlier ones. Version 2.0 refuses both types with `shape_requires_v2_1`.
+
+| `kind` | Geometry | HWPX element |
+|---|---|---|
+| `rect` | the box, with `corner_radius_percent` from 0 to 50 | `hp:rect` |
+| `ellipse` | the ellipse inside the box | `hp:ellipse` |
+| `line` | two `points_mm`, with optional `arrow_start` and `arrow_end` | `hp:line` |
+| `polygon` | 3 to 1000 `points_mm` | `hp:polygon` |
+| `arc` | `points_mm` for the centre, start and end of a quarter ellipse | `hp:arc` |
+| `chevron`, `pentagon_arrow`, `hexagon`, `triangle`, `speech_bubble`, `ribbon` | fixed outline scaled to the box | `hp:polygon` |
+
+`points_mm` are measured from the top left of the shape's box and must lie inside it. A shape has a
+solid `fill` or a two-color `gradient`, and an optional `border` with one of six dash styles. A line
+and an arc need a border and take neither a fill nor text. A shape with no fill, gradient, border or
+text is refused.
+
+The gradient's `angle_deg` is the angle Hangul stores. 0 and 180 run from the first color at the top to
+the second at the bottom, and 90 and 270 run from left to right. At other angles Hangul fades from a
+slanted line to both sides, while `ahwp render` draws one direction, so prefer 0 or 90.
+
+`text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
+hyperlinks inside a shape are refused. `vertical_align` defaults to `center` and `padding_mm` to 1.
+The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
+reports `shape_text_fit` with the path of the shape or child whose text needs more height than the
+box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
+
+HWPX reports `native_hwpx_shape_available`. HWP has no native writer for shapes: `required_native`
+is refused, and `prefer_native` or `force_visual_fallback` renders the shape or the whole group as one
+picture, with `shape_picture` in the reason. The picture cannot be edited, so keep the source spec.
 
 ## Accessibility and placement
 

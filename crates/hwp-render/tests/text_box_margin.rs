@@ -57,16 +57,16 @@ fn box_para(fill: BorderFillId, width: i32) -> Paragraph {
     p
 }
 
-/// Left x and width of the only red rect: the marker table's cell.
-fn marker(doc: &hwp_model::Document) -> (f32, f32) {
+/// Left x, width, top y and height of the only red rect: the marker table's cell.
+fn marker(doc: &hwp_model::Document) -> (f32, f32, f32, f32) {
     let mut store = FontStore::new_isolated();
     let mut warns = RenderIssueAccumulator::new();
     let list = hwp_render::layout::layout_document(doc, &mut store, &mut warns);
-    let rects: Vec<(f32, f32)> = list.pages[0]
+    let rects: Vec<_> = list.pages[0]
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Rect { x, w, fill, .. } if *fill == 0x00ff_0000 => Some((*x, *w)),
+            Item::Rect { x, y, w, h, fill } if *fill == 0x00ff_0000 => Some((*x, *w, *y, *h)),
             _ => None,
         })
         .collect();
@@ -86,7 +86,16 @@ fn red_doc() -> (hwp_model::Document, BorderFillId) {
 }
 
 /// An HWPX-shaped text box (structured `gso_shapes`) holding a marker table `marker_w` wide.
-fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32) {
+fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32, f32, f32) {
+    aligned_hwpx_box(margins, marker_w, None)
+}
+
+/// [`hwpx_box`] with the vertical alignment the shape states (`hp:subList@vertAlign`).
+fn aligned_hwpx_box(
+    margins: Option<[u16; 4]>,
+    marker_w: i32,
+    text_vert_align: Option<u8>,
+) -> (f32, f32, f32, f32) {
     let (mut doc, fill) = red_doc();
     doc.sections[0].paragraphs[0]
         .controls
@@ -119,7 +128,7 @@ fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32) {
                 description: None,
                 image_fill_dropped: false,
                 text_margins: margins,
-                text_vert_align: None,
+                text_vert_align,
             }],
             equation: None,
             column_def: None,
@@ -133,7 +142,7 @@ fn hwpx_box(margins: Option<[u16; 4]>, marker_w: i32) -> (f32, f32) {
 
 /// An HWP5-shaped text box (`gso ` with object-common bytes and a LIST_HEADER carrying the text
 /// margins at @8..@16, as Hancom saved them for `issue-672/textbox.hwpx`).
-fn hwp5_box(margins: [u16; 4], marker_w: i32) -> (f32, f32) {
+fn hwp5_box(margins: [u16; 4], marker_w: i32) -> (f32, f32, f32, f32) {
     let (mut doc, fill) = red_doc();
     // Object common: attr bit 0 treat-as-char, offsets 0, width @12, height @16.
     let mut data = vec![0u8; 36];
@@ -207,4 +216,51 @@ fn hwp5_text_box_text_starts_one_left_text_margin_in() {
         "HWP5 line width {} must be 300 - 14.17 - 5.67",
         wide.1
     );
+}
+
+/// The Hancom PDF of `issue-672/textbox.hwpx` starts the text one top margin below the box top.
+#[test]
+fn text_starts_one_top_text_margin_down() {
+    let margins = [283, 283, 567, 141];
+    for (format, base, inset) in [
+        (
+            "HWPX",
+            hwpx_box(Some([283, 283, 0, 0]), 5_000),
+            hwpx_box(Some(margins), 5_000),
+        ),
+        (
+            "HWP5",
+            hwp5_box([283, 283, 0, 0], 5_000),
+            hwp5_box(margins, 5_000),
+        ),
+    ] {
+        assert!(
+            (inset.2 - base.2 - 5.67).abs() < 0.01,
+            "{format} text top {} must be {} + 5.67",
+            inset.2,
+            base.2
+        );
+    }
+}
+
+/// Hangul centers the text between the top and bottom margins and ends bottom text one bottom
+/// margin above the box edge (#879).
+#[test]
+fn hwpx_text_box_text_takes_the_stated_vertical_alignment() {
+    let margins = Some([283, 283, 1000, 400]);
+    let y = |align| aligned_hwpx_box(margins, 5_000, align).2;
+    let (top, center, bottom) = (y(Some(0)), y(Some(1)), y(Some(2)));
+    assert_eq!(
+        y(None),
+        top,
+        "an unstated alignment keeps the text at the top"
+    );
+    assert!(top < center && center < bottom, "{top} {center} {bottom}");
+    assert!(
+        ((center - top) * 2.0 - (bottom - top)).abs() < 0.01,
+        "{top} {center} {bottom}"
+    );
+    // The box grows no text of its own, so a larger bottom margin moves bottom text up by it.
+    let higher = aligned_hwpx_box(Some([283, 283, 1000, 900]), 5_000, Some(2)).2;
+    assert!((bottom - higher - 5.0).abs() < 0.01, "{bottom} {higher}");
 }

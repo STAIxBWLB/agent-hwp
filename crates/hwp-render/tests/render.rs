@@ -832,6 +832,16 @@ fn 그러데이션_채움_백엔드() {
         right.red(),
         right.blue()
     );
+
+    // The ramp must span the path at any resolution: 288 dpi is 4 pixels a point (#879).
+    let px = &hwp_render::png::render_png(&list, 288.0).unwrap()[0];
+    for (x_pt, blue) in [(30, 64), (50, 128), (70, 191)] {
+        let got = px.pixel(x_pt * 4, 200).unwrap().blue();
+        assert!(
+            got.abs_diff(blue) <= 3,
+            "blue at {x_pt}pt: {got}, not {blue}"
+        );
+    }
 }
 
 /// GG-7: a synthetic display list verifies hatch rendering in all three backends.
