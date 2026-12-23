@@ -4336,6 +4336,16 @@ impl<'a> Compiler<'a> {
             paragraphs,
             extras: Vec::new(),
         });
+        for part in &output {
+            if let Some(index) = hwp_render::layout::unsupported_column_paragraph(part) {
+                return Err(ComposeError::Compile {
+                    path: format!("$.sections[{section_index}].blocks"),
+                    message: format!(
+                        "unsupported object in column layout at paragraph {index}. Use text or a standalone inline table. Place images and charts after the final return to one column, and equations and floating objects in a separate single-column section"
+                    ),
+                });
+            }
+        }
         Ok(output)
     }
 

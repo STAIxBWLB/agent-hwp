@@ -56,7 +56,10 @@ In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
 
-For predictable mid-page changes, use text and inline tables in their own paragraphs.
+Text, hyperlinks, fields and standalone inline tables can flow through columns.
+Put inline images and native charts after the final return to full width.
+Use a separate single-column section for floating objects and equations.
+Compose rejects unsupported objects anywhere they would disable column layout.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
 If you change the column count again without an explicit column break, Hangul may

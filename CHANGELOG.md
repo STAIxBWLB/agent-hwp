@@ -15,6 +15,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose one to four equal text columns in HWP and HWPX (#881). Set the gap and
   optional divider, switch layouts within a page and return to full width for a table.
   Compose checks table, image and chart widths against the active column.
+  Hyperlinks and fields keep the column layout. Place inline images and charts
+  after the final return to full width. Compose rejects unsupported controls that
+  would disable column flow. Native edits retain column widths after saved lines.
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
   Grown rows and one-line captions above or below a table count toward its height.

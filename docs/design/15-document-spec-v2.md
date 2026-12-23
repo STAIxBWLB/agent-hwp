@@ -20,6 +20,11 @@ explicit column breaks, overflow and a return to full width. The same rule appli
 complete body line records or with all body lines laid out from scratch. Partial caches
 and other objects retain the existing measured layout rules and fallback. Neither the
 application stamp nor the source format establishes layout geometry.
+Retained native paragraphs replay their column definitions, breaks and saved line positions
+before an edited suffix is measured. Hyperlinks and click-here fields flow with their display
+text. Compose checks the controls again after inserting v2 visuals and section strips.
+Sized inline images and charts can follow the final return to one column. An unsupported
+control that would disable column flow fails composition.
 When Hangul balances columns before another definition without an explicit column break,
 the renderer follows saved positions but fills columns sequentially without them, so
 pagination can differ (GC-6).

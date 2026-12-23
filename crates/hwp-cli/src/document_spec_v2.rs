@@ -301,6 +301,17 @@ pub fn compile_spec_v2_with_fonts(
     if spec.report_blocks.section_strips {
         hwp_convert::report_blocks::apply_section_strips(&mut document);
     }
+    // Visual controls and section strips are inserted after the v1 body check.
+    for section in &document.sections {
+        if let Some(index) = hwp_render::layout::unsupported_column_paragraph(section) {
+            return Err(compile_error(
+                "$.visuals",
+                format!(
+                    "unsupported object in column layout at paragraph {index}. Move the visual to a single-column section or remove section strips"
+                ),
+            ));
+        }
+    }
     document.meta.source_format = "document-spec-v2".to_string();
     document.meta.source_version = match spec.version {
         SpecVersionV2::V2 => "2.0",

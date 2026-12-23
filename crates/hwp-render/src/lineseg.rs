@@ -741,6 +741,29 @@ impl ColumnPage {
         self.column = 0;
     }
 
+    // A retained line does not go through fit(). Its flags or a restart
+    // of the stored vertical positions mark the same boundaries as layout.
+    fn replay(&mut self, lines: &[LineSeg], mut previous: Option<i32>, body: i32) {
+        for line in lines {
+            if line.flags & 1 != 0 {
+                self.next_page();
+            } else if line.flags & 2 != 0
+                || previous.is_some_and(|v| {
+                    line.v_pos < v
+                        || (line.v_pos == v
+                            && (self.count > 1
+                                || (v == 0
+                                    && self.top > 0
+                                    && self.bottom.saturating_add(line.line_height) > body)))
+                })
+            {
+                self.next_column();
+            }
+            self.record_line(line);
+            previous = Some(line.v_pos);
+        }
+    }
+
     fn record_line(&mut self, line: &LineSeg) {
         self.bottom = self.bottom.max(
             self.top
@@ -922,6 +945,42 @@ fn synthesize_linesegs_inner(
                 .and_then(|section| section.get(pi))
                 .copied();
             let unchanged = source.is_some_and(|s| s.unchanged && s.original.is_some());
+            let src = &snap.sections[si].paragraphs[pi];
+            let explicit_break = src.header.break_type & 0x04 != 0;
+            let definition = region
+                .as_ref()
+                .and_then(|_| crate::layout::body_column_definition(src));
+            let column_break = region.is_some() && src.header.break_type & 0x08 != 0;
+            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
+            if let Some(page) = &mut region {
+                if explicit_break || anchor.is_some_and(|a| a.starts_page) {
+                    page.next_page();
+                } else if column_break {
+                    page.next_column();
+                }
+            }
+            if let Some(page) = &mut region
+                && let Some(def) = definition
+            {
+                page.start_region(def.count);
+                let count = i32::from(def.count.max(1));
+                column_width =
+                    Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
+            }
+            let replay_previous = if region.is_some()
+                && pi > 0
+                && !explicit_break
+                && !column_break
+                && definition.is_none()
+                && !anchor.is_some_and(|a| a.starts_page)
+            {
+                doc.sections[si].paragraphs[pi - 1]
+                    .line_segs
+                    .last()
+                    .map(|line| line.v_pos)
+            } else {
+                None
+            };
             if keep_body_suffix && unchanged {
                 let original = source
                     .and_then(|s| s.original)
@@ -930,6 +989,9 @@ fn synthesize_linesegs_inner(
                     doc.sections[si].paragraphs[pi].line_segs = original.line_segs.clone();
                     v_pos = saved_body_cursor(&doc.sections[si].paragraphs[pi], sp_bottom)
                         .expect("nonempty source cache");
+                    if let Some(page) = &mut region {
+                        page.replay(&original.line_segs, replay_previous, content_h);
+                    }
                     native.as_mut().expect("native mode").kept.push((si, pi));
                     continue;
                 }
@@ -948,6 +1010,9 @@ fn synthesize_linesegs_inner(
                 {
                     let current = &mut doc.sections[si].paragraphs[pi];
                     current.line_segs = translated_native_lines(original, delta);
+                    if let Some(page) = &mut region {
+                        page.replay(&current.line_segs, replay_previous, content_h);
+                    }
                     let last = current.line_segs.last().expect("nonempty source cache");
                     let line_cursor = last
                         .v_pos
@@ -968,7 +1033,6 @@ fn synthesize_linesegs_inner(
                 // resumes ordinary synthesis. Later unchanged records cannot re-enable this run.
                 floating_delta = None;
             }
-            let explicit_break = snap.sections[si].paragraphs[pi].header.break_type & 0x04 != 0;
             // A seeded paragraph continues the flow a caller measured before it, so an edited
             // document's re-synthesized suffix begins where its kept prefix ends (#462) instead
             // of at a section-top cursor that contradicts the kept caches. An explicit page
@@ -982,25 +1046,7 @@ fn synthesize_linesegs_inner(
             {
                 v_pos = seed.v_pos_hu;
             }
-            let src = &snap.sections[si].paragraphs[pi];
-            let anchor = section_anchors.and_then(|prepass| prepass.slot(si, pi));
-            if let Some(page) = &mut region {
-                if explicit_break || anchor.is_some_and(|a| a.starts_page) {
-                    page.next_page();
-                } else if src.header.break_type & 8 != 0 {
-                    page.next_column();
-                }
-            }
-            if let Some(page) = &mut region
-                && let Some(def) = crate::layout::body_column_definition(src)
-            {
-                page.start_region(def.count);
-                let count = i32::from(def.count.max(1));
-                column_width =
-                    Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
-                v_pos = 0;
-            }
-            if explicit_break || (region.is_some() && src.header.break_type & 0x08 != 0) {
+            if definition.is_some() || explicit_break || column_break {
                 v_pos = 0;
             }
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {

@@ -1112,6 +1112,47 @@ pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::Col
     })
 }
 
+/// First paragraph whose controls prevent column flow. Compose uses this
+/// same check to avoid silently rendering a multi-column section at full
+/// width. Field display text stays in its paragraph. After the final return
+/// to one column, sized inline pictures and charts use ordinary body layout
+/// and cannot affect a subsequent column origin.
+pub fn unsupported_column_paragraph(section: &Section) -> Option<usize> {
+    let paras = &section.paragraphs;
+    let last_multi = paras
+        .iter()
+        .rposition(|p| body_column_definition(p).is_some_and(|d| d.count > 1))?;
+    let mut tail = false;
+    paras.iter().enumerate().position(|(i, para)| {
+        tail |= i > last_multi && body_column_definition(para).is_some_and(|d| d.count == 1);
+        !para.controls.iter().all(|control| match control {
+            Control::SectionDef(_) => true,
+            Control::Generic(g) => {
+                g.column_def.is_some()
+                    || (tail
+                        && g.chart.as_ref().is_some_and(|c| {
+                            c.placement.treat_as_char
+                                && c.placement.width > 0
+                                && c.placement.height > 0
+                        }))
+                    || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
+                    || matches!(
+                        &g.ctrl_id,
+                        b"head" | b"foot" | b"pgnp" | b"nwno" | b"%hlk" | b"%clk"
+                    )
+            }
+            Control::Table(_) => {
+                mid_page_switch_object(control)
+                    && crate::lineseg::inline_table_line_height(para).is_some()
+                    && para.line_segs.len() <= 1
+            }
+            Control::Picture(pic) => {
+                tail && pic.treat_as_char && pic.width.0 > 0 && pic.height.0 > 0
+            }
+        })
+    })
+}
+
 /// The #881 Hangul saves cover plain paragraphs and standalone inline
 /// tables with either a complete saved body or no body cache. A partly
 /// missing cache is not a new layout. B20/B22/B23 retain their own tests.
@@ -1119,28 +1160,12 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
     let Some(first) = section.paragraphs.first() else {
         return false;
     };
-    if body_column_definition(first).is_none() {
+    if body_column_definition(first).is_none() || unsupported_column_paragraph(section).is_some() {
         return false;
     }
     let mut multi = false;
     for (i, para) in section.paragraphs.iter().enumerate() {
         if para.line_segs.is_empty() != first.line_segs.is_empty() {
-            return false;
-        }
-        if !para.controls.iter().all(|control| match control {
-            Control::SectionDef(_) => true,
-            Control::Generic(g) => {
-                g.column_def.is_some()
-                    || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
-                    || matches!(&g.ctrl_id, b"head" | b"foot" | b"pgnp" | b"nwno")
-            }
-            Control::Table(_) => {
-                mid_page_switch_object(control)
-                    && crate::lineseg::inline_table_line_height(para).is_some()
-                    && para.line_segs.len() <= 1
-            }
-            _ => false,
-        }) {
             return false;
         }
         if let Some(def) = body_column_definition(para) {
