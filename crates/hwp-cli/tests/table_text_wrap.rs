@@ -4,7 +4,7 @@
 //! share SQUARE's code, so a .hwp round trip keeps only the code, not the name.
 
 use std::io::{Read as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use zip::ZipArchive;
@@ -17,7 +17,7 @@ fn tmp(name: &str) -> PathBuf {
     dir.join(name)
 }
 
-fn write_hwpx(path: &PathBuf, text_wrap: Option<&str>) {
+fn write_hwpx(path: &Path, text_wrap: Option<&str>) {
     let wrap_attr = text_wrap.map_or(String::new(), |w| format!(r#" textWrap="{w}""#));
     let section = format!(
         r##"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:tbl id="1" zOrder="0" numberingType="TABLE"{wrap_attr} textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="NONE" repeatHeader="0" rowCnt="1" colCnt="1" cellSpacing="0" borderFillIDRef="0" noAdjust="0"><hp:sz width="1000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:tc><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="1000"/><hp:subList><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>x</hp:t></hp:run></hp:p></hp:subList></hp:tc></hp:tbl></hp:run></hp:p></hs:sec>"##
@@ -39,7 +39,7 @@ fn write_hwpx(path: &PathBuf, text_wrap: Option<&str>) {
     zip.finish().unwrap();
 }
 
-fn convert(input: &PathBuf, output: &PathBuf) {
+fn convert(input: &Path, output: &Path) {
     let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .arg("convert")
         .arg(input)
@@ -54,7 +54,7 @@ fn convert(input: &PathBuf, output: &PathBuf) {
     );
 }
 
-fn hwp_wrap_code(path: &PathBuf) -> u32 {
+fn hwp_wrap_code(path: &Path) -> u32 {
     let result = hwp5::read_document(path).expect("read converted .hwp");
     for section in &result.document.sections {
         for paragraph in &section.paragraphs {
@@ -74,7 +74,7 @@ fn hwp_wrap_code(path: &PathBuf) -> u32 {
     panic!("no table found in converted .hwp");
 }
 
-fn hwpx_section(path: &PathBuf) -> String {
+fn hwpx_section(path: &Path) -> String {
     let file = std::fs::File::open(path).unwrap();
     let mut archive = ZipArchive::new(file).unwrap();
     let mut entry = archive
