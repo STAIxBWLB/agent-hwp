@@ -1662,6 +1662,15 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     let report_path = arg_str_opt(args, "report")?
         .map(|raw| checked_write_path(ctx, raw))
         .transpose()?;
+    // #900: refused here, before the run, because a refused run writes its report as well.
+    if let Some(report) = &report_path {
+        crate::commands::output::reject_report_aliases(
+            "report",
+            report,
+            &[("input", &input), ("output", &output)],
+        )
+        .map_err(|error| format!("{error:#}"))?;
+    }
     use crate::commands::edit::TypedEditOperation as Op;
 
     // Named-style arrays share the ops-file schema and fixed create/update/apply order.

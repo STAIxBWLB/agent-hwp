@@ -373,6 +373,36 @@ pub(crate) fn reject_output_aliases(destination: &Path, inputs: &[&Path]) -> any
     Ok(())
 }
 
+/// Refuses a report path that names the same file as another path of the same run, before anything
+/// is written (#900). A report is a second artifact: published over the input or the output, it
+/// replaces a document with JSON.
+///
+/// `flag` is the argument that gave the report path; `others` pairs each argument it may not share
+/// a file with (`-o`, `--ops`) with that argument's path, so the message names both. Paths are
+/// compared after resolving dot segments, symlinks and case, including a destination that does not
+/// exist yet, and then by file identity.
+pub(crate) fn reject_report_aliases(
+    flag: &str,
+    report_path: &Path,
+    others: &[(&str, &Path)],
+) -> anyhow::Result<()> {
+    let report_key = crate::commands::convert::normalize_for_alias_compare(report_path);
+    for (name, other) in others {
+        if report_key == crate::commands::convert::normalize_for_alias_compare(other) {
+            anyhow::bail!(
+                "{flag} 경로가 {name} 경로와 같은 파일입니다: {}. 아무 파일도 쓰지 않았습니다. {flag}에 다른 경로를 지정하세요",
+                report_path.display()
+            );
+        }
+        reject_output_aliases(report_path, &[other]).with_context(|| {
+            format!(
+                "{flag} 경로를 {name} 경로와 함께 쓸 수 없습니다. {flag}에 다른 경로를 지정하세요"
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Prepares and verifies multiple files, then replaces them as one recoverable publication unit.
 ///
 /// Used when a result set, such as multipage PNG/SVG output, must not expose only some new files.

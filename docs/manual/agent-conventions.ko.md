@@ -400,6 +400,12 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 경로에도 같은 보고서를 쓴다. 편집 계획을 만들기 전의 인자 오류(`keep_together` 필드 누락·허용 경로 밖의 경로 등)는
 `structuredContent.refusal`이나 보고서 파일 없이 돌아올 수 있다. `apply_form_bindings` 배치는 거부되어도 receipt만 남긴다.
 
+보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
+마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
+`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
+적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
+경로를 지정해 다시 실행한다.
+
 ```json
 {"code":"insert_blocks.unknown_style","values":{"style":"Heading 9","missing_style":"refuse"},"message":"..."}
 ```

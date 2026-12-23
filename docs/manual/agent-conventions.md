@@ -419,6 +419,12 @@ arguments are read. Stderr and the MCP error text keep the full Korean sentence 
 or an out-of-root path) may return without `structuredContent.refusal` or a report file. An `apply_form_bindings` batch publishes
 only its receipt, refused or not.
 
+A report path that names the input or the output is refused before anything is written, and so is
+one that names the `--ops` file. The check resolves relative paths and symlinks first, and it
+covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
+`--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
+the message names both arguments. Give the report its own path and run again.
+
 ```json
 {"code":"insert_blocks.unknown_style","values":{"style":"Heading 9","missing_style":"refuse"},"message":"..."}
 ```

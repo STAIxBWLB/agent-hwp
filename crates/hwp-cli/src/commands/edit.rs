@@ -1413,6 +1413,20 @@ fn parse_clone_table_spec(spec: &str) -> anyhow::Result<CloneTableSpec> {
     })
 }
 
+/// Refuses an `edit --report` path that names the input, the `-o` destination or the ops file
+/// (#900). The caller checks before it builds a plan: a refused run writes its report too, so a
+/// check inside the run would let the refusal replace the document.
+pub fn reject_report_alias(args: &EditArgs) -> anyhow::Result<()> {
+    let Some(report) = &args.report else {
+        return Ok(());
+    };
+    let mut others: Vec<(&str, &Path)> = vec![("INPUT", &args.input), ("-o", &args.output)];
+    if let Some(ops) = args.ops.as_deref().filter(|ops| ops.as_os_str() != "-") {
+        others.push(("--ops", ops));
+    }
+    crate::commands::output::reject_report_aliases("--report", report, &others)
+}
+
 pub fn run(
     input: &Path,
     output: &Path,
