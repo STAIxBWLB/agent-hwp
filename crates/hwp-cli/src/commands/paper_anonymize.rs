@@ -877,8 +877,14 @@ mod tests {
     /// sits in a mapped author paragraph, so scrub would delete it and publish a clean copy.
     #[test]
     fn scrub_refuses_a_covered_row_table_in_a_paragraph_it_would_delete() {
-        let dir = std::env::temp_dir().join(format!("ahwp-scrub-guard-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("ahwp-scrub-guard-{}-{unique}", std::process::id()));
+        // Fails on an existing path, so nothing left there or linked there is reused.
+        std::fs::create_dir(&dir).unwrap();
         let mut doc = hwp_convert::from_markdown("Body.\n\n| A | B |\n|---|---|\n| c | d |\n");
         let table = doc.sections[0]
             .paragraphs

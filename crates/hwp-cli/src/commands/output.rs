@@ -944,23 +944,12 @@ pub(crate) fn covered_row_document_locations(
 /// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
 /// `ahwp convert` repairs. `source` names the input when a command has several (merge).
 /// Every command that writes `.hwpx` from an existing document calls it once, right after loading
-/// its input, with the format its writer actually uses (not the output suffix).
+/// its input, with the format its writer actually uses (not the output suffix). `content` is the
+/// file `doc` was read from: the input, or the private snapshot the command made of it.
 pub(crate) fn refuse_covered_row_document(
     doc: &hwp_model::Document,
     writes_hwpx: bool,
-    input: &Path,
-    operation: RepairOperation,
-    source: Option<&str>,
-) -> anyhow::Result<()> {
-    refuse_covered_row_content(doc, writes_hwpx, input, input, operation, source)
-}
-
-/// [`refuse_covered_row_document`] for a `doc` read from `content`, a private copy of `input`.
-fn refuse_covered_row_content(
-    doc: &hwp_model::Document,
-    writes_hwpx: bool,
     content: &Path,
-    input: &Path,
     operation: RepairOperation,
     source: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -977,7 +966,7 @@ fn refuse_covered_row_content(
             None => table.korean(),
         })
         .collect();
-    let repair = covered_row_repair(&RepairFacts::new(doc, content, input, operation));
+    let repair = covered_row_repair(&RepairFacts::new(doc, content, operation));
     Err(CoveredRowRefusal(format!(
         "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
         tables.join("; "),
@@ -986,12 +975,9 @@ fn refuse_covered_row_content(
     .into())
 }
 
-/// [`refuse_covered_row_document`] for a command that has not loaded its input yet. The document
-/// is read from `content`: `input` itself, or the private snapshot the command made of it. The
-/// repair is about `input`, whose name the snapshot does not keep.
+/// [`refuse_covered_row_document`] for a command that has not loaded its input yet.
 pub(crate) fn refuse_covered_row_path(
     content: &Path,
-    input: &Path,
     writes_hwpx: bool,
     operation: RepairOperation,
 ) -> anyhow::Result<()> {
@@ -999,7 +985,7 @@ pub(crate) fn refuse_covered_row_path(
         return Ok(());
     }
     read_guard_input(content).map_or(Ok(()), |doc| {
-        refuse_covered_row_content(&doc, true, content, input, operation, None)
+        refuse_covered_row_document(&doc, true, content, operation, None)
     })
 }
 
@@ -1024,7 +1010,7 @@ pub(crate) fn refuse_covered_row_formulas(
     input: &Path,
 ) -> anyhow::Result<()> {
     hwpx::check_covered_row_formulas(doc).map_err(|_| {
-        let facts = RepairFacts::new(doc, input, input, RepairOperation::Create);
+        let facts = RepairFacts::new(doc, input, RepairOperation::Create);
         covered_row_formula_refusal(doc, &facts)
     })
 }
@@ -1047,7 +1033,6 @@ pub(crate) fn project_covered_rows_from(
         // The refused document is unchanged.
         let facts = RepairFacts {
             input,
-            symlink: false,
             protected: false,
             formula: true,
             operation: RepairOperation::Create,
@@ -1107,7 +1092,6 @@ fn refuse_covered_rows(staged: &Path) -> anyhow::Result<()> {
     // The gap comes from the operation, so nothing about its input changes the repair.
     let repair = covered_row_repair(&RepairFacts {
         input: RepairInput::Document,
-        symlink: false,
         protected: false,
         formula: false,
         operation: RepairOperation::CreatesGap,

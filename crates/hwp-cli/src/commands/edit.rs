@@ -1637,7 +1637,6 @@ fn execute_with_policy(
     }
     crate::commands::output::refuse_covered_row_path(
         input,
-        input,
         writes_hwpx && !binds,
         covered_row_operation(plan),
     )?;
@@ -1733,15 +1732,6 @@ fn execute_with_policy(
     }
 
     let mut doc = load_document(input)?;
-    // #904: a JSON IR input is not a package `refuse_covered_row_path` reads, so the loaded
-    // document is checked here, before label lookup and address resolution.
-    crate::commands::output::refuse_covered_row_document(
-        &doc,
-        output_format == OutputFormat::Hwpx,
-        input,
-        covered_row_operation(plan),
-        None,
-    )?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.

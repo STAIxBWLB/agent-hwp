@@ -11,34 +11,15 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RepairInput {
-    /// A document file `ahwp convert` reads (`.hwpx`, `.hwp`, HWPML, HWP 3.x).
+    /// A document file (`.hwpx`, `.hwp`, HWPML, HWP 3.x), under any name and through any link. The
+    /// loader trusts a `.json` name and `convert` refuses some links, so its repair always starts
+    /// from a new regular file with the real extension; the text never depends on either.
     Document,
-    /// Such a file under a `.json` name. The loader takes that suffix for JSON IR, so `convert`
-    /// cannot read the file until it has its real extension.
-    DocumentNamedJson,
-    /// JSON IR, which `convert` does not read and `new --from` does.
+    /// JSON IR, which only `new --from` and `hwp_new` turn into a document. They repair every
+    /// table except one that holds a formula field.
     JsonIr,
     /// Markdown, HTML or a manuscript: the table is repaired in that source.
     Source,
-}
-
-impl RepairInput {
-    /// What the bytes at `content` are, and whether the name of `input` hides that from the
-    /// loader. They differ when a command reads a private snapshot: its name says nothing about
-    /// the file the reader has to repair.
-    pub(crate) fn of(content: &Path, input: &Path) -> Self {
-        let native = crate::format::detect(content).is_ok()
-            || crate::format::detect_legacy(content).is_ok_and(|legacy| legacy.is_some());
-        let named_json = input
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
-        match (native, named_json) {
-            (true, false) => Self::Document,
-            (true, true) => Self::DocumentNamedJson,
-            (false, true) => Self::JsonIr,
-            (false, false) => Self::Source,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,9 +56,6 @@ pub(crate) enum Caller {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RepairFacts {
     pub(crate) input: RepairInput,
-    /// The input path is a symbolic link. `convert` refuses to write an `.hwp` copy of a symlinked
-    /// `.hwp`, so the repair starts from the file the link points to.
-    pub(crate) symlink: bool,
     /// The input is encrypted, so reading it needs the password.
     pub(crate) protected: bool,
     /// A covered-row table holds a formula field, so `convert` to `.hwpx` refuses the document.
@@ -87,18 +65,14 @@ pub(crate) struct RepairFacts {
 }
 
 impl RepairFacts {
-    /// `content` is the file `doc` was read from, `input` the file the caller was given
-    /// ([`RepairInput::of`]).
+    /// `doc` was read from the document file at `content`.
     pub(crate) fn new(
         doc: &hwp_model::Document,
         content: &Path,
-        input: &Path,
         operation: RepairOperation,
     ) -> Self {
         Self {
-            input: RepairInput::of(content, input),
-            symlink: std::fs::symlink_metadata(input)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink()),
+            input: RepairInput::Document,
             protected: is_encrypted(content),
             formula: hwpx::check_covered_row_formulas(doc).is_err(),
             operation,
@@ -201,131 +175,123 @@ pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
         )]);
     }
 
-    let mut text: Vec<Sentence> = Vec::new();
-    // `new --from` reads JSON IR through a link.
-    if facts.symlink && facts.input != RepairInput::JsonIr {
-        text.push((
-            "입력이 심볼릭 링크이니, 아래에서는 링크가 가리키는 파일을 입력으로 쓰세요.",
-            "The input is a symbolic link: use the file it points to as the input below.",
-        ));
-    }
-    if facts.input == RepairInput::DocumentNamedJson {
-        text.push((
-            "입력은 이름만 .json인 문서 파일입니다. 먼저 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 \
-             사본을 만들고, 아래에서 그 사본을 입력으로 쓰세요.",
-            "The input is a document file that is only named .json: first copy it to a name with the \
-             extension of its real format (such as .hwpx or .hwp), and use that copy as the input \
-             below.",
-        ));
-    }
-
     // The `.hwp` form keeps the row and Hangul opens it, so it takes every input.
-    let by_hand = facts.formula || facts.operation == RepairOperation::SplitCell;
     let json = facts.input == RepairInput::JsonIr;
-    text.push(match (facts.caller, json, by_hand) {
-        (Caller::Cli, false, false) => (
-            "`convert`로 입력을 변환해 새 .hwpx 파일을 만드세요.",
-            "Use `convert` to write the input to a new .hwpx file.",
-        ),
-        (Caller::Cli, false, true) => (
-            "`convert`로 입력을 변환해 새 .hwp 사본을 만드세요.",
-            "Use `convert` to write the input to a new .hwp copy.",
-        ),
-        (Caller::Cli, true, false) => (
-            "`new --from`으로 이 JSON IR에서 새 .hwpx 파일을 만드세요(`convert`는 JSON을 읽지 않습니다).",
-            "Use `new --from` to create a new .hwpx file from this JSON IR (`convert` does not read \
-             JSON).",
-        ),
-        (Caller::Cli, true, true) => (
-            "`new --from`으로 이 JSON IR에서 새 .hwp 사본을 만드세요(`convert`는 JSON을 읽지 않습니다).",
-            "Use `new --from` to create a new .hwp copy from this JSON IR (`convert` does not read \
-             JSON).",
-        ),
-        // MCP converts strictly by default, which refuses some of these inputs; the CLI does not.
-        (Caller::Mcp, false, false) => (
-            "`hwp_convert`를 `strict`를 끈 채 호출해 입력에서 새 .hwpx 파일을 만드세요.",
-            "Call `hwp_convert` with `strict` off to write the input to a new .hwpx file.",
-        ),
-        (Caller::Mcp, false, true) => (
-            "`hwp_convert`를 `strict`를 끈 채 호출해 입력에서 새 .hwp 사본을 만드세요.",
-            "Call `hwp_convert` with `strict` off to write the input to a new .hwp copy.",
-        ),
-        (Caller::Mcp, true, false) => (
-            "입력 파일의 내용을 `hwp_new`의 `json`으로 넘겨 새 .hwpx 파일을 만드세요.",
-            "Pass the contents of the input as `json` to `hwp_new` to create a new .hwpx file.",
-        ),
-        (Caller::Mcp, true, true) => (
-            "입력 파일의 내용을 `hwp_new`의 `json`으로 넘겨 새 .hwp 사본을 만드세요.",
-            "Pass the contents of the input as `json` to `hwp_new` to create a new .hwp copy.",
-        ),
-    });
+    let by_hand = json || facts.formula || facts.operation == RepairOperation::SplitCell;
+    let mut text: Vec<Sentence> = Vec::new();
+    if json {
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "`new --from`으로 이 JSON IR에서 새 .hwp 파일을 만드세요(`convert`는 JSON IR을 읽지 \
+                 않습니다).",
+                "Use `new --from` to create a new .hwp file from this JSON IR (`convert` does not \
+                 read JSON IR).",
+            ),
+            Caller::Mcp => (
+                "이 JSON IR을 `hwp_new`의 `json`으로 넘겨 새 .hwp 파일을 만드세요.",
+                "Pass this JSON IR as `json` to `hwp_new` to create a new .hwp file.",
+            ),
+        });
+    } else {
+        text.push(match facts.caller {
+            Caller::Cli => (
+                "먼저 입력 문서를 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 새 일반 파일로 \
+                 복사하고, 그 사본으로 작업하세요.",
+                "First copy the input document to a new regular file with the extension of its real \
+                 format (such as .hwpx or .hwp), and work on that copy.",
+            ),
+            Caller::Mcp => (
+                "먼저 입력 문서를 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 새 일반 파일로 \
+                 복사하고(직접 복사할 수 없으면 원래 문서를 `hwp_put_file`로 새 이름에 올리세요), 그 \
+                 사본으로 작업하세요.",
+                "First copy the input document to a new regular file with the extension of its real \
+                 format (such as .hwpx or .hwp), and work on that copy. If you cannot copy files, \
+                 upload the original document under a new name with `hwp_put_file`.",
+            ),
+        });
+        text.push(match (facts.caller, by_hand) {
+            (Caller::Cli, false) => (
+                "`convert`로 사본을 변환해 새 .hwpx 파일을 만드세요.",
+                "Use `convert` to write the copy to a new .hwpx file.",
+            ),
+            (Caller::Cli, true) => (
+                "`convert`로 사본을 변환해 새 .hwp 파일을 만드세요.",
+                "Use `convert` to write the copy to a new .hwp file.",
+            ),
+            // MCP converts strictly by default, which refuses some of these inputs; the CLI does
+            // not.
+            (Caller::Mcp, false) => (
+                "`hwp_convert`를 `strict`를 끈 채 호출해 사본에서 새 .hwpx 파일을 만드세요.",
+                "Call `hwp_convert` with `strict` off to write the copy to a new .hwpx file.",
+            ),
+            (Caller::Mcp, true) => (
+                "`hwp_convert`를 `strict`를 끈 채 호출해 사본에서 새 .hwp 파일을 만드세요.",
+                "Call `hwp_convert` with `strict` off to write the copy to a new .hwp file.",
+            ),
+        });
+    }
     // JSON IR is never encrypted.
     if facts.protected && !json {
         text.push(match facts.caller {
             Caller::Cli => (
-                "입력의 암호는 `--password-stdin`으로 넘기세요.",
-                "Give the password of the input with `--password-stdin`.",
+                "사본에도 입력의 암호가 걸려 있으니 `--password-stdin`으로 넘기세요.",
+                "The copy has the password of the input: give it with `--password-stdin`.",
             ),
             Caller::Mcp => (
-                "입력의 암호는 그 호출의 `password`로 넘기세요.",
-                "Give the password of the input as `password` of that call.",
+                "사본에도 입력의 암호가 걸려 있으니 그 호출의 `password`로 넘기세요.",
+                "The copy has the password of the input: give it as `password` of that call.",
             ),
         });
     }
     if by_hand {
         text.push(if facts.formula {
             (
-                "한글에서 그 .hwp 사본을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고치고, \
+                "한글에서 그 .hwp 파일을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고치고, \
                  계산식이 가리키는 셀을 확인한 뒤 저장하세요.",
-                "Open that .hwp copy in Hancom (it opens the .hwp form), fix the merge, check the \
+                "Open that .hwp file in Hancom (it opens the .hwp form), fix the merge, check the \
                  cells the formula names and save it.",
             )
         } else {
             (
-                "한글에서 그 .hwp 사본을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고친 뒤 \
+                "한글에서 그 .hwp 파일을 열어(.hwp는 그 행을 유지해 한글이 엽니다) 표의 병합을 고친 뒤 \
                  저장하세요.",
-                "Open that .hwp copy in Hancom (it opens the .hwp form), fix the merge and save it.",
+                "Open that .hwp file in Hancom (it opens the .hwp form), fix the merge and save it.",
             )
         });
         text.push(match facts.caller {
             Caller::Cli => (
-                "그다음 `convert`로 그 사본을 변환해 새 .hwpx 파일을 만드세요.",
-                "Then use `convert` to write that copy to a new .hwpx file.",
+                "그다음 `convert`로 그 .hwp 파일을 변환해 새 .hwpx 파일을 만드세요.",
+                "Then use `convert` to write that .hwp file to a new .hwpx file.",
             ),
             Caller::Mcp => (
-                "그다음 `hwp_convert`를 `strict`를 끈 채 호출해 그 사본에서 새 .hwpx 파일을 만드세요.",
-                "Then call `hwp_convert` with `strict` off to write that copy to a new .hwpx file.",
+                "그다음 `hwp_convert`를 `strict`를 끈 채 호출해 그 .hwp 파일에서 새 .hwpx 파일을 만드세요.",
+                "Then call `hwp_convert` with `strict` off to write that .hwp file to a new .hwpx file.",
             ),
         });
-        text.push((
-            "사본과 새 파일의 이름은 입력이나 이미 있는 파일과 겹치지 않게 정하세요.",
-            "Give the copy and the new file names that differ from the input and from every existing \
-             file.",
-        ));
-    } else {
-        text.push((
-            "새 파일의 이름은 입력이나 이미 있는 파일과 겹치지 않게 정하세요.",
-            "Give the new file a name that differs from the input and from every existing file.",
-        ));
     }
+    text.push(if json {
+        (
+            "새 파일의 이름은 이미 있는 파일과 겹치지 않게 정하세요.",
+            "Give each new file a name that no existing file has.",
+        )
+    } else {
+        (
+            "사본과 새 파일의 이름은 입력이나 이미 있는 파일과 겹치지 않게 정하세요.",
+            "Give the copy and each new file a name that differs from the input and from every \
+             existing file.",
+        )
+    });
     if facts.caller == Caller::Mcp {
         text.push((
-            "경로는 입력과 같은 작업 폴더 안이어야 합니다.",
-            "Its path has to be in the workspace that holds the input.",
+            "모든 경로는 작업 폴더 안이어야 합니다.",
+            "Every path has to be in the workspace.",
         ));
     }
     if facts.protected && !json {
-        text.push(if by_hand {
-            (
-                "입력과 달리 사본과 새 파일은 암호 없는 평문이니 보관 위치에 주의하세요.",
-                "Unlike the input, the copy and the new file are plaintext.",
-            )
-        } else {
-            (
-                "입력과 달리 새 파일은 암호 없는 평문이니 보관 위치에 주의하세요.",
-                "Unlike the input, the new file is plaintext.",
-            )
-        });
+        text.push((
+            "입력과 달리 변환한 새 파일은 암호 없는 평문이니 보관 위치에 주의하세요.",
+            "Unlike the input, the converted files are plaintext.",
+        ));
     }
     match facts.operation {
         RepairOperation::Rerun | RepairOperation::Validate => text.push((
@@ -404,19 +370,16 @@ mod tests {
                     assert!(!text.contains(printed), "{printed}: {facts:?}: {text}");
                 }
                 assert!(!text.contains("  "), "{facts:?}: {text}");
-                if facts.symlink
-                    && facts.operation == RepairOperation::Rerun
-                    && matches!(
-                        facts.input,
-                        RepairInput::Document | RepairInput::DocumentNamedJson
-                    )
-                {
-                    let link = match language {
-                        Language::Korean => "링크가 가리키는 파일",
-                        Language::English => "symbolic link: use the file it points to",
-                    };
-                    assert!(text.contains(link), "{facts:?}: {text}");
-                }
+                let route = !matches!(
+                    facts.operation,
+                    RepairOperation::CreatesGap | RepairOperation::ValidateUnconvertible { .. }
+                );
+                let copies = text.contains("새 일반 파일") || text.contains("new regular file");
+                assert_eq!(
+                    copies,
+                    route && facts.input == RepairInput::Document,
+                    "{facts:?}: {text}"
+                );
             }
         }
     }
@@ -425,7 +388,6 @@ mod tests {
         let mut all = Vec::new();
         for input in [
             RepairInput::Document,
-            RepairInput::DocumentNamedJson,
             RepairInput::JsonIr,
             RepairInput::Source,
         ] {
@@ -451,16 +413,13 @@ mod tests {
                 for protected in [false, true] {
                     for formula in [false, true] {
                         for caller in [Caller::Cli, Caller::Mcp] {
-                            for symlink in [false, true] {
-                                all.push(RepairFacts {
-                                    input,
-                                    symlink,
-                                    protected,
-                                    formula,
-                                    operation,
-                                    caller,
-                                });
-                            }
+                            all.push(RepairFacts {
+                                input,
+                                protected,
+                                formula,
+                                operation,
+                                caller,
+                            });
                         }
                     }
                 }

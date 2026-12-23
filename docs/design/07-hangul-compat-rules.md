@@ -1070,8 +1070,7 @@ form, located by its owning body paragraph and a content-free cell or object pat
 convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
 source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
 including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
-`paper anonymize`) refuses an input that holds a table convert repairs (an `edit` JSON
-IR input included, except a replacement-only batch, which stops earlier on its signature check, #955), before it resolves any address or writes any report, with the table locations and the repair: `convert` (whose row
+`paper anonymize`) refuses an input that holds a table convert repairs, before it resolves any address or writes any report, with the table locations and the repair: `convert` (whose row
 renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
 route when convert refuses the document for a formula field (#904). The check keys on the format
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
@@ -1085,16 +1084,19 @@ envelope render. The text describes the repair in words. It names commands, tool
 their bare names and never prints an invocation, a placeholder, an invented file name or the
 caller's own edit options: printed commands failed for a native file named `*.json` and for an
 input already named like the printed output. The repaired document goes to a new file whose name
-differs from the input and every existing file. JSON IR input is repaired with `new --from` (MCP
-`hwp_new`), because `convert` does not read it; a native document named `*.json` is first copied to
-its real extension, because the loader trusts that suffix; for a symlinked input the text says to
-use the file the link points to, because `convert` refuses to copy a symlinked `.hwp` to `.hwp`; MCP conversion turns `strict` off,
+differs from the input and every existing file. The repair of a document
+always starts with one step: copy it to a new regular file with the extension of its real format,
+and work on that copy. The text is the same for every name and for a symbolic link, because the
+loader trusts a `.json` suffix and `convert` refuses to copy a symlinked `.hwp` to `.hwp`. JSON IR
+reaches this repair only through `new --from` (MCP `hwp_new`), since `edit` refuses it for native
+output (#955); that text says "this JSON IR" and creates a new `.hwp`. Over MCP the text also
+offers `hwp_put_file` to a caller that cannot copy files. MCP conversion turns `strict` off,
 because the strict default refuses some of these inputs. Operation notes: `split --pages` adds the
 Hancom re-save step for the line layout, a typed range selects its anchors again and refreshes
-`--source-sha256`, an edit batch that splits a cell takes the manual `.hwp` copy route of a formula
+`--source-sha256`, an edit batch that splits a cell takes the manual `.hwp` route of a formula
 table (convert would shorten the merge it wants to split; the text says to leave out a split that
 fixing the merge already made), and an encrypted input that `split` or `merge` unlocks names
-`--password-stdin` (MCP: the per-call `password`) and warns that the new file is plaintext.
+`--password-stdin` (MCP: the per-call `password`) and warns that the converted files are plaintext.
 `tests/hwpx_covered_row_guard.rs` performs each route and repeats the refused operation; saving in
 Hangul is simulated there. Order kept from before: an
 in-place edit of a protected document gets its protection refusal first, and form bindings apply

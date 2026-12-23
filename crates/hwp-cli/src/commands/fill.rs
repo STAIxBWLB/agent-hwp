@@ -304,7 +304,6 @@ pub fn execute_values(
     if let Err(error) = hwp_model::slot_lookup(values) {
         crate::commands::output::refuse_covered_row_path(
             input,
-            input,
             true,
             crate::commands::covered_row_repair::RepairOperation::Rerun,
         )?;
@@ -329,7 +328,6 @@ pub fn execute_values(
         |snapshot, staged, _| {
             crate::commands::output::refuse_covered_row_path(
                 snapshot,
-                input,
                 true,
                 crate::commands::covered_row_repair::RepairOperation::Rerun,
             )?;
@@ -715,7 +713,6 @@ fn fill_parts_ir(
             // #904: on the bounded snapshot, after its size limit, before any conversion.
             crate::commands::output::refuse_covered_row_path(
                 snapshot,
-                input,
                 target == FileFormat::Hwpx,
                 crate::commands::covered_row_repair::RepairOperation::Rerun,
             )?;
