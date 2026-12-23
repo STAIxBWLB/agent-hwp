@@ -1221,6 +1221,10 @@ fn points_that_meet_when_stored_are_refused() {
         ("arc", json!([[0, 0], [0.001, 0], [0, 5]])),
         ("arc", json!([[0, 0], [5, 0], [5, 0.001]])),
         ("polygon", json!([[0, 0], [5, 5], [0, 0.001]])),
+        // Distinct points on one line enclose nothing, and give an arc one axis.
+        ("polygon", json!([[0, 0], [1, 1], [2, 2]])),
+        ("polygon", json!([[0, 0], [4, 0], [2, 0], [0, 0]])),
+        ("arc", json!([[0, 0], [5, 5], [2, 2]])),
     ] {
         let mut alone = single(drawn(kind, points.clone()));
         alone["visuals"][0]["width_mm"] = json!(10);
@@ -1349,6 +1353,53 @@ fn a_label_with_overlapping_lines_is_refused() {
         }
     }
     report(compose(&dir, &spec(100), "touching.hwpx", true));
+}
+
+/// An indent takes its width from the first line, a hanging one from the others. Without room next
+/// to it the text is drawn outside the shape, where no width check sees it.
+#[test]
+fn a_label_whose_indent_leaves_under_8_pt_is_refused() {
+    let dir = workspace("indent");
+    let spec = |indent: f64, padding: f64| {
+        let text = json!({"padding_mm": padding, "blocks": [label("a")["blocks"][0].clone(),
+            {"type": "paragraph", "style": "Derived", "runs": [{"type": "text", "text": "i"}]}]});
+        let rect = json!({"kind": "rect", "fill": "#112233", "text": text});
+        let mut alone = rect.clone();
+        alone["type"] = json!("shape");
+        let mut alone = single(alone);
+        alone["visuals"][0]["width_mm"] = json!(10);
+        let group = json!({"type": "group",
+            "children": [child(0.0, rect), child(20.0, json!({"kind": "rect", "fill": "#112233"}))]});
+        [alone, single(group)].map(|mut spec| {
+            spec["document"]["styles"] = json!({
+                "Base": {"font_size_pt": 1, "indent_first_line_mm": indent},
+                "Derived": {"based_on": "Base", "bold": true},
+            });
+            spec["visuals"][0]["policy"] = json!({"hwp": "prefer_native"});
+            spec
+        })
+    };
+    // The box is 2835 HWPUNIT wide: 7.18 mm leaves 800 of it, 7.19 mm leaves 797.
+    for (indent, padding) in [
+        (20.0, 0.0),
+        (-20.0, 0.0),
+        (7.19, 0.0),
+        (-7.19, 0.0),
+        (5.2, 1.0),
+    ] {
+        let [alone, group] = spec(indent, padding);
+        for target in ["out.hwpx", "out.hwp"] {
+            let at = "$.visuals[0].content.text.blocks[1]";
+            refused(&dir, &alone, target, at);
+            let at = "$.visuals[0].content.children[0].shape.text.blocks[1]";
+            refused(&dir, &group, target, at);
+        }
+    }
+    for (indent, padding) in [(7.18, 0.0), (-7.18, 0.0), (5.1, 1.0)] {
+        for spec in spec(indent, padding) {
+            report(compose(&dir, &spec, "fits.hwpx", true));
+        }
+    }
 }
 
 /// The renderer leaves out the empty line after a break that ends a paragraph.
