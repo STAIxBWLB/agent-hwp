@@ -230,10 +230,13 @@ fn read_refuses_65536_cells_in_one_row_with_typed_error() {
         Ok(_) => panic!("65,536 cells in one row must be refused, not panic or wrap"),
         Err(err) => err,
     };
-    assert!(
-        err.to_string().contains("65536"),
-        "error must name the offending count, got: {err}"
-    );
+    match err {
+        hwpx::HwpxError::TableRowCellCountOverflow { row, count, .. } => {
+            assert_eq!(row, 0, "error must name the overflowing row");
+            assert_eq!(count, 65_536, "error must name the offending count");
+        }
+        other => panic!("expected TableRowCellCountOverflow, got: {other}"),
+    }
 }
 
 #[test]
@@ -321,6 +324,41 @@ fn write_refuses_oversized_table_in_every_container() {
             "container {container}: refused write must not publish any output"
         );
     }
+}
+
+/// The package-rewrite path must run the same pre-write check, before opening
+/// the package: an over-limit edited IR is refused with the typed error and no
+/// output is published.
+#[test]
+fn rewrite_staged_refuses_65536_cells_before_any_output() {
+    let src = tmp("rewrite-src.hwpx");
+    write_hwpx_with_row_cells(&src, 1);
+    let doc = doc_with_row_cells(65_536);
+    let out = tmp("rewrite-65536.hwpx");
+    let _ = std::fs::remove_file(&out);
+    // No dirty sections: nothing is reserialized, so only the check at the top
+    // of rewrite_document_staged can refuse this document.
+    let dirty = hwpx::patch::DirtyEntries {
+        sections: Some(Vec::new()),
+        header: false,
+        content_hpf: false,
+    };
+    let err = hwpx::patch::rewrite_document_staged(
+        &src,
+        &out,
+        &doc,
+        &dirty,
+        &hwpx::PackageLimits::default(),
+    )
+    .expect_err("staged rewrite must refuse 65,536 cells in one row before writing");
+    match err {
+        hwpx::HwpxError::TableRowCellCountOverflow { row, count, .. } => {
+            assert_eq!(row, 0, "error must name the overflowing row");
+            assert_eq!(count, 65_536, "error must name the offending count");
+        }
+        other => panic!("expected TableRowCellCountOverflow, got: {other}"),
+    }
+    assert!(!out.exists(), "refused rewrite must not publish any output");
 }
 
 /// Cells with row >= table.rows are outside the declared grid: the reader does
