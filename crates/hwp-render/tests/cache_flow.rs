@@ -1705,3 +1705,40 @@ fn cacheless_header_matches_synthesized_positions() {
 fn cacheless_footer_matches_synthesized_positions() {
     compare_unsaved_list(*b"foot");
 }
+
+// Hangul 12.30, s912-b: four lines in the middle paragraph.
+#[test]
+fn measured_band_starts_include_both_paragraph_spacings() {
+    for id in [*b"head", *b"foot"] {
+        let mut doc = hwp_convert::from_markdown("A\n");
+        let p = paragraph(&doc);
+        let shape = &mut doc.header.para_shapes[p.para_shape.0 as usize];
+        shape.spacing_top = 1000;
+        shape.spacing_bottom = 600;
+        shape.line_spacing_type = 0;
+        shape.line_spacing = 160;
+        let mut middle = p.clone();
+        middle.chars = vec![hwp_model::HwpChar::CharCtrl(10); 3];
+        middle.chars.extend(p.chars.clone());
+        let mut g = generic_list(&doc);
+        g.ctrl_id = id;
+        g.paragraph_lists[0].paragraphs = vec![p.clone(), middle, p];
+        doc.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Generic(g));
+        hwp_render::lineseg::synthesize_linesegs(
+            &mut doc,
+            &mut FontStore::new_isolated(),
+            &mut Default::default(),
+        );
+        let Control::Generic(g) = doc.sections[0].paragraphs[0].controls.last().unwrap() else {
+            unreachable!()
+        };
+        let starts: Vec<_> = g.paragraph_lists[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.line_segs[0].v_pos)
+            .collect();
+        assert_eq!(starts, [500, 2900, 10100], "{id:?}");
+    }
+}
