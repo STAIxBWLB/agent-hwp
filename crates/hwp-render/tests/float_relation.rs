@@ -4725,3 +4725,22 @@ fn region_dividers_follow_the_last_used_column_on_each_page() {
     });
     assert_eq!(counts, [1, 1, 0], "H: no divider after empty column three");
 }
+
+#[test]
+fn equal_zero_positions_after_a_return_open_a_new_page() {
+    let mut doc = mid_page_switch(&[0, 1600, 0, 0, 0]);
+    let paras = &mut doc.sections[0].paragraphs;
+    paras[5].controls.push(column_def(1));
+    for p in &mut paras[5..7] {
+        p.line_segs[0].seg_width = 40000;
+        p.line_segs[0].flags = 0x60000;
+    }
+    paras[6].line_segs[0].line_height = 50000;
+    let next = paras[3].controls[0].clone();
+    paras[7].controls.push(next);
+    let lines = vertical_lines_at(&layout(&doc), switched_divider_x(&doc));
+    assert!(
+        lines.iter().any(|&(page, _, _)| page == 1),
+        "next divider on the new page: {lines:?}"
+    );
+}

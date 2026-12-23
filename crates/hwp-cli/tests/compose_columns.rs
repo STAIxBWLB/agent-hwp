@@ -665,3 +665,64 @@ fn region_matrix_uses_geometry_for_every_source() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn grown_and_captioned_tables_clear_the_next_region() {
+    let dir = workspace("table-extent");
+    let mut errors = Vec::new();
+    for grown in [true, false] {
+        let mut block = table(1, 140, 10);
+        if grown {
+            block["rows"][0]["cells"][0]["blocks"] = json!(vec![para("Line"); 7]);
+        } else {
+            block["caption"] = json!({"text":"Caption"});
+        }
+        let input = spec(json!([block, change(), para("Left")]));
+        let cached = compose(&dir, &input, "extent.hwp");
+        let plain = compose(&dir, &input, "extent.hwpx");
+        let anchor = &cached.sections[0].paragraphs[1];
+        let table = anchor
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                Control::Table(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let cell = &table.cells[0];
+        let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
+        let margins: [u16; 4] = std::array::from_fn(|i| {
+            if cell.margins[i] == u16::MAX {
+                table.inner_margins[i]
+            } else {
+                cell.margins[i]
+            }
+        });
+        let row = cell
+            .height
+            .0
+            .max(last.v_pos + last.line_height + i32::from(margins[2]) + i32::from(margins[3]));
+        let caption = table.caption.as_ref().map_or(0, |cap| {
+            cap.gap + cap.paragraphs[0].line_segs[0].line_height
+        });
+        let outer = table.placement.as_ref().unwrap().out_margins;
+        let height = row + caption + i32::from(outer[2]) + i32::from(outer[3]);
+        let line = &anchor.line_segs[0];
+        let expected = (line.v_pos + height + 1136) as f32 / 100.;
+        if line.line_height < height {
+            errors.push(format!(
+                "grown={grown} line {} < {height}",
+                line.line_height
+            ));
+        }
+        for (format, doc) in [("HWP", &cached), ("HWPX", &plain)] {
+            let actual = divider_origin(doc).unwrap();
+            if (actual - expected).abs() > 0.03 {
+                errors.push(format!(
+                    "{format} grown={grown} divider {actual} expected {expected}"
+                ));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+}

@@ -3512,3 +3512,24 @@ mod inline_picture_line_tests {
         assert_eq!(inline_picture_line_height(&with_equation), None);
     }
 }
+
+#[test]
+fn column_fit_reports_only_actual_page_changes() {
+    let mut page = ColumnPage {
+        count: 2,
+        top: 1000,
+        ..Default::default()
+    };
+    let mut v = 8000;
+    assert!(!page.fit(&mut v, 2000, 10000));
+    assert_eq!((page.column, v), (1, 0));
+    v = 8000;
+    assert!(
+        page.fit(&mut v, 2000, 10000),
+        "last column wraps to a new page"
+    );
+    assert_eq!((page.column, page.top, v), (0, 0, 0));
+    page.start_region(1);
+    v = 8000;
+    assert!(page.fit(&mut v, 3000, 10000), "single column also wraps");
+}
