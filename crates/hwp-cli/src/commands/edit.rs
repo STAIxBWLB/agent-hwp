@@ -1042,29 +1042,22 @@ fn refused_run_report(output: &Path, dry_run: bool, error: &anyhow::Error) -> Ed
 /// existed. Writes the refused-run report `--report`/`--dry-run` asked for, then lets the
 /// caller propagate the same error.
 pub fn emit_refused_before_plan(
-    input: &Path,
     output: &Path,
     report: Option<std::path::PathBuf>,
-    ops: Option<std::path::PathBuf>,
     dry_run: bool,
     error: &anyhow::Error,
 ) -> anyhow::Result<()> {
     let plan = EditPlan {
         operations: Vec::new(),
         typed_operations: Vec::new(),
-        ops_input: ops,
+        ops_input: None,
         verify: false,
         allow_partial: false,
         dry_run,
         report,
         assets: AssetPlan::default(),
     };
-    emit_edit_report(
-        &plan,
-        input,
-        output,
-        &refused_run_report(output, dry_run, error),
-    )
+    emit_edit_report(&plan, &refused_run_report(output, dry_run, error))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1420,6 +1413,20 @@ fn parse_clone_table_spec(spec: &str) -> anyhow::Result<CloneTableSpec> {
     })
 }
 
+/// Refuses an `edit --report` path that names the input, the `-o` destination or the ops file
+/// (#900). The caller checks before it builds a plan: a refused run writes its report too, so a
+/// check inside the run would let the refusal replace the document.
+pub fn reject_report_alias(args: &EditArgs) -> anyhow::Result<()> {
+    let Some(report) = &args.report else {
+        return Ok(());
+    };
+    let mut others: Vec<(&str, &Path)> = vec![("INPUT", &args.input), ("-o", &args.output)];
+    if let Some(ops) = args.ops.as_deref().filter(|ops| ops.as_os_str() != "-") {
+        others.push(("--ops", ops));
+    }
+    crate::commands::output::reject_report_aliases("--report", report, &others)
+}
+
 pub fn run(
     input: &Path,
     output: &Path,
@@ -1428,7 +1435,14 @@ pub fn run(
 ) -> anyhow::Result<()> {
     match execute_with_policy(input, output, plan, Some(policy)) {
         Ok(report) => {
-            emit_edit_report(plan, input, output, &report)?;
+            if let Some(path) = &plan.report {
+                crate::commands::output::reject_report_over_published(
+                    "--report",
+                    path,
+                    &[("-o", output)],
+                )?;
+            }
+            emit_edit_report(plan, &report)?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
@@ -1462,7 +1476,7 @@ pub fn run(
         }
         Err(err) => {
             // A refused run still emits its machine-readable refusal artifact.
-            if let Err(write_error) = emit_refused_report(plan, input, output, &err) {
+            if let Err(write_error) = emit_refused_report(plan, output, &err) {
                 policy.warning(Label::EditReport, &format!("{write_error:#}"));
             }
             Err(err)
@@ -1476,12 +1490,11 @@ pub fn run(
 /// Shared by the CLI `run()` and the MCP `hwp_edit` error path.
 pub(crate) fn emit_refused_report(
     plan: &EditPlan,
-    input: &Path,
     output: &Path,
     err: &anyhow::Error,
 ) -> anyhow::Result<()> {
     if let Some(abort) = err.downcast_ref::<EditAbort>() {
-        emit_edit_report(plan, input, output, &abort.report)
+        emit_edit_report(plan, &abort.report)
     } else if plan
         .typed_operations
         .iter()
@@ -1489,12 +1502,7 @@ pub(crate) fn emit_refused_report(
     {
         Ok(())
     } else {
-        emit_edit_report(
-            plan,
-            input,
-            output,
-            &refused_run_report(output, plan.dry_run, err),
-        )
+        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err))
     }
 }
 
@@ -1503,19 +1511,9 @@ pub(crate) fn emit_refused_report(
 /// `template.rs`'s `print_report || dry_run` idiom. A no-op when neither was requested. The MCP
 /// `tool_edit` boundary (D-12) calls this only when its `report` argument was given, so the
 /// stdout branch never fires there — stdout is the MCP protocol channel.
-///
-/// #904: before anything is written, success or refusal, the report path must not alias the
-/// input, the output or the ops file (`merge::reject_report_aliases`), so a refused edit can
-/// never replace the document it refused to touch.
-pub(crate) fn emit_edit_report(
-    plan: &EditPlan,
-    input: &Path,
-    output: &Path,
-    report: &EditReport,
-) -> anyhow::Result<()> {
+pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
-        reject_edit_report_aliases(plan, input, output)?;
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
         crate::commands::output::write_validated(
             path,
@@ -1536,50 +1534,6 @@ pub(crate) fn emit_edit_report(
         println!("{}", serde_json::to_string_pretty(&report_v1)?);
     }
     Ok(())
-}
-
-/// #904: refuses a `--report` path that aliases the input, the output or the ops file
-/// (`merge::reject_report_aliases`). `execute_with_policy` calls it before the edit runs, and
-/// [`emit_edit_report`] again for refusals raised before a plan existed.
-fn reject_edit_report_aliases(plan: &EditPlan, input: &Path, output: &Path) -> anyhow::Result<()> {
-    let Some(path) = &plan.report else {
-        return Ok(());
-    };
-    let mut inputs = vec![input.to_path_buf()];
-    inputs.extend(plan.ops_input.iter().cloned());
-    // Paths that do not exist yet are compared by string, so two spellings of one file (a case-only
-    // difference on a case-insensitive volume, Unicode-equivalent names) pass that check. Refuse
-    // conservatively when the existing parents are the same directory and the names match after
-    // NFC normalization and case folding, whatever the volume.
-    for other in inputs
-        .iter()
-        .map(std::path::PathBuf::as_path)
-        .chain([output])
-    {
-        if same_name_in_same_directory(path, other) {
-            anyhow::bail!(
-                "--report 경로가 입력/출력과 같을 수 없습니다: {}",
-                path.display()
-            );
-        }
-    }
-    crate::commands::merge::reject_report_aliases("--report", path, &inputs, output)
-}
-
-/// #904: whether `a` and `b` name the same entry of the same existing directory once their names
-/// are NFC-normalized and case-folded. A parent that does not exist yet compares false.
-fn same_name_in_same_directory(a: &Path, b: &Path) -> bool {
-    use unicode_normalization::UnicodeNormalization;
-    let key = |path: &Path| -> Option<(std::path::PathBuf, String)> {
-        let name = path.file_name()?.to_string_lossy();
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let parent = std::fs::canonicalize(parent).ok()?;
-        Some((parent, name.nfc().collect::<String>().to_lowercase()))
-    };
-    matches!((key(a), key(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// #904: a covered-row refusal for a plan that splits a cell also says why the split has to be
@@ -1620,11 +1574,6 @@ fn execute_with_policy(
     policy: Option<&OutputPolicy>,
 ) -> anyhow::Result<EditReport> {
     let legacy_notices = policy.is_none();
-
-    // #904: a `--report` that aliases the input, the output or the ops file is refused before
-    // anything is read or published, so a valid edit cannot commit and then fail on its report
-    // (CLI and MCP `hwp_edit` both come through here).
-    reject_edit_report_aliases(plan, input, output)?;
 
     // Legacy inputs (HWPML, HWP 3.x) are read-only whatever the output format: refuse before any
     // path (form bindings, the HWPX fast path, JSON/Markdown output) can publish an edit.
@@ -6210,10 +6159,22 @@ fn canonical_document(
                                 equation.placement = None;
                             }
                         }
-                    } else if matches!(target, Some(SemanticTarget::Hwp))
-                        && hwp5::write::is_materialized_default_column_def(generic)
-                    {
-                        generic.data.clear();
+                    } else if matches!(target, Some(SemanticTarget::Hwp)) {
+                        // The payload the writer built is an encoding of `column_def`, which
+                        // stays compared, so a lost or changed column setting still differs.
+                        if hwp5::write::is_materialized_default_column_def(generic)
+                            || hwp5::write::is_built_multi_column_payload(generic)
+                        {
+                            generic.data.clear();
+                        }
+                        // HWPX states "no divider" as a `NONE` line; COLDEF states it as type 0,
+                        // which reads back as no divider.
+                        if generic.ctrl_id == *b"cold"
+                            && let Some(def) = &mut generic.column_def
+                            && def.divider.is_some_and(|line| line.line_type == 0)
+                        {
+                            def.divider = None;
+                        }
                     }
                     for list in &mut generic.paragraph_lists {
                         for paragraph in &mut list.paragraphs {
@@ -6427,6 +6388,17 @@ fn canonical_document(
                 .cmp(&right.name)
                 .then_with(|| left.data.cmp(&right.data))
         });
+        // The writer points a reference to an undefined id at the empty definition (#906).
+        // Apply the same rule before the missing slots are filled below.
+        let written_tab_ids: Vec<u16> = canonical
+            .header
+            .para_shapes
+            .iter()
+            .map(|shape| hwp5::write::tab_def_id_for_write(&canonical.header, shape.tab_def_id))
+            .collect();
+        for (shape, id) in canonical.header.para_shapes.iter_mut().zip(written_tab_ids) {
+            shape.tab_def_id = id;
+        }
         // The writer supplies native defaults for both omitted and unconfigured HWPX
         // tab tables. Fill only missing modeled slots before comparing the two views.
         // Retain every supplied item and native payload, even when they disagree (#896).
@@ -10536,6 +10508,87 @@ mod tests {
             .expect("column definition");
         column.data[0] ^= 1;
         assert_ne!(signature(&source), signature(&custom_column));
+    }
+
+    /// A multi-column payload the HWP5 writer built from `column_def` is representation, but a
+    /// changed count, gap or payload byte is a real difference.
+    #[test]
+    fn hwp_generated_multi_column_payload_is_ignored_but_a_changed_column_is_not() {
+        fn signature(doc: &hwp_model::Document) -> SemanticSignature {
+            semantic_signature_for(doc, Some(SemanticTarget::Hwp))
+        }
+        fn cold(doc: &mut hwp_model::Document) -> &mut hwp_model::GenericControl {
+            doc.sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.controls)
+                .find_map(|control| match control {
+                    hwp_model::Control::Generic(generic) if generic.ctrl_id == *b"cold" => {
+                        Some(generic)
+                    }
+                    _ => None,
+                })
+                .expect("column definition")
+        }
+
+        let spec = hwp_cli::document_spec::parse_spec(
+            r#"{
+              "version":"1.0",
+              "sections":[{"blocks":[{"type":"paragraph","runs":[{"type":"text","text":"본문"}]}]}]
+            }"#,
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let mut source = hwp_cli::document_spec::compile_spec(
+            &spec,
+            std::path::Path::new("."),
+            std::path::Path::new("out.hwp"),
+            false,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        let column = cold(&mut source);
+        column.data.clear();
+        column.column_def = Some(hwp_model::ColumnDef {
+            count: 2,
+            kind: 0,
+            direction: 0,
+            same_width: true,
+            gap: 2268,
+            widths: Vec::new(),
+            divider: None,
+        });
+        let output = std::env::temp_dir().join(format!(
+            "hwp-cli-hwp-canonical-columns-{}.hwp",
+            std::process::id()
+        ));
+        let write_read = |doc: &hwp_model::Document| {
+            crate::commands::convert::write_hwp_structural(doc, &output).unwrap();
+            let read = crate::commands::cat::load_document(&output).unwrap();
+            let _ = std::fs::remove_file(&output);
+            read
+        };
+        let materialized = write_read(&source);
+        assert_eq!(signature(&source), signature(&materialized));
+
+        // Changed settings, written consistently (payload and definition agree with each other).
+        for (count, gap) in [(3, 2268), (2, 1134), (1, 0)] {
+            let mut changed = source.clone();
+            let def = cold(&mut changed).column_def.as_mut().unwrap();
+            def.count = count;
+            def.gap = gap;
+            assert_ne!(
+                signature(&source),
+                signature(&write_read(&changed)),
+                "count {count}, gap {gap}"
+            );
+        }
+        // A payload the writer would not build for its definition stays compared.
+        let mut custom = materialized;
+        cold(&mut custom).data[4] ^= 1;
+        assert_ne!(signature(&source), signature(&custom));
     }
 
     fn generated_floating_picture_documents(

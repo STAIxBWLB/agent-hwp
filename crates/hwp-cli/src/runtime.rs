@@ -596,10 +596,10 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             policy,
         ),
         Cmd::Edit(args) => {
+            commands::edit::reject_report_alias(&args)?;
             if args.ops.is_some() {
                 // #531: an ops file refused while loading still leaves the requested report.
                 let refused = (
-                    args.input.clone(),
                     args.output.clone(),
                     args.report.clone(),
                     args.dry_run,
@@ -608,7 +608,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                 let (input, output, plan) = match commands::edit::EditPlan::from_ops(args) {
                     Ok(built) => built,
                     Err(error) => {
-                        let (input, output, report, dry_run, ops) = refused;
+                        let (output, report, dry_run, ops) = refused;
                         // apply_form_bindings publishes only its receipt, as in run(); the
                         // write is best-effort so it never masks the refusal.
                         let binding = ops
@@ -616,12 +616,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
                             .is_some_and(crate::edit_ops::ops_file_names_form_bindings);
                         if !binding
                             && let Err(write_error) = commands::edit::emit_refused_before_plan(
-                                &input,
-                                &output,
-                                report,
-                                ops.clone().filter(|path| path.as_os_str() != "-"),
-                                dry_run,
-                                &error,
+                                &output, report, dry_run, &error,
                             )
                         {
                             eprintln!("경고: 거부 보고서를 쓰지 못했습니다: {write_error:#}");

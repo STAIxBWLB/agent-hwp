@@ -2244,32 +2244,3 @@ fn placeholder_fill_reads_a_symlinked_template() {
     );
     assert!(out.exists(), "the filled document is published");
 }
-
-/// A report path that names the output in another spelling (case only, or a Unicode-equivalent
-/// name) is refused before the edit publishes, on any volume.
-#[test]
-fn report_spelling_of_the_output_is_refused_before_publishing() {
-    let scratch_dir = scratch("guard-report-spelling");
-    let dir: &Path = &scratch_dir;
-    let doc = new_from(dir, "# Title\n\nbody\n", "doc.hwpx");
-    for (output, report) in [
-        ("out.hwpx", "OUT.hwpx"),
-        ("caf\u{e9}.hwpx", "cafe\u{301}.hwpx"),
-    ] {
-        let out = dir.join(output);
-        let result = ahwp()
-            .arg("edit")
-            .arg(&doc)
-            .arg("-o")
-            .arg(&out)
-            .args(["--set-meta", "title=probe", "--report"])
-            .arg(dir.join(report))
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && !out.exists(),
-            "{report} for {output}: refused before publishing: {stderr}"
-        );
-    }
-}

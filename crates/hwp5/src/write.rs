@@ -3776,6 +3776,76 @@ const DEFAULT_COLD_DATA: [u8; 12] = [
     0x04, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
+/// The COLDEF payload for a column definition that has no native payload (an HWPX `hp:colPr` or
+/// an authored document), #876. A missing or one-column definition writes [`DEFAULT_COLD_DATA`]
+/// unchanged. Otherwise the 12-byte layout the reader decodes (`parse_coldef`, 한글문서파일형식 5.0
+/// §4.3.10.2), confirmed on the Hancom-saved two-column COLDEF of
+/// `fixtures/samples/journal-template.hwp` (`08 10 dc 08 00 00 01 01 00 00 00 00`):
+///
+/// - bytes 0..2, attribute u16: kind in bits 0-1, count in bits 2-9, direction in bits 10-11,
+///   same-width flag in bit 12;
+/// - bytes 2..4, gap i16 (HWPUNIT);
+/// - bytes 4..6, second attribute u16, 0 in every genuine sample;
+/// - byte 6, divider line type (0 none); byte 7, divider width index (0-15); bytes 8..12,
+///   divider COLORREF. All twelve HWPX line names were measured on a Hangul save (#876).
+///
+/// Settings this layout cannot carry are reported, never dropped silently: unequal column widths
+/// (their longer layout is not written yet, GG-17) are written as equal columns with a
+/// warning, and a count, gap or divider outside the field ranges is clamped or left out with a
+/// warning.
+fn cold_payload(column_def: Option<&hwp_model::ColumnDef>, report: &mut WriteReport) -> Vec<u8> {
+    let Some(def) = column_def.filter(|def| def.count > 1) else {
+        return DEFAULT_COLD_DATA.to_vec();
+    };
+    let count = def.count.min(255);
+    if count != def.count {
+        report.warning(format!(
+            "단 정의: 단 수 {}은(는) HWP 5.0에 255까지만 기록할 수 있어 255로 썼습니다. \
+             단 수를 유지하려면 .hwpx로 저장하세요",
+            def.count
+        ));
+    }
+    if !def.same_width || !def.widths.is_empty() {
+        report.warning(format!(
+            "단 정의: 너비가 다른 단을 .hwp에 기록할 수 없어 너비가 같은 단 {count}개로 썼습니다. \
+             ahwp는 .hwpx에도 단별 너비를 쓰지 못하므로, 원래 너비가 필요하면 원본 파일을 보관하세요"
+        ));
+    }
+    let gap = i16::try_from(def.gap).unwrap_or_else(|_| {
+        report.warning(format!(
+            "단 정의: 단 간격 {} HWPUNIT은(는) .hwp 범위를 넘어 잘랐습니다. \
+             간격을 유지하려면 .hwpx로 저장하세요",
+            def.gap
+        ));
+        if def.gap < 0 { i16::MIN } else { i16::MAX }
+    });
+    let attr: u16 = u16::from(def.kind & 0x3)
+        | (count << 2)
+        | (u16::from(def.direction & 0x3) << 10)
+        | (1 << 12);
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&attr.to_le_bytes());
+    data.extend_from_slice(&gap.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    match def.divider {
+        Some(line) if line.line_type != 0 && line.width <= 15 => {
+            data.push(line.line_type);
+            data.push(line.width);
+            data.extend_from_slice(&line.color.to_le_bytes());
+        }
+        divider => {
+            if divider.is_some_and(|line| line.line_type != 0) {
+                report.warning(
+                    "단 정의: 구분선 굵기가 .hwp 굵기 표(0-15) 밖이라 구분선을 쓰지 않았습니다. \
+                     굵기 색인을 0-15로 고친 뒤 다시 실행하세요",
+                );
+            }
+            data.extend_from_slice(&[0; 6]);
+        }
+    }
+    data
+}
+
 /// secd child: FOOTNOTE_SHAPE (28 bytes), measured in hello_world.
 const DEFAULT_FOOTNOTE_SHAPE: [u8; 28] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29, 0x00, 0x01, 0x00, 0xff, 0xff, 0xff, 0xff,
@@ -4128,6 +4198,16 @@ pub fn is_materialized_default_column_def(generic: &hwp_model::GenericControl) -
                 && column.gap == 0
                 && column.widths.is_empty()
                 && column.divider.is_none()
+        })
+}
+
+/// Whether the payload of a multi-column definition is exactly what the HWP5 writer builds from its
+/// `column_def` (#876). Any other payload (a native second attribute, say) gives `false`, so a
+/// caller that ignores the built payload still compares every other one.
+pub fn is_built_multi_column_payload(generic: &hwp_model::GenericControl) -> bool {
+    generic.ctrl_id == *b"cold"
+        && generic.column_def.as_ref().is_some_and(|def| {
+            def.count > 1 && generic.data == cold_payload(Some(def), &mut WriteReport::default())
         })
 }
 
@@ -4602,6 +4682,26 @@ fn is_modeled_tab_slot(raw: &RawEntry) -> bool {
             if child.tag == u16::MAX && child.data.is_empty() && child.children.is_empty())
 }
 
+/// Whether the document configures no tab definition, so the writer adds the three legacy
+/// defaults (rule A10).
+fn writes_default_tab_defs(h: &hwp_model::DocHeader) -> bool {
+    h.tab_defs.is_empty()
+        && (h.tab_stops.is_empty()
+            || matches!(h.tab_stops.as_slice(), [def] if def.attr == 0 && def.items.is_empty()))
+}
+
+/// The tab definition id a paragraph property is written with. Hangul reads a reference to an id
+/// the file does not define as an empty definition (#906). The legacy defaults at ids 1 and 2 turn
+/// on automatic tabs, so an undefined reference to them is written as id 0, which is empty. Every
+/// other undefined id already gets an empty definition of its own in [`tab_defs_for_write`].
+pub fn tab_def_id_for_write(h: &hwp_model::DocHeader, id: u16) -> u16 {
+    if matches!(id, 1 | 2) && writes_default_tab_defs(h) {
+        0
+    } else {
+        id
+    }
+}
+
 /// A native record owns its id, including empty payloads, reserved bytes, odd positions and children.
 /// A mixed merge can leave empty slots before the next native record. Encode those
 /// slots and any modeled suffix, keeping paragraph references and ID_MAPPINGS aligned.
@@ -4613,9 +4713,7 @@ pub fn tab_defs_for_write(h: &hwp_model::DocHeader) -> Result<Vec<RawEntry>> {
         .max()
         .unwrap_or(0);
     // Preserve the three legacy defaults for documents without configured stops (rule A10).
-    let defaults = h.tab_defs.is_empty()
-        && (h.tab_stops.is_empty()
-            || matches!(h.tab_stops.as_slice(), [def] if def.attr == 0 && def.items.is_empty()));
+    let defaults = writes_default_tab_defs(h);
     let count = referenced
         .max(h.tab_defs.len())
         .max(h.tab_stops.len())
@@ -4808,7 +4906,15 @@ fn emit_doc_info(doc: &Document, warnings: &mut WriteReport) -> Result<Vec<Recor
         });
     }
     for ps in &h.para_shapes {
-        children.push(emit_para_shape(ps));
+        let tab_def_id = tab_def_id_for_write(h, ps.tab_def_id);
+        if tab_def_id == ps.tab_def_id {
+            children.push(emit_para_shape(ps));
+        } else {
+            children.push(emit_para_shape(&ParaShape {
+                tab_def_id,
+                ..ps.clone()
+            }));
+        }
     }
     for st in &h.styles {
         children.push(emit_style(st));
@@ -5372,7 +5478,7 @@ fn emit_control(
             let mut w = ByteWriter::new();
             w.write_bytes(&reversed(g.ctrl_id));
             if g.data.is_empty() && g.ctrl_id == *b"cold" {
-                w.write_bytes(&DEFAULT_COLD_DATA);
+                w.write_bytes(&cold_payload(g.column_def.as_ref(), warnings));
             } else if synthesize
                 && g.ctrl_id == *b"gso "
                 && g.raw_children.is_empty()

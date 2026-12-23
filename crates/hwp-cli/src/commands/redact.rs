@@ -249,10 +249,14 @@ fn execute_inner(request: &RedactRequest<'_>) -> anyhow::Result<Value> {
         );
     }
     if let Some(report) = request.report {
-        crate::commands::output::reject_output_aliases(report, &[request.input, request.output])
-            .map_err(|error| {
-                safe_diagnostic(format!("redact --report 경로를 확인하세요: {error:#}"))
-            })?;
+        crate::commands::output::reject_report_aliases(
+            "--report",
+            report,
+            &[("INPUT", request.input), ("-o", request.output)],
+        )
+        .map_err(|error| {
+            safe_diagnostic(format!("redact --report 경로를 확인하세요: {error:#}"))
+        })?;
     }
     let verdict = super::protection::read(request.input, input_format)
         .map_err(|error| DocumentPhase::Read.refusal(error))?;
@@ -1140,6 +1144,11 @@ fn report_json(
 fn emit(request: &RedactRequest<'_>, report: &Value) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec_pretty(report)?;
     if let Some(path) = request.report {
+        crate::commands::output::reject_report_over_published(
+            "--report",
+            path,
+            &[("-o", request.output)],
+        )?;
         crate::commands::output::write_validated(
             path,
             None,

@@ -1662,6 +1662,15 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     let report_path = arg_str_opt(args, "report")?
         .map(|raw| checked_write_path(ctx, raw))
         .transpose()?;
+    // #900: refused here, before the run, because a refused run writes its report as well.
+    if let Some(report) = &report_path {
+        crate::commands::output::reject_report_aliases(
+            "report",
+            report,
+            &[("input", &input), ("output", &output)],
+        )
+        .map_err(|error| format!("{error:#}"))?;
+    }
     use crate::commands::edit::TypedEditOperation as Op;
 
     // Named-style arrays share the ops-file schema and fixed create/update/apply order.
@@ -2065,7 +2074,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         });
     }
 
-    let wants_report = report_path.is_some();
+    let requested_report = report_path.clone();
     let plan = crate::commands::edit::EditPlan::from_typed(
         operations,
         true,
@@ -2081,8 +2090,8 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         // primary signal is the abort reason, so a report-write failure never masks it.
         // #531: every other refused run writes the refused-run report too, as the CLI's
         // run() does; apply_form_bindings keeps its receipt as its only artifact.
-        if wants_report {
-            let _ = crate::commands::edit::emit_refused_report(&plan, &input, &output, &error);
+        if requested_report.is_some() {
+            let _ = crate::commands::edit::emit_refused_report(&plan, &output, &error);
         }
         let message = format!("{error:#}");
         match crate::commands::edit::refusal_of(&error) {
@@ -2093,8 +2102,14 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
     // The response below is built from the EditReport the engine returned, never from the
     // request the client sent (T-09-09); the report file is the same edit-report-v1 artifact
     // the CLI --report flag writes, written through the same emit_edit_report run() uses.
-    if wants_report {
-        crate::commands::edit::emit_edit_report(&plan, &input, &output, &report)
+    if let Some(path) = &requested_report {
+        crate::commands::output::reject_report_over_published(
+            "report",
+            path,
+            &[("output", &output)],
+        )
+        .map_err(|error| format!("{error:#}"))?;
+        crate::commands::edit::emit_edit_report(&plan, &report)
             .map_err(|error| format!("{error:#}"))?;
     }
     Ok(vec![text_content(
@@ -5840,8 +5855,7 @@ mod tests {
         let report =
             crate::commands::edit::execute(source, cli_out, &plan).expect("CLI --ops 편집");
         if report_path.is_some() {
-            crate::commands::edit::emit_edit_report(&plan, source, cli_out, &report)
-                .expect("CLI --ops 보고서");
+            crate::commands::edit::emit_edit_report(&plan, &report).expect("CLI --ops 보고서");
         }
         let _ = std::fs::remove_file(&ops_path);
     }

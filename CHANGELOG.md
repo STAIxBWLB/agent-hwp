@@ -21,18 +21,54 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   it. An `edit` JSON IR input is checked too. The refusal names the tables and the repair: `ahwp
   convert`, or the `.hwp` route when a formula field makes convert refuse. It comes before any
   address is resolved or any report is written, except the edit-report-v1 refusal record that
-  `edit --report` and MCP `hwp_edit`'s `report` ask for; a report path naming the input, output or
-  ops file, in any spelling of the same file, is refused before the edit runs. `.hwp` output is
-  unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the
+  `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. Encrypted inputs that `split` and `merge` unlock get the password route for the
   repair. An in-place edit of a protected document still gets its protection refusal first, and
   form bindings keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an
   upload, so `hwp_validate` and `hwp_convert` can reach it.
+- Citation scanning follows Markdown emphasis and strikethrough boundaries, so
+  unsupported groups report the key and line before any partial expansion.
+  Paper build counts LF, CRLF and standalone CR in YAML front matter (#820).
+
+- Citation prefixes and suffixes keep their spaces across Markdown hard breaks and
+  blockquote markers. Author-year citations now show `n.d.` before any disambiguating
+  suffix or locator, even when the author is suppressed. Strikethrough inside a citation
+  group spanning its key reports the key and source line. Strikethrough around the
+  complete group still works (#853).
+
+- A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
+  any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
+  direction and divider instead of becoming one column (#876). The HWP5 writer builds the column
+  definition from the document model when it has no native payload; a native payload and
+  one-column documents are written as before. Unequal column widths are written as equal columns
+  with a warning. `edit --verify` accepts the built definition and still fails when a column
+  setting is lost.
+- A dashed or dotted column divider keeps its style between `.hwpx` and `.hwp` (#876). Hangul pairs
+  the `hp:colLine` name `DOT` with HWP5 code 2 (dashes) and `DASH` with code 3 (dots), as on table
+  borders; ahwp had the two swapped, in `.hwpx` renders too.
+- `.hwp` output of an `.hwpx` without a tab table no longer gives automatic tabs to a paragraph that
+  references tab definition 1 or 2 (#906). Such a reference is undefined, and Hangul reads it as an
+  empty definition; `.hwpx` output and `merge` already did.
+- A report path that names the input or the output no longer replaces that document (#900).
+  `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
+  runs too. The run is now refused before anything is written, and the message names both arguments;
+  `edit` also refuses a report on its `--ops` file. `redact --report`, `render --report` and
+  `--layout-json`, `--loss-report` and `split --range-report` share the check, so `redact` and
+  `render` now also catch a different spelling of an output that does not exist yet. When only the
+  volume makes two new names one file (NFC and NFD on macOS), the run fails without writing the
+  report over the document.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
   overflowing its row and the text after it starts below the picture. The rule covers a lone
   treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
   paragraphs and other shapes keep their previous line caches.
+- `ahwp validate` no longer recommends the HWPX round trip without a warning for a captioned
+  equation or drawing object that lacks a flag Hancom requires (#842). That route can lose the
+  object, the caption or both, or move the caption into the body. The error now advises a rebuild
+  and says so. The advice for tables and pictures is unchanged.
+- DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
+  Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
+  (#922). The schema and its bounds are unchanged.
 
 ## [2.8.0]
 
