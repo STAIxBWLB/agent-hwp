@@ -413,16 +413,19 @@ impl<'a> AssetStore<'a> {
 
     /// Counts a picture this compose pass drew itself against the asset byte budget.
     fn count_picture(&mut self, png: &[u8], kind: &str, path: &str) -> Result<(), ComposeError> {
-        self.total_bytes = self.total_bytes.saturating_add(png.len() as u64);
-        if png.len() as u64 > document_spec::MAX_ASSET_BYTES
-            || self.total_bytes > document_spec::MAX_TOTAL_ASSET_BYTES
-        {
-            return Err(compile_error(
-                path,
-                format!("{kind} exceeds the asset byte budget"),
-            ));
-        }
-        Ok(())
+        let (size, most) = (png.len() as u64, document_spec::MAX_ASSET_BYTES);
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        let (total, most_total) = (self.total_bytes, document_spec::MAX_TOTAL_ASSET_BYTES);
+        let message = if size > most {
+            format!("{kind} is {size} bytes; maximum is {most}. Make the visual smaller or simpler")
+        } else if total > most_total {
+            format!(
+                "{kind} brings the visual assets to {total} bytes; maximum is {most_total}. Use fewer or smaller visuals"
+            )
+        } else {
+            return Ok(());
+        };
+        Err(compile_error(path, message))
     }
 
     fn read_asset(
@@ -1857,7 +1860,7 @@ mod tests {
             ),
             (
                 include_bytes!("../../../schemas/document-spec-v2.schema.json").as_slice(),
-                "561d6a5d9cbfb989890f6e037a0115ba202a70a5a9513f1f3f4735c834087428",
+                "a07aa4fa10f439b2ad2e8030db1fb5f049081402be130e727d38d737bd785ebd",
             ),
             (
                 include_bytes!("../../../schemas/document-report-v2.schema.json").as_slice(),

@@ -197,7 +197,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["blocks"],
-      "description": "Text inside the shape, in the document's named styles. The runtime also refuses padding that leaves less than 8 pt of width or 1 mm of height for text, a line height under 100 percent, a paragraph that ends in a line break, and more than 1000 line breaks in one visual.",
+      "description": "Text inside the shape, in the document's named styles. The runtime also refuses padding that leaves less than 8 pt of width or 1 mm of height for text, an indent or margins that leave less than 8 pt of width, a line height under 100 percent, a paragraph that ends in a line break, and more than 1000 line breaks in one visual.",
       "properties": {
         "blocks": {
           "type": "array",

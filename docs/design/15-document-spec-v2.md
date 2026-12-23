@@ -83,8 +83,8 @@ over earlier ones. Version 2.0 refuses both types with `shape_requires_v2_1`.
 | `chevron`, `pentagon_arrow`, `hexagon`, `triangle`, `speech_bubble`, `ribbon` | fixed outline scaled to the box | `hp:polygon` |
 
 `points_mm` are measured from the top left of the shape's box and must lie inside it. Once
-rounded to HWPUNIT (1/7200 inch), a line needs two distinct points and an arc or polygon three; a
-shape with fewer is refused. A shape has a
+rounded to HWPUNIT (1/7200 inch), a line needs two distinct points and an arc or polygon three that are not all on one line; a
+shape without them is refused. A shape has a
 solid `fill` or a two-color `gradient`, and an optional `border` with one of six dash styles. A line
 and an arc need a border and take neither a fill nor text. A shape with no fill, gradient, border or
 text is refused.
@@ -97,7 +97,8 @@ or 90.
 `text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
 hyperlinks inside a shape are refused, as is a character XML cannot hold. The text of one visual is at
 most 32768 characters and 1000 line breaks. `vertical_align` defaults to `center` and `padding_mm` to 1
-(at most 231.19). Padding must leave at least 8 pt (2.83 mm) of width and 1 mm of height for the text. A
+(at most 231.19). Padding must leave at least 8 pt (2.83 mm) of width and 1 mm of height for the text, and so must the
+indent of a paragraph's style for the width, first-line or hanging. A
 paragraph cannot end in a line break (use an empty paragraph), and its style needs a
 `line_height_percent` of at least 100, because closer lines overlap. The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
 reports `shape_text_fit` with the path of the shape or child whose text needs more height or

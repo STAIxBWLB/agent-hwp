@@ -29,8 +29,9 @@ const DEFAULT_PADDING_MM: f32 = 1.0;
 const MAX_PADDING_MM: f32 = 231.19;
 /// The least height, in millimetres, that padding must leave for text.
 const MIN_TEXT_HEIGHT_MM: f32 = 1.0;
-/// The least width, in HWPUNIT, that padding must leave for text: at less than 8 pt the renderer
-/// lays text out without the side margins.
+/// The least width, in HWPUNIT, that padding and indent must leave for text: at less than 8 pt the
+/// renderer lays text out without the side margins, and text past an indent as wide as the box is
+/// drawn outside it.
 const MIN_TEXT_WIDTH: i32 = 800;
 /// Layout time grows with the lines times the characters, and a break makes a line of nothing.
 const MAX_LINE_BREAKS: usize = 1000;
@@ -402,7 +403,9 @@ impl Check<'_> {
             }
             // Points that differ in millimetres can meet in HWPUNIT, which leaves nothing to draw.
             let points = shape.points_mm.as_deref().unwrap_or_default();
-            let stored: HashSet<_> = stored_points(points, hwp(width), hwp(height)).collect();
+            let stored: Vec<_> = stored_points(points, hwp(width), hwp(height)).collect();
+            let flat = matches!(shape.kind, Arc | Polygon) && on_one_line(&stored);
+            let stored: HashSet<_> = stored.into_iter().collect();
             let least = match shape.kind {
                 Line => 2,
                 Arc | Polygon => 3,
@@ -413,6 +416,12 @@ impl Check<'_> {
                     "invalid_points",
                     format!("{path}.points_mm"),
                     format!("fewer than {least} points stay apart in HWPUNIT (1/7200 inch)"),
+                );
+            } else if flat {
+                self.refuse(
+                    "invalid_points",
+                    format!("{path}.points_mm"),
+                    "the points lie on one line; draw it as a line",
                 );
             }
         }
@@ -568,9 +577,11 @@ pub(super) fn control(
             };
             object.gso_shapes.push(geometry);
             if let Some(content) = &shape.text {
-                object
-                    .paragraph_lists
-                    .push(text.compile(content, &format!("{path}.content.text"))?);
+                object.paragraph_lists.push(text.compile(
+                    content,
+                    visual.width_mm,
+                    &format!("{path}.content.text"),
+                )?);
             }
         }
         VisualContent::Group(group) => {
@@ -583,6 +594,7 @@ pub(super) fn control(
                 if let Some(content) = &child.shape.text {
                     object.paragraph_lists.push(text.compile(
                         content,
+                        child.width_mm,
                         &format!("{path}.content.children[{index}].shape.text"),
                     )?);
                     text_boxes.push(Some(bounds));
@@ -657,7 +669,13 @@ struct TextCompiler<'a> {
 }
 
 impl TextCompiler<'_> {
-    fn compile(&mut self, text: &ShapeText, path: &str) -> Result<ParagraphList, ComposeError> {
+    /// `width_mm` is that of the shape, padding included.
+    fn compile(
+        &mut self,
+        text: &ShapeText,
+        width_mm: f32,
+        path: &str,
+    ) -> Result<ParagraphList, ComposeError> {
         let styles: Vec<_> = self
             .styles
             .keys()
@@ -679,11 +697,23 @@ impl TextCompiler<'_> {
         *self.document = compiler.into_document();
         let paragraphs = compiled?;
         let shapes = &self.document.header.para_shapes;
+        let width = i64::from(hwp(width_mm) - 2 * hwp(text.padding()));
         for (index, paragraph) in paragraphs.iter().enumerate() {
+            let Some(shape) = shapes.get(usize::from(paragraph.para_shape.0)) else {
+                continue;
+            };
+            // A paragraph shape stores twice the HWPUNIT. The first line loses a positive indent,
+            // the others a negative one.
+            let taken = [shape.margin_left, shape.margin_right, shape.indent.abs()]
+                .map(|side| i64::from(side.max(0) / 2));
+            if width - taken.iter().sum::<i64>() < i64::from(MIN_TEXT_WIDTH) {
+                return Err(compile_error(
+                    format!("{path}.blocks[{index}]"),
+                    "the indent and margins of the style must leave at least 8 pt (2.83 mm) of the shape's width for text",
+                ));
+            }
             // Compose styles state their line spacing in percent.
-            let shape = shapes.get(usize::from(paragraph.para_shape.0));
-            if shape.is_some_and(|s| s.line_spacing_type == 0 && s.line_spacing < MIN_LINE_SPACING)
-            {
+            if shape.line_spacing_type == 0 && shape.line_spacing < MIN_LINE_SPACING {
                 return Err(compile_error(
                     format!("{path}.blocks[{index}]"),
                     format!(
@@ -725,6 +755,18 @@ fn stored_points(points: &[[f32; 2]], w: i32, h: i32) -> impl Iterator<Item = (i
     points
         .iter()
         .map(move |&[x, y]| (hwp(x).min(w), hwp(y).min(h)))
+}
+
+/// Whether the points span no area. The box is at most a few 10^6 HWPUNIT, so `i64` holds.
+fn on_one_line(points: &[(i32, i32)]) -> bool {
+    let Some(&(x, y)) = points.first() else {
+        return true;
+    };
+    let from = |&(px, py): &(i32, i32)| (i64::from(px - x), i64::from(py - y));
+    let Some((ux, uy)) = points.iter().map(from).find(|&v| v != (0, 0)) else {
+        return true;
+    };
+    points.iter().map(from).all(|(vx, vy)| ux * vy == uy * vx)
 }
 
 fn color(value: &str) -> u32 {

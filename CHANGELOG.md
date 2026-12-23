@@ -38,8 +38,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   text. HWP output gets one picture for each shape or group, or a refusal under
   `required_native`. The picture keeps the shape at its stated size and adds what borders and
   arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
-  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width,
-  a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
+  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width
+  after padding and indent, a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
   in one visual are refused (#879).
 
 **Fixed**
