@@ -3177,7 +3177,7 @@ mod tests {
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.downcast_ref::<CoveredRowRefusal>().is_some()),
+                .is_err_and(|error| format!("{error:#}").contains("셀이 시작하지 않는 행을 남겨")),
             "an extensionless HWPX write is checked: {refused:?}"
         );
         assert!(!dir.join("review").exists());
