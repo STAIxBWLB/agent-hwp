@@ -1256,24 +1256,140 @@ fn a_label_character_xml_cannot_hold_is_refused() {
     }
 }
 
-/// A break costs a line of layout, so it counts like a character.
+/// Each break costs a line of layout, so a visual may hold far fewer breaks than characters.
 #[test]
-fn line_breaks_count_towards_the_label_limit() {
+fn a_drawing_holds_at_most_1000_line_breaks() {
     let dir = workspace("breaks");
-    let runs = vec![json!({"type": "line_break"}); 32_768];
-    let mut text = label("a");
-    text["blocks"][0]["runs"]
-        .as_array_mut()
-        .unwrap()
-        .extend(runs);
-    let spec = single(json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": text}));
-    let out = compose(&dir, &spec, "out.hwpx", true);
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.code() == Some(1) && error.contains("limit_exceeded"),
-        "{:?} {error}",
-        out.status.code()
-    );
+    let text = |breaks: usize| {
+        let mut runs = vec![json!({"type": "line_break"}); breaks];
+        runs.push(json!({"type": "text", "text": "a"}));
+        json!({"blocks": [{"type": "paragraph", "runs": runs}]})
+    };
+    let alone = |breaks| {
+        single(json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": text(breaks)}))
+    };
+    // The limit is for the visual, not for each child.
+    let group = |breaks: usize| {
+        let labelled = |breaks| json!({"kind": "rect", "fill": "#112233", "text": text(breaks)});
+        single(json!({"type": "group",
+            "children": [child(0.0, labelled(500)), child(20.0, labelled(breaks - 500))]}))
+    };
+    for spec in [alone(1001), group(1001)] {
+        refused(&dir, &spec, "out.hwpx", "limit_exceeded");
+    }
+    for spec in [alone(1000), group(1000)] {
+        report(compose(&dir, &spec, "most.hwpx", true));
+    }
+}
+
+/// The renderer drops the side margins of a box that leaves under 8 pt between them, so a label
+/// there would start at the edge of the shape.
+#[test]
+fn a_label_narrower_than_8_pt_is_refused() {
+    let dir = workspace("narrow-text");
+    let spec = |width: f64, padding: f64| {
+        let rect = json!({"kind": "rect", "fill": "#112233",
+            "text": {"blocks": label("a")["blocks"], "padding_mm": padding}});
+        let mut alone = rect.clone();
+        alone["type"] = json!("shape");
+        let mut alone = single(alone);
+        alone["visuals"][0]["width_mm"] = json!(width);
+        alone["visuals"][0]["height_mm"] = json!(40);
+        let mut narrow = child(0.0, rect.clone());
+        narrow["width_mm"] = json!(width);
+        narrow["height_mm"] = json!(40);
+        let mut group = single(json!({"type": "group",
+            "children": [narrow, child(25.0, json!({"kind": "rect", "fill": "#112233"}))]}));
+        group["visuals"][0]["height_mm"] = json!(40);
+        [alone, group]
+    };
+    for (width, padding) in [(22.0, 10.0), (2.8, 0.0)] {
+        let [alone, group] = spec(width, padding);
+        let at = "$.visuals[0].content.text.padding_mm";
+        refused(&dir, &alone, "out.hwpx", at);
+        let at = "$.visuals[0].content.children[0].shape.text.padding_mm";
+        refused(&dir, &group, "out.hwpx", at);
+    }
+    // 2.83 mm is 802 HWPUNIT, just over 8 pt, and 12.83 mm less 2 x 5 mm leaves 803.
+    for (width, padding) in [(2.83, 0.0), (12.83, 5.0)] {
+        for spec in spec(width, padding) {
+            report(compose(&dir, &spec, "fits.hwpx", true));
+        }
+    }
+}
+
+/// Lines closer than their own height overlap, and then the last line need not be the lowest.
+#[test]
+fn a_label_with_overlapping_lines_is_refused() {
+    let dir = workspace("overlap");
+    let spec = |percent: i32| {
+        let text = json!({"blocks": [label("a")["blocks"][0].clone(),
+            {"type": "paragraph", "style": "Derived", "runs": [{"type": "text", "text": "b"}]}]});
+        let mut spec =
+            single(json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": text}));
+        spec["document"]["styles"] = json!({
+            "Base": {"line_height_percent": percent},
+            "Derived": {"based_on": "Base", "bold": true},
+        });
+        spec["visuals"][0]["policy"] = json!({"hwp": "prefer_native"});
+        spec
+    };
+    for percent in [50, 99] {
+        for target in ["out.hwpx", "out.hwp"] {
+            let at = "$.visuals[0].content.text.blocks[1]";
+            refused(&dir, &spec(percent), target, at);
+        }
+    }
+    report(compose(&dir, &spec(100), "touching.hwpx", true));
+}
+
+/// The renderer leaves out the empty line after a break that ends a paragraph.
+#[test]
+fn a_label_paragraph_ending_in_a_break_is_refused() {
+    let dir = workspace("last-break");
+    let br = || json!({"type": "line_break"});
+    let a = || json!({"type": "text", "text": "a"});
+    let spec = |runs: Value| {
+        single(json!({"type": "shape", "kind": "rect", "fill": "#112233",
+            "text": {"blocks": [{"type": "paragraph", "runs": runs},
+                {"type": "paragraph", "runs": [a()]}]}}))
+    };
+    let empty = json!({"type": "text", "text": ""});
+    for (runs, last) in [
+        (json!([br()]), 0),
+        (json!([a(), br()]), 1),
+        (json!([a(), br(), br()]), 2),
+        (json!([a(), br(), empty]), 1),
+    ] {
+        let at = format!("$.visuals[0].content.text.blocks[0].runs[{last}]");
+        refused(&dir, &spec(runs), "out.hwpx", &at);
+    }
+    report(compose(&dir, &spec(json!([br(), a()])), "first.hwpx", true));
+}
+
+/// Text that no child is known to own says nothing about its place among the children, so a group
+/// that holds some is painted as before: all shapes, then all text.
+#[test]
+fn a_group_with_unowned_text_paints_its_shapes_first() {
+    let dir = workspace("unowned");
+    let square = |x: i32, fill: &str| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 18, "height_mm": 18,
+            "shape": {"kind": "rect", "fill": fill, "text": fixture_label(1)}})
+    };
+    let spec = in_fixture_font(&dir, json!([square(0, "#FF0000"), square(0, "#00FF00")]));
+    report(compose(&dir, &spec, "out.hwpx", false));
+    let source = hwpx::read_document(&dir.join("out.hwpx")).unwrap().document;
+    for (owners, order) in [
+        (vec![Some(0), Some(1)], ["0000FF", "A", "00FF00", "A", "A"]),
+        (vec![Some(0), None], ["0000FF", "00FF00", "A", "A", "A"]),
+        (vec![None, Some(0)], ["0000FF", "00FF00", "A", "A", "A"]),
+        (vec![None, None], ["0000FF", "00FF00", "A", "A", "A"]),
+    ] {
+        let mut doc = source.clone();
+        let group = drawing_mut(&mut doc).container_box.as_mut().unwrap();
+        group.text_owners = owners.clone();
+        assert_eq!(paint_order(&mut doc, &dir), order, "{owners:?}");
+    }
 }
 
 /// `spec` compiled for `target` with the fixture face as the only font, as pictures in HWP.
@@ -1299,8 +1415,10 @@ fn a_label_taller_than_the_stored_range_is_reported() {
     let mut spec = in_fixture_font(
         &dir,
         json!([{"x_mm": 0, "y_mm": 0, "width_mm": 40, "height_mm": 20,
-            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(2200)}}]),
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(1)}}]),
     );
+    let blocks = &mut spec["visuals"][0]["content"]["children"][0]["shape"]["text"]["blocks"];
+    *blocks = json!(vec![blocks[0].clone(); 2200]);
     spec["document"]["styles"]["Label"]["font_size_pt"] = json!(1000);
     spec["document"]["styles"]["Label"]["line_height_percent"] = json!(1000);
     for target in ["out.hwpx", "out.hwp"] {
@@ -1402,15 +1520,14 @@ fn the_fit_check_ends_a_label_where_hangul_does() {
             10280,
         ),
         (json!([para("Mid", &[&br, &br, &small])]), 7400),
-        (json!([para("Big", &[&small, &br])]), 2600),
     ];
     let spec = |change: i32| {
         let labels = cases.iter().map(|(b, end)| (b.clone(), 60.0, end + change));
         boxed_labels(&dir, labels)
     };
     for target in ["out.hwpx", "out.hwp"] {
-        assert_eq!(reported(&dir, &spec(2), target), [false; 12], "{target}");
-        assert_eq!(reported(&dir, &spec(-4), target), [true; 12], "{target}");
+        assert_eq!(reported(&dir, &spec(2), target), [false; 11], "{target}");
+        assert_eq!(reported(&dir, &spec(-4), target), [true; 11], "{target}");
     }
 }
 
@@ -1445,19 +1562,13 @@ fn a_label_wider_than_its_box_is_reported() {
         json!([{"type": "paragraph", "style": "Small",
             "runs": [{"type": "text", "text": text}]}])
     };
-    // 10 pt letters in boxes of 3 mm, 1 mm and 60 mm, all high enough for the lines Hangul writes.
-    let cases = [
-        ("A", 3.0),
-        ("AA", 3.0),
-        ("AAAA", 3.0),
-        ("A", 1.0),
-        ("AA", 60.0),
-    ];
+    // 10 pt letters in boxes of 3 mm and 60 mm, both high enough for the lines Hangul writes.
+    let cases = [("A", 3.0), ("AA", 3.0), ("AAAA", 3.0), ("AA", 60.0)];
     let spec = boxed_labels(&dir, cases.map(|(t, width)| (text(t), width, 8000)));
     for target in ["out.hwpx", "out.hwp"] {
         assert_eq!(
             reported(&dir, &spec, target),
-            [false, true, true, true, false],
+            [false, true, true, false],
             "{target}"
         );
     }
