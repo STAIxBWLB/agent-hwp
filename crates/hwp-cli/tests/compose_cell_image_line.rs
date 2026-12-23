@@ -121,6 +121,9 @@ fn a_picture_alone_in_a_cell_paragraph_gets_a_picture_tall_line() {
         caption.v_pos
     );
 
+    // #933: the picture paragraph has another 300 HU of space-after.
+    assert_eq!(caption.v_pos, 4302);
+
     // Row 1: the picture alone.
     let alone = only_line(&cells[1][0]);
     assert_eq!(
