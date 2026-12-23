@@ -2,6 +2,16 @@
 //! HWPX -> HWPX. Measured on Hancom 12.30.0: bits 21-23 are SQUARE 0, TIGHT 0,
 //! THROUGH 0, TOP_AND_BOTTOM 1, BEHIND_TEXT 2, IN_FRONT_OF_TEXT 3. TIGHT and THROUGH
 //! share SQUARE's code, so a .hwp round trip keeps only the code, not the name.
+//!
+//! The default wrap is TOP_AND_BOTTOM: every `hp:tbl` and `hp:equation` in the
+//! fixtures carries it, and a placement-free table keeps the 0x082A high half in
+//! the .hwp attribute word.
+
+#[path = "common/temp_path.rs"]
+mod temp_path;
+
+#[path = "common/paper_template.rs"]
+mod paper_template;
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -37,6 +47,45 @@ fn write_hwpx(path: &Path, text_wrap: Option<&str>) {
     zip.start_file("Contents/section0.xml", deflated).unwrap();
     zip.write_all(section.as_bytes()).unwrap();
     zip.finish().unwrap();
+}
+
+fn new_from_markdown(markdown: &Path, output: &Path) {
+    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["new", "--from"])
+        .arg(markdown)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "new failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn first_attr_of(path: &Path, kind: &str) -> u32 {
+    let result = hwp5::read_document(path).expect("read .hwp");
+    for section in &result.document.sections {
+        for paragraph in &section.paragraphs {
+            for control in &paragraph.controls {
+                let common = match control {
+                    hwp_model::Control::Table(table) => {
+                        assert_eq!(kind, "table", "first control is not a {kind}");
+                        &table.common_data
+                    }
+                    hwp_model::Control::Generic(generic) if generic.ctrl_id == *b"eqed" => {
+                        assert_eq!(kind, "equation", "first control is not a {kind}");
+                        &generic.data
+                    }
+                    _ => continue,
+                };
+                assert!(common.len() >= 4, "{kind} common data too short");
+                return u32::from_le_bytes(common[..4].try_into().unwrap());
+            }
+        }
+    }
+    panic!("no {kind} found in .hwp");
 }
 
 fn convert(input: &Path, output: &Path) {
@@ -123,6 +172,155 @@ fn table_text_wrap_round_trips_to_hwpx() {
             "HWPX output must keep textWrap={wrap}; section has: {section}"
         );
     }
+}
+
+#[test]
+fn markdown_table_keeps_the_082a_high_half_in_hwp() {
+    let markdown = tmp("markdown-table.md");
+    std::fs::write(
+        &markdown,
+        "| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+    )
+    .unwrap();
+    let output = tmp("markdown-table.hwp");
+    new_from_markdown(&markdown, &output);
+    assert_eq!(
+        first_attr_of(&output, "table") & 0xFFFF_0000,
+        0x082A_0000,
+        "placement-free Markdown table must keep the default TOP_AND_BOTTOM high half"
+    );
+}
+
+#[test]
+fn default_equation_keeps_the_082a_high_half_in_hwp() {
+    let markdown = tmp("default-equation.md");
+    std::fs::write(&markdown, "$$\\frac{a}{b}$$\n").unwrap();
+    let output = tmp("default-equation.hwp");
+    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["new", "--from"])
+        .arg(&markdown)
+        .args(["--math", "latex", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "new --math latex failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        first_attr_of(&output, "equation") & 0xFFFF_0000,
+        0x082A_0000,
+        "default equation must keep the TOP_AND_BOTTOM high half"
+    );
+}
+
+#[test]
+fn tight_table_to_hwp_reports_text_wrap_unrepresentable() {
+    let input = tmp("tight-loss.hwpx");
+    write_hwpx(&input, Some("TIGHT"));
+    let output = tmp("tight-loss.hwp");
+    let report_path = tmp("tight-loss.json");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["convert"])
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .args(["--loss-report"])
+        .arg(&report_path)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "convert failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    assert!(
+        report["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["code"] == "text_wrap_unrepresentable" && e["count"] == 1),
+        "TIGHT table to .hwp must report text_wrap_unrepresentable: {report}"
+    );
+    assert_eq!(hwp_wrap_code(&output), 0, "TIGHT stores as SQUARE code 0");
+}
+
+#[test]
+fn hwp5_code_table_to_hwpx_reports_text_wrap_unrepresentable() {
+    let mut doc = hwp_convert::from_markdown("| A |\n| --- |\n| 1 |\n");
+    for paragraph in &mut doc.sections[0].paragraphs {
+        for control in &mut paragraph.controls {
+            if let hwp_model::Control::Table(table) = control {
+                table.placement = Some(hwp_model::GsoPlacement {
+                    text_wrap: hwp_model::TextWrap::Hwp5Code(5),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    let output = tmp("hwp5-code-table.hwpx");
+    let report = hwpx::write_document_with_report(&doc, &output).unwrap();
+    assert_eq!(
+        report
+            .preservation
+            .events
+            .iter()
+            .filter(|e| e.code == hwp_model::PreservationCode::TextWrapUnrepresentable)
+            .map(|e| e.count)
+            .sum::<usize>(),
+        1,
+        "Hwp5Code table to HWPX must report text_wrap_unrepresentable"
+    );
+}
+
+#[test]
+fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
+    let (template, map) =
+        paper_template::paper_build_reference_template("wrap", 1, false, true, |_| {});
+    let assets = temp_path::TempPath::new("wrap", "assets");
+    std::fs::create_dir(&*assets).unwrap();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([240, 30, 30, 255]))
+        .save(assets.join("figure.png"))
+        .unwrap();
+    let manuscript = assets.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        "---\ntitle: Wrap\nauthors:\n  - name: Test Author\n---\n\n# Methods {#sec:methods}\n\nA citation [@alpha].\n\n![Mapped figure](figure.png){#fig:one}\n\n| Item | Value |\n| --- | --- |\n| A | 1 |\nTable: Mapped table {#tbl:one}\n\n$$x = 1$$ {#eq:one}\n",
+    )
+    .unwrap();
+    let bibliography = assets.join("refs.bib");
+    std::fs::write(
+        &bibliography,
+        "@article{alpha, author={Smith, Alice}, title={Alpha}, journal={Example Journal}, year={2024}}",
+    )
+    .unwrap();
+    let output = tmp("wrap-paper.hwpx");
+    let run = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["paper", "build", "--template"])
+        .arg(&*template)
+        .arg("--map")
+        .arg(&*map)
+        .arg("--from")
+        .arg(&manuscript)
+        .arg("--bib")
+        .arg(&bibliography)
+        .args(["--math", "latex", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "paper build failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let section = hwpx_section(&output);
+    assert!(
+        section.contains(r#"textWrap="TOP_AND_BOTTOM""#),
+        "paper build HWPX must keep TOP_AND_BOTTOM on the generated table: {section}"
+    );
 }
 
 #[test]
