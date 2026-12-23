@@ -107,6 +107,11 @@ compare the profile source URL and read date with the current venue rules. Witho
 On Markdown, the required `references` block rule only sees text under a `References` or
 `참고문헌` heading and does not receive the bibliography passed to `paper build --bib`.
 
+Source reference counts assume a math-enabled build. A paragraph containing only a formula
+does not count as an entry. If math import fails, lint retries with literal dollar text.
+When building without `--math`, check the built copy for the actual count because literal
+formulas can count as entries.
+
 Lint the built copy too, with the map it was built from. On a built `.hwp`/`.hwpx` the venue rules
 also check page limit (a layout estimate, reported as a warning), caption placement, and the
 reference list `paper build` wrote, including a `--bib` list. `paper/reference-format` checks DOI,
