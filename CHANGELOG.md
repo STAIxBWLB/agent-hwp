@@ -22,6 +22,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   group spanning its key reports the key and source line. Strikethrough around the
   complete group still works (#853).
 
+- A DocumentSpec YAML integer field accepts a whole-number float such as `50.0` under a local tag
+  (`!pct 50.0`) or inside a tagged mapping or sequence, as it already did without the tag. A block
+  or a run with a local tag (`!b {type: paragraph, ...}`) is no longer refused (#942).
+
 - `lint --venue` resolves figure and table references before collecting bibliography
   entries. It checks figure caption references and reports the original line including
   YAML front matter. Relative HTML images retain surrounding entries. Source lint excludes captions
