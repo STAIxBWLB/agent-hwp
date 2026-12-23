@@ -762,6 +762,11 @@ fn execute_with_preloaded_document(
         // Refuse before any output exists, leaving the ledger as decision evidence.
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &legacy_losses)?;
+            crate::commands::output::withdraw_report_on_output(
+                "--loss-report",
+                report_path,
+                output,
+            )?;
         }
         crate::commands::reject_preservation_loss(preservation_context.as_str(), &legacy_losses)?;
     }
@@ -776,7 +781,7 @@ fn execute_with_preloaded_document(
     if matches!(target, ConvertFormat::Md) {
         let (media_destination, media_prefix) = markdown_media_paths(output, md_opts.media_dir)?;
         let write_markdown = |staged: &Path, staged_media: &Path| {
-            let md = hwp_convert::to_markdown_with(
+            let (md, media) = hwp_convert::markdown::to_markdown_with_media(
                 &doc,
                 &hwp_convert::MarkdownOptions {
                     media_dir: Some(staged_media),
@@ -788,16 +793,16 @@ fn execute_with_preloaded_document(
                 },
             )?;
             std::fs::write(staged, md)?;
-            Ok(Vec::new())
+            Ok(media)
         };
-        let warnings = if let Some(expected) = preloaded_source_sha256.as_deref() {
+        let media = if let Some(expected) = preloaded_source_sha256.as_deref() {
             let snapshot_limit = match crate::format::detect(input)? {
                 crate::format::FileFormat::Hwp5 => hwp5::SUPPORTED_CONTAINER_MAX_BYTES,
                 crate::format::FileFormat::Hwpx => {
                     hwpx::NATIVE_PACKAGE_LIMITS.max_total_uncompressed_bytes
                 }
             };
-            let (_, warnings) =
+            let (_, paths) =
                 crate::commands::output::write_with_private_input_snapshot_and_sidecar(
                     output,
                     input,
@@ -814,7 +819,7 @@ fn execute_with_preloaded_document(
                     },
                     |_, _, _| Ok(()),
                 )?;
-            warnings
+            paths
         } else {
             crate::commands::output::write_validated_with_sidecar(
                 output,
@@ -825,7 +830,7 @@ fn execute_with_preloaded_document(
             )?
         };
         let report = ConvertReport {
-            warnings,
+            warnings: Vec::new(),
             preservation: legacy_losses.clone(),
         };
         if let Some(report_path) = loss_report {
@@ -834,6 +839,26 @@ fn execute_with_preloaded_document(
                 report_path,
                 &[("-o", output)],
             )?;
+            // The staged tree also contains unrelated existing files. Check
+            // only the images the emitter actually linked, at their final names.
+            for staged in media {
+                let image = media_destination.join(
+                    staged
+                        .file_name()
+                        .context("미디어 파일 이름을 확인하세요")?,
+                );
+                crate::commands::output::reject_report_over_published(
+                    "--loss-report",
+                    report_path,
+                    &[("Markdown 미디어", &image)],
+                )
+                .with_context(|| {
+                    format!(
+                        "--loss-report 경로를 확인하세요. Markdown 미디어: {}",
+                        image.display()
+                    )
+                })?;
+            }
             write_loss_report(report_path, &report.preservation)?;
         }
         return Ok(report);

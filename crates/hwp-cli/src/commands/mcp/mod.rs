@@ -2090,10 +2090,13 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
         // primary signal is the abort reason, so a report-write failure never masks it.
         // #531: every other refused run writes the refused-run report too, as the CLI's
         // run() does; apply_form_bindings keeps its receipt as its only artifact.
-        if requested_report.is_some() {
-            let _ = crate::commands::edit::emit_refused_report(&plan, &output, &error);
+        let mut message = format!("{error:#}");
+        if requested_report.is_some()
+            && let Err(write_error) =
+                crate::commands::edit::emit_refused_report(&plan, &output, &error)
+        {
+            message.push_str(&format!("\n편집 보고서: {write_error:#}"));
         }
-        let message = format!("{error:#}");
         match crate::commands::edit::refusal_of(&error) {
             Some(refusal) => refused_edit(message, &refusal),
             None => McpToolError::from(message),
@@ -2109,7 +2112,7 @@ fn tool_edit_structured(args: &Value, ctx: &dyn FileAuthority) -> McpToolResult 
             &[("output", &output)],
         )
         .map_err(|error| format!("{error:#}"))?;
-        crate::commands::edit::emit_edit_report(&plan, &report)
+        crate::commands::edit::emit_edit_report(&plan, &report, &output)
             .map_err(|error| format!("{error:#}"))?;
     }
     Ok(vec![text_content(
@@ -5855,7 +5858,8 @@ mod tests {
         let report =
             crate::commands::edit::execute(source, cli_out, &plan).expect("CLI --ops 편집");
         if report_path.is_some() {
-            crate::commands::edit::emit_edit_report(&plan, &report).expect("CLI --ops 보고서");
+            crate::commands::edit::emit_edit_report(&plan, &report, cli_out)
+                .expect("CLI --ops 보고서");
         }
         let _ = std::fs::remove_file(&ops_path);
     }

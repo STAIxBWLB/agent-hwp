@@ -1057,7 +1057,7 @@ pub fn emit_refused_before_plan(
         report,
         assets: AssetPlan::default(),
     };
-    emit_edit_report(&plan, &refused_run_report(output, dry_run, error))
+    emit_edit_report(&plan, &refused_run_report(output, dry_run, error), output)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1442,7 +1442,7 @@ pub fn run(
                     &[("-o", output)],
                 )?;
             }
-            emit_edit_report(plan, &report)?;
+            emit_edit_report(plan, &report, output)?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
@@ -1494,7 +1494,7 @@ pub(crate) fn emit_refused_report(
     err: &anyhow::Error,
 ) -> anyhow::Result<()> {
     if let Some(abort) = err.downcast_ref::<EditAbort>() {
-        emit_edit_report(plan, &abort.report)
+        emit_edit_report(plan, &abort.report, output)
     } else if plan
         .typed_operations
         .iter()
@@ -1502,7 +1502,7 @@ pub(crate) fn emit_refused_report(
     {
         Ok(())
     } else {
-        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err))
+        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err), output)
     }
 }
 
@@ -1511,7 +1511,11 @@ pub(crate) fn emit_refused_report(
 /// `template.rs`'s `print_report || dry_run` idiom. A no-op when neither was requested. The MCP
 /// `tool_edit` boundary (D-12) calls this only when its `report` argument was given, so the
 /// stdout branch never fires there — stdout is the MCP protocol channel.
-pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::Result<()> {
+pub(crate) fn emit_edit_report(
+    plan: &EditPlan,
+    report: &EditReport,
+    output: &Path,
+) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
@@ -1530,6 +1534,11 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
                 Ok(())
             },
         )?;
+        // A report-only write is the first point at which both spellings
+        // can be compared by identity. Use the original OS path, not display text.
+        if report.dry_run || report.refusal.is_some() {
+            crate::commands::output::withdraw_report_on_output("--report", path, output)?;
+        }
     } else if plan.dry_run {
         println!("{}", serde_json::to_string_pretty(&report_v1)?);
     }

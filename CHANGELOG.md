@@ -43,6 +43,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `render` now also catch a different spelling of an output that does not exist yet. When only the
   volume makes two new names one file (NFC and NFD on macOS), the run fails without writing the
   report over the document.
+- Dry runs and refused edits remove a JSON report that the filesystem also exposes as
+  the requested document. Strict legacy conversion does the same for its loss report.
+  Markdown conversion protects extracted pictures in default and custom media directories
+  from being overwritten by the loss report (#945).
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
