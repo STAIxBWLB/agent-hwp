@@ -1281,7 +1281,7 @@ fn convert_refuses_a_covered_row_table_holding_a_formula() {
             "names the cause and the table: {stderr}"
         );
         assert!(
-            stderr.contains(".hwp 사본"),
+            stderr.contains("새 .hwp 파일"),
             "gives the .hwp route Hancom can open: {stderr}"
         );
         assert!(!out.exists(), "nothing is written: {}", out.display());
@@ -1298,7 +1298,7 @@ fn validate_gives_the_hwp_route_for_a_formula_table() {
     let (ok, report) = validate(&src);
     assert!(!ok, "the covered row is reported: {report}");
     assert!(
-        report.contains(".hwp 사본"),
+        report.contains("새 .hwp 파일"),
         "gives the .hwp route: {report}"
     );
 }
@@ -1388,7 +1388,7 @@ fn validate_names_no_convert_repair_when_another_table_holds_a_formula() {
         );
         for error in &errors {
             assert!(
-                error.contains(".hwp 사본"),
+                error.contains("새 .hwp 파일"),
                 "{name}: gives the .hwp route: {error}"
             );
         }
@@ -1890,7 +1890,7 @@ fn encrypted_formula_input_names_the_password_route_for_the_hwp_copy() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(!result.status.success(), "{stderr}");
     assert!(
-        stderr.contains(".hwp 사본") && stderr.contains("`--password-stdin`"),
+        stderr.contains("새 .hwp 파일") && stderr.contains("`--password-stdin`"),
         "the .hwp route, and how the password is given: {stderr}"
     );
     assert!(!out.exists());
@@ -1962,35 +1962,6 @@ fn report_alias_is_refused_before_a_valid_edit_publishes() {
     );
 }
 
-/// `edit` also takes a JSON IR input, which is no package the path guard reads: the loaded
-/// document is checked, so the refusal keys on the input before any work.
-#[test]
-fn edit_refuses_a_covered_row_json_ir_input() {
-    let scratch_dir = scratch("guard-edit-json");
-    let dir: &Path = &scratch_dir;
-    let gap = old_gap(dir, false);
-    let json_ir = dir.join("gap.json");
-    let dumped = ahwp()
-        .arg("edit")
-        .arg(&gap)
-        .arg("-o")
-        .arg(&json_ir)
-        .args(["--set-meta", "title=dump"])
-        .output()
-        .unwrap();
-    assert!(dumped.status.success(), "{dumped:?}");
-    let out = dir.join("out.hwpx");
-    let args = os(&[
-        &"edit",
-        &json_ir,
-        &"-o",
-        &out,
-        &"--set-meta",
-        &"title=probe",
-    ]);
-    assert_refused(&refs(&args), &out, "edit <json IR> -o out.hwpx");
-}
-
 /// `fill --forms` (`execute_forms`) refuses a covered-row input at the input, even with an
 /// unmatched field and `--allow-partial`, and leaves an existing destination untouched.
 #[test]
@@ -2051,7 +2022,7 @@ fn split_formula_refusal_names_the_repaired_document() {
         ("range", run(&["--from", "at:0.0"])),
     ] {
         assert!(
-            stderr.contains(".hwp 사본") && stderr.contains("새 .hwpx 파일"),
+            stderr.contains("새 .hwp 파일") && stderr.contains("새 .hwpx 파일"),
             "split {what} says how the new file is made on the formula route: {stderr}"
         );
     }

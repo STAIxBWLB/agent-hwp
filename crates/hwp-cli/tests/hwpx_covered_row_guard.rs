@@ -2,7 +2,7 @@
 //!
 //! Each test makes the refusal, checks that it names the command or tool of its route and prints
 //! nothing to copy, performs that route with calls of its own and repeats the refused operation on
-//! the new file. Saving in Hangul is simulated by [`fix_in_hangul`] and [`save_layout`].
+//! the new file. A document is always copied to a new regular file with its real extension first. Saving in Hangul is simulated by [`fix_in_hangul`] and [`save_layout`].
 
 #[path = "common/covered_row_input.rs"]
 mod covered_row_input;
@@ -75,7 +75,7 @@ fn succeeds(dir: &Path, arguments: &[String]) {
     );
 }
 
-/// Fixing the merge of the `.hwp` copy in Hangul, as far as the table is concerned: cell `A` is
+/// Fixing the merge of the `.hwp` file in Hangul, as far as the table is concerned: cell `A` is
 /// split, so every row owns a cell, and `B` stays merged.
 fn fix_in_hangul(dir: &Path, copy: &str) {
     let arguments = words(&[
@@ -137,29 +137,40 @@ fn assert_describes(refusal: &str, route: &[&str]) {
 
 const NEW: &str = "new-document.hwpx";
 
-/// The converting route: `command` writes the new file from `input`.
+/// The first step of every document route: a new regular file with the extension of its real
+/// format, whatever the input is called and whether it is a link.
+fn regular_copy(dir: &Path, input: &Path) -> PathBuf {
+    let bytes = std::fs::read(input).unwrap();
+    let extension = if bytes.starts_with(b"PK") {
+        "hwpx"
+    } else {
+        "hwp"
+    };
+    let copy = dir.join(format!("input-copy.{extension}"));
+    std::fs::write(&copy, bytes).unwrap();
+    copy
+}
+
+/// The converting route: `command` writes the new file from a copy of `input`.
 fn new_file(dir: &Path, input: &Path, protected: bool) -> PathBuf {
-    write_from(dir, input, NEW, protected);
+    write_from(dir, &regular_copy(dir, input), NEW, protected);
     checked(dir)
 }
 
-/// The manual route: an `.hwp` copy, the merge fixed in Hangul, the copy converted.
+/// The manual route: an `.hwp` file from the copy, the merge fixed in Hangul, that file converted.
 fn new_file_by_hand(dir: &Path, input: &Path, protected: bool) -> PathBuf {
-    write_from(dir, input, "copy.hwp", protected);
-    fix_in_hangul(dir, "copy.hwp");
-    write_from(dir, Path::new("copy.hwp"), NEW, false);
+    write_from(dir, &regular_copy(dir, input), "manual.hwp", protected);
+    fixed_by_hand(dir)
+}
+
+fn fixed_by_hand(dir: &Path) -> PathBuf {
+    fix_in_hangul(dir, "manual.hwp");
+    write_from(dir, Path::new("manual.hwp"), NEW, false);
     checked(dir)
 }
 
 fn write_from(dir: &Path, input: &Path, output: &str, protected: bool) {
-    let json = input
-        .extension()
-        .is_some_and(|extension| extension == "json");
-    let mut arguments = if json {
-        words(&[&"new", &"--from", &input, &"-o", &output])
-    } else {
-        words(&[&"convert", &input, &"-o", &output])
-    };
+    let mut arguments = words(&[&"convert", &input, &"-o", &output]);
     if protected {
         arguments.push("--password-stdin".into());
     }
@@ -173,15 +184,26 @@ fn checked(dir: &Path) -> PathBuf {
     path
 }
 
+/// The first sentence of every document route.
+const COPY: &str =
+    "먼저 입력 문서를 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 새 일반 파일로 복사";
+
 /// The routes, as the refusals name them.
-const CONVERT: &[&str] = &["`convert`", "새 .hwpx 파일", "새 파일"];
-const NEW_FROM: &[&str] = &["`new --from`", "새 .hwpx 파일", "새 파일"];
+const CONVERT: &[&str] = &[COPY, "`convert`", "새 .hwpx 파일", "새 파일"];
 const BY_HAND: &[&str] = &[
+    COPY,
     "`convert`",
-    ".hwp 사본",
+    "새 .hwp 파일",
     "한글에서",
     "새 .hwpx 파일",
     "새 파일",
+];
+const JSON_IR: &[&str] = &[
+    "`new --from`",
+    "이 JSON IR",
+    "새 .hwp 파일",
+    "한글에서",
+    "새 .hwpx 파일",
 ];
 const PASSWORD_STDIN: &[&str] = &["`--password-stdin`", "평문"];
 
@@ -199,12 +221,14 @@ fn one_module_spells_the_repair() {
                 if [
                     "repaired.hwpx",
                     "새 .hwpx 파일",
-                    ".hwp 사본",
+                    "새 .hwp 파일",
+                    "새 일반 파일",
                     "모든 행에 셀이 시작하도록",
                     "원본에서 다시 만들어",
                     "원본에서 표를 고쳐",
                     "a cell starts in every row",
-                    ".hwp copy",
+                    "new .hwp file",
+                    "new regular file",
                 ]
                 .iter()
                 .any(|mark| text.contains(mark))
@@ -312,45 +336,6 @@ fn repair_of_a_formula_input_works() {
     succeeds(&dir, &retitle(&new_file_by_hand(&dir, &input, false)));
 }
 
-#[test]
-fn repair_of_a_json_ir_input_works() {
-    for formula in [false, true] {
-        let dir = scratch(&format!("repair-json-{formula}"));
-        let source = if formula {
-            gap_formula(&dir)
-        } else {
-            old_gap(&dir, false)
-        };
-        let input = json_ir(&dir, &source);
-        let refusal = refused(&dir, &retitle(&input));
-        assert_describes(&refusal, NEW_FROM);
-        let repaired = if formula {
-            assert_describes(&refusal, BY_HAND);
-            new_file_by_hand(&dir, &input, false)
-        } else {
-            new_file(&dir, &input, false)
-        };
-        succeeds(&dir, &retitle(&repaired));
-    }
-}
-
-/// The loader takes a file named `.json` for JSON IR whatever it holds, so `convert` cannot read
-/// it: the repair starts with a copy under the real extension.
-#[test]
-fn repair_of_a_native_file_named_json_works() {
-    let dir = scratch("repair-misnamed");
-    let input = dir.join("form.json");
-    std::fs::rename(old_gap(&dir, false), &input).unwrap();
-    let refusal = refused(&dir, &retitle(&input));
-    assert_describes(&refusal, CONVERT);
-    assert_describes(&refusal, &[".json", "실제 형식의 확장자"]);
-    let failed = run_in(&dir, &words(&[&"convert", &input, &"-o", &"direct.hwpx"]));
-    assert!(!failed.status.success(), "convert cannot read it as named");
-    let copy = dir.join("form-copy.hwpx");
-    std::fs::copy(&input, &copy).unwrap();
-    succeeds(&dir, &retitle(&new_file(&dir, &copy, false)));
-}
-
 /// The guard of a cross-format parts fill reads a private snapshot, which does not keep the name of
 /// the input.
 #[test]
@@ -379,11 +364,8 @@ fn repair_of_a_cross_format_parts_fill_of_a_file_named_json_works() {
     };
     let refusal = refused(&dir, &fill(&input));
     assert_describes(&refusal, CONVERT);
-    assert_describes(&refusal, &[".json", "실제 형식의 확장자"]);
     assert!(!dir.join("out.hwpx").exists());
-    let copy = dir.join("form-copy.hwp");
-    std::fs::copy(&input, &copy).unwrap();
-    succeeds(&dir, &fill(&new_file(&dir, &copy, false)));
+    succeeds(&dir, &fill(&new_file(&dir, &input, false)));
     assert!(section0(&dir.join("out.hwpx")).contains("Inserted part."));
 }
 
@@ -423,36 +405,95 @@ fn repair_of_an_hwp_input_works() {
     }
 }
 
-/// `convert` does not write an `.hwp` copy of a symlinked `.hwp`, so the repair starts from the file
-/// the link points to.
-#[cfg(unix)]
+/// The repair part of a refusal.
+fn repair_text(refusal: &str) -> String {
+    let (_, repair) = refusal.split_once("해결:").expect("a repair");
+    repair.trim().to_owned()
+}
+
+/// Every way to name the input of a refused merge: its own extension or `.json`, as a regular file
+/// or as a link to a file with either name.
+fn named_inputs(dir: &Path, document: &Path) -> Vec<PathBuf> {
+    let real = document.extension().unwrap().to_str().unwrap().to_owned();
+    let mut inputs = Vec::new();
+    for name in [real.as_str(), "json"] {
+        let plain = dir.join(format!("plain-{name}.{name}"));
+        std::fs::copy(document, &plain).unwrap();
+        #[cfg(unix)]
+        for shown in [real.as_str(), "json"] {
+            let link = dir.join(format!("link-to-{name}.{shown}"));
+            std::os::unix::fs::symlink(&plain, &link).unwrap();
+            inputs.push(link);
+        }
+        inputs.push(plain);
+    }
+    inputs
+}
+
+/// One instruction covers every document: its text does not depend on the name of the input or on
+/// a link, and following it works for each of them, in the CLI and over MCP. The refused operation
+/// is `edit`, whose check reads the bytes; `merge` cannot load a native file named `.json` at all.
 #[test]
-fn repair_of_a_symlinked_hwp_input_works() {
-    for formula in [false, true] {
-        let dir = scratch(&format!("repair-symlink-{formula}"));
-        let source = if formula {
-            gap_formula(&dir)
-        } else {
-            old_gap(&dir, false)
-        };
-        let target = dir.join("real.hwp");
-        succeeds(&dir, &words(&[&"convert", &source, &"-o", &target]));
-        let link = dir.join("link.hwp");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let other = new_from(&dir, "Other.\n", "other.hwpx");
-        let merge = |input: &Path| words(&[&"merge", &other, &input, &"-o", &"out.hwpx"]);
-        let refusal = refused(&dir, &merge(&link));
-        assert_describes(&refusal, &["심볼릭 링크", "링크가 가리키는 파일"]);
-        // The described input: what the link points to.
-        let input = std::fs::read_link(&link).unwrap();
-        let repaired = if formula {
-            assert_describes(&refusal, BY_HAND);
-            new_file_by_hand(&dir, &input, false)
-        } else {
-            assert_describes(&refusal, CONVERT);
-            new_file(&dir, &input, false)
-        };
-        succeeds(&dir, &merge(&repaired));
+fn repair_does_not_depend_on_the_name_or_a_link() {
+    for format in ["hwpx", "hwp"] {
+        for formula in [false, true] {
+            let dir = scratch(&format!("repair-names-{format}-{formula}"));
+            let source = if formula {
+                gap_formula(&dir)
+            } else {
+                old_gap(&dir, false)
+            };
+            let document = dir.join(format!("document.{format}"));
+            if format == "hwp" {
+                succeeds(&dir, &words(&[&"convert", &source, &"-o", &document]));
+            } else {
+                std::fs::copy(&source, &document).unwrap();
+            }
+            let route = if formula { BY_HAND } else { CONVERT };
+            let expected = repair_text(&refused(&dir, &retitle(&document)));
+            assert_describes(&format!("해결: {expected}"), route);
+            let mcp_expected =
+                repair_text(&mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &document)));
+            assert_describes(&format!("해결: {mcp_expected}"), MCP_CONVERT);
+            for input in named_inputs(&dir, &document) {
+                let refusal = refused(&dir, &retitle(&input));
+                assert_eq!(repair_text(&refusal), expected, "{input:?}");
+                let refusal = mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &input));
+                assert_eq!(repair_text(&refusal), mcp_expected, "{input:?}");
+
+                let repaired = if formula {
+                    new_file_by_hand(&dir, &input, false)
+                } else {
+                    new_file(&dir, &input, false)
+                };
+                succeeds(&dir, &retitle(&repaired));
+                for made in ["out.hwpx", NEW, "manual.hwp"] {
+                    let _ = std::fs::remove_file(dir.join(made));
+                }
+
+                // The same route with MCP tools; the copy may also be uploaded.
+                let copy = regular_copy(&dir, &input);
+                let first = if formula { "manual.hwp" } else { NEW };
+                mcp_succeeds(
+                    &dir,
+                    "hwp_convert",
+                    json!({"input": copy, "output": dir.join(first), "strict": false}),
+                );
+                if formula {
+                    fix_in_hangul(&dir, "manual.hwp");
+                    mcp_succeeds(
+                        &dir,
+                        "hwp_convert",
+                        json!({"input": dir.join("manual.hwp"), "output": dir.join(NEW),
+                            "strict": false}),
+                    );
+                }
+                mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
+                for made in ["out.hwpx", NEW, "manual.hwp"] {
+                    let _ = std::fs::remove_file(dir.join(made));
+                }
+            }
+        }
     }
 }
 
@@ -470,9 +511,25 @@ fn repair_described_by_convert_and_new_works() {
     let input = json_ir(&dir, &gap_formula(&dir));
     let new = words(&[&"new", &"--from", &input, &"-o", &"out.hwpx"]);
     let refusal = convert_refusal(&dir, &new);
-    assert_describes(&refusal, NEW_FROM);
-    assert_describes(&refusal, BY_HAND);
-    new_file_by_hand(&dir, &input, false);
+    assert_describes(&refusal, JSON_IR);
+    assert!(!refusal.contains(COPY), "JSON IR is no document: {refusal}");
+    succeeds(
+        &dir,
+        &words(&[&"new", &"--from", &input, &"-o", &"manual.hwp"]),
+    );
+    fixed_by_hand(&dir);
+
+    // The same JSON IR over MCP.
+    let dir = scratch("mcp-json");
+    let text = std::fs::read_to_string(json_ir(&dir, &gap_formula(&dir))).unwrap();
+    let new = |output: &str| json!({"json": text, "output": dir.join(output)});
+    let refusal = mcp_refused(&dir, "hwp_new", new("out.hwpx"));
+    assert_describes(
+        &refusal,
+        &["`hwp_new`", "`json`", "새 .hwp 파일", "한글에서"],
+    );
+    mcp_succeeds(&dir, "hwp_new", new("manual.hwp"));
+    fixed_by_hand(&dir);
 }
 
 fn convert_refusal(dir: &Path, arguments: &[String]) -> String {
@@ -578,7 +635,7 @@ fn edit_with(input: &Path, options: &[&str]) -> Vec<String> {
     arguments
 }
 
-/// The repair of an edit batch that splits a cell: the manual `.hwp` copy route.
+/// The repair of an edit batch that splits a cell: the manual `.hwp` route.
 fn assert_split_route(refusal: &str) {
     assert_describes(refusal, BY_HAND);
     assert_describes(
@@ -710,7 +767,14 @@ fn mcp_refused(dir: &Path, tool: &str, arguments: Value) -> String {
     refusal
 }
 
-const MCP_CONVERT: &[&str] = &["`hwp_convert`", "`strict`", "새 .hwpx 파일", "새 파일"];
+const MCP_CONVERT: &[&str] = &[
+    COPY,
+    "`hwp_put_file`",
+    "`hwp_convert`",
+    "`strict`",
+    "새 .hwpx 파일",
+    "새 파일",
+];
 
 fn mcp_retitle(dir: &Path, input: &Path) -> Value {
     json!({"input": input, "output": dir.join("out.hwpx"),
@@ -723,7 +787,8 @@ fn mcp_repair_of_a_plain_input_works() {
     let input = old_gap(&dir, false);
     let refusal = mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &input));
     assert_describes(&refusal, MCP_CONVERT);
-    let convert = json!({"input": input, "output": dir.join(NEW), "strict": false});
+    let copy = regular_copy(&dir, &input);
+    let convert = json!({"input": copy, "output": dir.join(NEW), "strict": false});
     mcp_succeeds(&dir, "hwp_convert", convert);
     mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
 }
@@ -774,24 +839,6 @@ fn mcp_merge_refuses_a_covered_row_second_input() {
 }
 
 #[test]
-fn mcp_repair_of_a_json_ir_input_works() {
-    let dir = scratch("mcp-json");
-    let input = json_ir(&dir, &old_gap(&dir, false));
-    let refusal = mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &input));
-    assert_describes(
-        &refusal,
-        &["`hwp_new`", "`json`", "새 .hwpx 파일", "새 파일"],
-    );
-    let text = std::fs::read_to_string(&input).unwrap();
-    mcp_succeeds(
-        &dir,
-        "hwp_new",
-        json!({"json": text, "output": dir.join(NEW)}),
-    );
-    mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
-}
-
-#[test]
 fn mcp_repair_of_a_password_protected_input_works() {
     for formula in [false, true] {
         let dir = scratch(&format!("mcp-password-{formula}"));
@@ -809,15 +856,16 @@ fn mcp_repair_of_a_password_protected_input_works() {
         );
         assert_describes(&refusal, MCP_CONVERT);
         assert_describes(&refusal, &["`password`", "평문"]);
+        let copy = regular_copy(&dir, &input);
         let from_input = |output: &str| {
-            json!({"input": input, "output": dir.join(output), "strict": false,
+            json!({"input": copy, "output": dir.join(output), "strict": false,
                 "password": PASSWORD})
         };
         if formula {
-            assert_describes(&refusal, &[".hwp 사본", "한글에서"]);
-            mcp_succeeds(&dir, "hwp_convert", from_input("copy.hwp"));
-            fix_in_hangul(&dir, "copy.hwp");
-            let copy = json!({"input": dir.join("copy.hwp"), "output": dir.join(NEW),
+            assert_describes(&refusal, &["새 .hwp 파일", "한글에서"]);
+            mcp_succeeds(&dir, "hwp_convert", from_input("manual.hwp"));
+            fix_in_hangul(&dir, "manual.hwp");
+            let copy = json!({"input": dir.join("manual.hwp"), "output": dir.join(NEW),
                 "strict": false});
             mcp_succeeds(&dir, "hwp_convert", copy);
         } else {
