@@ -26,7 +26,7 @@ use crate::package::{
 use crate::write::section::BinCollector;
 
 static PATCH_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const HWPX_PARAGRAPH_NAMESPACE: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+pub(crate) const HWPX_PARAGRAPH_NAMESPACE: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
 
 /// Replace the `{{ name }}` slots of `Contents/section*.xml` with their values and copy every
 /// other entry unchanged. Slots are matched with [`hwp_model::slot_tokens`], the grammar
@@ -1023,19 +1023,19 @@ pub fn rewrite_document_staged(
             }
         }
     }
-    for (position, &i) in section_indices.iter().enumerate() {
+    // The section writer reserves its own captures. Reserve later sections
+    // once up front, before the first rewrite allocates any object IDs.
+    for &i in section_indices.iter().skip(1) {
+        if let Some(section) = doc.sections.get(i) {
+            object_ids.reserve_raw_in(section, &doc.hwpx_section_xmlns);
+        }
+    }
+    for &i in &section_indices {
         let Some(section) = doc.sections.get(i) else {
             return Err(HwpxError::PackageIntegrity(format!(
                 "dirty 섹션 인덱스가 문서 범위를 벗어납니다: {i}"
             )));
         };
-        // Raw captured objects of the sections rewritten after this one keep their ids; avoid
-        // them too, as the full writer does.
-        for &later in &section_indices[position + 1..] {
-            if let Some(later) = doc.sections.get(later) {
-                object_ids.reserve_raw(later);
-            }
-        }
         let xml = crate::write::section::write_section_with_object_ids(
             doc,
             section,
