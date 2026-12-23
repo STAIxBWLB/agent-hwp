@@ -1601,3 +1601,107 @@ fn native_floating_translation_reflows_when_a_line_would_leave_the_body() {
     );
     assert_eq!(edited.sections[0].paragraphs[5].line_segs[0].v_pos, 1900);
 }
+
+#[path = "support/font.rs"]
+mod font;
+#[path = "../../hwp-cli/tests/common/temp_path.rs"]
+mod temp_path;
+
+// #950: the test face contains A. The body holds no A, so only the
+// paragraph list being compared contributes to these positions.
+fn compare_unsaved_list(id: [u8; 4]) {
+    let mut doc = hwp_convert::from_markdown("AA\n");
+    let family = "HWP Layout Fixture";
+    let file =
+        temp_path::TempPath::new("spacing", &format!("{}.ttf", String::from_utf8_lossy(&id)));
+    std::fs::write(&file, font::weight_font(family, 400)).unwrap();
+    let mut fonts = FontStore::new_isolated();
+    fonts.load_file(&file).unwrap();
+    for slot in &mut doc.header.fonts {
+        for face in slot {
+            face.name = family.into();
+        }
+    }
+    let p = paragraph(&doc);
+    let shape = &mut doc.header.para_shapes[p.para_shape.0 as usize];
+    shape.spacing_top = 1000;
+    shape.spacing_bottom = 600;
+    shape.line_spacing_type = 0;
+    shape.line_spacing = 160;
+    shape.margin_left = 2000;
+    shape.margin_right = 1200;
+    let fill_color = 0x0009_5000;
+    let fill = add_fill(&mut doc, fill_color);
+    let paras = vec![p.clone(), p];
+    let ctrl = if id == *b"cell" {
+        // After cell margins only 2103 remain. Rounding and the two
+        // paragraph margins leave 500, so #912 starts the line at zero.
+        let mut t = table(paras, fill, 1);
+        t.cells[0].width = HwpUnit(2303);
+        Control::Table(t)
+    } else {
+        let mut g = generic_list(&doc);
+        g.ctrl_id = id;
+        g.paragraph_lists[0].paragraphs = paras;
+        Control::Generic(g)
+    };
+    let body = &mut doc.sections[0].paragraphs[0];
+    body.chars.clear();
+    body.controls.push(ctrl);
+    let draw = |doc: &Document, fonts: &mut FontStore| {
+        let list = hwp_render::layout::layout_document(doc, fonts, &mut Default::default());
+        let points: Vec<_> = list
+            .pages
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter_map(|item| match item {
+                Item::Glyphs { x, y, run } if run.text.contains('A') => {
+                    Some(((x * 100.).round() as i32, (y * 100.).round() as i32))
+                }
+                _ => None,
+            })
+            .collect();
+        (points, rectangles(&list, fill_color))
+    };
+    hwp_render::lineseg::synthesize_linesegs(&mut doc, &mut fonts, &mut Default::default());
+    let cached = draw(&doc, &mut fonts);
+    // Vary just the nested cache. Keep the host paragraph at its saved position.
+    let list = match doc.sections[0].paragraphs[0].controls.last_mut().unwrap() {
+        Control::Table(t) => &mut t.cells[0].paragraphs,
+        Control::Generic(g) => &mut g.paragraph_lists[0].paragraphs,
+        _ => unreachable!(),
+    };
+    for p in list {
+        p.line_segs.clear();
+    }
+    let uncached = draw(&doc, &mut fonts);
+    assert_eq!(cached.0.len(), 2, "two fixture lines");
+    if id == *b"cell" {
+        assert_eq!(cached.1.len(), 1);
+        assert_eq!(uncached.1, cached.1, "cell rectangles");
+    }
+    assert_eq!(
+        uncached.0, cached.0,
+        "line origins with and without saved lines"
+    );
+    assert_eq!(
+        cached.0[1].1 - cached.0[0].1,
+        1600 + 300 + 500,
+        "line advance plus both spacings"
+    );
+}
+
+#[test]
+fn cacheless_narrow_cell_matches_synthesized_positions() {
+    compare_unsaved_list(*b"cell");
+}
+
+#[test]
+fn cacheless_header_matches_synthesized_positions() {
+    compare_unsaved_list(*b"head");
+}
+
+#[test]
+fn cacheless_footer_matches_synthesized_positions() {
+    compare_unsaved_list(*b"foot");
+}
