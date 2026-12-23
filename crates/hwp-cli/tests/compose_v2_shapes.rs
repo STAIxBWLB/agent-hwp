@@ -1245,6 +1245,32 @@ fn points_that_meet_when_stored_are_refused() {
     assert!(compose(&dir, &closed, "closed.hwpx", true).status.success());
 }
 
+/// A point far outside the box is reported like any other, not a crash in the checks after it.
+#[test]
+fn a_point_beyond_the_hwpunit_range_is_refused() {
+    let dir = workspace("far-point");
+    for kind in ["polygon", "arc"] {
+        for far in [-1e7, 1e7, -3e38, 3e38] {
+            for points in [
+                json!([[1, 0], [far, 0], [0, 1]]),
+                json!([[1, 0], [0, 1], [far, far]]),
+            ] {
+                let index = if points[1][0] == json!(far) { 1 } else { 2 };
+                let mut shape = json!({"kind": kind, "points_mm": points,
+                    "border": {"color": "#112233", "width_mm": 0.5, "style": "solid"}});
+                let square = json!({"kind": "rect", "fill": "#112233"});
+                let group = single(json!({"type": "group",
+                    "children": [child(0.0, shape.clone()), child(20.0, square)]}));
+                shape["type"] = json!("shape");
+                let at = format!("$.visuals[0].content.points_mm[{index}]");
+                refused(&dir, &single(shape), "out.hwpx", &at);
+                let at = format!("$.visuals[0].content.children[0].shape.points_mm[{index}]");
+                refused(&dir, &group, "out.hwpx", &at);
+            }
+        }
+    }
+}
+
 /// XML cannot hold these characters, so the label would lose them.
 #[test]
 fn a_label_character_xml_cannot_hold_is_refused() {
