@@ -355,7 +355,7 @@ fn reject_shared_identifying_roles(
                 let role = serde_json::to_value(role)?;
                 let identifying = serde_json::to_value(identifying)?;
                 anyhow::bail!(
-                    "blind-review 규칙이 적용되는 프로필에서 {} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 이 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하세요. 익명 심사용 사본이 필요하면 `paper anonymize -o`로 만드세요.",
+                    "blind-review 규칙이 적용되는 프로필에서 {} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 이 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요. 그래도 식별 문단이 남으면 `paper anonymize -o`로 익명 심사용 사본을 만드세요. 이 단계에서는 수정된 맵을 새로 빌드한 파일에 적용하세요.",
                     role.as_str().unwrap_or_default(),
                     identifying.as_str().unwrap_or_default(),
                     map_path.display()
