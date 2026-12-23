@@ -35,6 +35,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `.hwp` output of an `.hwpx` without a tab table no longer gives automatic tabs to a paragraph that
   references tab definition 1 or 2 (#906). Such a reference is undefined, and Hangul reads it as an
   empty definition; `.hwpx` output and `merge` already did.
+- A report path that names the input or the output no longer replaces that document (#900).
+  `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
+  runs too. The run is now refused before anything is written, and the message names both arguments;
+  `edit` also refuses a report on its `--ops` file. `redact --report`, `render --report` and
+  `--layout-json`, `--loss-report` and `split --range-report` share the check, so `redact` and
+  `render` now also catch a different spelling of an output that does not exist yet. When only the
+  volume makes two new names one file (NFC and NFD on macOS), the run fails without writing the
+  report over the document.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as

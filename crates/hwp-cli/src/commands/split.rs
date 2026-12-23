@@ -405,11 +405,10 @@ pub(crate) fn execute(
     // output directory) — an unguarded report write would silently overwrite
     // the input with JSON. Same rejection merge applies, before any work.
     if let Some(report_path) = loss_report {
-        crate::commands::merge::reject_report_aliases(
+        crate::commands::output::reject_report_aliases(
             "--loss-report",
             report_path,
-            &[input.to_path_buf()],
-            out_dir,
+            &[("INPUT", input), ("--out-dir", out_dir)],
         )?;
     }
 
@@ -431,11 +430,10 @@ pub(crate) fn execute(
     let mut range_extraction = None;
     if let Some(request) = range {
         if let Some(report_path) = &request.report {
-            crate::commands::merge::reject_report_aliases(
+            crate::commands::output::reject_report_aliases(
                 "--range-report",
                 report_path,
-                &[input.to_path_buf()],
-                out_dir,
+                &[("INPUT", input), ("--out-dir", out_dir)],
             )?;
             // Two reports on one path would publish one over the other without a word, and the
             // loss ledger is written first, so the range report would silently replace it.
