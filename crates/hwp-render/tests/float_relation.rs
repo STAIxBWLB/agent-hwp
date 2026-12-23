@@ -4694,3 +4694,34 @@ fn region_origin_uses_the_lowest_line_across_column_counts() {
         }
     }
 }
+
+/// #881 H: only the first two columns have lines before the return to
+/// full width. F: a final page with content on the left still has a divider.
+#[test]
+fn region_dividers_follow_the_last_used_column_on_each_page() {
+    let mut spill = mid_page_switch(&[0, 1600, 0, 1600, 0, 1600]);
+    spill.sections[0].paragraphs[5].header.break_type = 8;
+    let pages = layout(&spill);
+    let lines = vertical_lines_at(&pages, switched_divider_x(&spill));
+    assert_eq!(
+        lines.iter().map(|line| line.0).collect::<Vec<_>>(),
+        [0, 1],
+        "F: one divider on each page, including the left-only page"
+    );
+
+    let mut four = mid_page_switch(&[0, 1600, 0, 1600, 0]);
+    let paras = &mut four.sections[0].paragraphs;
+    let Control::Generic(g) = &mut paras[3].controls[0] else {
+        unreachable!()
+    };
+    g.column_def.as_mut().unwrap().count = 4;
+    paras[5].header.break_type = 8;
+    paras[7].controls.push(column_def(1));
+    let f = frames(&four);
+    let list = layout(&four);
+    let counts = [1., 2., 3.].map(|i| {
+        let x = f.left + i * (f.width + 22.68) / 4. - 11.34;
+        vertical_lines_at(&list, x).len()
+    });
+    assert_eq!(counts, [1, 1, 0], "H: no divider after empty column three");
+}
