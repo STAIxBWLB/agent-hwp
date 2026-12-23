@@ -342,6 +342,8 @@ fn material_from_markdown(
     let body = hwp_convert::paper::split_front_matter(markdown)
         .map(|(_, body)| body)
         .unwrap_or(markdown);
+    let source_line_offset =
+        hwp_convert::bib::count_line_breaks(&markdown.as_bytes()[..markdown.len() - body.len()]);
     let base_dir = (source_path.as_os_str() != "-")
         .then(|| source_path.parent())
         .flatten();
@@ -431,7 +433,7 @@ fn material_from_markdown(
     }
 
     if venue.reference_format.is_some() || references_required {
-        let reference_document = markdown_body_document(body, base_dir, true)?;
+        let reference_document = markdown_body_document(body, base_dir, source_line_offset, true)?;
         material.references = super::lint_built::reference_entries_from_document(
             &reference_document,
             |_| None,
@@ -458,7 +460,7 @@ fn material_from_markdown(
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_markdown(&review_text, &names);
         if !material.blind_review_issue {
-            let body_document = markdown_body_document(body, base_dir, false)?;
+            let body_document = markdown_body_document(body, base_dir, source_line_offset, false)?;
             material.blind_review_issue =
                 crate::commands::paper_anonymize::lint_blind_review_document(
                     &body_document,
@@ -480,6 +482,7 @@ pub(super) fn split_non_empty_keywords(text: &str) -> Option<Vec<String>> {
 fn markdown_body_document(
     body: &str,
     base_dir: Option<&Path>,
+    source_line_offset: usize,
     for_references: bool,
 ) -> anyhow::Result<hwp_model::Document> {
     let caption_labels = std::collections::HashMap::new();
@@ -501,28 +504,24 @@ fn markdown_body_document(
                 })
             })
         }),
-        source_line_offset: 0,
+        source_line_offset,
     };
     let options = hwp_convert::MarkdownImportOptions {
         base_dir,
         ..Default::default()
     };
-    // Prefer the math-enabled build for reference counts. A labelled display
-    // can fail to parse as math yet be valid in the default literal build.
-    // Use the same parser mode to mask Markdown images on each attempt.
-    if for_references
-        && body.contains('$')
-        && let Ok((document, _, _, _)) =
-            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-                &reference_body(body, true),
-                &options,
-                &markup,
-            )
-    {
-        return Ok(document);
+    if for_references {
+        // A labelled display can fail math parsing but work in a literal build.
+        let import = |math| {
+            hwp_convert::from_markdown::paper_reference_document(body, &options, &markup, math)
+        };
+        if body.contains('$')
+            && let Ok(document) = import(true)
+        {
+            return Ok(document);
+        }
+        return import(false).map_err(anyhow::Error::msg);
     }
-    let literal = for_references.then(|| reference_body(body, false));
-    let body = literal.as_deref().unwrap_or(body);
     let (document, _, _) =
         hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
             body, &options, &markup,
@@ -643,25 +642,6 @@ fn yaml_keyword_text(value: Option<&serde_yaml::Value>) -> String {
         Some(serde_yaml::Value::String(text)) => text.trim().to_owned(),
         _ => String::new(),
     }
-}
-
-/// Keep labelled objects until the paper importer has resolved cross-references.
-/// Leave table captions to its native caption path. An empty image retains its
-/// trailing label without opening a file or emitting fallback alt text.
-fn reference_body(markdown: &str, math: bool) -> String {
-    let mut output = String::with_capacity(markdown.len());
-    let mut cursor = 0;
-    let mut options = reference_markdown_options();
-    options.set(Options::ENABLE_MATH, math);
-    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
-        if range.start >= cursor && matches!(event, Event::Start(Tag::Image { .. })) {
-            output.push_str(&markdown[cursor..range.start]);
-            output.push_str("![]()");
-            cursor = range.end;
-        }
-    }
-    output.push_str(&markdown[cursor..]);
-    output
 }
 
 fn reference_markdown_options() -> Options {

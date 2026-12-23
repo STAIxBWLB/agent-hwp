@@ -23,7 +23,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   complete group still works (#853).
 
 - `lint --venue` resolves figure and table references before collecting bibliography
-  entries. Relative HTML images retain surrounding entries. Source lint excludes captions
+  entries. It checks figure caption references and reports the original line including
+  YAML front matter. Relative HTML images retain surrounding entries. Source lint excludes captions
   and math-only paragraphs for math-enabled builds and retries literal text if math
   import fails. References to level 5 and 6 headings use the heading text as in `paper build` (#873).
 

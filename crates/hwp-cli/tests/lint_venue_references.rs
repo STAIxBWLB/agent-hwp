@@ -75,15 +75,25 @@ fn bundled_profiles_resolve_figures_and_tables() {
 fn undefined_label_still_fails() {
     let dir = case(
         "undefined",
-        "See @fig:unknown.",
+        "Intro.\nSee @fig:unknown.",
         json!({"reference_format":{"max_count":1}}),
     );
-    let out = lint(&dir, &dir.join("profile.json"), false);
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("undefined reference @fig:unknown at source line")
-    );
+    let source = dir.join("paper.md");
+    // Keep body text immediately after the delimiter so a trailing CR cannot
+    // pair with the blank line's LF and change the number of physical lines.
+    let manuscript = fs::read_to_string(&source)
+        .unwrap()
+        .replace("---\n\nIntro.", "---\nIntro.");
+    for ending in ["\n", "\r\n", "\r"] {
+        fs::write(&source, manuscript.replacen('\n', ending, 5)).unwrap();
+        let out = lint(&dir, &dir.join("profile.json"), false);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success());
+        assert!(
+            error.contains("undefined reference @fig:unknown at source line 7;"),
+            "{ending:?}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -221,5 +231,24 @@ fn assert_reference_limit(dir: &Path) {
             .iter()
             .any(|f| f["rule_id"] == "paper/reference-format"),
         "{result}"
+    );
+}
+
+#[test]
+fn undefined_figure_caption_reference_names_its_manuscript_line() {
+    let dir = case(
+        "caption-label",
+        "Intro.\n\n![See @fig:unknown](missing.png){#fig:arch}",
+        json!({"reference_format":{"max_count":1}}),
+    );
+    let out = lint(&dir, &dir.join("profile.json"), false);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "undefined reference in caption passed lint"
+    );
+    assert!(
+        error.contains("undefined reference @fig:unknown at source line 9;"),
+        "{error}"
     );
 }
