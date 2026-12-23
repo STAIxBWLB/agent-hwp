@@ -2607,6 +2607,10 @@ fn venue_built_lint_map_refuses_shared_distinguishing_role_styles() {
             "{name}: refusal must name the map path: {stderr}"
         );
         assert!(
+            stderr.contains("`paper build`로 다시 빌드하고"),
+            "{name}: refusal must say to rebuild with `paper build`: {stderr}"
+        );
+        assert!(
             out.stdout.is_empty(),
             "{name}: refusal must not print a lint report"
         );

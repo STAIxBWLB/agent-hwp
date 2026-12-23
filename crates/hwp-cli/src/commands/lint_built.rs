@@ -293,7 +293,7 @@ fn reject_shared_distinguishing_roles(
                 let previous = serde_json::to_value(*previous)?;
                 let role = serde_json::to_value(role)?;
                 anyhow::bail!(
-                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 다시 실행하세요",
+                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요",
                     previous.as_str().unwrap_or_default(),
                     role.as_str().unwrap_or_default(),
                     map_path.display()

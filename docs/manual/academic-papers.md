@@ -125,8 +125,12 @@ A map may assign several roles to one style. Built lint checks every role that s
 among the body, body-first and reference roles, so sharing those styles never drops a check.
 When a front-matter field role or a heading role shares a style with any other role, the two
 cannot be told apart by style alone, so built lint refuses the map and asks for one style per
-role instead of reporting clean on the dropped role. Sharing among roles built lint does not
-read (captions, table text, and similar) is accepted.
+role instead of reporting clean on the dropped role. The refused field roles are `title`,
+`title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`
+and `bio`, plus every heading role. The three front-matter roles `author_en`, `affiliation`
+and `affiliation_en` are not refused: built lint reads them but does not distinguish them, so
+sharing their style with the body is accepted and may raise a blind-review finding. Sharing
+among roles built lint does not read (captions, table text, and similar) is accepted.
 
 ### Render and inspect the pages
 

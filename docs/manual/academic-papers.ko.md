@@ -111,8 +111,9 @@ ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant r
 
 맵은 하나의 스타일에 여러 역할을 지정할 수 있습니다. 빌드 린트는 본문, 첫 문단, 참고문헌 역할이
 같은 스타일을 공유할 때 공유하는 모든 역할을 검사하므로, 이 스타일 공유 때문에 검사가 빠지지 않습니다.
-머리말 필드 역할이나 제목 역할이 다른 역할과 같은 스타일을 공유하면 스타일만으로 둘을 구분할 수 없으므로,
+front matter 필드 역할이나 제목 역할이 다른 역할과 같은 스타일을 공유하면 스타일만으로 둘을 구분할 수 없으므로,
 빌드 린트는 조용히 깨끗하다고 보고하지 않고 맵을 거부하며 역할마다 별도 스타일을 지정하도록 요청합니다.
+거부되는 필드 역할은 `title`, `title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`, `bio`와 모든 제목 역할입니다. front matter 역할 `author_en`, `affiliation`, `affiliation_en`은 거부되지 않습니다. 빌드 린트는 이 역할들을 읽지만 구분하지 않으므로 본문과 스타일을 공유하는 경우를 허용하며, 익명 심사 검사에서 발견될 수 있습니다.
 빌드 린트가 읽지 않는 역할(캡션, 표 내용 등)이 스타일을 공유하는 경우는 허용됩니다.
 
 ### 페이지 렌더링 및 확인
