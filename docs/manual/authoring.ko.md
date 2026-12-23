@@ -18,6 +18,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
 
+`--report`나 `--dry-run`을 주면 경고는 stdout의 JSON에 들어갑니다. 둘 다 없으면 `compose`가 경고를 stderr에
+한 줄씩 출력합니다.
+
 `template`은 문자열 보간이나 표현식 실행 없이 typed `value`/`if`/`each` AST만 허용한다. `reference_hwpx`는
 기존 패키지의 지정 텍스트/필드만 외과적으로 채우며, 구조 재생성은 명시적 strict gate가 필요하다.
 

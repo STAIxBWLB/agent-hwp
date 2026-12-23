@@ -51,6 +51,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   known shape. Line caches of grouped shapes use
   the width of each child. Text after a manual line break in a shape, text box, caption, header,
   footer or note keeps its saved position instead of moving down one more line (#879).
+- `ahwp compose` prints its warnings on stderr when neither `--report` nor `--dry-run` is given.
+  They were in the JSON report only, so a label cut off by its shape went unnoticed (#879).
 - `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
   before applying edits (#955). Create the document with `ahwp new --from` or
   `hwp_new` first, then edit it. JSON and Markdown output remain available.

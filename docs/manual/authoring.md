@@ -20,6 +20,9 @@ ahwp compose examples/document-spec-v1/basic.json -o /tmp/basic.hwpx --dry-run -
 ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --report
 ```
 
+With `--report` or `--dry-run` the warnings are in the JSON on stdout. Without them `compose` prints
+each warning on stderr.
+
 `template` allows only a typed `value`/`if`/`each` AST, with no string interpolation and no expression
 evaluation. `reference_hwpx` surgically fills only the named text and fields of an existing package;
 regenerating structure requires an explicit strict gate.
