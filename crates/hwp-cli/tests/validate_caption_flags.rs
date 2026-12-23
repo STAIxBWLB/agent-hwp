@@ -117,6 +117,18 @@ fn write_fixture(
                 let attr = u32::from_le_bytes(control.data[4..8].try_into().unwrap());
                 control.data[4..8].copy_from_slice(&(attr & !CAPTION_OBJECT_BIT).to_le_bytes());
             }
+            // A caption list header that is too short to parse: the paragraphs stay a plain list.
+            "caption header" => {
+                let attr = u32::from_le_bytes(control.data[4..8].try_into().unwrap());
+                control.data[4..8].copy_from_slice(&(attr & !CAPTION_OBJECT_BIT).to_le_bytes());
+                control
+                    .children
+                    .iter_mut()
+                    .find(|node| node.tag == tag::LIST_HEADER)
+                    .expect("caption list header")
+                    .data
+                    .truncate(8);
+            }
             "bit 31" => {
                 let caption_index = control
                     .children
@@ -301,6 +313,75 @@ fn assert_equation_advice(report: &str) {
         report.contains("배치에 따라 수식이 사라지고") && !report.contains("개체가 사라지고"),
         "{report}"
     );
+    assert!(report.contains("함께 사라질 수 있습니다"), "{report}");
+}
+
+/// The HWPX writer emits only a parsed caption, so the route drops this one even though the
+/// equation is inline. The advice has to say so.
+#[test]
+fn equation_advice_covers_a_caption_the_hwpx_route_drops() {
+    let path = write_fixture(
+        &captioned_equation(),
+        "short-equation-caption-header",
+        Some(("caption header", *b"deqe")),
+    );
+    let output = validate(&path);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(
+        report.contains("수식") && report.contains("bit 29"),
+        "{report}"
+    );
+    assert_equation_advice(&report);
+
+    let hwpx = temp_path::TempPath::new("ahwp-caption-flag-recovery", "short-header.hwpx");
+    let to_hwpx = convert(&path, &hwpx);
+    assert!(
+        to_hwpx.status.success(),
+        "{}",
+        String::from_utf8_lossy(&to_hwpx.stderr)
+    );
+    let ir = |path: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+            .args(["cat", "--format", "json"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let caption_chars = |json: &str| {
+        serde_json::from_str::<hwp_model::Document>(json)
+            .unwrap()
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter_map(|control| match control {
+                Control::Generic(generic) if generic.equation.is_some() => Some(
+                    generic
+                        .caption
+                        .iter()
+                        .flat_map(|caption| &caption.paragraphs)
+                        .chain(
+                            generic
+                                .paragraph_lists
+                                .iter()
+                                .flat_map(|list| &list.paragraphs),
+                        )
+                        .map(Paragraph::plain_text)
+                        .collect::<String>(),
+                ),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(caption_chars(&ir(&path)), ["Equation caption"]);
+    assert_eq!(caption_chars(&ir(&hwpx)), [""]);
 }
 
 /// The writer cannot synthesize a captioned drawing object, so this checks the IR the reader
