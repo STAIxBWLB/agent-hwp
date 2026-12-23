@@ -684,6 +684,52 @@ fn only_the_child_whose_label_overflows_is_reported() {
     assert_eq!(fit(&clean, "clean.hwpx", false), Vec::<String>::new());
 }
 
+/// The picture for `.hwp` keeps no text to recover, so the warning cannot wait for `--report`.
+#[test]
+fn a_label_that_overflows_is_reported_without_a_report() {
+    let dir = workspace("fit-plain");
+    let child = |x: i32, lines: usize| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 18, "height_mm": 12,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(lines)}})
+    };
+    let run = |second: usize, target: &str, report: bool| -> (String, String) {
+        let mut spec = in_fixture_font(&dir, json!([child(0, 1), child(20, second)]));
+        spec["visuals"][0]["policy"] = json!({"hwp": "prefer_native"});
+        fs::write(dir.join("input.json"), spec.to_string()).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ahwp"));
+        cmd.current_dir(&*dir).env("HWP_FONT_DIR", &*dir);
+        cmd.args(["compose", "input.json", "-o", target]);
+        if report {
+            cmd.arg("--report");
+        }
+        let out = cmd.output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        let (stdout, stderr) = (text(out.stdout), text(out.stderr));
+        assert!(out.status.success(), "{stderr}");
+        (stdout, stderr)
+    };
+    for extension in ["hwpx", "hwp"] {
+        let (stdout, stderr) = run(20, &format!("plain.{extension}"), false);
+        let found = stderr
+            .lines()
+            .filter(|line| line.contains("shape_text_fit: $.visuals[0].content.children[1]"))
+            .count();
+        assert_eq!(found, 1, "{extension}: {stderr}");
+        assert!(!stdout.contains("shape_text_fit"), "{stdout}");
+        // The report already carries the warning.
+        let (stdout, stderr) = run(20, &format!("report.{extension}"), true);
+        let report: Value = serde_json::from_str(&stdout).unwrap();
+        assert!(
+            warnings(&report)
+                .iter()
+                .any(|w| w.contains("shape_text_fit"))
+        );
+        assert!(!stderr.contains("shape_text_fit"), "{stderr}");
+        let (_, stderr) = run(1, &format!("clean.{extension}"), false);
+        assert!(!stderr.contains("shape_text_fit"), "{extension}: {stderr}");
+    }
+}
+
 #[test]
 fn text_that_no_font_can_measure_is_reported_as_unchecked() {
     let dir = workspace("unchecked");
