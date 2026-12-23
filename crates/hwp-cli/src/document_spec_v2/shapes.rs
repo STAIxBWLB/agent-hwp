@@ -1,6 +1,6 @@
 //! Native drawing shapes and groups for DocumentSpec v2.1 (#879).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use hwp_model::{
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     DocumentSpecV2, MAX_VISUAL_TEXT, VisualContent, VisualPlacement, VisualSpec, color_to_bgr,
-    compile_error, issue, parse_color,
+    compile_error, is_invalid_authoring_character, issue, parse_color,
 };
 use crate::document_spec::{
     self, BlockCompiler, BlockDefaults, BlockSpec, ComposeError, DocumentSpec, RunSpec,
@@ -204,7 +204,7 @@ pub(super) fn validate(
         check.refuse(
             "limit_exceeded",
             path,
-            format!("shape text must contain at most {MAX_VISUAL_TEXT} characters"),
+            format!("shape text must contain at most {MAX_VISUAL_TEXT} characters and line breaks"),
         );
     }
 }
@@ -388,6 +388,21 @@ impl Check<'_> {
                     );
                 }
             }
+            // Points that differ in millimetres can meet in HWPUNIT, which leaves nothing to draw.
+            let points = shape.points_mm.as_deref().unwrap_or_default();
+            let stored: HashSet<_> = stored_points(points, hwp(width), hwp(height)).collect();
+            let least = match shape.kind {
+                Line => 2,
+                Arc | Polygon => 3,
+                _ => 0,
+            };
+            if stored.len() < least {
+                self.refuse(
+                    "invalid_points",
+                    format!("{path}.points_mm"),
+                    format!("fewer than {least} points stay apart in HWPUNIT (1/7200 inch)"),
+                );
+            }
         }
         if let Some(text) = &shape.text {
             let path = format!("{path}.text");
@@ -439,8 +454,18 @@ impl Check<'_> {
             };
             for (index, run) in runs.iter().enumerate() {
                 match run {
-                    RunSpec::Text { text, .. } => self.text_chars += text.chars().count(),
-                    RunSpec::LineBreak => {}
+                    RunSpec::Text { text, .. } => {
+                        self.text_chars += text.chars().count();
+                        if text.chars().any(is_invalid_authoring_character) {
+                            self.refuse(
+                                "invalid_text",
+                                format!("{path}.runs[{index}].text"),
+                                "shape text must be XML-safe without CR",
+                            );
+                        }
+                    }
+                    // A break costs a line of layout.
+                    RunSpec::LineBreak => self.text_chars += 1,
                     _ => {
                         supported = false;
                         self.refuse(
@@ -654,6 +679,13 @@ fn hwp(mm: f32) -> i32 {
     (f64::from(mm) * 7200.0 / 25.4).round() as i32
 }
 
+/// The points of a shape in a box of `w` by `h`, as both formats store them.
+fn stored_points(points: &[[f32; 2]], w: i32, h: i32) -> impl Iterator<Item = (i32, i32)> {
+    points
+        .iter()
+        .map(move |&[x, y]| (hwp(x).min(w), hwp(y).min(h)))
+}
+
 fn color(value: &str) -> u32 {
     parse_color(value).map_or(NO_COLOR, color_to_bgr)
 }
@@ -673,10 +705,7 @@ fn geometry(shape: &ShapeSpec, [x, y, w, h]: [i32; 4]) -> ShapeGeom {
         _ => ShapeKind::Polygon,
     };
     let mut points: Vec<_> = match &shape.points_mm {
-        Some(points) => points
-            .iter()
-            .map(|&[px, py]| (hwp(px).min(w), hwp(py).min(h)))
-            .collect(),
+        Some(points) => stored_points(points, w, h).collect(),
         None => preset(shape.kind, w, h),
     };
     // Hangul stores the outline closed: the first corner again at the end.
