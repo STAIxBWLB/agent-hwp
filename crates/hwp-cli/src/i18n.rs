@@ -840,7 +840,11 @@ pub const KO: &[(&str, &str, &str)] = &[
         "",
         "기존 문서 편집 (텍스트 치환·표 셀 설정) — 이미지·서식 보존",
     ),
-    ("edit", "input", "입력 HWP/HWPX 파일"),
+    (
+        "edit",
+        "input",
+        "입력 HWP/HWPX 파일. JSON IR(.json) 입력은 JSON과 Markdown 출력만 지원합니다. HWP/HWPX로 저장하려면 먼저 `ahwp new --from`으로 문서를 만든 뒤 편집하세요.",
+    ),
     ("edit", "output", "출력 파일 경로"),
     (
         "edit",

@@ -374,7 +374,7 @@ Edit an existing document (text replacement, table cells); images and formatting
 
 | Argument/flag | Value | Default | Description |
 |---|---|---|---|
-| `<input>` |  |  | Input HWP/HWPX file |
+| `<input>` |  |  | Input HWP or HWPX file. JSON IR (.json) input supports only JSON and Markdown output. For HWP or HWPX output, create a document with `ahwp new --from` first, then edit it |
 | `-o, --output` | `<output>` |  | Output file path |
 | `--ops` | `<file>` |  | Apply typed edit operations from a JSON file holding an edit-ops-v1 array ("-" reads stdin). The file's string payloads are taken as data, so "=>", "=", ":" and "@" inside them are kept verbatim instead of being parsed as CLI separators. Mutually exclusive with the individual edit flags |
 | `--replace` | `<replace>` |  | Replace text, "find=>replace" (repeatable; replaces every match) |

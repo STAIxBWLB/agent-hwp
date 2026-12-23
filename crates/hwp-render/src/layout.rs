@@ -7480,7 +7480,10 @@ fn measure_table_rows(
             spanned.push((r, span, needed));
         }
     }
-    // For row_span>1, add any deficit in the spanned rows' total height to the final row.
+    // For row_span>1, add any deficit in the spanned rows' total height to the final row. Take the
+    // cells by their end row, as `lineseg::table_height` does, so a row one of them grew counts for
+    // the next one that covers it (#912).
+    spanned.sort_by_key(|&(r, span, _)| (r + span).min(rows));
     for (r, span, needed) in spanned {
         let end = (r + span).min(rows);
         let cur: f32 = row_h[r..end].iter().sum();
@@ -8562,8 +8565,8 @@ fn compute_cell_render_linesegs(
     v: &mut i32,
     warnings: &mut RenderIssueAccumulator,
 ) -> Vec<hwp_model::LineSeg> {
-    // Keep paragraph margins within the rendered cell box. These temporary
-    // widths never change the prior full-width caches written to native files.
+    // Keep paragraph margins within the rendered cell box. These temporary lines are
+    // never written: the caches saved in native files come from `lineseg::fill_list` (#912).
     let shape = doc.header.para_shapes.get(para.para_shape.0 as usize);
     let left = shape.map_or(0, |shape| shape.margin_left.max(0) / 2);
     let right = shape.map_or(0, |shape| shape.margin_right.max(0) / 2);
@@ -8745,7 +8748,7 @@ fn layout_box_para_iter<'a>(
             BoxTextKind::Other => None,
         };
         let inline_shape = inline_table.as_ref().map(InlineTable::shape);
-        let synthesized;
+        let mut synthesized;
         let was_uncached = para.line_segs.is_empty();
         // Text boxes share the render-only wrapper for cacheless lists. Stored text-box
         // geometry is outside the measured body/cell cases.
@@ -8757,8 +8760,10 @@ fn layout_box_para_iter<'a>(
             && !para.chars.is_empty()
             && !(measure_equations && crate::shape::has_unsized_inline_equation(para))
         {
-            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32 + v_origin)
-                .max(uncached_next_v);
+            let mut v = (((content_bottom - origin_y) * 100.0).round() as i32)
+                .saturating_add(v_origin)
+                .max(uncached_next_v)
+                .saturating_add(crate::lineseg::list_space_before(doc, para));
             synthesized = compute_cell_render_linesegs(
                 store,
                 doc,
@@ -8767,6 +8772,9 @@ fn layout_box_para_iter<'a>(
                 &mut v,
                 warnings,
             );
+            // Keep the cursor from the same lines we draw, including B24 picture growth.
+            crate::lineseg::raise_inline_picture_line(para, &mut synthesized, &mut v);
+            uncached_next_v = v;
             synthesized.as_slice()
         } else {
             para.line_segs.as_slice()
@@ -8792,6 +8800,8 @@ fn layout_box_para_iter<'a>(
                 // transient cursor steps by its line spacing for whatever follows.
                 let metrics = crate::lineseg::paragraph_metrics(doc, para);
                 if synthesize_uncached {
+                    uncached_next_v = uncached_next_v
+                        .saturating_add(crate::lineseg::list_space_before(doc, para));
                     let line_bottom = origin_y
                         + (uncached_next_v.saturating_add(metrics.height) - v_origin) as f32
                             / 100.0;
@@ -8921,7 +8931,7 @@ fn layout_box_para_iter<'a>(
                 if let Some(seg) = line_segs.last() {
                     let gap_pt = seg.baseline_gap as f32 / 100.0;
                     let v_pos = seg.v_pos.saturating_sub(v_origin);
-                    let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                    let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     let baseline_y = stored.max(flow_floor + gap_pt);
                     content_bottom = content_bottom
                         .max(baseline_y + (seg.line_height as f32 / 100.0 - gap_pt).max(0.0));
@@ -8934,7 +8944,7 @@ fn layout_box_para_iter<'a>(
             // guard exists to remove (#222). Zero for a well-formed cache.
             let para_shift = line_segs.get(selected.start).map_or(0.0, |first| {
                 let v_pos = first.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + first.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(first.baseline_gap) as f32 / 100.0;
                 (flow_floor + first.baseline_gap as f32 / 100.0 - stored).max(0.0)
             });
             // A cached run that restarts inside the paragraph is Hancom continuing
@@ -8954,7 +8964,7 @@ fn layout_box_para_iter<'a>(
                 }
                 let gap_pt = seg.baseline_gap as f32 / 100.0;
                 let v_pos = seg.v_pos.saturating_sub(v_origin);
-                let stored = origin_y + (v_pos + seg.baseline_gap) as f32 / 100.0;
+                let stored = origin_y + v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                 if previous_v.is_some_and(|previous| seg.v_pos < previous) {
                     run_shift = run_shift.max(content_bottom + gap_pt - stored - para_shift);
                 }
@@ -9189,13 +9199,12 @@ fn layout_box_para_iter<'a>(
         // would otherwise stack every paragraph of a cell on the first one
         // (#222). No-op for cell-cumulative caches, which already sit below.
         flow_floor = flow_floor.max(content_bottom);
-        if synthesize_uncached && was_uncached {
-            // Retain the prior nested-list cursor: line advance only. Body
-            // paragraph before/after gaps are not established for native cells.
-            if let Some(last) = line_segs.last() {
-                uncached_next_v = last
-                    .v_pos
-                    .saturating_add(crate::lineseg::paragraph_metrics(doc, para).advance);
+        if synthesize_uncached && was_uncached && projected_lines.is_none() {
+            // Match fill_list for synthesized cell lines (#933). Generic wrapping
+            // already includes spacing. Saved and projected positions stand alone.
+            if !line_segs.is_empty() || para.chars.is_empty() {
+                uncached_next_v =
+                    uncached_next_v.saturating_add(crate::lineseg::cell_space_after(doc, para));
             } else if inline_table.is_some() {
                 // The mixed paragraph used generic wrapping. Its measured bottom
                 // is the start of the next uncached line, including a blank line.
@@ -14888,7 +14897,7 @@ mod cell_render_cache_tests {
                 width - 2000
             );
         }
-        let native = crate::lineseg::compute_box_linesegs(
+        let unadjusted = crate::lineseg::compute_box_linesegs(
             &mut store,
             &doc,
             para,
@@ -14897,12 +14906,12 @@ mod cell_render_cache_tests {
             &mut warnings,
         );
         assert_eq!(
-            native[0].seg_width, width,
-            "native synthesis retains its prior full-width bytes"
+            unadjusted[0].seg_width, width,
+            "the render-only helper uses the supplied width"
         );
         assert_eq!(
-            native[0].col_start, 1000,
-            "native synthesis retains its prior col_start"
+            unadjusted[0].col_start, 1000,
+            "the render-only helper keeps the paragraph start"
         );
     }
 }
@@ -15227,5 +15236,97 @@ mod page_layers_tests {
         assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
         layers.bg_inserted(0, 0);
         assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
+    }
+}
+
+#[cfg(test)]
+mod merged_cell_growth_tests {
+    use super::*;
+    use hwp_model::{BorderFillId, Cell, HwpUnit, LineSeg, Paragraph};
+
+    const ROW: i32 = 1000 + 141 + 141;
+
+    /// `cells` as (first row, row span, last line `v_pos`), each cell in its own column. Rows are
+    /// stored one line tall, as a cacheless source gives them.
+    fn table(rows: u16, cells: &[(u16, u16, i32)]) -> Table {
+        let cells: Vec<_> = cells
+            .iter()
+            .enumerate()
+            .map(|(col, &(row, row_span, v_pos))| Cell {
+                list_attr: 0,
+                col: col as u16,
+                row,
+                col_span: 1,
+                row_span,
+                width: HwpUnit(5000),
+                height: HwpUnit(ROW * i32::from(row_span)),
+                margins: [141; 4],
+                border_fill: BorderFillId::default(),
+                header_tail: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    line_segs: vec![LineSeg {
+                        text_start: 0,
+                        v_pos,
+                        line_height: 1000,
+                        text_height: 1000,
+                        baseline_gap: 850,
+                        line_spacing: 600,
+                        col_start: 0,
+                        seg_width: 4700,
+                        flags: 0,
+                    }],
+                    ..Default::default()
+                }],
+            })
+            .collect();
+        Table {
+            instance_id: None,
+            common_data: Vec::new(),
+            placement: None,
+            attr: 0,
+            rows,
+            cols: cells.len() as u16,
+            cell_spacing: 0,
+            inner_margins: [141; 4],
+            row_cell_counts: vec![1; usize::from(rows)],
+            border_fill: BorderFillId::default(),
+            table_tail: Vec::new(),
+            cells,
+            caption: None,
+            extras: Vec::new(),
+        }
+    }
+
+    /// #912: the body flow saved to `.hwp` and the renderer give a table with merged cells the
+    /// same height, whatever order the cells come in.
+    #[test]
+    fn rows_grown_by_merged_cells_match_the_synthesized_table_height() {
+        let doc = hwp_convert::from_markdown("Body\n");
+        let page = PageList {
+            width_pt: 595.0,
+            height_pt: 842.0,
+            items: Vec::new(),
+        };
+        let singles = [(0, 1, 0), (1, 1, 0), (2, 1, 0)];
+        let need = 8000 + ROW;
+        for (merged, expected) in [
+            (vec![(0, 2, 8000)], need + ROW),
+            (vec![(0, 2, 8000), (1, 2, 8000)], need + ROW),
+            (vec![(0, 3, 8000), (0, 2, 8000)], need + ROW),
+            (vec![(0, 3, 1000)], 3 * ROW),
+        ] {
+            let mut cells = merged.clone();
+            cells.extend(singles);
+            let table = table(3, &cells);
+            let mut store = FontStore::new();
+            let rendered = measured_table_height(&doc, &mut store, &page, &table, 400.0, None, &[]);
+            // 566 is the space the body flow adds below a table.
+            let synthesized = crate::lineseg::table_height(&table) - 566;
+            assert_eq!(synthesized, expected, "{merged:?}");
+            assert!(
+                (rendered * 100.0 - expected as f32).abs() < 1.0,
+                "{merged:?}: rendered {rendered} pt, synthesized {synthesized}"
+            );
+        }
     }
 }

@@ -215,7 +215,7 @@ fn floating_table_in_another_section_does_not_change_inline_caches() {
 }
 
 #[test]
-fn wholly_uncached_cells_keep_prior_nested_cache_convention() {
+fn synthesized_and_uncached_cells_follow_the_measured_spacing_rule() {
     let mut source = hwp_convert::from_markdown("Anchor\n");
     let fill_color = 0x0034_5678;
     let fill = add_fill(&mut source, fill_color);
@@ -253,28 +253,25 @@ fn wholly_uncached_cells_keep_prior_nested_cache_convention() {
     let second = &outer.cells[0].paragraphs[1].line_segs[0];
     assert_eq!(first.col_start, 1000, "left paragraph margin must survive");
     assert_eq!(
-        first.seg_width, 19800,
-        "prior nested synthesis uses the supplied cell width without paragraph-margin narrowing"
+        first.seg_width, 16800,
+        "both paragraph margins come off the cell's inner width 19800 (#912)"
     );
     assert_eq!(
-        first.v_pos, 0,
-        "prior nested synthesis does not apply body space-before to a cell"
-    );
-    assert_eq!(
-        second.v_pos - first.v_pos,
-        1600,
-        "prior nested synthesis accumulates line advance without body paragraph gaps"
+        (first.v_pos, second.v_pos),
+        (500, 500 + 1600 + 700 + 500),
+        "both spaces before and the first space after contribute (#912, #933)"
     );
     assert_eq!(uncached.len(), 1);
     assert!(
-        (uncached[0].3 - 28.0).abs() < 0.01,
-        "prior nested convention ends the row at the last line bottom: {uncached:?}"
+        (uncached[0].3 - 45.0).abs() < 0.01,
+        "33 pt to the second line, 10 pt of text and 2 pt of cell margins: {uncached:?}"
     );
     let synthesized = rectangles(&layout(&cached), fill_color);
     assert_eq!(synthesized.len(), 1);
+    // The last 7 pt space-after contributes to neither height (#933).
     assert!(
-        (uncached[0].3 - synthesized[0].3).abs() < 0.01,
-        "temporary and persisted cell geometry must have the same height"
+        (synthesized[0].3 - uncached[0].3).abs() < 0.01,
+        "cached {synthesized:?}, uncached {uncached:?}"
     );
 }
 
