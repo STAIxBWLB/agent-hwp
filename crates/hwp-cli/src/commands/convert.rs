@@ -829,6 +829,11 @@ fn execute_with_preloaded_document(
             preservation: legacy_losses.clone(),
         };
         if let Some(report_path) = loss_report {
+            crate::commands::output::reject_report_over_published(
+                "--loss-report",
+                report_path,
+                &[("-o", output)],
+            )?;
             write_loss_report(report_path, &report.preservation)?;
         }
         return Ok(report);
@@ -958,6 +963,11 @@ fn execute_with_preloaded_document(
         // Record before strict refusal so failed conversions leave decision evidence.
         if let Some(report_path) = loss_report {
             write_loss_report(report_path, &report.preservation)?;
+            crate::commands::output::withdraw_report_on_output(
+                "--loss-report",
+                report_path,
+                output,
+            )?;
         }
         if matches!(target, ConvertFormat::Hwp | ConvertFormat::Hwpx) {
             if preserve_same_native_container || strict {

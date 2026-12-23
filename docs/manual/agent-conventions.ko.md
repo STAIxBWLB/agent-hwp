@@ -400,12 +400,6 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 경로에도 같은 보고서를 쓴다. 편집 계획을 만들기 전의 인자 오류(`keep_together` 필드 누락·허용 경로 밖의 경로 등)는
 `structuredContent.refusal`이나 보고서 파일 없이 돌아올 수 있다. `apply_form_bindings` 배치는 거부되어도 receipt만 남긴다.
 
-보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
-마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
-`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
-적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
-경로를 지정해 다시 실행한다.
-
 ```json
 {"code":"insert_blocks.unknown_style","values":{"style":"Heading 9","missing_style":"refuse"},"message":"..."}
 ```
@@ -437,6 +431,15 @@ MCP에서는 `hwp_slots`에 `path`, `forms: true`, `occurrences: true`를 주면
 한컴오피스는 인증서로 전자서명한 HWPX를 저장할 수 있다. 패키지 덮어쓰기 검사는 합성 패키지로 검증한 이름과 매니페스트 신호를 보수적으로 적용한다. 실제 서명 HWPX의 근거는 아직 없으며 #737에서 추적한다. 검증된 샘플을 확보할 때까지 이 신호가 있으면 덮어쓰기를 거부한다.
 
 `verify_mismatch`(1.3)는 `--verify`가 다시 읽은 출력이 편집 결과와 다를 때 보고하는 코드다. 아무것도 게시하지 않는다. `counts`는 개수 불변식 이름(`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`)만 담고 문서 내용은 담지 않는다. 1.3 이전에는 이 거부가 `unclassified`였다.
+
+보고서 경로가 입력이나 출력과 같은 파일이면 아무것도 쓰기 전에 거부한다. `--ops` 파일과 같을 때도
+마찬가지다. 상대 경로와 심볼릭 링크를 먼저 풀어 비교하며, `edit --report`와 MCP `report` 인자,
+`redact --report`, `render --report`와 `--layout-json`, `--loss-report`, `split --range-report`에
+적용된다. 이때는 보고서 파일도 남지 않고, 메시지가 두 인자의 이름을 알려 준다. 보고서에 다른
+경로를 지정해 다시 실행한다.
+새 파일 이름 두 개를 볼륨만 같은 이름으로 다루는 경우(macOS에서 NFC와 NFD로 쓴 `한글`)에는 둘 중
+하나가 생긴 뒤에야 알 수 있다. 이때도 보고서로 문서를 덮어쓰지 않고 실패하지만, 이미 게시한 문서는
+남는다.
 
 ### 저장된 HWP5 컨트롤 안의 편집
 

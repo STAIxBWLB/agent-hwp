@@ -266,6 +266,11 @@ pub(crate) fn execute(
         // strict 거부보다 먼저 기록해야 실패한 병합의 판정 근거가 파일로 남는다 (D-15).
         if let Some(report_path) = loss_report {
             crate::commands::convert::write_loss_report(report_path, &report.preservation)?;
+            crate::commands::output::withdraw_report_on_output(
+                "--loss-report",
+                report_path,
+                output,
+            )?;
         }
         // --strict/--loss-report와 무관하게, 보존 손실이 기록됐으면 항상 stderr에
         // 한 줄 요약을 남긴다 — 아무 플래그도 주지 않은 사용자가 손실 있는 문서를

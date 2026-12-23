@@ -437,3 +437,179 @@ fn split_refuses_an_aliased_loss_report() {
         );
     }
 }
+
+/// One name in two Unicode spellings. APFS treats them as one file; ext4 and NTFS as two.
+const NFC_NAME: &str = "\u{d55c}\u{ae00}";
+const NFD_NAME: &str = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+
+fn volume_folds_normalization(fixture: &Fixture) -> bool {
+    let probe = fixture.path(&format!("probe-{NFC_NAME}"));
+    std::fs::write(&probe, "x").unwrap();
+    let folds = fixture.path(&format!("probe-{NFD_NAME}")).exists();
+    std::fs::remove_file(probe).unwrap();
+    folds
+}
+
+/// Runs `args` with `{o}` as a new output and `{r}` as its report, the same name in NFC and NFD.
+/// Neither exists, so no path comparison can tell that the volume makes them one file: the output
+/// must never hold the JSON report, and the run must fail with both names. Where the volume keeps
+/// them apart, both files are written.
+fn normalization_case(args: &[&str], extension: &str, names: [&str; 2]) {
+    let fixture = Fixture::new(&format!("nfc-{}-{extension}{}", args[0], names[0]));
+    let folds = volume_folds_normalization(&fixture);
+    let output = format!("{NFC_NAME}.{extension}");
+    let report = format!("{NFD_NAME}.{extension}");
+    let args: Vec<&str> = args
+        .iter()
+        .map(|arg| match *arg {
+            "{o}" => output.as_str(),
+            "{r}" => report.as_str(),
+            other => other,
+        })
+        .collect();
+    let run = fixture.run(&args);
+    fixture.assert_documents_unchanged();
+    if let Ok(bytes) = std::fs::read(fixture.path(&output)) {
+        assert!(
+            !bytes.starts_with(b"{"),
+            "{args:?}: the output holds the report"
+        );
+    }
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    if folds {
+        assert!(!run.status.success(), "{args:?} succeeded");
+        for name in names {
+            assert!(stderr.contains(name), "{args:?} must name {name}: {stderr}");
+        }
+    } else {
+        assert!(run.status.success(), "{args:?}: {stderr}");
+        assert!(
+            std::fs::read(fixture.path(&report))
+                .unwrap()
+                .starts_with(b"{")
+        );
+    }
+}
+
+#[test]
+fn edit_keeps_a_new_output_the_volume_folds_with_the_report() {
+    normalization_case(
+        &[
+            "edit",
+            "in.hwpx",
+            "-o",
+            "{o}",
+            "--set-meta",
+            "title=x",
+            "--report",
+            "{r}",
+        ],
+        "hwpx",
+        ["--report", "-o"],
+    );
+}
+
+#[test]
+fn redact_keeps_a_new_output_the_volume_folds_with_the_report() {
+    normalization_case(
+        &["redact", "in.hwpx", "-o", "{o}", "--report", "{r}"],
+        "hwpx",
+        ["--report", "-o"],
+    );
+}
+
+#[test]
+fn render_keeps_a_new_output_the_volume_folds_with_a_side_file() {
+    for flag in ["--report", "--layout-json"] {
+        for extension in ["svg", "png", "pdf"] {
+            normalization_case(
+                &["render", "in.hwpx", "-o", "{o}", flag, "{r}"],
+                extension,
+                [flag, "-o"],
+            );
+        }
+    }
+}
+
+#[test]
+fn convert_and_merge_keep_a_new_output_the_volume_folds_with_the_loss_report() {
+    for extension in ["hwp", "hwpx", "md"] {
+        normalization_case(
+            &["convert", "in.hwpx", "-o", "{o}", "--loss-report", "{r}"],
+            extension,
+            ["--loss-report", "-o"],
+        );
+    }
+    normalization_case(
+        &[
+            "merge",
+            "in.hwpx",
+            "out.hwpx",
+            "-o",
+            "{o}",
+            "--loss-report",
+            "{r}",
+        ],
+        "hwpx",
+        ["--loss-report", "-o"],
+    );
+}
+
+/// The layout is published first, so the render report must not replace it.
+#[test]
+fn render_keeps_a_new_layout_the_volume_folds_with_the_report() {
+    let fixture = Fixture::new("nfc-side-files");
+    let folds = volume_folds_normalization(&fixture);
+    let layout = format!("{NFC_NAME}.json");
+    let report = format!("{NFD_NAME}.json");
+    let run = fixture.run(&[
+        "render",
+        "in.hwpx",
+        "-o",
+        "new.svg",
+        "--layout-json",
+        &layout,
+        "--report",
+        &report,
+    ]);
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(fixture.path(&layout)).unwrap()).unwrap();
+    assert_ne!(
+        written["contract"], "hwp-render-report-v1",
+        "the layout was replaced"
+    );
+    assert_eq!(run.status.success(), !folds, "{run:?}");
+    if folds {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("--layout-json") && stderr.contains("--report"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn mcp_edit_keeps_a_new_output_the_volume_folds_with_the_report() {
+    let fixture = Fixture::new("nfc-mcp");
+    let folds = volume_folds_normalization(&fixture);
+    let output = fixture.path(&format!("{NFC_NAME}.hwpx"));
+    let reply = mcp_edit(
+        &fixture.dir,
+        json!({
+            "input": fixture.path("in.hwpx"), "output": output,
+            "report": fixture.path(&format!("{NFD_NAME}.hwpx")),
+            "set_meta": [{"key": "title", "value": "x"}],
+        }),
+    );
+    assert!(
+        std::fs::read(&output).unwrap().starts_with(b"PK"),
+        "the output holds the report"
+    );
+    if folds {
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("report 경로가 output"), "{text}");
+    } else {
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+    }
+}

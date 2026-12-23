@@ -1435,6 +1435,13 @@ pub fn run(
 ) -> anyhow::Result<()> {
     match execute_with_policy(input, output, plan, Some(policy)) {
         Ok(report) => {
+            if let Some(path) = &plan.report {
+                crate::commands::output::reject_report_over_published(
+                    "--report",
+                    path,
+                    &[("-o", output)],
+                )?;
+            }
             emit_edit_report(plan, &report)?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);

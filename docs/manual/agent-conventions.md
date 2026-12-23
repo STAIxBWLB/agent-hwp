@@ -419,12 +419,6 @@ arguments are read. Stderr and the MCP error text keep the full Korean sentence 
 or an out-of-root path) may return without `structuredContent.refusal` or a report file. An `apply_form_bindings` batch publishes
 only its receipt, refused or not.
 
-A report path that names the input or the output is refused before anything is written, and so is
-one that names the `--ops` file. The check resolves relative paths and symlinks first, and it
-covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
-`--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
-the message names both arguments. Give the report its own path and run again.
-
 ```json
 {"code":"insert_blocks.unknown_style","values":{"style":"Heading 9","missing_style":"refuse"},"message":"..."}
 ```
@@ -456,6 +450,15 @@ Branch on `code`, never on `message`. Values the user typed (anchors, style name
 Hancom Office can save certificate-signed HWPX. The package rewrite gate currently uses conservative name and manifest signals tested on synthetic packages. Evidence from a genuine signed HWPX is still missing and tracked in #737. The signals block rewrites pending a verified sample.
 
 `verify_mismatch` (1.3) is what `--verify` reports when the re-read output differs from the edited document. Nothing is published. `counts` names only count invariants (`sections`, `paragraphs`, `tables`, `pictures`, `generic_controls`, `fields`, `bookmarks`, `hyperlinks`, `bin_streams`, `char_shapes`, `para_shapes`, `styles`, `text_chars`) and never document content. Before 1.3 this refusal was `unclassified`.
+
+A report path that names the input or the output is refused before anything is written, and so is
+one that names the `--ops` file. The check resolves relative paths and symlinks first, and it
+covers `edit --report` and the MCP `report` argument, `redact --report`, `render --report` and
+`--layout-json`, `--loss-report`, and `split --range-report`. Such a run leaves no report file;
+the message names both arguments. Give the report its own path and run again.
+Two new names that only the volume treats as one (`한글` in NFC and NFD on macOS) are recognized once
+one of the files exists: the run still fails without writing the report over the document, but a
+document that was already published stays.
 
 ### Native edits inside saved HWP5 controls
 

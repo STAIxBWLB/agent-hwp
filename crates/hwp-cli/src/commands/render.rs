@@ -183,11 +183,17 @@ fn run_with_report_with_options(
                     path.display()
                 ))?;
             }
+            ensure_reports_not_published(
+                report_path,
+                layout_path,
+                outputs.iter().map(|(path, _)| path.as_path()),
+            )?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report
@@ -243,11 +249,17 @@ fn run_with_report_with_options(
                 let label = Label::RenderedOutput.text(policy.language());
                 policy.confirmation(&format!("{label}: {}", path.display()))?;
             }
+            ensure_reports_not_published(
+                report_path,
+                layout_path,
+                outputs.iter().map(|(path, _)| path.as_path()),
+            )?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report
@@ -297,11 +309,13 @@ fn run_with_report_with_options(
                 Lang::Ko => format!("{pages}쪽, {bytes}바이트"),
             };
             policy.confirmation(&format!("{label}: {} ({detail})", output.display()))?;
+            ensure_reports_not_published(report_path, layout_path, std::iter::once(output))?;
             if let Some(layout_path) = layout_path {
                 write_layout(layout_path, &doc, &opts, &selected)?;
                 policy.diagnostic(Label::LayoutReport, &layout_path.display().to_string());
             }
             if let Some(report_path) = report_path {
+                ensure_report_not_on_layout(report_path, layout_path)?;
                 write_report(
                     report_path,
                     input_report.expect("report path guarantees an input report"),
@@ -546,6 +560,33 @@ fn write_layout(
         },
     )?;
     Ok(())
+}
+
+/// After the render outputs are published: neither side file may reach one of them.
+fn ensure_reports_not_published<'a>(
+    report_path: Option<&Path>,
+    layout_path: Option<&Path>,
+    outputs: impl IntoIterator<Item = &'a Path>,
+) -> anyhow::Result<()> {
+    let published: Vec<(&str, &Path)> = outputs.into_iter().map(|path| ("-o", path)).collect();
+    for (flag, path) in [("--report", report_path), ("--layout-json", layout_path)] {
+        if let Some(path) = path {
+            crate::commands::output::reject_report_over_published(flag, path, &published)?;
+        }
+    }
+    Ok(())
+}
+
+/// The layout JSON is written before the render report, which may not reach it either.
+fn ensure_report_not_on_layout(
+    report_path: &Path,
+    layout_path: Option<&Path>,
+) -> anyhow::Result<()> {
+    let published: Vec<(&str, &Path)> = layout_path
+        .map(|path| ("--layout-json", path))
+        .into_iter()
+        .collect();
+    crate::commands::output::reject_report_over_published("--report", report_path, &published)
 }
 
 /// The destination vetting both `--report` and `--layout-json` route through: a published
