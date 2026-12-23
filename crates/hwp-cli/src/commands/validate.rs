@@ -10,6 +10,9 @@ use hwp_cli::i18n::{Lang, ReportLabel as Label};
 use hwp_cli::terminal_output::{Marker, OutputPolicy};
 use serde_json::{Value, json};
 
+use crate::commands::covered_row_repair::{
+    Language, RepairFacts, RepairOperation, covered_row_repair,
+};
 use crate::format::{FileFormat, detect};
 
 /// Builds the structural validation result as a JSON object (shared by the CLI and MCP; no
@@ -188,7 +191,7 @@ fn validate_hwpx(
         Ok(r) => {
             warnings.extend(r.warnings);
             if covered_rows {
-                errors.extend(covered_row_errors(&r.document));
+                errors.extend(covered_row_errors(&r.document, path));
             }
         }
         Err(e) => errors.push(format!("XML 파싱 실패: {e}")),
@@ -199,36 +202,45 @@ fn validate_hwpx(
 /// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
 /// table with the repair that works for it: `ahwp convert` for a table it brings to the native
 /// form (`covered_rows::projects`); for such a table holding a formula field, which `convert`
-/// refuses, the `.hwp` route (`covered_rows::FORMULA_ROUTE`); a rebuild at the source for a table inside captured XML (the
-/// writer copies that XML as is) and for any other grid (no cells, or a cell at or beyond
-/// `rowCnt`), which `convert` leaves as it is. `convert` refuses the whole document when any table
+/// refuses, the `.hwp` route; a rebuild at the source for a table inside captured XML (the writer
+/// copies that XML as is) and for any other grid (no cells, or a cell at or beyond `rowCnt`), which
+/// `convert` leaves as it is. The wording of all of them is in `covered_row_repair`. `convert` refuses the whole document when any table
 /// it would change holds a formula (`hwpx::check_covered_row_formulas`, the check `convert` runs),
 /// so in that document no table gets the direct convert repair: each is pointed at the formula
 /// table and the `.hwp` route, which repairs every table at once.
-fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
-    let blocker = hwpx::check_covered_row_formulas(doc).err();
-    covered_row_locations(doc)
+fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
+    let locations = covered_row_locations(doc);
+    if locations.is_empty() {
+        return Vec::new();
+    }
+    let facts = RepairFacts::new(doc, path, RepairOperation::Validate);
+    let route = covered_row_repair(&facts).render(Language::Korean);
+    let unconvertible = |captured_xml| {
+        covered_row_repair(&RepairFacts {
+            operation: RepairOperation::ValidateUnconvertible { captured_xml },
+            ..facts
+        })
+        .render(Language::Korean)
+    };
+    let blocker = locations
+        .iter()
+        .find(|table| table.formula)
+        .map(CoveredRowTable::place);
+    locations
         .into_iter()
         .map(|table| {
-            let blocked;
             let repair = if table.in_captured_xml {
-                "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
+                unconvertible(true)
             } else if table.formula {
-                hwpx::write::covered_rows::FORMULA_ROUTE
+                route.clone()
             } else if table.convertible
-                && let Some(formula) = &blocker
+                && let Some(place) = &blocker
             {
-                blocked = format!(
-                    "`ahwp convert`는 구역 {} 문단 {}의 표에 계산식 필드가 있어 이 문서 전체를 거부합니다. {}",
-                    formula.section,
-                    formula.paragraph,
-                    hwpx::write::covered_rows::FORMULA_ROUTE
-                );
-                &blocked
+                format!("변환은 {place}에 계산식 필드가 있어 이 문서 전체를 거부합니다. {route}")
             } else if table.convertible {
-                "`ahwp convert <입력> -o <출력>.hwpx`로 표 전체(셀 안의 중첩 표 포함)를 다시 쓴 뒤 `ahwp validate <출력>.hwpx`로 확인하세요. 변환은 그 행을 지우고 아래 행 번호를 당기므로, 행 번호로 셀을 지정하는 작업은 출력에서 주소를 다시 읽으세요"
+                route.clone()
             } else {
-                "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. 표를 만든 원본에서 다시 만들어 내보내세요"
+                unconvertible(false)
             };
             format!(
                 "{} (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). 한글은 이 파일을 열지 못하므로 한글에서 다시 저장할 수 없습니다. {repair}",
@@ -239,36 +251,68 @@ fn covered_row_errors(doc: &hwp_model::Document) -> Vec<String> {
 }
 
 /// One table found by [`covered_row_locations`], content-free.
-struct CoveredRowTable {
-    section: usize,
+pub(crate) struct CoveredRowTable {
+    pub(crate) section: usize,
     /// The body paragraph that owns the table, directly or through cells, captions and objects.
-    paragraph: usize,
+    pub(crate) paragraph: usize,
     /// Content-free path from that body paragraph to a nested table; empty for a body table.
-    path: String,
-    rows: u16,
-    owned: usize,
+    pub(crate) path: String,
+    /// The table's place among the objects of its own paragraph, from 0, as in `path`.
+    pub(crate) object: usize,
+    pub(crate) rows: u16,
+    pub(crate) owned: usize,
     /// `covered_rows::projects` holds: `ahwp convert` brings this table to the native form.
-    convertible: bool,
+    pub(crate) convertible: bool,
     /// Convert would bring it to the native form but refuses: a cell holds a formula field
     /// (`covered_rows::holds_formula`), whose row addresses renumbering would break.
-    formula: bool,
+    pub(crate) formula: bool,
     /// Inside captured XML the writer copies as is: no repair reaches the table.
-    in_captured_xml: bool,
+    pub(crate) in_captured_xml: bool,
 }
 
 impl CoveredRowTable {
-    fn korean(&self) -> String {
+    /// Where the table is, in Korean, without what is wrong with it.
+    pub(crate) fn place(&self) -> String {
         format!(
-            "구역 {} 문단 {}{} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
-            self.section, self.paragraph, self.path, self.rows, self.owned
+            "구역 {} 문단 {}{} > 개체 {} 표",
+            self.section, self.paragraph, self.path, self.object
         )
     }
+
+    pub(crate) fn korean(&self) -> String {
+        format!(
+            "{}: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
+            self.place(),
+            self.rows,
+            self.owned
+        )
+    }
+
+    /// The location in English, for diagnostics that are English (template reports). The nested
+    /// path stays in its Korean form, as `korean` writes it.
+    pub(crate) fn english(&self) -> String {
+        format!(
+            "section {} paragraph {}{} > object {} table: rowCnt {} exceeds the {} rows in which a cell starts",
+            self.section, self.paragraph, self.path, self.object, self.rows, self.owned
+        )
+    }
+}
+
+/// #904: the [`covered_row_locations`] tables the output guards act on, as Korean locations:
+/// those `covered_rows::projects` accepts outside captured XML (`convertible`), so a guard refuses
+/// exactly what `ahwp convert` brings to the native form, or what it refuses for a formula field.
+pub(crate) fn covered_row_tables(doc: &hwp_model::Document) -> Vec<String> {
+    covered_row_locations(doc)
+        .iter()
+        .filter(|table| table.convertible)
+        .map(CoveredRowTable::korean)
+        .collect()
 }
 
 /// Every table of `doc` whose `rowCnt` is larger than the number of rows in which a cell starts,
 /// walking nested tables, captions and object paragraph lists, captured XML included. Each table
 /// is located by its owning body paragraph and a content-free path below it.
-fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
+pub(crate) fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
     use hwp_model::{Control, Paragraph};
 
     struct Walk<'o> {
@@ -305,6 +349,7 @@ fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
                                 section: walk.section,
                                 paragraph: body,
                                 path: here.clone(),
+                                object: ordinal,
                                 rows: table.rows,
                                 owned,
                                 // Captured XML is copied as is: convert cannot repair it.
@@ -366,6 +411,42 @@ fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRowTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #904: two tables in one paragraph are told apart by their place among its objects.
+    #[test]
+    fn sibling_covered_row_tables_get_different_locations() {
+        let mut doc = hwp_convert::from_markdown("Body.\n\n| A |\n|---|\n| b |\n");
+        let controls = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .map(|para| &mut para.controls)
+            .find(|controls| {
+                controls
+                    .iter()
+                    .any(|control| matches!(control, hwp_model::Control::Table(_)))
+            })
+            .expect("a table");
+        let mut table = controls.last().unwrap().clone();
+        if let hwp_model::Control::Table(table) = &mut table {
+            table.rows += 1;
+        }
+        let first = controls.len() - 1;
+        controls[first] = table.clone();
+        controls.push(table);
+        let tables = covered_row_locations(&doc);
+        assert_eq!(tables.len(), 2);
+        for (ordinal, table) in (first..).zip(&tables) {
+            let (korean, english) = (table.korean(), table.english());
+            assert!(
+                korean.contains(&format!(" > 개체 {ordinal} 표: ")),
+                "{korean}"
+            );
+            assert!(
+                english.contains(&format!(" > object {ordinal} table: ")),
+                "{english}"
+            );
+        }
+    }
 
     /// Writes `doc` as raw HWP5 records with paragraph 0's trailing char 13 removed, bypassing
     /// the writer's own repair, so the file carries the #660 b2-marker defect.

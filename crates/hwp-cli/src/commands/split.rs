@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::commands::covered_row_repair::RepairOperation;
 use anyhow::Context as _;
 use hwp_cli::cli::PasswordArgs;
 use hwp_convert::document_split::{PageRange, SplitOutcome};
@@ -424,6 +425,21 @@ pub(crate) fn execute(
             String::new(),
         )
     };
+    // #877: on the unlocked document, before any range is selected or any ledger is written.
+    // Fragments take the source format (detected from the bytes, whatever the suffix).
+    crate::commands::output::refuse_covered_row_document(
+        &document,
+        source_format == crate::format::FileFormat::Hwpx,
+        input,
+        match range {
+            Some(request) => RepairOperation::SplitRange {
+                source_sha256: request.source_sha256.is_some(),
+            },
+            None if !pages.is_empty() => RepairOperation::SplitPages,
+            None => RepairOperation::Rerun,
+        },
+        None,
+    )?;
 
     // The range report is a second output of the same transaction, so it gets the same alias
     // guard the loss report does, before any work.
@@ -608,6 +624,12 @@ pub(crate) fn execute(
     // D-16: publish the whole fragment set in one transaction — never per
     // member inside the build loop above, which has no outer transaction.
     crate::commands::output::write_validated_files_avoiding(
+        // The fragments take the source format; an entry after them is the range report.
+        |index| {
+            crate::commands::output::Emitted::hwpx_if(
+                index < destinations.len() && source_format == crate::format::FileFormat::Hwpx,
+            )
+        },
         &fragment_bytes,
         Some(input),
         &published_alone,

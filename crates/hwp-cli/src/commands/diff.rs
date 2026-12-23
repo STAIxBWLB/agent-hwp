@@ -122,6 +122,7 @@ fn encode_png(diff_img: &tiny_skia::Pixmap) -> anyhow::Result<Vec<u8>> {
 fn write_diff_image(inputs: &[&Path], out_path: &Path, png: &[u8]) -> anyhow::Result<()> {
     crate::commands::output::reject_output_aliases(out_path, inputs)?;
     crate::commands::output::write_validated(
+        crate::commands::output::Emitted::Other,
         out_path,
         None,
         |staged| {

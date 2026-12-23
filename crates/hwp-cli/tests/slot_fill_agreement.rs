@@ -897,6 +897,51 @@ fn cross_format_part_failures_preserve_destination_and_clean_private_staging() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A package over the entry limit is refused before its bytes are copied (#904). The file size
+/// limit lets the process write less than the package holds, so a copy would end it.
+#[cfg(unix)]
+#[test]
+fn placeholder_fill_refuses_too_many_entries_before_it_copies_the_input() {
+    use std::io::Write as _;
+    let (dir, source) = template("entry-limit", "{{name}}\n");
+    let input = dir.join("many.hwpx");
+    let mut zin = zip::ZipArchive::new(std::fs::File::open(&source).unwrap()).unwrap();
+    let mut zout = zip::ZipWriter::new(std::fs::File::create(&input).unwrap());
+    for index in 0..zin.len() {
+        zout.raw_copy_file(zin.by_index(index).unwrap()).unwrap();
+    }
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zout.start_file("BinData/pad.bin", stored).unwrap();
+    zout.write_all(&vec![0u8; 8 * 1024 * 1024]).unwrap();
+    for index in 0..4_096 {
+        zout.start_file(format!("BinData/{index}.bin"), stored)
+            .unwrap();
+    }
+    zout.finish().unwrap();
+    let output = dir.join("out.hwpx");
+    let entries = || std::fs::read_dir(&dir).unwrap().count();
+    let before = entries();
+    // At most 2 MiB, whether the shell counts blocks of 512 or 1024 bytes.
+    let run = std::process::Command::new("sh")
+        .args(["-c", "ulimit -f 2048; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_ahwp"))
+        .arg("fill")
+        .arg(&input)
+        .args(["--set", "name=x", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.status.success() && stderr.contains("엔트리 수가 제한을 초과합니다"),
+        "refused for the entry limit, not for the copy ({}): {stderr}",
+        run.status
+    );
+    assert_eq!(entries(), before, "nothing is left behind");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A part fills into an official-profile `.hwp` template that has its own numbered list (#379
 /// review). The template's eight official NUMBERING records are followed by the part's own, and
 /// the re-read must still restore the official list levels, or the verification refuses.
