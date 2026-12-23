@@ -750,10 +750,12 @@ fn compile_visual(
             (VisualRepresentation::Native, native_reason.to_string())
         }
         VisualPolicy::RequiredNative => {
-            return Err(compile_error(
-                &path,
-                format!("native_unavailable: {native_reason}"),
-            ));
+            let mut message = format!("native_unavailable: {native_reason}");
+            if target == TargetFormat::Hwp && matches!(visual.content, VisualContent::Chart { .. })
+            {
+                message.push_str(". HWP에 차트를 그림으로 넣으려면 policy.hwp를 prefer_native 또는 force_visual_fallback으로 설정하세요.");
+            }
+            return Err(compile_error(&path, message));
         }
         VisualPolicy::PreferNative if native => {
             (VisualRepresentation::Native, native_reason.to_string())

@@ -229,6 +229,17 @@ fn omitted_or_required_native_policy_never_rasterizes() {
     for policy in [json!({}), json!({"hwp":"required_native"})] {
         spec["visuals"][0]["policy"] = policy;
         refused(&dir, &spec, "prior.hwp", "chart_control_unrepresentable");
+        for dry in [true, false] {
+            let output = compose(&dir, &spec, "prior.hwp", dry);
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success()
+                    && ["policy.hwp", "prefer_native", "force_visual_fallback"]
+                        .iter()
+                        .all(|term| message.contains(term)),
+                "{message}"
+            );
+        }
     }
 }
 
