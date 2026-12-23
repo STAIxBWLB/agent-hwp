@@ -4655,3 +4655,42 @@ fn region_admission_does_not_depend_on_source_format() {
         assert!(mid_page_switch_falls_back(&doc), "{source} bypassed B22");
     }
 }
+
+/// #881 G, H and J. A second multi-column region must start below
+/// whichever column ended lower, not below the last paragraph in the file.
+#[test]
+fn region_origin_uses_the_lowest_line_across_column_counts() {
+    for (from, to) in [(1, 3), (1, 4), (2, 3)] {
+        for right_taller in [false, true] {
+            let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+            let set_count = |ctrl: &mut Control, count| {
+                let Control::Generic(g) = ctrl else {
+                    unreachable!()
+                };
+                g.column_def.as_mut().unwrap().count = count;
+            };
+            let paras = &mut doc.sections[0].paragraphs;
+            let mut next = paras[3].controls[0].clone();
+            set_count(&mut next, to);
+            let expected = if from == 1 {
+                paras[3].controls[0] = next;
+                53.36
+            } else {
+                paras[6].header.break_type = 8;
+                paras[7].line_segs[0].v_pos = if right_taller { 4800 } else { 1600 };
+                paras[8].controls.push(next);
+                paras[8].line_segs[0].v_pos = 0;
+                53.36 + if right_taller { 58. } else { 42. } + 11.36
+            };
+            let f = frames(&doc);
+            let x = f.left + (f.width + 22.68) / f32::from(to) - 11.34;
+            let lines = vertical_lines_at(&layout(&doc), x);
+            assert!(
+                lines
+                    .iter()
+                    .any(|&(_, y, _)| (y - f.top - expected).abs() < 0.02),
+                "{from} to {to}, right taller={right_taller}, expected {expected} below body top, got {lines:?}"
+            );
+        }
+    }
+}
