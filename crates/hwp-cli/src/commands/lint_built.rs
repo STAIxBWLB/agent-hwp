@@ -337,9 +337,7 @@ fn reject_shared_identifying_roles(
     for roles in by_style.values() {
         for role in roles {
             if !IDENTIFYING_ROLES.contains(role)
-                && roles
-                    .iter()
-                    .any(|other| IDENTIFYING_ROLES.contains(other))
+                && roles.iter().any(|other| IDENTIFYING_ROLES.contains(other))
             {
                 let identifying = roles
                     .iter()

@@ -442,13 +442,12 @@ pub(crate) fn reject_report_over_published(
     Ok(())
 }
 
-/// The counterpart of [`reject_report_over_published`] for a command that writes its report before
-/// it publishes the output (`convert` and `merge`, so a strict refusal still leaves the ledger).
-/// When the output path reaches the report just written, removes that report and refuses, so the
-/// output name never holds JSON. [`reject_report_aliases`] has already refused an existing file
-/// both paths reach, so the removed file is this run's own.
+/// Check a report written before document publication (convert and merge) or
+/// without it (edit and redact dry runs and refusals). If the output name reaches
+/// the newly written report, remove it and return an error. Existing aliases
+/// were rejected by [`reject_report_aliases`], so only this run's file is removed.
 pub(crate) fn withdraw_report_on_output(
-    flag: &str,
+    (flag, output_name): (&str, &str),
     report_path: &Path,
     output: &Path,
 ) -> anyhow::Result<()> {
@@ -456,7 +455,7 @@ pub(crate) fn withdraw_report_on_output(
         fs::remove_file(report_path)
             .with_context(|| format!("보고서를 지우지 못했습니다: {}", report_path.display()))?;
         anyhow::bail!(
-            "{flag} 경로가 -o 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 남기지 않았습니다. {flag}에 다른 경로를 지정하세요",
+            "{flag} 경로가 {output_name} 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 남기지 않았습니다. {flag}에 다른 경로를 지정하세요",
             report_path.display()
         );
     }

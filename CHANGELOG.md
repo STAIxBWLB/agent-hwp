@@ -10,6 +10,26 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 ## [Unreleased]
 
+**Added**
+
+- Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
+  and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
+  explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
+  blocks before writing. A refused HWP chart visual names both policies that permit a picture.
+  Chart labels use positions supported by each chart group. Render reports flag labels
+  that do not fit, and sparse point colors retain the series defaults at other indexes.
+  Series labels follow their own visibility setting. Point overrides preserve the intended
+  visibility, placement and number format in Hangul. Zero slices keep requested labels.
+  Percent-stacked axes default to percentages in previews and HWP pictures. Compose reports
+  label position changes in table cells, headers and footers as well as body charts.
+  The v2 example keeps each chart above its caption.
+  HWPX axis titles and settings follow the chart even when axis definitions are reversed.
+  Undersized pictures suggest increasing the dimensions or removing the title or legend.
+  Font errors identify the missing family or unreadable file and explain how to supply it.
+  HWPX import keeps readable chart data and supported styles when other options are
+  unsupported. It ignores axes on pie and doughnut charts and omits overlong titles
+  and invalid series colors. Series with an unsupported grouping appear unstacked.
+
 **Fixed**
 
 - A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
@@ -18,6 +38,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   document `ahwp` wrote always reads back. The writer's check covers tables held in the model; a
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
+
+- `edit --verify` now accepts HWP output when a table with one unset dimension
+  reads back at the cell grid's width and height. The writer is unchanged (#916).
 
 - Built-document lint checks every paper role that shares a style among the body, body-first
   and reference roles instead of keeping only the last role per style id, and refuses a lint
@@ -69,6 +92,11 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `render` now also catch a different spelling of an output that does not exist yet. When only the
   volume makes two new names one file (NFC and NFD on macOS), the run fails without writing the
   report over the document.
+- Dry runs and refused edits remove a JSON report that the filesystem also exposes as
+  the requested document. Strict legacy conversion does the same for its loss report.
+  Markdown conversion protects extracted pictures in default and custom media directories
+  from being overwritten by the loss report (#945). MCP edit errors name the arguments
+  `report` and `output` when both paths reach the same file.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
