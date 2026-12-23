@@ -348,29 +348,133 @@ fn copy_input_snapshot(
 pub(crate) fn reject_output_aliases(destination: &Path, inputs: &[&Path]) -> anyhow::Result<()> {
     let snapshot = inspect_destination(destination)?;
     for input in inputs {
-        let same_file = if let DestinationSnapshot::Regular { identity, .. } = &snapshot {
-            match fs::metadata(input) {
-                Ok(metadata) if metadata.is_file() => {
-                    FileIdentity::from_metadata(&metadata, input)?.same_file(identity)
-                }
-                Ok(_) => false,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error).with_context(|| {
-                    format!("immutable 입력의 파일 identity를 확인할 수 없습니다: {}. 입력 경로와 읽기 권한을 확인하세요", input.display())
-                }),
-            }
-        } else {
-            false
-        };
-        if *input == destination || same_file {
-            anyhow::bail!(
-                "출력이 immutable 입력과 같은 파일이어서 게시할 수 없습니다: {}. 다른 출력 경로를 지정하세요",
-                destination.display()
-            );
-        }
-        reject_unsafe_alias(Some(input), destination, &snapshot)?;
+        reject_output_alias(destination, &snapshot, input)?;
     }
     Ok(())
+}
+
+/// One input of [`reject_output_aliases`], against a destination inspected once.
+fn reject_output_alias(
+    destination: &Path,
+    snapshot: &DestinationSnapshot,
+    input: &Path,
+) -> anyhow::Result<()> {
+    let same_file = if let DestinationSnapshot::Regular { identity, .. } = snapshot {
+        match fs::metadata(input) {
+            Ok(metadata) if metadata.is_file() => {
+                FileIdentity::from_metadata(&metadata, input)?.same_file(identity)
+            }
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error).with_context(|| {
+                format!("immutable 입력의 파일 identity를 확인할 수 없습니다: {}. 입력 경로와 읽기 권한을 확인하세요", input.display())
+            }),
+        }
+    } else {
+        false
+    };
+    if input == destination || same_file {
+        anyhow::bail!(
+            "출력이 immutable 입력과 같은 파일이어서 게시할 수 없습니다: {}. 다른 출력 경로를 지정하세요",
+            destination.display()
+        );
+    }
+    reject_unsafe_alias(Some(input), destination, snapshot)?;
+    Ok(())
+}
+
+/// Refuses a report path that names the same file as another path of the same run, before anything
+/// is written (#900). A report is a second artifact: published over the input or the output, it
+/// replaces a document with JSON.
+///
+/// `flag` is the argument that gave the report path; `others` pairs each argument it may not share
+/// a file with (`-o`, `--ops`) with that argument's path, so the message names both. Paths are
+/// compared after resolving dot segments, symlinks and case, including a destination that does not
+/// exist yet, and then by file identity. Two names that only the volume folds (Unicode
+/// normalization on APFS) are not one file until one of them exists, so a command that publishes
+/// the document and the report separately also calls [`reject_report_over_published`] or
+/// [`withdraw_report_on_output`].
+pub(crate) fn reject_report_aliases(
+    flag: &str,
+    report_path: &Path,
+    others: &[(&str, &Path)],
+) -> anyhow::Result<()> {
+    let report_key = crate::commands::convert::normalize_for_alias_compare(report_path);
+    for (name, other) in others {
+        if report_key == crate::commands::convert::normalize_for_alias_compare(other) {
+            anyhow::bail!(
+                "{flag} 경로가 {name} 경로와 같은 파일입니다: {}. 아무 파일도 쓰지 않았습니다. {flag}에 다른 경로를 지정하세요",
+                report_path.display()
+            );
+        }
+    }
+    let refused = |names: &str| {
+        format!("{flag} 경로를 {names} 경로와 함께 쓸 수 없습니다. {flag}에 다른 경로를 지정하세요")
+    };
+    // Inspecting hashes an existing report, so it is done once for all the other paths.
+    let snapshot = inspect_destination(report_path).with_context(|| {
+        let mut names: Vec<&str> = others.iter().map(|(name, _)| *name).collect();
+        names.dedup();
+        refused(&names.join(", "))
+    })?;
+    for (name, other) in others {
+        reject_output_alias(report_path, &snapshot, other).with_context(|| refused(name))?;
+    }
+    Ok(())
+}
+
+/// Refuses to write a report over a file this run has just published (#900). Called after the
+/// publication and before the report is written: only then can the file's own identity show that
+/// the volume folds the two names into one. The published files stay as they are.
+pub(crate) fn reject_report_over_published(
+    flag: &str,
+    report_path: &Path,
+    published: &[(&str, &Path)],
+) -> anyhow::Result<()> {
+    for (name, path) in published {
+        if reach_same_file(report_path, path)? {
+            anyhow::bail!(
+                "{flag} 경로가 {name} 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 게시한 {name} 파일은 그대로 두고 보고서는 쓰지 않았습니다. {flag}에 다른 경로를 지정하세요",
+                report_path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The counterpart of [`reject_report_over_published`] for a command that writes its report before
+/// it publishes the output (`convert` and `merge`, so a strict refusal still leaves the ledger).
+/// When the output path reaches the report just written, removes that report and refuses, so the
+/// output name never holds JSON. [`reject_report_aliases`] has already refused an existing file
+/// both paths reach, so the removed file is this run's own.
+pub(crate) fn withdraw_report_on_output(
+    flag: &str,
+    report_path: &Path,
+    output: &Path,
+) -> anyhow::Result<()> {
+    if reach_same_file(report_path, output)? {
+        fs::remove_file(report_path)
+            .with_context(|| format!("보고서를 지우지 못했습니다: {}", report_path.display()))?;
+        anyhow::bail!(
+            "{flag} 경로가 -o 경로와 같은 파일입니다 (파일시스템이 같은 이름으로 취급): {}. 아무 파일도 남기지 않았습니다. {flag}에 다른 경로를 지정하세요",
+            report_path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Whether both paths reach one existing file.
+fn reach_same_file(left: &Path, right: &Path) -> anyhow::Result<bool> {
+    let identity = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(metadata) => FileIdentity::from_metadata(&metadata, path).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error)
+            .with_context(|| format!("출력 경로를 확인할 수 없습니다: {}", path.display())),
+    };
+    Ok(match (identity(left)?, identity(right)?) {
+        (Some(left), Some(right)) => left.same_file(&right),
+        _ => false,
+    })
 }
 
 /// Prepares and verifies multiple files, then replaces them as one recoverable publication unit.

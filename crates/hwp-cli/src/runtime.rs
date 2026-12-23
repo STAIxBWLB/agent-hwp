@@ -596,6 +596,7 @@ fn dispatch(cli: Cli, policy: &OutputPolicy) -> anyhow::Result<()> {
             policy,
         ),
         Cmd::Edit(args) => {
+            commands::edit::reject_report_alias(&args)?;
             if args.ops.is_some() {
                 // #531: an ops file refused while loading still leaves the requested report.
                 let refused = (
