@@ -231,12 +231,21 @@ fn read_refuses_65536_cells_in_one_row_with_typed_error() {
         Err(err) => err,
     };
     match err {
-        hwpx::HwpxError::TableRowCellCountOverflow { row, count, .. } => {
+        hwpx::HwpxError::TableRowCellCountOverflow {
+            row,
+            count,
+            location,
+        } => {
             assert_eq!(row, 0, "error must name the overflowing row");
             assert_eq!(count, 65_536, "error must name the offending count");
+            assert_eq!(
+                location, " (Contents/section0.xml)",
+                "error must name the section entry holding the table"
+            );
         }
         other => panic!("expected TableRowCellCountOverflow, got: {other}"),
     }
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -359,6 +368,32 @@ fn rewrite_staged_refuses_65536_cells_before_any_output() {
         other => panic!("expected TableRowCellCountOverflow, got: {other}"),
     }
     assert!(!out.exists(), "refused rewrite must not publish any output");
+    let before = std::fs::read(&src).expect("source package must still be readable");
+    let err = hwpx::patch::rewrite_document_staged(
+        &src,
+        &out,
+        &doc,
+        &dirty,
+        &hwpx::PackageLimits::default(),
+    )
+    .expect_err("a second refused rewrite must refuse again");
+    assert!(
+        matches!(
+            err,
+            hwpx::HwpxError::TableRowCellCountOverflow {
+                row: 0,
+                count: 65_536,
+                ..
+            }
+        ),
+        "expected the typed overflow error on the retry, got: {err}"
+    );
+    assert_eq!(
+        std::fs::read(&src).expect("source must be unchanged"),
+        before,
+        "refused rewrite must leave the input package byte-identical"
+    );
+    assert!(!out.exists(), "refused retry must not publish any output");
 }
 
 /// Cells with row >= table.rows are outside the declared grid: the reader does

@@ -100,7 +100,7 @@ fn read_document_impl(
                 hwpx_section_xmlns.push(decl);
             }
         }
-        let (section, sec_warnings) = section::parse_section(&xml)?;
+        let (section, sec_warnings) = section::parse_section_named(&xml, &entry)?;
         warnings.extend(sec_warnings.into_iter().map(|w| format!("[{entry}] {w}")));
         sections.push(section);
     }

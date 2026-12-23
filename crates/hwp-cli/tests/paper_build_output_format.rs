@@ -630,3 +630,21 @@ fn build_minimal_with(
         .output()
         .unwrap()
 }
+
+#[test]
+fn citation_line_counts_front_matter_line_endings() {
+    let inputs = inputs("citation-front-lines", false);
+    let output = temp_path::TempPath::new("citation-front-lines", "out.hwpx");
+    for (outer, inner) in [("\n", "\n"), ("\r\n", "\r\n"), ("\n", "\r"), ("\r", "\r")] {
+        let text = format!("---{outer}title: Example{inner}authors: []{outer}---{outer}[@missing]");
+        std::fs::write(&inputs.manuscript, &text).unwrap();
+        let run = build(&inputs, &output, Some("en"));
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success());
+        assert!(
+            error.contains("key `missing` is undefined at source line 5."),
+            "{text:?}: {error}"
+        );
+        assert!(!output.exists());
+    }
+}

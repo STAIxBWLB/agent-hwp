@@ -145,6 +145,12 @@ fn check_element_depth(xml: &str) -> Result<()> {
 }
 
 pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
+    parse_section_named(xml, "")
+}
+
+/// As [`parse_section`], naming the owning entry (e.g. `Contents/section0.xml`) so
+/// an error raised while parsing a table can name its file.
+pub fn parse_section_named(xml: &str, entry: &str) -> Result<(Section, Vec<String>)> {
     check_element_depth(xml)?;
     let mut reader = XmlReader::from_str(xml);
     let mut section = Section::default();
@@ -155,7 +161,7 @@ pub fn parse_section(xml: &str) -> Result<(Section, Vec<String>)> {
             Event::Start(e) if e.local_name().as_ref().as_bytes() == b"p" => {
                 section
                     .paragraphs
-                    .push(parse_paragraph(&mut reader, &e, &mut warnings)?);
+                    .push(parse_paragraph(&mut reader, &e, &mut warnings, entry)?);
             }
             Event::Eof => break,
             _ => {}
@@ -190,6 +196,7 @@ fn parse_paragraph(
     reader: &mut XmlReader<'_>,
     start: &BytesStart<'_>,
     warnings: &mut Vec<String>,
+    entry: &str,
 ) -> Result<Paragraph> {
     let mut para = Paragraph {
         para_shape: ParaShapeId(attr_u16(start, "paraPrIDRef").unwrap_or(0)),
@@ -275,7 +282,7 @@ fn parse_paragraph(
                         }
                     }
                     b"tbl" => {
-                        let mut table = parse_table(reader, e, warnings)?;
+                        let mut table = parse_table(reader, e, warnings, entry)?;
                         table.instance_id = object_id_attr(e);
                         push_ext_ctrl(&mut para, &mut wchar_pos, 11, *b"tbl ");
                         para.controls.push(Control::Table(table));
@@ -1252,6 +1259,7 @@ fn parse_table(
     reader: &mut XmlReader<'_>,
     start: &BytesStart<'_>,
     warnings: &mut Vec<String>,
+    entry: &str,
 ) -> Result<Table> {
     // Table attr: bits0-1=page breaking (NONE=0/TABLE=1/CELL=2), bit2=repeat heading rows, bit3=disable
     // automatic width adjustment. Verified against genuine files. Leaving zero (a former bug) disables
@@ -1365,7 +1373,11 @@ fn parse_table(
                 .ok_or(crate::error::HwpxError::TableRowCellCountOverflow {
                     row: cell.row,
                     count: u64::from(*c) + 1,
-                    location: String::new(),
+                    location: if entry.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({entry})")
+                    },
                 })?;
         }
     }
@@ -1414,7 +1426,7 @@ fn parse_caption(
                 },
                 b"p" => caption
                     .paragraphs
-                    .push(parse_paragraph(reader, &e, warnings)?),
+                    .push(parse_paragraph(reader, &e, warnings, "")?),
                 _ => {}
             },
             Event::End(e) if e.local_name().as_ref().as_bytes() == b"caption" => break,
@@ -1501,7 +1513,8 @@ fn parse_cell(
                     cell.list_attr |= va << 5;
                 }
                 b"p" => {
-                    cell.paragraphs.push(parse_paragraph(reader, &e, warnings)?);
+                    cell.paragraphs
+                        .push(parse_paragraph(reader, &e, warnings, "")?);
                 }
                 _ => {}
             },
@@ -1731,7 +1744,7 @@ fn read_sub_list(reader: &mut XmlReader<'_>, warnings: &mut Vec<String>) -> Resu
         match next_event(reader)? {
             Event::Start(inner) if inner.local_name().as_ref().as_bytes() == b"p" => {
                 list.paragraphs
-                    .push(parse_paragraph(reader, &inner, warnings)?);
+                    .push(parse_paragraph(reader, &inner, warnings, "")?);
             }
             Event::End(inner) if inner.local_name().as_ref().as_bytes() == b"subList" => break,
             Event::Eof => break,
@@ -2034,7 +2047,7 @@ fn collect_shape(
                                 if inner.local_name().as_ref().as_bytes() == b"p" =>
                             {
                                 list.paragraphs
-                                    .push(parse_paragraph(reader, &inner, warnings)?);
+                                    .push(parse_paragraph(reader, &inner, warnings, "")?);
                             }
                             Event::End(inner)
                                 if inner.local_name().as_ref().as_bytes() == b"subList" =>

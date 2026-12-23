@@ -16,6 +16,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
   count, and the writer refuses the same table from IR before any output is written, so a
   document `ahwp` wrote always reads back (#901).
+
+- Citation scanning follows Markdown emphasis and strikethrough boundaries, so
+  unsupported groups report the key and line before any partial expansion.
+  Paper build counts LF, CRLF and standalone CR in YAML front matter (#820).
+
+- Citation prefixes and suffixes keep their spaces across Markdown hard breaks and
+  blockquote markers. Author-year citations now show `n.d.` before any disambiguating
+  suffix or locator, even when the author is suppressed. Strikethrough inside a citation
+  group spanning its key reports the key and source line. Strikethrough around the
+  complete group still works (#853).
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column
@@ -35,6 +45,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   overflowing its row and the text after it starts below the picture. The rule covers a lone
   treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
   paragraphs and other shapes keep their previous line caches.
+- `ahwp validate` no longer recommends the HWPX round trip without a warning for a captioned
+  equation or drawing object that lacks a flag Hancom requires (#842). That route can lose the
+  object, the caption or both, or move the caption into the body. The error now advises a rebuild
+  and says so. The advice for tables and pictures is unchanged.
 - DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
   Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
   (#922). The schema and its bounds are unchanged.
