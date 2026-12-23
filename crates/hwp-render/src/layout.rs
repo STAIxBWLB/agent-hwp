@@ -6089,17 +6089,21 @@ fn layout_para_objects<'s>(
                         s2
                     })
                     .collect();
-                // A child is painted with its own text, so a later child covers both.
+                // A child is painted with its own text, so a later child covers both. Text that no
+                // child is known to own says nothing about that order: a group that holds some
+                // gets all its shapes first and then all its text.
+                let owners = g.text_owners();
                 let mut unpainted = &adjusted[..];
+                if owners.iter().any(Option::is_none) {
+                    crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
+                    unpainted = &[];
+                }
                 let (bx, by) = (origin.0 as f32 / 100.0, origin.1 as f32 / 100.0);
                 let mut flow_end = by + bh;
                 // Lay out container text (single column in v1). With text_boxes, each list uses
                 // its owning child-shape box; otherwise lay it out flat in the container box.
                 if !g.paragraph_lists.is_empty() {
-                    let owners = g.text_owners();
                     if cb.text_boxes.is_empty() && owners.iter().all(Option::is_none) {
-                        crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
-                        unpainted = &[];
                         let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
                         let mut box_list_state = crate::list::ListState::default();
                         let inner = layout_box_para_iter(
@@ -6129,9 +6133,9 @@ fn layout_para_objects<'s>(
                         // text box above.
                         let mut first = 0;
                         for (i, list) in g.paragraph_lists.iter().enumerate() {
-                            // Up to the owner, or every child when no child is known to own it.
+                            // Up to and with the owner.
                             let painted = adjusted.len() - unpainted.len();
-                            let through = owners[i].map_or(adjusted.len(), |child| child + 1);
+                            let through = owners[i].map_or(painted, |child| child + 1);
                             let (now, later) = unpainted
                                 .split_at(through.saturating_sub(painted).min(unpainted.len()));
                             crate::shape_draw::draw_ir_shapes(now, page, warnings);

@@ -27,8 +27,16 @@ const MAX_BORDER_MM: f32 = 10.0;
 const DEFAULT_PADDING_MM: f32 = 1.0;
 /// A text margin is stored in 16 bits: 65535 HWPUNIT.
 const MAX_PADDING_MM: f32 = 231.19;
-/// The least room, in millimetres, that padding must leave for text in either direction.
-const MIN_TEXT_ROOM_MM: f32 = 1.0;
+/// The least height, in millimetres, that padding must leave for text.
+const MIN_TEXT_HEIGHT_MM: f32 = 1.0;
+/// The width, in HWPUNIT, that padding must leave more than: at less than 8 pt the renderer lays
+/// text out without the side margins.
+const MIN_TEXT_WIDTH: i32 = 800;
+/// Layout time grows with the lines times the characters, and a break makes a line of nothing.
+const MAX_LINE_BREAKS: usize = 1000;
+/// In percent. Lines closer than their own height overlap, and then the last line of a label need
+/// not be the lowest.
+const MIN_LINE_SPACING: i32 = 100;
 /// Decimal millimetres do not add up exactly in `f32`.
 const EPSILON_MM: f32 = 0.001;
 /// The model's "no fill" colour.
@@ -189,6 +197,7 @@ pub(super) fn validate(
             }],
         },
         text_chars: 0,
+        line_breaks: 0,
         issues,
     };
     match &visual.content {
@@ -200,11 +209,13 @@ pub(super) fn validate(
         }
         _ => {}
     }
-    if check.text_chars > MAX_VISUAL_TEXT {
+    if check.text_chars > MAX_VISUAL_TEXT || check.line_breaks > MAX_LINE_BREAKS {
         check.refuse(
             "limit_exceeded",
             path,
-            format!("shape text must contain at most {MAX_VISUAL_TEXT} characters and line breaks"),
+            format!(
+                "shape text must contain at most {MAX_VISUAL_TEXT} characters and {MAX_LINE_BREAKS} line breaks"
+            ),
         );
     }
 }
@@ -213,6 +224,7 @@ struct Check<'a> {
     /// The document's styles, and the blocks of the label being checked.
     label: DocumentSpec,
     text_chars: usize,
+    line_breaks: usize,
     issues: &'a mut Vec<SpecIssue>,
 }
 
@@ -419,13 +431,15 @@ impl Check<'_> {
 
     fn text(&mut self, text: &ShapeText, width: f32, height: f32, path: &str) {
         let padding = text.padding();
-        let room = width.min(height) - 2.0 * padding;
-        if !((0.0..=MAX_PADDING_MM).contains(&padding) && room >= MIN_TEXT_ROOM_MM) {
+        if !((0.0..=MAX_PADDING_MM).contains(&padding)
+            && height - 2.0 * padding >= MIN_TEXT_HEIGHT_MM
+            && hwp(width).saturating_sub(2 * hwp(padding)) > MIN_TEXT_WIDTH)
+        {
             self.refuse(
                 "invalid_padding",
                 format!("{path}.padding_mm"),
                 format!(
-                    "padding is 0 to {MAX_PADDING_MM} mm and must leave at least {MIN_TEXT_ROOM_MM} mm for text"
+                    "padding is 0 to {MAX_PADDING_MM} mm and must leave at least 2.83 mm (8 pt) of width and {MIN_TEXT_HEIGHT_MM} mm of height for text"
                 ),
             );
         }
@@ -464,8 +478,7 @@ impl Check<'_> {
                             );
                         }
                     }
-                    // A break costs a line of layout.
-                    RunSpec::LineBreak => self.text_chars += 1,
+                    RunSpec::LineBreak => self.line_breaks += 1,
                     _ => {
                         supported = false;
                         self.refuse(
@@ -475,6 +488,19 @@ impl Check<'_> {
                         );
                     }
                 }
+            }
+            // The renderer leaves out the empty line after a last break.
+            let last = runs
+                .iter()
+                .rposition(|run| !matches!(run, RunSpec::Text { text, .. } if text.is_empty()));
+            if let Some(last) = last
+                && matches!(runs[last], RunSpec::LineBreak)
+            {
+                self.refuse(
+                    "trailing_line_break",
+                    format!("{path}.runs[{last}]"),
+                    "a paragraph of shape text cannot end in a line break; use an empty paragraph",
+                );
             }
         }
         if !supported {
@@ -651,9 +677,24 @@ impl TextCompiler<'_> {
         );
         let compiled = compile_blocks(&mut compiler, &styles, text, path);
         *self.document = compiler.into_document();
+        let paragraphs = compiled?;
+        let shapes = &self.document.header.para_shapes;
+        for (index, paragraph) in paragraphs.iter().enumerate() {
+            // Compose styles state their line spacing in percent.
+            let shape = shapes.get(usize::from(paragraph.para_shape.0));
+            if shape.is_some_and(|s| s.line_spacing_type == 0 && s.line_spacing < MIN_LINE_SPACING)
+            {
+                return Err(compile_error(
+                    format!("{path}.blocks[{index}]"),
+                    format!(
+                        "shape text needs a style with line_height_percent of at least {MIN_LINE_SPACING}"
+                    ),
+                ));
+            }
+        }
         Ok(ParagraphList {
             header_data: Vec::new(),
-            paragraphs: compiled?,
+            paragraphs,
         })
     }
 }

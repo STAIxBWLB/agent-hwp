@@ -38,14 +38,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   text. HWP output gets one picture for each shape or group, or a refusal under
   `required_native`. The picture keeps the shape at its stated size and adds what borders and
   arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
-  heights and paragraph spacing Hangul saves for a text box (#879).
+  heights and paragraph spacing Hangul saves for a text box. Labels with under 8 pt of text width,
+  a line height under 100 percent, a line break at the end of a paragraph or over 1000 line breaks
+  in one visual are refused (#879).
 
 **Fixed**
 
 - Rendered shapes match Hangul more closely: HWPX shape text follows the stated vertical alignment,
   text boxes apply their top and bottom margins, rounded corners have the full radius, linear
   gradients run in Hangul's direction, and PNG output no longer paints a gradient as one color. A
-  grouped shape that covers an earlier one also covers its text. Line caches of grouped shapes use
+  grouped shape that covers an earlier one also covers its text when every text in the group has a
+  known shape. Line caches of grouped shapes use
   the width of each child. Text after a manual line break in a shape, text box, caption, header,
   footer or note keeps its saved position instead of moving down one more line (#879).
 - `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output

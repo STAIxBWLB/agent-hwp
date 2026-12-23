@@ -96,8 +96,10 @@ or 90.
 
 `text.blocks` holds v1 paragraphs that use the document's styles. Lists, tables, fields, images and
 hyperlinks inside a shape are refused, as is a character XML cannot hold. The text of one visual is at
-most 32768 characters, each line break counting as one. `vertical_align` defaults to `center` and `padding_mm` to 1 (at
-most 231.19). The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
+most 32768 characters and 1000 line breaks. `vertical_align` defaults to `center` and `padding_mm` to 1
+(at most 231.19). Padding must leave at least 2.83 mm (8 pt) of width and 1 mm of height for the text. A
+paragraph cannot end in a line break (use an empty paragraph), and its style needs a
+`line_height_percent` of at least 100, because closer lines overlap. The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
 reports `shape_text_fit` with the path of the shape or child whose text needs more height or
 width than the box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
 The check and the `.hwp` picture follow the lines Hangul saves for a text box: a line is as tall as the
