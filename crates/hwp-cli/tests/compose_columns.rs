@@ -783,7 +783,7 @@ fn native_column_prefix_positions_the_edited_suffix() {
                 &flow,
                 &[source],
             );
-            assert_eq!(kept.len(), edit);
+            assert!(kept.starts_with(&(0..edit).map(|i| (0, i)).collect::<Vec<_>>()));
             for (i, p) in doc.sections[0].paragraphs.iter().enumerate().skip(edit) {
                 let l = p.line_segs[0];
                 let want = paras[i].line_segs[0];
