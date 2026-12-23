@@ -187,7 +187,7 @@ M1 시점에 표(`tbl `)와 구역정의(`secd`)만 의미 파싱하고 나머�
 | 필드 | 타입 | 의미 |
 |---|---|---|
 | `common_data` | Vec<u8> | CTRL_HEADER 개체 공통 속성 원본(hwp5 출신은 채워짐) |
-| `placement` | Option<GsoPlacement> | hwpx 출신 배치 정보(hwp5 출신은 None) |
+| `placement` | Option<GsoPlacement> | 배치 정보: hwpx 출신은 start 태그에서, hwp5 출신은 common_data가 24바이트 이상일 때 common_data에서 도출하고, 그 외에는 None |
 | `attr` | u32 | 표 속성 |
 | `rows, cols` | u16 | 행·열 수 |
 | `cell_spacing` | u16 | 셀 간격 |

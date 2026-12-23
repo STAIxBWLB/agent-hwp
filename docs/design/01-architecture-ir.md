@@ -229,7 +229,7 @@ extras: Vec<OpaqueRecord> }`.
 | Field | Type | Meaning |
 |---|---|---|
 | `common_data` | Vec<u8> | the original CTRL_HEADER object common properties (populated for hwp5-origin) |
-| `placement` | Option<GsoPlacement> | placement information for hwpx-origin (None for hwp5-origin) |
+| `placement` | Option<GsoPlacement> | placement information: from the start tag for hwpx-origin, derived from `common_data` for hwp5-origin when it is at least 24 bytes, otherwise None |
 | `attr` | u32 | table attributes |
 | `rows, cols` | u16 | row and column counts |
 | `cell_spacing` | u16 | cell spacing |

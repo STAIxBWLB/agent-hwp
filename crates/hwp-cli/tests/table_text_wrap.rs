@@ -725,6 +725,96 @@ fn square_table_hwp_json_round_trip_keeps_square() {
     );
 }
 
+/// Legacy JSON IR exported by 2.8.0 omitted `text_wrap` from an equation placement written
+/// for a TOP_AND_BOTTOM equation, so `ahwp new --from` to .hwp must still write wrap code 1
+/// (#802).
+#[test]
+fn legacy_json_equation_without_text_wrap_writes_top_and_bottom() {
+    let input = tmp("legacy-equation.hwpx");
+    write_equation_hwpx(&input, Some("TOP_AND_BOTTOM"));
+    let json_path = tmp("legacy-equation.json");
+    convert(&input, &json_path);
+    let mut ir: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_path).unwrap()).unwrap();
+    let mut stripped = false;
+    for paragraph in ir["sections"][0]["paragraphs"].as_array_mut().unwrap() {
+        for control in paragraph["controls"].as_array_mut().unwrap() {
+            if let Some(equation) = control
+                .get_mut("Generic")
+                .and_then(|g| g.get_mut("equation"))
+                .and_then(|e| e.get_mut("placement"))
+                .and_then(|p| p.as_object_mut())
+            {
+                stripped |= equation.remove("text_wrap").is_some();
+            }
+        }
+    }
+    assert!(
+        stripped,
+        "TOP_AND_BOTTOM equation JSON must carry text_wrap"
+    );
+    std::fs::write(&json_path, ir.to_string()).unwrap();
+    let output = tmp("legacy-equation-out.hwp");
+    run_ok(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json_path.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert_eq!(
+        (first_attr_of(&output, "equation") >> 21) & 0x7,
+        1,
+        "legacy JSON without text_wrap must write the equation as TOP_AND_BOTTOM"
+    );
+}
+
+/// A raw `Hwp5Code` above 7 in a table placement is not a code any reader produces, so
+/// writing it to .hwp must report `text_wrap_unrepresentable` instead of masking it into a
+/// different code (#802). Code 7 stays representable.
+#[test]
+fn raw_hwp5_code_above_7_table_to_hwp_reports_text_wrap_unrepresentable() {
+    for (code, reported) in [(7u8, false), (8, true)] {
+        let mut doc = hwp_convert::from_markdown("| A |\n| --- |\n| 1 |\n");
+        for paragraph in &mut doc.sections[0].paragraphs {
+            for control in &mut paragraph.controls {
+                if let hwp_model::Control::Table(table) = control {
+                    table.placement = Some(hwp_model::GsoPlacement {
+                        text_wrap: hwp_model::TextWrap::Hwp5Code(code),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let output = tmp(&format!("raw-code-{code}.hwp"));
+        let report =
+            hwp5::write_document_with_report(&doc, &output, &hwp5::WriteOptions::default())
+                .unwrap();
+        let unrepresentable = report
+            .preservation
+            .events
+            .iter()
+            .filter(|e| e.code == hwp_model::PreservationCode::TextWrapUnrepresentable)
+            .map(|e| e.count)
+            .sum::<usize>();
+        assert_eq!(
+            unrepresentable,
+            usize::from(reported),
+            "Hwp5Code({code}) to .hwp must {}report text_wrap_unrepresentable",
+            if reported { "" } else { "not " }
+        );
+        if reported {
+            assert_eq!(
+                hwp_wrap_code(&output),
+                0,
+                "Hwp5Code(8) must not mask into a named code"
+            );
+        } else {
+            assert_eq!(hwp_wrap_code(&output), 7, "Hwp5Code(7) keeps its code");
+        }
+    }
+}
+
 #[test]
 fn table_default_wrap_keeps_top_and_bottom() {
     let input = tmp("default.hwpx");
