@@ -399,6 +399,42 @@ pub(crate) fn covered_row_locations(doc: &hwp_model::Document) -> Vec<CoveredRow
 mod tests {
     use super::*;
 
+    /// #904: two tables in one paragraph are told apart by their place among its objects.
+    #[test]
+    fn sibling_covered_row_tables_get_different_locations() {
+        let mut doc = hwp_convert::from_markdown("Body.\n\n| A |\n|---|\n| b |\n");
+        let controls = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .map(|para| &mut para.controls)
+            .find(|controls| {
+                controls
+                    .iter()
+                    .any(|control| matches!(control, hwp_model::Control::Table(_)))
+            })
+            .expect("a table");
+        let mut table = controls.last().unwrap().clone();
+        if let hwp_model::Control::Table(table) = &mut table {
+            table.rows += 1;
+        }
+        let first = controls.len() - 1;
+        controls[first] = table.clone();
+        controls.push(table);
+        let tables = covered_row_locations(&doc);
+        assert_eq!(tables.len(), 2);
+        for (ordinal, table) in (first..).zip(&tables) {
+            let (korean, english) = (table.korean(), table.english());
+            assert!(
+                korean.contains(&format!(" > 개체 {ordinal} 표: ")),
+                "{korean}"
+            );
+            assert!(
+                english.contains(&format!(" > object {ordinal} table: ")),
+                "{english}"
+            );
+        }
+    }
+
     /// Writes `doc` as raw HWP5 records with paragraph 0's trailing char 13 removed, bypassing
     /// the writer's own repair, so the file carries the #660 b2-marker defect.
     fn write_unterminated_fixture(path: &Path) {

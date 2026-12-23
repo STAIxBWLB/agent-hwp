@@ -867,3 +867,69 @@ fn print_human(report: &Value) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #904: the document that is scrubbed is the one that is checked. The only covered-row table
+    /// sits in a mapped author paragraph, so scrub would delete it and publish a clean copy.
+    #[test]
+    fn scrub_refuses_a_covered_row_table_in_a_paragraph_it_would_delete() {
+        let dir = std::env::temp_dir().join(format!("ahwp-scrub-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut doc = hwp_convert::from_markdown("Body.\n\n| A | B |\n|---|---|\n| c | d |\n");
+        let table = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|para| para.controls.iter_mut())
+            .find_map(|control| match control {
+                Control::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("a table");
+        table.rows = 3;
+        for cell in &mut table.cells {
+            if cell.row == 0 {
+                cell.row_span = 2;
+            } else {
+                cell.row = 2;
+            }
+        }
+        let input = dir.join("input.hwpx");
+        hwpx::write_document(&doc, &input).unwrap();
+
+        let mut map = hwp_cli::paper_map::inspect(&doc, String::new());
+        let host = doc.sections[0]
+            .paragraphs
+            .iter()
+            .find(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            .expect("the table's paragraph");
+        let id = usize::from(host.style.0);
+        map.roles = std::collections::BTreeMap::from([(
+            PaperRole::Author,
+            hwp_cli::paper_map::RoleProposal {
+                style: hwp_cli::paper_map::PaperStyle {
+                    id,
+                    name: doc.header.styles[id].name.clone(),
+                    english_name: doc.header.styles[id].english_name.clone(),
+                    kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                    body_paragraphs: 1,
+                },
+                confidence: hwp_cli::paper_map::Confidence::High,
+                evidence: hwp_cli::paper_map::NameEvidence::Reviewed,
+            },
+        )]);
+        let result = scrub(
+            &input,
+            &dir.join("candidate.hwpx"),
+            &dir,
+            FileFormat::Hwpx,
+            Some(&map),
+            &["Hong Gildong".to_owned()],
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = result.expect_err("the loaded document holds a covered row");
+        assert!(format!("{error:#}").contains("입력의 표에"), "{error:#}");
+    }
+}

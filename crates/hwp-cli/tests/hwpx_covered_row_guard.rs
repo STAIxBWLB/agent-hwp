@@ -695,6 +695,51 @@ fn mcp_repair_of_a_plain_input_works() {
     mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
 }
 
+/// The refusal names the table, and `allow_partial` does not get past it.
+#[test]
+fn mcp_fill_with_allow_partial_refuses_a_covered_row_input() {
+    let dir = scratch("mcp-fill");
+    let input = old_gap_with(&dir, false, "{{name}}");
+    let output = dir.join("out.hwpx");
+    for forms in [false, true] {
+        std::fs::write(&output, b"existing destination").unwrap();
+        let refusal = mcp_refused(
+            &dir,
+            "hwp_fill",
+            json!({"input": input, "output": output, "forms": forms, "allow_partial": true,
+                "values": {"name": "Kim", "missing": "x"}}),
+        );
+        assert!(refusal.contains("구역 0 문단 1"), "the table: {refusal}");
+        assert_describes(&refusal, MCP_CONVERT);
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing destination");
+    }
+}
+
+/// The second input is damaged: the refusal names that input, and neither the output nor the
+/// preservation ledger changes.
+#[test]
+fn mcp_merge_refuses_a_covered_row_second_input() {
+    let dir = scratch("mcp-merge");
+    let damaged = old_gap(&dir, false);
+    let sound = new_from(&dir, "Sound.\n", "sound.hwpx");
+    let output = dir.join("out.hwpx");
+    let ledger = dir.join("loss.json");
+    std::fs::write(&output, b"existing destination").unwrap();
+    std::fs::write(&ledger, b"existing ledger").unwrap();
+    let refusal = mcp_refused(
+        &dir,
+        "hwp_merge",
+        json!({"inputs": [sound, damaged], "output": output, "loss_report": ledger}),
+    );
+    assert!(
+        refusal.contains("입력 2: 구역 0 문단 1"),
+        "the damaged input and its table: {refusal}"
+    );
+    assert_describes(&refusal, MCP_CONVERT);
+    assert_eq!(std::fs::read(&output).unwrap(), b"existing destination");
+    assert_eq!(std::fs::read(&ledger).unwrap(), b"existing ledger");
+}
+
 #[test]
 fn mcp_repair_of_a_json_ir_input_works() {
     let dir = scratch("mcp-json");
