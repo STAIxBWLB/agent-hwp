@@ -97,6 +97,11 @@ ahwp lint manuscript.md --venue examples/venue-profiles/profile-b.json \
 Markdown에서 필수 `references` 블록 규칙은 `References` 또는 `참고문헌` 제목 아래 텍스트만 보며
 `paper build --bib`에 지정한 참고문헌은 받지 않습니다.
 
+원고의 참고문헌 수는 수식 변환을 켠 빌드를 기준으로 셉니다. 수식만 있는 문단은 항목에서
+제외합니다. 수식 변환에 실패하면 달러 기호를 일반 텍스트로 처리해 다시 검사합니다.
+`--math` 없이 빌드하면 수식이 일반 텍스트 항목으로 집계될 수 있으므로 빌드한 사본에서
+실제 항목 수를 확인합니다.
+
 빌드한 사본도 빌드에 쓴 맵과 함께 린트합니다. 빌드한 `.hwp`/`.hwpx`에서는 쪽수 제한(조판 추정값, 경고),
 캡션 위치, `paper build`가 쓴 참고문헌 목록(`--bib` 목록 포함)도 검사합니다. `paper/reference-format`은
 두 입력 모두에서 DOI, 한국어 항목의 영문 표기, 번호식·저자-연도식, 항목 수를 검사합니다. 빌드한 사본의

@@ -22,6 +22,16 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   group spanning its key reports the key and source line. Strikethrough around the
   complete group still works (#853).
 
+- A DocumentSpec YAML integer field accepts a whole-number float such as `50.0` under a local tag
+  (`!pct 50.0`) or inside a tagged mapping or sequence, as it already did without the tag. A block
+  or a run with a local tag (`!b {type: paragraph, ...}`) is no longer refused (#942).
+
+- `lint --venue` resolves figure and table references before collecting bibliography
+  entries. It checks figure caption references and reports the original line including
+  YAML front matter. Relative HTML images retain surrounding entries. Source lint excludes captions
+  and math-only paragraphs for math-enabled builds and retries literal text if math
+  import fails. References to level 5 and 6 headings use the heading text as in `paper build` (#873).
+
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column
@@ -45,6 +55,15 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   keeps the saved line records of the paragraphs after the table. Text after a table also starts
   below a vertically merged cell that is taller than the rows it covers; it used to overlap the
   cell.
+
+- A report path that names the input or the output no longer replaces that document (#900).
+  `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
+  runs too. The run is now refused before anything is written, and the message names both arguments;
+  `edit` also refuses a report on its `--ops` file. `redact --report`, `render --report` and
+  `--layout-json`, `--loss-report` and `split --range-report` share the check, so `redact` and
+  `render` now also catch a different spelling of an output that does not exist yet. When only the
+  volume makes two new names one file (NFC and NFD on macOS), the run fails without writing the
+  report over the document.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
