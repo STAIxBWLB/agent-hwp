@@ -102,6 +102,8 @@ fn sample_manuscript_builds_lints_and_renders_in_both_variants() {
                 profile.as_os_str(),
                 "--map".as_ref(),
                 map.as_os_str(),
+                "--variant".as_ref(),
+                variant.as_ref(),
                 built.as_os_str(),
             ]);
             let report = text(&lint);
@@ -124,6 +126,8 @@ fn sample_manuscript_builds_lints_and_renders_in_both_variants() {
                 page.as_os_str(),
                 "--dpi".as_ref(),
                 "50".as_ref(),
+                "--pages".as_ref(),
+                "1".as_ref(),
             ]);
             let (width, height) = image::image_dimensions(&page).unwrap();
             assert!(width > 0 && height > width, "{width}x{height}");
