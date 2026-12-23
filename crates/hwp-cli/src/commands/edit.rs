@@ -5983,11 +5983,10 @@ fn canonical_document(
                         let placement_was_missing = table.placement.is_none();
                         let (width, height) = hwp5::write::table_grid_totals(table);
                         if let Some(placement) = table.placement.as_mut()
-                            && placement.width <= 0
-                            && placement.height <= 0
+                            && (placement.width <= 0 || placement.height <= 0)
                         {
-                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
-                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
+                            // The HWP5 writer and Hangul replace both dimensions with
+                            // the grid totals when either is unset (#916).
                             placement.width = width;
                             placement.height = height;
                         }
