@@ -16,21 +16,16 @@ use crate::record::{RecordNode, ScanMode, scan_stream, tag};
 pub const MAX_SCAN_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Recovery advice for a captioned object that lacks a required flag (#842). The HWPX round trip
-/// rewrites both flags for a table or a picture. An equation survives it only in the inline
-/// placement the HWP5 writer can synthesize, and a drawing object never does: the HWP5 writer drops
-/// the object and moves its caption into the body. A drawing object with neither text nor geometry
-/// (an OLE component) is already dropped by the HWPX writer, caption included. The HWPX writer also
-/// drops an equation caption whose list header is too short to parse, even for an inline equation.
+/// rewrites both flags for a table or a picture. For any other object it can lose the object, the
+/// caption or both, depending on the placement, the object and the caption record. The text names
+/// what is at risk and does not predict which case applies.
 fn caption_flag_recovery(object: &str) -> &'static str {
     match object {
         "표" | "그림" => {
             "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요"
         }
-        "수식" => {
-            "수정된 ahwp로 다시 빌드하세요. .hwpx로 변환한 뒤 다시 .hwp로 변환하면 오류는 없어지지만, 본문 위에 떠 있는 수식처럼 배치에 따라 수식이 사라지고, 캡션이 본문으로 옮겨지거나 함께 사라질 수 있습니다"
-        }
         _ => {
-            "수정된 ahwp로 다시 빌드하세요. .hwpx로 변환한 뒤 다시 .hwp로 변환하면 오류는 없어지지만, 개체가 사라지고, 캡션이 본문으로 옮겨지거나 함께 사라집니다"
+            "수정된 ahwp로 다시 빌드하세요. .hwpx로 변환한 뒤 다시 .hwp로 변환하면 오류는 없어지지만, 개체나 캡션이 사라지거나 캡션이 본문으로 옮겨질 수 있습니다"
         }
     }
 }

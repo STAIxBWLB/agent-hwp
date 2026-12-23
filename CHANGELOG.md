@@ -32,11 +32,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
   paragraphs and other shapes keep their previous line caches.
 - `ahwp validate` no longer recommends the HWPX round trip without a warning for a captioned
-  equation or drawing object that lacks a flag Hancom requires (#842). That route can drop the
-  equation and always drops the drawing object. The caption moves into the body or disappears too,
-  as it does for a drawing object HWPX cannot represent and for an equation caption with a damaged
-  list header. The error now advises a rebuild and says what the round trip loses. The advice for
-  tables and pictures is unchanged.
+  equation or drawing object that lacks a flag Hancom requires (#842). That route can lose the
+  object, the caption or both, or move the caption into the body. The error now advises a rebuild
+  and says so. The advice for tables and pictures is unchanged.
 - DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
   Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
   (#922). The schema and its bounds are unchanged.

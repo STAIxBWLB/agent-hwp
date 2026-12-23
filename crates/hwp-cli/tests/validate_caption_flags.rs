@@ -14,7 +14,7 @@ mod temp_path;
 const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
 const CAPTION_FLAG_REMEDY: &str = "수정된 ahwp로 다시 빌드하거나";
 /// What the HWPX round trip can cost an equation or a drawing object (#842).
-const ROUTE_LOSS: &str = "캡션이 본문으로 옮겨";
+const ROUTE_LOSS: &str = "개체나 캡션이 사라지거나 캡션이 본문으로 옮겨질 수 있습니다";
 
 fn captioned_table() -> hwp_model::Document {
     let mut doc = hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | one |\n");
@@ -274,7 +274,7 @@ fn validate_reports_missing_equation_caption_object_bit_29() {
         report.contains("수식") && report.contains("bit 29"),
         "{report}"
     );
-    assert_equation_advice(&report);
+    assert_lossy_route_advice(&report);
     assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-object-bit-29");
 }
 
@@ -296,24 +296,17 @@ fn validate_reports_missing_equation_caption_paragraph_bit_31() {
         report.contains("수식") && report.contains("bit 31"),
         "{report}"
     );
-    assert_equation_advice(&report);
+    assert_lossy_route_advice(&report);
     assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-paragraph-bit-31");
 }
 
-/// The route keeps an inline equation, but a floating one is dropped and its caption hoisted, so
-/// the advice may name the route only together with that loss.
-fn assert_equation_advice(report: &str) {
+/// The advice names everything the route can lose and does not predict which loss applies.
+fn assert_lossy_route_advice(report: &str) {
     assert!(!report.contains(CAPTION_FLAG_REMEDY), "{report}");
     assert!(
         report.contains("다시 빌드하세요") && report.contains(ROUTE_LOSS),
         "{report}"
     );
-    // The drawing-object advice says the object is always lost, which is wrong for an equation.
-    assert!(
-        report.contains("배치에 따라 수식이 사라지고") && !report.contains("개체가 사라지고"),
-        "{report}"
-    );
-    assert!(report.contains("함께 사라질 수 있습니다"), "{report}");
 }
 
 /// The HWPX writer emits only a parsed caption, so the route drops this one even though the
@@ -336,7 +329,7 @@ fn equation_advice_covers_a_caption_the_hwpx_route_drops() {
         report.contains("수식") && report.contains("bit 29"),
         "{report}"
     );
-    assert_equation_advice(&report);
+    assert_lossy_route_advice(&report);
 
     let hwpx = temp_path::TempPath::new("ahwp-caption-flag-recovery", "short-header.hwpx");
     let to_hwpx = convert(&path, &hwpx);
@@ -405,12 +398,6 @@ fn drawing_object_advice_names_what_the_hwpx_route_loses() {
     let errors = hwp5::structure_check::caption_flag_errors(&doc);
     assert_eq!(errors.len(), 2, "{errors:?}");
     for error in &errors {
-        assert!(!error.contains(CAPTION_FLAG_REMEDY), "{error}");
-        assert!(
-            error.contains("개체가 사라지고")
-                && error.contains(ROUTE_LOSS)
-                && error.contains("함께 사라집니다"),
-            "{error}"
-        );
+        assert_lossy_route_advice(error);
     }
 }
