@@ -936,6 +936,138 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_styles_do_not_hide_chart_data() {
+        let duplicate = r#"<c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl><c:dLbl><c:idx val="0"/><c:showVal val="1"/></c:dLbl>"#;
+        let outside = r#"<c:dLbl><c:idx val="2"/><c:showVal val="1"/></c:dLbl>"#;
+        let missing = r#"<c:dLbl><c:delete val="1"/></c:dLbl>"#;
+        let fill = r#"<c:dPt><c:idx val="0"/><c:spPr><a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill></c:spPr></c:dPt>"#;
+        let mut opaque = Vec::new();
+        for (case, tag, grouping, first, point, gap, bad_axis) in [
+            ("line", "lineChart", "stacked", 3, "", None, false),
+            (
+                "percent line",
+                "lineChart",
+                "percentStacked",
+                3,
+                "",
+                None,
+                false,
+            ),
+            (
+                "negative",
+                "barChart",
+                "percentStacked",
+                -1,
+                "",
+                Some(80),
+                false,
+            ),
+            ("zero", "barChart", "percentStacked", 0, "", Some(80), false),
+            ("area fill", "areaChart", "standard", 3, "", None, false),
+            (
+                "duplicate",
+                "barChart",
+                "stacked",
+                3,
+                duplicate,
+                Some(80),
+                false,
+            ),
+            (
+                "outside",
+                "barChart",
+                "stacked",
+                3,
+                outside,
+                Some(80),
+                false,
+            ),
+            (
+                "missing",
+                "barChart",
+                "stacked",
+                3,
+                missing,
+                Some(80),
+                false,
+            ),
+            ("bounds", "barChart", "stacked", 3, "", Some(80), true),
+            ("gap", "barChart", "stacked", 3, "", Some(600), false),
+            ("pie axis", "pieChart", "", 3, "", None, false),
+            (
+                "combined",
+                "barChart",
+                "percentStacked",
+                -1,
+                duplicate,
+                Some(600),
+                true,
+            ),
+        ] {
+            let mut options = String::new();
+            if tag == "barChart" {
+                options.push_str(r#"<c:barDir val="col"/>"#);
+            }
+            if !grouping.is_empty() {
+                write!(options, r#"<c:grouping val="{grouping}"/>"#).unwrap();
+            }
+            let width = gap.map_or_else(String::new, |v| format!(r#"<c:gapWidth val="{v}"/>"#));
+            let axes = if tag == "pieChart" {
+                r#"<c:valAx><c:delete val="1"/></c:valAx>"#.to_owned()
+            } else {
+                let min = if bad_axis { 50 } else { -5 };
+                format!(
+                    r#"<c:catAx><c:delete val="1"/></c:catAx><c:valAx><c:scaling><c:min val="{min}"/><c:max val="50"/></c:scaling><c:title><a:t>Rate</a:t></c:title></c:valAx>"#
+                )
+            };
+            let xml = format!(
+                r#"<c:chartSpace><c:chart><c:plotArea><c:{tag}>{options}
+                <c:ser><c:tx><c:v>Count</c:v></c:tx>{fill}
+                <c:dLbls>{point}<c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>
+                <c:val><c:numLit><c:pt idx="0"><c:v>{first}</c:v></c:pt><c:pt idx="1"><c:v>7</c:v></c:pt></c:numLit></c:val>
+                </c:ser><c:dLbls><c:showVal val="0"/></c:dLbls>{width}</c:{tag}>{axes}</c:plotArea>
+                <c:legend><c:legendPos val="t"/></c:legend></c:chart></c:chartSpace>"#
+            );
+            let Some(data) = parse(xml.as_bytes()) else {
+                opaque.push(case);
+                continue;
+            };
+            let series = &data.series[0];
+            assert_eq!(series.name, "Count", "{case}");
+            assert_eq!(series.values, [f64::from(first), 7.], "{case}");
+            assert_eq!(data.legend, ChartLegend::Top, "{case}");
+            assert_eq!(
+                data.stacking == ChartStacking::Stacked,
+                tag == "barChart" && grouping == "stacked",
+                "{case}"
+            );
+            assert_ne!(data.stacking, ChartStacking::Percent, "{case}");
+            assert_eq!(data.gap_width_percent, gap.filter(|&v| v <= 500), "{case}");
+            assert!(!data.data_labels.unwrap().show, "{case}");
+            assert!(series.data_labels.as_ref().unwrap().show, "{case}");
+            assert_eq!(series.point_labels, BTreeMap::from([(1, false)]), "{case}");
+            if tag == "areaChart" {
+                assert!(series.point_colors.is_empty(), "{case}");
+            } else {
+                assert_eq!(series.point_colors[0], "#AABBCC", "{case}");
+            }
+            if tag == "pieChart" {
+                assert!(data.axes.is_none(), "{case}");
+            } else {
+                assert_eq!(data.y_label, "Rate", "{case}");
+                let axes = data.axes.unwrap();
+                assert_eq!(axes.x.unwrap().visible, Some(false), "{case}");
+                assert_eq!(
+                    axes.y.and_then(|y| y.max),
+                    (!bad_axis).then_some(50.),
+                    "{case}"
+                );
+            }
+        }
+        assert!(opaque.is_empty(), "lost readable charts: {opaque:?}");
+    }
+
+    #[test]
     fn point_deletion_and_value_visibility_after_hangul_save() {
         for (flags, expected) in [
             (r#"<c:delete val="0"/><c:showVal val="0"/>"#, Some(false)),
