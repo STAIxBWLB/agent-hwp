@@ -29,8 +29,8 @@ const DEFAULT_PADDING_MM: f32 = 1.0;
 const MAX_PADDING_MM: f32 = 231.19;
 /// The least height, in millimetres, that padding must leave for text.
 const MIN_TEXT_HEIGHT_MM: f32 = 1.0;
-/// The width, in HWPUNIT, that padding must leave more than: at less than 8 pt the renderer lays
-/// text out without the side margins.
+/// The least width, in HWPUNIT, that padding must leave for text: at less than 8 pt the renderer
+/// lays text out without the side margins.
 const MIN_TEXT_WIDTH: i32 = 800;
 /// Layout time grows with the lines times the characters, and a break makes a line of nothing.
 const MAX_LINE_BREAKS: usize = 1000;
@@ -433,13 +433,13 @@ impl Check<'_> {
         let padding = text.padding();
         if !((0.0..=MAX_PADDING_MM).contains(&padding)
             && height - 2.0 * padding >= MIN_TEXT_HEIGHT_MM
-            && hwp(width).saturating_sub(2 * hwp(padding)) > MIN_TEXT_WIDTH)
+            && hwp(width).saturating_sub(2 * hwp(padding)) >= MIN_TEXT_WIDTH)
         {
             self.refuse(
                 "invalid_padding",
                 format!("{path}.padding_mm"),
                 format!(
-                    "padding is 0 to {MAX_PADDING_MM} mm and must leave at least 2.83 mm (8 pt) of width and {MIN_TEXT_HEIGHT_MM} mm of height for text"
+                    "padding is 0 to {MAX_PADDING_MM} mm and must leave at least 8 pt (2.83 mm) of width and {MIN_TEXT_HEIGHT_MM} mm of height for text"
                 ),
             );
         }

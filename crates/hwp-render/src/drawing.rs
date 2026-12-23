@@ -226,8 +226,9 @@ pub fn render_drawing_png(
 }
 
 /// The most dashes one picture draws. The rasterizer leaves out, without an error, a single line of
-/// more; the limit holds for the whole picture so that a group cannot multiply the work.
-const MAX_DASHES: f64 = 1_000_000.;
+/// over a million by its own `f32` length, which rounding moves away from the exact one; the margin
+/// covers that. The limit holds for the whole picture so that a group cannot multiply the work.
+const MAX_DASHES: f64 = 900_000.;
 
 /// How many dashes a path takes, counted without expanding them. A curve counts by its control
 /// polygon, which is never shorter than the curve.

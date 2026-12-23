@@ -4850,7 +4850,8 @@ fn text_box_inset(margins: Option<[u16; 4]>, box_width: f32) -> (f32, f32) {
     };
     let (left, right) = (f32::from(left) / 100.0, f32::from(right) / 100.0);
     let width = box_width - left - right;
-    if width < 8.0 {
+    // In HWPUNIT: exactly 8 pt left over is not always 8.0 in `f32`.
+    if (width * 100.0).round() < 800.0 {
         return (0.0, box_width);
     }
     (left, width)
@@ -15414,6 +15415,24 @@ mod merged_cell_growth_tests {
                 (rendered * 100.0 - expected as f32).abs() < 1.0,
                 "{merged:?}: rendered {rendered} pt, synthesized {synthesized}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod text_box_inset_tests {
+    use super::text_box_inset;
+
+    /// `f32` puts some of these widths just under 8.0, and then the text lost its side margins.
+    #[test]
+    fn margins_that_leave_exactly_8_pt_hold() {
+        for side in 0..=6000u16 {
+            let inset = |left_over: u16| {
+                let box_width = f32::from(2 * side + left_over) / 100.0;
+                text_box_inset(Some([side, side, 0, 0]), box_width)
+            };
+            assert_eq!(inset(800).0, f32::from(side) / 100.0, "{side}");
+            assert_eq!(inset(799).0, 0.0, "{side}");
         }
     }
 }
