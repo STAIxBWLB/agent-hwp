@@ -68,9 +68,13 @@ DocumentSpec
         └── break: page | column | section
 ```
 
-문단 run은 `text`·`field`·`equation`·`image`·`line_break`다. 텍스트 run은 이름 있는 스타일과 명시적
-run 서식을 함께 쓸 수 있으며 명시 값이 이긴다. 문단은 이름 있는 목록과 0부터 시작하는 수준을 참조할
-수 있다. 표 셀은 사각형 `col_span`·`row_span`을 지원하고, 덮인 셀은 이후 행·셀에서 생략해야 한다.
+문단 run은 `text`·`hyperlink`·`field`·`equation`·`image`·`line_break`다.
+`hyperlink` run에는 공백 이외의 문자를 포함하는 한 줄짜리 표시 문구 `text`와 HTTPS 절대 주소 `url`이 필요하다.
+주소에는 호스트가 있어야 하며 사용자 정보와 공백은 허용하지 않는다. 두 값은 각각 유니코드 스칼라 1~4096개로
+작성한다. HWP와 HWPX 모두 두 값에 제어 문자, U+FFFE, U+FFFF가 있으면 거부한다.
+
+텍스트 run은 이름 있는 스타일과 명시적 run 서식을 함께 쓸 수 있으며 명시 값이 우선한다.
+문단은 이름 있는 목록과 0부터 시작하는 수준을 참조할 수 있다. 표 셀은 사각형 `col_span`·`row_span`을 지원하고, 덮인 셀은 이후 행·셀에서 생략해야 한다.
 
 순서 있는 목록은 Digit 형식을 요청한다. HWP compose는 기존 NUMBERING 기본 레코드로 보존할
 수 없는 marker/start를 거부한다. 지정한 수준마다 기본 marker와 시작값 1이 일치해야 하고,

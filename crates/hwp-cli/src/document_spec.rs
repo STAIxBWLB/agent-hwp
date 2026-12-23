@@ -1992,18 +1992,18 @@ impl Validator<'_> {
                 self.validate_run_format(format, path);
             }
             RunSpec::Hyperlink { text, url } => {
-                static BREAKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-                    regex::Regex::new(r"[\p{Cc}\p{Zl}\p{Zp}]").unwrap()
-                });
                 let len = text.chars().count();
                 self.text_chars = self.text_chars.saturating_add(len);
-                if len > MAX_SHORT_TEXT_CHARS || text.trim().is_empty() || BREAKS.is_match(text) {
+                if len > MAX_SHORT_TEXT_CHARS
+                    || text.trim().is_empty()
+                    || invalid_hyperlink_chars(text)
+                {
                     self.issue("invalid_text", format!("{path}.text"),
-                        "공백만 있는 링크, 줄바꿈, 제어 문자는 허용되지 않습니다. 한 줄로 표시할 문구를 1~4096자로 입력하세요.");
+                        "공백만 있는 링크, 줄바꿈, 제어 문자, U+FFFE, U+FFFF는 허용되지 않습니다. 한 줄로 표시할 문구를 1~4096자로 입력하세요.");
                 }
                 if !validate_hyperlink_url(url) {
                     self.issue("invalid_value", format!("{path}.url"),
-                        "호스트가 있는 HTTPS 주소를 1~4096자로 입력하세요. 사용자 정보, 공백, 제어 문자는 제외하세요.");
+                        "호스트가 있는 HTTPS 주소를 1~4096자로 입력하세요. 사용자 정보, 공백, 제어 문자, U+FFFE, U+FFFF는 제외하세요.");
                 }
             }
             RunSpec::Field { name, value, style } => {
@@ -2610,6 +2610,14 @@ fn physical_page_size(page: PageSpec) -> (f32, f32) {
     }
 }
 
+// XML 1.0 excludes U+FFFE and U+FFFF. Reject them before HWPX escaping
+// can drop part of the label or destination, with the same rule for HWP.
+fn invalid_hyperlink_chars(value: &str) -> bool {
+    static INVALID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Cc}\p{Zl}\p{Zp}￾￿]").unwrap());
+    INVALID.is_match(value)
+}
+
 // Check the authored authority before URL parsing can repair missing slashes,
 // strip whitespace or discard empty credentials. Keep the original spelling.
 fn validate_hyperlink_url(url: &str) -> bool {
@@ -2621,7 +2629,8 @@ fn validate_hyperlink_url(url: &str) -> bool {
         && !authority.is_empty()
         && !authority.contains(['@', '\\'])
         && url.chars().count() <= MAX_SHORT_TEXT_CHARS
-        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !url.chars().any(char::is_whitespace)
+        && !invalid_hyperlink_chars(url)
         && url::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
 }
 
