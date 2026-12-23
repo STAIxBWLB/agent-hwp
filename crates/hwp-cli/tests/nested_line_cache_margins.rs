@@ -403,21 +403,25 @@ fn a_merged_cell_that_fits_its_rows_does_not_move_the_text_after_the_table() {
 #[derive(Clone, Copy, Debug)]
 enum Place {
     Header,
+    Footer,
     Cell,
 }
 
 fn list_mut(doc: &mut Document, place: Place) -> &mut Vec<Paragraph> {
+    let band = match place {
+        Place::Header => Some(*b"head"),
+        Place::Footer => Some(*b"foot"),
+        Place::Cell => None,
+    };
     doc.sections[0]
         .paragraphs
         .iter_mut()
         .flat_map(|p| &mut p.controls)
         .find_map(|control| match control {
-            Control::Generic(g) if matches!(place, Place::Header) && &g.ctrl_id == b"head" => {
+            Control::Generic(g) if band == Some(g.ctrl_id) => {
                 Some(&mut g.paragraph_lists[0].paragraphs)
             }
-            Control::Table(table) if matches!(place, Place::Cell) => {
-                Some(&mut table.cells[0].paragraphs)
-            }
+            Control::Table(table) if band.is_none() => Some(&mut table.cells[0].paragraphs),
             _ => None,
         })
         .unwrap()
@@ -489,4 +493,159 @@ fn later_header_lines_at_the_position_limit_convert() {
 #[test]
 fn later_cell_lines_at_the_position_limit_convert() {
     assert_later_lines_at_the_limit("far-lines-cell", Place::Cell);
+}
+
+/// 16 pt before, then one 10 pt line at 160%, as a saved record. The width marks it: synthesis
+/// never writes 12340 here.
+const SAVED_LINE: LineSeg = LineSeg {
+    text_start: 0,
+    v_pos: 1600,
+    line_height: 1000,
+    text_height: 1000,
+    baseline_gap: 850,
+    line_spacing: 600,
+    col_start: 0,
+    seg_width: 12340,
+    flags: 0x0006_0000,
+};
+
+/// Converts a HWPX without body line caches whose list holds one letter per entry of `cached`,
+/// each 1600 after the previous one, with [`SAVED_LINE`] where the entry is true. `edit` runs on
+/// the document before it is written. Returns the saved document.
+fn partly_cached(
+    name: &str,
+    place: Place,
+    cached: &[bool],
+    edit: impl FnOnce(&mut Document),
+) -> Document {
+    let mut doc = composed(name);
+    let spaced = shape(&mut doc, [0, 0, 1600, 0]);
+    for paragraph in &mut doc.sections[0].paragraphs {
+        paragraph.line_segs.clear();
+    }
+    *list_mut(&mut doc, place) = cached
+        .iter()
+        .map(|&cached| Paragraph {
+            line_segs: if cached { vec![SAVED_LINE] } else { Vec::new() },
+            ..letter(spaced)
+        })
+        .collect();
+    edit(&mut doc);
+    let source = TempPath::new("nested-cache", &format!("{name}-partial.hwpx"));
+    let target = TempPath::new("nested-cache", &format!("{name}-partial.hwp"));
+    hwpx::write_document_with(
+        &doc,
+        &source,
+        &hwpx::HwpxWriteOptions {
+            preserve_linesegs: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut read = hwpx::read_document(&source).unwrap().document;
+    let input: Vec<_> = list_mut(&mut read, place)
+        .iter()
+        .map(|p| p.line_segs.clone())
+        .collect();
+    let expected: Vec<_> = cached
+        .iter()
+        .map(|&cached| if cached { vec![SAVED_LINE] } else { Vec::new() })
+        .collect();
+    assert_eq!(input, expected, "the input holds exactly these caches");
+    run("convert", &source, &target);
+    hwp5::read_document(&target).unwrap().document
+}
+
+fn starts(list: &[Paragraph]) -> Vec<i32> {
+    list.iter().map(|p| p.line_segs[0].v_pos).collect()
+}
+
+/// The saved line ends at 1600 + 1000 + 600; the next paragraph starts 1600 below that.
+fn assert_text_clears_the_kept_line(name: &str, place: Place) {
+    let mut saved = partly_cached(name, place, &[true, false], |_| {});
+    let list = list_mut(&mut saved, place);
+    assert_eq!(list[0].line_segs, [SAVED_LINE], "the saved record is kept");
+    assert_eq!(starts(list), [1600, 4800], "{place:?}");
+}
+
+/// The first paragraph is laid out again, so the record after it no longer describes its place.
+fn assert_a_stale_later_line_is_replaced(name: &str, place: Place) {
+    let mut saved = partly_cached(name, place, &[false, true], |_| {});
+    let list = list_mut(&mut saved, place);
+    assert_eq!(starts(list), [1600, 4800], "{place:?}");
+    assert_ne!(list[1].line_segs[0].seg_width, SAVED_LINE.seg_width);
+}
+
+#[test]
+fn header_text_after_a_saved_line_starts_below_it() {
+    assert_text_clears_the_kept_line("kept-first-head", Place::Header);
+}
+
+#[test]
+fn footer_text_after_a_saved_line_starts_below_it() {
+    assert_text_clears_the_kept_line("kept-first-foot", Place::Footer);
+}
+
+#[test]
+fn a_saved_header_line_after_new_text_is_laid_out_again() {
+    assert_a_stale_later_line_is_replaced("kept-last-head", Place::Header);
+}
+
+#[test]
+fn a_saved_footer_line_after_new_text_is_laid_out_again() {
+    assert_a_stale_later_line_is_replaced("kept-last-foot", Place::Footer);
+}
+
+/// A header with nothing to lay out keeps every record, even two at one position.
+#[test]
+fn a_header_with_all_its_saved_lines_keeps_them() {
+    let mut saved = partly_cached("kept-all", Place::Header, &[true, true], |_| {});
+    for paragraph in list_mut(&mut saved, Place::Header) {
+        assert_eq!(paragraph.line_segs, [SAVED_LINE]);
+    }
+}
+
+/// Keeping a header line does not keep the cells of a table in the same header.
+#[test]
+fn a_table_in_a_header_with_saved_lines_recomputes_its_cells() {
+    let mut saved = partly_cached("kept-table", Place::Header, &[true, false], |doc| {
+        let mut table = tables(doc)[0].clone();
+        for paragraph in &mut table.cells[0].paragraphs {
+            paragraph.line_segs = vec![SAVED_LINE];
+        }
+        let host = &mut list_mut(doc, Place::Header)[1];
+        host.chars.push(HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        });
+        host.controls.push(Control::Table(table));
+    });
+    let host = &list_mut(&mut saved, Place::Header)[1];
+    let Some(Control::Table(table)) = host.controls.first() else {
+        panic!("the header table is written")
+    };
+    let line = &table.cells[0].paragraphs[0].line_segs[0];
+    assert_eq!((line.v_pos, line.seg_width), (3000, 1440));
+}
+
+/// Landscape headers were not measured (#912), so their saved lines still do not move the text.
+#[test]
+fn an_unmeasured_header_keeps_its_saved_lines_in_place() {
+    let mut saved = partly_cached("kept-wide", Place::Header, &[false, true], |doc| {
+        let page = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+            .find_map(|c| match c {
+                Control::SectionDef(def) => def.page.as_mut(),
+                _ => None,
+            })
+            .unwrap();
+        page.attr |= 1;
+    });
+    let list = list_mut(&mut saved, Place::Header);
+    assert_eq!(list[0].line_segs[0].v_pos, 0);
+    assert_eq!(list[1].line_segs, [SAVED_LINE]);
 }
