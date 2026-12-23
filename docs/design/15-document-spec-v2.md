@@ -18,6 +18,9 @@ explicit column breaks, overflow and a return to full width. The same rule appli
 complete body line records or with all body lines laid out from scratch. Partial caches
 and other objects retain the existing measured layout rules and fallback. Neither the
 application stamp nor the source format establishes layout geometry.
+When Hangul balances columns before another definition without an explicit column break,
+the renderer follows saved positions but fills columns sequentially without them, so
+pagination can differ (GC-6).
 
 Version 2 intentionally freezes only visual operations that the writers and post-write verifier can
 prove:

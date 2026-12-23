@@ -549,15 +549,29 @@ fn prepend_page_borders(
     page.items = items;
 }
 
-/// Records a switched-body line bottom on page `page` (#780): the extent keeps the lowest one.
-fn extend_switch_extent(extent: &mut Vec<(usize, f32)>, page: usize, bottom: f32) {
+/// A region can end lower on the left than on the right. Track its
+/// lowest line (#780) and last occupied column (#881 F and H) separately.
+struct SwitchExtent {
+    page: usize,
+    bottom: f32,
+    last_column: usize,
+}
+
+fn extend_switch_extent(extent: &mut Vec<SwitchExtent>, page: usize, column: usize, bottom: f32) {
     match extent.last_mut() {
-        Some((last, lowest)) if *last == page => *lowest = lowest.max(bottom),
-        _ => extent.push((page, bottom)),
+        Some(last) if last.page == page => {
+            last.bottom = last.bottom.max(bottom);
+            last.last_column = last.last_column.max(column);
+        }
+        _ => extent.push(SwitchExtent {
+            page,
+            bottom,
+            last_column: column,
+        }),
     }
 }
 
-/// Prepends vertical column dividers at the midpoint of each column gap.
+/// Prepend the requested dividers at the midpoints of successive gaps.
 #[allow(clippy::too_many_arguments)]
 fn prepend_col_dividers(
     page: &mut PageList,
@@ -567,11 +581,11 @@ fn prepend_col_dividers(
     body_bottom: f32,
     col_width: f32,
     col_gap: f32,
-    col_count: usize,
+    divider_count: usize,
     warnings: &mut RenderIssueAccumulator,
 ) {
     let mut items: Vec<Item> = Vec::new();
-    for i in 0..col_count.saturating_sub(1) {
+    for i in 0..divider_count {
         // Right edge of column i plus half the gap gives the divider x position.
         let x = body_left + (col_width + col_gap) * (i + 1) as f32 - col_gap * 0.5;
         items.extend(crate::border::border_line_items(
@@ -1883,7 +1897,7 @@ fn layout_document_pages(
         let mut dividers = Vec::new();
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
-        let mut switch_extent: Vec<(usize, f32)> = Vec::new();
+        let mut switch_extent: Vec<SwitchExtent> = Vec::new();
         // #789: the pages whose bottom holds a footnote area. The switched divider on such a page
         // runs to the body bottom (journal template probes v0, v2 and v3 against v1).
         let mut note_pages: Vec<usize> = Vec::new();
@@ -1951,7 +1965,7 @@ fn layout_document_pages(
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
-        let mut finish_region = |extent: &mut Vec<(usize, f32)>,
+        let mut finish_region = |extent: &mut Vec<SwitchExtent>,
                                  def: Option<&hwp_model::ColumnDef>,
                                  top,
                                  width,
@@ -1960,7 +1974,15 @@ fn layout_document_pages(
             if let Some(divider) = def.and_then(|c| c.divider).filter(|d| d.is_visible())
                 && count > 1
             {
-                for (page, bottom) in extent.drain(..) {
+                for SwitchExtent {
+                    page,
+                    bottom,
+                    last_column,
+                } in extent.drain(..)
+                {
+                    // Hangul draws a divider after the last occupied column
+                    // too, provided there is another column to its right.
+                    let divider_count = (last_column + 1).min(count - 1);
                     dividers.push((
                         page,
                         divider,
@@ -1968,7 +1990,7 @@ fn layout_document_pages(
                         bottom.min(body_bottom),
                         width,
                         gap,
-                        count,
+                        divider_count,
                     ));
                 }
             }
@@ -2017,10 +2039,14 @@ fn layout_document_pages(
                 && para_index > 0
                 && let Some(def) = body_column_definition(para)
             {
-                if let Some(&(page_index, lowest)) = switch_extent.last()
-                    && page_index == pages.len()
+                if let Some(SwitchExtent {
+                    page: page_index,
+                    bottom: lowest,
+                    ..
+                }) = switch_extent.last()
+                    && *page_index == pages.len()
                 {
-                    last_line_bottom = Some(lowest);
+                    last_line_bottom = Some(*lowest);
                 }
                 finish_region(
                     &mut switch_extent,
@@ -2346,6 +2372,7 @@ fn layout_document_pages(
                         extend_switch_extent(
                             &mut switch_extent,
                             pages.len(),
+                            col_band,
                             line_top + metrics.height as f32 / 100.0,
                         );
                     }
@@ -2587,6 +2614,7 @@ fn layout_document_pages(
                             extend_switch_extent(
                                 &mut switch_extent,
                                 pages.len(),
+                                col_band,
                                 line.baseline + dy + line.descent(max_size),
                             );
                         }
@@ -2793,6 +2821,7 @@ fn layout_document_pages(
                     extend_switch_extent(
                         &mut switch_extent,
                         pages.len(),
+                        col_band,
                         last_line_bottom.unwrap_or(content_bottom),
                     );
                 }
@@ -2957,6 +2986,7 @@ fn layout_document_pages(
                     extend_switch_extent(
                         &mut switch_extent,
                         pages.len(),
+                        col_band,
                         baseline_y - ascent + height,
                     );
                 }
@@ -3373,12 +3403,20 @@ fn layout_document_pages(
                 col_gap,
                 col_count,
             );
-            for (index, divider, top, bottom, width, gap, count) in dividers {
+            for (index, divider, top, bottom, width, gap, divider_count) in dividers {
                 if let Some(p) = pages.get_mut(index)
                     && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, top, bottom, width, gap, count, warnings,
+                        p,
+                        &divider,
+                        body_left,
+                        top,
+                        bottom,
+                        width,
+                        gap,
+                        divider_count,
+                        warnings,
                     );
                 }
             }
@@ -3398,7 +3436,12 @@ fn layout_document_pages(
             && (switched_body_is_text_only(&section.paragraphs[index..])
                 || section.paragraphs[index].header.break_type & 0x04 == 0)
         {
-            for &(page_index, bottom) in &switch_extent {
+            for &SwitchExtent {
+                page: page_index,
+                bottom,
+                ..
+            } in &switch_extent
+            {
                 // Only a switched body's own footnote was measured (#789 v0-v2); a note from the
                 // one-column part keeps the #780/#787 extent.
                 let bottom = if switch_has_notes && note_pages.contains(&page_index) {
@@ -3411,7 +3454,7 @@ fn layout_document_pages(
                     && bottom > top
                 {
                     prepend_col_dividers(
-                        p, &divider, body_left, top, bottom, col_width, col_gap, 2, warnings,
+                        p, &divider, body_left, top, bottom, col_width, col_gap, 1, warnings,
                     );
                 }
             }
@@ -3434,7 +3477,7 @@ fn layout_document_pages(
                     body_bottom,
                     col_width,
                     col_gap,
-                    col_count,
+                    col_count - 1,
                     warnings,
                 );
             }

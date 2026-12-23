@@ -17,6 +17,7 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   Compose checks table, image and chart widths against the active column.
   The renderer and HWP line cache start the next region below the lowest
   line of text or inline table in the preceding columns, including after conversion.
+  In a switched region, dividers stop after the last occupied column on each page.
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart

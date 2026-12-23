@@ -59,6 +59,9 @@ on the right. The 168 mm calendar fits after the switch back to one column.
 For predictable mid-page changes, use text and inline tables in their own paragraphs.
 When only some line records survive or the layout includes unsupported floating objects,
 the renderer keeps its existing fallback and may show the body in one column.
+If you change the column count again without an explicit column break, Hangul may
+balance the preceding columns. The renderer follows saved line positions. Without them,
+it fills one column at a time, so the page count can differ.
 
 ```sh
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report

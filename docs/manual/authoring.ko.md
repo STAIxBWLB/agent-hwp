@@ -56,6 +56,8 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 쪽 중간에서 단을 바꿀 때는 텍스트와 별도 문단에 놓인 인라인 표를 권장한다.
 줄 기록이 일부만 남았거나 지원하지 않는 떠 있는 개체가 있으면 렌더러가 기존 대체 배치를
 적용해 본문을 한 단으로 표시할 수 있다.
+단을 직접 나누지 않고 단 수를 다시 바꾸면 한글은 앞 영역의 줄을 여러 단에 고르게 나눌 수 있다.
+렌더러는 저장된 줄 위치를 따르지만 줄 기록이 없으면 앞 단부터 채우므로 쪽 수가 달라질 수 있다.
 
 ```sh
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
