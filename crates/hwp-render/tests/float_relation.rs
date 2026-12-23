@@ -4624,3 +4624,34 @@ fn foreign_coldef_bit_preserves_b22_fallback() {
     }
     assert!(failures.is_empty(), "lost B22 fallback for {failures:?}");
 }
+
+#[test]
+fn region_origin_matches_b22_before_a_return_to_full_width() {
+    // The flowing save for #881 has no explicit breaks. The later return
+    // must not change the origin of the first, plain-text switch.
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800, 0]);
+    let tail = doc.sections[0].paragraphs.last_mut().unwrap();
+    tail.controls.push(column_def(1));
+    tail.line_segs[0].seg_width = 40000;
+    let list = layout(&doc);
+    let lines = vertical_lines_at(&list, switched_divider_x(&doc));
+    let expected = one_column_bottom(&doc) + 11.36;
+    assert!(
+        lines
+            .first()
+            .is_some_and(|&(_, y, _)| (y - expected).abs() < 0.01),
+        "expected the native region origin {expected}, got {lines:?}"
+    );
+}
+
+#[test]
+fn region_admission_does_not_depend_on_source_format() {
+    let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+    doc.sections[0].paragraphs[4]
+        .controls
+        .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+    for source in ["hwp5", "hwpx", "document-spec-v1", "document-spec-v2"] {
+        doc.meta.source_format = source.into();
+        assert!(mid_page_switch_falls_back(&doc), "{source} bypassed B22");
+    }
+}
