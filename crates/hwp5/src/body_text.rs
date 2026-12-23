@@ -789,7 +789,6 @@ pub fn parse_gso_common_placement(common: &[u8]) -> Option<hwp_model::GsoPlaceme
         height,
         out_margins,
         picture_settings: None,
-        ..Default::default()
     })
 }
 
