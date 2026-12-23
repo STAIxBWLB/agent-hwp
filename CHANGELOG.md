@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
+  Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
+  (#922). The schema and its bounds are unchanged.
+
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as

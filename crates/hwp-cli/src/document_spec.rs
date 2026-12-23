@@ -797,6 +797,17 @@ pub struct CompiledSpec {
 }
 
 pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, ComposeError> {
+    parse_wire(input, format, false)
+}
+
+/// Buffer both wire formats before serde loses the distinction between absent
+/// fields and explicit nulls. YAML's value type also rejects duplicate map keys
+/// when driven by the JSON deserializer.
+pub(crate) fn parse_wire<T: serde::de::DeserializeOwned>(
+    input: &str,
+    format: SpecInputFormat,
+    wrapped: bool,
+) -> Result<T, ComposeError> {
     if input.len() > MAX_SPEC_BYTES {
         return Err(ComposeError::Validation {
             issues: vec![SpecIssue {
@@ -807,7 +818,7 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
             }],
         });
     }
-    match format {
+    let mut wire: serde_yaml::Value = match format {
         SpecInputFormat::Json => {
             let mut reader = serde_json::Deserializer::from_str(input);
             let spec = serde_path_to_error::deserialize(&mut reader)
@@ -816,13 +827,107 @@ pub fn parse_spec(input: &str, format: SpecInputFormat) -> Result<DocumentSpec, 
                 format,
                 message: error.to_string(),
             })?;
-            Ok(spec)
+            spec
         }
         SpecInputFormat::Yaml => {
             serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(input))
-                .map_err(|error| parse_issue(format, error))
+                .map_err(|error| parse_issue(format, error))?
         }
+    };
+    if wrapped {
+        if let Some(body) = wire.get_mut("document") {
+            normalize_spec(body, &V1_SCHEMA, "$.document")?;
+        }
+    } else {
+        normalize_spec(&mut wire, &V1_SCHEMA, "$")?;
     }
+    serde_path_to_error::deserialize(wire).map_err(|error| parse_issue(format, error))
+}
+
+static V1_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../schemas/document-spec-v1.schema.json"
+    ))
+    .expect("embedded DocumentSpec v1 schema")
+});
+
+fn resolve_rule(rule: &serde_json::Value) -> &serde_json::Value {
+    match rule["$ref"].as_str() {
+        Some(reference) => {
+            &V1_SCHEMA["$defs"][reference
+                .strip_prefix("#/$defs/")
+                .expect("local v1 definition")]
+        }
+        None => rule,
+    }
+}
+
+/// Walk only the type rules that serde cannot enforce. Blocks and runs use
+/// tagged oneOf branches. Other constraints still belong to the typed compiler.
+fn normalize_spec(
+    value: &mut serde_yaml::Value,
+    rule: &serde_json::Value,
+    path: &str,
+) -> Result<(), ComposeError> {
+    use serde_yaml::Value;
+    let invalid = |message: &str| ComposeError::Validation {
+        issues: vec![SpecIssue {
+            code: "invalid_value".into(),
+            path: path.into(),
+            message: message.into(),
+            measured_tenths_mm: None,
+        }],
+    };
+    let rule = resolve_rule(rule);
+    match value {
+        Value::Tagged(tag) => normalize_spec(&mut tag.value, rule, path)?,
+        Value::Null
+            if !rule["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|ty| ty == "null")) =>
+        {
+            return Err(invalid("null is not allowed here"));
+        }
+        Value::Number(n) if rule["type"] == "integer" => {
+            // All v1 integer bounds are exactly representable as f64. Check the
+            // declared interval before casting so overflow never saturates.
+            let number = n.as_f64().expect("numeric scalar");
+            if number.fract() != 0.
+                || number < rule["minimum"].as_f64().expect("v1 minimum")
+                || number > rule["maximum"].as_f64().expect("v1 maximum")
+            {
+                return Err(invalid("expected an integer in the supported range"));
+            }
+            *value = Value::from(number as i64);
+        }
+        Value::Sequence(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                normalize_spec(item, &rule["items"], &format!("{path}[{i}]"))?;
+            }
+        }
+        Value::Mapping(fields) => {
+            let rule = if let Some(branches) = rule["oneOf"].as_array() {
+                let tag = fields.get("type").and_then(Value::as_str);
+                branches
+                    .iter()
+                    .map(resolve_rule)
+                    .find(|branch| branch["properties"]["type"]["const"].as_str() == tag)
+                    .unwrap_or(rule)
+            } else {
+                rule
+            };
+            for (key, child) in fields.iter_mut() {
+                if let Some(name) = key.as_str() {
+                    let sub = rule["properties"]
+                        .get(name)
+                        .unwrap_or(&rule["additionalProperties"]);
+                    normalize_spec(child, sub, &format!("{path}.{name}"))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Tagged blocks buffer their fields before the run visitor sees them. Keep
