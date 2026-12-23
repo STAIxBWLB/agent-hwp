@@ -423,6 +423,39 @@ fn repair_of_an_hwp_input_works() {
     }
 }
 
+/// `convert` does not write an `.hwp` copy of a symlinked `.hwp`, so the repair starts from the file
+/// the link points to.
+#[cfg(unix)]
+#[test]
+fn repair_of_a_symlinked_hwp_input_works() {
+    for formula in [false, true] {
+        let dir = scratch(&format!("repair-symlink-{formula}"));
+        let source = if formula {
+            gap_formula(&dir)
+        } else {
+            old_gap(&dir, false)
+        };
+        let target = dir.join("real.hwp");
+        succeeds(&dir, &words(&[&"convert", &source, &"-o", &target]));
+        let link = dir.join("link.hwp");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let other = new_from(&dir, "Other.\n", "other.hwpx");
+        let merge = |input: &Path| words(&[&"merge", &other, &input, &"-o", &"out.hwpx"]);
+        let refusal = refused(&dir, &merge(&link));
+        assert_describes(&refusal, &["심볼릭 링크", "링크가 가리키는 파일"]);
+        // The described input: what the link points to.
+        let input = std::fs::read_link(&link).unwrap();
+        let repaired = if formula {
+            assert_describes(&refusal, BY_HAND);
+            new_file_by_hand(&dir, &input, false)
+        } else {
+            assert_describes(&refusal, CONVERT);
+            new_file(&dir, &input, false)
+        };
+        succeeds(&dir, &merge(&repaired));
+    }
+}
+
 /// `convert` and `new --from` refuse a formula table themselves; their repair is the same one.
 #[test]
 fn repair_described_by_convert_and_new_works() {

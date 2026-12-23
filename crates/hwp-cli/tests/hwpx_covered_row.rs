@@ -1395,6 +1395,71 @@ fn validate_names_no_convert_repair_when_another_table_holds_a_formula() {
     }
 }
 
+/// The formula refusal of `convert`, and `validate`'s note about it on another table, locate the
+/// formula table as `validate` locates any table: nested path and object number included.
+#[test]
+fn formula_refusals_locate_the_nested_table() {
+    let scratch_dir = scratch("formula-nested");
+    let dir: &Path = &scratch_dir;
+    let inner = |last: &str| {
+        format!(
+            "<table><tr><td rowspan=\"2\">A</td><td rowspan=\"2\">B</td></tr><tr></tr><tr><td>{last}</td><td>d</td></tr></table>"
+        )
+    };
+    let fresh = new_from(
+        dir,
+        &format!(
+            "Body.\n\n<table><tr><td>{}</td><td>{}</td></tr></table>\n",
+            inner("c"),
+            inner("FMLCELL")
+        ),
+        "fresh-formula-nested.hwpx",
+    );
+    let src = dir.join("formula-nested.hwpx");
+    rewrite_section(&fresh, &src, |xml| {
+        let mut parts = xml.split("<hp:tbl ");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let part = part
+                .replace("rowCnt=\"2\"", "rowCnt=\"3\"")
+                .replace("rowAddr=\"1\"", "rowAddr=\"2\"")
+                .replacen("rowSpan=\"1\"", "rowSpan=\"2\"", 2);
+            out.push_str("<hp:tbl ");
+            out.push_str(&part);
+        }
+        out.replacen(
+            r#"<hp:t xml:space="preserve">FMLCELL</hp:t>"#,
+            r#"<hp:ctrl><hp:fieldBegin id="7" type="FORMULA" name="" editable="1" dirty="0" zorder="-1" fieldid="7" metaTag=""><hp:parameters cnt="1" name=""><hp:stringParam name="Command">=SUM(A3,B3)</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t xml:space="preserve">FMLCELL</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7" fieldid="7"/></hp:ctrl>"#,
+            1,
+        )
+    });
+    let (_, errors) = validate(&src);
+    let errors: Vec<String> = serde_json::from_str(&errors).unwrap();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let place = errors[1].split(": rowCnt").next().unwrap();
+    assert!(
+        place.starts_with("구역 0 문단 1 > 개체 0 셀(행 0, 열 1) 문단 ") && place.ends_with(" 표"),
+        "the formula table: {place}"
+    );
+    let result = ahwp()
+        .arg("convert")
+        .arg(&src)
+        .arg("-o")
+        .arg(dir.join("out.hwpx"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains(&format!("({place})")),
+        "convert names {place}: {stderr}"
+    );
+    assert!(
+        errors[0].contains(&format!("{place}에 계산식")),
+        "the other table's error names {place}: {}",
+        errors[0]
+    );
+}
+
 /// Copies the package at `src` to `dst`, passing every entry's bytes through `edit` (by name) and
 /// appending `extra` entries, each stored.
 fn rewrite_package(
