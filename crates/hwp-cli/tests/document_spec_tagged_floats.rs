@@ -88,10 +88,14 @@ fn integral_float_inside_a_tagged_block_run_or_cell_is_accepted() {
 #[test]
 fn integral_float_inside_a_tagged_v2_document_is_accepted() {
     let body = SPEC.replace("60", "50.0").replace('\n', "\n  ");
-    for tag in ["", " !body"] {
-        let input = format!("version: '2.0'\ndocument:{tag}\n  {}\n", body.trim_end());
+    for (root, tag) in [("", ""), ("", " !body"), ("--- !spec\n", " !body")] {
+        let input = format!(
+            "{root}version: '2.0'\ndocument:{tag}\n  {}\n",
+            body.trim_end()
+        );
         let parsed = parse_spec_v2(&input, SpecInputFormat::Yaml);
-        let spec = parsed.unwrap_or_else(|e| panic!("{tag:?} was refused: {:?}", e.issues()));
+        let spec =
+            parsed.unwrap_or_else(|e| panic!("{root:?} {tag:?} was refused: {:?}", e.issues()));
         let spec = serde_json::to_value(spec).unwrap();
         assert_eq!(
             spec["document"]["styles"]["Body"]["line_height_percent"], 50,
