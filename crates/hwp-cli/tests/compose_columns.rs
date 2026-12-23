@@ -546,3 +546,122 @@ fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
         );
     }
 }
+
+fn divider_origin(doc: &Document) -> Option<f32> {
+    use hwp_render::display::{Item, PathCmd};
+    let mut fonts = hwp_render::FontStore::new_isolated();
+    let list = hwp_render::layout::layout_document(doc, &mut fonts, &mut Default::default());
+    let page = doc.sections[0].section_def().unwrap().page.unwrap();
+    let center = page.width.0 as f32 / 200.;
+    list.pages[0].items.iter().find_map(|item| {
+        if let Item::Path {
+            commands,
+            stroke: Some(_),
+            ..
+        } = item
+            && let [PathCmd::MoveTo(x, y), PathCmd::LineTo(x2, end)] = commands.as_slice()
+            && (*x - center).abs() < 0.1
+            && x == x2
+        {
+            return Some(y.min(*end) - (page.margin_top.0 + page.margin_header.0) as f32 / 100.);
+        }
+        None
+    })
+}
+
+#[test]
+fn region_matrix_uses_geometry_for_every_source() {
+    use hwp_cli::document_spec::{SpecInputFormat, compile_spec, parse_spec};
+    let dir = workspace("matrix");
+    let mut failures = Vec::new();
+    for shape in ["switch", "return", "start"] {
+        for prefix in ["text", "table", "cacheless"] {
+            for explicit in [false, true] {
+                let first = if prefix == "table" {
+                    table(1, 40, 10)
+                } else {
+                    para("Heading")
+                };
+                let mut blocks = vec![first];
+                if shape != "start" {
+                    blocks.push(change());
+                }
+                blocks.push(para("Left"));
+                if explicit {
+                    blocks.push(json!({"type":"break","kind":"column"}));
+                }
+                blocks.push(para("Right"));
+                if shape == "return" {
+                    blocks.extend([json!({"type":"columns","count":1}), para("Tail")]);
+                }
+                let mut input = spec(Value::Array(blocks));
+                if shape == "start" {
+                    let mut cols = change();
+                    cols.as_object_mut().unwrap().remove("type");
+                    input["sections"][0]["columns"] = cols;
+                }
+                let parsed = parse_spec(&input.to_string(), SpecInputFormat::Json).unwrap();
+                for (file, other) in [
+                    ("matrix.hwp", "converted.hwpx"),
+                    ("matrix.hwpx", "converted.hwp"),
+                ] {
+                    let compiled = compile_spec(&parsed, &dir, &dir.join(file), false, false, &[])
+                        .unwrap()
+                        .document;
+                    let reopened = compose(&dir, &input, file);
+                    // Model a foreign producer without any application metadata.
+                    let mut foreign = reopened.clone();
+                    foreign.meta = Default::default();
+                    foreign.metadata = Default::default();
+                    if prefix == "cacheless" {
+                        for p in &mut foreign.sections[0].paragraphs {
+                            p.line_segs.clear();
+                        }
+                    }
+                    let foreign_file = if file.ends_with(".hwp") {
+                        hwp5::write_document(
+                            &foreign,
+                            &dir.join("source.hwp"),
+                            &Default::default(),
+                        )
+                        .unwrap();
+                        "source.hwp"
+                    } else {
+                        hwpx::write_document(&foreign, &dir.join("source.hwpx")).unwrap();
+                        "source.hwpx"
+                    };
+                    success(run(&dir, &["convert", foreign_file, "-o", other]));
+                    let converted = if other.ends_with(".hwp") {
+                        hwp5::read_document(&dir.join(other)).unwrap().document
+                    } else {
+                        hwpx::read_document(&dir.join(other)).unwrap().document
+                    };
+                    for (source, doc) in [
+                        ("spec", compiled),
+                        ("reopened", reopened),
+                        ("foreign", foreign),
+                        ("converted", converted),
+                    ] {
+                        let actual = divider_origin(&doc);
+                        let expected = if shape == "start" {
+                            Some(0.)
+                        } else {
+                            doc.sections[0].paragraphs[1]
+                                .line_segs
+                                .last()
+                                .map(|l| (l.v_pos + l.line_height + 1136) as f32 / 100.)
+                        };
+                        if actual.is_none()
+                            || actual
+                                .zip(expected)
+                                .is_some_and(|(a, b)| (a - b).abs() > 0.02)
+                        {
+                            failures.push(format!("{shape} {prefix} break={explicit} {file} {source} {actual:?} vs {expected:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
