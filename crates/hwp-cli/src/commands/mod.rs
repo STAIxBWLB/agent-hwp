@@ -5,6 +5,7 @@ pub mod compare;
 pub mod compose;
 pub mod convert;
 pub mod corpus;
+pub(crate) mod covered_row_repair;
 pub mod diff;
 pub mod dump;
 pub mod edit;

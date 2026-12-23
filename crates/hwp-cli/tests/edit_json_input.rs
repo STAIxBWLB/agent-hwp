@@ -107,31 +107,76 @@ fn json_and_markdown_remain_editable() {
     }
 }
 
+/// A native document named `.json` is no JSON IR, so it does not get that refusal. No edit of it
+/// succeeds either: the loader reads the name as text, also at the end of the package patch.
 #[test]
 fn native_bytes_with_json_name_do_not_get_the_ir_refusal() {
     let dir = fixture("renamed");
+    let out = run(&dir, &["convert", "source.hwpx", "-o", "source.hwp"]);
+    assert!(out.status.success(), "{out:?}");
     for file in ["source.hwpx", "source.hwp"] {
-        if file.ends_with(".hwp") {
-            let out = run(&dir, &["convert", "source.hwpx", "-o", file]);
-            assert!(out.status.success(), "{out:?}");
-        }
         fs::copy(dir.join(file), dir.join("renamed.json")).unwrap();
         for dest in ["out.hwpx", "out.hwp"] {
-            let out = run(
-                &dir,
-                &[
-                    "edit",
-                    "renamed.json",
-                    "-o",
-                    dest,
-                    "--replace",
-                    "anchor=>edited",
-                ],
-            );
+            let args = [
+                "edit",
+                "renamed.json",
+                "-o",
+                dest,
+                "--replace",
+                "anchor=>edited",
+            ];
+            let out = run(&dir, &args);
+            let msg = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{file} {dest}: {msg}");
+            assert!(msg.contains("valid UTF-8"), "{file} {dest}: {msg}");
             assert!(
-                !String::from_utf8_lossy(&out.stderr).contains("new --from"),
-                "{out:?}"
+                !msg.contains("new --from") && !msg.contains("JSON IR"),
+                "{file} {dest}: {msg}"
             );
+            assert!(!dir.join(dest).exists(), "{file} {dest}: {msg}");
+        }
+    }
+}
+
+#[test]
+fn malformed_json_keeps_its_parse_error() {
+    let dir = fixture("malformed");
+    fs::write(dir.join("broken.json"), "{\"sections\": [").unwrap();
+    for dest in ["out.hwpx", "out.hwp"] {
+        let out = run(
+            &dir,
+            &["edit", "broken.json", "-o", dest, "--replace", "a=>b"],
+        );
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && !dir.join(dest).exists(), "{msg}");
+        assert!(msg.contains("EOF while parsing"), "{dest}: {msg}");
+        assert!(!msg.contains("new --from"), "{dest}: {msg}");
+    }
+}
+
+/// The refusal comes before the binding transaction: no receipt, no preview.
+#[test]
+fn form_bindings_on_json_ir_are_refused_without_a_receipt() {
+    let dir = fixture("bindings");
+    let ops = json!([{"op":"apply_form_bindings","plan":{
+        "version":1,"source_sha256":"0".repeat(64),"structural_sha256":"0".repeat(64),
+        "bindings":[{"key":"name","targets":[{"occurrence_id":"x","copies":[0],"max_chars":10,
+            "allow_reflow":true}]}],"repeats":[],"constraints":[]},
+        "values":{"name":"Kim"},"receipt":dir.join("receipt.json"),"preview":dir.join("preview.json")}]);
+    fs::write(dir.join("bind.json"), ops.to_string()).unwrap();
+    for dest in ["out.hwpx", "out.hwp"] {
+        let out = run(
+            &dir,
+            &["edit", "input.json", "-o", dest, "--ops", "bind.json"],
+        );
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{dest}: {msg}");
+        assert!(
+            msg.contains("JSON IR") && msg.contains("new --from"),
+            "{dest}: {msg}"
+        );
+        for made in [dest, "receipt.json", "preview.json"] {
+            assert!(!dir.join(made).exists(), "{made}: {msg}");
         }
     }
 }

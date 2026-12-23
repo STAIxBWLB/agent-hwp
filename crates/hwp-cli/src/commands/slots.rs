@@ -82,6 +82,7 @@ pub(crate) fn discover(path: &Path) -> anyhow::Result<hwp_convert::form::binding
         hwp_convert::form::binding::digest(&nonce)
     ));
     let (_, result) = write_with_private_input_snapshot(
+        crate::commands::output::Emitted::Other,
         &destination,
         path,
         64 * 1024 * 1024,

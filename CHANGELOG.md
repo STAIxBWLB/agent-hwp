@@ -43,6 +43,27 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   the refusal for an identifying role sharing a style with a non-identifying role names the
   blind-review rule and the same next step (#841).
 
+- Commands that write `.hwpx` from an existing document (`edit` in every mode, including form
+  bindings and MCP `hwp_edit`, plus `fill`, `redact`, `split`, `merge`, `template` and `paper
+  anonymize`) now refuse an input holding a table that `ahwp convert` repairs, instead of writing it
+  (#904): a table with a row in which no cell starts, which Hancom cannot open, whose cells all
+  start below its row count, outside XML the writer copies as is (`hp:container`). A grid that a
+  stray cell puts outside that repair is written unchanged, as before, and `validate` still flags
+  it. The refusal locates a table by its body paragraph and its number among the
+  objects there, as `validate` now does too. It lists every such table of the input. `merge` stops at
+  the first input that has one, and `template` gives the first table and the number of others. It
+  describes the repair in words: copy the document to
+  a new regular file with its real extension, whatever its name and whether it is a symbolic link,
+  then `convert` that copy to a new file (over MCP the matching tools). When a formula field makes
+  convert refuse, or the `edit` batch splits a cell, the new file is an `.hwp` that is fixed in Hangul
+  and then converted. JSON IR that `new --from` refuses goes to a new `.hwp` first. The text says how
+  to give a password and
+  what to check again afterwards. `validate`, `convert` and `new --from` use the same text. It comes
+  before any address is resolved or any report is written, except the edit-report-v1 refusal record
+  that `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. An
+  in-place edit of a protected document still gets its protection refusal first, and form bindings
+  keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
+  `hwp_validate` and `hwp_convert` can reach it.
 - `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
   before applying edits (#955). Create the document with `ahwp new --from` or
   `hwp_new` first, then edit it. JSON and Markdown output remain available.
@@ -124,11 +145,17 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table. Text after a table also starts below a vertically merged cell that is taller than the rows
   it covers; it used to overlap the cell, in 2.8.0 also for a merged cell with long text. When two
   merged cells overlap in rows, the renderer no longer makes the table taller than they need.
+- Generated HWP line caches now include the space after a table-cell paragraph
+  before placing the next one, including after an inline picture. The renderer
+  uses the same spacing and picture height for uncached cells (#933).
+- Converting a partly cached header or footer with the most negative hanging
+  indent no longer overflows when recomputing a saved line (#933).
 - Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
   without saved lines and the table has rows stored taller than their text (#954). The table's line
   now has the height Hangul gives it: each row takes its stored height or its text's, whichever is
-  more, plus cell spacing, the table's own outer margins and a caption above or below. The stored
-  height of the whole table now only counts, as a minimum, when a cell holds another object.
+  more, plus cell spacing, the table's own outer margins and a single-line caption above or below.
+  A cell containing another object makes the stored table height a minimum. A table taller than
+  the page body also keeps its stored object height.
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;
