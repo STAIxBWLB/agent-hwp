@@ -211,6 +211,7 @@
       "oneOf": [
         { "$ref": "#/$defs/textRun" },
         { "$ref": "#/$defs/fieldRun" },
+        { "$ref": "#/$defs/hyperlinkRun" },
         { "$ref": "#/$defs/equationRun" },
         { "$ref": "#/$defs/imageRun" },
         {
@@ -239,6 +240,16 @@
         "background": { "$ref": "#/$defs/color" },
         "char_width_percent": { "type": "integer", "minimum": 50, "maximum": 200 },
         "letter_spacing_percent": { "type": "integer", "minimum": -50, "maximum": 50 }
+      }
+    },
+    "hyperlinkRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "text", "url"],
+      "properties": {
+        "type": { "const": "hyperlink" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S", "description": "Single-line display text without control characters." },
+        "url": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^@/?#\\s]+([/?#]\\S*)?$", "description": "Absolute HTTPS URL with a host, without user information, whitespace or controls." }
       }
     },
     "fieldRun": {
