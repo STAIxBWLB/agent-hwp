@@ -42,6 +42,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
   changing silently. The JSON IR does not serialize a Square wrap, so a table exported by 2.8.0
   from a TOP_AND_BOTTOM file has no `text_wrap` and now writes as TOP_AND_BOTTOM, not SQUARE.
+  A 2.8.0 SQUARE export is indistinguishable from that (both omitted the field), so an
+  omitted or Square `text_wrap` on a table is read as TOP_AND_BOTTOM on import; an explicit
+  non-default wrap is honored as written.
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This

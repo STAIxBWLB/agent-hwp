@@ -280,16 +280,16 @@ fn font_type_info_acceptance_hint(context: &str) -> &'static str {
 fn text_wrap_recovery(context: &str) -> &'static str {
     match context {
         "convert" => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 다시 실행하거나 MCP hwp_convert에 strict: false를 지정하세요."
+            "\n해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 다시 실행하거나 MCP hwp_convert에 strict: false를 지정하세요."
         }
         "new" => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요."
+            "\n해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 \"Tight\"/\"Through\" 그림은 .hwpx로, {\"Hwp5Code\": n} 그림은 .hwp로 출력하세요. 변경을 수용하려면 ahwp new(MCP hwp_new)로 그 형식을 먼저 만든 뒤 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 원하는 형식으로 변환하세요. 두 종류가 한 JSON에 함께 있으면 \"Tight\"/\"Through\" 그림의 \"text_wrap\"을 \"Square\"로 바꾸고(배치 방식이 Square로 바뀝니다) .hwp로 만든 뒤, .hwpx가 필요하면 같은 방법으로 변환하세요. 현재 .hwp로 만들 때 기존 그림과 새로 만드는 그림이 같은 이미지를 쓰면 기존 그림의 이미지가 빠질 수 있으니(#702), 결과에서 그림마다 이미지를 확인하세요."
         }
         "merge" => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다. 현재 .hwp 입력 여러 개를 .hwp로 병합하면 뒤쪽 입력의 그림이 다른 이미지로 바뀔 수 있으니(#701), 병합 결과에서 그림마다 이미지를 확인하세요."
+            "\n해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 이 그림의 배치 방식을 보존하려면 그 그림이 든 입력 파일과 같은 형식으로 병합 출력하세요(다른 입력에서 손실이 생길 수 있습니다). 변경을 수용하려면 ahwp merge를 --strict 없이 다시 실행하거나 MCP hwp_merge에 strict: false를 지정하세요. 병합한 .hwp를 나중에 .hwpx로 바꿀 때도 같은 손실이 생길 수 있습니다. 현재 .hwp 입력 여러 개를 .hwp로 병합하면 뒤쪽 입력의 그림이 다른 이미지로 바뀔 수 있으니(#701), 병합 결과에서 그림마다 이미지를 확인하세요."
         }
         _ => {
-            "\n해결: 떠 있는 그림의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 입력(병합한 .hwp 포함)을 먼저 출력 형식으로 변환한 뒤, 변환된 파일로 원래 작업을 다시 실행하세요."
+            "\n해결: 그림이나 표의 본문 배치 방식(어울림, 자리 차지 등)을 출력 형식에 그대로 기록할 수 없습니다. 배치 방식을 보존하려면 입력과 같은 형식으로 출력하세요. 변경을 수용하려면 ahwp convert를 --strict 없이 실행하거나 MCP hwp_convert에 strict: false를 지정해 입력(병합한 .hwp 포함)을 먼저 출력 형식으로 변환한 뒤, 변환된 파일로 원래 작업을 다시 실행하세요."
         }
     }
 }
@@ -939,6 +939,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A table's TIGHT/THROUGH wrap is the same code as a picture's, but the refusal must not
+    /// name a floating picture: a table-only strict refusal still names 그림이나 표.
+    #[test]
+    fn wrap_recovery_names_tables_as_well_as_pictures() {
+        let error = wrap_recovery("convert");
+        assert!(
+            error.contains("그림이나 표의 본문 배치 방식"),
+            "table wrap loss must name tables too: {error}"
+        );
+        assert!(
+            !error.contains("떠 있는 그림"),
+            "table wrap loss must not name only floating pictures: {error}"
+        );
     }
 
     fn assert_font_recovery(context: &str, expected: &[&str]) {

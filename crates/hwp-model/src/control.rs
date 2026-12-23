@@ -627,7 +627,7 @@ pub struct Table {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<u32>,
     /// hwpx 출신 표의 배치 정보 (hwp5 출신은 common_data가 채워져 None).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_table_placement")]
     pub placement: Option<GsoPlacement>,
     pub attr: u32,
     pub rows: u16,
@@ -1168,10 +1168,69 @@ pub struct ParagraphList {
     pub paragraphs: Vec<Paragraph>,
 }
 
+/// A table placement read from JSON IR. A placement written by 2.8.0 omits `text_wrap`
+/// whenever the wrap was the Square default, so a missing value is not proof of Square: the
+/// default wrap for a table is TOP_AND_BOTTOM, which is what a legacy JSON export of a
+/// TOP_AND_BOTTOM table reads as (#802). An explicit `text_wrap` in the JSON wins.
+fn deserialize_table_placement<'de, D>(deserializer: D) -> Result<Option<GsoPlacement>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut placement = Option::<GsoPlacement>::deserialize(deserializer)?;
+    if let Some(placement) = &mut placement {
+        if placement.text_wrap == TextWrap::default() {
+            placement.text_wrap = TextWrap::TopAndBottom;
+        }
+    }
+    Ok(placement)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Cell, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
+
+    /// A table placement read from JSON IR without `text_wrap` is TOP_AND_BOTTOM (#802):
+    /// 2.8.0 omitted the field for both the Square default and TOP_AND_BOTTOM tables, so
+    /// missing means the table default. An explicit `text_wrap` wins.
+    #[test]
+    fn a_table_placement_without_text_wrap_reads_as_top_and_bottom() {
+        let json = serde_json::json!({
+            "common_data": "",
+            "attr": 0,
+            "rows": 1,
+            "cols": 1,
+            "cell_spacing": 0,
+            "inner_margins": [141, 141, 141, 141],
+            "row_cell_counts": [1],
+            "border_fill": 1,
+            "table_tail": "",
+            "cells": [],
+            "extras": [],
+            "placement": {
+                "treat_as_char": true,
+                "affect_line_spacing": false,
+                "flow_with_text": true,
+                "hold_anchor": false,
+                "vert_rel_to": 2,
+                "horz_rel_to": 3,
+                "vert_align": 0,
+                "horz_align": 0,
+                "vert_offset": 0,
+                "horz_offset": 0,
+                "z_order": 0,
+                "width": 1000,
+                "height": 500,
+                "out_margins": [0, 0, 0, 0]
+            }
+        });
+        let table: Table = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            table.placement.unwrap().text_wrap,
+            TextWrap::TopAndBottom,
+            "a missing text_wrap reads as the table default"
+        );
+    }
 
     /// Rule B20 (#633): an unedited native picture stays byte-identical. For every combination
     /// of the placement bits (3-12 and 21-23: 2^13 words), reading the word with the reader's

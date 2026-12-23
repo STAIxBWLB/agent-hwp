@@ -325,6 +325,163 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_generated_table() {
     );
 }
 
+fn run_ok(args: &[&std::ffi::OsStr]) {
+    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "ahwp {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+fn all_tables_hwpx_have_top_and_bottom(path: &Path) {
+    let section = hwpx_section(path);
+    let tbls: Vec<&str> = section.split("<hp:tbl").skip(1).collect();
+    assert!(!tbls.is_empty(), "no <hp:tbl> in {section}");
+    for tbl in tbls {
+        let head = &tbl[..tbl.find('>').unwrap()];
+        assert!(
+            head.contains(r#"textWrap="TOP_AND_BOTTOM""#),
+            "generated table must keep TOP_AND_BOTTOM; head: {head}"
+        );
+    }
+}
+
+fn all_tables_hwp_wrap_code_is_one(path: &Path) {
+    let result = hwp5::read_document(path).expect("read generated .hwp");
+    let mut count = 0;
+    for section in &result.document.sections {
+        for paragraph in &section.paragraphs {
+            for control in &paragraph.controls {
+                if let hwp_model::Control::Table(table) = control {
+                    count += 1;
+                    assert!(table.common_data.len() >= 4);
+                    let attr = u32::from_le_bytes(table.common_data[..4].try_into().unwrap());
+                    assert_eq!(
+                        (attr >> 21) & 0x7,
+                        1,
+                        "generated table must keep wrap code 1"
+                    );
+                }
+            }
+        }
+    }
+    assert!(count > 0, "no tables in generated .hwp");
+}
+
+#[test]
+fn generated_report_tables_keep_top_and_bottom_in_both_containers() {
+    let mut md = String::from("# 보고서\n\n");
+    for (c, roman) in ["Ⅰ", "Ⅱ"].iter().enumerate() {
+        md.push_str(&format!("## {roman}. 장 {}\n\n", c + 1));
+        for s in 1..=3 {
+            md.push_str(&format!("### {s}. 절 {}-{s}\n\n", c + 1));
+            md.push_str("본문 문단입니다.\n\n");
+        }
+    }
+    let src = tmp("generated-report.md");
+    std::fs::write(&src, md).unwrap();
+    for flag in ["--toc", "--section-strips"] {
+        for ext in ["hwpx", "hwp"] {
+            let out = tmp(&format!("generated-{flag}.{ext}"));
+            run_ok(&[
+                "new".as_ref(),
+                "-o".as_ref(),
+                out.as_os_str(),
+                "--from".as_ref(),
+                src.as_os_str(),
+                "--preset".as_ref(),
+                "report".as_ref(),
+                std::ffi::OsStr::new(flag),
+            ]);
+            if ext == "hwpx" {
+                all_tables_hwpx_have_top_and_bottom(&out);
+            } else {
+                all_tables_hwp_wrap_code_is_one(&out);
+            }
+        }
+    }
+}
+
+#[test]
+fn compose_table_keeps_top_and_bottom_in_both_containers() {
+    let spec = serde_json::json!({
+        "version": "1.0",
+        "sections": [{"blocks": [
+            {"type": "table", "columns": [{"width_mm": 40}, {"width_mm": 40}],
+             "rows": [{"cells": [{"blocks": [{"type": "paragraph", "runs": [{"type": "text", "text": "A"}]}]}, {"blocks": []}]}]}
+        ]}]
+    });
+    let spec_path = tmp("compose-table.json");
+    std::fs::write(&spec_path, spec.to_string()).unwrap();
+    for ext in ["hwpx", "hwp"] {
+        let out = tmp(&format!("compose-table.{ext}"));
+        run_ok(&[
+            "compose".as_ref(),
+            spec_path.as_os_str(),
+            "-o".as_ref(),
+            out.as_os_str(),
+        ]);
+        if ext == "hwpx" {
+            all_tables_hwpx_have_top_and_bottom(&out);
+        } else {
+            all_tables_hwp_wrap_code_is_one(&out);
+        }
+    }
+}
+
+#[test]
+fn legacy_json_without_text_wrap_writes_top_and_bottom() {
+    let input = tmp("legacy.hwpx");
+    write_hwpx(&input, Some("TOP_AND_BOTTOM"));
+    let json_path = tmp("legacy.json");
+    convert(&input, &json_path);
+    let mut ir: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_path).unwrap()).unwrap();
+    let mut stripped = false;
+    for paragraph in ir["sections"][0]["paragraphs"].as_array_mut().unwrap() {
+        for control in paragraph["controls"].as_array_mut().unwrap() {
+            if let Some(table) = control.get_mut("Table")
+                .and_then(|t| t.get_mut("placement"))
+                .and_then(|p| p.as_object_mut())
+            {
+                stripped |= table.remove("text_wrap").is_some();
+            }
+        }
+    }
+    assert!(stripped, "TOP_AND_BOTTOM table JSON must carry text_wrap");
+    std::fs::write(&json_path, ir.to_string()).unwrap();
+    let output = tmp("legacy-out.hwp");
+    run_ok(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json_path.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert_eq!(
+        hwp_wrap_code(&output),
+        1,
+        "legacy JSON without text_wrap must write as TOP_AND_BOTTOM"
+    );
+    let hwpx_out = tmp("legacy-out.hwpx");
+    run_ok(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json_path.as_os_str(),
+        "-o".as_ref(),
+        hwpx_out.as_os_str(),
+    ]);
+    assert!(
+        hwpx_section(&hwpx_out).contains(r#"textWrap="TOP_AND_BOTTOM""#),
+        "legacy JSON must write TOP_AND_BOTTOM to HWPX"
+    );
+}
+
 #[test]
 fn table_default_wrap_keeps_top_and_bottom() {
     let input = tmp("default.hwpx");

@@ -151,7 +151,7 @@ fn table(rows: u16, cols: u16, cells: Vec<Cell>) -> Table {
             width,
             height,
             out_margins: [0; 4],
-            text_wrap: hwp_model::TextWrap::Square,
+            text_wrap: hwp_model::TextWrap::TopAndBottom,
             picture_settings: None,
         }),
         attr: 0,
