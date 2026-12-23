@@ -6089,10 +6089,6 @@ fn canonical_document(
                         canonicalize_hwp_generic(generic);
                     }
                     if matches!(target, Some(SemanticTarget::Hwpx)) {
-                        // The writer centers the text of a shape that names no alignment.
-                        for owner in generic.text_owners().into_iter().flatten() {
-                            generic.gso_shapes[owner].text_vert_align.get_or_insert(1);
-                        }
                         // A text-bearing shape always gets an hp:textMargin, which reads back
                         // as Some; the writer's default for None is representation, not content.
                         if !generic.paragraph_lists.is_empty() {
@@ -7447,33 +7443,78 @@ pub(super) fn verify_loaded_output(
 }
 
 /// The group a builder described completely and the HWPX writer therefore writes from the model.
-fn authored_group(control: &hwp_model::Control) -> Option<&hwp_model::GenericControl> {
-    match control {
-        hwp_model::Control::Generic(generic) => Some(generic).filter(|generic| {
-            generic.hwpx_raw_xml.is_none()
-                && generic.container_box.as_ref().is_some_and(|c| c.authored)
-        }),
-        _ => None,
-    }
+fn is_authored_group(generic: &hwp_model::GenericControl) -> bool {
+    generic.hwpx_raw_xml.is_none() && generic.container_box.as_ref().is_some_and(|c| c.authored)
 }
 
-fn has_authored_group(document: &hwp_model::Document) -> bool {
-    fn any(paragraphs: &[hwp_model::Paragraph]) -> bool {
-        paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
-            authored_group(control).is_some()
-                || match control {
-                    hwp_model::Control::Table(table) => {
-                        table.cells.iter().any(|cell| any(&cell.paragraphs))
-                    }
-                    hwp_model::Control::Generic(generic) => generic
-                        .paragraph_lists
-                        .iter()
-                        .any(|list| any(&list.paragraphs)),
-                    _ => false,
+/// Whether `test` holds for a generic control anywhere the HWPX check compares one: the body,
+/// table cells, captions and the paragraph lists of other controls.
+fn any_generic(
+    paragraphs: &[hwp_model::Paragraph],
+    test: &dyn Fn(&hwp_model::GenericControl) -> bool,
+) -> bool {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    let any = |paragraphs: &[hwp_model::Paragraph]| any_generic(paragraphs, test);
+    paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
+        let caption = match control {
+            Table(table) => &table.caption,
+            Picture(picture) => &picture.caption,
+            Generic(generic) => &generic.caption,
+            SectionDef(_) => &None,
+        };
+        caption.as_ref().is_some_and(|c| any(&c.paragraphs))
+            || match control {
+                Table(table) => table.cells.iter().any(|cell| any(&cell.paragraphs)),
+                Generic(generic) => {
+                    test(generic) || generic.paragraph_lists.iter().any(|l| any(&l.paragraphs))
                 }
-        })
+                _ => false,
+            }
+    })
+}
+
+/// The shapes whose text the HWPX writer centers because the model names no alignment (#879). A
+/// control the writer copies from its XML keeps what that XML says.
+fn text_centered_by_writer(generic: &hwp_model::GenericControl) -> Vec<usize> {
+    if hwpx::write::section::writes_hwpx_raw_xml(generic).is_some() {
+        return Vec::new();
     }
-    document.sections.iter().any(|s| any(&s.paragraphs))
+    let mut owners: Vec<usize> = generic.text_owners().into_iter().flatten().collect();
+    owners.retain(|&owner| generic.gso_shapes[owner].text_vert_align.is_none());
+    owners
+}
+
+/// Calls `visit` on the generic controls [`any_generic`] looks at.
+fn visit_generics(
+    paragraphs: &mut [hwp_model::Paragraph],
+    visit: &mut dyn FnMut(&mut hwp_model::GenericControl),
+) {
+    use hwp_model::Control::{Generic, Picture, SectionDef, Table};
+    for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        let caption = match control {
+            Table(table) => table.caption.as_mut(),
+            Picture(picture) => picture.caption.as_mut(),
+            Generic(generic) => generic.caption.as_mut(),
+            SectionDef(_) => None,
+        };
+        if let Some(caption) = caption {
+            visit_generics(&mut caption.paragraphs, visit);
+        }
+        match control {
+            Table(table) => {
+                for cell in &mut table.cells {
+                    visit_generics(&mut cell.paragraphs, visit);
+                }
+            }
+            Generic(generic) => {
+                visit(generic);
+                for list in &mut generic.paragraph_lists {
+                    visit_generics(&mut list.paragraphs, visit);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A group read from HWPX keeps its XML and is never `authored` (#879). Where the written document
@@ -7484,7 +7525,6 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
     use hwp_model::Control::{Generic, Table};
     for (expected, actual) in expected.iter().zip(actual) {
         for (expected, actual) in expected.controls.iter().zip(&mut actual.controls) {
-            let authored = authored_group(expected).is_some();
             match (expected, actual) {
                 (Table(expected), Table(actual)) => {
                     for (expected, actual) in expected.cells.iter().zip(&mut actual.cells) {
@@ -7492,7 +7532,9 @@ fn match_authored_groups(expected: &[hwp_model::Paragraph], actual: &mut [hwp_mo
                     }
                 }
                 (Generic(expected), Generic(actual)) => {
-                    if authored && let Some(group) = &mut actual.container_box {
+                    if is_authored_group(expected)
+                        && let Some(group) = &mut actual.container_box
+                    {
                         group.authored = true;
                         actual.hwpx_raw_xml = None;
                     }
@@ -7536,7 +7578,31 @@ fn verify_loaded_output_projected(
             verify_composed_hwp_numbering(expected, doc)?;
         }
         let mut written = std::borrow::Cow::Borrowed(doc);
-        if matches!(target, Some(SemanticTarget::Hwpx)) && has_authored_group(expected) {
+        let mut expected = std::borrow::Cow::Borrowed(expected);
+        let holds = |test: &dyn Fn(&hwp_model::GenericControl) -> bool| {
+            matches!(target, Some(SemanticTarget::Hwpx))
+                && expected
+                    .sections
+                    .iter()
+                    .any(|s| any_generic(&s.paragraphs, test))
+        };
+        let (groups, centered) = (
+            holds(&is_authored_group),
+            holds(&|generic| !text_centered_by_writer(generic).is_empty()),
+        );
+        // Stated in the written document only: the reopened one stays as it was read, so an
+        // alignment missing from the file is still a difference.
+        if centered {
+            for section in &mut expected.to_mut().sections {
+                visit_generics(&mut section.paragraphs, &mut |generic| {
+                    for owner in text_centered_by_writer(generic) {
+                        generic.gso_shapes[owner].text_vert_align = Some(1);
+                    }
+                });
+            }
+        }
+        let expected = expected.as_ref();
+        if groups {
             for (expected, actual) in expected.sections.iter().zip(&mut written.to_mut().sections) {
                 match_authored_groups(&expected.paragraphs, &mut actual.paragraphs);
             }
@@ -9419,6 +9485,107 @@ mod tests {
             .expect("a group read from a file keeps its XML")
             .push(' ');
         assert!(verify(&changed).is_err(), "the XML of a group from a file");
+    }
+
+    /// The writer centers shape text that names no alignment (#879). That default belongs to the
+    /// written document: an alignment missing from the reopened file is a difference, wherever
+    /// the shape stands.
+    #[test]
+    fn hwpx_verification_requires_the_written_shape_text_alignment() {
+        use hwp_model::Control::{Generic, Table};
+        /// Clears the alignment of the text-bearing shape number `only`, or of all of them, and
+        /// returns how many there are.
+        fn clear(doc: &mut hwp_model::Document, only: Option<usize>) -> usize {
+            let mut count = 0;
+            visit_generics(&mut doc.sections[0].paragraphs, &mut |generic| {
+                for owner in generic.text_owners().into_iter().flatten() {
+                    if only.is_none_or(|only| only == count) {
+                        generic.gso_shapes[owner].text_vert_align = None;
+                    }
+                    count += 1;
+                }
+            });
+            count
+        }
+        let spec = hwp_cli::document_spec_v2::parse_spec_v2(
+            include_str!("../../../../examples/document-spec-v2/shapes.json"),
+            hwp_cli::document_spec::SpecInputFormat::Json,
+        )
+        .unwrap();
+        let output = std::env::temp_dir().join(format!("ahwp-valign-{}.hwpx", std::process::id()));
+        let mut expected = hwp_cli::document_spec_v2::compile_spec_v2(
+            &spec,
+            std::path::Path::new("."),
+            &output,
+            false,
+            &[],
+        )
+        .unwrap()
+        .document;
+        // The labelled rectangle again in a table cell, in the table's caption and in a text box,
+        // next to the example's own rectangle and its group of three.
+        let labelled = |paragraph: &&hwp_model::Paragraph| {
+            paragraph.controls.iter().any(
+                |c| matches!(c, Generic(g) if g.container_box.is_none() && !g.paragraph_lists.is_empty() && !g.gso_shapes.is_empty()),
+            )
+        };
+        let body = &mut expected.sections[0].paragraphs;
+        let shape = body
+            .iter()
+            .find(labelled)
+            .expect("a labelled rectangle")
+            .clone();
+        let mut text_box = shape.clone();
+        for control in &mut text_box.controls {
+            if let Generic(generic) = control
+                && let Some(text) = generic.paragraph_lists.first_mut()
+            {
+                text.paragraphs.push(shape.clone());
+            }
+        }
+        body.push(text_box);
+        let table = hwp_convert::from_markdown(
+            "| a | b |
+| --- | --- |
+| 1 | 2 |
+",
+        );
+        body.extend(table.sections[0].paragraphs.iter().cloned().map(|mut p| {
+            p.controls.retain_mut(|control| match control {
+                Table(table) => {
+                    table.cells[0].paragraphs.push(shape.clone());
+                    table.caption = Some(hwp_model::Caption {
+                        side: hwp_model::CaptionSide::Bottom,
+                        direction: hwp_model::CaptionDirection::Horizontal,
+                        gap: 850,
+                        width: None,
+                        last_width: 0,
+                        paragraphs: vec![shape.clone()],
+                    });
+                    true
+                }
+                _ => true,
+            });
+            p
+        }));
+        let shapes = clear(&mut expected, None);
+        assert_eq!(shapes, 8);
+
+        hwpx::write_document(&expected, &output).unwrap();
+        let written = hwpx::read_document(&output).unwrap().document;
+        std::fs::remove_file(&output).unwrap();
+        let verify = |actual: &hwp_model::Document| {
+            verify_loaded_output(&output, actual, &expected).map_err(|e| e.to_string())
+        };
+        assert_eq!(verify(&written), Ok(()));
+        for shape in 0..shapes {
+            let mut changed = written.clone();
+            assert_eq!(clear(&mut changed, Some(shape)), shapes);
+            assert!(
+                verify(&changed).is_err(),
+                "shape {shape} lost its alignment"
+            );
+        }
     }
 
     #[test]
