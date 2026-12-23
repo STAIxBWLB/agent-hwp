@@ -1016,8 +1016,8 @@ form, located by its owning body paragraph and a content-free cell or object pat
 convert repair only when convert repairs that table, and otherwise advises rebuilding it at the
 source. Every other command that writes `.hwpx` from an existing document (`edit` in every mode
 including form bindings and MCP `hwp_edit`, `fill`, `redact`, `split`, `merge`, `template`,
-`paper anonymize`) refuses an input that holds a table convert repairs (an `edit` JSON IR input
-included), before it resolves any address or writes any report, with the table locations and the repair: `convert` (whose row
+`paper anonymize`) refuses an input that holds a table convert repairs (an `edit` JSON
+IR input included, except a replacement-only batch, which stops earlier on its signature check, #955), before it resolves any address or writes any report, with the table locations and the repair: `convert` (whose row
 renumbering means addresses and form discovery are read again on the repaired file), or the `.hwp`
 route when convert refuses the document for a formula field (#904). The check keys on the format
 the command writes, not the output name, so `.hwp` output is unchanged; a staged-output check also
@@ -1026,16 +1026,22 @@ caller hands that check the format its writer emitted (`output::Emitted`), never
 suffix or the ZIP signature, so `convert --to docx -o out.hwpx` publishes. One report is still written: `edit --report` and MCP `hwp_edit`'s
 `report` record the refusal as edit-report-v1, as for any refused edit. The repair has one source, `commands/covered_row_repair.rs`: it takes the input kind,
 the protection, whether a formula field blocks convert, the operation and the caller (CLI or MCP),
-and returns ordered steps and notes that every refusal, `validate` and the `template` envelope
-render. The invariant is that the printed steps work on the input they were printed for;
-`tests/hwpx_covered_row_guard.rs` runs them. JSON IR input is repaired with `ahwp new --from`
-(MCP `hwp_new`), because `convert` does not read it. Operation notes: `split --pages` adds the Hancom re-save
-step for the line layout, a typed range reselects its anchors and refreshes `--source-sha256`,
-an edit batch that splits a cell takes the
-manual `.hwp` copy route of a formula table (convert would shorten the merge it wants to split; the
-repair never prints the caller's own edit options, and says to leave out a split that fixing the
-merge already made), and an encrypted input that `split` or `merge` unlocks names `--password-stdin` (MCP: the
-per-call `password`) and warns that the repaired copy is plaintext. Order kept from before: an
+and returns the text that every refusal, the staged-output check, `validate` and the `template`
+envelope render. The text describes the repair in words. It names commands, tools and options by
+their bare names and never prints an invocation, a placeholder, an invented file name or the
+caller's own edit options: printed commands failed for a native file named `*.json` and for an
+input already named like the printed output. The repaired document goes to a new file whose name
+differs from the input and every existing file. JSON IR input is repaired with `new --from` (MCP
+`hwp_new`), because `convert` does not read it; a native document named `*.json` is first copied to
+its real extension, because the loader trusts that suffix; MCP conversion turns `strict` off,
+because the strict default refuses some of these inputs. Operation notes: `split --pages` adds the
+Hancom re-save step for the line layout, a typed range selects its anchors again and refreshes
+`--source-sha256`, an edit batch that splits a cell takes the manual `.hwp` copy route of a formula
+table (convert would shorten the merge it wants to split; the text says to leave out a split that
+fixing the merge already made), and an encrypted input that `split` or `merge` unlocks names
+`--password-stdin` (MCP: the per-call `password`) and warns that the new file is plaintext.
+`tests/hwpx_covered_row_guard.rs` performs each route and repeats the refused operation; saving in
+Hangul is simulated there. Order kept from before: an
 in-place edit of a protected document gets its protection refusal first, and form bindings apply
 their 64 MiB input limit before the check. A byte copy is not a document writer: MCP
 `hwp_put_file` stores a damaged upload so `hwp_validate` and `hwp_convert` can reach it.

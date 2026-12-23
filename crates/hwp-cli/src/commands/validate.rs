@@ -202,9 +202,9 @@ fn validate_hwpx(
 /// cell starts (a row covered completely by row-spanning cells, or missing). Reports each such
 /// table with the repair that works for it: `ahwp convert` for a table it brings to the native
 /// form (`covered_rows::projects`); for such a table holding a formula field, which `convert`
-/// refuses, the `.hwp` route (both from `covered_row_repair`); a rebuild at the source for a table inside captured XML (the
-/// writer copies that XML as is) and for any other grid (no cells, or a cell at or beyond
-/// `rowCnt`), which `convert` leaves as it is. `convert` refuses the whole document when any table
+/// refuses, the `.hwp` route; a rebuild at the source for a table inside captured XML (the writer
+/// copies that XML as is) and for any other grid (no cells, or a cell at or beyond `rowCnt`), which
+/// `convert` leaves as it is. The wording of all of them is in `covered_row_repair`. `convert` refuses the whole document when any table
 /// it would change holds a formula (`hwpx::check_covered_row_formulas`, the check `convert` runs),
 /// so in that document no table gets the direct convert repair: each is pointed at the formula
 /// table and the `.hwp` route, which repairs every table at once.
@@ -213,29 +213,34 @@ fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
     if locations.is_empty() {
         return Vec::new();
     }
-    let route = covered_row_repair(&RepairFacts::new(doc, path, RepairOperation::Validate))
-        .render(Language::Korean);
+    let facts = RepairFacts::new(doc, path, RepairOperation::Validate);
+    let route = covered_row_repair(&facts).render(Language::Korean);
+    let unconvertible = |captured_xml| {
+        covered_row_repair(&RepairFacts {
+            operation: RepairOperation::ValidateUnconvertible { captured_xml },
+            ..facts
+        })
+        .render(Language::Korean)
+    };
     let blocker = hwpx::check_covered_row_formulas(doc).err();
     locations
         .into_iter()
         .map(|table| {
-            let blocked;
             let repair = if table.in_captured_xml {
-                "이 표는 원본 XML로 보존된 개체(hp:container 등) 안에 있어 writer가 그 XML을 그대로 복사하므로 변환으로도 고칠 수 없습니다. 그 개체를 만든 원본에서 표를 고쳐 다시 내보내세요"
+                unconvertible(true)
             } else if table.formula {
-                &route
+                route.clone()
             } else if table.convertible
                 && let Some(formula) = &blocker
             {
-                blocked = format!(
+                format!(
                     "변환은 구역 {} 문단 {}의 표에 계산식 필드가 있어 이 문서 전체를 거부합니다. {route}",
                     formula.section, formula.paragraph
-                );
-                &blocked
+                )
             } else if table.convertible {
-                &route
+                route.clone()
             } else {
-                "이 표는 셀이 없거나 rowCnt 밖에서 시작하는 셀이 있어 변환으로도 고칠 수 없습니다. 표를 만든 원본에서 다시 만들어 내보내세요"
+                unconvertible(false)
             };
             format!(
                 "{} (셀이 시작하지 않는 행이 있으면 한글이 파일을 열지 않음). 한글은 이 파일을 열지 못하므로 한글에서 다시 저장할 수 없습니다. {repair}",

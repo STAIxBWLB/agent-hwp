@@ -917,7 +917,7 @@ macOS 한컴오피스(12.30.0)는 셀이 하나도 시작하지 않는 행, 즉 
 포함) 그 표를 품은 본문 문단과 내용 없는 셀·개체 경로로 위치를 밝혀 보고하고, convert가 고칠 수 있는
 표에만 convert 복구 방법을, 그 밖에는 원본에서 다시 만들라고 안내한다. 기존 문서에서 `.hwpx`를 쓰는
 다른 명령(양식 바인딩과 MCP `hwp_edit`을 포함한 모든 `edit`, `fill`, `redact`, `split`, `merge`,
-`template`, `paper anonymize`)은 convert가 고치는 표가 입력에 있으면(`edit`의 JSON IR 입력 포함) 주소를 풀거나 보고서를 쓰기 전에
+`template`, `paper anonymize`)은 convert가 고치는 표가 입력에 있으면(`edit`의 JSON IR 입력 포함. 치환만 하는 묶음은 그 전에 시그니처 검사에서 멈춘다, #955) 주소를 풀거나 보고서를 쓰기 전에
 표 위치와 복구 방법을 알리며 거부한다. 복구 방법은 `convert`(행 번호를 당기므로 고친 파일에서 주소와 양식
 discovery를 다시 읽는다), 또는 계산식 필드 때문에 convert가 문서를 거부하면 `.hwp` 경로다(#904). 검사는
 출력 이름이 아니라 명령이 쓰는 형식을 기준으로 하므로 `.hwp` 출력은 달라지지 않고, 작업 자체가 만든 빈 행은
@@ -925,13 +925,18 @@ discovery를 다시 읽는다), 또는 계산식 필드 때문에 convert가 문
 출력 확장자나 ZIP 시그니처가 아니라 호출자가 넘긴 writer의 출력 형식(`output::Emitted`)을 기준으로 하므로
 `convert --to docx -o out.hwpx`는 그대로 게시된다. 보고서는 하나만 쓴다: `edit --report`와 MCP `hwp_edit`의 `report`는 다른 거부된 편집처럼 거부를
 edit-report-v1로 기록한다. 복구 안내의 출처는 `commands/covered_row_repair.rs` 하나다. 입력 종류, 보호 여부,
-계산식 필드가 convert를 막는지, 작업, 호출자(CLI 또는 MCP)를 받아 순서 있는 단계와 덧붙임을 돌려주고, 모든 거부
-메시지와 `validate`, `template` 오류가 그 값을 표시한다. 출력한 단계는 그 안내를 받은 입력에서 실제로 동작해야
-하며, `tests/hwpx_covered_row_guard.rs`가 그 단계를 실행한다. `convert`는 JSON IR을 읽지 않으므로 JSON IR 입력은
-`ahwp new --from`(MCP `hwp_new`)으로 고친다. 작업별 안내: `split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위
-분할은 앵커 재선택과 `--source-sha256` 갱신을, 셀을 나누는 편집 묶음은 계산식 표와 같은 수동 `.hwp` 사본 경로를
-(convert는 나눌 병합까지 줄이기 때문이다. 호출자의 편집 옵션은 출력하지 않고, 병합을 고치며 이미 나눈 셀은 빼라고 알린다), `split`·`merge`가 푼 암호 입력은
-`--password-stdin`(MCP는 호출별 `password`)과 고친 사본이 평문이라는 경고를 덧붙인다. 기존 순서 유지:
+계산식 필드가 convert를 막는지, 작업, 호출자(CLI 또는 MCP)를 받아 안내문을 돌려주고, 모든 거부 메시지와
+스테이징 출력 검사, `validate`, `template` 오류가 그 글을 표시한다. 안내문은 복구를 말로 설명한다. 명령, 도구,
+옵션은 이름만 쓰고, 실행할 명령줄이나 자리표시자, 지어낸 파일 이름, 호출자의 편집 옵션은 출력하지 않는다. 출력한
+명령은 이름이 `*.json`인 네이티브 파일과, 이미 출력 예시와 같은 이름을 가진 입력에서 실패했기 때문이다. 고친 문서는
+입력이나 이미 있는 파일과 이름이 다른 새 파일에 쓴다. `convert`는 JSON IR을 읽지 않으므로 JSON IR 입력은
+`new --from`(MCP `hwp_new`)으로 고친다. 이름이 `*.json`인 네이티브 문서는 로더가 그 확장자를 믿으므로 먼저 실제
+확장자로 복사한다. MCP 변환은 기본값인 strict가 이런 입력 일부를 거부하므로 `strict`를 끈다. 작업별 안내:
+`split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위 분할은 앵커 재선택과 `--source-sha256` 갱신을, 셀을
+나누는 편집 묶음은 계산식 표와 같은 수동 `.hwp` 사본 경로를(convert는 나눌 병합까지 줄이기 때문이다. 병합을 고치며
+이미 나눈 셀은 빼라고 알린다), `split`·`merge`가 푼 암호 입력은 `--password-stdin`(MCP는 호출별 `password`)과 새
+파일이 평문이라는 경고를 덧붙인다. `tests/hwpx_covered_row_guard.rs`가 각 경로를 수행하고 거부된 작업을 다시
+실행한다. 한글에서 저장하는 단계는 시험에서 흉내 낸다. 기존 순서 유지:
 보호된 문서의 제자리 편집은 보호 거부가 먼저이고, 양식 바인딩은 64 MiB 입력 제한을 먼저 적용한다. 바이트
 복사는 문서 writer가 아니다: MCP `hwp_put_file`은 손상된 업로드를 저장해 `hwp_validate`와
 `hwp_convert`가 쓸 수 있게 한다. 미확인: Windows 한컴, 셀이 시작하지 않는 열.

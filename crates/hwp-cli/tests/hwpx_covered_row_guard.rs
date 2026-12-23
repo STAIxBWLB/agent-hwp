@@ -90,17 +90,18 @@ fn fix_in_hangul(dir: &Path, copy: &str) {
     std::fs::rename(dir.join("saved.hwp"), dir.join(copy)).unwrap();
 }
 
-/// Saving `path` in Hangul so that it holds a line layout: `convert` lays out the `.hwp` form.
+/// Saving `path` in Hangul so that it holds a line layout: `convert` lays out the `.hwp` form, and
+/// the first line gets the page-start flag that Hangul saves (one page here).
 fn save_layout(dir: &Path, path: &Path) {
     let laid_out = dir.join("laid-out.hwp");
     succeeds(dir, &words(&[&"convert", &path, &"-o", &laid_out]));
-    let doc = hwp5::read_document(&laid_out).unwrap().document;
+    let mut doc = hwp5::read_document(&laid_out).unwrap().document;
+    doc.sections[0].paragraphs[0].line_segs[0].flags |= 1;
     hwpx::write_document_with(
         &doc,
         path,
         &hwpx::HwpxWriteOptions {
             preserve_linesegs: true,
-            ..Default::default()
         },
     )
     .unwrap();
@@ -111,7 +112,8 @@ fn assert_describes(refusal: &str, route: &[&str]) {
     let repair = ["해결:", "Repair:"]
         .iter()
         .find_map(|start| refusal.split_once(start))
-        .map(|(_, repair)| repair)
+        // The template envelope is JSON; the repair ends its message there.
+        .map(|(_, repair)| repair.split('"').next().unwrap_or(repair))
         .unwrap_or_else(|| panic!("the refusal holds a repair: {refusal}"));
     for part in route {
         assert!(repair.contains(part), "the repair names {part}: {repair}");

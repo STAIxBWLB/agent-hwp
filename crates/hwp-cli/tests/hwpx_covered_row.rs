@@ -1475,7 +1475,7 @@ fn mcp_put_then_validate_and_convert_a_covered_row_upload() {
 }
 
 /// #904: a typed range (`--from`/`--to`, with `--source-sha256`) is told to reselect its anchors
-/// on the repaired file and refresh the source hash, not the page-split layout step.
+/// on the new file and refresh the source hash, not the page-split layout step.
 #[test]
 fn split_range_refusal_reselects_anchors_and_refreshes_the_hash() {
     use sha2::Digest as _;
@@ -1616,7 +1616,7 @@ fn in_place_edit_of_a_signed_input_keeps_its_protection_verdict() {
 mod hwpx_encrypt;
 
 /// #904: an encrypted input is refused with the password route for the repair (`--password-stdin`
-/// or the per-call MCP password) and a warning that the repaired copy is plaintext.
+/// or the per-call MCP password) and a warning that the new file is plaintext.
 #[test]
 fn encrypted_covered_row_input_names_the_password_route() {
     let scratch_dir = scratch("guard-password");
@@ -1657,7 +1657,7 @@ fn encrypted_covered_row_input_names_the_password_route() {
     );
     assert!(
         stderr.contains("평문"),
-        "the repaired copy is plaintext: {stderr}"
+        "the new file is plaintext: {stderr}"
     );
     assert!(!out.exists());
 }

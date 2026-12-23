@@ -1038,11 +1038,19 @@ fn refuse_covered_rows(staged: &Path) -> anyhow::Result<()> {
     if tables.is_empty() {
         return Ok(());
     }
+    // The gap comes from the operation, so nothing about its input changes the repair.
+    let repair = covered_row_repair(&RepairFacts {
+        input: RepairInput::Document,
+        protected: false,
+        formula: false,
+        operation: RepairOperation::CreatesGap,
+        caller: super::covered_row_repair::caller(),
+    });
     Err(CoveredRowRefusal(format!(
         "이 작업이 셀이 시작하지 않는 행을 남겨 .hwpx 출력을 쓰지 않았습니다: {} \
-         (한글은 그런 표가 있는 .hwpx를 열지 못합니다). 모든 행에 셀이 시작하도록 병합 범위를 바꾸거나, \
-         출력을 .hwp로 지정하세요",
-        tables.join("; ")
+         (한글은 그런 표가 있는 .hwpx를 열지 못합니다). {}",
+        tables.join("; "),
+        repair.render(Language::Korean)
     ))
     .into())
 }
