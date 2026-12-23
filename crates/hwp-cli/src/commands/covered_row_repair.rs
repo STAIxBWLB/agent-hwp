@@ -65,7 +65,7 @@ pub(crate) struct RepairFacts {
 }
 
 impl RepairFacts {
-    /// `doc` was read from the document file at `content`.
+    /// `doc` was read from the document file at `content`; the caller has ruled out JSON IR.
     pub(crate) fn new(
         doc: &hwp_model::Document,
         content: &Path,

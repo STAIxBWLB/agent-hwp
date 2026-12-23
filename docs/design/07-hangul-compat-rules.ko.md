@@ -1013,7 +1013,8 @@ edit-report-v1로 기록한다. 복구 안내의 출처는 `commands/covered_row
 입력이나 이미 있는 파일과 이름이 다른 새 파일에 쓴다. 문서의 복구는 언제나 한 단계로
 시작한다. 실제 형식의 확장자를 붙인 새 일반 파일로 복사하고 그 사본으로 작업한다. 로더가 `.json` 확장자를 믿고
 `convert`가 링크된 `.hwp`를 `.hwp`로 복사하지 않으므로, 안내문은 이름이나 심볼릭 링크 여부와 관계없이 같다.
-`edit`은 네이티브 출력에서 JSON IR을 거부하므로(#955) JSON IR은 `new --from`(MCP `hwp_new`)에서만 이 복구에
+`edit`은 네이티브 출력에서 JSON IR을 거부하고(#955), `convert`와 `fill`은 이 표를 거부할 자리에서 JSON IR이면
+시그니처 오류를 내므로, JSON IR은 `new --from`(MCP `hwp_new`)에서만 이 복구에
 이른다. 그 안내문은 "이 JSON IR"이라고 밝히고 새 `.hwp`를 만들게 한다. MCP에서는 파일을 직접 복사할 수 없는
 호출자에게 `hwp_put_file`도 안내한다. MCP 변환은 기본값인 strict가 이런 입력 일부를 거부하므로 `strict`를 끈다. 작업별 안내:
 `split --pages`는 줄 배치를 위한 한컴 재저장 단계를, 범위 분할은 앵커 재선택과 `--source-sha256` 갱신을, 셀을

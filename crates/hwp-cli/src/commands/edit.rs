@@ -1732,6 +1732,15 @@ fn execute_with_policy(
     }
 
     let mut doc = load_document(input)?;
+    // #904: again on the document that is edited, since the file may have changed after the check
+    // on the path above.
+    crate::commands::output::refuse_covered_row_document(
+        &doc,
+        writes_hwpx,
+        input,
+        covered_row_operation(plan),
+        None,
+    )?;
     let original_doc = doc.clone();
     // Label lookup is a preflight, not another mutation primitive: every request
     // observes the original document and errors before a staged output exists.

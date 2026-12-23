@@ -1124,7 +1124,8 @@ always starts with one step: copy it to a new regular file with the extension of
 and work on that copy. The text is the same for every name and for a symbolic link, because the
 loader trusts a `.json` suffix and `convert` refuses to copy a symlinked `.hwp` to `.hwp`. JSON IR
 reaches this repair only through `new --from` (MCP `hwp_new`), since `edit` refuses it for native
-output (#955); that text says "this JSON IR" and creates a new `.hwp`. Over MCP the text also
+output (#955), and a covered-row refusal of `convert` or `fill` gives their signature error for it
+instead; that text says "this JSON IR" and creates a new `.hwp`. Over MCP the text also
 offers `hwp_put_file` to a caller that cannot copy files. MCP conversion turns `strict` off,
 because the strict default refuses some of these inputs. Operation notes: `split --pages` adds the
 Hancom re-save step for the line layout, a typed range selects its anchors again and refreshes

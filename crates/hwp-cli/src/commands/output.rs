@@ -940,11 +940,22 @@ pub(crate) fn covered_row_document_locations(
     (!tables.is_empty()).then_some(tables)
 }
 
+/// #904: `convert` and `fill` load JSON IR but cannot write `.hwpx` from it: later they stop on its
+/// signature. A covered-row refusal stops there first, with the same error, because the repair of a
+/// document does not work for JSON IR. Legacy inputs (HWPML, HWP 3.x) are documents.
+fn refuse_json_ir(content: &Path) -> anyhow::Result<()> {
+    if crate::format::detect_legacy(content)?.is_none() {
+        crate::format::detect(content)?;
+    }
+    Ok(())
+}
+
 /// #877 preflight: refuses, before the command resolves any address, writes any report or ledger
 /// or changes the document, when `writes_hwpx` and the loaded source `doc` holds a table
 /// `ahwp convert` repairs. `source` names the input when a command has several (merge).
 /// Every command that writes `.hwpx` from an existing document calls it once, right after loading
-/// its input, with the format its writer actually uses (not the output suffix). `content` is the
+/// its input, with the format its writer actually uses (not the output suffix); `edit` also checks
+/// the path earlier, for its package patch and its order of refusals. `content` is the
 /// file `doc` was read from: the input, or the private snapshot the command made of it.
 pub(crate) fn refuse_covered_row_document(
     doc: &hwp_model::Document,
@@ -966,6 +977,7 @@ pub(crate) fn refuse_covered_row_document(
             None => table.korean(),
         })
         .collect();
+    refuse_json_ir(content)?;
     let repair = covered_row_repair(&RepairFacts::new(doc, content, operation));
     Err(CoveredRowRefusal(format!(
         "입력의 표에 셀이 시작하지 않는 행이 있어 .hwpx 출력을 쓰지 않았습니다: {}. {}",
@@ -1009,10 +1021,12 @@ pub(crate) fn refuse_covered_row_formulas(
     doc: &hwp_model::Document,
     input: &Path,
 ) -> anyhow::Result<()> {
-    hwpx::check_covered_row_formulas(doc).map_err(|_| {
-        let facts = RepairFacts::new(doc, input, RepairOperation::Create);
-        covered_row_formula_refusal(doc, &facts)
-    })
+    if hwpx::check_covered_row_formulas(doc).is_ok() {
+        return Ok(());
+    }
+    refuse_json_ir(input)?;
+    let facts = RepairFacts::new(doc, input, RepairOperation::Create);
+    Err(covered_row_formula_refusal(doc, &facts))
 }
 
 /// [`hwpx::project_covered_rows`] for the document at `input` (`convert`).
