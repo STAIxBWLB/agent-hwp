@@ -335,7 +335,7 @@ fn unrelated_edit_verify_accepts_a_covered_row_in_verbatim_container_xml() {
     assert!(
         errors.contains("hp:container")
             && errors.contains("그대로 복사")
-            && !errors.contains("ahwp convert")
+            && !errors.contains("`convert`")
             && !errors.contains("rowCnt 밖에서"),
         "a table in captured XML gets the container reason, not convert or the grid reason: {errors}"
     );
@@ -356,7 +356,7 @@ fn assert_refused_with(args: &[&std::ffi::OsStr], out: &Path, what: &str, advice
         "{what} must refuse a covered-row table: {stderr}"
     );
     assert!(
-        (stderr.contains("`ahwp convert ") || stderr.contains("`ahwp new --from "))
+        (stderr.contains("`convert`") || stderr.contains("`new --from`"))
             && stderr.contains("rowCnt"),
         "{what}: the refusal names the table and the repair: {stderr}"
     );
@@ -423,7 +423,7 @@ fn edit_refuses_a_merge_that_leaves_a_covered_row() {
         "the merge must be refused: {stderr}"
     );
     assert!(
-        !stderr.contains("ahwp convert"),
+        !stderr.contains("`convert`"),
         "no convert advice for a gap the edit creates: {stderr}"
     );
     assert!(
@@ -557,7 +557,7 @@ fn mcp_edit_and_redact_refuse_a_covered_row_input() {
         json!({"input":old,"output":out,"set_meta":[{"key":"title","value":"probe"}],"verify":true}),
     );
     assert_eq!(response["result"]["isError"], true, "hwp_edit: {response}");
-    assert!(response.to_string().contains("`hwp_convert "), "{response}");
+    assert!(response.to_string().contains("`hwp_convert`"), "{response}");
     assert!(!out.exists(), "hwp_edit publishes nothing");
     let out = dir.join("mcp-red.hwpx");
     let response = mcp_call(dir, "hwp_redact", json!({"input":old,"output":out}));
@@ -565,7 +565,7 @@ fn mcp_edit_and_redact_refuse_a_covered_row_input() {
         response["result"]["isError"], true,
         "hwp_redact: {response}"
     );
-    assert!(response.to_string().contains("`hwp_convert "), "{response}");
+    assert!(response.to_string().contains("`hwp_convert`"), "{response}");
     assert!(!out.exists(), "hwp_redact publishes nothing");
 }
 
@@ -682,7 +682,7 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
     let (valid, errors) = validate(&stray);
     assert!(!valid, "validate reports the stray cell");
     assert!(
-        !errors.contains("ahwp convert") && errors.contains("원본에서 다시 만들어"),
+        !errors.contains("`convert`") && errors.contains("원본에서 다시 만들어"),
         "validate gives the rebuild advice, not convert, for a grid convert leaves alone: {errors}"
     );
     let out = dir.join("out.hwpx");
@@ -696,7 +696,7 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        !stderr.contains("ahwp convert"),
+        !stderr.contains("`convert`"),
         "no convert hint for a grid convert cannot fix: {stderr}"
     );
     assert!(result.status.success(), "{stderr}");
@@ -714,7 +714,7 @@ fn guard_leaves_a_grid_the_projection_does_not_change() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
-        !stderr.contains("ahwp convert") && !stderr.contains("입력의 표에"),
+        !stderr.contains("`convert`") && !stderr.contains("입력의 표에"),
         "fill gives no convert hint for a grid convert cannot fix: {stderr}"
     );
     assert!(result.status.success(), "{stderr}");
@@ -893,7 +893,7 @@ fn template_refuses_a_covered_row_reference_in_its_envelope() {
                 "{mode} dry={dry}: typed code: {all}"
             );
             assert!(
-                all.contains("ahwp convert") && all.contains("section 0"),
+                all.contains("`convert`") && all.contains("section 0"),
                 "{mode} dry={dry}: {all}"
             );
             assert!(
@@ -915,7 +915,7 @@ fn template_refuses_a_covered_row_reference_in_its_envelope() {
         let text = response.to_string();
         assert_eq!(response["result"]["isError"], true, "{mode}: {response}");
         assert!(
-            text.contains("covered_row_table") && text.contains("`hwp_convert "),
+            text.contains("covered_row_table") && text.contains("`hwp_convert`"),
             "{mode}: {text}"
         );
         assert!(!out.exists());
@@ -1139,9 +1139,7 @@ fn template_covered_row_diagnostic_stays_within_its_budget() {
     );
     assert!(!result.status.success());
     assert!(
-        all.contains("covered_row_table")
-            && all.contains("ahwp convert")
-            && all.contains("899 more"),
+        all.contains("covered_row_table") && all.contains("`convert`") && all.contains("899 more"),
         "the code, first table, repair and a count survive: {}",
         &all[..all.len().min(600)]
     );
@@ -1150,7 +1148,7 @@ fn template_covered_row_diagnostic_stays_within_its_budget() {
 
 /// `--split-cell` on a covered-row input: the refusal explains that converting shortens the
 /// merge (the retry on the converted file has nothing to split). `hwpx_covered_row_guard.rs` runs
-/// the manual route it prints instead.
+/// the manual route it describes instead.
 #[test]
 fn split_cell_refusal_explains_why_convert_alone_is_not_the_repair() {
     let scratch_dir = scratch("guard-split-cell-retry");
@@ -1283,7 +1281,7 @@ fn convert_refuses_a_covered_row_table_holding_a_formula() {
             "names the cause and the table: {stderr}"
         );
         assert!(
-            stderr.contains("<사본>.hwp"),
+            stderr.contains(".hwp 사본"),
             "gives the .hwp route Hancom can open: {stderr}"
         );
         assert!(!out.exists(), "nothing is written: {}", out.display());
@@ -1300,11 +1298,7 @@ fn validate_gives_the_hwp_route_for_a_formula_table() {
     let (ok, report) = validate(&src);
     assert!(!ok, "the covered row is reported: {report}");
     assert!(
-        !report.contains("<출력>.hwpx"),
-        "convert is not named as the repair: {report}"
-    );
-    assert!(
-        report.contains("<사본>.hwp"),
+        report.contains(".hwp 사본"),
         "gives the .hwp route: {report}"
     );
 }
@@ -1394,11 +1388,7 @@ fn validate_names_no_convert_repair_when_another_table_holds_a_formula() {
         );
         for error in &errors {
             assert!(
-                !error.contains("<출력>.hwpx"),
-                "{name}: convert is not named as the repair: {error}"
-            );
-            assert!(
-                error.contains("<사본>.hwp"),
+                error.contains(".hwp 사본"),
                 "{name}: gives the .hwp route: {error}"
             );
         }
@@ -1662,8 +1652,8 @@ fn encrypted_covered_row_input_names_the_password_route() {
         "the guard refuses: {stderr}"
     );
     assert!(
-        stderr.contains("repaired.hwpx --password-stdin`"),
-        "the repair command takes the password: {stderr}"
+        stderr.contains("`--password-stdin`"),
+        "the repair says how the password is given: {stderr}"
     );
     assert!(
         stderr.contains("평문"),
@@ -1686,7 +1676,7 @@ fn validate_gives_rebuild_advice_for_a_grid_convert_leaves_alone() {
     let (valid, errors) = validate(&stray);
     assert!(!valid, "validate reports the stray cell");
     assert!(
-        !errors.contains("ahwp convert") && errors.contains("원본에서 다시 만들어"),
+        !errors.contains("`convert`") && errors.contains("원본에서 다시 만들어"),
         "validate gives the rebuild advice, not convert, for a grid convert leaves alone: {errors}"
     );
 }
@@ -1835,12 +1825,8 @@ fn encrypted_formula_input_names_the_password_route_for_the_hwp_copy() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(!result.status.success(), "{stderr}");
     assert!(
-        stderr.contains("<사본>.hwp --password-stdin"),
-        "the password goes with the .hwp copy: {stderr}"
-    );
-    assert!(
-        !stderr.contains("repaired.hwpx --password-stdin"),
-        "no direct .hwpx repair for a formula table: {stderr}"
+        stderr.contains(".hwp 사본") && stderr.contains("`--password-stdin`"),
+        "the .hwp route, and how the password is given: {stderr}"
     );
     assert!(!out.exists());
 }
@@ -1976,8 +1962,8 @@ fn fill_forms_refuses_a_covered_row_input() {
 }
 
 /// With a formula table the repair goes through an `.hwp` copy, so the split retry hints name
-/// the document their anchor, hash and layout steps apply to: that copy converted to
-/// repaired.hwpx.
+/// the document their anchor, hash and layout steps apply to: the new file
+/// made from that copy.
 #[test]
 fn split_formula_refusal_names_the_repaired_document() {
     let scratch_dir = scratch("guard-split-formula");
@@ -2000,8 +1986,8 @@ fn split_formula_refusal_names_the_repaired_document() {
         ("range", run(&["--from", "at:0.0"])),
     ] {
         assert!(
-            stderr.contains("`ahwp convert <사본>.hwp -o repaired.hwpx`"),
-            "split {what} names how repaired.hwpx is made on the formula route: {stderr}"
+            stderr.contains(".hwp 사본") && stderr.contains("새 .hwpx 파일"),
+            "split {what} says how the new file is made on the formula route: {stderr}"
         );
     }
 }

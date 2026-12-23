@@ -1,8 +1,8 @@
-//! #904: the repair a covered-row refusal prints works on the input it was printed for.
+//! #904: the repair a covered-row refusal describes works on the input it was given for.
 //!
-//! Every test takes the steps from the refusal itself, fills the named placeholders, runs each
-//! command and repeats the refused operation on the result. Saving in Hangul is the one manual
-//! step. `save_in_hangul` stands in for it by giving the empty row a cell in the `.hwp` copy.
+//! Each test makes the refusal, checks that it names the command or tool of its route and prints
+//! nothing to copy, performs that route with calls of its own and repeats the refused operation on
+//! the new file. Saving in Hangul is simulated by [`fix_in_hangul`] and [`save_layout`].
 
 #[path = "common/covered_row_input.rs"]
 mod covered_row_input;
@@ -20,44 +20,6 @@ use serde_json::{Value, json};
 use sha2::Digest as _;
 
 const PASSWORD: &str = "covered-secret";
-
-#[derive(Debug, Clone, PartialEq)]
-enum Step {
-    /// `ahwp <arguments>`, printed in backquotes.
-    Command(String),
-    /// An MCP tool call, printed in backquotes as `<tool> <JSON arguments>`.
-    Tool(String, String),
-    /// Saving in Hangul.
-    Manual,
-}
-
-/// The steps of a refusal in printed order. A command name without arguments is a mention.
-fn steps(refusal: &str) -> Vec<Step> {
-    // The text before the repair explains why; it may name Hancom and saving too.
-    let refusal = ["해결:", "Repair:"]
-        .iter()
-        .find_map(|start| refusal.split_once(start))
-        .map_or(refusal, |(_, repair)| repair);
-    let mut steps = Vec::new();
-    for (index, part) in refusal.split('`').enumerate() {
-        if index % 2 == 0 {
-            let korean = part.contains("한글에서") && part.contains("저장");
-            let english = part.contains("in Hancom") && part.contains("save");
-            if korean || english {
-                steps.push(Step::Manual);
-            }
-        } else if let Some(arguments) = part.strip_prefix("ahwp ") {
-            if arguments.contains(' ') {
-                steps.push(Step::Command(arguments.to_owned()));
-            }
-        } else if part.starts_with("hwp_")
-            && let Some((tool, arguments)) = part.split_once(' ')
-        {
-            steps.push(Step::Tool(tool.to_owned(), arguments.to_owned()));
-        }
-    }
-    steps
-}
 
 fn run_in(dir: &Path, arguments: &[String]) -> Output {
     let mut child = ahwp()
@@ -113,70 +75,113 @@ fn succeeds(dir: &Path, arguments: &[String]) {
     );
 }
 
-fn output_of(arguments: &[String]) -> Option<String> {
-    let at = arguments.iter().position(|argument| argument == "-o")?;
-    arguments.get(at + 1).cloned()
-}
-
-/// What Hangul does in the manual step, as far as the table is concerned: every row owns a cell.
-fn save_in_hangul(dir: &Path, name: &str) {
-    assert!(
-        name.ends_with(".hwp"),
-        "Hangul opens the .hwp form of such a table only: {name}"
-    );
+/// Fixing the merge of the `.hwp` copy in Hangul, as far as the table is concerned: cell `A` is
+/// split, so every row owns a cell, and `B` stays merged.
+fn fix_in_hangul(dir: &Path, copy: &str) {
     let arguments = words(&[
         &"edit",
-        &name,
+        &copy,
         &"-o",
         &"saved.hwp",
         &"--split-cell",
         &"0:0:0",
     ]);
     succeeds(dir, &arguments);
-    std::fs::rename(dir.join("saved.hwp"), dir.join(name)).unwrap();
+    std::fs::rename(dir.join("saved.hwp"), dir.join(copy)).unwrap();
 }
 
-/// Runs every printed step on `input` and returns the file the last command wrote. The steps may
-/// name the input, the copy and nothing else: the caller's own options are never a placeholder.
-fn repair(dir: &Path, refusal: &str, input: &Path) -> PathBuf {
-    let steps = steps(refusal);
-    let mut result: Option<String> = None;
-    for (index, step) in steps.iter().enumerate() {
-        match step {
-            Step::Command(line) => {
-                let mut arguments = Vec::new();
-                for word in line.split_whitespace() {
-                    if ["<입력>", "<input>", "<reference>"].contains(&word) {
-                        arguments.push(input.to_str().unwrap().to_owned());
-                    } else if ["<사본>.hwp", "<copy>.hwp"].contains(&word) {
-                        arguments.push("copy.hwp".to_owned());
-                    } else {
-                        arguments.push(word.to_owned());
-                    }
-                }
-                let left = arguments
-                    .iter()
-                    .find(|argument| argument.contains('<') || argument.contains("..."));
-                assert_eq!(left, None, "every placeholder has a value: `ahwp {line}`");
-                succeeds(dir, &arguments);
-                result = output_of(&arguments).or(result);
-            }
-            // The last manual step (line layout) leaves the repaired file as the result.
-            Step::Manual if index + 1 == steps.len() => {}
-            Step::Manual => save_in_hangul(dir, result.as_deref().expect("a copy to save")),
-            Step::Tool(..) => panic!("the CLI prints CLI commands: {step:?}"),
-        }
+/// Saving `path` in Hangul so that it holds a line layout: `convert` lays out the `.hwp` form.
+fn save_layout(dir: &Path, path: &Path) {
+    let laid_out = dir.join("laid-out.hwp");
+    succeeds(dir, &words(&[&"convert", &path, &"-o", &laid_out]));
+    let doc = hwp5::read_document(&laid_out).unwrap().document;
+    hwpx::write_document_with(
+        &doc,
+        path,
+        &hwpx::HwpxWriteOptions {
+            preserve_linesegs: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+/// The repair names every part of `route` and holds nothing to copy.
+fn assert_describes(refusal: &str, route: &[&str]) {
+    let repair = ["해결:", "Repair:"]
+        .iter()
+        .find_map(|start| refusal.split_once(start))
+        .map(|(_, repair)| repair)
+        .unwrap_or_else(|| panic!("the refusal holds a repair: {refusal}"));
+    for part in route {
+        assert!(repair.contains(part), "the repair names {part}: {repair}");
     }
-    let result = result.unwrap_or_else(|| panic!("the refusal prints a command: {refusal}"));
-    assert!(
-        result.ends_with(".hwpx"),
-        "the repair ends in .hwpx: {result}"
-    );
-    let path = dir.join(result);
+    for printed in [
+        "ahwp ",
+        "repaired",
+        "<",
+        ">",
+        "{",
+        "}",
+        "--split-cell",
+        "split_cell",
+    ] {
+        assert!(
+            !repair.contains(printed),
+            "the repair holds no {printed}: {repair}"
+        );
+    }
+}
+
+const NEW: &str = "new-document.hwpx";
+
+/// The converting route: `command` writes the new file from `input`.
+fn new_file(dir: &Path, input: &Path, protected: bool) -> PathBuf {
+    write_from(dir, input, NEW, protected);
+    checked(dir)
+}
+
+/// The manual route: an `.hwp` copy, the merge fixed in Hangul, the copy converted.
+fn new_file_by_hand(dir: &Path, input: &Path, protected: bool) -> PathBuf {
+    write_from(dir, input, "copy.hwp", protected);
+    fix_in_hangul(dir, "copy.hwp");
+    write_from(dir, Path::new("copy.hwp"), NEW, false);
+    checked(dir)
+}
+
+fn write_from(dir: &Path, input: &Path, output: &str, protected: bool) {
+    let json = input
+        .extension()
+        .is_some_and(|extension| extension == "json");
+    let mut arguments = if json {
+        words(&[&"new", &"--from", &input, &"-o", &output])
+    } else {
+        words(&[&"convert", &input, &"-o", &output])
+    };
+    if protected {
+        arguments.push("--password-stdin".into());
+    }
+    succeeds(dir, &arguments);
+}
+
+fn checked(dir: &Path) -> PathBuf {
+    let path = dir.join(NEW);
     let (ok, report) = validated(&path);
-    assert!(ok, "the repaired file validates: {report}");
+    assert!(ok, "the new file validates: {report}");
     path
 }
+
+/// The routes, as the refusals name them.
+const CONVERT: &[&str] = &["`convert`", "새 .hwpx 파일", "새 파일"];
+const NEW_FROM: &[&str] = &["`new --from`", "새 .hwpx 파일", "새 파일"];
+const BY_HAND: &[&str] = &[
+    "`convert`",
+    ".hwp 사본",
+    "한글에서",
+    "새 .hwpx 파일",
+    "새 파일",
+];
+const PASSWORD_STDIN: &[&str] = &["`--password-stdin`", "평문"];
 
 /// The repair is spelled in one module only.
 #[test]
@@ -188,9 +193,19 @@ fn one_module_spells_the_repair() {
                 visit(&path, hits);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
-                if ["repaired.hwpx", "<사본>", "<copy>"]
-                    .iter()
-                    .any(|mark| text.contains(mark))
+                // Phrases of every route: a second copy of one is found by its words.
+                if [
+                    "repaired.hwpx",
+                    "새 .hwpx 파일",
+                    ".hwp 사본",
+                    "모든 행에 셀이 시작하도록",
+                    "원본에서 다시 만들어",
+                    "원본에서 표를 고쳐",
+                    "a cell starts in every row",
+                    ".hwp copy",
+                ]
+                .iter()
+                .any(|mark| text.contains(mark))
                 {
                     hits.push(path.file_name().unwrap().to_str().unwrap().to_owned());
                 }
@@ -210,10 +225,6 @@ fn validated(path: &Path) -> (bool, String) {
         result.status.success(),
         String::from_utf8_lossy(&result.stdout).into_owned(),
     )
-}
-
-fn has_manual_step(refusal: &str) -> bool {
-    steps(refusal).contains(&Step::Manual)
 }
 
 fn protect(dir: &Path, plain: &Path) -> PathBuf {
@@ -258,128 +269,139 @@ fn sha256(path: &Path) -> String {
 }
 
 #[test]
-fn repair_of_a_plain_input_runs() {
+fn repair_of_a_plain_input_works() {
     let dir = scratch("repair-plain");
     let input = old_gap(&dir, false);
     let refusal = refused(&dir, &retitle(&input));
     assert!(!dir.join("out.hwpx").exists());
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &retitle(&repaired));
+    assert_describes(&refusal, CONVERT);
+    succeeds(&dir, &retitle(&new_file(&dir, &input, false)));
 }
 
 #[test]
-fn repair_of_a_password_protected_input_runs() {
-    let dir = scratch("repair-password");
-    let input = protect(&dir, &old_gap(&dir, false));
-    let refusal = refused(&dir, &split(&input, &["--password-stdin"]));
-    assert!(refusal.contains("평문"), "the copy is plaintext: {refusal}");
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &split(&repaired, &[]));
+fn repair_of_a_password_protected_input_works() {
+    for formula in [false, true] {
+        let dir = scratch(&format!("repair-password-{formula}"));
+        let plain = if formula {
+            gap_formula(&dir)
+        } else {
+            old_gap(&dir, false)
+        };
+        let input = protect(&dir, &plain);
+        let refusal = refused(&dir, &split(&input, &["--password-stdin"]));
+        assert_describes(&refusal, PASSWORD_STDIN);
+        let repaired = if formula {
+            assert_describes(&refusal, BY_HAND);
+            new_file_by_hand(&dir, &input, true)
+        } else {
+            assert_describes(&refusal, CONVERT);
+            new_file(&dir, &input, true)
+        };
+        succeeds(&dir, &split(&repaired, &[]));
+    }
 }
 
 #[test]
-fn repair_of_a_formula_input_runs() {
+fn repair_of_a_formula_input_works() {
     let dir = scratch("repair-formula");
     let input = gap_formula(&dir);
     let refusal = refused(&dir, &retitle(&input));
-    assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &retitle(&repaired));
+    assert_describes(&refusal, BY_HAND);
+    succeeds(&dir, &retitle(&new_file_by_hand(&dir, &input, false)));
 }
 
 #[test]
-fn repair_of_a_password_protected_formula_input_runs() {
-    let dir = scratch("repair-password-formula");
-    let input = protect(&dir, &gap_formula(&dir));
-    let refusal = refused(&dir, &split(&input, &["--password-stdin"]));
-    assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &split(&repaired, &[]));
-}
-
-#[test]
-fn repair_of_a_json_ir_input_runs() {
-    let dir = scratch("repair-json");
-    let input = json_ir(&dir, &old_gap(&dir, false));
-    let refusal = refused(&dir, &retitle(&input));
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &retitle(&repaired));
-}
-
-#[test]
-fn repair_of_a_json_ir_formula_input_runs() {
-    let dir = scratch("repair-json-formula");
-    let input = json_ir(&dir, &gap_formula(&dir));
-    let refusal = refused(&dir, &retitle(&input));
-    assert!(has_manual_step(&refusal), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &retitle(&repaired));
-}
-
-/// An `.hwp` input written to `.hwpx` is refused as well.
-#[test]
-fn repair_of_an_hwp_input_runs() {
+fn repair_of_a_json_ir_input_works() {
     for formula in [false, true] {
-        let dir = scratch(&format!("repair-hwp-{formula}"));
+        let dir = scratch(&format!("repair-json-{formula}"));
         let source = if formula {
             gap_formula(&dir)
         } else {
             old_gap(&dir, false)
         };
-        let input = dir.join("in.hwp");
-        succeeds(&dir, &words(&[&"convert", &source, &"-o", &input]));
+        let input = json_ir(&dir, &source);
         let refusal = refused(&dir, &retitle(&input));
-        assert_eq!(has_manual_step(&refusal), formula, "{refusal}");
-        let repaired = repair(&dir, &refusal, &input);
+        assert_describes(&refusal, NEW_FROM);
+        let repaired = if formula {
+            assert_describes(&refusal, BY_HAND);
+            new_file_by_hand(&dir, &input, false)
+        } else {
+            new_file(&dir, &input, false)
+        };
         succeeds(&dir, &retitle(&repaired));
     }
 }
 
-/// A protected `.hwp`: `merge` refuses either table, `convert` the one with a formula.
+/// The loader takes a file named `.json` for JSON IR whatever it holds, so `convert` cannot read
+/// it: the repair starts with a copy under the real extension.
 #[test]
-fn repair_of_a_password_protected_hwp_input_runs() {
+fn repair_of_a_native_file_named_json_works() {
+    let dir = scratch("repair-misnamed");
+    let input = dir.join("form.json");
+    std::fs::rename(old_gap(&dir, false), &input).unwrap();
+    let refusal = refused(&dir, &retitle(&input));
+    assert_describes(&refusal, CONVERT);
+    assert_describes(&refusal, &[".json", "실제 형식의 확장자"]);
+    let failed = run_in(&dir, &words(&[&"convert", &input, &"-o", &"direct.hwpx"]));
+    assert!(!failed.status.success(), "convert cannot read it as named");
+    let copy = dir.join("form-copy.hwpx");
+    std::fs::copy(&input, &copy).unwrap();
+    succeeds(&dir, &retitle(&new_file(&dir, &copy, false)));
+}
+
+/// An `.hwp` input written to `.hwpx` is refused as well, `merge` of a protected one included.
+#[test]
+fn repair_of_an_hwp_input_works() {
     for formula in [false, true] {
-        let dir = scratch(&format!("repair-hwp-password-{formula}"));
-        let source = if formula {
-            gap_formula(&dir)
-        } else {
-            old_gap(&dir, false)
-        };
-        let input = dir.join("in.hwp");
-        succeeds(&dir, &words(&[&"convert", &source, &"-o", &input]));
-        hwp5_encrypt::encrypt_hwp5(&input, PASSWORD);
-        let other = new_from(&dir, "Other.\n", "other.hwpx");
-        let merge = |input: &Path| words(&[&"merge", &other, &input, &"-o", &"out.hwpx"]);
-        let mut arguments = merge(&input);
-        arguments.push("--password-stdin".into());
-        let refusal = refused(&dir, &arguments);
-        let repaired = repair(&dir, &refusal, &input);
-        succeeds(&dir, &merge(&repaired));
+        for protected in [false, true] {
+            let dir = scratch(&format!("repair-hwp-{formula}-{protected}"));
+            let source = if formula {
+                gap_formula(&dir)
+            } else {
+                old_gap(&dir, false)
+            };
+            let input = dir.join("in.hwp");
+            succeeds(&dir, &words(&[&"convert", &source, &"-o", &input]));
+            let other = new_from(&dir, "Other.\n", "other.hwpx");
+            let merge = |input: &Path| words(&[&"merge", &other, &input, &"-o", &"out.hwpx"]);
+            let mut arguments = merge(&input);
+            if protected {
+                hwp5_encrypt::encrypt_hwp5(&input, PASSWORD);
+                arguments.push("--password-stdin".into());
+            }
+            let refusal = refused(&dir, &arguments);
+            if protected {
+                assert_describes(&refusal, PASSWORD_STDIN);
+            }
+            let repaired = if formula {
+                assert_describes(&refusal, BY_HAND);
+                new_file_by_hand(&dir, &input, protected)
+            } else {
+                assert_describes(&refusal, CONVERT);
+                new_file(&dir, &input, protected)
+            };
+            succeeds(&dir, &merge(&repaired));
+        }
     }
 }
 
 /// `convert` and `new --from` refuse a formula table themselves; their repair is the same one.
 #[test]
-fn repair_printed_by_convert_and_new_runs() {
+fn repair_described_by_convert_and_new_works() {
     let dir = scratch("repair-convert");
     let input = gap_formula(&dir);
     let convert = |input: &Path| words(&[&"convert", &input, &"-o", &"out.hwpx"]);
     let refusal = convert_refusal(&dir, &convert(&input));
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &convert(&repaired));
+    assert_describes(&refusal, BY_HAND);
+    succeeds(&dir, &convert(&new_file_by_hand(&dir, &input, false)));
 
     let dir = scratch("repair-new");
     let input = json_ir(&dir, &gap_formula(&dir));
     let new = words(&[&"new", &"--from", &input, &"-o", &"out.hwpx"]);
     let refusal = convert_refusal(&dir, &new);
-    repair(&dir, &refusal, &input);
-
-    let dir = scratch("repair-convert-password");
-    let input = protect(&dir, &gap_formula(&dir));
-    let mut arguments = convert(&input);
-    arguments.push("--password-stdin".into());
-    let refusal = convert_refusal(&dir, &arguments);
-    repair(&dir, &refusal, &input);
+    assert_describes(&refusal, NEW_FROM);
+    assert_describes(&refusal, BY_HAND);
+    new_file_by_hand(&dir, &input, false);
 }
 
 fn convert_refusal(dir: &Path, arguments: &[String]) -> String {
@@ -390,22 +412,21 @@ fn convert_refusal(dir: &Path, arguments: &[String]) -> String {
     stderr
 }
 
-/// Page mode reads the saved line layout, so the repair ends with a save in Hangul. After the
-/// commands before it, the table no longer blocks the split.
+/// Page mode reads the saved line layout, so the new file is saved in Hangul first.
 #[test]
-fn repair_of_a_page_split_runs() {
+fn repair_of_a_page_split_works() {
     let dir = scratch("repair-pages");
     let input = old_gap(&dir, false);
     let refusal = refused(&dir, &split(&input, &["--pages", "1"]));
-    assert_eq!(steps(&refusal).last(), Some(&Step::Manual), "{refusal}");
-    let repaired = repair(&dir, &refusal, &input);
-    let retry = run_in(&dir, &split(&repaired, &["--pages", "1"]));
-    let stderr = String::from_utf8_lossy(&retry.stderr);
-    assert!(!stderr.contains("rowCnt"), "{stderr}");
+    assert_describes(&refusal, CONVERT);
+    assert_describes(&refusal, &["줄 배치", "한글에서 열어 저장", "쪽 범위"]);
+    let repaired = new_file(&dir, &input, false);
+    save_layout(&dir, &repaired);
+    succeeds(&dir, &split(&repaired, &["--pages", "1"]));
 }
 
 #[test]
-fn repair_of_a_range_split_runs() {
+fn repair_of_a_range_split_works() {
     let dir = scratch("repair-range");
     let input = old_gap(&dir, false);
     let range = |input: &Path| {
@@ -415,26 +436,44 @@ fn repair_of_a_range_split_runs() {
         )
     };
     let refusal = refused(&dir, &range(&input));
-    assert!(
-        refusal.contains("--source-sha256") && refusal.contains("앵커"),
-        "{refusal}"
-    );
-    let repaired = repair(&dir, &refusal, &input);
-    succeeds(&dir, &range(&repaired));
+    assert_describes(&refusal, CONVERT);
+    assert_describes(&refusal, &["앵커", "`--source-sha256`"]);
+    succeeds(&dir, &range(&new_file(&dir, &input, false)));
 }
 
 #[test]
-fn repair_of_a_template_reference_runs() {
+fn repair_of_a_template_reference_works() {
     for mode in ["reference_hwpx", "reference_regenerate"] {
         let dir = scratch(&format!("repair-template-{mode}"));
         let (template, data) = template_reference(&dir, mode);
         let fill = words(&[&"template", &template, &"--data", &data, &"-o", &"out.hwpx"]);
         let refusal = refused(&dir, &fill);
-        let reference = dir.join("reference.hwpx");
-        let repaired = repair(&dir, &refusal, &reference);
-        std::fs::rename(repaired, &reference).unwrap();
+        assert_describes(&refusal, &["`convert`", "new .hwpx file", "the new file"]);
+        new_file(&dir, &dir.join("reference.hwpx"), false);
+        let pointed = std::fs::read_to_string(&template)
+            .unwrap()
+            .replace("reference.hwpx", NEW);
+        std::fs::write(&template, pointed).unwrap();
         succeeds(&dir, &fill);
     }
+}
+
+/// An edit that makes the gap itself: every row gets a cell, or the output is `.hwp`.
+#[test]
+fn repair_of_an_edit_that_makes_the_gap_works() {
+    let dir = scratch("repair-created");
+    let input = new_from(
+        &dir,
+        "<table><tr><td>A</td></tr><tr><td>B</td></tr></table>\n",
+        "in.hwpx",
+    );
+    let merge = |output: &str, range: &str| {
+        words(&[&"edit", &input, &"-o", &output, &"--merge-cells", &range])
+    };
+    let refusal = refused(&dir, &merge("out.hwpx", "0:0:0:1:0"));
+    assert_describes(&refusal, &["모든 행에 셀이 시작하도록", ".hwp로"]);
+    assert!(!refusal.contains("`convert`"), "{refusal}");
+    succeeds(&dir, &merge("out.hwp", "0:0:0:1:0"));
 }
 
 /// The (row, column) address of the cell that holds `text`, read from the file.
@@ -468,42 +507,27 @@ fn edit_with(input: &Path, options: &[&str]) -> Vec<String> {
     arguments
 }
 
-/// The repair of an edit batch that splits a cell: the manual `.hwp` copy route, without the
-/// caller's options. [`save_in_hangul`] splits cell `A` of the copy and leaves `B` merged, so a
-/// batch that splits `A` has that split already and any other batch is rerun whole.
+/// The repair of an edit batch that splits a cell: the manual `.hwp` copy route.
 fn assert_split_route(refusal: &str) {
-    for option in ["--split-cell", "split_cell", "--ops", "셀나누기"] {
-        assert!(!refusal.contains(option), "{option} is printed: {refusal}");
-    }
-    let steps = steps(refusal);
-    assert!(
-        matches!(steps.as_slice(), [_, Step::Manual, _]),
-        "write a copy, save it in Hangul, convert it: {steps:?}"
-    );
-    assert!(
-        refusal.contains("이미 나눈 셀"),
-        "the refusal says to leave out a split that is made: {refusal}"
+    assert_describes(refusal, BY_HAND);
+    assert_describes(
+        refusal,
+        &["병합도 줄어", "이미 나눈 셀", "아직 필요한 편집만"],
     );
 }
 
+/// [`fix_in_hangul`] makes the split of `A`, so nothing of that batch is left. A batch that splits
+/// `B` is still needed whole.
 #[test]
-fn repair_of_a_split_cell_edit_runs() {
+fn repair_of_a_split_cell_edit_works() {
     let dir = scratch("repair-split-cell");
     let input = old_gap(&dir, false);
-    // The save in Hangul made the only split: nothing of the batch is left to run.
-    let refusal = refused(
-        &dir,
-        &edit_with(&input, &["--split-cell", &cell(&input, "A")]),
-    );
-    let repaired = repair(&dir, &refusal, &input);
-    assert_split_route(&refusal);
+    for text in ["A", "B"] {
+        let options = ["--split-cell", &cell(&input, text)];
+        assert_split_route(&refused(&dir, &edit_with(&input, &options)));
+    }
+    let repaired = new_file_by_hand(&dir, &input, false);
     assert_eq!(row_span(&repaired, "A"), 1, "the split is made");
-    // It did not make this one: the batch is rerun whole.
-    let refusal = refused(
-        &dir,
-        &edit_with(&input, &["--split-cell", &cell(&input, "B")]),
-    );
-    let repaired = repair(&dir, &refusal, &input);
     assert_eq!(row_span(&repaired, "B"), 2, "the merge is still there");
     succeeds(
         &dir,
@@ -513,7 +537,7 @@ fn repair_of_a_split_cell_edit_runs() {
 }
 
 #[test]
-fn repair_of_a_merge_then_split_edit_runs() {
+fn repair_of_a_merge_then_split_edit_works() {
     let dir = scratch("repair-merge-split");
     let input = old_gap(&dir, false);
     let batch = |input: &Path| {
@@ -529,14 +553,12 @@ fn repair_of_a_merge_then_split_edit_runs() {
             ],
         )
     };
-    let refusal = refused(&dir, &batch(&input));
-    let repaired = repair(&dir, &refusal, &input);
-    assert_split_route(&refusal);
-    succeeds(&dir, &batch(&repaired));
+    assert_split_route(&refused(&dir, &batch(&input)));
+    succeeds(&dir, &batch(&new_file_by_hand(&dir, &input, false)));
 }
 
 #[test]
-fn repair_of_a_split_cell_ops_edit_runs() {
+fn repair_of_a_split_cell_ops_edit_works() {
     let dir = scratch("repair-split-ops");
     let input = old_gap(&dir, false);
     let title = json!({"op": "set_meta", "key": "title", "value": "probe"});
@@ -546,64 +568,16 @@ fn repair_of_a_split_cell_ops_edit_runs() {
     };
     let (row, col) = address_of(&input, "A");
     let split = json!({"op": "split_cell", "table": 0, "row": row, "col": col});
-    let refusal = refused(&dir, &batch(&input, json!([split, title])));
-    let repaired = repair(&dir, &refusal, &input);
-    assert_split_route(&refusal);
+    assert_split_route(&refused(&dir, &batch(&input, json!([split, title]))));
+    let repaired = new_file_by_hand(&dir, &input, false);
     assert_eq!(row_span(&repaired, "A"), 1, "the split is made");
     succeeds(&dir, &batch(&repaired, json!([title])));
 }
 
-/// `edit` takes no password, so an encrypted input is refused before its tables are read. The
-/// plaintext `.hwp` copy the user makes to edit it keeps the row and gets the same route.
 #[test]
-fn repair_of_a_split_cell_edit_of_a_protected_input_runs() {
-    let dir = scratch("repair-split-password");
-    let source = old_gap(&dir, false);
-    let protected = protect(&dir, &source);
-    let options = ["--split-cell", &cell(&source, "B")];
-    let result = run_in(&dir, &edit_with(&protected, &options));
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        !result.status.success() && stderr.contains("HWP_PASSWORD_REQUIRED_OR_INVALID"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("해결:"), "no repair is printed: {stderr}");
-    let input = dir.join("opened.hwp");
-    let open = words(&[&"convert", &protected, &"-o", &input, &"--password-stdin"]);
-    succeeds(&dir, &open);
-    let refusal = refused(&dir, &edit_with(&input, &options));
-    let repaired = repair(&dir, &refusal, &input);
-    assert_split_route(&refusal);
-    succeeds(
-        &dir,
-        &edit_with(&repaired, &["--split-cell", &cell(&repaired, "B")]),
-    );
-}
-
-#[test]
-fn repair_of_a_json_ir_split_cell_edit_runs() {
-    let dir = scratch("repair-split-json");
-    let source = old_gap(&dir, false);
-    let input = json_ir(&dir, &source);
-    let refusal = refused(
-        &dir,
-        &edit_with(&input, &["--split-cell", &cell(&source, "B")]),
-    );
-    let repaired = repair(&dir, &refusal, &input);
-    assert_split_route(&refusal);
-    succeeds(
-        &dir,
-        &edit_with(&repaired, &["--split-cell", &cell(&repaired, "B")]),
-    );
-}
-
-#[test]
-fn repair_printed_by_validate_runs() {
-    for (name, formula) in [
-        ("repair-validate", false),
-        ("repair-validate-formula", true),
-    ] {
-        let dir = scratch(name);
+fn repair_described_by_validate_works() {
+    for formula in [false, true] {
+        let dir = scratch(&format!("repair-validate-{formula}"));
         let input = if formula {
             gap_formula(&dir)
         } else {
@@ -611,7 +585,17 @@ fn repair_printed_by_validate_runs() {
         };
         let (ok, report) = validated(&input);
         assert!(!ok, "{report}");
-        repair(&dir, &report, &input);
+        let error = report
+            .lines()
+            .find(|line| line.contains("rowCnt"))
+            .unwrap_or_else(|| panic!("the table is reported: {report}"));
+        if formula {
+            assert_describes(error, BY_HAND);
+            new_file_by_hand(&dir, &input, false);
+        } else {
+            assert_describes(error, CONVERT);
+            new_file(&dir, &input, false);
+        }
     }
 }
 
@@ -639,114 +623,62 @@ fn tool_text(response: &Value) -> String {
         .to_owned()
 }
 
-/// Runs the tool calls an MCP refusal prints, in the same workspace.
-fn repair_over_mcp(dir: &Path, refusal: &str, input: &Path) -> PathBuf {
-    let steps = steps(refusal);
-    let mut result: Option<PathBuf> = None;
-    for step in &steps {
-        match step {
-            Step::Tool(tool, arguments) => {
-                let mut arguments: Value = serde_json::from_str(arguments)
-                    .unwrap_or_else(|error| panic!("{error}: {arguments}"));
-                for (key, value) in arguments.as_object_mut().unwrap() {
-                    let Some(text) = value.as_str().map(str::to_owned) else {
-                        continue;
-                    };
-                    *value = match text.as_str() {
-                        "<입력>" => json!(input),
-                        "<암호>" => json!(PASSWORD),
-                        "<입력 파일의 내용>" => {
-                            json!(std::fs::read_to_string(input).unwrap())
-                        }
-                        name if ["input", "output"].contains(&key.as_str()) => {
-                            json!(dir.join(name.replace("<사본>", "copy")))
-                        }
-                        other => panic!("a placeholder without a value: {other}"),
-                    };
-                }
-                let output = arguments["output"].as_str().unwrap().to_owned();
-                let response = mcp_call(dir, tool, arguments);
-                assert_eq!(response["result"]["isError"], false, "{step:?}: {response}");
-                result = Some(output.into());
-            }
-            Step::Manual => {
-                let copy = result.as_deref().expect("a copy to save");
-                save_in_hangul(dir, copy.file_name().unwrap().to_str().unwrap());
-            }
-            Step::Command(line) => panic!("an MCP client cannot run `ahwp {line}`"),
-        }
-    }
-    let result = result.unwrap_or_else(|| panic!("the refusal prints a tool call: {refusal}"));
-    let (ok, report) = validated(&result);
-    assert!(ok, "the repaired file validates: {report}");
-    result
+fn mcp_succeeds(dir: &Path, tool: &str, arguments: Value) {
+    let response = mcp_call(dir, tool, arguments);
+    assert_eq!(response["result"]["isError"], false, "{tool}: {response}");
 }
 
-fn mcp_repair_runs(name: &str, input: impl Fn(&Path) -> PathBuf) {
-    let dir = scratch(name);
-    let input = input(&dir);
-    let edit = |input: &Path, output: &str| {
-        json!({"input": input, "output": dir.join(output),
-            "set_meta": [{"key": "title", "value": "probe"}]})
-    };
-    let response = mcp_call(&dir, "hwp_edit", edit(&input, "out.hwpx"));
-    assert_eq!(response["result"]["isError"], true, "{response}");
-    let repaired = repair_over_mcp(&dir, &tool_text(&response), &input);
-    let response = mcp_call(&dir, "hwp_edit", edit(&repaired, "out.hwpx"));
-    assert_eq!(response["result"]["isError"], false, "{response}");
+fn mcp_refused(dir: &Path, tool: &str, arguments: Value) -> String {
+    let response = mcp_call(dir, tool, arguments);
+    assert_eq!(response["result"]["isError"], true, "{tool}: {response}");
+    let refusal = tool_text(&response);
+    assert!(
+        !refusal.contains("`convert`") && !refusal.contains("`new --from`"),
+        "an MCP client runs tools, not CLI commands: {refusal}"
+    );
+    refusal
+}
+
+const MCP_CONVERT: &[&str] = &["`hwp_convert`", "`strict`", "새 .hwpx 파일", "새 파일"];
+
+fn mcp_retitle(dir: &Path, input: &Path) -> Value {
+    json!({"input": input, "output": dir.join("out.hwpx"),
+        "set_meta": [{"key": "title", "value": "probe"}]})
 }
 
 #[test]
-fn mcp_repair_of_a_plain_input_runs() {
-    mcp_repair_runs("mcp-plain", |dir| old_gap(dir, false));
+fn mcp_repair_of_a_plain_input_works() {
+    let dir = scratch("mcp-plain");
+    let input = old_gap(&dir, false);
+    let refusal = mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &input));
+    assert_describes(&refusal, MCP_CONVERT);
+    let convert = json!({"input": input, "output": dir.join(NEW), "strict": false});
+    mcp_succeeds(&dir, "hwp_convert", convert);
+    mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
 }
 
 #[test]
-fn mcp_repair_of_a_formula_input_runs() {
-    mcp_repair_runs("mcp-formula", gap_formula);
+fn mcp_repair_of_a_json_ir_input_works() {
+    let dir = scratch("mcp-json");
+    let input = json_ir(&dir, &old_gap(&dir, false));
+    let refusal = mcp_refused(&dir, "hwp_edit", mcp_retitle(&dir, &input));
+    assert_describes(
+        &refusal,
+        &["`hwp_new`", "`json`", "새 .hwpx 파일", "새 파일"],
+    );
+    let text = std::fs::read_to_string(&input).unwrap();
+    mcp_succeeds(
+        &dir,
+        "hwp_new",
+        json!({"json": text, "output": dir.join(NEW)}),
+    );
+    mcp_succeeds(&dir, "hwp_edit", mcp_retitle(&dir, &checked(&dir)));
 }
 
 #[test]
-fn mcp_repair_of_a_json_ir_input_runs() {
-    mcp_repair_runs("mcp-json", |dir| json_ir(dir, &old_gap(dir, false)));
-}
-
-#[test]
-fn mcp_repair_of_a_split_cell_edit_runs() {
-    for (name, json_input) in [("mcp-split", false), ("mcp-split-json", true)] {
-        let dir = scratch(name);
-        let source = old_gap(&dir, false);
-        let input = if json_input {
-            json_ir(&dir, &source)
-        } else {
-            source.clone()
-        };
-        let batch = |input: &Path, addresses: &[(u32, u32)]| {
-            let splits: Vec<Value> = addresses
-                .iter()
-                .map(|(row, col)| json!({"table": 0, "row": row, "col": col}))
-                .collect();
-            json!({"input": input, "output": dir.join("out.hwpx"), "split_cell": splits})
-        };
-        let both = [address_of(&source, "A"), address_of(&source, "B")];
-        let response = mcp_call(&dir, "hwp_edit", batch(&input, &both));
-        assert_eq!(response["result"]["isError"], true, "{response}");
-        let refusal = tool_text(&response);
-        let repaired = repair_over_mcp(&dir, &refusal, &input);
-        assert_split_route(&refusal);
-        // The save in Hangul made the split of A; the one of B is still needed.
-        assert_eq!(row_span(&repaired, "A"), 1);
-        let rest = [address_of(&repaired, "B")];
-        let response = mcp_call(&dir, "hwp_edit", batch(&repaired, &rest));
-        assert_eq!(response["result"]["isError"], false, "{response}");
-        assert_eq!(row_span(&dir.join("out.hwpx"), "B"), 1);
-    }
-}
-
-#[test]
-fn mcp_repair_of_a_password_protected_input_runs() {
-    for (name, formula) in [("mcp-password", false), ("mcp-password-formula", true)] {
-        let dir = scratch(name);
+fn mcp_repair_of_a_password_protected_input_works() {
+    for formula in [false, true] {
+        let dir = scratch(&format!("mcp-password-{formula}"));
         let plain = if formula {
             gap_formula(&dir)
         } else {
@@ -754,20 +686,31 @@ fn mcp_repair_of_a_password_protected_input_runs() {
         };
         let input = protect(&dir, &plain);
         let parts = dir.join("parts");
-        let response = mcp_call(
+        let refusal = mcp_refused(
             &dir,
             "hwp_split",
             json!({"input": input, "out_dir": parts, "password": PASSWORD}),
         );
-        assert_eq!(response["result"]["isError"], true, "{response}");
-        let refusal = tool_text(&response);
-        assert!(refusal.contains("평문"), "{refusal}");
-        let repaired = repair_over_mcp(&dir, &refusal, &input);
-        let response = mcp_call(
+        assert_describes(&refusal, MCP_CONVERT);
+        assert_describes(&refusal, &["`password`", "평문"]);
+        let from_input = |output: &str| {
+            json!({"input": input, "output": dir.join(output), "strict": false,
+                "password": PASSWORD})
+        };
+        if formula {
+            assert_describes(&refusal, &[".hwp 사본", "한글에서"]);
+            mcp_succeeds(&dir, "hwp_convert", from_input("copy.hwp"));
+            fix_in_hangul(&dir, "copy.hwp");
+            let copy = json!({"input": dir.join("copy.hwp"), "output": dir.join(NEW),
+                "strict": false});
+            mcp_succeeds(&dir, "hwp_convert", copy);
+        } else {
+            mcp_succeeds(&dir, "hwp_convert", from_input(NEW));
+        }
+        mcp_succeeds(
             &dir,
             "hwp_split",
-            json!({"input": repaired, "out_dir": parts}),
+            json!({"input": checked(&dir), "out_dir": parts}),
         );
-        assert_eq!(response["result"]["isError"], false, "{response}");
     }
 }

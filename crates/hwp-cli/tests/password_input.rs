@@ -1272,9 +1272,7 @@ fn unlocked_covered_row_input_is_refused_by_split_and_merge() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&split.stderr);
     assert!(
-        !split.status.success()
-            && stderr.contains("입력의 표에")
-            && stderr.contains("ahwp convert"),
+        !split.status.success() && stderr.contains("입력의 표에") && stderr.contains("`convert`"),
         "split refuses the unlocked covered-row input: {stderr}"
     );
     let published = std::fs::read_dir(&parts).map_or(0, |entries| entries.count());
@@ -1293,7 +1291,7 @@ fn unlocked_covered_row_input_is_refused_by_split_and_merge() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&merge.stderr);
     assert!(
-        !merge.status.success() && stderr.contains("입력 2:") && stderr.contains("ahwp convert"),
+        !merge.status.success() && stderr.contains("입력 2:") && stderr.contains("`convert`"),
         "merge refuses and names the protected input by its ordinal: {stderr}"
     );
     assert!(!merged.exists(), "merge publishes nothing");

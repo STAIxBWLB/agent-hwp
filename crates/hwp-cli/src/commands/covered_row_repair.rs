@@ -459,73 +459,69 @@ impl Note {
 mod tests {
     use super::*;
 
-    /// #904: a batch that splits cells takes the formula route for every input kind and caller,
-    /// and no repair prints an edit option of the caller.
+    /// #904: the text of every combination, in both languages, describes the repair and holds
+    /// nothing to copy: no invocation, tool call, placeholder, invented file name or edit option.
     #[test]
-    fn split_cell_takes_the_formula_route_and_no_repair_prints_edit_options() {
-        let operations = [
-            RepairOperation::Rerun,
-            RepairOperation::SplitCell,
-            RepairOperation::SplitPages,
-            RepairOperation::SplitRange {
-                source_sha256: true,
-            },
-            RepairOperation::Create,
-            RepairOperation::Validate,
-            RepairOperation::TemplateReference,
-        ];
+    fn no_repair_text_holds_anything_to_copy() {
+        for facts in every_combination() {
+            for language in [Language::Korean, Language::English] {
+                let text = covered_row_repair(&facts).render(language);
+                for printed in [
+                    "ahwp",
+                    "<",
+                    ">",
+                    "{",
+                    "}",
+                    "repaired",
+                    " -o",
+                    "--split-cell",
+                    "split_cell",
+                    "--ops",
+                    "hwp_edit",
+                ] {
+                    assert!(!text.contains(printed), "{printed}: {facts:?}: {text}");
+                }
+                assert!(!text.contains("  "), "{facts:?}: {text}");
+            }
+        }
+    }
+
+    fn every_combination() -> Vec<RepairFacts> {
+        let mut all = Vec::new();
         for input in [
             RepairInput::Document,
             RepairInput::JsonIr,
             RepairInput::Source,
         ] {
-            for protected in [false, true] {
-                for formula in [false, true] {
-                    for caller in [Caller::Cli, Caller::Mcp] {
-                        let facts = |operation, formula| RepairFacts {
-                            input,
-                            protected,
-                            formula,
-                            operation,
-                            caller,
-                        };
-                        let comparable = |repair: Repair| -> Vec<Step> {
-                            repair
-                                .steps
-                                .into_iter()
-                                .map(|step| match step {
-                                    Step::Manual(ManualStep::FixCopy { .. }) => {
-                                        Step::Manual(ManualStep::FixCopy { formula: true })
-                                    }
-                                    step => step,
-                                })
-                                .collect()
-                        };
-                        assert_eq!(
-                            comparable(covered_row_repair(&facts(
-                                RepairOperation::SplitCell,
-                                formula
-                            ))),
-                            comparable(covered_row_repair(&facts(RepairOperation::Rerun, true))),
-                        );
-                        for operation in operations {
-                            let repair = covered_row_repair(&facts(operation, formula));
-                            for language in [Language::Korean, Language::English] {
-                                let text = repair.render(language);
-                                for option in [
-                                    "--split-cell",
-                                    "split_cell",
-                                    "셀나누기",
-                                    "ahwp edit",
-                                    "hwp_edit",
-                                ] {
-                                    assert!(!text.contains(option), "{option}: {text}");
-                                }
-                            }
+            for operation in [
+                RepairOperation::Rerun,
+                RepairOperation::SplitCell,
+                RepairOperation::SplitPages,
+                RepairOperation::SplitRange {
+                    source_sha256: false,
+                },
+                RepairOperation::SplitRange {
+                    source_sha256: true,
+                },
+                RepairOperation::Create,
+                RepairOperation::Validate,
+                RepairOperation::TemplateReference,
+            ] {
+                for protected in [false, true] {
+                    for formula in [false, true] {
+                        for caller in [Caller::Cli, Caller::Mcp] {
+                            all.push(RepairFacts {
+                                input,
+                                protected,
+                                formula,
+                                operation,
+                                caller,
+                            });
                         }
                     }
                 }
             }
         }
+        all
     }
 }
