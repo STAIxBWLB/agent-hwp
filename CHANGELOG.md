@@ -20,8 +20,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   paragraphs and other shapes keep their previous line caches.
 - `ahwp validate` no longer recommends the HWPX round trip without a warning for a captioned
   equation or drawing object that lacks a flag Hancom requires (#842). That route can drop the
-  equation, and always drops the drawing object, and moves the caption into the body, so the
-  error now advises a rebuild and says what the round trip loses. The advice for tables and
+  equation and always drops the drawing object. The caption moves into the body or, for a drawing
+  object HWPX cannot represent, disappears too. The error now advises a rebuild and says what the
+  round trip loses. The advice for tables and
   pictures is unchanged.
 
 ## [2.8.0]

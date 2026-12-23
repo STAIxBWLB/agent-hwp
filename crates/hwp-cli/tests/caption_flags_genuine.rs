@@ -37,13 +37,10 @@ fn captions(paragraphs: &[Paragraph]) -> usize {
 #[test]
 fn genuine_hwp5_fixtures_have_no_caption_flag_error() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hwp5");
-    // Holds a captioned picture, table and equation, so the check has something to look at.
-    let captioned = dir.join("600-crossref.hwp");
-    if fixture_skip::fixture_missing(&captioned) {
-        return;
-    }
+    // An absent directory has no files to check; the guard below records that skip.
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap()
+        .into_iter()
+        .flatten()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "hwp"))
         .collect();
@@ -61,6 +58,10 @@ fn genuine_hwp5_fixtures_have_no_caption_flag_error() {
             .iter()
             .map(|section| captions(&section.paragraphs))
             .sum::<usize>();
+    }
+    // Holds a captioned picture, table and equation, so the check had something to look at.
+    if fixture_skip::fixture_missing(&dir.join("600-crossref.hwp")) {
+        return;
     }
     assert!(captioned_objects > 0, "no captioned object was checked");
 }

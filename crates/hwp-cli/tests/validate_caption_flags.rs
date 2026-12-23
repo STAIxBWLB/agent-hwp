@@ -321,7 +321,9 @@ fn drawing_object_advice_names_what_the_hwpx_route_loses() {
     for error in &errors {
         assert!(!error.contains(CAPTION_FLAG_REMEDY), "{error}");
         assert!(
-            error.contains("개체가 사라지고") && error.contains(ROUTE_LOSS),
+            error.contains("개체가 사라지고")
+                && error.contains(ROUTE_LOSS)
+                && error.contains("함께 사라집니다"),
             "{error}"
         );
     }
