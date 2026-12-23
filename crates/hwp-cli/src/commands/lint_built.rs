@@ -797,6 +797,33 @@ mod tests {
             message.contains("paper anonymize -o"),
             "refusal must name `paper anonymize -o` as the next step: {message}"
         );
+        // The steps come in order: fix the corrected map, rebuild, lint the new
+        // output, and only then anonymize with the corrected map on the rebuilt
+        // file. Offering `paper anonymize -o` on the refused map first would
+        // delete every paragraph of the shared style, body text included.
+        let fix = message
+            .find("각 역할에 다른 문단 스타일")
+            .expect("refusal must name giving each role its own paragraph style");
+        let rebuild = message
+            .find("`paper build`로 다시 빌드")
+            .expect("refusal must name rebuilding with `paper build`");
+        let relint = message
+            .find("새 출력으로 린트를 다시 실행")
+            .expect("refusal must name linting the new output again");
+        let anonymize = message
+            .find("`paper anonymize -o`")
+            .expect("refusal must name `paper anonymize -o`");
+        let corrected = message[anonymize..]
+            .find("수정된 맵")
+            .expect("refusal must name the corrected map for the anonymize step");
+        assert!(
+            fix < rebuild && rebuild < relint && relint < anonymize,
+            "steps must run in order: fix map, rebuild, lint, anonymize: {message}"
+        );
+        assert!(
+            message[anonymize + corrected..].contains("새로 빌드한 파일"),
+            "anonymize must run on the rebuilt file: {message}"
+        );
     }
 
     #[test]
@@ -965,6 +992,41 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["First reference"],
             "Body-role paragraphs in a later section must not count as references"
+        );
+    }
+
+    #[test]
+    fn a_section_boundary_resets_the_bibliography_range() {
+        // Section one ends inside a ReferenceHeading/Reference range (no
+        // closing heading or blank). Section two opens with a Reference-role
+        // paragraph; with `in_bibliography` reset per section it must not be
+        // counted, even though nothing in section one closed the range.
+        let mut first = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        first.sections.truncate(1);
+        let mut second = hwp_convert::from_markdown("Second section reference\n\nBody\n");
+        let mut doc = first;
+        doc.sections.push(hwp_model::Section {
+            paragraphs: std::mem::take(&mut second.sections[0].paragraphs),
+            extras: Vec::new(),
+        });
+        let references = reference_entries_from_document(
+            &doc,
+            |paragraph| match paragraph.own_text().trim() {
+                "References" => Some(PaperRole::ReferenceHeading),
+                "First reference" | "Second section reference" => Some(PaperRole::Reference),
+                _ => None,
+            },
+            |_, _| None,
+            |_, _| false,
+            |_, role| role == Some(PaperRole::Reference),
+        );
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First reference"],
+            "a Reference-role paragraph opening a later section must not inherit the bibliography range"
         );
     }
 
