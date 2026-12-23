@@ -36,6 +36,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
+  before applying edits (#955). Create the document with `ahwp new --from` or
+  `hwp_new` first, then edit it. JSON and Markdown output remain available.
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This
@@ -59,6 +62,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Full and surgical HWPX writes reserve the IDs of raw objects before assigning new
   IDs in the same section, including IDs with single quotes or another paragraph
   namespace prefix (#858).
+
+- Built-document lint checks every paper role that shares a style among the body, body-first
+  and reference roles instead of keeping only the last role per style id, and refuses a lint
+  map whose front-matter field or heading role shares a style with any other role (naming both
+  roles and the map) instead of reporting clean on the dropped role. Under the blind-review
+  rule it also refuses a map where `author_en`, `affiliation` or `affiliation_en` shares its
+  style with a role that does not identify the authors, while sharing among `author_en`,
+  `affiliation` and `affiliation_en` only stays accepted (#840).
 
 - Citation scanning follows Markdown emphasis and strikethrough boundaries, so
   unsupported groups report the key and line before any partial expansion.
@@ -111,6 +122,12 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   uses the same spacing and picture height for uncached cells (#933).
 - Converting a partly cached header or footer with the most negative hanging
   indent no longer overflows when recomputing a saved line (#933).
+- Text after an inline table no longer starts inside the table when `.hwp` output lays out a document
+  without saved lines and the table has rows stored taller than their text (#954). The table's line
+  now has the height Hangul gives it: each row takes its stored height or its text's, whichever is
+  more, plus cell spacing, the table's own outer margins and a single-line caption above or below.
+  A cell containing another object makes the stored table height a minimum. A table taller than
+  the page body also keeps its stored object height.
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;
