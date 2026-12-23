@@ -1581,6 +1581,27 @@ fn execute_with_policy(
             legacy.edit_hint()
         );
     }
+    // Native edit writers need the original package or streams. Check the
+    // signature before using the loader's .json route, so a renamed native
+    // document keeps its normal handling. Malformed IR keeps its parse error.
+    let output_format = OutputFormat::from_path(output);
+    if matches!(output_format, Ok(OutputFormat::Hwp | OutputFormat::Hwpx))
+        && input
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && crate::format::detect(input).is_err()
+    {
+        load_document(input)?;
+        // CLI flags and --ops supply a policy. MCP calls execute without one.
+        let route = if policy.is_some() {
+            "ahwp new --from 명령으로"
+        } else {
+            "hwp_new 도구로"
+        };
+        anyhow::bail!(
+            "JSON IR 입력을 편집해 HWP/HWPX로 바로 저장할 수 없습니다. 먼저 {route} 문서를 만든 뒤 그 문서를 편집하세요."
+        );
+    }
     if plan
         .typed_operations
         .iter()
@@ -1599,7 +1620,7 @@ fn execute_with_policy(
         }
         return form_bindings::execute(input, output, plan, request);
     }
-    let output_format = OutputFormat::from_path(output)?;
+    let output_format = output_format?;
     if plan.verify && !output_format.supports_verify() {
         anyhow::bail!(
             "--verify는 HWP/HWPX 출력에서만 지원합니다. JSON/Markdown 출력은 --verify 없이 사용하세요"

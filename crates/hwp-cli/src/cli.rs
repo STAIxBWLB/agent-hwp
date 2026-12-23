@@ -858,7 +858,9 @@ pub struct PasswordArgs {
 /// Edit inputs, normalized into typed `EditPlan` operations before execution.
 #[derive(Args)]
 pub struct EditArgs {
-    /// Input HWP/HWPX file
+    /// Input HWP or HWPX file. JSON IR (.json) input supports only JSON and
+    /// Markdown output. For HWP or HWPX output, create a document with
+    /// `ahwp new --from` first, then edit it.
     pub input: PathBuf,
     /// Output file path
     #[arg(short, long)]
