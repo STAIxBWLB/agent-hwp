@@ -415,9 +415,22 @@ struct Measured {
 /// The saved height of the table's line and the distance from it to the next paragraph, after a
 /// cacheless conversion to `.hwp`. `adjust` gets the finished table and a plain paragraph shape.
 fn table_line(case: &Measured, adjust: impl Fn(&mut Table, ParaShapeId)) -> (i32, i32) {
+    let plain = table_line_in(case, &adjust, false);
+    // A section with a kept paragraph takes its positions from the layout prepass.
+    assert_eq!(table_line_in(case, &adjust, true), plain, "{}", case.case);
+    plain
+}
+
+fn table_line_in(
+    case: &Measured,
+    adjust: &impl Fn(&mut Table, ParaShapeId),
+    keep_lines: bool,
+) -> (i32, i32) {
     let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
     doc.header.char_shapes[0].base_size = 1000;
     let plain = shape(&mut doc, [0, 0, 0, 0]);
+    let kept = shape(&mut doc, [0, 0, 0, 0]);
+    doc.header.para_shapes[usize::from(kept.0)].attr1 |= 1 << 18;
     let host = doc.sections[0]
         .paragraphs
         .iter()
@@ -466,9 +479,11 @@ fn table_line(case: &Measured, adjust: impl Fn(&mut Table, ParaShapeId)) -> (i32
         }
     }
     doc.sections[0].paragraphs.truncate(host + 1);
-    doc.sections[0].paragraphs.push(letter(plain));
-    let source = TempPath::new("table-line", &format!("{}.hwpx", case.case));
-    let target = TempPath::new("table-line", &format!("{}.hwp", case.case));
+    let after = if keep_lines { kept } else { plain };
+    doc.sections[0].paragraphs.push(letter(after));
+    let name = format!("{}-{keep_lines}", case.case);
+    let source = TempPath::new("table-line", &format!("{name}.hwpx"));
+    let target = TempPath::new("table-line", &format!("{name}.hwp"));
     hwpx::write_document(&doc, &source).unwrap();
     run("convert", &source, &target);
     let saved = hwp5::read_document(&target).unwrap().document;
@@ -610,6 +625,38 @@ fn an_inline_table_line_counts_uneven_cells_spacing_and_captions() {
         actual,
         cases.map(|(case, _, line, _)| (case, (line, line + 600)))
     );
+}
+
+/// The lines of a cell do not include the height of a table inside it, so the row sum is too small
+/// there and the stored object height stays the minimum, as before #954.
+#[test]
+fn an_inline_table_with_a_nested_table_keeps_its_stored_height() {
+    let case = Measured {
+        case: "nested table",
+        rows: [(3000, 1); 3],
+        merged: false,
+        stored_object: 28290,
+        margins: [141, 141],
+        line: 28572,
+    };
+    let actual = table_line(&case, |table, _| {
+        let mut nested = table.clone();
+        nested.rows = 1;
+        nested.cols = 1;
+        nested.cells.truncate(1);
+        nested.cells[0].height = HwpUnit(18412);
+        nested.row_cell_counts = vec![1];
+        nested.placement.as_mut().unwrap().height = 18412;
+        let paragraph = &mut table.cells[2].paragraphs[0];
+        paragraph.chars = vec![HwpChar::ExtCtrl {
+            code: 11,
+            ctrl_id: *b"tbl ",
+            payload: vec![0; 12],
+            ctrl_index: Some(0),
+        }];
+        paragraph.controls = vec![Control::Table(nested)];
+    });
+    assert_eq!(actual, (case.line, case.line + 600));
 }
 
 /// The paragraph lists of the composed document a hostile space-before is tried in.
