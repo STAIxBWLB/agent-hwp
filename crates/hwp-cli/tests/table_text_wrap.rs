@@ -240,32 +240,18 @@ fn default_equation_keeps_the_082a_high_half_in_hwp() {
 }
 
 #[test]
-fn hwpx_equation_wrap_carries_to_hwp() {
-    for (wrap, code) in [
-        ("TOP_AND_BOTTOM", 1u32),
-        ("BEHIND_TEXT", 2),
-        ("IN_FRONT_OF_TEXT", 3),
-        ("SQUARE", 0),
-    ] {
-        let input = tmp(&format!("equation-{wrap}.hwpx"));
-        write_equation_hwpx(&input, Some(wrap));
-        let output = tmp(&format!("equation-{wrap}.hwp"));
-        convert(&input, &output);
-        assert_eq!(
-            (first_attr_of(&output, "equation") >> 21) & 0x7,
-            code,
-            "bits 21-23 for hp:equation textWrap={wrap} in .hwp output"
-        );
-    }
-    // Absent textWrap keeps the TOP_AND_BOTTOM default, not Square.
-    let input = tmp("equation-absent.hwpx");
-    write_equation_hwpx(&input, None);
-    let output = tmp("equation-absent.hwp");
+fn hwpx_equation_top_and_bottom_keeps_code_one_in_hwp() {
+    // Only TOP_AND_BOTTOM is measured in the paired fixtures; other wraps stay HWPX-only
+    // and refuse publication (hwpx_to_hwp_verify.rs). An inline TOP_AND_BOTTOM equation
+    // must keep wrap code 1 in .hwp, not fall to the Square default (#802).
+    let input = tmp("equation-top-and-bottom.hwpx");
+    write_equation_hwpx(&input, Some("TOP_AND_BOTTOM"));
+    let output = tmp("equation-top-and-bottom.hwp");
     convert(&input, &output);
     assert_eq!(
         (first_attr_of(&output, "equation") >> 21) & 0x7,
         1,
-        "absent hp:equation textWrap must default to TOP_AND_BOTTOM"
+        "hp:equation textWrap=TOP_AND_BOTTOM must keep bits 21-23 = 1"
     );
 }
 
@@ -470,8 +456,17 @@ fn paper_build_hwpx_keeps_top_and_bottom_on_narrowed_generated_table() {
     );
     let sz_start = tail.find("<hp:sz").unwrap();
     let sz_head = &tail[sz_start..sz_start + tail[sz_start..].find('>').unwrap()];
+    let written_width: i64 = sz_head
+        .split_once(r#"width=""#)
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .and_then(|(value, _)| value.parse().ok())
+        .expect("hp:sz width");
     assert!(
-        sz_head.contains(r#"width="20126""#),
+        written_width < 42520,
+        "the table was really narrowed below the 42520 generated width; sz: {sz_head}"
+    );
+    assert_eq!(
+        written_width, 20126,
         "narrowed table takes the 20126 column width; sz: {sz_head}"
     );
     let om_start = tail.find("<hp:outMargin").unwrap();

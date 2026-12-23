@@ -2272,12 +2272,8 @@ fn parse_equation(
     let mut saw_position = false;
     let mut placement = hwp_model::GsoPlacement {
         z_order: attr_i32(start, "zOrder").unwrap_or(0),
-        // hp:equation@textWrap (#802): a named wrap lands in the placement so the .hwp
-        // writer carries it; absent or unknown keeps the TOP_AND_BOTTOM default every
-        // fixture carries, not Square. A non-TOP_AND_BOTTOM value also sets hwpx_only
-        // below, so HWPX round trips keep the start tag via raw_attrs.
-        text_wrap: text_wrap_code(attr(start, "textWrap").as_deref())
-            .unwrap_or(hwp_model::TextWrap::TopAndBottom),
+        // Only TOP_AND_BOTTOM is measured in the paired fixtures; other wraps stay HWPX-only (#802).
+        text_wrap: hwp_model::TextWrap::TopAndBottom,
         ..Default::default()
     };
     let mut description = None;
@@ -2301,8 +2297,7 @@ fn parse_equation(
         )
     }) || [
         ("numberingType", &["EQUATION"][..]),
-        // A named wrap now lands in the placement, so it is writable to .hwp (#802); the
-        // start tag keeps its value via raw_attrs on HWPX round trips.
+        ("textWrap", &["TOP_AND_BOTTOM"][..]),
         ("textFlow", &["BOTH_SIDES"][..]),
         ("lock", &["0"][..]),
         ("dropcapstyle", &["None"][..]),
@@ -2388,10 +2383,12 @@ fn parse_equation(
     placement.treat_as_char = inline;
     placement.horz_offset = x;
     placement.vert_offset = y;
-    // Only the inline, flowing placement was measured in the paired fixtures. A named
-    // textWrap is no longer a reason to stay HWPX-only: the placement carries it (#802).
-    hwpx_only |=
-        !saw_position || !inline || !placement.flow_with_text || placement.affect_line_spacing;
+    // Only the inline, flowing placement was measured in the paired fixtures.
+    hwpx_only |= !saw_position
+        || !inline
+        || !placement.flow_with_text
+        || placement.affect_line_spacing
+        || attr(start, "textWrap").as_deref() != Some("TOP_AND_BOTTOM");
     let color = attr(start, "textColor").map_or(0, |value| {
         if value.starts_with('#') {
             parse_color(&value)
