@@ -60,12 +60,8 @@ fn hwp_wrap_code(path: &Path) -> u32 {
         for paragraph in &section.paragraphs {
             for control in &paragraph.controls {
                 if let hwp_model::Control::Table(table) = control {
-                    assert!(
-                        table.common_data.len() >= 4,
-                        "table common_data too short"
-                    );
-                    let attr =
-                        u32::from_le_bytes(table.common_data[..4].try_into().unwrap());
+                    assert!(table.common_data.len() >= 4, "table common_data too short");
+                    let attr = u32::from_le_bytes(table.common_data[..4].try_into().unwrap());
                     return (attr >> 21) & 0x7;
                 }
             }
