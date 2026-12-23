@@ -1197,7 +1197,9 @@ mod table_placement {
         D: Deserializer<'de>,
     {
         let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
-        let Some(mut value) = raw else { return Ok(None) };
+        let Some(mut value) = raw else {
+            return Ok(None);
+        };
         let had_text_wrap = value.get("text_wrap").is_some();
         let mut placement: GsoPlacement =
             serde_json::from_value(std::mem::take(&mut value)).map_err(de::Error::custom)?;

@@ -513,7 +513,11 @@ fn square_table_json_round_trip_keeps_square() {
                 "SQUARE table JSON round trip must write SQUARE to HWPX"
             );
         } else {
-            assert_eq!(hwp_wrap_code(&output), 0, "SQUARE table JSON round trip must write wrap code 0");
+            assert_eq!(
+                hwp_wrap_code(&output),
+                0,
+                "SQUARE table JSON round trip must write wrap code 0"
+            );
         }
     }
 }
