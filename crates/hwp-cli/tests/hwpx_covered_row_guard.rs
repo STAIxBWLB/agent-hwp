@@ -513,6 +513,8 @@ fn repair_described_by_convert_and_new_works() {
     let refusal = convert_refusal(&dir, &new);
     assert_describes(&refusal, JSON_IR);
     assert!(!refusal.contains(COPY), "JSON IR is no document: {refusal}");
+    // #913: `convert` reads JSON IR for Markdown and other text output.
+    assert!(!refusal.contains("읽지 않습니다"), "{refusal}");
     succeeds(
         &dir,
         &words(&[&"new", &"--from", &input, &"-o", &"manual.hwp"]),

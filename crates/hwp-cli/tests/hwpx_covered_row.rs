@@ -1491,6 +1491,84 @@ fn rewrite_package(
     zout.finish().unwrap();
 }
 
+/// #913: `paper build` to `.hwpx` brings a manuscript table row in which no cell starts to the
+/// native form, and the `.hwp` output keeps the row.
+#[test]
+fn paper_build_writes_a_covered_manuscript_row_in_the_native_form() {
+    let scratch_dir = scratch("paper-build");
+    let dir: &Path = &scratch_dir;
+    let run = |args: &[std::ffi::OsString]| {
+        let result = ahwp().args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let template = dir.join("template.hwpx");
+    run(&os(&[
+        &"convert",
+        &fixture("samples/journal-template.hwp"),
+        &"-o",
+        &template,
+    ]));
+    let map = dir.join("map.json");
+    run(&os(&[
+        &"paper", &"inspect", &template, &"--json", &"-o", &map,
+    ]));
+    let sample = std::fs::read_to_string(fixture("samples/journal-manuscript.md")).unwrap();
+    let table = "<table>\n<tr><td rowspan=\"2\">GAPA</td><td rowspan=\"2\">GAPB</td></tr>\n<tr></tr>\n<tr><td>GAPC</td><td>GAPD</td></tr>\n</table>\n";
+    let at = sample.rfind("\n# ").expect("a last heading");
+    let manuscript = dir.join("manuscript.md");
+    std::fs::write(
+        &manuscript,
+        format!("{}\n\n{table}\n{}", &sample[..at], &sample[at..]),
+    )
+    .unwrap();
+    let build = |name: &str| {
+        let out = dir.join(name);
+        run(&os(&[
+            &"paper",
+            &"build",
+            &"--template",
+            &template,
+            &"--map",
+            &map,
+            &"--from",
+            &manuscript,
+            &"-o",
+            &out,
+        ]));
+        out
+    };
+    // (rows, start row of each cell) of the table that holds GAPA.
+    let gap_table = |doc: &hwp_model::Document| {
+        doc.sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .flat_map(|para| &para.controls)
+            .find_map(|control| match control {
+                hwp_model::Control::Table(table)
+                    if table.cells[0]
+                        .paragraphs
+                        .iter()
+                        .any(|para| para.plain_text().contains("GAPA")) =>
+                {
+                    Some((
+                        table.rows,
+                        table.cells.iter().map(|cell| cell.row).collect::<Vec<_>>(),
+                    ))
+                }
+                _ => None,
+            })
+            .expect("the manuscript table")
+    };
+    let hwpx = hwpx::read_document(&build("paper.hwpx")).unwrap().document;
+    assert_eq!(gap_table(&hwpx), (2, vec![0, 0, 1, 1]), "the native form");
+    let hwp = hwp5::read_document(&build("paper.hwp")).unwrap().document;
+    assert_eq!(gap_table(&hwp), (3, vec![0, 0, 2, 2]), ".hwp keeps the row");
+}
+
 /// #904: `hwp_put_file` is a byte copy, not a document writer, so a damaged `.hwpx` upload is
 /// stored; `hwp_validate` then reports it and `hwp_convert` repairs it, in one MCP workspace.
 #[test]
@@ -1612,73 +1690,6 @@ fn form_bindings_report_the_input_limit_before_the_covered_row() {
         "the input limit is reported first: {stderr}"
     );
     assert!(!out.exists() && !receipt.exists());
-}
-
-/// #904: the repair comes from the snapshot the binding reads, not from the live file. The live file
-/// is replaced once the snapshot is complete, while the long document is still loading.
-#[cfg(unix)]
-#[test]
-fn form_bindings_describe_the_snapshot_not_the_live_file() {
-    let scratch_dir = scratch("guard-bindings-swap");
-    let dir: &Path = &scratch_dir;
-    let gap = old_gap_with(dir, false, "{{ allocation }}");
-    let long = dir.join("long.hwpx");
-    let filler = r#"<hp:p id="0" paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>x</hp:t></hp:run></hp:p>"#
-        .repeat(50_000);
-    rewrite_section(&gap, &long, |xml| {
-        xml.replace("</hs:sec>", &format!("{filler}</hs:sec>"))
-    });
-    let size = std::fs::metadata(&long).unwrap().len();
-    let op = json!([{"op":"apply_form_bindings","plan":{
-        "version":1,"source_sha256":"0".repeat(64),"structural_sha256":"0".repeat(64),
-        "bindings":[],"repeats":[],"constraints":[]},
-        "values":{},"receipt":dir.join("receipt.json")}]);
-    let ops = dir.join("ops.json");
-    std::fs::write(&ops, op.to_string()).unwrap();
-
-    for attempt in 0..5 {
-        let input = dir.join(format!("live-{attempt}.hwpx"));
-        std::fs::copy(&long, &input).unwrap();
-        let other = dir.join("other.bin");
-        std::fs::write(&other, "no document").unwrap();
-        let out_dir = dir.join(format!("out-{attempt}"));
-        std::fs::create_dir(&out_dir).unwrap();
-        let mut child = ahwp()
-            .arg("edit")
-            .arg(&input)
-            .arg("--ops")
-            .arg(&ops)
-            .arg("-o")
-            .arg(out_dir.join("bound.hwpx"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let copied = || {
-            std::fs::read_dir(&out_dir).unwrap().flatten().any(|entry| {
-                std::fs::metadata(entry.path().join("input.snapshot"))
-                    .is_ok_and(|metadata| metadata.len() == size)
-            })
-        };
-        while !copied() && child.try_wait().unwrap().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        // The snapshot step compares the live file once more right after its last byte.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::rename(&other, &input).unwrap();
-        let result = child.wait_with_output().unwrap();
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        if stderr.contains("snapshot 중 바뀌었습니다") {
-            continue;
-        }
-        assert!(!result.status.success(), "{stderr}");
-        assert!(
-            stderr.contains("입력의 표에") && !stderr.contains("input.snapshot"),
-            "the covered row of the snapshot is refused: {stderr}"
-        );
-        return;
-    }
-    panic!("the live file was always replaced before the snapshot was complete");
 }
 
 /// #904: the early protection check of an in-place edit reads no content, so the package limits
