@@ -956,6 +956,9 @@ pub fn rewrite_document_staged(
     dirty: &DirtyEntries,
     limits: &PackageLimits,
 ) -> Result<WriteReport> {
+    // Refuse an over-limit table before touching the package, as the full writer does (#901).
+    crate::write::check_table_row_cell_counts(doc)?;
+
     // Read the original package entry list and OPF manifest (href -> id). In-place edits are safe here
     // because the input file remains unchanged until publication.
 
