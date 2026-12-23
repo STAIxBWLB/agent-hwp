@@ -1115,6 +1115,27 @@ mod chart_option_tests {
     }
 
     #[test]
+    fn undersized_chart_picture_explains_how_to_make_room() {
+        let data: ChartData =
+            serde_json::from_str(r#"{"kind":"bar","series":[{"name":"A","values":[1]}]}"#).unwrap();
+        let error = render_chart_png(
+            &Document::default(),
+            &data,
+            40,
+            40,
+            &mut ChartFonts::new(Some(&[])),
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("chart picture has no room for the plot")
+                && ["width_mm", "height_mm", "제목", "범례"]
+                    .iter()
+                    .all(|term| error.contains(term)),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn missing_chart_font_names_the_family_and_isolated_remedy() {
         let mut doc = Document::default();
         let _fixture = crate::fonts::tests::isolated_layout_font(&mut doc);

@@ -841,6 +841,60 @@ mod tests {
         parse(xml.as_bytes()).unwrap()
     }
 
+    fn check_reversed_axes(kind: ChartKind) {
+        let mut data = measured_bar("", "");
+        data.kind = kind;
+        if kind == ChartKind::Scatter {
+            data.categories.clear();
+            data.series[0].x_values = vec![1., 2.];
+        }
+        data.x_label = "Sample".into();
+        data.y_label = "Rate".into();
+        data.axes = Some(ChartAxes {
+            x: Some(ChartAxis {
+                visible: Some(false),
+                ..Default::default()
+            }),
+            y: Some(ChartAxis {
+                min: Some(-5.),
+                max: Some(55.),
+                number_format: Some("0.00".into()),
+                ..Default::default()
+            }),
+        });
+        let original = String::from_utf8(write(&data)).unwrap();
+        let (prefix, axes) = original.rsplit_once("Chart>").unwrap();
+        let (axes, suffix) = axes.split_once("</c:plotArea>").unwrap();
+        let second = axes.rfind("<c:valAx>").unwrap();
+        let (x, y) = axes.split_at(second);
+        let check = |elements: &str| {
+            let xml = format!("{prefix}Chart>{elements}</c:plotArea>{suffix}");
+            let parsed = parse(xml.as_bytes()).unwrap();
+            assert_eq!(
+                (&parsed.axes, &parsed.x_label, &parsed.y_label),
+                (&data.axes, &data.x_label, &data.y_label)
+            );
+            assert_eq!(write(&parsed), original.as_bytes());
+        };
+        check(&format!("{y}{x}"));
+        if kind == ChartKind::Scatter {
+            let unused = x
+                .replace(r#"val="1""#, r#"val="99""#)
+                .replace("Sample", "Unused");
+            check(&format!("{unused}{y}{x}"));
+        }
+    }
+
+    #[test]
+    fn reversed_bar_axes_keep_titles_and_options() {
+        check_reversed_axes(ChartKind::Bar);
+    }
+
+    #[test]
+    fn reversed_scatter_axes_keep_titles_and_options() {
+        check_reversed_axes(ChartKind::Scatter);
+    }
+
     #[test]
     fn measured_series_label_visibility_is_independent_of_chart_style() {
         let chart = r#"<c:dLbls><c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>"#;
