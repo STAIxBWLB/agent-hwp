@@ -627,7 +627,7 @@ pub struct Table {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<u32>,
     /// hwpx 출신 표의 배치 정보 (hwp5 출신은 common_data가 채워져 None).
-    #[serde(default, deserialize_with = "deserialize_table_placement")]
+    #[serde(default, with = "table_placement")]
     pub placement: Option<GsoPlacement>,
     pub attr: u32,
     pub rows: u16,
@@ -1168,21 +1168,44 @@ pub struct ParagraphList {
     pub paragraphs: Vec<Paragraph>,
 }
 
-/// A table placement read from JSON IR. A placement written by 2.8.0 omits `text_wrap`
-/// whenever the wrap was the Square default, so a missing value is not proof of Square: the
-/// default wrap for a table is TOP_AND_BOTTOM, which is what a legacy JSON export of a
-/// TOP_AND_BOTTOM table reads as (#802). An explicit `text_wrap` in the JSON wins.
-fn deserialize_table_placement<'de, D>(deserializer: D) -> Result<Option<GsoPlacement>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let mut placement = Option::<GsoPlacement>::deserialize(deserializer)?;
-    if let Some(placement) = &mut placement
-        && placement.text_wrap == TextWrap::default()
+/// Table placements always write `text_wrap`, SQUARE included, so a JSON IR round trip keeps a
+/// SQUARE table distinct from one that predates the field (#802). On read, only a *missing*
+/// `text_wrap` is the table default TOP_AND_BOTTOM: 2.8.0 omitted the field for both the Square
+/// default and TOP_AND_BOTTOM tables, so legacy JSON reads as the table default. An explicit
+/// `"Square"` stays Square. Picture placements keep the shared `GsoPlacement` default and omit it.
+mod table_placement {
+    use super::{GsoPlacement, TextWrap};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+    pub fn serialize<S>(placement: &Option<GsoPlacement>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
     {
-        placement.text_wrap = TextWrap::TopAndBottom;
+        match placement {
+            Some(p) => {
+                let mut value = serde_json::to_value(p).map_err(serde::ser::Error::custom)?;
+                value["text_wrap"] =
+                    serde_json::to_value(p.text_wrap).map_err(serde::ser::Error::custom)?;
+                value.serialize(serializer)
+            }
+            None => serializer.serialize_none(),
+        }
     }
-    Ok(placement)
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<GsoPlacement>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+        let Some(mut value) = raw else { return Ok(None) };
+        let had_text_wrap = value.get("text_wrap").is_some();
+        let mut placement: GsoPlacement =
+            serde_json::from_value(std::mem::take(&mut value)).map_err(de::Error::custom)?;
+        if !had_text_wrap {
+            placement.text_wrap = TextWrap::TopAndBottom;
+        }
+        Ok(Some(placement))
+    }
 }
 
 #[cfg(test)]
@@ -1190,9 +1213,10 @@ mod tests {
     use super::{Cell, GsoPlacement, Table, TablePageBreak, TextWrap};
     use crate::units::HwpUnit;
 
-    /// A table placement read from JSON IR without `text_wrap` is TOP_AND_BOTTOM (#802):
-    /// 2.8.0 omitted the field for both the Square default and TOP_AND_BOTTOM tables, so
-    /// missing means the table default. An explicit `text_wrap` wins.
+    /// A table placement serializes `text_wrap` always, SQUARE included, so a SQUARE table
+    /// survives a JSON IR round trip (#802). A placement written by 2.8.0 omitted the field
+    /// for both the Square default and TOP_AND_BOTTOM tables, so only a *missing* field reads
+    /// as the table default TOP_AND_BOTTOM; an explicit `"Square"` stays Square.
     #[test]
     fn a_table_placement_without_text_wrap_reads_as_top_and_bottom() {
         let json = serde_json::json!({
@@ -1229,6 +1253,63 @@ mod tests {
             table.placement.unwrap().text_wrap,
             TextWrap::TopAndBottom,
             "a missing text_wrap reads as the table default"
+        );
+    }
+
+    fn table_with_wrap_json(text_wrap: Option<&str>) -> serde_json::Value {
+        let mut json = serde_json::json!({
+            "common_data": "",
+            "attr": 0,
+            "rows": 1,
+            "cols": 1,
+            "cell_spacing": 0,
+            "inner_margins": [141, 141, 141, 141],
+            "row_cell_counts": [1],
+            "border_fill": 1,
+            "table_tail": "",
+            "cells": [],
+            "extras": [],
+            "placement": {
+                "treat_as_char": true,
+                "affect_line_spacing": false,
+                "flow_with_text": true,
+                "hold_anchor": false,
+                "vert_rel_to": 2,
+                "horz_rel_to": 3,
+                "vert_align": 0,
+                "horz_align": 0,
+                "vert_offset": 0,
+                "horz_offset": 0,
+                "z_order": 0,
+                "width": 1000,
+                "height": 500,
+                "out_margins": [0, 0, 0, 0]
+            }
+        });
+        if let Some(wrap) = text_wrap {
+            json["placement"]["text_wrap"] = serde_json::Value::String(wrap.to_owned());
+        }
+        json
+    }
+
+    #[test]
+    fn a_table_placement_always_serializes_text_wrap_including_square() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(Some("Square"))).unwrap();
+        let json = serde_json::to_value(&table).unwrap();
+        assert_eq!(
+            json["placement"]["text_wrap"],
+            serde_json::Value::String("Square".to_owned()),
+            "a SQUARE table placement must write text_wrap: {json}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_square_table_wrap_stays_square() {
+        let table: Table = serde_json::from_value(table_with_wrap_json(Some("Square"))).unwrap();
+        assert_eq!(
+            table.placement.unwrap().text_wrap,
+            TextWrap::Square,
+            "an explicit \"Square\" is a real wrap, not a missing field"
         );
     }
 

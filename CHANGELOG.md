@@ -40,11 +40,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   TOP_AND_BOTTOM, as in every fixture: a table or equation without a placement, and a `hp:tbl`
   without `textWrap`, keep the 0x082A high half. A TIGHT or THROUGH table written to `.hwp`, and
   an HWP5-code table written to HWPX, is reported as `text_wrap_unrepresentable` instead of
-  changing silently. The JSON IR does not serialize a Square wrap, so a table exported by 2.8.0
-  from a TOP_AND_BOTTOM file has no `text_wrap` and now writes as TOP_AND_BOTTOM, not SQUARE.
-  A 2.8.0 SQUARE export is indistinguishable from that (both omitted the field), so an
-  omitted or Square `text_wrap` on a table is read as TOP_AND_BOTTOM on import; an explicit
-  non-default wrap is honored as written.
+  changing silently. A table placement now always writes `text_wrap` in JSON IR, SQUARE
+  included, so a SQUARE table survives a JSON round trip. A table exported by 2.8.0 omits the field whether the
+  wrap was Square or TOP_AND_BOTTOM, so a *missing* `text_wrap` on a table is read as
+  TOP_AND_BOTTOM on import; an explicit wrap, Square included, is honored as written.
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This

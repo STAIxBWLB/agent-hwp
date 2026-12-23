@@ -483,6 +483,65 @@ fn legacy_json_without_text_wrap_writes_top_and_bottom() {
     );
 }
 
+/// SQUARE table HWPX -> JSON -> HWPX/HWP keeps SQUARE (#802): a table placement always
+/// writes `text_wrap`, so the JSON round trip does not read it back as the table default.
+#[test]
+fn square_table_json_round_trip_keeps_square() {
+    let input = tmp("square-json.hwpx");
+    write_hwpx(&input, Some("SQUARE"));
+    let json_path = tmp("square.json");
+    convert(&input, &json_path);
+    let ir: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_path).unwrap()).unwrap();
+    assert!(
+        ir["sections"][0]["paragraphs"][0]["controls"][0]["Table"]["placement"]["text_wrap"]
+            == "Square",
+        "a SQUARE table placement must carry text_wrap in JSON IR: {ir}"
+    );
+    for ext in ["hwpx", "hwp"] {
+        let output = tmp(&format!("square-json-out.{ext}"));
+        run_ok(&[
+            "new".as_ref(),
+            "--from".as_ref(),
+            json_path.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ]);
+        if ext == "hwpx" {
+            assert!(
+                hwpx_section(&output).contains(r#"textWrap="SQUARE""#),
+                "SQUARE table JSON round trip must write SQUARE to HWPX"
+            );
+        } else {
+            assert_eq!(hwp_wrap_code(&output), 0, "SQUARE table JSON round trip must write wrap code 0");
+        }
+    }
+}
+
+/// A SQUARE table read from .hwp JSON -> .hwp keeps wrap code 0 (#802).
+#[test]
+fn square_table_hwp_json_round_trip_keeps_square() {
+    let input = tmp("square-hwp.hwpx");
+    write_hwpx(&input, Some("SQUARE"));
+    let hwp_path = tmp("square-hwp.hwp");
+    convert(&input, &hwp_path);
+    let json_path = tmp("square-hwp.json");
+    convert(&hwp_path, &json_path);
+    let output = tmp("square-hwp-out.hwp");
+    run_ok(&[
+        "new".as_ref(),
+        "--from".as_ref(),
+        json_path.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert_eq!(
+        hwp_wrap_code(&output),
+        0,
+        "SQUARE table .hwp JSON round trip must keep wrap code 0"
+    );
+}
+
 #[test]
 fn table_default_wrap_keeps_top_and_bottom() {
     let input = tmp("default.hwpx");
