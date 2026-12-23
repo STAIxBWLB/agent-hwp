@@ -1196,6 +1196,86 @@ fn the_published_schemas_accept_the_example_and_its_reports() {
     }
 }
 
+/// A child of a group, at the top left of the visual or beside it.
+fn child(x: f64, shape: Value) -> Value {
+    json!({"x_mm": x, "y_mm": 0, "width_mm": 10, "height_mm": 10, "shape": shape})
+}
+
+/// Points are compared as they are stored: in HWPUNIT and inside the box.
+#[test]
+fn points_that_meet_when_stored_are_refused() {
+    let dir = workspace("collapsed");
+    let border = json!({"color": "#112233", "width_mm": 0.5, "style": "solid"});
+    let drawn = |kind: &str, points: Value| json!({"type": "shape", "kind": kind, "points_mm": points, "border": border});
+    for (kind, points) in [
+        ("line", json!([[0, 0], [0.001, 0]])),
+        // Both ends are held to the right edge of the box.
+        ("line", json!([[10, 5], [10.0005, 5]])),
+        ("arc", json!([[0, 0], [0.001, 0], [0, 5]])),
+        ("arc", json!([[0, 0], [5, 0], [5, 0.001]])),
+        ("polygon", json!([[0, 0], [5, 5], [0, 0.001]])),
+    ] {
+        let mut alone = single(drawn(kind, points.clone()));
+        alone["visuals"][0]["width_mm"] = json!(10);
+        let mut shape = drawn(kind, points);
+        shape.as_object_mut().unwrap().remove("type");
+        let square = json!({"kind": "rect", "fill": "#112233"});
+        let group = single(json!({"type": "group",
+            "children": [child(0.0, shape), child(20.0, square)]}));
+        for target in ["out.hwpx", "out.hwp"] {
+            let at = "$.visuals[0].content.points_mm";
+            refused(&dir, &alone, target, at);
+            let at = "$.visuals[0].content.children[0].shape.points_mm";
+            refused(&dir, &group, target, at);
+        }
+    }
+    // A polygon may state its first corner again at the end.
+    let closed = single(drawn("polygon", json!([[0, 0], [5, 0], [0, 5], [0, 0]])));
+    assert!(compose(&dir, &closed, "closed.hwpx", true).status.success());
+}
+
+/// XML cannot hold these characters, so the label would lose them.
+#[test]
+fn a_label_character_xml_cannot_hold_is_refused() {
+    let dir = workspace("noncharacter");
+    for bad in ["\u{FFFE}", "\u{FFFF}"] {
+        let mut text = label("a");
+        let run = json!({"type": "text", "text": format!("b{bad}")});
+        text["blocks"][0]["runs"].as_array_mut().unwrap().push(run);
+        let rect = json!({"kind": "rect", "fill": "#112233", "text": text});
+        let mut alone = rect.clone();
+        alone["type"] = json!("shape");
+        let group = json!({"type": "group",
+            "children": [child(0.0, rect.clone()), child(20.0, rect)]});
+        for target in ["out.hwpx", "out.hwp"] {
+            let at = "$.visuals[0].content.text.blocks[0].runs[1].text";
+            refused(&dir, &single(alone.clone()), target, at);
+            let at = "$.visuals[0].content.children[1].shape.text.blocks[0].runs[1].text";
+            refused(&dir, &single(group.clone()), target, at);
+        }
+    }
+}
+
+/// A break costs a line of layout, so it counts like a character.
+#[test]
+fn line_breaks_count_towards_the_label_limit() {
+    let dir = workspace("breaks");
+    let runs = vec![json!({"type": "line_break"}); 32_768];
+    let mut text = label("a");
+    text["blocks"][0]["runs"]
+        .as_array_mut()
+        .unwrap()
+        .extend(runs);
+    let spec = single(json!({"type": "shape", "kind": "rect", "fill": "#112233", "text": text}));
+    let out = compose(&dir, &spec, "out.hwpx", true);
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.code() == Some(1) && error.contains("limit_exceeded"),
+        "{:?} {error}",
+        out.status.code()
+    );
+}
+
 /// `spec` compiled for `target` with the fixture face as the only font, as pictures in HWP.
 fn compile(dir: &Path, mut spec: Value, target: &str) -> hwp_cli::document_spec_v2::CompiledSpecV2 {
     for visual in spec["visuals"].as_array_mut().unwrap() {
