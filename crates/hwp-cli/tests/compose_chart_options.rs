@@ -282,3 +282,42 @@ fn visual_chart_requires_minor_version_and_honors_forced_picture() {
     );
     assert_eq!(written["visuals"][0]["media_type"], "image/png");
 }
+
+#[test]
+fn series_label_positions_follow_the_chart_group() {
+    let dir = workspace("positions");
+    for (kind, stacking, requested, expected) in [
+        ("column", "stacked", "outside_end", Some("ctr")),
+        ("bar", "percent", "outside_end", Some("ctr")),
+        ("line", "none", "outside_end", Some("t")),
+        ("scatter", "none", "inside_end", Some("b")),
+        ("doughnut", "none", "outside_end", None),
+        ("area", "none", "center", None),
+        ("pie", "none", "outside_end", Some("outEnd")),
+    ] {
+        let data = json!({"kind":kind,"stacking":stacking,"series":[{"name":"A","values":[1,2],"data_labels":{"show":true,"position":requested}}]});
+        let spec = json!({"version":"1.0","sections":[{"blocks":[{"type":"chart","width_mm":110,"height_mm":50,"data":data}]}]});
+        report(compose(&dir, &spec, "positions.hwpx", false));
+        let xml = part(&dir.join("positions.hwpx"), 1);
+        let series = xml
+            .split_once("<c:ser>")
+            .unwrap()
+            .1
+            .split_once("</c:ser>")
+            .unwrap()
+            .0;
+        let position = series
+            .split_once(r#"<c:dLblPos val=""#)
+            .map(|(_, tail)| tail.split('"').next().unwrap());
+        assert_eq!(position, expected, "{kind}, {stacking}");
+    }
+}
+
+#[test]
+fn point_labels_alone_use_an_explicit_shared_position() {
+    let dir = workspace("points");
+    let spec = json!({"version":"1.0","sections":[{"blocks":[{"type":"chart","width_mm":100,"height_mm":45,"data":{"kind":"line","series":[{"name":"A","values":[1,2],"point_labels":{"1":true}}]}}]}]});
+    report(compose(&dir, &spec, "point.hwpx", false));
+    let xml = part(&dir.join("point.hwpx"), 1);
+    assert!(xml.contains(r#"<c:dLblPos val="t""#), "{xml}");
+}

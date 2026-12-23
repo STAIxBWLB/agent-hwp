@@ -66,6 +66,22 @@ pub enum ChartLabelPosition {
     Center,
 }
 
+impl ChartLabelPosition {
+    /// MS-OI29500 §2.1.1456 (dLblPos): use the supported series positions
+    /// for chart defaults too, so inheriting a style never changes placement.
+    fn resolved(self, kind: ChartKind, stacking: ChartStacking) -> Self {
+        match kind {
+            ChartKind::Area | ChartKind::Doughnut => Self::Center,
+            ChartKind::Bar | ChartKind::Column
+                if stacking != ChartStacking::None && self == Self::OutsideEnd =>
+            {
+                Self::Center
+            }
+            _ => self,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChartLabels {
@@ -215,8 +231,22 @@ impl ChartData {
             })
     }
 
-    /// Explicit defaults are indistinguishable from omitted options in legacy chart parts.
+    /// Point-only labels inherit the chart style or use an explicit placement.
+    pub fn label_position(&self, style: Option<&ChartLabels>) -> ChartLabelPosition {
+        style
+            .map_or_else(ChartLabelPosition::default, |l| l.position)
+            .resolved(self.kind, self.stacking)
+    }
+
+    /// Normalize label positions and defaults that share a DrawingML representation.
     pub fn canonicalize_options(&mut self) {
+        for labels in self.data_labels.iter_mut().chain(
+            self.series
+                .iter_mut()
+                .filter_map(|series| series.data_labels.as_mut()),
+        ) {
+            labels.position = labels.position.resolved(self.kind, self.stacking);
+        }
         if let Some(axes) = &mut self.axes {
             let horizontal = self.kind == ChartKind::Bar;
             for (axis, grid) in [(&mut axes.x, horizontal), (&mut axes.y, !horizontal)] {

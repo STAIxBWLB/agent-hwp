@@ -167,7 +167,7 @@ fn read_labels(node: &Element) -> Option<ChartLabels> {
             .flag("showVal")
             .or_else(|| labels.flag("delete").map(|v| !v))?,
         position: match labels.val("dLblPos") {
-            Some("inEnd") => ChartLabelPosition::InsideEnd,
+            Some("inEnd" | "b") => ChartLabelPosition::InsideEnd,
             Some("ctr") => ChartLabelPosition::Center,
             _ => ChartLabelPosition::OutsideEnd,
         },
@@ -192,16 +192,25 @@ fn read_axis(axis: &Element, value_axis: bool) -> Option<ChartAxis> {
     (options != ChartAxis::default()).then_some(options)
 }
 
-fn read_colors(node: &Element, len: usize) -> Option<Vec<String>> {
+fn read_colors(node: &Element, len: usize) -> Option<BTreeMap<usize, String>> {
     let mut colors = BTreeMap::new();
     for pt in node.children.iter().filter(|pt| pt.name == "dPt") {
         let index = pt.val("idx")?.parse::<usize>().ok()?;
-        let rgb = pt.get("spPr")?.get("solidFill")?.val("srgbClr")?;
+        let Some(rgb) = pt
+            .get("spPr")
+            .and_then(|p| p.get("solidFill"))
+            .and_then(|f| f.val("srgbClr"))
+        else {
+            continue;
+        };
+        if rgb.len() != 6 || !rgb.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
         if index >= len || colors.insert(index, format!("#{rgb}")).is_some() {
             return None;
         }
     }
-    (colors.len() == len).then(|| colors.into_values().collect())
+    (!colors.is_empty()).then_some(colors)
 }
 
 pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
@@ -233,6 +242,7 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         _ => return None,
     };
     let mut categories = Vec::new();
+    let mut overrides = Vec::new();
     let mut series = Vec::new();
     for node in series_root
         .children
@@ -283,8 +293,9 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
                 }
             }
         }
+        overrides.push(read_colors(node, values.len()));
         series.push(ChartSeries {
-            point_colors: read_colors(node, values.len()).unwrap_or_default(),
+            point_colors: Vec::new(),
             data_labels: read_labels(node),
             point_labels,
             name,
@@ -332,6 +343,18 @@ pub(crate) fn parse(xml: &[u8]) -> Option<ChartData> {
         x_label: x_axis.map_or_else(String::new, |axis| label(axis, "title")),
         y_label: y_axis.map_or_else(String::new, |axis| label(axis, "title")),
     };
+    // Resolve sparse DrawingML overrides only after the complete series palette is known.
+    for (index, colors) in overrides.into_iter().enumerate() {
+        if let Some(mut colors) = colors {
+            result.series[index].point_colors = (0..result.series[index].values.len())
+                .map(|point| {
+                    colors.remove(&point).unwrap_or_else(|| {
+                        format!("#{}", rgb_hex(result.point_color(index, point)))
+                    })
+                })
+                .collect();
+        }
+    }
     result.canonicalize_options();
     result.validate().ok().map(|()| result)
 }
@@ -380,7 +403,12 @@ fn number_format(out: &mut String, code: Option<&str>) {
 }
 
 // DrawingML CT_DLbls orders individual overrides before the shared defaults.
-fn write_labels(out: &mut String, labels: Option<&ChartLabels>, points: &BTreeMap<usize, bool>) {
+fn write_labels(
+    out: &mut String,
+    data: &ChartData,
+    labels: Option<&ChartLabels>,
+    points: &BTreeMap<usize, bool>,
+) {
     if labels.is_none() && points.is_empty() {
         return;
     }
@@ -392,18 +420,25 @@ fn write_labels(out: &mut String, labels: Option<&ChartLabels>, points: &BTreeMa
             r#"<c:dLbl><c:idx val="{index}"/><c:{tag} val="1"/></c:dLbl>"#
         );
     }
-    if let Some(labels) = labels {
-        number_format(out, labels.number_format.as_deref());
-        let position = match labels.position {
+    let style = labels.or(data.data_labels.as_ref());
+    number_format(out, style.and_then(|l| l.number_format.as_deref()));
+    // MS-OI29500 §2.1.1456: area and doughnut use automatic center.
+    // Give point-only overrides the same placement as the preview.
+    if !matches!(data.kind, ChartKind::Area | ChartKind::Doughnut) {
+        let position = data.label_position(style);
+        let marker = matches!(data.kind, ChartKind::Line | ChartKind::Scatter);
+        let value = match position {
+            ChartLabelPosition::OutsideEnd if marker => "t",
+            ChartLabelPosition::InsideEnd if marker => "b",
             ChartLabelPosition::OutsideEnd => "outEnd",
             ChartLabelPosition::InsideEnd => "inEnd",
             ChartLabelPosition::Center => "ctr",
         };
+        let _ = write!(out, r#"<c:dLblPos val="{value}"/>"#);
+    }
+    if let Some(labels) = labels {
         let show = u8::from(labels.show);
-        let _ = write!(
-            out,
-            r#"<c:dLblPos val="{position}"/><c:showVal val="{show}"/>"#
-        );
+        let _ = write!(out, r#"<c:showVal val="{show}"/>"#);
     }
     out.push_str("</c:dLbls>");
 }
@@ -516,7 +551,12 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
                 );
             }
         }
-        write_labels(&mut out, series.data_labels.as_ref(), &series.point_labels);
+        write_labels(
+            &mut out,
+            data,
+            series.data_labels.as_ref(),
+            &series.point_labels,
+        );
         let values = series
             .values
             .iter()
@@ -544,7 +584,7 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
         }
         out.push_str("</c:ser>");
     }
-    write_labels(&mut out, data.data_labels.as_ref(), &BTreeMap::new());
+    write_labels(&mut out, data, data.data_labels.as_ref(), &BTreeMap::new());
     if let Some(width) = data.gap_width_percent {
         let _ = write!(out, r#"<c:gapWidth val="{width}"/>"#);
     }
@@ -610,6 +650,32 @@ pub(crate) fn write(data: &ChartData) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_point_colors_preserve_indexes_and_default_fills() {
+        for kind in ["pieChart", "barChart"] {
+            let direction = if kind == "barChart" {
+                r#"<c:barDir val="bar"/>"#
+            } else {
+                ""
+            };
+            let xml = format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:{kind}>{direction}<c:ser>
+            <c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr>
+            <c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></c:spPr></c:dPt>
+            <c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numLit></c:val>
+            </c:ser></c:{kind}></c:plotArea></c:chart></c:chartSpace>"#
+            );
+            let data = parse(xml.as_bytes()).unwrap();
+            assert_eq!(data.point_color(0, 1), 0xefcdab, "{kind} override");
+            assert_eq!(data.point_color(0, 0), 0x563412);
+            assert_eq!(
+                data.point_color(0, 2),
+                data.display_color(if kind == "pieChart" { 2 } else { 0 })
+            );
+            assert_eq!(parse(&write(&data)), Some(data));
+        }
+    }
 
     #[test]
     fn malformed_caches_and_excess_depth_are_unrepresentable() {

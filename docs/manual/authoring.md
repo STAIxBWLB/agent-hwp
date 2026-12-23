@@ -451,6 +451,10 @@ one scale, show a percentage strip, color pie slices and grouped columns, and la
 - Set `data_labels` on the chart data or override it on a series. Supply `show` and optionally
   `position` (`outside_end`, `inside_end` or `center`) and `number_format` (`0`, `0.0`, `0.00` or
   any of these with a trailing `%`). Formatting leaves the underlying values intact.
+  Lines and scatter plots put outside labels above the marker and inside labels below it.
+  Stacked bars and columns map outside labels to the center. Area and doughnut charts use
+  automatic placement with a centered preview. Point overrides inherit this placement.
+  The render report includes `chart_label_fit` when a requested label cannot fit.
 - Use `"point_labels": {"0": false}` on a series to hide a tiny first segment's label while
   keeping its value. Indexes start at zero and must identify existing points. A nonempty
   `point_colors` array needs one `#RRGGBB` color per value in that series. Area charts use a single fill per series and reject point colors.

@@ -16,6 +16,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart
   blocks before writing.
+  Chart labels use positions supported by each chart group. Render reports flag labels
+  that do not fit, and sparse point colors retain the series defaults at other indexes.
 
 **Fixed**
 

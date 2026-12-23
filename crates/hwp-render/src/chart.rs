@@ -5,7 +5,7 @@ use hwp_model::{ChartData, ChartKind, ChartLabelPosition, ChartLegend, ChartStac
 use crate::{
     display::{Fill, FillRule, Item, PageList, PathCmd, Stroke},
     fonts::FontStore,
-    issues::RenderIssueAccumulator,
+    issues::{RenderIssueAccumulator, RenderIssueCode},
     shape::shape_plain,
 };
 
@@ -112,6 +112,18 @@ pub fn render_chart_png(
     Ok((bytes, warnings))
 }
 
+fn has_visible_labels(data: &ChartData) -> bool {
+    data.series.iter().any(|series| {
+        series.point_labels.values().any(|&visible| visible)
+            || (series.point_labels.len() < series.values.len()
+                && series
+                    .data_labels
+                    .as_ref()
+                    .or(data.data_labels.as_ref())
+                    .is_some_and(|l| l.show))
+    })
+}
+
 /// Check native labels with the same point geometry and font selection as the PNG.
 pub fn chart_labels_fit(
     doc: &Document,
@@ -120,13 +132,7 @@ pub fn chart_labels_fit(
     height_mm: f32,
     scope: &mut ChartFonts<'_>,
 ) -> bool {
-    if !data.series.iter().any(|s| {
-        s.data_labels
-            .as_ref()
-            .or(data.data_labels.as_ref())
-            .is_some_and(|l| l.show)
-            || s.point_labels.values().any(|&visible| visible)
-    }) {
+    if !has_visible_labels(data) {
         return true;
     }
     data.validate().is_ok()
@@ -237,10 +243,7 @@ fn label(data: &ChartData, s: usize, i: usize) -> Option<(String, ChartLabelPosi
     visible.then(|| {
         let fmt = style.and_then(|l| l.number_format.as_deref());
         // DrawingML showVal formats source values even when the mark uses a normalized extent.
-        (
-            number(series.values[i], fmt),
-            style.map_or_else(Default::default, |l| l.position),
-        )
+        (number(series.values[i], fmt), data.label_position(style))
     })
 }
 
@@ -379,6 +382,11 @@ pub(crate) fn draw(
         legend(&mut canvas, data, frame, &mut plot, circular);
     }
     if plot.w < 8.0 || plot.h < 8.0 {
+        if has_visible_labels(data) {
+            canvas
+                .issues
+                .push(RenderIssueCode::ChartLabelFit, "chart plot too small");
+        }
         return false;
     }
     let bounds = plot;
@@ -387,7 +395,7 @@ pub(crate) fn draw(
     let mut negative = false;
     for series in &data.series {
         let style = series.data_labels.as_ref().or(data.data_labels.as_ref());
-        if style.is_some_and(|s| s.position != ChartLabelPosition::OutsideEnd) {
+        if data.label_position(style) != ChartLabelPosition::OutsideEnd {
             continue;
         }
         for (i, &v) in series.values.iter().enumerate() {
@@ -433,7 +441,13 @@ pub(crate) fn draw(
         }
         axes(&mut canvas, data, plot);
     }
-    paint_labels(&mut canvas, bounds)
+    let fit = paint_labels(&mut canvas, bounds);
+    if !fit {
+        canvas
+            .issues
+            .push(RenderIssueCode::ChartLabelFit, "chart labels omitted");
+    }
+    fit
 }
 
 fn legend(canvas: &mut Canvas<'_>, data: &ChartData, frame: Box2, plot: &mut Box2, circular: bool) {
