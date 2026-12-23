@@ -19,6 +19,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
 
+- `edit --verify` now accepts HWP output when a table with one unset dimension
+  reads back at the cell grid's width and height. The writer is unchanged (#916).
+
 - Citation scanning follows Markdown emphasis and strikethrough boundaries, so
   unsupported groups report the key and line before any partial expansion.
   Paper build counts LF, CRLF and standalone CR in YAML front matter (#820).

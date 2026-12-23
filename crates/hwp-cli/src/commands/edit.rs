@@ -5983,11 +5983,10 @@ fn canonical_document(
                         let placement_was_missing = table.placement.is_none();
                         let (width, height) = hwp5::write::table_grid_totals(table);
                         if let Some(placement) = table.placement.as_mut()
-                            && placement.width <= 0
-                            && placement.height <= 0
+                            && (placement.width <= 0 || placement.height <= 0)
                         {
-                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
-                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
+                            // The HWP5 writer and Hangul replace both dimensions with
+                            // the grid totals when either is unset (#916).
                             placement.width = width;
                             placement.height = height;
                         }
@@ -8253,17 +8252,30 @@ mod tests {
             placement.height = grid.1;
             native.common_data = hwp5::write::synthesized_table_common_data(native);
             native.table_tail = vec![0, 0];
-            if width > 0 || height > 0 {
+            assert_eq!(
+                signature(&base),
+                signature(&materialized),
+                "unset dimension ({width}, {height}) materializes both grid totals"
+            );
+            for (w, h) in [(grid.0 + 1, grid.1), (grid.0, grid.1 + 1)] {
+                let mut wrong = materialized.clone();
+                let size = table(&mut wrong).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
                 assert_ne!(
                     signature(&base),
-                    signature(&materialized),
-                    "mixed placement ({width}, {height}) must not hide its positive dimension loss"
+                    signature(&wrong),
+                    "wrong readback ({w}, {h})"
                 );
-            } else {
-                assert_eq!(
-                    signature(&base),
+
+                let mut positive = base.clone();
+                let size = table(&mut positive).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
+                assert_ne!(
+                    signature(&positive),
                     signature(&materialized),
-                    "wholly unset placement ({width}, {height}) materializes the grid"
+                    "positive pair must compare exactly"
                 );
             }
 
