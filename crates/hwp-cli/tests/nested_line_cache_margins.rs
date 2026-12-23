@@ -399,6 +399,141 @@ fn a_merged_cell_that_fits_its_rows_does_not_move_the_text_after_the_table() {
     assert_eq!(offset("merged-fits", 3), offset("merged-one", 1));
 }
 
+/// One table Hangul measured for #954: two columns of 10 pt text, a one-line paragraph after it.
+struct Measured {
+    case: &'static str,
+    /// Stored cell height and lines of each row. The second cell of a row always has one line.
+    rows: [(i32, usize); 3],
+    /// The first cell covers rows 0 and 1.
+    merged: bool,
+    stored_object: i32,
+    /// Top and bottom outer margin.
+    margins: [u16; 2],
+    line: i32,
+}
+
+/// The saved height of the table's line and the distance from it to the next paragraph, after a
+/// cacheless conversion to `.hwp`.
+fn table_line(case: &Measured) -> (i32, i32) {
+    let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
+    doc.header.char_shapes[0].base_size = 1000;
+    let plain = shape(&mut doc, [0, 0, 0, 0]);
+    let host = doc.sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    doc.sections[0].paragraphs[host].para_shape = plain;
+    for control in &mut doc.sections[0].paragraphs[host].controls {
+        if let Control::Table(table) = control {
+            table.rows = 3;
+            table.cols = 2;
+            table.inner_margins = [510, 510, 141, 141];
+            let [top, bottom] = case.margins;
+            table.placement = Some(hwp_model::GsoPlacement {
+                treat_as_char: true,
+                width: 18000,
+                height: case.stored_object,
+                out_margins: [283, 283, top, bottom],
+                ..table.placement.clone().unwrap_or_default()
+            });
+            let model = table.cells[0].clone();
+            table.cells.clear();
+            for (row, &(height, lines)) in case.rows.iter().enumerate() {
+                for col in 0..2 {
+                    if case.merged && (row, col) == (1, 0) {
+                        continue;
+                    }
+                    let mut cell = model.clone();
+                    (cell.row, cell.col) = (row as u16, col);
+                    cell.row_span = if case.merged && (row, col) == (0, 0) {
+                        2
+                    } else {
+                        1
+                    };
+                    cell.width = HwpUnit(9000);
+                    // A merged cell stores the height of the rows it covers.
+                    cell.height = HwpUnit(height * i32::from(cell.row_span));
+                    cell.margins = [510, 510, 141, 141];
+                    cell.paragraphs = vec![broken_lines(plain, if col == 0 { lines } else { 1 })];
+                    table.cells.push(cell);
+                }
+            }
+            table.row_cell_counts = (0..3)
+                .map(|row| table.cells.iter().filter(|cell| cell.row == row).count() as u16)
+                .collect();
+        }
+    }
+    doc.sections[0].paragraphs.truncate(host + 1);
+    doc.sections[0].paragraphs.push(letter(plain));
+    let source = TempPath::new("table-line", &format!("{}.hwpx", case.case));
+    let target = TempPath::new("table-line", &format!("{}.hwp", case.case));
+    hwpx::write_document(&doc, &source).unwrap();
+    run("convert", &source, &target);
+    let saved = hwp5::read_document(&target).unwrap().document;
+    let body = &saved.sections[0].paragraphs;
+    let line = body[host].line_segs[0];
+    (
+        line.line_height,
+        body[host + 1].line_segs[0].v_pos - line.v_pos,
+    )
+}
+
+/// Measured in Hangul for Mac 12.30.0 on cacheless tables (issue #954, cases A to I): a row is as
+/// tall as its stored cells or its text, whichever is more, the object is the sum of its rows
+/// whatever height it stores, and its line adds the table's own outer margins. The line spacing
+/// is 600.
+#[test]
+fn an_inline_table_line_is_as_tall_as_its_rows_and_outer_margins() {
+    let case = |case, rows, stored_object, margins, line| Measured {
+        case,
+        rows,
+        merged: false,
+        stored_object,
+        margins,
+        line,
+    };
+    let row = |height| [(height, 1); 3];
+    let cases = [
+        case("A", row(1282), 3846, [0, 0], 3846),
+        case("B", row(3000), 9000, [0, 0], 9000),
+        case("C", row(3000), 5000, [141, 141], 9282),
+        case("D", row(3000), 12000, [141, 141], 9282),
+        case("E", row(3000), 9000, [283, 850], 10133),
+        case("F", row(500), 1500, [141, 141], 4128),
+        Measured {
+            merged: true,
+            ..case(
+                "G",
+                [(1282, 6), (1282, 1), (6000, 1)],
+                8564,
+                [283, 283],
+                15848,
+            )
+        },
+        case(
+            "H",
+            [(1282, 23), (6000, 1), (1282, 1)],
+            8564,
+            [283, 283],
+            44330,
+        ),
+        case(
+            "I",
+            [(3000, 1), (3000, 4), (3000, 1)],
+            9000,
+            [283, 283],
+            12648,
+        ),
+    ];
+    let actual: Vec<_> = cases.iter().map(|c| (c.case, table_line(c))).collect();
+    let measured: Vec<_> = cases
+        .iter()
+        .map(|c| (c.case, (c.line, c.line + 600)))
+        .collect();
+    assert_eq!(actual, measured);
+}
+
 /// The paragraph lists of the composed document a hostile space-before is tried in.
 #[derive(Clone, Copy, Debug)]
 enum Place {
