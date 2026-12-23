@@ -351,6 +351,42 @@ fn repair_of_a_native_file_named_json_works() {
     succeeds(&dir, &retitle(&new_file(&dir, &copy, false)));
 }
 
+/// The guard of a cross-format parts fill reads a private snapshot, which does not keep the name of
+/// the input.
+#[test]
+fn repair_of_a_cross_format_parts_fill_of_a_file_named_json_works() {
+    let dir = scratch("repair-misnamed-parts");
+    let gap = old_gap_with(&dir, false, "{{name}}");
+    let marked = dir.join("marked.hwpx");
+    rewrite_section(&gap, &marked, |xml| {
+        assert!(xml.contains(">Body.</hp:t>"), "the anchor paragraph");
+        xml.replacen(">Body.</hp:t>", ">{{part}}</hp:t>", 1)
+    });
+    let native = dir.join("form.hwp");
+    succeeds(&dir, &words(&[&"convert", &marked, &"-o", &native]));
+    let input = dir.join("form.json");
+    std::fs::rename(&native, &input).unwrap();
+    std::fs::write(dir.join("part.md"), "Inserted part.\n").unwrap();
+    let fill = |input: &Path| {
+        words(&[
+            &"fill",
+            &input,
+            &"-o",
+            &"out.hwpx",
+            &"--set",
+            &"part=@part.md",
+        ])
+    };
+    let refusal = refused(&dir, &fill(&input));
+    assert_describes(&refusal, CONVERT);
+    assert_describes(&refusal, &[".json", "실제 형식의 확장자"]);
+    assert!(!dir.join("out.hwpx").exists());
+    let copy = dir.join("form-copy.hwp");
+    std::fs::copy(&input, &copy).unwrap();
+    succeeds(&dir, &fill(&new_file(&dir, &copy, false)));
+    assert!(section0(&dir.join("out.hwpx")).contains("Inserted part."));
+}
+
 /// An `.hwp` input written to `.hwpx` is refused as well, `merge` of a protected one included.
 #[test]
 fn repair_of_an_hwp_input_works() {
