@@ -12,6 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
+- A table row with more than 65,535 cells no longer panics the HWPX reader or wraps its
+  `row_cell_counts` entry. The reader refuses such a table with a typed error naming the row and
+  count, and the writer refuses the same table from IR before any output is written, so a
+  document `ahwp` wrote always reads back (#901).
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,
   direction and divider instead of becoming one column (#876). The HWP5 writer builds the column

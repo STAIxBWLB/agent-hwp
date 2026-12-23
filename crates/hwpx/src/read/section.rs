@@ -1354,11 +1354,19 @@ fn parse_table(
         }
     }
     table.placement = Some(placement);
-    // Reconstruct cell counts per row with the same semantics as hwp5.
+    // Reconstruct cell counts per row with the same semantics as hwp5. A row may hold at most
+    // u16::MAX cells; a checked count refuses the table instead of panicking (debug) or wrapping
+    // (release), so the stored count is never a lie (#901).
     let mut counts = vec![0u16; table.rows as usize];
     for cell in &table.cells {
         if let Some(c) = counts.get_mut(cell.row as usize) {
-            *c += 1;
+            *c = c
+                .checked_add(1)
+                .ok_or(crate::error::HwpxError::TableRowCellCountOverflow {
+                    row: cell.row,
+                    count: u64::from(*c) + 1,
+                    location: String::new(),
+                })?;
         }
     }
     table.row_cell_counts = counts;
