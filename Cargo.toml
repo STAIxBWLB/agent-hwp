@@ -31,7 +31,7 @@ cfb = "0.17"
 flate2 = "1"
 quick-xml = "0.42"
 libc = "0.2"
-resvg = { version = "=0.50.0", default-features = false }
+resvg = { version = "=0.51.0", default-features = false }
 regex = "1.11"
 zip = "9"
 # Checksum verification for self-update (hwp update) release archives — already
