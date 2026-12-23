@@ -222,7 +222,10 @@ fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
         })
         .render(Language::Korean)
     };
-    let blocker = hwpx::check_covered_row_formulas(doc).err();
+    let blocker = locations
+        .iter()
+        .find(|table| table.formula)
+        .map(CoveredRowTable::place);
     locations
         .into_iter()
         .map(|table| {
@@ -231,12 +234,9 @@ fn covered_row_errors(doc: &hwp_model::Document, path: &Path) -> Vec<String> {
             } else if table.formula {
                 route.clone()
             } else if table.convertible
-                && let Some(formula) = &blocker
+                && let Some(place) = &blocker
             {
-                format!(
-                    "변환은 구역 {} 문단 {}의 표에 계산식 필드가 있어 이 문서 전체를 거부합니다. {route}",
-                    formula.section, formula.paragraph
-                )
+                format!("변환은 {place}에 계산식 필드가 있어 이 문서 전체를 거부합니다. {route}")
             } else if table.convertible {
                 route.clone()
             } else {
@@ -271,10 +271,20 @@ pub(crate) struct CoveredRowTable {
 }
 
 impl CoveredRowTable {
+    /// Where the table is, in Korean, without what is wrong with it.
+    pub(crate) fn place(&self) -> String {
+        format!(
+            "구역 {} 문단 {}{} > 개체 {} 표",
+            self.section, self.paragraph, self.path, self.object
+        )
+    }
+
     pub(crate) fn korean(&self) -> String {
         format!(
-            "구역 {} 문단 {}{} > 개체 {} 표: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
-            self.section, self.paragraph, self.path, self.object, self.rows, self.owned
+            "{}: rowCnt {}이 셀이 시작하는 행 수 {}보다 큽니다",
+            self.place(),
+            self.rows,
+            self.owned
         )
     }
 

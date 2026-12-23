@@ -75,6 +75,9 @@ pub(crate) enum Caller {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RepairFacts {
     pub(crate) input: RepairInput,
+    /// The input path is a symbolic link. `convert` refuses to write an `.hwp` copy of a symlinked
+    /// `.hwp`, so the repair starts from the file the link points to.
+    pub(crate) symlink: bool,
     /// The input is encrypted, so reading it needs the password.
     pub(crate) protected: bool,
     /// A covered-row table holds a formula field, so `convert` to `.hwpx` refuses the document.
@@ -94,6 +97,8 @@ impl RepairFacts {
     ) -> Self {
         Self {
             input: RepairInput::of(content, input),
+            symlink: std::fs::symlink_metadata(input)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink()),
             protected: is_encrypted(content),
             formula: hwpx::check_covered_row_formulas(doc).is_err(),
             operation,
@@ -102,7 +107,7 @@ impl RepairFacts {
     }
 }
 
-pub(crate) fn is_encrypted(input: &Path) -> bool {
+fn is_encrypted(input: &Path) -> bool {
     crate::format::detect(input)
         .ok()
         .and_then(|format| super::protection::read(input, format).ok())
@@ -197,6 +202,13 @@ pub(crate) fn covered_row_repair(facts: &RepairFacts) -> Repair {
     }
 
     let mut text: Vec<Sentence> = Vec::new();
+    // `new --from` reads JSON IR through a link.
+    if facts.symlink && facts.input != RepairInput::JsonIr {
+        text.push((
+            "입력이 심볼릭 링크이니, 아래에서는 링크가 가리키는 파일을 입력으로 쓰세요.",
+            "The input is a symbolic link: use the file it points to as the input below.",
+        ));
+    }
     if facts.input == RepairInput::DocumentNamedJson {
         text.push((
             "입력은 이름만 .json인 문서 파일입니다. 먼저 실제 형식의 확장자(.hwpx나 .hwp 등)를 붙인 \
@@ -392,6 +404,19 @@ mod tests {
                     assert!(!text.contains(printed), "{printed}: {facts:?}: {text}");
                 }
                 assert!(!text.contains("  "), "{facts:?}: {text}");
+                if facts.symlink
+                    && facts.operation == RepairOperation::Rerun
+                    && matches!(
+                        facts.input,
+                        RepairInput::Document | RepairInput::DocumentNamedJson
+                    )
+                {
+                    let link = match language {
+                        Language::Korean => "링크가 가리키는 파일",
+                        Language::English => "symbolic link: use the file it points to",
+                    };
+                    assert!(text.contains(link), "{facts:?}: {text}");
+                }
             }
         }
     }
@@ -426,13 +451,16 @@ mod tests {
                 for protected in [false, true] {
                     for formula in [false, true] {
                         for caller in [Caller::Cli, Caller::Mcp] {
-                            all.push(RepairFacts {
-                                input,
-                                protected,
-                                formula,
-                                operation,
-                                caller,
-                            });
+                            for symlink in [false, true] {
+                                all.push(RepairFacts {
+                                    input,
+                                    symlink,
+                                    protected,
+                                    formula,
+                                    operation,
+                                    caller,
+                                });
+                            }
                         }
                     }
                 }

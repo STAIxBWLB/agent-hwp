@@ -13,7 +13,7 @@ use anyhow::Context as _;
 use sha2::{Digest as _, Sha256};
 
 use super::covered_row_repair::{
-    Language, RepairFacts, RepairInput, RepairOperation, covered_row_repair, is_encrypted,
+    Language, RepairFacts, RepairInput, RepairOperation, covered_row_repair,
 };
 
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1004,20 +1004,18 @@ pub(crate) fn refuse_covered_row_path(
 }
 
 /// The refusal of a table `convert` and `new` cannot renumber for its formula field, with the
-/// repair.
-fn covered_row_formula_refusal(
-    cause: hwpx::CoveredRowFormula,
-    input: RepairInput,
-    protected: bool,
-) -> anyhow::Error {
-    let repair = covered_row_repair(&RepairFacts {
-        input,
-        protected,
-        formula: true,
-        operation: RepairOperation::Create,
-        caller: super::covered_row_repair::caller(),
-    });
-    anyhow::anyhow!("{cause}\n{}", repair.render(Language::Korean))
+/// repair. The table is located as `validate` locates it.
+fn covered_row_formula_refusal(doc: &hwp_model::Document, facts: &RepairFacts) -> anyhow::Error {
+    let place = super::validate::covered_row_locations(doc)
+        .iter()
+        .find(|table| table.formula)
+        .map(super::validate::CoveredRowTable::place)
+        .unwrap_or_default();
+    anyhow::anyhow!(
+        "셀이 시작하지 않는 행이 있는 표에 계산식 필드가 있어 HWPX로 쓸 수 없습니다 ({place}): \
+         행 번호를 당기면 계산식이 다른 셀을 가리킵니다\n{}",
+        covered_row_repair(facts).render(Language::Korean)
+    )
 }
 
 /// [`hwpx::check_covered_row_formulas`] with the repair for the document at `input`.
@@ -1025,8 +1023,9 @@ pub(crate) fn refuse_covered_row_formulas(
     doc: &hwp_model::Document,
     input: &Path,
 ) -> anyhow::Result<()> {
-    hwpx::check_covered_row_formulas(doc).map_err(|cause| {
-        covered_row_formula_refusal(cause, RepairInput::of(input, input), is_encrypted(input))
+    hwpx::check_covered_row_formulas(doc).map_err(|_| {
+        let facts = RepairFacts::new(doc, input, input, RepairOperation::Create);
+        covered_row_formula_refusal(doc, &facts)
     })
 }
 
@@ -1044,8 +1043,18 @@ pub(crate) fn project_covered_rows_from(
     doc: &mut hwp_model::Document,
     input: RepairInput,
 ) -> anyhow::Result<usize> {
-    hwpx::project_covered_rows(doc)
-        .map_err(|cause| covered_row_formula_refusal(cause, input, false))
+    hwpx::project_covered_rows(doc).map_err(|_| {
+        // The refused document is unchanged.
+        let facts = RepairFacts {
+            input,
+            symlink: false,
+            protected: false,
+            formula: true,
+            operation: RepairOperation::Create,
+            caller: super::covered_row_repair::caller(),
+        };
+        covered_row_formula_refusal(doc, &facts)
+    })
 }
 
 /// #877: a covered-row refusal. Its text holds only table locations and the repair, never document
@@ -1098,6 +1107,7 @@ fn refuse_covered_rows(staged: &Path) -> anyhow::Result<()> {
     // The gap comes from the operation, so nothing about its input changes the repair.
     let repair = covered_row_repair(&RepairFacts {
         input: RepairInput::Document,
+        symlink: false,
         protected: false,
         formula: false,
         operation: RepairOperation::CreatesGap,

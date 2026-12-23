@@ -1050,7 +1050,8 @@ caller's own edit options: printed commands failed for a native file named `*.js
 input already named like the printed output. The repaired document goes to a new file whose name
 differs from the input and every existing file. JSON IR input is repaired with `new --from` (MCP
 `hwp_new`), because `convert` does not read it; a native document named `*.json` is first copied to
-its real extension, because the loader trusts that suffix; MCP conversion turns `strict` off,
+its real extension, because the loader trusts that suffix; for a symlinked input the text says to
+use the file the link points to, because `convert` refuses to copy a symlinked `.hwp` to `.hwp`; MCP conversion turns `strict` off,
 because the strict default refuses some of these inputs. Operation notes: `split --pages` adds the
 Hancom re-save step for the line layout, a typed range selects its anchors again and refreshes
 `--source-sha256`, an edit batch that splits a cell takes the manual `.hwp` copy route of a formula

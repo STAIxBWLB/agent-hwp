@@ -47,7 +47,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   objects there, as `validate` now does too, and describes the repair in words: `convert`
   to a new file (`new --from` for JSON IR; over MCP the matching tools), or a manual `.hwp` copy
   fixed in Hangul when a formula field makes convert refuse or the `edit` batch splits a cell. It
-  says how to give a password, that a native file named `*.json` needs its real extension first, and
+  says how to give a password, that a native file named `*.json` needs its real extension first, that
+  a symbolic link has to be replaced by the file it points to, and
   what to check again afterwards. `validate`, `convert` and `new --from` use the same text. It comes
   before any address is resolved or any report is written, except the edit-report-v1 refusal record
   that `edit --report` and MCP `hwp_edit`'s `report` ask for. `.hwp` output is unchanged. An

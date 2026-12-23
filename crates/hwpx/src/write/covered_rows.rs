@@ -6,8 +6,8 @@
 //! starts"). The writer writes tables as given; the creating and converting commands (`new`,
 //! `paper build`, `convert` to `.hwpx`) apply [`project_covered_rows`] to the document once,
 //! before anything is written, reported or verified, and refuse a table it would change that
-//! holds a formula field ([`CoveredRowFormula`]). Every other command writes such a table as
-//! before; issue #904 tracks them.
+//! holds a formula field ([`CoveredRowFormula`]). The other commands that write `.hwpx` from an
+//! existing document refuse an input holding a table [`projects`] accepts (#904).
 
 use hwp_model::{Control, Document, Paragraph, Table};
 
@@ -84,7 +84,8 @@ fn drop_covered_rows(table: &Table) -> Option<Table> {
 /// A table [`project_covered_rows`] would renumber holds a formula field (`%fmu`) in one of its
 /// cells. Formula commands address cells by row (`=SUM(A3,B3)`), so renumbering the rows would
 /// silently point the formula at other cells; the commands refuse such a document instead. The
-/// message names the cause only; the CLI adds the repair (#904).
+/// message names the cause and the body paragraph; the CLI words its own refusal, with the full
+/// location of the table and the repair (#904).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoveredRowFormula {
     /// Section index of the body paragraph that owns the table.
