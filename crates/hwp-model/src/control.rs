@@ -1177,10 +1177,10 @@ where
     D: serde::Deserializer<'de>,
 {
     let mut placement = Option::<GsoPlacement>::deserialize(deserializer)?;
-    if let Some(placement) = &mut placement {
-        if placement.text_wrap == TextWrap::default() {
-            placement.text_wrap = TextWrap::TopAndBottom;
-        }
+    if let Some(placement) = &mut placement
+        && placement.text_wrap == TextWrap::default()
+    {
+        placement.text_wrap = TextWrap::TopAndBottom;
     }
     Ok(placement)
 }
