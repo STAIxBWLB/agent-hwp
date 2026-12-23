@@ -126,3 +126,74 @@ fn tagged_fraction_and_null_are_refused_at_their_path() {
         }
     }
 }
+
+/// A shape alone or in a group reads its numbers as the `document` does: an integral decimal is an
+/// integer, a fraction is refused before rounding hides it, and a local tag means nothing (#879).
+#[test]
+fn integer_fields_of_a_shape_read_as_in_the_document() {
+    let spec = |grouped: bool, corner: &str, angle: &str, percent: &str| {
+        let shape = format!(
+            r##""kind": "rect", "corner_radius_percent": {corner},
+            "gradient": {{"stops": ["#112233", "#445566"], "angle_deg": {angle}}},
+            "text": {{"blocks": [{{"type": "paragraph", "style": "Body", "runs":
+                [{{"type": "text", "text": "a", "char_width_percent": {percent}}}]}}]}}"##
+        );
+        let content = if grouped {
+            let child = r#""x_mm": 0, "y_mm": 0, "width_mm": 20, "height_mm": 20"#;
+            format!(r#"{{"type": "group", "children": [{{{child}, "shape": {{{shape}}}}}]}}"#)
+        } else {
+            format!(r#"{{"type": "shape", {shape}}}"#)
+        };
+        format!(
+            r#"{{"version": "2.1", "document": {{"version": "1.0", "sections": [{{"blocks": []}}]}},
+            "visuals": [{{"id": "v", "location": {{"section": 0, "paragraph": 0}}, "alt": "v",
+            "width_mm": 20, "height_mm": 20, "content": {content}}}]}}"#
+        )
+    };
+    let formats = [SpecInputFormat::Json, SpecInputFormat::Yaml];
+    for (grouped, at) in [
+        (false, "$.visuals[0].content"),
+        (true, "$.visuals[0].content.children[0].shape"),
+    ] {
+        let plain = spec(grouped, "20", "90", "100");
+        let plain = parse_spec_v2(&plain, SpecInputFormat::Json).unwrap();
+        let plain = serde_json::to_value(plain).unwrap();
+        let accepted = |input: &str, format| {
+            let read = parse_spec_v2(input, format)
+                .unwrap_or_else(|e| panic!("{format:?} {input} was refused: {:?}", e.issues()));
+            assert_eq!(serde_json::to_value(read).unwrap(), plain, "{input}");
+        };
+        for format in formats {
+            accepted(&spec(grouped, "20.0", "90.0", "100.0"), format);
+            accepted(&spec(grouped, "2e1", "9e1", "1e2"), format);
+        }
+        accepted(
+            &spec(grouped, "!pct 20.0", "!deg 90.0", "!pct 100.0"),
+            SpecInputFormat::Yaml,
+        );
+        for (corner, angle, percent, field) in [
+            ("20.5", "90", "100", ".corner_radius_percent"),
+            (
+                "20.00000000000000001",
+                "90",
+                "100",
+                ".corner_radius_percent",
+            ),
+            ("20", "30.5", "100", ".gradient.angle_deg"),
+            ("20", "30.0000001", "100", ".gradient.angle_deg"),
+            (
+                "20",
+                "90",
+                "100.5",
+                ".text.blocks[0].runs[0].char_width_percent",
+            ),
+        ] {
+            let input = spec(grouped, corner, angle, percent);
+            for format in formats {
+                let error = parse_spec_v2(&input, format).expect_err(&input);
+                let paths: Vec<_> = error.issues().iter().map(|i| i.path.clone()).collect();
+                assert_eq!(paths, [format!("{at}{field}")], "{format:?} {input}");
+            }
+        }
+    }
+}
