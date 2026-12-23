@@ -121,8 +121,12 @@ Without `--bib`, `paper build` removes the template's sample reference list when
 safe. If the range is unsafe, it keeps the list and warns, so built lint judges the retained sample
 list.
 
-A map may assign several roles to one style. Built lint checks every role that shares a style, so a
-shared style never silently drops one role's check.
+A map may assign several roles to one style. Built lint checks every role that shares a style
+among the body, body-first and reference roles, so sharing those styles never drops a check.
+When a front-matter field role or a heading role shares a style with any other role, the two
+cannot be told apart by style alone, so built lint refuses the map and asks for one style per
+role instead of reporting clean on the dropped role. Sharing among roles built lint does not
+read (captions, table text, and similar) is accepted.
 
 ### Render and inspect the pages
 

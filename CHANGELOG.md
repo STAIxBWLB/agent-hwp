@@ -12,8 +12,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 
 **Fixed**
 
-- Built-document lint checks every paper role that shares a style in the map instead of
-  keeping only the last role per style id (#840).
+- Built-document lint checks every paper role that shares a style among the body, body-first
+  and reference roles instead of keeping only the last role per style id, and refuses a lint
+  map whose front-matter field or heading role shares a style with any other role (naming both
+  roles and the map) instead of reporting clean on the dropped role (#840).
 
 - Citation prefixes and suffixes keep their spaces across Markdown hard breaks and
   blockquote markers. Author-year citations now show `n.d.` before any disambiguating
