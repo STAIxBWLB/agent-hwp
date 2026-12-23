@@ -129,7 +129,7 @@ lesson 1).
 | The six DOCUMENT_PROPERTIES start numbers (page, footnote, endnote, picture, table, equation) are ≥ 1 | Abnormal-document verdict | A8 |
 | The ID_MAPPINGS count array must match the actual child record counts | Corruption verdict | A10, [03 §4](03-hwp5-write.md) |
 | When no character shading is intended, CHAR_SHAPE shade_color must be 0xFFFFFFFF; 0 is valid opaque black, not "none" (the "none" marker for a COLORREF differs by context) | An unintended black highlight behind every glyph ("black bars") | B1, [05 §7](05-rendering.md) |
-| PARA_SHAPE tab_def_id and numbering_id must reference existing items (no dangling refs) | Corruption verdict | A10 |
+| PARA_SHAPE tab_def_id and numbering_id must reference existing items (no dangling refs) | Corruption verdict | A10·A15 |
 | SECTION_DEF carries its mandatory children (FOOTNOTE_SHAPE ×2, PAGE_BORDER_FILL ×3) | Corruption verdict | A10, [03 §10](03-hwp5-write.md) |
 
 ### 3.3 BodyText paragraphs (layers ① and ②)

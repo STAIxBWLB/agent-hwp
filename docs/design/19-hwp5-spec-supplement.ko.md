@@ -91,7 +91,7 @@
 | DOCUMENT_PROPERTIES 시작번호 6종(쪽·각주·미주·그림·표·수식)은 1 이상 | 비정상 판정 | A8 |
 | ID_MAPPINGS 카운트 배열과 실제 자식 레코드 수가 일치해야 한다 | 손상 판정 | A10, [03 §4](03-hwp5-write.ko.md) |
 | 글자 음영을 의도하지 않을 때 CHAR_SHAPE shade_color는 0xFFFFFFFF여야 한다. 0은 유효한 불투명 검정이며 '없음'이 아니다(COLORREF의 '없음' 표식은 문맥마다 다르다) | 의도하지 않은 검정 음영이 글자 칸마다 생김("검은 바") | B1, [05 §7](05-rendering.ko.md) |
-| PARA_SHAPE의 tab_def_id·numbering_id는 실존 항목을 가리켜야 한다(dangling 금지) | 손상 판정 | A10 |
+| PARA_SHAPE의 tab_def_id·numbering_id는 실존 항목을 가리켜야 한다(dangling 금지) | 손상 판정 | A10·A15 |
 | SECTION_DEF는 필수 자식(FOOTNOTE_SHAPE×2, PAGE_BORDER_FILL×3)을 갖는다 | 손상 판정 | A10, [03 §10](03-hwp5-write.ko.md) |
 
 ### 3.3 BodyText 문단 (계층 ①·②)
