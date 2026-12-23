@@ -1171,6 +1171,7 @@ pub fn resolve_citations_with_math(
         return Err(BibliographyError::InvalidEtAlAfter);
     }
     let mut parser_options = crate::from_markdown::markdown_options(enable_math);
+    let formatted_starts = formatted_citation_starts(markdown, parser_options);
     // Keep strikethrough delimiters in source text so paired tildes in valid keys stay intact.
     parser_options.remove(Options::ENABLE_STRIKETHROUGH);
     let mut pending = Vec::new();
@@ -1192,6 +1193,7 @@ pub fn resolve_citations_with_math(
             source_line_offset,
             &source_range.block,
             &eligible_ranges,
+            &formatted_starts,
         )? {
             for source_key in &token.keys {
                 if !entries.contains_key(&source_key.key) {
@@ -1251,6 +1253,30 @@ pub fn resolve_citations_with_math(
         unused_keys,
         references,
     })
+}
+
+/// Only a parser-confirmed opening delimiter can turn an adjoining underscore or
+/// tilde into a citation boundary. Use the full manuscript so escapes, flanking
+/// rules, nesting and unmatched runs have the same context as in the importer.
+/// The separate source-range pass still treats tildes within keys as literal.
+fn formatted_citation_starts(markdown: &str, options: Options) -> BTreeSet<usize> {
+    let mut starts = BTreeSet::new();
+    if !markdown.contains(['_', '~']) {
+        return starts;
+    }
+    let mut opening = false;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        if opening
+            && matches!(&event, Event::Text(text) if text.starts_with('@') || text.starts_with("-@"))
+        {
+            starts.insert(range.start);
+        }
+        opening = matches!(
+            event,
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+        );
+    }
+    starts
 }
 
 fn citation_source_ranges(markdown: &str, options: Options) -> Vec<CitationSourceRange> {
@@ -1466,6 +1492,7 @@ fn citation_tokens(
     source_line_offset: usize,
     block_range: &Range<usize>,
     eligible_ranges: &[Range<usize>],
+    formatted_starts: &BTreeSet<usize>,
 ) -> Result<Vec<CitationToken>, BibliographyError> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
@@ -1492,6 +1519,7 @@ fn citation_tokens(
                 block_range,
                 source_start + index,
                 eligible_ranges,
+                formatted_starts,
             ) {
                 return Err(BibliographyError::UnsupportedCitationForm {
                     key: source_key.key,
@@ -1503,7 +1531,11 @@ fn citation_tokens(
             && !is_backslash_escaped(markdown, source_start + index)
             && (bytes[index] == b'@' || bytes.get(index + 1) == Some(&b'@'))
         {
-            match parse_narrative_citation_item(text, index) {
+            match parse_narrative_citation_item(
+                text,
+                index,
+                formatted_starts.contains(&(source_start + index)),
+            ) {
                 Ok(Some((end, mut key))) => {
                     key.offset += source_start;
                     found.push(CitationToken {
@@ -1535,6 +1567,7 @@ fn first_citation_key_in_rejected_group(
     block_range: &Range<usize>,
     opening_offset: usize,
     eligible_ranges: &[Range<usize>],
+    formatted_starts: &BTreeSet<usize>,
 ) -> Option<CitationSourceKey> {
     let start = opening_offset.checked_sub(block_range.start)?;
     let block = markdown.get(block_range.clone())?;
@@ -1576,11 +1609,17 @@ fn first_citation_key_in_rejected_group(
             {
                 let suppressed_boundary = cursor >= 2
                     && bytes[cursor - 1] == b'-'
-                    && matches!(
-                        bytes[cursor - 2],
-                        b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
-                    );
-                let candidate = parse_narrative_citation(block, cursor).or_else(|| {
+                    && (formatted_starts.contains(&(source_offset - 1))
+                        || matches!(
+                            bytes[cursor - 2],
+                            b'[' | b';' | b' ' | b'\t' | b'\r' | b'\n'
+                        ));
+                let candidate = parse_narrative_citation(
+                    block,
+                    cursor,
+                    formatted_starts.contains(&source_offset),
+                )
+                .or_else(|| {
                     suppressed_boundary
                         .then(|| parse_citation_key(block, cursor))
                         .flatten()
@@ -1679,10 +1718,10 @@ fn next_citation_item_start(text: &str, start: usize) -> Option<usize> {
             } else {
                 index
             };
-            let Some((key_end, _)) = parse_citation_key(text, index) else {
+            let Some(_) = parse_citation_key(text, index) else {
                 continue;
             };
-            if citation_has_boundary(text, item_start, key_end) {
+            if citation_has_boundary(text, item_start) {
                 return Some(item_start);
             }
         }
@@ -2068,9 +2107,9 @@ fn normalize_citation_affix(text: &str) -> (String, bool, bool) {
     )
 }
 
-fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)> {
+fn parse_narrative_citation(text: &str, start: usize, formatted: bool) -> Option<(usize, String)> {
     let (end, key) = parse_citation_key(text, start)?;
-    if !citation_has_boundary(text, start, end) {
+    if !formatted && !citation_has_boundary(text, start) {
         return None;
     }
     Some((end, key))
@@ -2079,13 +2118,14 @@ fn parse_narrative_citation(text: &str, start: usize) -> Option<(usize, String)>
 fn parse_narrative_citation_item(
     text: &str,
     start: usize,
+    formatted: bool,
 ) -> Result<Option<(usize, CitationSourceKey)>, Box<CitationSourceKey>> {
     let parsed = match parse_citation_item(text, start) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => return Ok(None),
         Err(()) => return Ok(None),
     };
-    if !citation_has_boundary(text, start, parsed.key_end) {
+    if !formatted && !citation_has_boundary(text, start) {
         return Ok(None);
     }
     let mut end = parsed.key_end;
@@ -2101,12 +2141,11 @@ fn parse_narrative_citation_item(
     Ok(Some((end, citation)))
 }
 
-fn citation_has_boundary(text: &str, start: usize, end: usize) -> bool {
+fn citation_has_boundary(text: &str, start: usize) -> bool {
     let previous = text[..start].chars().next_back();
-    citation_follows_markdown_delimiter(text, start, end)
-        || !previous.is_some_and(|character| {
-            character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
-        })
+    !previous.is_some_and(|character| {
+        character.is_alphanumeric() || matches!(character, '_' | '.' | '%' | '+' | '-' | '~')
+    })
 }
 
 fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, CitationLocator)>, ()> {
@@ -2138,43 +2177,6 @@ fn parse_bracket_locator(text: &str, start: usize) -> Result<Option<(usize, Cita
         return Err(());
     }
     Ok(Some((close + 1, locator)))
-}
-
-fn citation_follows_markdown_delimiter(text: &str, start: usize, end: usize) -> bool {
-    for delimiter in ["___", "__", "_", "~~"] {
-        let Some(opening_start) = start.checked_sub(delimiter.len()) else {
-            continue;
-        };
-        if text.get(opening_start..start) != Some(delimiter)
-            || is_backslash_escaped(text, opening_start)
-        {
-            continue;
-        }
-
-        let marker = delimiter.as_bytes()[0];
-        if opening_start > 0 && text.as_bytes()[opening_start - 1] == marker {
-            continue;
-        }
-        if marker == b'_'
-            && text[..opening_start]
-                .chars()
-                .next_back()
-                .is_some_and(|character| character.is_alphanumeric() || character == '_')
-        {
-            continue;
-        }
-
-        let has_closing_delimiter = text[end..].match_indices(delimiter).any(|(relative, _)| {
-            let closing_start = end + relative;
-            let closing_end = closing_start + delimiter.len();
-            !is_backslash_escaped(text, closing_start)
-                && text.as_bytes().get(closing_end) != Some(&marker)
-        });
-        if has_closing_delimiter {
-            return true;
-        }
-    }
-    false
 }
 
 fn parse_citation_key(text: &str, start: usize) -> Option<(usize, String)> {
@@ -2217,10 +2219,10 @@ fn citation_affix_has_unsupported_content(text: &str) -> bool {
         if byte != b'@' || is_backslash_escaped(text, start) {
             continue;
         }
-        let Some((end, _)) = parse_citation_reference(text, start) else {
+        let Some(_) = parse_citation_reference(text, start) else {
             continue;
         };
-        if citation_has_boundary(text, start, end) {
+        if citation_has_boundary(text, start) {
             return true;
         }
     }
@@ -2299,7 +2301,11 @@ fn is_paper_reference_prefix(key: &str) -> bool {
 }
 
 fn source_line(markdown: &str, offset: usize, source_line_offset: usize) -> usize {
-    let bytes = &markdown.as_bytes()[..offset];
+    source_line_offset + count_line_breaks(&markdown.as_bytes()[..offset]) + 1
+}
+
+/// Count source line breaks in a manuscript prefix, treating CRLF as one break.
+pub fn count_line_breaks(bytes: &[u8]) -> usize {
     let mut line_breaks = 0;
     let mut previous_was_carriage_return = false;
     for byte in bytes {
@@ -2317,7 +2323,7 @@ fn source_line(markdown: &str, offset: usize, source_line_offset: usize) -> usiz
             _ => previous_was_carriage_return = false,
         }
     }
-    source_line_offset + line_breaks + 1
+    line_breaks
 }
 
 /// Render used references. Numbering is assigned from first citation order;
@@ -3443,7 +3449,9 @@ mod tests {
 
     #[test]
     fn narrative_key_after_double_underscore_opener_is_accepted() {
-        let (end, key) = parse_narrative_citation("__@en__", 2)
+        let text = "__@en__";
+        let starts = formatted_citation_starts(text, crate::from_markdown::markdown_options(false));
+        let (end, key) = parse_narrative_citation(text, 2, starts.contains(&2))
             .expect("narrative key inside emphasis should parse");
         assert_eq!(end, 5);
         assert_eq!(key, "en");
@@ -3451,7 +3459,9 @@ mod tests {
 
     #[test]
     fn narrative_key_inside_strikethrough_with_following_prose_is_accepted() {
-        let (end, key) = parse_narrative_citation("~~@en reports~~", 2)
+        let text = "~~@en reports~~";
+        let starts = formatted_citation_starts(text, crate::from_markdown::markdown_options(false));
+        let (end, key) = parse_narrative_citation(text, 2, starts.contains(&2))
             .expect("narrative key inside strikethrough should parse");
         assert_eq!(end, 5);
         assert_eq!(key, "en");

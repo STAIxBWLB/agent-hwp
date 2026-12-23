@@ -17,6 +17,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   map whose front-matter field or heading role shares a style with any other role (naming both
   roles and the map) instead of reporting clean on the dropped role (#840).
 
+- Citation scanning follows Markdown emphasis and strikethrough boundaries, so
+  unsupported groups report the key and line before any partial expansion.
+  Paper build counts LF, CRLF and standalone CR in YAML front matter (#820).
+
 - Citation prefixes and suffixes keep their spaces across Markdown hard breaks and
   blockquote markers. Author-year citations now show `n.d.` before any disambiguating
   suffix or locator, even when the author is suppressed. Strikethrough inside a citation
