@@ -28,6 +28,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   overflowing its row and the text after it starts below the picture. The rule covers a lone
   treat-as-char picture with zero outer margins in a table cell; captions, text boxes, body
   paragraphs and other shapes keep their previous line caches.
+- DocumentSpec v1 now accepts integral floats such as `160.0` for integer fields in JSON and YAML.
+  Forbidden nulls and fractional values for integer fields report the field path, including in a v2 document body
+  (#922). The schema and its bounds are unchanged.
 
 ## [2.8.0]
 
