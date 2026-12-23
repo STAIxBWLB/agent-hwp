@@ -815,6 +815,69 @@ fn raw_hwp5_code_above_7_table_to_hwp_reports_text_wrap_unrepresentable() {
     }
 }
 
+/// A table carrying nonempty `common_data` (HWP5 origin) whose placement wrap was edited
+/// after the read: the writer must patch bits 21-23 of the stored attr instead of writing
+/// the stale common_data verbatim. An unedited table keeps its bytes; a TIGHT wrap in
+/// this branch reports `text_wrap_unrepresentable` like the synthesized branch (#802).
+#[test]
+fn changed_wrap_on_common_data_table_patches_attr_bits() {
+    for (wrap, code, reported) in [
+        (hwp_model::TextWrap::BehindText, 2u32, false),
+        (hwp_model::TextWrap::Tight, 0u32, true),
+    ] {
+        let input = tmp("stale-wrap.hwpx");
+        write_hwpx(&input, Some("TOP_AND_BOTTOM"));
+        let hwp_path = tmp("stale-wrap.hwp");
+        convert(&input, &hwp_path);
+        let mut doc = hwp5::read_document(&hwp_path).unwrap().document;
+        let mut seeded = false;
+        for paragraph in &mut doc.sections[0].paragraphs {
+            for control in &mut paragraph.controls {
+                if let hwp_model::Control::Table(table) = control {
+                    assert!(
+                        !table.common_data.is_empty(),
+                        "seeded table must carry nonempty common_data"
+                    );
+                    let attr = u32::from_le_bytes(table.common_data[..4].try_into().unwrap());
+                    assert_eq!(
+                        (attr >> 21) & 0x7,
+                        1,
+                        "seeded common_data carries the stale TOP_AND_BOTTOM bits"
+                    );
+                    table.placement = Some(hwp_model::GsoPlacement {
+                        text_wrap: wrap.clone(),
+                        ..hwp_model::GsoPlacement::default()
+                    });
+                    seeded = true;
+                }
+            }
+        }
+        assert!(seeded, "seeded table not found");
+        let output = tmp("stale-wrap-out.hwp");
+        let report =
+            hwp5::write_document_with_report(&doc, &output, &hwp5::WriteOptions::default())
+                .unwrap();
+        assert_eq!(
+            hwp_wrap_code(&output),
+            code,
+            "edited wrap {wrap:?} must patch bits 21-23 of the stored common_data"
+        );
+        let unrepresentable = report
+            .preservation
+            .events
+            .iter()
+            .filter(|e| e.code == hwp_model::PreservationCode::TextWrapUnrepresentable)
+            .map(|e| e.count)
+            .sum::<usize>();
+        assert_eq!(
+            unrepresentable,
+            usize::from(reported),
+            "wrap {wrap:?} on a common_data table must {}report text_wrap_unrepresentable",
+            if reported { "" } else { "not " }
+        );
+    }
+}
+
 #[test]
 fn table_default_wrap_keeps_top_and_bottom() {
     let input = tmp("default.hwpx");
