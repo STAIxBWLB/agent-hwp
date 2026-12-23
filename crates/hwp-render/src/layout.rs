@@ -2290,6 +2290,20 @@ fn layout_document_pages(
             }
             let marker = body_marker(&mut list_state, doc, para);
 
+            // Measure the table once per anchor, for both saved and cacheless lines.
+            let region_table = if flowing {
+                crate::lineseg::region_table_height(
+                    doc,
+                    para,
+                    (body_width * 100.).round() as i32,
+                    body_box.height_hu,
+                    store,
+                    warnings,
+                )
+                .map(|height| height as f32 / 100.)
+            } else {
+                None
+            };
             // Top of this paragraph's first line, used as its table anchor.
             let mut para_top: Option<f32> = None;
             // Rules B20 and B23 (#633): the anchor this paragraph's floating objects resolve against
@@ -2756,9 +2770,13 @@ fn layout_document_pages(
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
                 {
-                    if flowing && let Some(height) = crate::lineseg::inline_table_line_height(para)
+                    if flowing
+                        && let Some(height) = region_table.or_else(|| {
+                            crate::lineseg::inline_table_line_height(para)
+                                .map(|h| h as f32 / 100. + grid_growth)
+                        })
                     {
-                        last_line_bottom = Some(top + height as f32 / 100. + grid_growth);
+                        last_line_bottom = Some(top + height);
                     }
                     let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
@@ -2841,13 +2859,23 @@ fn layout_document_pages(
                 let gap =
                     equation_flow.gap_before(seg, seg.v_pos < prev_v_pos, i == 0, geom.spacing_top);
                 let suppress_reset = equation_flow.active && seg.flags & 0x3 == 0;
+                // A one-column return can fit just one line on the first
+                // page. A second zero then starts a page without a flag.
+                let return_wrap = flowing
+                    && col_count == 1
+                    && switch_top.is_some()
+                    && seg.v_pos == 0
+                    && content_bottom
+                        + geom.spacing_top
+                        + region_table.unwrap_or_else(|| measured.height(seg))
+                        > body_bottom;
                 let (saved_boundary, saved_page_break) = if seg.flags & 0x3 != 0 {
                     (true, seg.flags & 0x1 != 0)
                 } else if (seg.v_pos < prev_v_pos
                     // #787 probe g: in a switched body a line saved at the v_pos of the line
                     // before it opens the next column (both column tops sit at v_pos 150 when
                     // each starts with its paragraph's space-before).
-                    || (switched_columns && seg.v_pos == prev_v_pos))
+                    || ((switched_columns || return_wrap) && seg.v_pos == prev_v_pos))
                     && !suppress_reset
                 {
                     let band = col_band + 1;
@@ -2980,14 +3008,17 @@ fn layout_document_pages(
                         band_origin + seg.v_pos.saturating_add(seg.baseline_gap) as f32 / 100.0;
                     stored_baseline.max(content_bottom + ascent)
                 };
-                last_line_bottom = Some(baseline_y - ascent + height);
+                // A retained anchor can be shorter than its grown rows. Keep
+                // its saved geometry for drawing, but clear the full table.
+                let extent = region_table.map_or(height, |h| height.max(h));
+                last_line_bottom = Some(baseline_y - ascent + extent);
                 // Every saved line, drawn or empty, lowers the switched divider (#780).
                 if switched_columns {
                     extend_switch_extent(
                         &mut switch_extent,
                         pages.len(),
                         col_band,
-                        baseline_y - ascent + height,
+                        baseline_y - ascent + extent,
                     );
                 }
 

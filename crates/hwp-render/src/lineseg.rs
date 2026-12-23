@@ -140,6 +140,45 @@ fn uncached_inline_table_line_height(para: &Paragraph, body_height: i32) -> Opti
     uncached_inline_table_height(table).filter(|&height| height <= body_height)
 }
 
+/// Use the same #954 row and caption measurement as the writer before a
+/// column change. HWPX may have no nested lines yet. Measure those on a
+/// temporary anchor, keeping saved cell lines and the document unchanged.
+pub(crate) fn region_table_height(
+    doc: &Document,
+    para: &Paragraph,
+    width: i32,
+    height: i32,
+    store: &mut FontStore,
+    warnings: &mut RenderIssueAccumulator,
+) -> Option<i32> {
+    let (table, _) = inline_table_anchor(para)?;
+    let mut measured;
+    let anchor = if table
+        .cells
+        .iter()
+        .flat_map(|c| &c.paragraphs)
+        .chain(table.caption.iter().flat_map(|c| &c.paragraphs))
+        .any(|p| p.line_segs.is_empty())
+    {
+        measured = para.clone();
+        fill_nested(
+            &mut measured,
+            ListBody {
+                width,
+                measured: false,
+            },
+            doc,
+            store,
+            warnings,
+            ListCaches::KeepMeasured,
+        );
+        &measured
+    } else {
+        para
+    };
+    uncached_inline_table_line_height(anchor, height)
+}
+
 /// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
 /// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
 /// the table's own outer top and bottom margins, and a one-line caption above or below with its
@@ -716,11 +755,13 @@ impl ColumnPage {
         self.bottom = 0;
     }
 
-    fn next_column(&mut self) {
+    fn next_column(&mut self) -> bool {
         self.column += 1;
-        if self.column >= self.count {
-            self.next_page();
+        if self.column < self.count {
+            return false;
         }
+        self.next_page();
+        true
     }
 
     /// Move an intact line or table. If even an empty column in the
@@ -736,10 +777,18 @@ impl ColumnPage {
             return true;
         }
         if *v > 0 {
-            self.next_column();
             *v = 0;
+            return self.next_column();
         }
         false
+    }
+
+    /// Hangul's flow-hangul-saved.hwp keeps 0x60000 on natural resets
+    /// (paragraphs 11 and 19). Only a forced skip of the remaining
+    /// columns needs a page marker, since a reset would imply one column.
+    fn fit_for_cache(&mut self, v: &mut i32, height: i32, body: i32) -> bool {
+        let forced = self.top > 0 && height > body.saturating_sub(self.top);
+        self.fit(v, height, body) && forced
     }
 }
 
@@ -1023,7 +1072,7 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && fit_total > 0
             {
-                force_page = page.fit(&mut v_pos, fit_total, content_h);
+                force_page = page.fit_for_cache(&mut v_pos, fit_total, content_h);
             }
             let anchor_v = v_pos;
             let mut segs = if let Some(source) = floating_source {
@@ -1522,7 +1571,8 @@ fn fill_list(
         } else {
             LineBox::full(snap, para, width)
         };
-        let mut segs = synthesize_paragraph(store, snap, para, line_box, area, None, &mut v, warnings);
+        let mut segs =
+            synthesize_paragraph(store, snap, para, line_box, area, None, &mut v, warnings);
         if matches!(area, CacheArea::Cell) {
             raise_inline_picture_line(para, &mut segs, &mut v);
         }
@@ -2245,7 +2295,7 @@ fn compute_linesegs_from_items(
                 if let Some(previous) = segs.last() {
                     page.record_line(previous);
                 }
-                force_page = page.fit(v_pos, base, height);
+                force_page = page.fit_for_cache(v_pos, base, height);
             } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
                 *v_pos = 0;
             }

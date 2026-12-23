@@ -12,6 +12,8 @@ contains a DocumentSpec v1 body.
 The renderer and HWP line cache use the same body geometry for equal, left-to-right
 newspaper columns. At a mid-page change, the new region starts 1136 HWPUNIT below the
 lowest line bottom across the preceding columns, including an inline table's line.
+The shared #954 calculation includes row growth, outer margins and a one-line caption
+above or below. A saved anchor that predates the growth cannot shorten this extent.
 Trailing spacing does not enter that measurement. Later pages start at the body top.
 The Hangul 12.30 saves and PDF exports for #881 cover text and standalone inline tables,
 explicit column breaks, overflow and a return to full width. The same rule applies with
