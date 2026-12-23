@@ -25,6 +25,39 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 [14-template-spec-v1](../design/14-template-spec-v1.ko.md), [15-document-spec-v2](../design/15-document-spec-v2.ko.md)에 있다.
 예제는 [`examples/`](../../examples/).
 
+### 본문 단 설정
+
+구역을 같은 너비의 2단으로 시작하려면 `sections[].columns`에
+`{"count": 2, "gap_mm": 8}`을 지정한다. 제목을 본문 전체 너비로 쓰려면
+1단으로 시작하고 2단으로 배치할 첫 문단 앞에 다음 블록을 넣는다.
+
+```json
+{
+  "type": "columns",
+  "count": 2,
+  "gap_mm": 8,
+  "divider": {"style": "solid", "width_mm": 0.12, "color": "#247362"}
+}
+```
+
+`count`는 1~4로 지정한다. 단 간격은 기본 0 mm이며, 본문을 놓을 공간이 남는
+범위에서 최대 115 mm까지 지정할 수 있다. 구분선이 필요 없으면 `divider`를
+생략한다. 구분선을 넣을 때는 `solid`, HWP 표준 선 굵기(mm), `#RRGGBB` 색상을
+모두 지정한다. 단마다 너비를 따로 지정하는 `widths_mm`은 거부한다.
+1단일 때는 구분선을 생략하고 간격은 0으로 둔다. `columns` 블록 뒤에는 본문 내용을 넣는다.
+
+`{"type":"break","kind":"column"}`을 넣으면 다음 단에서 시작한다.
+더 긴 단 아래에서 본문 전체 너비를 다시 쓰려면 `{"type":"columns","count":1}`을
+넣는다. 표와 이미지, 차트의 너비는 현재 단 너비를 기준으로 검사한다.
+[소식지 예제](../../examples/document-spec-v1/newsletter.json)에서는 본문 너비
+170 mm에서 단 간격 8 mm를 빼고 나누면 각 단이 81 mm다. 너비 78 mm인 수령 시간표는
+오른쪽 단에 들어간다. 너비 168 mm인 달력은 1단으로 돌아온 뒤에 배치한다.
+
+```sh
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
+ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwp --report
+```
+
 ### 네이티브 하이퍼링크
 
 본문이나 표 셀 문단에 `hyperlink` 런을 넣으면 HWP와 HWPX 모두 편집 가능한

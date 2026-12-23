@@ -59,14 +59,20 @@ DocumentSpec
     ├── page override
     ├── header/footer: default, first, odd, even 블록 배열
     ├── page_number
+    ├── columns -> count, gap_mm, divider
     └── blocks[]
         ├── paragraph -> runs[]
         ├── table -> columns[] + rows[].cells[].blocks[]
         ├── image
         ├── equation
         ├── field
+        ├── columns -> count, gap_mm, divider
         └── break: page | column | section
 ```
+
+구역의 `columns`는 본문을 너비가 같은 1~4개 단으로 나눈다. 본문의 `columns` 블록은 다음 내용
+문단부터 단 설정을 교체한다. 표·이미지·차트는 현재 단 너비를 기준으로 검사한다. 1단으로 돌아가면
+가장 긴 단 아래에서 본문 전체 너비를 다시 사용한다. [작성 안내서](../manual/authoring.ko.md)를 참고한다.
 
 문단 run은 `text`·`hyperlink`·`field`·`equation`·`image`·`line_break`다.
 `hyperlink` run에는 공백 이외의 문자를 포함하는 한 줄짜리 표시 문구 `text`와 HTTPS 절대 주소 `url`이 필요하다.

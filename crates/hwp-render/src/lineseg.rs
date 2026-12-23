@@ -4,7 +4,8 @@
 //! producing black bars, blank content or corruption. One-line-per-paragraph synthesis
 //! causes overlap and collapsed heights in multiline paragraphs and long table cells.
 //! Measure character widths with font shaping (shape_range), wrap greedily at body width,
-//! and generate one PARA_LINE_SEG per line. Body v_pos is page-relative; cell v_pos is cumulative.
+//! and generate one PARA_LINE_SEG per line. Body v_pos starts at the page or
+//! column region. Cell v_pos is cumulative.
 //!
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
@@ -683,6 +684,20 @@ fn synthesize_linesegs_inner(
         let content_h = page
             .map_or(75686, |pg| body_box(pg, pg.height.0).height_hu)
             .max(1);
+        // In the Hangul save for #881 (BodyText/Section0, paragraphs 2, 11 and 13),
+        // PARA_LINE_SEG restarts at v_pos 0 on each COLDEF and explicit column break.
+        // With 49324 HU available and a 2268 HU gap, both columns store seg_width
+        // 23528 and col_start 0. The one-column return restores 49324. The journal
+        // resave starts its switch at 150 HU, the new paragraph's space-before.
+        let authored_columns = matches!(
+            snap.meta.source_format.as_str(),
+            "document-spec-v1" | "document-spec-v2"
+        ) && crate::layout::flowing_columns(
+            &snap.sections[si],
+            body_width as f32 / 100.0,
+            true,
+        );
+        let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
         let mut keep_body_suffix = native_mode;
@@ -764,7 +779,14 @@ fn synthesize_linesegs_inner(
             {
                 v_pos = seed.v_pos_hu;
             }
-            if explicit_break {
+            let src = &snap.sections[si].paragraphs[pi];
+            if authored_columns && let Some(def) = crate::layout::body_column_definition(src) {
+                let count = i32::from(def.count.max(1));
+                column_width =
+                    Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
+                v_pos = 0;
+            }
+            if explicit_break || (authored_columns && src.header.break_type & 0x08 != 0) {
                 v_pos = 0;
             }
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {
@@ -821,7 +843,6 @@ fn synthesize_linesegs_inner(
                 v_pos = anchor.v_pos;
             }
             let anchor_v = v_pos;
-            let src = &snap.sections[si].paragraphs[pi];
             let mut segs = if let Some(source) = floating_source {
                 let original = native_floating_host(source).expect("matched floating host");
                 let delta = anchor_v.saturating_sub(original.line_segs[0].v_pos);
@@ -837,15 +858,18 @@ fn synthesize_linesegs_inner(
                 ));
                 lines
             } else {
-                let line_width = measured_body_width.map_or(body_width, |width| {
-                    let Some(shape) = snap.header.para_shapes.get(src.para_shape.0 as usize) else {
-                        return width;
-                    };
-                    // Paragraph shape margins are stored in twice HWPUNIT.
-                    width
-                        .saturating_sub(shape.margin_left.max(0) / 2)
-                        .saturating_sub(shape.margin_right.max(0) / 2)
-                });
+                let line_width = column_width
+                    .or(measured_body_width)
+                    .map_or(body_width, |width| {
+                        let Some(shape) = snap.header.para_shapes.get(src.para_shape.0 as usize)
+                        else {
+                            return width;
+                        };
+                        // Paragraph shape margins are stored in twice HWPUNIT.
+                        width
+                            .saturating_sub(shape.margin_left.max(0) / 2)
+                            .saturating_sub(shape.margin_right.max(0) / 2)
+                    });
                 synthesize_paragraph(
                     store,
                     &snap,

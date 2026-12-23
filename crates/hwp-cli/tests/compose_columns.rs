@@ -3,7 +3,6 @@
 mod temp_path;
 use hwp_model::{Control, Document};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -16,6 +15,7 @@ fn workspace(name: &str) -> TempPath {
     fs::create_dir_all(&*dir).unwrap();
     dir
 }
+
 fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .current_dir(dir)
@@ -31,6 +31,7 @@ fn success(out: Output) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
 fn compose(dir: &Path, spec: &Value, file: &str) -> Document {
     fs::write(dir.join("spec.json"), spec.to_string()).unwrap();
     for dry in [true, false] {
@@ -47,19 +48,24 @@ fn compose(dir: &Path, spec: &Value, file: &str) -> Document {
         hwpx::read_document(&path).unwrap().document
     }
 }
+
 fn para(text: &str) -> Value {
     json!({"type":"paragraph","runs":[{"type":"text","text":text}]})
 }
+
 fn spec(blocks: Value) -> Value {
     json!({"version":"1.0","page":{"width_mm":210,"height_mm":210},"sections":[{"blocks":blocks}]})
 }
+
 fn change() -> Value {
     json!({"type":"columns","count":2,"gap_mm":8,"divider":{"style":"solid","width_mm":0.12,"color":"#123456"}})
 }
+
 fn table(n: usize, w: u32, h: u32) -> Value {
     json!({"type":"table","placement":"inline","columns":vec![json!({"width_mm":w});n],
  "rows":[{"height_mm":h,"cells":(1..=n).map(|day|json!({"blocks":[para(&day.to_string())]})).collect::<Vec<_>>()}]})
 }
+
 fn definitions(doc: &Document) -> Vec<&hwp_model::ColumnDef> {
     doc.sections[0]
         .paragraphs
@@ -71,9 +77,74 @@ fn definitions(doc: &Document) -> Vec<&hwp_model::ColumnDef> {
         })
         .collect()
 }
+
 fn calendar() -> Value {
     table(7, 20, 50)
 }
+
+fn layout_rows(dir: &Path, file: &str) -> Value {
+    success(run(
+        dir,
+        &[
+            "render",
+            file,
+            "-o",
+            "out.pdf",
+            "--layout-json",
+            "rows.json",
+        ],
+    ));
+    serde_json::from_slice(&fs::read(dir.join("rows.json")).unwrap()).unwrap()
+}
+
+// Hard line breaks put a single paragraph across two columns on the same
+// page regardless of glyph widths. Its two boxes must not span the gutter.
+fn check_fragments(dir: &Path, file: &str) {
+    let mut runs = vec![json!({"type":"text","text":"A"})];
+    for _ in 1..40 {
+        runs.extend([
+            json!({"type":"line_break"}),
+            json!({"type":"text","text":"A"}),
+        ]);
+    }
+    let mut input = spec(json!([{"type":"paragraph","runs":runs}]));
+    input["sections"][0]["columns"] = json!({"count":2,"gap_mm":8});
+    compose(dir, &input, file);
+    let layout = layout_rows(dir, file);
+    let rows: Vec<_> = layout["pages"][0]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["source_chars"].is_object())
+        .collect();
+    assert_eq!(rows.len(), 2, "{file} {rows:?}");
+    assert_eq!(rows[0]["id"], rows[1]["id"]);
+    for row in &rows {
+        assert!(
+            row["box"]["y1"].as_f64().unwrap() <= 190.0 * 72.0 / 25.4 + 1.0,
+            "{file} {row:?}"
+        );
+    }
+    // The hard break between the fragments is not painted. Every A
+    // (even source offset) belongs to exactly one range in reading order.
+    let ranges: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let range = &row["source_chars"];
+            range["start"].as_u64().unwrap()..range["end"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(ranges[0].start, 0);
+    assert_eq!(ranges[0].end + 1, ranges[1].start, "{file} {rows:?}");
+    assert_eq!(ranges[1].end, 79);
+    assert_eq!(ranges[1].start % 2, 0);
+    assert!(
+        rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
+            && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
+        "{file} {rows:?}"
+    );
+}
+
 fn check_newsletter(dir: &Path, file: &str, long: bool) {
     let input = spec(json!([
         para("Cover"), {"type":"break","kind":"page"},
@@ -114,6 +185,16 @@ fn check_newsletter(dir: &Path, file: &str, long: bool) {
         }
         assert_eq!(resets, [narrow, narrow, body]);
     }
+    let right = doc.sections[0]
+        .paragraphs
+        .iter()
+        .find(|p| p.own_text() == "Right")
+        .unwrap();
+    assert_eq!(
+        right.header.break_type & 8,
+        8,
+        "column break must start the right paragraph"
+    );
     let texts: Vec<_> = doc.sections[0]
         .paragraphs
         .iter()
@@ -121,18 +202,7 @@ fn check_newsletter(dir: &Path, file: &str, long: bool) {
         .filter(|s| !s.is_empty())
         .collect();
     assert_eq!(texts, ["Cover", "Masthead", "Left", "Right", "Closing"]);
-    success(run(
-        dir,
-        &[
-            "render",
-            file,
-            "-o",
-            "out.pdf",
-            "--layout-json",
-            "rows.json",
-        ],
-    ));
-    let layout: Value = serde_json::from_slice(&fs::read(dir.join("rows.json")).unwrap()).unwrap();
+    let layout = layout_rows(dir, file);
     // Keep every fragment, even when a segment ID occurs more than once.
     let tables: Vec<_> = layout["pages"]
         .as_array()
@@ -198,6 +268,7 @@ fn check_newsletter(dir: &Path, file: &str, long: bool) {
         );
     }
 }
+
 #[test]
 fn unequal_columns_end_above_the_calendar() {
     let dir = workspace("bands");
@@ -207,6 +278,7 @@ fn unequal_columns_end_above_the_calendar() {
         }
     }
 }
+
 fn refused(dir: &Path, input: &Value, file: &str, expected: &str) {
     fs::write(dir.join("spec.json"), input.to_string()).unwrap();
     fs::write(dir.join(file), b"original").unwrap();
@@ -227,6 +299,7 @@ fn refused(dir: &Path, input: &Value, file: &str, expected: &str) {
         assert_eq!(fs::read(dir.join(file)).unwrap(), b"original");
     }
 }
+
 #[test]
 fn wide_objects_are_checked_against_the_current_column() {
     let dir = workspace("width");
@@ -252,6 +325,7 @@ fn wide_objects_are_checked_against_the_current_column() {
         }
     }
 }
+
 #[test]
 fn section_counts_and_explicit_limits() {
     let dir = workspace("section");
@@ -263,6 +337,31 @@ fn section_counts_and_explicit_limits() {
             let defs = definitions(&doc);
             assert_eq!(defs.last().unwrap().count, count);
         }
+        let mut bands = spec(json!([table(1, 30, 8)]));
+        bands["sections"][0]["columns"] = json!({"count":4,"gap_mm":6});
+        let blocks = bands["sections"][0]["blocks"].as_array_mut().unwrap();
+        for _ in 1..4 {
+            blocks.extend([json!({"type":"break","kind":"column"}), table(1, 30, 8)]);
+        }
+        let doc = compose(&dir, &bands, file);
+        assert_eq!(definitions(&doc)[0].gap, 1701);
+        let rows = layout_rows(&dir, file);
+        let boxes: Vec<_> = rows["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "table")
+            .map(|row| &row["box"])
+            .collect();
+        assert_eq!(boxes.len(), 4, "{file} {boxes:?}");
+        for (i, b) in boxes.iter().enumerate() {
+            let expected = (20.0 + 44.0 * i as f64) * 72.0 / 25.4;
+            assert!(
+                (b["x0"].as_f64().unwrap() - expected).abs() < 1.0,
+                "{file} {boxes:?}"
+            );
+        }
+        check_fragments(&dir, file);
         for (value, key) in [
             (json!({"count":0}), "count"),
             (json!({"count":5}), "count"),
@@ -278,6 +377,7 @@ fn section_counts_and_explicit_limits() {
         }
     }
 }
+
 #[test]
 fn leading_definition_shifts_field_and_style_boundaries() {
     let dir = workspace("offsets");
@@ -313,6 +413,7 @@ fn leading_definition_shifts_field_and_style_boundaries() {
         }
     }
 }
+
 #[test]
 fn omitted_columns_keep_the_legacy_bytes() {
     let dir = workspace("legacy");
@@ -320,23 +421,15 @@ fn omitted_columns_keep_the_legacy_bytes() {
         "../../../examples/document-spec-v1/basic.json"
     ))
     .unwrap();
-    for (file, digest) in [
-        (
-            "basic.hwpx",
-            "abaa19dcf3dfbf1572d68be6494f4c12df82a8413beb676d57182bed24ba994a",
-        ),
-        (
-            "basic.hwp",
-            "8e8146d8969fdee8acd3e7d6377b6c64d7bc918c3b65052b99d0835902edf777",
-        ),
-    ] {
+    // compose_typography pins this example's portable streams and entries.
+    // Compare entire files on the same host, including the font-dependent
+    // HWP preview and the OS-dependent HWPX zip headers.
+    let mut explicit = input.clone();
+    explicit["sections"][0]["columns"] = json!({"count":1});
+    for file in ["basic.hwpx", "basic.hwp"] {
         compose(&dir, &input, file);
-        assert_eq!(
-            Sha256::digest(fs::read(dir.join(file)).unwrap())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-            digest
-        );
+        let baseline = fs::read(dir.join(file)).unwrap();
+        compose(&dir, &explicit, file);
+        assert_eq!(baseline, fs::read(dir.join(file)).unwrap());
     }
 }

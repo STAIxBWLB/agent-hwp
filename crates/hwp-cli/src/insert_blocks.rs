@@ -95,6 +95,7 @@ fn scan_blocks(blocks: &[BlockSpec], found: &mut Referenced) -> Result<(), Strin
                 return Err("차트 블록은 compose에서 지원됩니다. chart 블록을 포함한 HWPX 문서를 합성하세요".into());
             }
             BlockSpec::Equation { .. } => found.equations = true,
+            BlockSpec::Columns(_) => return Err("단 변경은 compose의 구역 본문에서만 지원합니다. insert_blocks 요청에서 columns 블록을 제거하세요".into()),
             BlockSpec::Image { .. } => found.images = true,
             BlockSpec::Break {
                 kind: BreakKind::Page | BreakKind::Column,
@@ -517,6 +518,7 @@ pub fn apply_classified(
         sections: vec![SectionSpec {
             id: None,
             page: None,
+            columns: None,
             header: None,
             footer: None,
             page_number: None,

@@ -1079,13 +1079,47 @@ fn switch_admits_a_table(section: &Section) -> bool {
     })
 }
 
-/// The column definition a body paragraph carries, if any. The measured switch reads it to go
-/// once from one column to an equal-width, left-to-right newspaper pair (#710, #787).
-fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
+/// The column definition a body paragraph carries, if any.
+pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
     para.controls.iter().find_map(|control| match control {
         Control::Generic(control) => control.column_def.as_ref(),
         _ => None,
     })
+}
+
+/// Equal newspaper columns with explicit region boundaries (#881). Saved
+/// single-switch bodies retain the measured B22 admission and fallback rules.
+pub(crate) fn flowing_columns(section: &Section, body_width: f32, authored: bool) -> bool {
+    let Some(first) = section.paragraphs.first().and_then(body_column_definition) else {
+        return false;
+    };
+    let mut multi = false;
+    let mut switches = 0;
+    let mut explicit = false;
+    let mut plain = true;
+    for (i, para) in section.paragraphs.iter().enumerate() {
+        explicit |= para.header.break_type & 8 != 0;
+        plain &= para.line_segs.is_empty() && !crate::lineseg::hosts_floating_body_object(para);
+        if let Some(def) = body_column_definition(para) {
+            if !(1..=4).contains(&def.count)
+                || def.direction != 0
+                || def.kind != 0
+                || def.count > 1
+                    && (!def.same_width
+                        || def.gap < 0
+                        || def.gap as f32 / 100. * f32::from(def.count - 1) >= body_width)
+            {
+                return false;
+            }
+            if i > 0 {
+                switches += 1;
+                explicit |= para.header.break_type & 2 != 0 && para.header.break_type & 4 == 0;
+                plain &= para.header.break_type & 4 == 0;
+            }
+            multi |= def.count > 1;
+        }
+    }
+    multi && (authored || explicit || switches > 1 || (first.count > 1 && switches > 0) || plain)
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
@@ -1780,7 +1814,8 @@ fn layout_document_pages(
         let mut skipped_controls = 0usize;
         let mut paras_on_page = 0usize;
 
-        // Multi-column geometry comes from the section's first cold/ColumnDef control (one setup per section).
+        // The first cold control defines the initial geometry. Equal newspaper
+        // regions may replace it at subsequent explicit boundaries (#881).
         // Hangul line_seg uses column-relative col_start=0 and seg_width=column width; derive x from the band.
         // Boundary detection prefers flags bit0/bit1. Without either flag,
         // each v_pos reset advances a band and every colCount-th band starts a page.
@@ -1801,10 +1836,26 @@ fn layout_document_pages(
             body_width
         };
         let mut col_band = 0usize;
-        let column_switch = measured_two_column_switch(section)
+        // A previously measured switch, including a B23 fallback on a
+        // later pass, keeps its exact saved-line geometry (#787, #789).
+        let measured_switch = measured_two_column_switch(section);
+        let flowing = measured_switch.is_none()
+            && flowing_columns(
+                section,
+                body_width,
+                matches!(
+                    doc.meta.source_format.as_str(),
+                    "document-spec-v1" | "document-spec-v2"
+                ),
+            );
+        let column_switch = measured_switch
             .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
         store.switch_table_unfit = false;
-        let mut switched_columns = false;
+        let mut switched_columns = flowing && col_count > 1;
+        // Resolve segment bounds before prepending any divider items. Each
+        // completed region retains its own geometry even on a shared page.
+        let mut active_def = col_def;
+        let mut dividers = Vec::new();
         // #780: per page of the switched body, the bottom of its lowest laid-out line in either
         // column, the measured extent of the switched divider.
         let mut switch_extent: Vec<(usize, f32)> = Vec::new();
@@ -1826,8 +1877,8 @@ fn layout_document_pages(
                 body_width
             }
         };
-        // #787: the top of the switched region on its first page, where a mid-page switch starts
-        // both columns and the divider; every later page starts at the body top.
+        // Region-relative saved positions on the first page of each column
+        // definition (#787, #881). Later pages start at the body top.
         let mut switch_top: Option<(usize, f32)> = None;
         // The y that a saved line's v_pos counts from: the body top, or the region top on the
         // page of a mid-page switch (#787), whose saved lines are region-relative.
@@ -1875,6 +1926,30 @@ fn layout_document_pages(
         // List numbering/bullet counters advance in document order within each section.
         let mut list_state = crate::list::ListState::default();
 
+        let mut finish_region = |extent: &mut Vec<(usize, f32)>,
+                                 def: Option<&hwp_model::ColumnDef>,
+                                 top,
+                                 width,
+                                 gap,
+                                 count| {
+            if let Some(divider) = def.and_then(|c| c.divider).filter(|d| d.is_visible())
+                && count > 1
+            {
+                for (page, bottom) in extent.drain(..) {
+                    dividers.push((
+                        page,
+                        divider,
+                        band_origin_on(top, page),
+                        bottom.min(body_bottom),
+                        width,
+                        gap,
+                        count,
+                    ));
+                }
+            }
+            extent.clear();
+        };
+
         let kept = section_has_keeps(doc, section);
         let mut lookahead = KeepLookahead::default();
 
@@ -1911,10 +1986,39 @@ fn layout_document_pages(
                 })
                 .count();
 
-            // A one-column break opens a page. Fixed multi-column sections
-            // already honor their saved column boundaries in the line loop.
+            // In the saved #881 specimen paragraph 13 returns to one column
+            // with v_pos zero. Its origin is below BOTH columns, not just the
+            // final paragraph's column. Do not infer any extra gap.
+            if flowing
+                && para_index > 0
+                && let Some(def) = body_column_definition(para)
+            {
+                if let Some(&(page_index, lowest)) = switch_extent.last()
+                    && page_index == pages.len()
+                {
+                    content_bottom = content_bottom.max(lowest);
+                }
+                finish_region(
+                    &mut switch_extent,
+                    active_def,
+                    switch_top,
+                    col_width,
+                    col_gap,
+                    col_count,
+                );
+                active_def = Some(def);
+                col_band = 0;
+                col_count = usize::from(def.count);
+                col_gap = def.gap as f32 / 100.;
+                col_width = (body_width - col_gap * (col_count - 1) as f32) / col_count as f32;
+                switched_columns = col_count > 1;
+                switch_top = Some((pages.len(), content_bottom));
+                prev_v_pos = -1;
+                equation_flow = CachedEquationFlow::default();
+                has_flow_in_current_band = false;
+            }
             let column_break =
-                kept && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
+                (kept || flowing) && has_flow_in_current_band && para.header.break_type & 0x08 != 0;
             let explicit_page =
                 para.header.break_type & 0x04 != 0 || (column_break && col_count == 1);
             let switch_here = column_switch.filter(|&(index, _)| index == para_index);
@@ -1968,13 +2072,13 @@ fn layout_document_pages(
                 return DisplayList { pages };
             }
             let moving_group = (needed > 0.0
-                && has_flow_in_current_band
+                && (has_flow_in_current_band || (flowing && content_bottom > body_top))
                 && !explicit_page
                 && needed <= body_bottom - body_top + 0.001
                 && group_top + needed > body_bottom)
                 .then_some(needed);
             let advance_column = switched_columns
-                && col_band == 0
+                && col_band + 1 < col_count
                 && moving_group.is_none_or(|needed| {
                     needed <= body_bottom - band_origin_on(switch_top, pages.len())
                 });
@@ -1985,7 +2089,7 @@ fn layout_document_pages(
                     && (!switched_columns || (para.line_segs.is_empty() && !explicit_page)));
             let keep_starts_page = moving_group.is_some() && !advance_column;
             if body_overflow && advance_column {
-                col_band = 1;
+                col_band += 1;
                 content_bottom = band_origin_on(switch_top, pages.len());
                 prev_v_pos = -1;
                 has_flow_in_current_band = false;
@@ -2171,7 +2275,14 @@ fn layout_document_pages(
 
             if let Some(anchors) = anchors.as_deref_mut() {
                 anchors[section_index][para_index] = Some(BodyAnchor {
-                    v_pos: ((content_bottom + geom.spacing_top - body_top) * 100.0).round() as i32,
+                    v_pos: ((content_bottom + geom.spacing_top
+                        - if flowing {
+                            band_origin_on(switch_top, pages.len())
+                        } else {
+                            body_top
+                        })
+                        * 100.0)
+                        .round() as i32,
                     starts_page: keep_starts_page,
                 });
             }
@@ -2281,18 +2392,29 @@ fn layout_document_pages(
                     let mut dy = 0.0f32;
                     let mut band = entry_band;
                     let mut lines_in_band = 0usize;
-                    let mut band_has_content = has_flow_in_current_band;
+                    let mut band_has_content = has_flow_in_current_band
+                        || (flowing && top > body_top && paras_on_page > 1);
+                    let mut region_top = if flowing {
+                        band_origin_on(switch_top, pages.len())
+                    } else {
+                        body_top
+                    };
                     for (i, line) in lines.iter().enumerate() {
                         let start_item = line.start;
                         let mut opens_page = None;
                         if (lines_in_band > 0 || band_has_content)
                             && line.baseline + dy + line.descent(max_size) > body_bottom
                         {
-                            dy = body_top + line.ascent(max_size) - line.baseline;
-                            if switched_columns && band + 1 < col_count {
+                            if switched_columns
+                                && band + 1 < col_count
+                                && (!flowing
+                                    || region_top + line.ascent(max_size) + line.descent(max_size)
+                                        <= body_bottom)
+                            {
                                 band += 1;
                             } else {
                                 band = 0;
+                                region_top = body_top;
                                 // Only a page break partitions the paragraph's footnotes.
                                 opens_page = Some(if i == 0 {
                                     0
@@ -2300,6 +2422,7 @@ fn layout_document_pages(
                                     line.source_start.unwrap_or(u32::MAX)
                                 });
                             }
+                            dy = region_top + line.ascent(max_size) - line.baseline;
                             lines_in_band = 0;
                             band_has_content = false;
                         }
@@ -2318,7 +2441,11 @@ fn layout_document_pages(
                         anchors[section_index][para_index] = Some(BodyAnchor {
                             v_pos: ((first_line.baseline + first_dy
                                 - first_line.ascent(max_size)
-                                - body_top)
+                                - if flowing && first_opens_page.is_none() {
+                                    band_origin_on(switch_top, pages.len())
+                                } else {
+                                    body_top
+                                })
                                 * 100.0)
                                 .round() as i32,
                             starts_page: keep_starts_page || first_opens_page.is_some(),
@@ -2352,6 +2479,10 @@ fn layout_document_pages(
                             rec.items_inserted(bg_slice_insert, inserted);
                             layers.bg_inserted(bg_slice_insert, inserted);
                             bg_first_slice = false;
+                        }
+                        if flowing && band != col_band && opens_page.is_none() && i > 0 {
+                            rec.end_segment(&page);
+                            rec.begin_paragraph(section_index, para_index, para, &page);
                         }
                         if let Some(cut) = opens_page {
                             // Only the notes whose marker stayed on this page. The rest wait
@@ -2519,7 +2650,7 @@ fn layout_document_pages(
                         body_left + anchor_band as f32 * body_column_stride,
                         para_top.unwrap_or(content_bottom),
                         content_bottom,
-                        body_width,
+                        if flowing { col_width } else { body_width },
                         (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                         Some(&mut grid_growth),
                         b20_anchor.as_ref(),
@@ -2623,6 +2754,9 @@ fn layout_document_pages(
                     equation_flow.active = true;
                 }
                 equation_flow.after_cacheless = true;
+                if flowing && switched_columns {
+                    extend_switch_extent(&mut switch_extent, pages.len(), content_bottom);
+                }
                 rec.end_segment(&page);
                 has_flow_in_current_band = true;
                 continue;
@@ -2709,6 +2843,10 @@ fn layout_document_pages(
                         rec.items_inserted(bg_slice_insert, inserted);
                         layers.bg_inserted(bg_slice_insert, inserted);
                         bg_first_slice = false;
+                    }
+                    if col_count > 1 && !page_break && i > 0 {
+                        rec.end_segment(&page);
+                        rec.begin_paragraph(section_index, para_index, para, &page);
                     }
                     if page_break {
                         // A page starts in band zero.
@@ -2804,8 +2942,9 @@ fn layout_document_pages(
                     warnings,
                 );
                 // The next saved line already accounts for a terminal hard break. On the
-                // equation path it must not also advance the content cursor by a full line.
-                if (equation_flow.active || measured.grows)
+                // equation and column paths a second advance can draw past the bottom
+                // before the next segment resets to the top of the following column.
+                if (col_count > 1 || equation_flow.active || measured.grows)
                     && i + 1 < para.line_segs.len()
                     && matches!(items.last(), Some(InlineItem::LineBreak(_)))
                 {
@@ -2961,7 +3100,7 @@ fn layout_document_pages(
                 body_left + anchor_band as f32 * body_column_stride,
                 para_top.unwrap_or(content_bottom),
                 content_bottom,
-                body_width,
+                if flowing { col_width } else { body_width },
                 (0.0, 0.0), // Top-level: a non-anchored shape's stored x/y is already page-absolute.
                 None,
                 b20_anchor.as_ref(),
@@ -3033,6 +3172,9 @@ fn layout_document_pages(
                 };
                 rec.items_inserted_for(owner, slice_insert, inserted);
                 layers.bg_inserted(slice_insert, inserted);
+            }
+            if flowing && switched_columns {
+                extend_switch_extent(&mut switch_extent, pages.len(), content_bottom);
             }
             rec.end_segment(&page);
         }
@@ -3169,7 +3311,10 @@ fn layout_document_pages(
         // Turn this section's spans into rows **before** any furniture is prepended: the
         // prepends splice onto the front of `page.items` and would shift every recorded index.
         rec.resolve(&pages);
-        if std::mem::take(&mut store.switch_table_unfit) && switched_columns {
+        if std::mem::take(&mut store.switch_table_unfit)
+            && column_switch.is_some()
+            && switched_columns
+        {
             store.switch_off.push(section_index);
         }
 
@@ -3178,6 +3323,27 @@ fn layout_document_pages(
             for p in &mut pages[section_first_page..] {
                 prepend_page_borders(p, border, warnings);
             }
+        }
+
+        if flowing && switch_top.is_some() {
+            finish_region(
+                &mut switch_extent,
+                active_def,
+                switch_top,
+                col_width,
+                col_gap,
+                col_count,
+            );
+            for (index, divider, top, bottom, width, gap, count) in dividers {
+                if let Some(p) = pages.get_mut(index)
+                    && bottom > top
+                {
+                    prepend_col_dividers(
+                        p, &divider, body_left, top, bottom, width, gap, count, warnings,
+                    );
+                }
+            }
+            continue;
         }
 
         // #780: the measured switch paints its divider on every page of the switched body, at the
@@ -3215,7 +3381,7 @@ fn layout_document_pages(
         // GG-17 prepends dividers to every page of a multi-column section.
         // Body height remains an approximation until Hancom samples establish
         // the exact per-page column extent.
-        if !switched_columns
+        if (!switched_columns || flowing)
             && col_count > 1
             && let Some(divider) = col_def.and_then(|c| c.divider)
             && divider.is_visible()
