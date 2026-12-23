@@ -55,6 +55,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   in-place edit of a protected document still gets its protection refusal first, and form bindings
   keep their 64 MiB input limit first. MCP `hwp_put_file` still stores such an upload, so
   `hwp_validate` and `hwp_convert` can reach it.
+- `edit` and MCP `hwp_edit` now refuse JSON IR input for HWP or HWPX output
+  before applying edits (#955). Create the document with `ahwp new --from` or
+  `hwp_new` first, then edit it. JSON and Markdown output remain available.
 - Horizontal bar charts now draw in the order Hangul uses: categories run from the bottom up, and
   the series of a clustered chart, with its legend, are reversed to match. A chart whose category
   axis is reversed (`maxMin`) runs from the top down with its value labels above the plot. This
@@ -78,6 +81,14 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Full and surgical HWPX writes reserve the IDs of raw objects before assigning new
   IDs in the same section, including IDs with single quotes or another paragraph
   namespace prefix (#858).
+
+- Built-document lint checks every paper role that shares a style among the body, body-first
+  and reference roles instead of keeping only the last role per style id, and refuses a lint
+  map whose front-matter field or heading role shares a style with any other role (naming both
+  roles and the map) instead of reporting clean on the dropped role. Under the blind-review
+  rule it also refuses a map where `author_en`, `affiliation` or `affiliation_en` shares its
+  style with a role that does not identify the authors, while sharing among `author_en`,
+  `affiliation` and `affiliation_en` only stays accepted (#840).
 
 - Citation scanning follows Markdown emphasis and strikethrough boundaries, so
   unsupported groups report the key and line before any partial expansion.
@@ -113,6 +124,18 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - `.hwp` output of an `.hwpx` without a tab table no longer gives automatic tabs to a paragraph that
   references tab definition 1 or 2 (#906). Such a reference is undefined, and Hangul reads it as an
   empty definition; `.hwpx` output and `merge` already did.
+- The line caches `.hwp` output writes for header, footer and table-cell paragraphs follow the
+  paragraph's margins and space before, as Hancom saves them (#912). They kept the full container
+  width and started at the top, so a reader that trusts the cache drew the text too wide and too
+  high. The container width is rounded down to a multiple of 4 HWPUNIT before the margins come off,
+  text wraps at the reduced width, and a line narrower than 1440 falls back to 1440 from the left
+  edge. Captions, text boxes, notes, and headers in landscape, multi-column or gutter sections keep
+  their previous caches. A header or footer with only some saved lines keeps those before its first
+  paragraph without one and lays out the rest below them. An `.hwp` cell edit that leaves the
+  table's height unchanged now more often keeps the saved line records of the paragraphs after the
+  table. Text after a table also starts below a vertically merged cell that is taller than the rows
+  it covers; it used to overlap the cell, in 2.8.0 also for a merged cell with long text. When two
+  merged cells overlap in rows, the renderer no longer makes the table taller than they need.
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused
   runs too. The run is now refused before anything is written, and the message names both arguments;

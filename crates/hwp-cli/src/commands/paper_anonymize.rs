@@ -39,7 +39,7 @@ use crate::commands::{cat, paper_front_matter, redact};
 use crate::format::{FileFormat, detect};
 
 /// The map roles whose paragraphs identify the authors (#603 decisions).
-const IDENTIFYING_ROLES: [PaperRole; 7] = [
+pub(crate) const IDENTIFYING_ROLES: [PaperRole; 7] = [
     PaperRole::Author,
     PaperRole::AuthorEn,
     PaperRole::Affiliation,

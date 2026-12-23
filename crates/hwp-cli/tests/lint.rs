@@ -2534,6 +2534,165 @@ fn venue_built_stale_map_roles_are_rejected() {
     }
 }
 
+/// AC3: a map whose `reference` role reuses the `body` style must still get
+/// its reference entries checked on a built document. The manuscript is built
+/// with the distinct-style map, then linted with the shared map; the two
+/// References entries exceed the profile's `max_count` of 1, so the report
+/// must carry `paper/reference-format` instead of passing clean on a
+/// dropped role. Building with the shared map and linting that output with
+/// the same map must judge the same entries.
+#[test]
+fn venue_built_shared_reference_style_still_checks_reference_format() {
+    let case = BuiltCase::new("venue-built-shared-reference-style");
+    let profile = case.profile("profile.json", |profile| {
+        profile["reference_format"] = serde_json::json!({"max_count": 1});
+    });
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let shared_map = case.map_with("shared-reference.json", |map| {
+        map["roles"]["reference"]["style"]["id"] =
+            serde_json::json!(map["roles"]["body"]["style"]["id"].clone());
+        map["roles"]["reference"]["style"]["name"] =
+            serde_json::json!(map["roles"]["body"]["style"]["name"].clone());
+    });
+    let (found, code) = venue_rules(&built, &profile, Some(&shared_map));
+    assert_eq!(
+        found,
+        rules(&["paper/reference-format"]),
+        "a reference role sharing the body style must still be checked"
+    );
+    assert_eq!(code, Some(1), "strict status for the over-limit list");
+
+    // Build with the shared map itself and lint that output with the same
+    // map: the reference entries are written under the shared style, so the
+    // same over-limit list must be judged.
+    let shared_built = case.build(&manuscript, &shared_map, "review");
+    let (found, code) = venue_rules(&shared_built, &profile, Some(&shared_map));
+    assert_eq!(
+        found,
+        rules(&["paper/reference-format"]),
+        "a build made with the shared map must still be checked"
+    );
+    assert_eq!(code, Some(1), "strict status for the over-limit list");
+}
+
+/// A lint map where a distinguishing role (front matter or heading) shares a
+/// style with another role must be refused with a usage error, not checked
+/// clean on the dropped role. The built document itself is valid; only the
+/// lint map is edited.
+#[test]
+fn venue_built_lint_map_refuses_shared_distinguishing_role_styles() {
+    let case = BuiltCase::new("venue-built-refused-shared-styles");
+    let profile = case.profile("profile.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+
+    for (name, role, other) in [
+        ("front-matter", "abstract", "body"),
+        ("heading", "heading1", "body"),
+        ("reference-heading", "reference_heading", "body"),
+    ] {
+        let shared = case.map_with(&format!("shared-{name}.json"), |map| {
+            map["roles"][role]["style"]["id"] =
+                serde_json::json!(map["roles"][other]["style"]["id"].clone());
+            map["roles"][role]["style"]["name"] =
+                serde_json::json!(map["roles"][other]["style"]["name"].clone());
+        });
+        let out = hwp()
+            .args(["lint", "--strict", "--json", "--venue"])
+            .arg(&profile)
+            .arg("--map")
+            .arg(&shared)
+            .arg(&built)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "{name}: shared style must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(role) && stderr.contains(other),
+            "{name}: refusal must name both roles: {stderr}"
+        );
+        assert!(
+            stderr.contains(&shared.display().to_string()),
+            "{name}: refusal must name the map path: {stderr}"
+        );
+        assert!(
+            stderr.contains("`paper build`로 다시 빌드하고"),
+            "{name}: refusal must say to rebuild with `paper build`: {stderr}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{name}: refusal must not print a lint report"
+        );
+    }
+}
+
+/// AC1: under the blind-review rule, an identifying role sharing its style
+/// with a non-identifying role (affiliation with body) is refused. The same
+/// map is accepted without the rule, and affiliation sharing with
+/// affiliation_en stays accepted under the rule.
+#[test]
+fn venue_built_blind_review_refuses_identifying_role_sharing_with_body() {
+    let case = BuiltCase::new("venue-built-blind-shared-identifying");
+    let blind_profile = case.profile("blind.json", |profile| {
+        profile["blind_review"] = serde_json::json!({"required_on": ["review"]});
+    });
+    let plain_profile = case.profile("plain.json", |_| {});
+    let manuscript = case.manuscript("paper.md", BUILT_MANUSCRIPT);
+    let built = case.build(&manuscript, &case.map, "review");
+    let shared = case.map_with("shared-affiliation.json", |map| {
+        map["roles"]["affiliation"]["style"]["id"] =
+            serde_json::json!(map["roles"]["body"]["style"]["id"].clone());
+        map["roles"]["affiliation"]["style"]["name"] =
+            serde_json::json!(map["roles"]["body"]["style"]["name"].clone());
+    });
+
+    let out = hwp()
+        .args(["lint", "--strict", "--json", "--venue"])
+        .arg(&blind_profile)
+        .arg("--map")
+        .arg(&shared)
+        .arg(&built)
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "affiliation sharing the body style must be refused under the blind-review rule"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("affiliation") && stderr.contains("body"),
+        "refusal must name both roles: {stderr}"
+    );
+    assert!(
+        stderr.contains(&shared.display().to_string()),
+        "refusal must name the map path: {stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "refusal must not print a lint report"
+    );
+
+    // Without the blind-review rule the same map is accepted.
+    let (found, code) = venue_rules(&built, &plain_profile, Some(&shared));
+    assert_eq!(found, rules(&[]), "no blind-review rule: no refusal");
+    assert_eq!(code, Some(0));
+
+    // Affiliation sharing with affiliation_en stays accepted under the rule.
+    let identifying_shared = case.map_with("shared-affiliations.json", |map| {
+        map["roles"]["affiliation"]["style"]["id"] =
+            serde_json::json!(map["roles"]["affiliation_en"]["style"]["id"].clone());
+        map["roles"]["affiliation"]["style"]["name"] =
+            serde_json::json!(map["roles"]["affiliation_en"]["style"]["name"].clone());
+    });
+    let (found, code) = venue_rules(&built, &blind_profile, Some(&identifying_shared));
+    assert_eq!(found, rules(&["paper/blind-review", NAMES_UNCHECKED]));
+    assert_eq!(code, Some(1));
+}
+
 #[test]
 fn venue_built_stale_map_roles_do_not_become_blind_review_findings() {
     let case = BuiltCase::new("venue-built-stale-map-blind-review");

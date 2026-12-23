@@ -35,6 +35,9 @@
   - 갱신 절차: 양식을 재생성한 뒤 한컴에서 열어 가상 저장자로 다른 이름으로 저장한다.
     문서 요약의 저장자를 확인하고 스트림에 계정 문자열이 남아 있는지 검사한다.
     `ahwp validate`와 paper-map 테스트가 통과하면 확인한 한컴 사본을 바이트 그대로 교체한다.
+- `journal-manuscript.md`: 위 양식에 넣는 합성 원고(이름과 자료는 모두 가상).
+  `crates/hwp-cli/tests/paper_end_to_end.rs`가 양식과 원고로 `paper inspect`, `paper build`,
+  `validate`, `lint --venue`, `render`를 차례로 실행한다.
 
 ## hwp5/
 
