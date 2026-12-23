@@ -1,4 +1,4 @@
-//! `hwp compose` - DocumentSpec v1을 검증하고 네이티브 HWP/HWPX로 합성한다.
+//! `hwp compose` validates DocumentSpec v1 and composes native HWP/HWPX output.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -124,7 +124,7 @@ pub(crate) fn execute_text_with_source_and_fonts(
     font_files: Option<&[std::path::PathBuf]>,
     roots: &[std::path::PathBuf],
 ) -> anyhow::Result<ComposeReportOutput> {
-    if spec_version(input, format).as_deref() == Some("2.0") {
+    if matches!(spec_version(input, format).as_deref(), Some("2.0" | "2.1")) {
         if allow_visual_fallback {
             return Err(compose_error(document_spec::ComposeError::Validation {
                 issues: vec![document_spec::SpecIssue {
@@ -172,11 +172,39 @@ fn spec_version(input: &str, format: SpecInputFormat) -> Option<String> {
 
 /// Check before staging and in dry runs. Use the same isolated files or
 /// synthesis directories as the writer, and disclose uncertain font metrics.
-fn check_keeps(
+fn check_layout(
     document: &hwp_model::Document,
     font_files: Option<&[std::path::PathBuf]>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
+    let mut chart_fonts = hwp_render::ChartFonts::new(font_files);
+    for (section, body) in document.sections.iter().enumerate() {
+        let mut pending = vec![body.paragraphs.as_slice()];
+        let mut chart_index = 0;
+        while let Some(paragraphs) = pending.pop() {
+            for ctrl in paragraphs.iter().flat_map(|p| &p.controls) {
+                pending.extend(hwp_model::memo::nested_paragraph_lists(ctrl));
+                let hwp_model::Control::Generic(g) = ctrl else {
+                    continue;
+                };
+                let Some(chart) = &g.chart else { continue };
+                chart_index += 1;
+                if let Some(data) = &chart.data
+                    && !hwp_render::chart_labels_fit(
+                        document,
+                        data,
+                        chart.placement.width as f32 * 25.4 / 7200.,
+                        chart.placement.height as f32 * 25.4 / 7200.,
+                        &mut chart_fonts,
+                    )
+                {
+                    warnings.push(format!(
+                        "chart_label_fit: sections[{section}], chart {chart_index}"
+                    ));
+                }
+            }
+        }
+    }
     if !hwp_render::layout::has_body_keeps(document) {
         return Ok(());
     }
@@ -229,10 +257,12 @@ fn execute_spec_v2_with_source(
     roots: &[std::path::PathBuf],
 ) -> anyhow::Result<ComposeReportV2> {
     let write_hwp = output_kind(output)?;
-    let compiled = document_spec_v2::compile_spec_v2(spec, base_dir, output, dry_run, roots)
-        .map_err(compose_error)?;
+    let compiled = document_spec_v2::compile_spec_v2_with_fonts(
+        spec, base_dir, output, dry_run, roots, font_files,
+    )
+    .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_keeps(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }
@@ -348,7 +378,7 @@ pub(crate) fn execute_spec_with_source_and_fonts(
     )
     .map_err(compose_error)?;
     let mut report = compiled.report;
-    check_keeps(&compiled.document, font_files, &mut report.warnings)?;
+    check_layout(&compiled.document, font_files, &mut report.warnings)?;
     if dry_run {
         return Ok(report);
     }

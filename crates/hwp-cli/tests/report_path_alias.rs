@@ -257,6 +257,10 @@ fn edit_still_writes_a_separate_report() {
 }
 
 fn mcp_edit(root: &Path, arguments: Value) -> Value {
+    mcp_tool(root, "hwp_edit", arguments)
+}
+
+fn mcp_tool(root: &Path, tool: &str, arguments: Value) -> Value {
     use std::io::{BufRead as _, Write as _};
     let mut child = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .arg("mcp")
@@ -274,7 +278,7 @@ fn mcp_edit(root: &Path, arguments: Value) -> Value {
             "clientInfo":{"name":"t","version":"0"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-            "name":"hwp_edit","arguments":arguments}}),
+            "name":tool,"arguments":arguments}}),
     ] {
         writeln!(stdin, "{message}").unwrap();
     }
@@ -469,12 +473,7 @@ fn normalization_case(args: &[&str], extension: &str, names: [&str; 2]) {
         .collect();
     let run = fixture.run(&args);
     fixture.assert_documents_unchanged();
-    if let Ok(bytes) = std::fs::read(fixture.path(&output)) {
-        assert!(
-            !bytes.starts_with(b"{"),
-            "{args:?}: the output holds the report"
-        );
-    }
+    check_document(&fixture.path(&output), folds);
     let stderr = String::from_utf8_lossy(&run.stderr);
     if folds {
         assert!(!run.status.success(), "{args:?} succeeded");
@@ -611,5 +610,327 @@ fn mcp_edit_keeps_a_new_output_the_volume_folds_with_the_report() {
         assert!(text.contains("report 경로가 output"), "{text}");
     } else {
         assert_ne!(reply["result"]["isError"], true, "{reply}");
+    }
+}
+
+// On a folding volume a refusal may leave no document. Distinct names
+// require a readable result, even if the report itself was written correctly.
+fn check_document(output: &Path, folds: bool) {
+    if folds && !output.try_exists().unwrap() {
+        return;
+    }
+    let bytes = std::fs::read(output).expect("missing document");
+    assert!(
+        !bytes.is_empty() && !bytes.starts_with(b"{"),
+        "{} holds no document",
+        output.display()
+    );
+    match output.extension().and_then(|ext| ext.to_str()) {
+        Some("hwpx") => {
+            hwpx::read_document(output).unwrap();
+        }
+        Some("hwp") => {
+            hwp5::read_document(output).unwrap();
+        }
+        Some("png") => assert!(bytes.starts_with(&[137, 80, 78, 71])),
+        Some("pdf") => assert!(bytes.starts_with(b"%PDF")),
+        Some("svg") => assert!(String::from_utf8(bytes).unwrap().contains("<svg")),
+        Some("md") => assert!(String::from_utf8(bytes).unwrap().contains("010-2468-1357")),
+        _ => panic!("unexpected extension"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "missing document")]
+fn distinct_names_require_a_published_document() {
+    let fixture = Fixture::new("missing-output");
+    check_document(&fixture.path("missing.hwpx"), false);
+}
+
+fn report_only(name: &str, command: &[&str], refusal: bool) {
+    let f = Fixture::new(name);
+    let folds = volume_folds_normalization(&f);
+    let output = format!("{NFC_NAME}.hwpx");
+    let report = format!("{NFD_NAME}.hwpx");
+    let flag = if command[0] == "convert" {
+        // The same omitted legacy equation as hml.rs::legacy_reader_losses_reach_strict_and_the_loss_report.
+        std::fs::write(f.path("in.hml"), r#"<HWPML Version="2.8"><HEAD SecCnt="1"/><BODY><SECTION Id="0"><P><TEXT><SECDEF/><EQUATION/><CHAR>Text</CHAR></TEXT></P></SECTION></BODY></HWPML>"#).unwrap();
+        "--loss-report"
+    } else {
+        "--report"
+    };
+    std::fs::write(f.path("bad.json"), "not json").unwrap();
+    let mut args = command.to_vec();
+    args.extend(["-o", &output]);
+    let baseline = f.run(&args);
+    assert_eq!(baseline.status.success(), !refusal, "{baseline:?}");
+    args.extend([flag, &report]);
+    let run = f.run(&args);
+    let message = String::from_utf8_lossy(&run.stderr);
+    f.assert_documents_unchanged();
+    assert!(
+        !f.path(&output).exists(),
+        "{name}: report published as output"
+    );
+    assert_eq!(run.status.success(), !folds && !refusal, "{message}");
+    if folds {
+        assert!(
+            message.contains(flag) && message.contains("-o"),
+            "{message}"
+        );
+    } else {
+        assert!(serde_json::from_slice::<Value>(&std::fs::read(f.path(&report)).unwrap()).is_ok());
+    }
+    if refusal && command[0] == "edit" {
+        let original = String::from_utf8_lossy(&baseline.stderr);
+        // The CLI inserts the alias warning between the operation trace and the error.
+        let retained: Vec<_> = message
+            .lines()
+            .filter(|line| !(folds && line.contains("--report") && line.contains("-o")))
+            .collect();
+        assert!(!original.trim().is_empty());
+        assert_eq!(retained, original.lines().collect::<Vec<_>>(), "{message}");
+    }
+}
+
+#[test]
+fn dry_edit_withdraws_report() {
+    report_only(
+        "dry-edit",
+        &["edit", "in.hwpx", "--set-meta", "title=x", "--dry-run"],
+        false,
+    );
+}
+#[test]
+fn refused_edit_withdraws_report() {
+    report_only(
+        "refused-edit",
+        &["edit", "in.hwpx", "--set-cell", "9:0:0=x"],
+        true,
+    );
+}
+#[test]
+fn invalid_ops_withdraws_report() {
+    report_only(
+        "invalid-ops",
+        &["edit", "in.hwpx", "--ops", "bad.json"],
+        true,
+    );
+}
+#[test]
+fn dry_redact_withdraws_report() {
+    report_only("dry-redact", &["redact", "in.hwpx", "--dry-run"], false);
+}
+#[test]
+fn strict_legacy_withdraws_ledger() {
+    report_only("legacy", &["convert", "in.hml", "--strict"], true);
+}
+
+fn mcp_report_only(name: &str, tool: &str, mut args: Value, refused: bool) {
+    let f = Fixture::new(name);
+    let folds = volume_folds_normalization(&f);
+    let output = f.path(&format!("{NFC_NAME}.hwpx"));
+    let report = f.path(&format!("{NFD_NAME}.hwpx"));
+    args["input"] = json!(f.path("in.hwpx"));
+    args["output"] = json!(output);
+    let baseline = mcp_tool(&f.dir, tool, args.clone());
+    assert_eq!(baseline["result"]["isError"] == true, refused, "{baseline}");
+    args["report"] = json!(report);
+    let reply = mcp_tool(&f.dir, tool, args);
+    f.assert_documents_unchanged();
+    assert!(!output.exists(), "{name}: JSON left under output");
+    assert_eq!(
+        reply["result"]["isError"] == true,
+        folds || refused,
+        "{reply}"
+    );
+    if folds {
+        let message = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            message.contains("report") && (message.contains("output") || message.contains("-o")),
+            "{message}"
+        );
+        if tool == "hwp_edit" {
+            assert!(
+                message.contains("report 경로가 output 경로")
+                    && !message.contains("--report")
+                    && !message.contains("-o 경로"),
+                "{message}"
+            );
+        }
+        if refused {
+            let original = baseline["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(message.contains(original), "{message} lost {original}");
+        }
+    } else {
+        assert!(serde_json::from_slice::<Value>(&std::fs::read(report).unwrap()).is_ok());
+    }
+}
+#[test]
+fn mcp_dry_edit_withdraws_report() {
+    mcp_report_only(
+        "mcp-dry-edit",
+        "hwp_edit",
+        json!({"dry_run":true,"set_meta":[{"key":"title","value":"x"}]}),
+        false,
+    );
+}
+#[test]
+fn mcp_refused_edit_withdraws_report() {
+    mcp_report_only(
+        "mcp-refusal",
+        "hwp_edit",
+        json!({"set_cell":[{"table":9,"row":0,"col":0,"text":"x"}]}),
+        true,
+    );
+}
+#[test]
+fn mcp_dry_redact_withdraws_report() {
+    mcp_report_only(
+        "mcp-dry-redact",
+        "hwp_redact",
+        json!({"dry_run":true}),
+        false,
+    );
+}
+
+fn picture_fixture(name: &str) -> (Fixture, Vec<u8>) {
+    let f = Fixture::new(name);
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
+        .save(f.path("source.png"))
+        .unwrap();
+    let png = std::fs::read(f.path("source.png")).unwrap();
+    std::fs::write(f.path("pic.md"), "![Picture](source.png)\n").unwrap();
+    let made = f.run(&["new", "--from", "pic.md", "-o", "pic.hwpx"]);
+    assert!(made.status.success(), "{made:?}");
+    (f, png)
+}
+
+fn media_case(directory: &str, custom: bool) {
+    let (f, png) = picture_fixture(directory);
+    let ledger = format!("{directory}/image1.png");
+    let mut args = vec![
+        "convert",
+        "pic.hwpx",
+        "-o",
+        "out.md",
+        "--loss-report",
+        &ledger,
+    ];
+    if custom {
+        args.extend(["--media-dir", directory]);
+    }
+    let result = f.run(&args);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        std::fs::read(f.path(&ledger)).unwrap(),
+        png,
+        "ledger replaced media"
+    );
+    assert!(
+        !result.status.success() && message.contains("--loss-report") && message.contains(&ledger),
+        "{message}"
+    );
+}
+#[test]
+fn markdown_loss_report_cannot_replace_media() {
+    media_case("out.media", false);
+}
+#[test]
+fn custom_markdown_loss_report_cannot_replace_media() {
+    media_case("custom", true);
+}
+
+#[test]
+fn markdown_ledger_can_replace_an_unrelated_file_in_the_media_directory() {
+    let (f, png) = picture_fixture("media-sibling");
+    std::fs::create_dir(f.path("out.media")).unwrap();
+    let ledger = "out.media/previous.json";
+    std::fs::write(f.path(ledger), "old ledger").unwrap();
+    let result = f.run(&[
+        "convert",
+        "pic.hwpx",
+        "-o",
+        "out.md",
+        "--loss-report",
+        ledger,
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        serde_json::from_slice::<Value>(&std::fs::read(f.path(ledger)).unwrap())
+            .unwrap()
+            .is_object()
+    );
+    assert_eq!(std::fs::read(f.path("out.media/image1.png")).unwrap(), png);
+}
+
+fn append_part(input: &std::path::Path, entry: &str) {
+    use std::io::Write;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(input)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    zip.start_file(entry, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"<synthetic/>").unwrap();
+    drop(zip.finish().unwrap());
+}
+
+#[test]
+fn mcp_redact_staged_refusal_retains_reason_and_report_hint() {
+    let f = Fixture::new("staged-redact");
+    let input = f.path("second.hwpx");
+    std::fs::copy(f.path("in.hwpx"), &input).unwrap();
+    // A second package document is detected during the staged metadata scan.
+    append_part(&input, "Contents/other.hpf");
+    let output = f.path(&format!("{NFC_NAME}.hwpx"));
+    let report = f.path(&format!("{NFD_NAME}.hwpx"));
+    let mut args = json!({"input":input,"output":output,"metadata_only":true});
+    let baseline = mcp_tool(&f.dir, "hwp_redact", args.clone());
+    let original = baseline["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(original.contains("unrecognized_metadata"), "{original}");
+    args["report"] = json!(report);
+    let reply = mcp_tool(&f.dir, "hwp_redact", args);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(original), "{text} lost {original}");
+    assert!(!output.exists(), "JSON left under output");
+    if volume_folds_normalization(&f) {
+        assert!(
+            text.contains(
+                "보고서를 저장하지 못했습니다. --report에 -o와 다른 쓰기 가능한 경로를 지정하세요."
+            ),
+            "{text}"
+        );
+        assert!(!report.exists());
+    } else {
+        assert_eq!(text, original);
+        assert!(report.is_file());
+    }
+}
+
+#[test]
+fn mcp_redact_keeps_protection_and_names_the_report_conflict() {
+    let f = Fixture::new("protected-redact");
+    let input = f.path("signed.hwpx");
+    std::fs::copy(f.path("in.hwpx"), &input).unwrap();
+    append_part(&input, "META-INF/documentsignatures.xml");
+    let output = f.path(&format!("{NFC_NAME}.hwpx"));
+    let report = f.path(&format!("{NFD_NAME}.hwpx"));
+    let reply = mcp_tool(
+        &f.dir,
+        "hwp_redact",
+        json!({"input":input,"output":output,"report":report}),
+    );
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("HWP_DOCUMENT_NOT_WRITABLE"), "{text}");
+    assert!(!output.exists());
+    if volume_folds_normalization(&f) {
+        assert!(text.contains("--report") && text.contains("-o"), "{text}");
+    } else {
+        assert!(report.is_file());
     }
 }

@@ -1058,7 +1058,12 @@ pub fn emit_refused_before_plan(
         report,
         assets: AssetPlan::default(),
     };
-    emit_edit_report(&plan, &refused_run_report(output, dry_run, error))
+    emit_edit_report(
+        &plan,
+        &refused_run_report(output, dry_run, error),
+        output,
+        ("--report", "-o"),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1443,7 +1448,7 @@ pub fn run(
                     &[("-o", output)],
                 )?;
             }
-            emit_edit_report(plan, &report)?;
+            emit_edit_report(plan, &report, output, ("--report", "-o"))?;
             for warning in &report.warnings {
                 policy.warning(Label::Edit, warning);
             }
@@ -1477,7 +1482,7 @@ pub fn run(
         }
         Err(err) => {
             // A refused run still emits its machine-readable refusal artifact.
-            if let Err(write_error) = emit_refused_report(plan, output, &err) {
+            if let Err(write_error) = emit_refused_report(plan, output, &err, ("--report", "-o")) {
                 policy.warning(Label::EditReport, &format!("{write_error:#}"));
             }
             Err(err)
@@ -1493,9 +1498,10 @@ pub(crate) fn emit_refused_report(
     plan: &EditPlan,
     output: &Path,
     err: &anyhow::Error,
+    names: (&str, &str),
 ) -> anyhow::Result<()> {
     if let Some(abort) = err.downcast_ref::<EditAbort>() {
-        emit_edit_report(plan, &abort.report)
+        emit_edit_report(plan, &abort.report, output, names)
     } else if plan
         .typed_operations
         .iter()
@@ -1503,16 +1509,25 @@ pub(crate) fn emit_refused_report(
     {
         Ok(())
     } else {
-        emit_edit_report(plan, &refused_run_report(output, plan.dry_run, err))
+        emit_edit_report(
+            plan,
+            &refused_run_report(output, plan.dry_run, err),
+            output,
+            names,
+        )
     }
 }
 
-/// Writes `--report <path>`'s file (staged, per `write_loss_report`'s precedent — T-07-24), or
-/// prints the report to stdout when `--dry-run` was given without `--report`, mirroring
-/// `template.rs`'s `print_report || dry_run` idiom. A no-op when neither was requested. The MCP
-/// `tool_edit` boundary (D-12) calls this only when its `report` argument was given, so the
-/// stdout branch never fires there — stdout is the MCP protocol channel.
-pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::Result<()> {
+/// Stage and verify a requested edit report. On a dry run or refusal, if the output
+/// name reaches the new report, remove it and return an error naming the caller's
+/// report and output arguments. Without a path only CLI dry runs print to stdout.
+/// MCP calls this only with a report path because stdout carries the protocol.
+pub(crate) fn emit_edit_report(
+    plan: &EditPlan,
+    report: &EditReport,
+    output: &Path,
+    names: (&str, &str),
+) -> anyhow::Result<()> {
     let report_v1 = EditReportV1::from_report(report);
     if let Some(path) = &plan.report {
         let bytes = serde_json::to_vec_pretty(&report_v1)?;
@@ -1532,6 +1547,11 @@ pub(crate) fn emit_edit_report(plan: &EditPlan, report: &EditReport) -> anyhow::
                 Ok(())
             },
         )?;
+        // A report-only write is the first point at which both spellings
+        // can be compared by identity. Use the original OS path, not display text.
+        if report.dry_run || report.refusal.is_some() {
+            crate::commands::output::withdraw_report_on_output(names, path, output)?;
+        }
     } else if plan.dry_run {
         println!("{}", serde_json::to_string_pretty(&report_v1)?);
     }
@@ -6020,11 +6040,10 @@ fn canonical_document(
                         let placement_was_missing = table.placement.is_none();
                         let (width, height) = hwp5::write::table_grid_totals(table);
                         if let Some(placement) = table.placement.as_mut()
-                            && placement.width <= 0
-                            && placement.height <= 0
+                            && (placement.width <= 0 || placement.height <= 0)
                         {
-                            // emit_table replaces the pair with grid totals. Only a wholly unset pair
-                            // is representation scaffolding; mixed pairs lose a positive value and refuse.
+                            // The HWP5 writer and Hangul replace both dimensions with
+                            // the grid totals when either is unset (#916).
                             placement.width = width;
                             placement.height = height;
                         }
@@ -8290,17 +8309,30 @@ mod tests {
             placement.height = grid.1;
             native.common_data = hwp5::write::synthesized_table_common_data(native);
             native.table_tail = vec![0, 0];
-            if width > 0 || height > 0 {
+            assert_eq!(
+                signature(&base),
+                signature(&materialized),
+                "unset dimension ({width}, {height}) materializes both grid totals"
+            );
+            for (w, h) in [(grid.0 + 1, grid.1), (grid.0, grid.1 + 1)] {
+                let mut wrong = materialized.clone();
+                let size = table(&mut wrong).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
                 assert_ne!(
                     signature(&base),
-                    signature(&materialized),
-                    "mixed placement ({width}, {height}) must not hide its positive dimension loss"
+                    signature(&wrong),
+                    "wrong readback ({w}, {h})"
                 );
-            } else {
-                assert_eq!(
-                    signature(&base),
+
+                let mut positive = base.clone();
+                let size = table(&mut positive).placement.as_mut().unwrap();
+                size.width = w;
+                size.height = h;
+                assert_ne!(
+                    signature(&positive),
                     signature(&materialized),
-                    "wholly unset placement ({width}, {height}) materializes the grid"
+                    "positive pair must compare exactly"
                 );
             }
 

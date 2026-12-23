@@ -969,6 +969,7 @@ dependencies = [
  "image",
  "pdf-writer",
  "rustybuzz",
+ "serde_json",
  "sha2",
  "subsetter",
  "thiserror",
