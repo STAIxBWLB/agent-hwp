@@ -8,7 +8,7 @@
 //!
 //! Accurate wrapping requires the same font as Hangul (HCR Batang).
 
-use hwp_model::{CaptionSide, Control, Document, HwpChar, LineSeg, Paragraph, Table};
+use hwp_model::{CaptionSide, Control, Document, HwpChar, LineSeg, Paragraph, Section, Table};
 
 use crate::fonts::FontStore;
 use crate::issues::RenderIssueAccumulator;
@@ -131,18 +131,25 @@ pub(crate) fn inline_table_line_height(para: &Paragraph) -> Option<i32> {
     (height > 0).then(|| height.saturating_add(top).saturating_add(bottom))
 }
 
-/// The same line for a table without a saved line (#954): the sum of its rows, each as tall as its
-/// stored cells or its text, plus the table's own outer top and bottom margins. The stored object
-/// height is not used: Hangul replaces it whether it is smaller or larger than the rows. Cell
-/// spacing counts once per row plus one, and a caption above or below adds its text and gap; a
-/// side caption is not measured and adds nothing. The nested caches of the table must be filled
-/// first.
+/// The same line for a table without a saved line (#954, [`uncached_inline_table_height`]). `None`
+/// also when the table is taller than the body: Hangul's height is not measured there, so the
+/// caller keeps the stored object height ([`inline_table_line_height`]).
+fn uncached_inline_table_line_height(para: &Paragraph, body_height: i32) -> Option<i32> {
+    let (table, _) = inline_table_anchor(para)?;
+    uncached_inline_table_height(table).filter(|&height| height <= body_height)
+}
+
+/// The height an inline table without a saved line takes in its line (#954): the sum of its rows,
+/// each as tall as its stored cells or its text, the cell spacing counted once per row plus one,
+/// the table's own outer top and bottom margins, and a one-line caption above or below with its
+/// gap. The stored object height is not used: Hangul replaces it whether it is smaller or larger
+/// than the rows. Other captions are not measured and add nothing. The nested caches of the table
+/// must be filled first. `None` for a table that is not inline.
 ///
-/// A cell's synthesized lines are only as tall as its text, so a table with an object in a cell
-/// keeps its stored object height as a minimum: in a saved proposal a picture in a nested table
-/// makes the object 28290 tall, where the cells store 9196 and the text needs 10596.
-fn uncached_inline_table_line_height(para: &Paragraph) -> Option<i32> {
-    let (table, (stored, top, bottom)) = inline_table_anchor(para)?;
+/// A cell's synthesized lines are only as tall as its text. A table with an object in a cell
+/// therefore keeps its stored object height as a minimum, a fallback and not a measured rule.
+pub(crate) fn uncached_inline_table_height(table: &Table) -> Option<i32> {
+    let (stored, top, bottom) = inline_table_object_extent(table)?;
     let floor = if holds_unmeasured_object(table) {
         stored
     } else {
@@ -153,9 +160,11 @@ fn uncached_inline_table_line_height(para: &Paragraph) -> Option<i32> {
         .caption
         .as_ref()
         .filter(|caption| matches!(caption.side, CaptionSide::Top | CaptionSide::Bottom))
-        .map_or(0, |caption| {
-            let text = caption.paragraphs.last().map_or(0, para_line_block);
-            text.saturating_add(caption.gap.max(0))
+        .map_or(0, |caption| match &caption.paragraphs[..] {
+            [text] if text.line_segs.len() == 1 => {
+                para_line_block(text).saturating_add(caption.gap.max(0))
+            }
+            _ => 0,
         });
     Some(
         table_rows_height(table, true)
@@ -181,10 +190,19 @@ fn holds_unmeasured_object(table: &Table) -> bool {
     })
 }
 
+/// The body height of a section's pages in HWPUNIT, at least 1.
+fn section_body_height(section: &Section) -> i32 {
+    section
+        .section_def()
+        .and_then(|d| d.page.as_ref())
+        .map_or(75686, |pg| body_box(pg, pg.height.0).height_hu)
+        .max(1)
+}
+
 /// Gives the table of a prepass copy the object height of [`uncached_inline_table_line_height`],
 /// so layout, which reads the stored height, places the following paragraphs below the same line.
-fn store_uncached_object_height(para: &mut Paragraph) {
-    let Some(line) = uncached_inline_table_line_height(para) else {
+fn store_uncached_object_height(para: &mut Paragraph, body_height: i32) {
+    let Some(line) = uncached_inline_table_line_height(para, body_height) else {
         return;
     };
     for control in &mut para.controls {
@@ -713,10 +731,11 @@ fn synthesize_linesegs_inner(
         }
         let mut flow = doc.clone();
         for section in &mut flow.sections {
+            let body_height = section_body_height(section);
             for para in &mut section.paragraphs {
                 para.line_segs.clear();
                 if native.is_none() {
-                    store_uncached_object_height(para);
+                    store_uncached_object_height(para, body_height);
                 }
             }
         }
@@ -759,9 +778,7 @@ fn synthesize_linesegs_inner(
         // page-relative: body vertpos resets on every page, and its maximum 59668 is below body
         // height. Without resetting, accumulated v_pos can greatly exceed page height (such as
         // 354408), which Hangul flags as corruption.
-        let content_h = page
-            .map_or(75686, |pg| body_box(pg, pg.height.0).height_hu)
-            .max(1);
+        let content_h = section_body_height(&snap.sections[si]);
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
         let mut keep_body_suffix = native_mode;
@@ -884,20 +901,19 @@ fn synthesize_linesegs_inner(
             // can be taller than the measured grid (fixed rows, a stored object height). Rule A
             // fits that line height at the body bottom, so test the larger of the two.
             // Without a native source no line was saved, so the rows decide the height (#954).
-            let uncached = native.is_none();
             let current = &doc.sections[si].paragraphs[pi];
-            let inline_fit = if floating_source.is_some() {
-                None
-            } else if uncached {
-                uncached_inline_table_line_height(current)
-            } else {
-                inline_table_line_height(current)
-            };
-            let fit_total = match inline_fit {
-                Some(block) if uncached => block,
-                Some(block) => table_total.max(block),
-                None => table_total,
-            };
+            let uncached_block = native
+                .is_none()
+                .then(|| uncached_inline_table_line_height(current, content_h))
+                .flatten();
+            let inline_fit = uncached_block.or_else(|| {
+                floating_source
+                    .is_none()
+                    .then(|| inline_table_line_height(current))
+                    .flatten()
+            });
+            let fit_total = uncached_block
+                .unwrap_or_else(|| inline_fit.map_or(table_total, |block| table_total.max(block)));
             // Other table blocks retain the existing whole-table page-fit fallback.
             if section_anchors.is_none()
                 && fit_total > 0
@@ -978,7 +994,7 @@ fn synthesize_linesegs_inner(
                 // cell): then the flow still clears the grown table, as `saved_body_cursor` does.
                 // An uncached block already is the grid (#954).
                 let grid = table_total.saturating_sub(TABLE_BLOCK_PADDING);
-                table_total = if !uncached && grid > block {
+                table_total = if uncached_block.is_none() && grid > block {
                     table_total.max(line_cursor.saturating_sub(anchor_v))
                 } else {
                     0
@@ -2558,7 +2574,7 @@ mod tests {
     }
 
     /// Rule A at the body bottom with rule B11's line (#644): when the object block is taller
-    /// than the measured grid (here a stored object height), the anchor line must still fit the
+    /// than the measured grid (here by the outer margins, #954), the anchor line must still fit the
     /// body or move whole to the next page; fitting only the grid leaves the saved line ending
     /// below the body.
     #[test]
@@ -2579,7 +2595,8 @@ mod tests {
                 .expect("strip");
             for c in &mut doc.sections[0].paragraphs[strip].controls {
                 if let Control::Table(t) = c {
-                    t.placement.as_mut().expect("placement").height = 9000;
+                    t.cells.iter_mut().for_each(|cell| cell.height.0 = 8000);
+                    t.placement.as_mut().expect("placement").out_margins[2..].fill(500);
                 }
             }
             let content_h = {
@@ -2602,8 +2619,16 @@ mod tests {
             let grid_fits = {
                 let prev = &doc.sections[0].paragraphs[strip - 1];
                 let last = prev.line_segs.last().expect("prev line");
-                let cursor = last.v_pos + last.line_height + last.line_spacing;
-                cursor > 0 && cursor + 9000 > content_h && cursor + 2268 + 566 <= content_h
+                let space = |para: &Paragraph| {
+                    let shape = &doc.header.para_shapes[usize::from(para.para_shape.0)];
+                    (shape.spacing_top / 2, shape.spacing_bottom / 2)
+                };
+                let cursor = last.v_pos
+                    + last.line_height
+                    + last.line_spacing
+                    + space(prev).1
+                    + space(&doc.sections[0].paragraphs[strip]).0;
+                cursor > 0 && cursor + 9000 > content_h && cursor + 8000 <= content_h
             };
             checked |= grid_fits && line.v_pos == 0;
         }
@@ -3286,8 +3311,8 @@ mod anchor_prepass_tests {
     }
 
     /// Rule B11 (#644) in a floating-table section, which takes its anchors from the cacheless
-    /// prepass: a table-only inline anchor whose object block (here a stored 9000 height over a
-    /// one-row strip) does not fit below its entry moves whole to the next page, and its line
+    /// prepass: a table-only inline anchor whose object block (here a one-row strip 8000
+    /// tall with 1000 of outer margins) does not fit below its entry moves whole to the next page, and its line
     /// moves with it. The synthesized line must start that page, never end below the body.
     #[test]
     fn a_floating_section_moves_an_unfitting_b11_line_with_its_table() {
@@ -3310,7 +3335,8 @@ mod anchor_prepass_tests {
                 .expect("strip");
             for c in &mut doc.sections[0].paragraphs[strip].controls {
                 if let Control::Table(t) = c {
-                    t.placement.as_mut().expect("placement").height = 9000;
+                    t.cells.iter_mut().for_each(|cell| cell.height.0 = 8000);
+                    t.placement.as_mut().expect("placement").out_margins[2..].fill(500);
                 }
             }
             let content_h = {

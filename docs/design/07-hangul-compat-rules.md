@@ -482,8 +482,8 @@ When Hangul lays out a paragraph that holds only an inline table and has no save
   difference; one that stores less changes nothing.
 - The object height is the sum of the rows plus the cell spacing, counted once per row plus one. The
   stored object height is ignored, whether it is smaller or larger.
-- The line height is the object height plus the table's own top and bottom outer margins. A caption
-  above or below adds its text height and its gap to the line, not to the object.
+- The line height is the object height plus the table's own top and bottom outer margins. A one-line
+  caption above or below adds its text height and its gap to the line, not to the object.
 
 | Rows (stored / needed by text) | Stored object | Outer margins | Line |
 | --- | ---: | ---: | ---: |
@@ -499,10 +499,13 @@ Hangul for Mac 12.30.0, 17 cacheless HWPX tables saved as HWPX.
 the rule (`lineseg::uncached_inline_table_line_height`), also where the layout prepass sets the
 positions. The 566 of C2 is the sum of the default outer margins, 283 + 283. ahwp still adds it for
 tables that share their paragraph with other content, and in edits of `.hwp` files with saved
-lines, which keep reading the stored object height. The lines ahwp writes in a cell do not include
-the height of an object there, so a table with a nested table, shape, equation or unmeasured picture
-in a cell keeps its stored object height as a minimum. Captions with several lines or at the side,
-nested tables and tables taller than the page are unmeasured.
+lines, which keep reading the stored object height.
+
+One part is ahwp's fallback, not a measured Hangul rule: the lines ahwp writes in a cell do not
+include the height of an object there, so a table with a nested table, shape, equation or unmeasured
+picture in a cell keeps its stored object height as a minimum. Captions with several lines or at the
+side, nested tables and tables taller than the page are unmeasured. Those captions add nothing, and
+a table taller than the body keeps its stored object height.
 
 **T4 line fill and pagination (#643).**
 

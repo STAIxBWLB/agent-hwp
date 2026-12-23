@@ -635,18 +635,18 @@ fn an_inline_table_with_a_nested_table_keeps_its_stored_height() {
         case: "nested table",
         rows: [(3000, 1); 3],
         merged: false,
-        stored_object: 28290,
+        stored_object: 20000,
         margins: [141, 141],
-        line: 28572,
+        line: 20282,
     };
     let actual = table_line(&case, |table, _| {
         let mut nested = table.clone();
         nested.rows = 1;
         nested.cols = 1;
         nested.cells.truncate(1);
-        nested.cells[0].height = HwpUnit(18412);
+        nested.cells[0].height = HwpUnit(15000);
         nested.row_cell_counts = vec![1];
-        nested.placement.as_mut().unwrap().height = 18412;
+        nested.placement.as_mut().unwrap().height = 15000;
         let paragraph = &mut table.cells[2].paragraphs[0];
         paragraph.chars = vec![HwpChar::ExtCtrl {
             code: 11,
@@ -657,6 +657,37 @@ fn an_inline_table_with_a_nested_table_keeps_its_stored_height() {
         paragraph.controls = vec![Control::Table(nested)];
     });
     assert_eq!(actual, (case.line, case.line + 600));
+}
+
+/// Hangul's height is not measured for a caption with several lines or a table taller than the
+/// page, so both keep what they had before #954: no caption height, the stored object height.
+#[test]
+fn unmeasured_inline_tables_keep_their_previous_line() {
+    let table = |case, lines| Measured {
+        case,
+        rows: [(3000, lines), (3000, 1), (3000, 1)],
+        merged: false,
+        stored_object: 9000,
+        margins: [141, 141],
+        line: 9282,
+    };
+    let caption = table_line_in(
+        &table("two-line caption", 1),
+        &|table, shape| {
+            table.caption = Some(hwp_model::Caption {
+                side: hwp_model::CaptionSide::Top,
+                direction: hwp_model::CaptionDirection::Horizontal,
+                gap: 850,
+                width: None,
+                last_width: 18000,
+                paragraphs: vec![broken_lines(shape, 2)],
+            });
+        },
+        false,
+    );
+    assert_eq!(caption.0, 9282);
+    let tall = table_line_in(&table("taller than the page", 60), &|_, _| {}, false);
+    assert_eq!(tall.0, 9282);
 }
 
 /// The paragraph lists of the composed document a hostile space-before is tried in.
