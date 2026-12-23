@@ -784,6 +784,14 @@ mod tests {
             message.contains("map.json"),
             "refusal must name the map path: {message}"
         );
+        assert!(
+            message.contains("blind-review"),
+            "refusal must name the blind-review rule as the cause: {message}"
+        );
+        assert!(
+            message.contains("paper anonymize -o"),
+            "refusal must name `paper anonymize -o` as the next step: {message}"
+        );
     }
 
     #[test]
@@ -901,5 +909,64 @@ mod tests {
             ["First reference"],
             "a blank paragraph must close the mapped Reference-role range"
         );
+    }
+
+    fn doc_with_two_sections() -> hwp_model::Document {
+        let mut first = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        first.sections.truncate(1);
+        let mut second = hwp_convert::from_markdown("Second section body one\n\nSecond section body two\n");
+        let mut doc = first;
+        doc.sections.push(hwp_model::Section {
+            paragraphs: std::mem::take(&mut second.sections[0].paragraphs),
+            extras: Vec::new(),
+        });
+        doc
+    }
+
+    fn role_by_text<'a>(paragraph: &hwp_model::Paragraph) -> Option<PaperRole> {
+        match paragraph.own_text().trim() {
+            "References" => Some(PaperRole::ReferenceHeading),
+            "First reference" => Some(PaperRole::Reference),
+            "Second section body one" | "Second section body two" => Some(PaperRole::Body),
+            _ => None,
+        }
+    }
+
+    fn walk_references(doc: &hwp_model::Document) -> Vec<PaperReference> {
+        reference_entries_from_document(
+            doc,
+            role_by_text,
+            |paragraph, _| {
+                if paragraph.own_text().trim() == "References" {
+                    Some(1)
+                } else {
+                    None
+                }
+            },
+            |_, role| role == Some(PaperRole::Body),
+            |_, role| role == Some(PaperRole::Reference),
+        )
+    }
+
+    #[test]
+    fn a_section_boundary_resets_the_reference_walk() {
+        let doc = doc_with_two_sections();
+        let references = walk_references(&doc);
+        assert_eq!(
+            references
+                .iter()
+                .map(|reference| reference.text.as_str())
+                .collect::<Vec<_>>(),
+            ["First reference"],
+            "Body-role paragraphs in a later section must not count as references"
+        );
+    }
+
+    #[test]
+    fn a_bibliography_inside_one_section_keeps_its_entries() {
+        let doc = hwp_convert::from_markdown("References\n\nFirst reference\n");
+        let references = walk_references(&doc);
+        assert_eq!(references.len(), 1, "one entry in the only section");
+        assert_eq!(references[0].text, "First reference");
     }
 }
