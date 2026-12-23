@@ -109,3 +109,55 @@ fn no_layout_uses_the_ordinal_or_default_without_a_definition() {
         .unwrap();
     assert!(xml.contains(RIGHT), "{xml}");
 }
+
+fn compose_warnings(v2: bool, text: &str) -> Vec<String> {
+    let dir = TempPath::new("t908-report", if v2 { "v2" } else { "v1" });
+    fs::create_dir_all(&*dir).unwrap();
+    let document = json!({
+        "version":"1.0",
+        "styles":{"Row":{"font_family":"HWP Unavailable Tab Face 908",
+                         "tab_stops":[{"position_mm":60,"align":"right"}]}},
+        "sections":[{"blocks":[{"type":"paragraph","style":"Row",
+            "runs":[{"type":"text","text":text}]}]}]
+    });
+    let spec = if v2 {
+        json!({"version":"2.0","document":document})
+    } else {
+        document
+    };
+    fs::write(dir.join("in.json"), spec.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_ahwp"))
+        .args(["compose", "in.json", "-o", "out.hwpx", "--report"])
+        .current_dir(&*dir)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(dir.join("out.hwpx").is_file());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    serde_json::from_value(report["warnings"].clone()).unwrap()
+}
+
+fn check_tab_warnings(v2: bool) {
+    assert!(compose_warnings(v2, "A 7").is_empty());
+    let warnings = compose_warnings(v2, "A\t7");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("font_substituted") || w.contains("font_missing")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn v1_reports_tab_measurement_font_issues() {
+    check_tab_warnings(false);
+}
+
+#[test]
+fn v2_reports_tab_measurement_font_issues() {
+    check_tab_warnings(true);
+}
