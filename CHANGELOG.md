@@ -37,7 +37,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   high. The container width is rounded down to a multiple of 4 HWPUNIT before the margins come off,
   text wraps at the reduced width, and a line narrower than 1440 falls back to 1440 from the left
   edge. Captions, text boxes, notes, and headers in landscape, multi-column or gutter sections keep
-  their previous caches.
+  their previous caches. An `.hwp` cell edit that leaves the table's height unchanged now more often
+  keeps the saved line records of the paragraphs after the table.
 - `.hwp` output no longer caches a table-cell paragraph that holds only an inline picture as a
   text line (#888). The line is now as tall as the picture, with an 85% baseline gap and the
   paragraph's own line spacing, as Hancom saves it, so layout no longer reads the picture as
