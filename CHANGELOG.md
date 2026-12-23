@@ -19,8 +19,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   complete group still works (#853).
 
 - `lint --venue` resolves figure and table references before collecting bibliography
-  entries. Captions and math-only paragraphs stay out of the count, and references
-  to level 5 and 6 headings use the heading text as in `paper build` (#873).
+  entries. Relative HTML images retain surrounding entries. Source lint excludes captions
+  and math-only paragraphs for math-enabled builds and retries literal text if math
+  import fails. References to level 5 and 6 headings use the heading text as in `paper build` (#873).
 
 - A multi-column `.hwpx` written as `.hwp` (`convert`, `paper build` with an `.hwpx` template and
   any other HWP5 write of an HWPX-read or authored document) keeps its column count, gap, kind,

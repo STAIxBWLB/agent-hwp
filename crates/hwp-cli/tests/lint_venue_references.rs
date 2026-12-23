@@ -186,3 +186,40 @@ fn deep_heading_references_match_built_author_year() {
         compare(&dir, "Studies for Cohort 2024");
     }
 }
+
+#[test]
+fn relative_html_image_keeps_entries_in_the_same_block() {
+    let dir = case(
+        "html-image",
+        "# References\n\n<p>Study A</p>\n<img src=\"local.png\">\n<p>Study B</p>\n",
+        json!({"reference_format":{"max_count":1}}),
+    );
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]))
+        .save(dir.join("local.png"))
+        .unwrap();
+    assert_reference_limit(&dir);
+}
+
+#[test]
+fn literal_display_block_does_not_abort_reference_lint() {
+    let dir = case(
+        "literal-math",
+        "$$\nx\n\ny\n$$ {#eq:one}\n\n# References\n\nStudy A\n\nStudy B\n",
+        json!({"reference_format":{"max_count":1}}),
+    );
+    assert_reference_limit(&dir);
+}
+
+#[track_caller]
+fn assert_reference_limit(dir: &Path) {
+    let out = lint(dir, &dir.join("profile.json"), false);
+    let result = report(out);
+    assert!(
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule_id"] == "paper/reference-format"),
+        "{result}"
+    );
+}

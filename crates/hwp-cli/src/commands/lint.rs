@@ -431,8 +431,7 @@ fn material_from_markdown(
     }
 
     if venue.reference_format.is_some() || references_required {
-        let reference_markdown = reference_body(body);
-        let reference_document = markdown_body_document(&reference_markdown, None, true)?;
+        let reference_document = markdown_body_document(body, base_dir, true)?;
         material.references = super::lint_built::reference_entries_from_document(
             &reference_document,
             |_| None,
@@ -508,15 +507,22 @@ fn markdown_body_document(
         base_dir,
         ..Default::default()
     };
-    if for_references {
-        // Only the paragraph's own text counts. Parse math into controls without
-        // validating the manuscript against any particular equation dialect.
-        return hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
-            body, &options, &markup,
-        )
-        .map(|(document, _, _, _)| document)
-        .map_err(anyhow::Error::msg);
+    // Prefer the math-enabled build for reference counts. A labelled display
+    // can fail to parse as math yet be valid in the default literal build.
+    // Use the same parser mode to mask Markdown images on each attempt.
+    if for_references
+        && body.contains('$')
+        && let Ok((document, _, _, _)) =
+            hwp_convert::from_markdown::from_paper_manuscript_blocks_report_with_math(
+                &reference_body(body, true),
+                &options,
+                &markup,
+            )
+    {
+        return Ok(document);
     }
+    let literal = for_references.then(|| reference_body(body, false));
+    let body = literal.as_deref().unwrap_or(body);
     let (document, _, _) =
         hwp_convert::from_markdown::from_paper_manuscript_blocks_report_without_math(
             body, &options, &markup,
@@ -642,10 +648,11 @@ fn yaml_keyword_text(value: Option<&serde_yaml::Value>) -> String {
 /// Keep labelled objects until the paper importer has resolved cross-references.
 /// Leave table captions to its native caption path. An empty image retains its
 /// trailing label without opening a file or emitting fallback alt text.
-fn reference_body(markdown: &str) -> String {
+fn reference_body(markdown: &str, math: bool) -> String {
     let mut output = String::with_capacity(markdown.len());
     let mut cursor = 0;
-    let options = reference_markdown_options() | Options::ENABLE_MATH;
+    let mut options = reference_markdown_options();
+    options.set(Options::ENABLE_MATH, math);
     for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
         if range.start >= cursor && matches!(event, Event::Start(Tag::Image { .. })) {
             output.push_str(&markdown[cursor..range.start]);
