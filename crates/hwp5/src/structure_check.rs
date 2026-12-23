@@ -15,8 +15,20 @@ use crate::record::{RecordNode, ScanMode, scan_stream, tag};
 /// unchecked, never as clean.
 pub const MAX_SCAN_STREAM_BYTES: u64 = 64 * 1024 * 1024;
 
-const CAPTION_FLAG_RECOVERY: &str =
-    "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요";
+/// Recovery advice for a captioned object that lacks a required flag (#842). The HWPX round trip
+/// rewrites both flags for a table or a picture. For any other object it can lose the object, the
+/// caption or both, depending on the placement, the object and the caption record. The text names
+/// what is at risk and does not predict which case applies.
+fn caption_flag_recovery(object: &str) -> &'static str {
+    match object {
+        "표" | "그림" => {
+            "수정된 ahwp로 다시 빌드하거나, ahwp convert로 .hwpx로 변환한 뒤 다시 .hwp로 변환하세요"
+        }
+        _ => {
+            "수정된 ahwp로 다시 빌드하세요. .hwpx로 변환한 뒤 다시 .hwp로 변환하면 오류는 없어지지만, 개체나 캡션이 사라지거나 캡션이 본문으로 옮겨질 수 있습니다"
+        }
+    }
+}
 
 /// Why a body section was not checked. An unchecked section is never reported as clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,8 +264,9 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
             .map(u32::from_le_bytes)
             .unwrap_or(0);
         if attr & CAPTION_OBJECT_BIT == 0 {
+            let recovery = caption_flag_recovery(object);
             out.push(format!(
-                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
+                "{location} {object}: 캡션 개체 공통 속성 bit 29(0x20000000)가 없습니다 (한글이 손상 파일로 판정). {recovery}"
             ));
         }
     }
@@ -267,8 +280,9 @@ pub fn caption_flag_errors(doc: &hwp_model::Document) -> Vec<String> {
         if let Some((index, last)) = paragraphs.iter().enumerate().next_back()
             && last.header.chars_flags & 0x80 == 0
         {
+            let recovery = caption_flag_recovery(object);
             out.push(format!(
-                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정). {CAPTION_FLAG_RECOVERY}"
+                "{location} {object} 캡션 문단 {index}: 마지막 문단 bit 31(nchars)이 없습니다 (한글이 손상 파일로 판정). {recovery}"
             ));
         }
     }
