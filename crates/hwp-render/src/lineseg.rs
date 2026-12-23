@@ -592,9 +592,21 @@ struct ColumnPage {
 
 impl ColumnPage {
     fn start_region(&mut self, count: u16) {
-        self.top = self.bottom;
+        self.top = crate::layout::region_origin(
+            (self.bottom > self.top).then_some(self.bottom),
+            self.bottom,
+        );
+        self.bottom = self.top;
         self.count = count;
         self.column = 0;
+    }
+
+    fn record_line(&mut self, line: &LineSeg) {
+        self.bottom = self.bottom.max(
+            self.top
+                .saturating_add(line.v_pos)
+                .saturating_add(line.line_height),
+        );
     }
 
     fn next_page(&mut self) {
@@ -740,15 +752,9 @@ fn synthesize_linesegs_inner(
         // With 49324 HU available and a 2268 HU gap, both columns store seg_width
         // 23528 and col_start 0. The one-column return restores 49324. The journal
         // resave starts its switch at 150 HU, the new paragraph's space-before.
-        let authored_columns = matches!(
-            snap.meta.source_format.as_str(),
-            "document-spec-v1" | "document-spec-v2"
-        ) && crate::layout::flowing_columns(
-            &snap.sections[si],
-            body_width as f32 / 100.0,
-            true,
-        );
-        let mut region = authored_columns.then(ColumnPage::default);
+        let mut region =
+            crate::layout::flowing_columns(&snap.sections[si], body_width as f32 / 100.0)
+                .then(ColumnPage::default);
         let mut column_width = None;
         let mut v_pos = 0i32;
         let native_mode = native.is_some() && !use_fragment_flow;
@@ -843,27 +849,13 @@ fn synthesize_linesegs_inner(
             if let Some(page) = &mut region
                 && let Some(def) = crate::layout::body_column_definition(src)
             {
-                // B22 (#787): the new origin below full-width text follows
-                // the last saved line bottom, independent of line spacing.
-                if page.count == 1 && def.count == 2 && pi > 0 && !explicit_break {
-                    let previous = &doc.sections[si].paragraphs[pi - 1];
-                    if previous.controls.is_empty()
-                        && let Some(last) = previous.line_segs.last()
-                    {
-                        page.bottom = page
-                            .top
-                            .saturating_add(last.v_pos)
-                            .saturating_add(last.line_height)
-                            .saturating_add(crate::layout::COLUMN_SWITCH_GAP);
-                    }
-                }
                 page.start_region(def.count);
                 let count = i32::from(def.count.max(1));
                 column_width =
                     Some(body_width.saturating_sub(def.gap.saturating_mul(count - 1)) / count);
                 v_pos = 0;
             }
-            if explicit_break || (authored_columns && src.header.break_type & 0x08 != 0) {
+            if explicit_break || (region.is_some() && src.header.break_type & 0x08 != 0) {
                 v_pos = 0;
             }
             if pi > 0 || !hosts_floating_body_object(&snap.sections[si].paragraphs[pi]) {
@@ -1025,8 +1017,12 @@ fn synthesize_linesegs_inner(
             } else {
                 body_cursor(anchor_v, line_cursor, table_total, sp_bottom)
             };
-            if let Some(page) = &mut region {
-                page.bottom = page.bottom.max(page.top.saturating_add(v_pos));
+            // B11 replaces the anchor line height after wrapping. Measure
+            // that final height, without paragraph or line spacing (#881 C).
+            if let Some(page) = &mut region
+                && let Some(line) = segs.last()
+            {
+                page.record_line(line);
             }
             doc.sections[si].paragraphs[pi].line_segs = segs;
             if keep_body_suffix {
@@ -1989,6 +1985,11 @@ fn compute_linesegs_from_items(
         let mut force_page = false;
         if let Some(height) = body_height {
             if let Some(page) = region.as_deref_mut() {
+                // Record each completed line before advancing columns or
+                // pages. The caller records the last line after B11 sizing.
+                if let Some(previous) = segs.last() {
+                    page.record_line(previous);
+                }
                 force_page = page.fit(v_pos, base, height);
             } else if *v_pos > 0 && v_pos.saturating_add(base) > height {
                 *v_pos = 0;

@@ -56,6 +56,10 @@ In the [newsletter](../../examples/document-spec-v1/newsletter.json), a 170 mm
 body with an 8 mm gap leaves 81 mm per column. The 78 mm collection table fits
 on the right. The 168 mm calendar fits after the switch back to one column.
 
+For predictable mid-page changes, use text and inline tables in their own paragraphs.
+When only some line records survive or the layout includes unsupported floating objects,
+the renderer keeps its existing fallback and may show the body in one column.
+
 ```sh
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwp --report

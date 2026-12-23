@@ -348,7 +348,6 @@ fn read_document_from_streams(
 struct ParsedDocument {
     warnings: Vec<String>,
     metadata: hwp_model::Metadata,
-    written_by_ahwp: bool,
     header: hwp_model::DocHeader,
     sections: Vec<hwp_model::Section>,
 }
@@ -414,14 +413,13 @@ fn parse_document_streams(
         sections.push(section);
     }
 
-    let (metadata, written_by_ahwp) = streams
+    let metadata = streams
         .get("/\u{5}HwpSummaryInformation")
-        .map(|raw| crate::summary::parse_summary_with_writer(raw))
+        .map(|raw| crate::summary::parse_summary(raw))
         .unwrap_or_default();
     Ok(ParsedDocument {
         warnings,
         metadata,
-        written_by_ahwp,
         header,
         sections,
     })
@@ -438,7 +436,6 @@ fn read_result_from_parsed(
         meta: DocMeta {
             source_format: "hwp5".to_string(),
             source_version: file_header.version.to_string(),
-            written_by_ahwp: parsed.written_by_ahwp,
         },
         metadata: parsed.metadata,
         header: parsed.header,
@@ -700,10 +697,10 @@ fn read_document_from_container(
 
     // Document metadata (summary information, best effort: diagnosis continues when it is missing
     // or damaged)
-    let (metadata, written_by_ahwp) = container
+    let metadata = container
         .read_stream_raw("/\u{5}HwpSummaryInformation")
         .ok()
-        .map(|raw| crate::summary::parse_summary_with_writer(&raw))
+        .map(|raw| crate::summary::parse_summary(&raw))
         .unwrap_or_default();
 
     // XMLTemplate and DocHistory storages: captured as raw bytes without interpreting the contents
@@ -726,7 +723,6 @@ fn read_document_from_container(
         meta: DocMeta {
             source_format: "hwp5".to_string(),
             source_version: container.file_header().version.to_string(),
-            written_by_ahwp,
         },
         metadata,
         header,

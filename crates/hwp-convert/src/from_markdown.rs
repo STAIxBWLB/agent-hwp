@@ -2440,7 +2440,6 @@ fn from_markdown_inner(
     (
         Document {
             meta: DocMeta {
-                written_by_ahwp: false,
                 source_format: "markdown".to_string(),
                 source_version: String::new(),
             },

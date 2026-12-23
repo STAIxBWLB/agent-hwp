@@ -1079,9 +1079,16 @@ fn switch_admits_a_table(section: &Section) -> bool {
     })
 }
 
-/// B22 (#787): measured distance from the last full-width saved line
-/// bottom to the top of the two-column region, in HWPUNIT.
-pub(crate) const COLUMN_SWITCH_GAP: i32 = 1136;
+/// B22 (#787), extended by the #881 Hangul re-saves A-K and newsletter.
+/// The gap is measured from the lowest line bottom, including table lines.
+const COLUMN_SWITCH_GAP: i32 = 1136;
+
+/// Origin in HWPUNIT for a measured transition. The previous line bottom
+/// excludes line spacing. Without a measured rule use the region extent,
+/// which includes the taller column even when the last column is shorter.
+pub(crate) fn region_origin(last_line_bottom: Option<i32>, extent: i32) -> i32 {
+    last_line_bottom.map_or(extent, |bottom| bottom.saturating_add(COLUMN_SWITCH_GAP))
+}
 
 /// The column definition a body paragraph carries, if any.
 pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::ColumnDef> {
@@ -1091,19 +1098,41 @@ pub(crate) fn body_column_definition(para: &Paragraph) -> Option<&hwp_model::Col
     })
 }
 
-/// Equal newspaper columns with explicit region boundaries (#881). Saved
-/// single-switch bodies retain the measured B22 admission and fallback rules.
-pub(crate) fn flowing_columns(section: &Section, body_width: f32, authored: bool) -> bool {
-    let Some(first) = section.paragraphs.first().and_then(body_column_definition) else {
+/// The #881 Hangul saves cover plain paragraphs and standalone inline
+/// tables with either a complete saved body or no body cache. A partly
+/// missing cache is not a new layout. B20/B22/B23 retain their own tests.
+pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
+    let Some(first) = section.paragraphs.first() else {
         return false;
     };
+    if body_column_definition(first).is_none() {
+        return false;
+    }
     let mut multi = false;
-    let mut switches = 0;
-    let mut explicit_break = false;
-    let mut cacheless = true;
     for (i, para) in section.paragraphs.iter().enumerate() {
-        explicit_break |= para.header.break_type & 8 != 0;
-        cacheless &= para.line_segs.is_empty() && !crate::lineseg::hosts_floating_body_object(para);
+        if para.line_segs.is_empty() != first.line_segs.is_empty() {
+            return false;
+        }
+        for control in &para.controls {
+            match control {
+                Control::SectionDef(_) => (),
+                Control::Generic(g)
+                    if g.column_def.is_some()
+                        || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
+                        || matches!(&g.ctrl_id, b"head" | b"foot" | b"pgnp" | b"nwno") =>
+                {
+                    ()
+                }
+                Control::Table(_)
+                    if mid_page_switch_object(control)
+                        && crate::lineseg::inline_table_line_height(para).is_some()
+                        && para.line_segs.len() <= 1 =>
+                {
+                    ()
+                }
+                _ => return false,
+            }
+        }
         if let Some(def) = body_column_definition(para) {
             if !(1..=4).contains(&def.count)
                 || def.direction != 0
@@ -1115,19 +1144,13 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32, authored: bool
             {
                 return false;
             }
-            if i > 0 {
-                switches += 1;
+            if i > 0 && para.header.break_type & 4 != 0 {
+                return false;
             }
             multi |= def.count > 1;
         }
     }
-    // Bit 1 is also present in native COLDEF paragraphs. For a single
-    // transition out of a foreign full-width prefix, only B22 can admit
-    // the switch. The #881 save establishes the separate return case.
     multi
-        && (authored
-            || switches > 1
-            || (first.count > 1 && (switches > 0 || explicit_break || cacheless)))
 }
 
 /// The one measured switch (#710, #713): one column at the section start, then one equal-width,
@@ -1846,13 +1869,14 @@ fn layout_document_pages(
         let mut col_band = 0usize;
         // A previously measured switch, including a B23 fallback on a
         // later pass, keeps its exact saved-line geometry (#787, #789).
-        let authored = doc.meta.written_by_ahwp
-            || matches!(
-                doc.meta.source_format.as_str(),
-                "document-spec-v1" | "document-spec-v2"
-            );
         let measured_switch = measured_two_column_switch(section);
-        let flowing = measured_switch.is_none() && flowing_columns(section, body_width, authored);
+        let flowing = measured_switch.is_none() && flowing_columns(section, body_width);
+        // Layout works in page points, native caches in body HWPUNIT.
+        // Share the offset calculation and convert only at this boundary.
+        let origin = |bottom: Option<f32>, extent: f32| {
+            let hu = |y: f32| ((y - body_top) * 100.).round() as i32;
+            body_top + region_origin(bottom.map(hu), hu(extent)) as f32 / 100.
+        };
         let column_switch = measured_switch
             .filter(|&(_, gap)| gap < body_width && !store.switch_off.contains(&section_index));
         store.switch_table_unfit = false;
@@ -1991,9 +2015,8 @@ fn layout_document_pages(
                 })
                 .count();
 
-            // In the saved #881 specimen paragraph 13 returns to one column
-            // with v_pos zero. Its origin is below BOTH columns, not just the
-            // final paragraph's column. Do not infer any extra gap.
+            // The #881 newsletter re-save places the next region below
+            // the lowest line of either column, excluding trailing spacing.
             if flowing
                 && para_index > 0
                 && let Some(def) = body_column_definition(para)
@@ -2001,7 +2024,7 @@ fn layout_document_pages(
                 if let Some(&(page_index, lowest)) = switch_extent.last()
                     && page_index == pages.len()
                 {
-                    content_bottom = content_bottom.max(lowest);
+                    last_line_bottom = Some(lowest);
                 }
                 finish_region(
                     &mut switch_extent,
@@ -2011,6 +2034,7 @@ fn layout_document_pages(
                     col_gap,
                     col_count,
                 );
+                content_bottom = origin(last_line_bottom, content_bottom);
                 active_def = Some(def);
                 col_band = 0;
                 col_count = usize::from(def.count);
@@ -2032,9 +2056,7 @@ fn layout_document_pages(
             // spacing. Measure the first group from that same origin. A
             // mid-page switch is admitted only after a saved line.
             let group_top = if switch_here.is_some() && paras_on_page > 0 {
-                last_line_bottom.map_or(content_bottom, |bottom| {
-                    bottom + COLUMN_SWITCH_GAP as f32 / 100.0
-                })
+                origin(last_line_bottom, content_bottom)
             } else {
                 content_bottom
             };
@@ -2320,6 +2342,9 @@ fn layout_document_pages(
                     // question belongs to #415.
                     let metrics = crate::lineseg::paragraph_metrics(doc, para);
                     let line_top = content_bottom + geom.spacing_top;
+                    if flowing {
+                        last_line_bottom = Some(line_top + metrics.height as f32 / 100.);
+                    }
                     if switched_columns {
                         // An empty paragraph is a line too: it lowers the switched divider (#780).
                         extend_switch_extent(
@@ -2586,6 +2611,9 @@ fn layout_document_pages(
                         }
                     }
                     let text_bottom = (last_y + last_dy + descent + extra).max(grid_bottom);
+                    if flowing {
+                        last_line_bottom = Some(text_bottom);
+                    }
                     content_bottom = text_bottom + geom.spacing_bottom;
                     equation_extra = extra;
                     if equation_wraps {
@@ -2704,6 +2732,10 @@ fn layout_document_pages(
                 if let Some(top) = line_top
                     && let Some(advance) = crate::lineseg::inline_table_line_advance(doc, para)
                 {
+                    if flowing && let Some(height) = crate::lineseg::inline_table_line_height(para)
+                    {
+                        last_line_bottom = Some(top + height as f32 / 100. + grid_growth);
+                    }
                     let line_end = top + advance as f32 / 100.0 + grid_growth;
                     content_bottom = content_bottom.max(line_end + geom.spacing_bottom);
                     // The anchor's one line is the table (B11): when the table moved whole, the
@@ -2762,7 +2794,11 @@ fn layout_document_pages(
                 }
                 equation_flow.after_cacheless = true;
                 if flowing && switched_columns {
-                    extend_switch_extent(&mut switch_extent, pages.len(), content_bottom);
+                    extend_switch_extent(
+                        &mut switch_extent,
+                        pages.len(),
+                        last_line_bottom.unwrap_or(content_bottom),
+                    );
                 }
                 rec.end_segment(&page);
                 has_flow_in_current_band = true;
@@ -3182,9 +3218,6 @@ fn layout_document_pages(
                 };
                 rec.items_inserted_for(owner, slice_insert, inserted);
                 layers.bg_inserted(slice_insert, inserted);
-            }
-            if flowing && switched_columns {
-                extend_switch_extent(&mut switch_extent, pages.len(), content_bottom);
             }
             rec.end_segment(&page);
         }

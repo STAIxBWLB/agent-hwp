@@ -136,11 +136,8 @@ fn read_document_impl(
         }
     }
 
-    let info = pkg.version_info()?;
-    let written_by_ahwp = info
-        .iter()
-        .any(|(key, value)| key == "application" && value == "hwp-cli");
-    let version = info
+    let version = pkg
+        .version_info()?
         .into_iter()
         .filter(|(k, _)| ["major", "minor", "micro", "buildNumber"].contains(&k.as_str()))
         .map(|(_, v)| v)
@@ -240,7 +237,6 @@ fn read_document_impl(
             meta: DocMeta {
                 source_format: "hwpx".to_string(),
                 source_version: version,
-                written_by_ahwp,
             },
             metadata,
             header: doc_header,

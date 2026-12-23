@@ -15,6 +15,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
 - Compose one to four equal text columns in HWP and HWPX (#881). Set the gap and
   optional divider, switch layouts within a page and return to full width for a table.
   Compose checks table, image and chart widths against the active column.
+  The renderer and HWP line cache start the next region below the lowest
+  line of text or inline table in the preceding columns, including after conversion.
 - Compose charts with stacked or percentage series, data labels, per-point colors, axis controls
   and adjustable bar gaps (#883). DocumentSpec 2.1 chart visuals can keep native HWPX data and
   explicitly request a rendered picture for HWP. Dry runs now report the HWP refusal for chart

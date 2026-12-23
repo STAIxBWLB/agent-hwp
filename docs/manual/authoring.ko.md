@@ -53,6 +53,10 @@ ahwp compose examples/document-spec-v1/comprehensive.yaml -o /tmp/report.hwpx --
 170 mm에서 단 간격 8 mm를 빼고 나누면 각 단이 81 mm다. 너비 78 mm인 수령 시간표는
 오른쪽 단에 들어간다. 너비 168 mm인 달력은 1단으로 돌아온 뒤에 배치한다.
 
+쪽 중간에서 단을 바꿀 때는 텍스트와 별도 문단에 놓인 인라인 표를 권장한다.
+줄 기록이 일부만 남았거나 지원하지 않는 떠 있는 개체가 있으면 렌더러가 기존 대체 배치를
+적용해 본문을 한 단으로 표시할 수 있다.
+
 ```sh
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwpx --report
 ahwp compose examples/document-spec-v1/newsletter.json -o /tmp/newsletter.hwp --report

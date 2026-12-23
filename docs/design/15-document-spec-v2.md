@@ -9,6 +9,16 @@
 `hwp_cli::document_spec_v2` is their closed Rust/serde implementation. The v2 `document` property
 contains a DocumentSpec v1 body.
 
+The renderer and HWP line cache use the same body geometry for equal, left-to-right
+newspaper columns. At a mid-page change, the new region starts 1136 HWPUNIT below the
+lowest line bottom across the preceding columns, including an inline table's line.
+Trailing spacing does not enter that measurement. Later pages start at the body top.
+The Hangul 12.30 saves and PDF exports for #881 cover text and standalone inline tables,
+explicit column breaks, overflow and a return to full width. The same rule applies with
+complete body line records or with all body lines laid out from scratch. Partial caches
+and other objects retain the existing measured layout rules and fallback. Neither the
+application stamp nor the source format establishes layout geometry.
+
 Version 2 intentionally freezes only visual operations that the writers and post-write verifier can
 prove:
 
