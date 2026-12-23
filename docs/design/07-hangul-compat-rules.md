@@ -465,7 +465,9 @@ A vertically merged cell that needs more height than the rows it covers makes th
 the difference, added to its last row; merged cells are taken by their end row. In 113 tables saved
 by Hangul where a merged cell needs more, 71 stored heights equal the rows plus that difference,
 none equals the rows without it, and 42 match neither (issue #912). The saved cell heights do not
-show which row grows; in a two-row probe Hangul 12.30.0 drew it in the last one.
+show which row grows; in a two-row probe Hangul 12.30.0 drew it in the last one. ahwp 2.8.0 already lacked this for long
+text in a merged cell: the next body paragraph started beside the cell. The body flow
+(`lineseg::table_height`) and the renderer (`measure_table_rows`) follow the same order.
 
 **T4 line fill and pagination (#643).**
 

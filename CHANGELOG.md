@@ -54,7 +54,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   their previous caches. An `.hwp` cell edit that leaves the table's height unchanged now more often
   keeps the saved line records of the paragraphs after the table. Text after a table also starts
   below a vertically merged cell that is taller than the rows it covers; it used to overlap the
-  cell.
+  cell, in 2.8.0 also for a merged cell with long text. When two merged cells overlap in rows, the
+  renderer no longer makes the table taller than they need.
 
 - A report path that names the input or the output no longer replaces that document (#900).
   `edit --report` and the MCP `hwp_edit` `report` argument wrote the JSON report over it, in refused

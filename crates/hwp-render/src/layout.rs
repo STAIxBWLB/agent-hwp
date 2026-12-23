@@ -7479,7 +7479,10 @@ fn measure_table_rows(
             spanned.push((r, span, needed));
         }
     }
-    // For row_span>1, add any deficit in the spanned rows' total height to the final row.
+    // For row_span>1, add any deficit in the spanned rows' total height to the final row. Take the
+    // cells by their end row, as `lineseg::table_height` does, so a row one of them grew counts for
+    // the next one that covers it (#912).
+    spanned.sort_by_key(|&(r, span, _)| (r + span).min(rows));
     for (r, span, needed) in spanned {
         let end = (r + span).min(rows);
         let cur: f32 = row_h[r..end].iter().sum();
