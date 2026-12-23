@@ -136,8 +136,9 @@ and `bio`, plus every heading role. The three front-matter roles `author_en`, `a
 and `affiliation_en` are not refused on their own: built lint reads them but does not
 distinguish them. When the profile's blind-review rule applies, one of these roles sharing
 its style with a role that does not identify the authors is refused instead, because every
-paragraph in that style would count as identifying; sharing among these identifying roles
-only is accepted. Sharing among roles built lint does not read (captions, table text, and
+paragraph in that style would count as identifying; sharing among `author_en`, `affiliation`
+and `affiliation_en` only is accepted (`author`, `acknowledgement`, `bio` and `bio_heading`
+are refused by the front-matter rule above). Sharing among roles built lint does not read (captions, table text, and
 similar) is accepted.
 
 ### Render and inspect the pages

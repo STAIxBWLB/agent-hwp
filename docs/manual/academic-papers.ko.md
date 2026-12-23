@@ -118,7 +118,7 @@ ahwp lint review.hwp --venue venue-profile.json --map paper-map.json --variant r
 같은 스타일을 공유할 때 공유하는 모든 역할을 검사하므로, 이 스타일 공유 때문에 검사가 빠지지 않습니다.
 front matter 필드 역할이나 제목 역할이 다른 역할과 같은 스타일을 공유하면 스타일만으로 둘을 구분할 수 없으므로,
 빌드 린트는 조용히 깨끗하다고 보고하지 않고 맵을 거부하며 역할마다 별도 스타일을 지정하도록 요청합니다.
-거부되는 필드 역할은 `title`, `title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`, `bio`와 모든 제목 역할입니다. front matter 역할 `author_en`, `affiliation`, `affiliation_en`은 그 자체로 거부되지 않습니다. 빌드 린트는 이 역할들을 읽지만 구분하지 않습니다. 프로필의 익명 심사 규칙이 적용되는 경우, 이 역할 중 하나가 저자를 식별하지 않는 역할과 스타일을 공유하면 해당 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 거부합니다. 식별 역할끼리만 스타일을 공유하는 경우는 허용됩니다.
+거부되는 필드 역할은 `title`, `title_en`, `abstract`, `abstract_en`, `keywords`, `keywords_en`, `author`, `acknowledgement`, `bio`와 모든 제목 역할입니다. front matter 역할 `author_en`, `affiliation`, `affiliation_en`은 그 자체로 거부되지 않습니다. 빌드 린트는 이 역할들을 읽지만 구분하지 않습니다. 프로필의 익명 심사 규칙이 적용되는 경우, 이 역할 중 하나가 저자를 식별하지 않는 역할과 스타일을 공유하면 해당 스타일의 모든 문단이 식별 문단으로 세어지므로 맵을 거부합니다. `author_en`, `affiliation`, `affiliation_en`끼리만 스타일을 공유하는 경우는 허용되며, `author`, `acknowledgement`, `bio`, `bio_heading`은 위 front matter 규칙에서 거부됩니다.
 빌드 린트가 읽지 않는 역할(캡션, 표 내용 등)이 스타일을 공유하는 경우는 허용됩니다.
 
 ### 페이지 렌더링 및 확인

@@ -318,8 +318,11 @@ fn reject_shared_distinguishing_roles(
 /// If one of them shares its style with a role outside
 /// `IDENTIFYING_ROLES`, every paragraph in that style would count as
 /// identifying, so the map is refused instead of reporting a finding
-/// for ordinary body text. Sharing among identifying roles only (for
-/// example `affiliation` with `affiliation_en`) stays accepted. This
+/// for ordinary body text. Sharing among `author_en`, `affiliation`
+/// and `affiliation_en` only (for example `affiliation` with
+/// `affiliation_en`) stays accepted: `author`, `acknowledgement`,
+/// `bio` and `bio_heading` are refused earlier by
+/// `reject_shared_distinguishing_roles`. This
 /// refusal runs only under the blind-review rule; without it, sharing
 /// these roles is accepted as before.
 fn reject_shared_identifying_roles(
