@@ -1113,25 +1113,21 @@ pub(crate) fn flowing_columns(section: &Section, body_width: f32) -> bool {
         if para.line_segs.is_empty() != first.line_segs.is_empty() {
             return false;
         }
-        for control in &para.controls {
-            match control {
-                Control::SectionDef(_) => (),
-                Control::Generic(g)
-                    if g.column_def.is_some()
-                        || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
-                        || matches!(&g.ctrl_id, b"head" | b"foot" | b"pgnp" | b"nwno") =>
-                {
-                    ()
-                }
-                Control::Table(_)
-                    if mid_page_switch_object(control)
-                        && crate::lineseg::inline_table_line_height(para).is_some()
-                        && para.line_segs.len() <= 1 =>
-                {
-                    ()
-                }
-                _ => return false,
+        if !para.controls.iter().all(|control| match control {
+            Control::SectionDef(_) => true,
+            Control::Generic(g) => {
+                g.column_def.is_some()
+                    || (i == 0 && g.ctrl_id == *b"cold" && g.data.is_empty())
+                    || matches!(&g.ctrl_id, b"head" | b"foot" | b"pgnp" | b"nwno")
             }
+            Control::Table(_) => {
+                mid_page_switch_object(control)
+                    && crate::lineseg::inline_table_line_height(para).is_some()
+                    && para.line_segs.len() <= 1
+            }
+            _ => false,
+        }) {
+            return false;
         }
         if let Some(def) = body_column_definition(para) {
             if !(1..=4).contains(&def.count)
