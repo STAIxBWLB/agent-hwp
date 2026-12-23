@@ -80,7 +80,11 @@ fn material_from_document(
     // Field and heading styles resolve to exactly one role: the refusal in
     // `material_from_built` bars any other role sharing them. Only the
     // body/body_first/reference lookup below may see several roles per style.
-    let role_of = |paragraph: &Paragraph| roles.get(&paragraph.style.0).and_then(|roles| roles.first().copied());
+    let role_of = |paragraph: &Paragraph| {
+        roles
+            .get(&paragraph.style.0)
+            .and_then(|roles| roles.first().copied())
+    };
     let mut material = PaperLintMaterial {
         built_document: true,
         ..PaperLintMaterial::default()
@@ -148,7 +152,10 @@ fn material_from_document(
                         .iter()
                         .find(|role| {
                             heading_level(**role).is_some()
-                                || matches!(**role, PaperRole::Reference | PaperRole::ReferenceHeading)
+                                || matches!(
+                                    **role,
+                                    PaperRole::Reference | PaperRole::ReferenceHeading
+                                )
                         })
                         .copied()
                 })
@@ -157,13 +164,11 @@ fn material_from_document(
         |_, role| role.and_then(heading_level),
         |paragraph, role| {
             role.is_some_and(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
-                || roles
-                    .get(&paragraph.style.0)
-                    .is_some_and(|roles| {
-                        roles
-                            .iter()
-                            .any(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
-                    })
+                || roles.get(&paragraph.style.0).is_some_and(|roles| {
+                    roles
+                        .iter()
+                        .any(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
+                })
         },
         |paragraph, role| {
             role == Some(PaperRole::Reference)
@@ -578,10 +583,7 @@ mod tests {
             .collect();
     }
 
-    fn role_map(
-        doc: &Document,
-        pairs: &[(PaperRole, usize, &str)],
-    ) -> hwp_cli::paper_map::PaperMap {
+    fn role_map(pairs: &[(PaperRole, usize, &str)]) -> hwp_cli::paper_map::PaperMap {
         let mut roles = BTreeMap::new();
         for &(role, id, name) in pairs {
             roles.insert(
@@ -629,18 +631,10 @@ mod tests {
         (doc, heading_id, body_id)
     }
 
-    fn refuse(
-        doc: &Document,
-        pairs: &[(PaperRole, usize, &str)],
-        expect: &[&str],
-    ) {
-        let map = role_map(doc, pairs);
-        let err = reject_shared_distinguishing_roles(
-            doc,
-            &map,
-            std::path::Path::new("map.json"),
-        )
-        .expect_err("a distinguishing role sharing a style must be refused");
+    fn refuse(doc: &Document, pairs: &[(PaperRole, usize, &str)], expect: &[&str]) {
+        let map = role_map(pairs);
+        let err = reject_shared_distinguishing_roles(doc, &map, std::path::Path::new("map.json"))
+            .expect_err("a distinguishing role sharing a style must be refused");
         let message = err.to_string();
         for needle in expect {
             assert!(
@@ -706,14 +700,11 @@ mod tests {
         let (doc, _heading_id, body_id) = doc_with_distinct_styles();
         // CaptionFigure and TableText are never read by the lint; sharing
         // their style with each other or with the body must not be refused.
-        let map = role_map(
-            &doc,
-            &[
-                (PaperRole::CaptionFigure, body_id, "본문"),
-                (PaperRole::TableText, body_id, "본문"),
-                (PaperRole::Body, body_id, "본문"),
-            ],
-        );
+        let map = role_map(&[
+            (PaperRole::CaptionFigure, body_id, "본문"),
+            (PaperRole::TableText, body_id, "본문"),
+            (PaperRole::Body, body_id, "본문"),
+        ]);
         reject_shared_distinguishing_roles(&doc, &map, std::path::Path::new("map.json"))
             .expect("sharing among roles the lint does not read must be accepted");
     }

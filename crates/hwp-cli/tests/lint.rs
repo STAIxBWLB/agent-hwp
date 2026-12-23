@@ -2593,7 +2593,10 @@ fn venue_built_lint_map_refuses_shared_distinguishing_role_styles() {
             .arg(&built)
             .output()
             .unwrap();
-        assert!(!out.status.success(), "{name}: shared style must be refused");
+        assert!(
+            !out.status.success(),
+            "{name}: shared style must be refused"
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr.contains(role) && stderr.contains(other),
