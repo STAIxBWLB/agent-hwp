@@ -15229,3 +15229,95 @@ mod page_layers_tests {
         assert_eq!(layers.bg_fills, vec![2, 3, 4, 5, 8, 9]);
     }
 }
+
+#[cfg(test)]
+mod merged_cell_growth_tests {
+    use super::*;
+    use hwp_model::{BorderFillId, Cell, HwpUnit, LineSeg, Paragraph};
+
+    const ROW: i32 = 1000 + 141 + 141;
+
+    /// `cells` as (first row, row span, last line `v_pos`), each cell in its own column. Rows are
+    /// stored one line tall, as a cacheless source gives them.
+    fn table(rows: u16, cells: &[(u16, u16, i32)]) -> Table {
+        let cells: Vec<_> = cells
+            .iter()
+            .enumerate()
+            .map(|(col, &(row, row_span, v_pos))| Cell {
+                list_attr: 0,
+                col: col as u16,
+                row,
+                col_span: 1,
+                row_span,
+                width: HwpUnit(5000),
+                height: HwpUnit(ROW * i32::from(row_span)),
+                margins: [141; 4],
+                border_fill: BorderFillId::default(),
+                header_tail: Vec::new(),
+                paragraphs: vec![Paragraph {
+                    line_segs: vec![LineSeg {
+                        text_start: 0,
+                        v_pos,
+                        line_height: 1000,
+                        text_height: 1000,
+                        baseline_gap: 850,
+                        line_spacing: 600,
+                        col_start: 0,
+                        seg_width: 4700,
+                        flags: 0,
+                    }],
+                    ..Default::default()
+                }],
+            })
+            .collect();
+        Table {
+            instance_id: None,
+            common_data: Vec::new(),
+            placement: None,
+            attr: 0,
+            rows,
+            cols: cells.len() as u16,
+            cell_spacing: 0,
+            inner_margins: [141; 4],
+            row_cell_counts: vec![1; usize::from(rows)],
+            border_fill: BorderFillId::default(),
+            table_tail: Vec::new(),
+            cells,
+            caption: None,
+            extras: Vec::new(),
+        }
+    }
+
+    /// #912: the body flow saved to `.hwp` and the renderer give a table with merged cells the
+    /// same height, whatever order the cells come in.
+    #[test]
+    fn rows_grown_by_merged_cells_match_the_synthesized_table_height() {
+        let doc = hwp_convert::from_markdown("Body\n");
+        let page = PageList {
+            width_pt: 595.0,
+            height_pt: 842.0,
+            items: Vec::new(),
+        };
+        let singles = [(0, 1, 0), (1, 1, 0), (2, 1, 0)];
+        let need = 8000 + ROW;
+        for (merged, expected) in [
+            (vec![(0, 2, 8000)], need + ROW),
+            (vec![(0, 2, 8000), (1, 2, 8000)], need + ROW),
+            (vec![(0, 3, 8000), (0, 2, 8000)], need + ROW),
+            (vec![(0, 3, 1000)], 3 * ROW),
+        ] {
+            let mut cells = merged.clone();
+            cells.extend(singles);
+            let table = table(3, &cells);
+            let mut store = FontStore::new();
+            let rendered = measured_table_height(&doc, &mut store, &page, &table, 400.0, None, &[]);
+            // 566 is the space the body flow adds below a table.
+            let synthesized = crate::lineseg::table_height(&table) - 566;
+            assert_eq!(synthesized, expected, "{merged:?}");
+            assert!(
+                (rendered * 100.0 - expected as f32).abs() < 1.0,
+                "{merged:?}: rendered {rendered} pt, synthesized {synthesized}"
+            );
+        }
+    }
+}

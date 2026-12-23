@@ -246,11 +246,19 @@ fn text_after_a_table_clears_its_taller_cells() {
     );
 }
 
-/// The same for a vertically merged cell that is taller than the rows it covers.
-#[test]
-fn text_after_a_table_clears_a_tall_merged_cell() {
-    let mut doc = hwp_convert::from_markdown("Anchor\n\n| A | B |\n| --- | --- |\n| C | D |\n");
-    let tall = shape(&mut doc, [0, 0, 1200, 0]);
+/// A cell of [`body_after`]: first row, column, row span and content.
+type GridCell = (u16, u16, u16, Vec<Paragraph>);
+
+/// Converts a cacheless table of `rows` rows followed by a paragraph. Returns how far below the
+/// table's anchor line that paragraph starts, and the saved document.
+fn body_after(
+    name: &str,
+    rows: u16,
+    cells: impl FnOnce(&mut Document) -> Vec<GridCell>,
+) -> (i32, Document) {
+    let mut doc = hwp_convert::from_markdown("Anchor\n\n| H |\n| --- |\n");
+    doc.header.char_shapes[0].base_size = 1000;
+    let cells = cells(&mut doc);
     let host = doc.sections[0]
         .paragraphs
         .iter()
@@ -258,31 +266,137 @@ fn text_after_a_table_clears_a_tall_merged_cell() {
         .unwrap();
     for control in &mut doc.sections[0].paragraphs[host].controls {
         if let Control::Table(table) = control {
-            table.cells.retain(|cell| (cell.row, cell.col) != (1, 0));
-            table.row_cell_counts = vec![2, 1];
-            let merged = &mut table.cells[0];
-            merged.row_span = 2;
-            merged.paragraphs = vec![letter(tall); 12];
+            table.rows = rows;
+            table.cols = cells.iter().map(|cell| cell.1).max().unwrap() + 1;
+            table.inner_margins = [510, 510, 141, 141];
+            table.row_cell_counts = (0..rows)
+                .map(|row| cells.iter().filter(|cell| cell.0 == row).count() as u16)
+                .collect();
+            let model = table.cells[0].clone();
+            table.cells = cells
+                .iter()
+                .map(|(row, col, row_span, paragraphs)| {
+                    let mut cell = model.clone();
+                    (cell.row, cell.col, cell.row_span) = (*row, *col, *row_span);
+                    cell.width = HwpUnit(9000);
+                    cell.margins = [510, 510, 141, 141];
+                    cell.paragraphs = paragraphs.clone();
+                    cell
+                })
+                .collect();
         }
     }
     doc.sections[0].paragraphs.truncate(host + 1);
     doc.sections[0].paragraphs.push(letter(ParaShapeId(0)));
-    let source = TempPath::new("nested-cache", "merged.hwpx");
-    let target = TempPath::new("nested-cache", "merged.hwp");
+    let source = TempPath::new("nested-cache", &format!("{name}.hwpx"));
+    let target = TempPath::new("nested-cache", &format!("{name}.hwp"));
     hwpx::write_document(&doc, &source).unwrap();
     run("convert", &source, &target);
     let saved = hwp5::read_document(&target).unwrap().document;
-    let merged = &tables(&saved)[0].cells[0];
-    assert_eq!(merged.row_span, 2);
-    let last = merged.paragraphs.last().unwrap().line_segs.last().unwrap();
-    let content = last.v_pos + last.line_height;
     let body = &saved.sections[0].paragraphs;
-    let anchor = body[host].line_segs[0].v_pos;
-    let next = body[host + 1].line_segs[0].v_pos;
+    let offset = body[host + 1].line_segs[0].v_pos - body[host].line_segs[0].v_pos;
+    (offset, saved)
+}
+
+/// The height the cell at `index` needs: the bottom of its last line and both cell margins.
+fn needed(doc: &Document, index: usize) -> i32 {
+    let cell = &tables(doc)[0].cells[index];
+    let last = cell.paragraphs.last().unwrap().line_segs.last().unwrap();
+    last.v_pos + last.line_height + 141 + 141
+}
+
+/// One 10 pt line and both cell margins.
+const ONE_LINE_ROW: i32 = 1000 + 141 + 141;
+
+/// `lines` lines in one paragraph, split by forced breaks so no font decides the count.
+fn broken_lines(shape: ParaShapeId, lines: usize) -> Paragraph {
+    let mut paragraph = letter(shape);
+    for _ in 1..lines {
+        paragraph
+            .chars
+            .push(HwpChar::CharCtrl(hwp_model::ctrl_char::LINE_BREAK));
+        paragraph.chars.push(HwpChar::Text('X'));
+    }
+    paragraph
+}
+
+#[test]
+fn text_after_a_table_clears_a_merged_cell_with_space_before() {
+    let (offset, saved) = body_after("merged-space", 2, |doc| {
+        let plain = shape(doc, [0, 0, 0, 0]);
+        let spaced = shape(doc, [0, 0, 1200, 0]);
+        vec![
+            (0, 0, 2, vec![letter(spaced); 4]),
+            (0, 1, 1, vec![letter(plain)]),
+            (1, 1, 1, vec![letter(plain)]),
+        ]
+    });
+    let need = needed(&saved, 0);
+    assert_eq!(need, 4 * 1200 + 3 * 1600 + ONE_LINE_ROW);
     assert!(
-        next >= anchor + content,
-        "the next paragraph starts at {next}, beside the merged cell ({anchor} + {content})"
+        offset >= need,
+        "the next paragraph starts {offset} below the anchor, the merged cell needs {need}"
     );
+}
+
+#[test]
+fn text_after_a_table_clears_a_merged_cell_with_several_lines() {
+    let (offset, saved) = body_after("merged-lines", 2, |doc| {
+        let plain = shape(doc, [0, 0, 0, 0]);
+        vec![
+            (0, 0, 2, vec![broken_lines(plain, 8)]),
+            (0, 1, 1, vec![letter(plain)]),
+            (1, 1, 1, vec![letter(plain)]),
+        ]
+    });
+    let need = needed(&saved, 0);
+    assert_eq!(need, 7 * 1600 + ONE_LINE_ROW);
+    assert!(
+        offset >= need,
+        "the next paragraph starts {offset} below the anchor, the merged cell needs {need}"
+    );
+}
+
+/// The first merged cell grows row 1, the second one covers rows 1 and 2. Row 0 lies outside the
+/// second cell, so the table is one row taller than either cell.
+#[test]
+fn text_after_a_table_clears_two_overlapping_merged_cells() {
+    let (offset, saved) = body_after("merged-overlap", 3, |doc| {
+        let plain = shape(doc, [0, 0, 0, 0]);
+        vec![
+            (0, 0, 2, vec![broken_lines(plain, 8)]),
+            (0, 1, 1, vec![letter(plain)]),
+            (0, 2, 1, vec![letter(plain)]),
+            (1, 1, 2, vec![broken_lines(plain, 8)]),
+            (1, 2, 1, vec![letter(plain)]),
+            (2, 0, 1, vec![letter(plain)]),
+            (2, 2, 1, vec![letter(plain)]),
+        ]
+    });
+    let need = needed(&saved, 0);
+    assert_eq!(need, needed(&saved, 3));
+    let grid = need + ONE_LINE_ROW;
+    assert!(
+        offset >= grid,
+        "the next paragraph starts {offset} below the anchor, the rows need {grid}"
+    );
+}
+
+#[test]
+fn a_merged_cell_that_fits_its_rows_does_not_move_the_text_after_the_table() {
+    let offset = |name: &str, lines: usize| {
+        let (offset, saved) = body_after(name, 2, |doc| {
+            let plain = shape(doc, [0, 0, 0, 0]);
+            vec![
+                (0, 0, 2, vec![broken_lines(plain, lines)]),
+                (0, 1, 1, vec![broken_lines(plain, 2)]),
+                (1, 1, 1, vec![broken_lines(plain, 2)]),
+            ]
+        });
+        assert!(needed(&saved, 0) <= 2 * (1600 + ONE_LINE_ROW));
+        offset
+    };
+    assert_eq!(offset("merged-fits", 3), offset("merged-one", 1));
 }
 
 /// The paragraph lists of the composed document a hostile space-before is tried in.

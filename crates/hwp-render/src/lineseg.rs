@@ -1393,7 +1393,7 @@ pub(crate) fn inline_picture_line_height(para: &Paragraph) -> Option<i32> {
 /// A merged cell that needs more than the rows it covers adds the difference to its last row,
 /// taking merged cells by their end row (#912: 71 tables saved by Hangul grow by exactly that
 /// difference, and none leaves it out).
-fn table_height(table: &Table) -> i32 {
+pub(crate) fn table_height(table: &Table) -> i32 {
     // Maximum cell height per row (rowH), indexed by Cell.row.
     let mut row_heights = vec![0i32; usize::from(table.rows)];
     // (end row, first row, needed height) of every merged cell.
