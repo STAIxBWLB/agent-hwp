@@ -930,6 +930,34 @@ mod tests {
     }
 
     #[test]
+    fn point_deletion_and_value_visibility_after_hangul_save() {
+        for (flags, expected) in [
+            (r#"<c:delete val="0"/><c:showVal val="0"/>"#, Some(false)),
+            (r#"<c:delete val="0"/><c:showVal val="1"/>"#, Some(true)),
+            (r#"<c:delete val="1"/>"#, Some(false)),
+            (r#"<c:delete val="1"/><c:showVal val="1"/>"#, Some(false)),
+            (r#"<c:delete val="0"/>"#, None),
+        ] {
+            let labels = format!(
+                r#"<c:dLbls><c:dLbl><c:idx val="0"/>{flags}</c:dLbl><c:showVal val="1"/></c:dLbls>"#
+            );
+            let data = measured_bar(&labels, "");
+            assert_eq!(
+                data.series[0].point_labels.get(&0).copied(),
+                expected,
+                "{flags}"
+            );
+            let saved = parse(&write(&data)).unwrap();
+            assert!(saved.series[0].data_labels.as_ref().unwrap().show);
+            assert_eq!(
+                saved.series[0].point_labels.get(&0).copied(),
+                expected,
+                "{flags}"
+            );
+        }
+    }
+
+    #[test]
     fn measured_series_label_visibility_is_independent_of_chart_style() {
         let chart = r#"<c:dLbls><c:numFmt formatCode="0.00"/><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>"#;
         for (content, show, position, format) in [
