@@ -45,6 +45,10 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   table that exists only inside a verbatim `hwpx_raw_xml` capture in hand-written JSON IR is not
   counted by it (#901).
 
+- Composed HWPX tabs use the alignment and leader of the stop the text reaches,
+  even when a long run skips an earlier stop (#908). Compose reports missing or
+  substituted fonts and layout limits encountered while measuring these tabs.
+
 - `edit --verify` now accepts HWP output when a table with one unset dimension
   reads back at the cell grid's width and height. The writer is unchanged (#916).
 
