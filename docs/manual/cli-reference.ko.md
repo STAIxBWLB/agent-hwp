@@ -348,7 +348,7 @@ ahwp compare before.hwp after.hwp
 
 | 인자/플래그 | 값 | 기본값 | 설명 |
 |---|---|---|---|
-| `<input>` |  |  | 입력 HWP/HWPX 파일 |
+| `<input>` |  |  | 입력 HWP/HWPX 파일. JSON IR(.json) 입력은 JSON과 Markdown 출력만 지원합니다. HWP/HWPX로 저장하려면 먼저 `ahwp new --from`으로 문서를 만든 뒤 편집하세요. |
 | `-o, --output` | `<output>` |  | 출력 파일 경로 |
 | `--ops` | `<file>` |  | 편집 연산 JSON 파일(edit-ops-v1 배열)로 일괄 적용 ("-"는 표준 입력; 개별 편집 플래그와 함께 쓸 수 없음) |
 | `--replace` | `<replace>` |  | 텍스트 치환 "찾기=>바꾸기" (반복 가능, 모든 일치 치환) |

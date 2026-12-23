@@ -57,13 +57,18 @@ pub(crate) fn material_from_built(
             "--map의 역할 스타일이 문서와 일치하지 않습니다 (역할: {role_names}). paper build에 사용한 맵을 지정하거나 이 문서로 ahwp paper inspect -o를 다시 실행하세요"
         );
     }
+    reject_shared_distinguishing_roles(&doc, &map, map_path)?;
+    let blind_review_applies = venue.blind_review.as_ref().is_some_and(|rule| {
+        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
+    });
+    if blind_review_applies {
+        reject_shared_identifying_roles(&doc, &map, map_path)?;
+    }
     let mut material = material_from_document(&doc, &map, venue.caption_language.as_deref());
     if venue.page_limit.is_some() {
         material.page_count = Some(hwp_render::count_pages(&doc, &Default::default()));
     }
-    if venue.blind_review.as_ref().is_some_and(|rule| {
-        variant == VenueVariant::Review && rule.required_on.contains(&VenueVariant::Review)
-    }) {
+    if blind_review_applies {
         material.blind_review_issue =
             crate::commands::paper_anonymize::lint_blind_review_built(path, &map)?;
     }
@@ -76,7 +81,14 @@ fn material_from_document(
     caption_language: Option<&str>,
 ) -> PaperLintMaterial {
     let roles = resolved_roles(doc, map);
-    let role_of = |paragraph: &Paragraph| roles.get(&paragraph.style.0).copied();
+    // Field and heading styles resolve to exactly one role: the refusal in
+    // `material_from_built` bars any other role sharing them. Only the
+    // body/body_first/reference lookup below may see several roles per style.
+    let role_of = |paragraph: &Paragraph| {
+        roles
+            .get(&paragraph.style.0)
+            .and_then(|roles| roles.first().copied())
+    };
     let mut material = PaperLintMaterial {
         built_document: true,
         ..PaperLintMaterial::default()
@@ -85,8 +97,10 @@ fn material_from_document(
 
     for paragraph in doc.sections.iter().flat_map(|section| &section.paragraphs) {
         let text = paragraph.own_text();
-        let role = role_of(paragraph);
-        let Some(role) = role else {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let Some(role) = role_of(paragraph) else {
             continue;
         };
         if heading_level(role).is_some()
@@ -98,9 +112,6 @@ fn material_from_document(
                     | PaperRole::AbstractHeading
             )
         {
-            continue;
-        }
-        if text.trim().is_empty() {
             continue;
         }
         if let Some(field) = field_name(role) {
@@ -137,10 +148,38 @@ fn material_from_document(
     }
     material.references = reference_entries_from_document(
         doc,
-        role_of,
+        |paragraph| {
+            roles
+                .get(&paragraph.style.0)
+                .and_then(|roles| {
+                    roles
+                        .iter()
+                        .find(|role| {
+                            heading_level(**role).is_some()
+                                || matches!(
+                                    **role,
+                                    PaperRole::Reference | PaperRole::ReferenceHeading
+                                )
+                        })
+                        .copied()
+                })
+                .or_else(|| role_of(paragraph))
+        },
         |_, role| role.and_then(heading_level),
-        |_, role| matches!(role, Some(PaperRole::Body | PaperRole::BodyFirst)),
-        |_, role| role == Some(PaperRole::Reference),
+        |paragraph, role| {
+            role.is_some_and(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
+                || roles.get(&paragraph.style.0).is_some_and(|roles| {
+                    roles
+                        .iter()
+                        .any(|role| matches!(role, PaperRole::Body | PaperRole::BodyFirst))
+                })
+        },
+        |paragraph, role| {
+            role == Some(PaperRole::Reference)
+                || roles
+                    .get(&paragraph.style.0)
+                    .is_some_and(|roles| roles.contains(&PaperRole::Reference))
+        },
     );
     if !material.references.is_empty() {
         material
@@ -225,12 +264,114 @@ pub(super) fn reference_entries_from_document(
     entries
 }
 
+/// A role whose paragraph is identified only by its style: a front-matter
+/// field or a heading. Sharing its style with any other role makes the two
+/// indistinguishable to a style-only read, so `lint --venue --map` refuses
+/// the map instead of checking one role and silently dropping the other.
+/// Body/body_first/reference sharing stays supported, as does sharing among
+/// roles this lint never reads. The three roles built lint reads without
+/// distinguishing them (`author_en`, `affiliation`, `affiliation_en`) join
+/// this refusal only when the blind-review rule applies; see
+/// `reject_shared_identifying_roles`.
+fn is_distinguishing(role: PaperRole) -> bool {
+    field_name(role).is_some()
+        || heading_level(role).is_some()
+        || matches!(
+            role,
+            PaperRole::ReferenceHeading
+                | PaperRole::AppendixHeading
+                | PaperRole::BioHeading
+                | PaperRole::AbstractHeading
+        )
+}
+
+fn reject_shared_distinguishing_roles(
+    doc: &Document,
+    map: &PaperMap,
+    map_path: &Path,
+) -> anyhow::Result<()> {
+    let mut seen: BTreeMap<u16, PaperRole> = BTreeMap::new();
+    for (role, proposal) in &map.roles {
+        let Some(id) = resolved_role_style_id(doc, proposal) else {
+            continue;
+        };
+        if let Some(previous) = seen.get(&id) {
+            if is_distinguishing(*previous) || is_distinguishing(*role) {
+                let previous = serde_json::to_value(*previous)?;
+                let role = serde_json::to_value(role)?;
+                anyhow::bail!(
+                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요",
+                    previous.as_str().unwrap_or_default(),
+                    role.as_str().unwrap_or_default(),
+                    map_path.display()
+                );
+            }
+            continue;
+        }
+        seen.insert(id, *role);
+    }
+    Ok(())
+}
+
+/// When the blind-review rule applies, `author_en`, `affiliation` and
+/// `affiliation_en` are identifying roles read by the blind-review scan.
+/// If one of them shares its style with a role outside
+/// `IDENTIFYING_ROLES`, every paragraph in that style would count as
+/// identifying, so the map is refused instead of reporting a finding
+/// for ordinary body text. Sharing among `author_en`, `affiliation`
+/// and `affiliation_en` only (for example `affiliation` with
+/// `affiliation_en`) stays accepted: `author`, `acknowledgement`,
+/// `bio` and `bio_heading` are refused earlier by
+/// `reject_shared_distinguishing_roles`. This
+/// refusal runs only under the blind-review rule; without it, sharing
+/// these roles is accepted as before.
+fn reject_shared_identifying_roles(
+    doc: &Document,
+    map: &PaperMap,
+    map_path: &Path,
+) -> anyhow::Result<()> {
+    use crate::commands::paper_anonymize::IDENTIFYING_ROLES;
+    let mut by_style: BTreeMap<u16, Vec<PaperRole>> = BTreeMap::new();
+    for (role, proposal) in &map.roles {
+        if let Some(id) = resolved_role_style_id(doc, proposal) {
+            by_style.entry(id).or_default().push(*role);
+        }
+    }
+    for roles in by_style.values() {
+        for role in roles {
+            if !IDENTIFYING_ROLES.contains(role)
+                && roles.iter().any(|other| IDENTIFYING_ROLES.contains(other))
+            {
+                let identifying = roles
+                    .iter()
+                    .find(|other| IDENTIFYING_ROLES.contains(other))
+                    .copied()
+                    .expect("guarded above");
+                let role = serde_json::to_value(role)?;
+                let identifying = serde_json::to_value(identifying)?;
+                anyhow::bail!(
+                    "{} 역할과 {} 역할이 같은 스타일을 사용합니다: {}. 맵을 열어 각 역할에 다른 문단 스타일을 지정한 뒤 `paper build`로 다시 빌드하고, 새 출력으로 린트를 다시 실행하세요",
+                    role.as_str().unwrap_or_default(),
+                    identifying.as_str().unwrap_or_default(),
+                    map_path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Map roles whose style is present in this document under the same name.
-fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, PaperRole> {
-    map.roles
-        .iter()
-        .filter_map(|(role, proposal)| resolved_role_style_id(doc, proposal).map(|id| (id, *role)))
-        .collect()
+/// Body/body_first/reference may share one style (the refusal only bars
+/// distinguishing roles), so keep every role for a style id.
+fn resolved_roles(doc: &Document, map: &PaperMap) -> BTreeMap<u16, Vec<PaperRole>> {
+    let mut roles: BTreeMap<u16, Vec<PaperRole>> = BTreeMap::new();
+    for (role, proposal) in &map.roles {
+        if let Some(id) = resolved_role_style_id(doc, proposal) {
+            roles.entry(id).or_default().push(*role);
+        }
+    }
+    roles
 }
 
 fn unresolved_roles(doc: &Document, map: &PaperMap) -> Vec<PaperRole> {
@@ -495,6 +636,167 @@ mod tests {
             .map(HwpChar::Text)
             .chain(std::iter::once(HwpChar::CharCtrl(13)))
             .collect();
+    }
+
+    fn role_map(pairs: &[(PaperRole, usize, &str)]) -> hwp_cli::paper_map::PaperMap {
+        let mut roles = BTreeMap::new();
+        for &(role, id, name) in pairs {
+            roles.insert(
+                role,
+                hwp_cli::paper_map::RoleProposal {
+                    style: hwp_cli::paper_map::PaperStyle {
+                        id,
+                        name: name.to_owned(),
+                        english_name: name.to_owned(),
+                        kind: hwp_cli::paper_map::StyleKind::Paragraph,
+                        body_paragraphs: 1,
+                    },
+                    confidence: hwp_cli::paper_map::Confidence::High,
+                    evidence: hwp_cli::paper_map::NameEvidence::Reviewed,
+                },
+            );
+        }
+        hwp_cli::paper_map::PaperMap {
+            contract: hwp_cli::paper_map::PaperMapContract::V1,
+            template_sha256: String::new(),
+            roles,
+            missing: Vec::new(),
+            unmapped: Vec::new(),
+            sections: Vec::new(),
+            sample_body: None,
+            header_footer_slots: Vec::new(),
+            summary: hwp_model::Metadata::default(),
+            caption_label: BTreeMap::new(),
+            caption_placement: BTreeMap::new(),
+            caption_en_layout: hwp_cli::paper_map::CaptionEnglishLayout::default(),
+            number_by_section: false,
+            native_caption_numbers: false,
+        }
+    }
+
+    /// A document with a distinct style per role, each named by its role. The
+    /// first paragraph carries the heading style, the second the body style,
+    /// so a test can move one role onto another's style by editing the map.
+    fn doc_with_distinct_styles() -> (Document, usize, usize) {
+        let mut doc = hwp_convert::from_markdown("References\n\nShared source (Kim, 2025).\n");
+        let body_id = usize::from(doc.sections[0].paragraphs[1].style.0);
+        let heading_id = 1;
+        doc.header.styles[body_id].name = "본문".to_owned();
+        doc.sections[0].paragraphs[0].style = hwp_model::StyleId(heading_id as u16);
+        (doc, heading_id, body_id)
+    }
+
+    fn refuse(doc: &Document, pairs: &[(PaperRole, usize, &str)], expect: &[&str]) {
+        let map = role_map(pairs);
+        let err = reject_shared_distinguishing_roles(doc, &map, std::path::Path::new("map.json"))
+            .expect_err("a distinguishing role sharing a style must be refused");
+        let message = err.to_string();
+        for needle in expect {
+            assert!(
+                message.contains(needle),
+                "refusal must name {needle:?}: {message}"
+            );
+        }
+        assert!(
+            message.contains("map.json"),
+            "refusal must name the map path: {message}"
+        );
+    }
+
+    #[test]
+    fn front_matter_role_sharing_a_style_is_refused() {
+        let (doc, heading_id, body_id) = doc_with_distinct_styles();
+        // Abstract on the body style, with a separate heading style.
+        refuse(
+            &doc,
+            &[
+                (PaperRole::Abstract, body_id, "본문"),
+                (PaperRole::Body, body_id, "본문"),
+                (
+                    PaperRole::ReferenceHeading,
+                    heading_id,
+                    &doc.header.styles[heading_id].name.clone(),
+                ),
+            ],
+            &["abstract", "body"],
+        );
+    }
+
+    #[test]
+    fn heading_role_sharing_a_style_is_refused() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // Heading1 on the body style: the heading and body paragraphs become
+        // indistinguishable to a style-only read.
+        refuse(
+            &doc,
+            &[
+                (PaperRole::Heading1, body_id, "본문"),
+                (PaperRole::Body, body_id, "본문"),
+            ],
+            &["heading1", "body"],
+        );
+    }
+
+    #[test]
+    fn reference_heading_sharing_the_body_style_is_refused() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        refuse(
+            &doc,
+            &[
+                (PaperRole::ReferenceHeading, body_id, "본문"),
+                (PaperRole::Body, body_id, "본문"),
+            ],
+            &["reference_heading", "body"],
+        );
+    }
+
+    #[test]
+    fn sharing_among_unread_roles_is_accepted() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // CaptionFigure and TableText are never read by the lint; sharing
+        // their style with each other or with the body must not be refused.
+        let map = role_map(&[
+            (PaperRole::CaptionFigure, body_id, "본문"),
+            (PaperRole::TableText, body_id, "본문"),
+            (PaperRole::Body, body_id, "본문"),
+        ]);
+        reject_shared_distinguishing_roles(&doc, &map, std::path::Path::new("map.json"))
+            .expect("sharing among roles the lint does not read must be accepted");
+    }
+
+    #[test]
+    fn identifying_role_sharing_with_non_identifying_role_is_refused() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // Affiliation on the body style: under the blind-review rule every
+        // body paragraph would count as identifying.
+        let map = role_map(&[
+            (PaperRole::Affiliation, body_id, "본문"),
+            (PaperRole::Body, body_id, "본문"),
+        ]);
+        let err = reject_shared_identifying_roles(&doc, &map, std::path::Path::new("map.json"))
+            .expect_err("affiliation sharing the body style must be refused");
+        let message = err.to_string();
+        assert!(
+            message.contains("affiliation") && message.contains("body"),
+            "refusal must name both roles: {message}"
+        );
+        assert!(
+            message.contains("map.json"),
+            "refusal must name the map path: {message}"
+        );
+    }
+
+    #[test]
+    fn identifying_roles_sharing_among_themselves_are_accepted() {
+        let (doc, _heading_id, body_id) = doc_with_distinct_styles();
+        // Affiliation and affiliation_en are both identifying; sharing
+        // between them does not implicate any non-identifying paragraph.
+        let map = role_map(&[
+            (PaperRole::Affiliation, body_id, "본문"),
+            (PaperRole::AffiliationEn, body_id, "본문"),
+        ]);
+        reject_shared_identifying_roles(&doc, &map, std::path::Path::new("map.json"))
+            .expect("sharing among identifying roles must be accepted");
     }
 
     #[test]
