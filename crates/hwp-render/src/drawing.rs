@@ -4,7 +4,7 @@ use hwp_model::{Control, Document, HwpUnit, PageDef, Paragraph, Section, Section
 
 use crate::{
     ChartFonts, FontStore,
-    display::{Item, PageList},
+    display::{Item, PageList, PathCmd},
     issues::RenderIssueAccumulator,
 };
 
@@ -195,35 +195,58 @@ pub fn render_drawing_png(
     ) {
         warnings.push("shape_font_missing_glyph".into());
     }
-    // The rasterizer leaves out, without an error, a dashed line of over a million dashes.
-    let undrawable = |item: &Item| {
-        let Item::Path {
-            commands,
-            stroke: Some(stroke),
-            ..
-        } = item
-        else {
-            return false;
-        };
-        crate::png::stroke_dash(stroke)
-            .zip(crate::png::outline(commands))
-            .is_some_and(|(dash, path)| {
-                let b = path.bounds();
-                b.width().max(b.height()) > 0. && path.dash(&dash, 96. / 72.).is_none()
-            })
-    };
-    if list
+    let dashes: f64 = list
         .pages
         .iter()
         .flat_map(|page| &page.items)
-        .any(undrawable)
-    {
+        .map(dash_count)
+        .sum();
+    if dashes > MAX_DASHES {
         return Err("shape outline has too many dashes to draw; use a solid border".into());
     }
     let rendered = crate::png::render_png(&list, 96.).map_err(|e| e.to_string())?;
     let picture = rendered.first().ok_or("the drawing has no page")?;
     let png = picture.encode_png().map_err(|e| e.to_string())?;
     Ok((png, frame, warnings))
+}
+
+/// The most dashes one picture draws. The rasterizer leaves out, without an error, a single line of
+/// more; the limit holds for the whole picture so that a group cannot multiply the work.
+const MAX_DASHES: f64 = 1_000_000.;
+
+/// How many dashes a path takes, counted without expanding them. A curve counts by its control
+/// polygon, which is never shorter than the curve.
+fn dash_count(item: &Item) -> f64 {
+    let Item::Path {
+        commands,
+        stroke: Some(stroke),
+        ..
+    } = item
+    else {
+        return 0.;
+    };
+    if crate::png::stroke_dash(stroke).is_none() {
+        return 0.;
+    }
+    let (mut start, mut at, mut length) = ((0f32, 0f32), (0f32, 0f32), 0f64);
+    let mut line_to = |at: &mut (f32, f32), to: (f32, f32)| {
+        length += f64::from(to.0 - at.0).hypot(f64::from(to.1 - at.1));
+        *at = to;
+    };
+    for command in commands {
+        match *command {
+            PathCmd::MoveTo(x, y) => (start, at) = ((x, y), (x, y)),
+            PathCmd::LineTo(x, y) => line_to(&mut at, (x, y)),
+            PathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                for to in [(x1, y1), (x2, y2), (x, y)] {
+                    line_to(&mut at, to);
+                }
+            }
+            PathCmd::Close => line_to(&mut at, start),
+        }
+    }
+    let period: f64 = stroke.dash.iter().map(|part| f64::from(*part)).sum();
+    length / period * (stroke.dash.len() / 2) as f64
 }
 
 /// Font messages are worded for charts; the same resolver serves both.
@@ -288,7 +311,9 @@ fn shell(document: &Document, control: Control, width: i32, height: i32) -> Docu
 /// Breaks the object's text into lines, refusing when no font can measure it.
 fn lay_out_text(shell: &mut Document, scope: &mut ChartFonts<'_>) -> Result<(), String> {
     let fonts = scope.store(shell).map_err(about_shapes)?;
-    crate::lineseg::synthesize_linesegs(shell, fonts, &mut RenderIssueAccumulator::new());
+    let mut issues = RenderIssueAccumulator::new();
+    crate::lineseg::synthesize_linesegs(shell, fonts, &mut issues);
+    crate::lineseg::synthesize_drawing_text(shell, fonts, &mut issues);
     scope
         .resolution_warnings(shell)
         .map(drop)

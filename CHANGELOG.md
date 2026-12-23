@@ -37,7 +37,8 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
   text. HWP output gets one picture for each shape or group, or a refusal under
   `required_native`. The picture keeps the shape at its stated size and adds what borders and
-  arrowheads draw outside it. Compose reports a label that does not fit its shape (#879).
+  arrowheads draw outside it. Compose reports a label that does not fit its shape, by the line
+  heights and paragraph spacing Hangul saves for a text box (#879).
 
 **Fixed**
 

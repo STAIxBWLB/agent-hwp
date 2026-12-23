@@ -1976,10 +1976,9 @@ fn collect_shape(
         name @ (b"transMatrix" | b"scaMatrix" | b"rotMatrix") if in_group => {
             let mut m = [1f64, 0., 0., 0., 1., 0.];
             for (slot, key) in m.iter_mut().zip(["e1", "e2", "e3", "e4", "e5", "e6"]) {
-                if let Some(v) = attr(e, key).and_then(|v| v.parse::<f64>().ok())
-                    && v.is_finite()
-                {
-                    *slot = v;
+                // An entry that is no number spoils the transform; it does not mean the default.
+                if let Some(v) = attr(e, key) {
+                    *slot = v.parse().unwrap_or(f64::NAN);
                 }
             }
             match name {
@@ -2136,8 +2135,13 @@ fn collect_shape(
         // the same matrices. In every genuine group measured for #879 the children placed this way
         // span exactly the group's own `hp:sz`.
         let [s, r] = last_pair;
-        let turned = [r[1], r[3], s[1], s[3]].iter().any(|v| v.abs() > 1e-6)
-            || [r[0], r[4], s[0], s[4]].iter().any(|v| *v <= 0.0);
+        let finite = [s, r, [translate.0, translate.1, 0., 0., 0., 0.]]
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite());
+        let turned = finite
+            && ([r[1], r[3], s[1], s[3]].iter().any(|v| v.abs() > 1e-6)
+                || [r[0], r[4], s[0], s[4]].iter().any(|v| *v <= 0.0));
         let (sx, sy) = if turned {
             // ponytail: a rotated or mirrored child is placed upright and unscaled; the model has
             // no rotation, and no genuine group in the corpus holds one.
@@ -2146,16 +2150,17 @@ fn collect_shape(
         } else {
             (s[0] * r[0], s[4] * r[4])
         };
-        // A transform that leaves the HWPUNIT range places nothing; the child stays unmoved and
-        // unscaled.
+        // A transform that is not finite or leaves the HWPUNIT range places nothing; the child
+        // stays unmoved and unscaled.
         let reach =
             |place: f64, size: i32, scale: f64| place.abs() + (f64::from(size) * scale).abs();
-        let fits = [
-            reach(translate.0 + s[2], org.0, sx),
-            reach(translate.1 + s[5], org.1, sy),
-        ]
-        .iter()
-        .all(|v| *v <= f64::from(i32::MAX));
+        let fits = finite
+            && [
+                reach(translate.0 + s[2], org.0, sx),
+                reach(translate.1 + s[5], org.1, sy),
+            ]
+            .iter()
+            .all(|v| *v <= f64::from(i32::MAX));
         let (translate, s, sx, sy) = if fits {
             (translate, s, sx, sy)
         } else {

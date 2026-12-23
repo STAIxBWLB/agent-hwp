@@ -97,14 +97,18 @@ hyperlinks inside a shape are refused. `vertical_align` defaults to `center` and
 most 231.19). The box never grows to fit its text. Compose lays each label out with the fonts on this machine and
 reports `shape_text_fit` with the path of the shape or child whose text needs more height than the
 box has. `shape_text_fit_unchecked` means that the check could not run. The text is kept in both cases.
+The check and the `.hwp` picture follow the lines Hangul saves for a text box: a line is as tall as the
+largest character size on it, and paragraph spacing and margins count. `ahwp render` of the `.hwpx` file
+is less exact until Hangul has saved it: it takes every line height from the paragraph's first run and
+leaves out the space between paragraphs.
 
 HWPX reports `native_hwpx_shape_available`. HWP has no native writer for shapes: `required_native`
 is refused, and `prefer_native` or `force_visual_fallback` renders the shape or the whole group as one
 picture, with `shape_picture` in the reason. The picture cannot be edited, so keep the source spec.
 Borders and arrowheads reach outside the stated box. The picture includes them and keeps the shape at
 its stated size, so the picture is larger than the box; the report gives its size in `dimensions`,
-and the limit on the total pixels of one spec counts it. A dashed or dotted outline of over a million
-dashes is refused, because the picture could not show it.
+and the limit on the total pixels of one spec counts it. A shape or group whose dashed and dotted
+outlines take over a million dashes together is refused, because the picture could not show them.
 
 A group holds shapes only, not pictures. Draw a simple icon from shapes, or place an image visual and a
 shape in the same paragraph. `ahwp render` stacks several inline objects of one paragraph from the left
