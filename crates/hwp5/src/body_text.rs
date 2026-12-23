@@ -963,6 +963,7 @@ fn parse_eqed(data: &[u8], children: &[RecordNode]) -> Option<Equation> {
             horz_align: ((attr >> 10) & 7) as u8,
             vert_offset: equation.y,
             horz_offset: equation.x,
+            text_wrap: hwp_model::control::hwp5_wrap_from_attr(attr),
             z_order: common.read_i32().unwrap_or(0),
             width: equation.width,
             height: equation.height,
