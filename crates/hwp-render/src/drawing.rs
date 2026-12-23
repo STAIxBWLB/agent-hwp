@@ -2,7 +2,11 @@
 
 use hwp_model::{Control, Document, HwpUnit, PageDef, Paragraph, Section, SectionDef, ShapeGeom};
 
-use crate::{ChartFonts, FontStore, display::Item, issues::RenderIssueAccumulator};
+use crate::{
+    ChartFonts, FontStore,
+    display::{Item, PageList},
+    issues::RenderIssueAccumulator,
+};
 
 /// The indices of the control's paragraph lists whose text is taller than its box.
 ///
@@ -42,47 +46,132 @@ pub fn drawing_text_overflow(
         .collect())
 }
 
-/// Draws the object the way a page does and returns it as a PNG.
-///
-/// The picture covers the object's box plus the half of a border that lies outside it, so the
-/// raster is slightly larger than the box and is scaled onto it by the caller.
-// ponytail: an arrowhead wider than the box is cut at its edge. Measure the display list's
-// bounds instead when an authored line has to keep a head that sticks out.
+/// HWPUNIT per pixel at 96 dpi, the resolution of a drawing's picture.
+const PIXEL: i32 = 75;
+
+/// The area a drawing's picture covers: the object's box and everything its borders and
+/// arrowheads paint outside it. All lengths are HWPUNIT, and the picture is drawn at 96 dpi, so
+/// placing it at `width` by `height` shows the object at its true size (#879).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawingFrame {
+    /// Distance from the left edge of the picture to the object's box.
+    pub left: i32,
+    /// Distance from the top edge of the picture to the object's box.
+    pub top: i32,
+    /// A whole number of pixels.
+    pub width: i32,
+    /// A whole number of pixels.
+    pub height: i32,
+}
+
+impl DrawingFrame {
+    /// Measures `shapes`, whose coordinates are relative to the `width` by `height` box of the
+    /// object. Text is not measured: [`drawing_text_overflow`] reports text that leaves its box.
+    pub fn new(shapes: &[ShapeGeom], (width, height): (i32, i32)) -> Self {
+        let mut page = PageList {
+            width_pt: 0.,
+            height_pt: 0.,
+            items: Vec::new(),
+        };
+        crate::shape_draw::draw_ir_shapes(shapes, &mut page, &mut RenderIssueAccumulator::new());
+        let mut area = [
+            0.,
+            0.,
+            width.max(1) as f32 / 100.,
+            height.max(1) as f32 / 100.,
+        ];
+        for item in &page.items {
+            let Item::Path {
+                commands, stroke, ..
+            } = item
+            else {
+                continue;
+            };
+            let Some(path) = crate::png::outline(commands) else {
+                continue;
+            };
+            // The PNG backend draws a thinner line one pixel wide.
+            let border = stroke.as_ref().and_then(|stroke| {
+                let stroke = tiny_skia::Stroke {
+                    width: stroke.width.max(PIXEL as f32 / 100.),
+                    ..Default::default()
+                };
+                path.stroke(&stroke, 96. / 72.)
+            });
+            for painted in [Some(&path), border.as_ref()].into_iter().flatten() {
+                let b = painted.bounds();
+                area = [
+                    area[0].min(b.left()),
+                    area[1].min(b.top()),
+                    area[2].max(b.right()),
+                    area[3].max(b.bottom()),
+                ];
+            }
+        }
+        let side = |low: f32, high: f32| {
+            let before = (f64::from(-low) * 100.).ceil() as i32;
+            let length = f64::from(before) + (f64::from(high) * 100.).ceil();
+            let pixels = (length / f64::from(PIXEL)).ceil() as i32;
+            (before, pixels.min(i32::MAX / PIXEL) * PIXEL)
+        };
+        let (left, width) = side(area[0], area[2]);
+        let (top, height) = side(area[1], area[3]);
+        Self {
+            left,
+            top,
+            width,
+            height,
+        }
+    }
+
+    /// The size of the picture in pixels.
+    pub fn pixels(&self) -> (u32, u32) {
+        (
+            self.width.unsigned_abs() / PIXEL.unsigned_abs(),
+            self.height.unsigned_abs() / PIXEL.unsigned_abs(),
+        )
+    }
+}
+
+/// Draws the object the way a page does and returns it as a PNG, with the area it covers.
 pub fn render_drawing_png(
     document: &Document,
     control: &Control,
     scope: &mut ChartFonts<'_>,
-) -> Result<(Vec<u8>, Vec<String>), String> {
+) -> Result<(Vec<u8>, DrawingFrame, Vec<String>), String> {
     let Control::Generic(object) = control else {
         return Err("only a drawing object has a picture".into());
     };
     let mut object = object.clone();
-    let (w, h) = match (&object.container_box, &object.gso_shapes[..]) {
+    let size = match (&object.container_box, &mut object.gso_shapes[..]) {
         (Some(group), _) => (group.w, group.h),
-        (None, [shape]) => (shape.w, shape.h),
+        (None, [shape]) => {
+            (shape.x, shape.y) = (0, 0);
+            (shape.w, shape.h)
+        }
         _ => return Err("a drawing picture needs one shape or one group".into()),
     };
-    let [left, top, right, bottom] = object.gso_shapes.iter().fold([0; 4], |pad, shape| {
-        let b = painted_box(shape);
-        [
-            pad[0].max(-b[0]),
-            pad[1].max(-b[1]),
-            pad[2].max(b[2] - w),
-            pad[3].max(b[3] - h),
-        ]
-    });
+    let frame = DrawingFrame::new(&object.gso_shapes, size);
+    let (width_px, height_px) = frame.pixels();
+    if width_px.max(height_px) > 8192
+        || u64::from(width_px) * u64::from(height_px) > 16 * 1024 * 1024
+    {
+        return Err("shape picture exceeds image bounds".into());
+    }
     if let Some(group) = &mut object.container_box {
-        (group.anchored, group.x, group.y) = (false, left, top);
+        (group.anchored, group.x, group.y) = (false, frame.left, frame.top);
     } else {
         let shape = &mut object.gso_shapes[0];
-        (shape.anchored, shape.x, shape.y) = (false, left, top);
+        (shape.anchored, shape.x, shape.y) = (false, frame.left, frame.top);
     }
     let has_text = !object.paragraph_lists.is_empty();
     let mut shell = shell(
         document,
         Control::Generic(object),
-        w + left + right,
-        h + top + bottom,
+        // One unit short: the backend rounds a page up to whole pixels, and would add one to an
+        // exact size.
+        frame.width - 1,
+        frame.height - 1,
     );
     let mut warnings = Vec::new();
     let mut no_fonts = FontStore::new_isolated();
@@ -107,48 +196,15 @@ pub fn render_drawing_png(
     ) {
         warnings.push("shape_font_missing_glyph".into());
     }
-    let page = list.pages.first().ok_or("the drawing has no page")?;
-    let pixels = |pt: f32| (pt * 96. / 72.).ceil();
-    if pixels(page.width_pt).max(pixels(page.height_pt)) > 8192.
-        || pixels(page.width_pt) * pixels(page.height_pt) > 16. * 1024. * 1024.
-    {
-        return Err("shape picture exceeds image bounds".into());
-    }
     let rendered = crate::png::render_png(&list, 96.).map_err(|e| e.to_string())?;
     let picture = rendered.first().ok_or("the drawing has no page")?;
     let png = picture.encode_png().map_err(|e| e.to_string())?;
-    Ok((png, warnings))
+    Ok((png, frame, warnings))
 }
 
 /// Font messages are worded for charts; the same resolver serves both.
 fn about_shapes(message: String) -> String {
     message.replacen("chart_font", "shape_font", 1)
-}
-
-/// `[left, top, right, bottom]` of the outline and its border, in the object's coordinates.
-fn painted_box(shape: &ShapeGeom) -> [i32; 4] {
-    let half = if shape.border_width > 0 {
-        shape.border_width / 2 + 1
-    } else {
-        0
-    };
-    // An arc's points are its centre and axis ends, which are not corners of what it paints.
-    let outline = if shape.points.is_empty() || shape.kind == hwp_model::ShapeKind::Arc {
-        [0, 0, shape.w, shape.h]
-    } else {
-        shape
-            .points
-            .iter()
-            .fold([i32::MAX, i32::MAX, i32::MIN, i32::MIN], |b, &(x, y)| {
-                [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
-            })
-    };
-    [
-        shape.x + outline[0] - half,
-        shape.y + outline[1] - half,
-        shape.x + outline[2] + half,
-        shape.y + outline[3] + half,
-    ]
 }
 
 /// A one-page document holding only `control`, with the header of `document`.

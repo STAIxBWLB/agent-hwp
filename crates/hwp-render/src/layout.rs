@@ -6096,7 +6096,8 @@ fn layout_para_objects<'s>(
                 // Lay out container text (single column in v1). With text_boxes, each list uses
                 // its owning child-shape box; otherwise lay it out flat in the container box.
                 if !g.paragraph_lists.is_empty() {
-                    if cb.text_boxes.is_empty() {
+                    let owners = g.text_owners();
+                    if cb.text_boxes.is_empty() && owners.iter().all(Option::is_none) {
                         crate::shape_draw::draw_ir_shapes(unpainted, page, warnings);
                         unpainted = &[];
                         let flat = g.paragraph_lists.iter().flat_map(|l| l.paragraphs.iter());
@@ -6127,17 +6128,21 @@ fn layout_para_objects<'s>(
                         // Laid out per list, but numbered across all of them, as for the
                         // text box above.
                         let mut first = 0;
-                        let owners = g.text_owners();
                         for (i, list) in g.paragraph_lists.iter().enumerate() {
                             // Up to the owner, or every child when no child is known to own it.
                             let painted = adjusted.len() - unpainted.len();
                             let through = owners[i].map_or(adjusted.len(), |child| child + 1);
-                            let (now, later) = unpainted.split_at(through.saturating_sub(painted));
+                            let (now, later) = unpainted
+                                .split_at(through.saturating_sub(painted).min(unpainted.len()));
                             crate::shape_draw::draw_ir_shapes(now, page, warnings);
                             unpainted = later;
                             // The owning box is relative to the container origin; translate it to page coordinates.
                             // None means the container itself owns the text, so use the container box.
-                            let (tx, ty, tw, th) = match cb.text_boxes.get(i).copied().flatten() {
+                            let owner = owners[i].map(|child| &g.gso_shapes[child]);
+                            let owning_box = owner
+                                .map(|child| [child.x, child.y, child.w, child.h])
+                                .or_else(|| cb.text_boxes.get(i).copied().flatten());
+                            let (tx, ty, tw, th) = match owning_box {
                                 Some([sx, sy, sw, sh]) => (
                                     origin.0.saturating_add(sx) as f32 / 100.0,
                                     origin.1.saturating_add(sy) as f32 / 100.0,
@@ -6149,7 +6154,6 @@ fn layout_para_objects<'s>(
                             // A child's text keeps its own margins and alignment, as a single
                             // text box's does (rule B19): the line boxes Hangul saves for the
                             // children are width - L - R wide.
-                            let owner = owners[i].map(|child| &g.gso_shapes[child]);
                             let margins = owner.and_then(|child| child.text_margins);
                             let (tdx, tw) = text_box_inset(margins, tw);
                             let start = page.items.len();

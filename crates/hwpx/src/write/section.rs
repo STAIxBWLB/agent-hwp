@@ -2526,7 +2526,7 @@ fn write_gso(
             } else {
                 s
             };
-            let pos = gso_pos_xml(attr, voff + s.y, hoff + s.x);
+            let pos = gso_pos_xml(attr, voff.saturating_add(s.y), hoff.saturating_add(s.x));
             write_shape_element(
                 out,
                 doc,
@@ -2617,12 +2617,15 @@ fn write_group(
         ids.object(None),
     );
     write_obj_scaffold(out, group.w, group.h, 0, 0, None);
+    // A child holds one `hp:drawText`, so a list without a child of its own has no place.
     let owners = g.text_owners();
+    let mut unplaced = g.paragraph_lists.len();
     for (i, child) in g.gso_shapes.iter().enumerate() {
         let text = owners
             .iter()
             .position(|owner| *owner == Some(i))
             .map(|list| std::slice::from_ref(&g.paragraph_lists[list]));
+        unplaced -= usize::from(text.is_some());
         write_shape_element(
             out,
             doc,
@@ -2636,6 +2639,14 @@ fn write_group(
             None,
             preserve_linesegs,
             report,
+        );
+    }
+    if unplaced > 0 {
+        report.loss(
+            PreservationCode::GsoShapeUnrepresentable,
+            PreservationResourceKind::Control,
+            PreservationDisposition::Unrepresentable,
+            unplaced,
         );
     }
     let (treat, overlap, vrel, hrel) = if group.anchored {

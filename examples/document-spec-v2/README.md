@@ -27,7 +27,9 @@ ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
 ## Shapes in 2.1
 
 `shapes.json` places a labelled box, an ellipse, an arrow, a chevron and a group of three
-overlapping circles. They are editable shapes in HWPX and pictures in HWP.
+overlapping circles. They are drawing objects in HWPX and pictures in HWP. Hangul 12.30 opens the
+HWPX file and saves the shapes and their text as its own objects; editing them by hand there has
+not been checked.
 
 `shape-diagrams.json` builds five diagrams from groups with explicit boxes: a pyramid with dashed
 leaders, a cycle with arrows, a two by two matrix, a hub with six nodes and an icon with a label.

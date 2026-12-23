@@ -35,8 +35,9 @@ The workspace `Cargo.toml` `[workspace.package] version` is the single source fo
   addresses with multiple query parameters (#886).
 - DocumentSpec 2.1 visuals can be native HWPX shapes and shape groups: rectangles, ellipses, lines
   with arrowheads, polygons, arcs and six presets, with fills, two-color gradients, borders and
-  editable text. HWP output gets one picture for each shape or group, or a refusal under
-  `required_native`. Compose reports a label that does not fit its shape (#879).
+  text. HWP output gets one picture for each shape or group, or a refusal under
+  `required_native`. The picture keeps the shape at its stated size and adds what borders and
+  arrowheads draw outside it. Compose reports a label that does not fit its shape (#879).
 
 **Fixed**
 

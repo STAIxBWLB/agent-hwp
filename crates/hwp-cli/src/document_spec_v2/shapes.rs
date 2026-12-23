@@ -521,20 +521,18 @@ pub(super) fn control(
         }
         VisualContent::Group(group) => {
             let mut text_boxes = Vec::new();
+            let mut text_owners = Vec::new();
             for (index, child) in group.children.iter().enumerate() {
-                let bounds = [
-                    hwp(child.x_mm),
-                    hwp(child.y_mm),
-                    hwp(child.width_mm),
-                    hwp(child.height_mm),
-                ];
-                object.gso_shapes.push(geometry(&child.shape, bounds));
+                let geometry = child_geometry(child);
+                let bounds = [geometry.x, geometry.y, geometry.w, geometry.h];
+                object.gso_shapes.push(geometry);
                 if let Some(content) = &child.shape.text {
                     object.paragraph_lists.push(text.compile(
                         content,
                         &format!("{path}.content.children[{index}].shape.text"),
                     )?);
                     text_boxes.push(Some(bounds));
+                    text_owners.push(Some(index));
                 }
             }
             object.container_box = Some(ContainerBox {
@@ -545,6 +543,7 @@ pub(super) fn control(
                 anchored,
                 skipped_objects: 0,
                 text_boxes,
+                text_owners,
                 authored: true,
                 description: Some(description.to_string()),
             });
@@ -552,6 +551,18 @@ pub(super) fn control(
         _ => return Err(compile_error(path, "the visual is not a drawing shape")),
     }
     Ok(Control::Generic(object))
+}
+
+/// The area the picture of a shape or a group covers, or `None` for another kind of visual. The
+/// content must have passed [`validate`].
+pub(super) fn picture_frame(visual: &VisualSpec) -> Option<hwp_render::DrawingFrame> {
+    let size = (hwp(visual.width_mm), hwp(visual.height_mm));
+    let shapes = match &visual.content {
+        VisualContent::Shape(shape) => vec![geometry(shape, [0, 0, size.0, size.1])],
+        VisualContent::Group(group) => group.children.iter().map(child_geometry).collect(),
+        _ => return None,
+    };
+    Some(hwp_render::DrawingFrame::new(&shapes, size))
 }
 
 /// Names every shape whose text is taller than the room its box leaves.
@@ -642,6 +653,11 @@ fn hwp(mm: f32) -> i32 {
 
 fn color(value: &str) -> u32 {
     parse_color(value).map_or(NO_COLOR, color_to_bgr)
+}
+
+fn child_geometry(child: &GroupChild) -> ShapeGeom {
+    let bounds = [child.x_mm, child.y_mm, child.width_mm, child.height_mm];
+    geometry(&child.shape, bounds.map(hwp))
 }
 
 fn geometry(shape: &ShapeSpec, [x, y, w, h]: [i32; 4]) -> ShapeGeom {

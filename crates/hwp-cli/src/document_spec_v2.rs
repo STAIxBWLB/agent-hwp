@@ -546,6 +546,7 @@ fn validate_v2(
     let mut total_raster_pixels = 0_u64;
     for (index, visual) in spec.visuals.iter().enumerate() {
         let path = format!("$.visuals[{index}]");
+        let earlier_issues = issues.len();
         if !valid_id(&visual.id) {
             issues.push(issue(
                 "invalid_id",
@@ -606,15 +607,6 @@ fn validate_v2(
                 ));
             }
         }
-        if visual.width_mm.is_finite()
-            && visual.height_mm.is_finite()
-            && visual.width_mm > 0.0
-            && visual.height_mm > 0.0
-        {
-            let width = (visual.width_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            let height = (visual.height_mm * 96.0 / 25.4).round().max(1.0) as u64;
-            total_raster_pixels = total_raster_pixels.saturating_add(width.saturating_mul(height));
-        }
         match document.sections.get(visual.location.section) {
             None => issues.push(issue(
                 "invalid_location",
@@ -653,6 +645,26 @@ fn validate_v2(
         }
         validate_content(&visual.content, base_dir, &path, &mut issues);
         shapes::validate(spec, visual, base_dir, &path, &mut issues);
+        if visual.width_mm.is_finite()
+            && visual.height_mm.is_finite()
+            && visual.width_mm > 0.0
+            && visual.height_mm > 0.0
+        {
+            // A drawing's picture also covers what its borders and arrowheads paint outside the
+            // stated box.
+            let frame = (issues.len() == earlier_issues)
+                .then(|| shapes::picture_frame(visual))
+                .flatten();
+            let (width, height) = frame.map_or_else(
+                || {
+                    let pixels = |mm: f32| (mm * 96.0 / 25.4).round().max(1.0) as u32;
+                    (pixels(visual.width_mm), pixels(visual.height_mm))
+                },
+                |frame| frame.pixels(),
+            );
+            let pixels = u64::from(width).saturating_mul(u64::from(height));
+            total_raster_pixels = total_raster_pixels.saturating_add(pixels);
+        }
     }
     if total_raster_pixels > MAX_TOTAL_RASTER_PIXELS {
         issues.push(issue(
@@ -919,17 +931,18 @@ fn compile_visual(
                 png
             }
             VisualContent::Shape(_) | VisualContent::Group(_) => {
-                let (png, diagnostics) = hwp_render::render_drawing_png(
+                let (png, frame, diagnostics) = hwp_render::render_drawing_png(
                     document,
                     &drawing.expect("drawing object built"),
                     chart_fonts,
                 )
                 .map_err(|e| compile_error(&path, e))?;
                 assets.count_picture(&png, "shape_picture", &path)?;
-                // Half of the border lies outside the box, and the picture includes it.
-                if let Some((width, height)) = hwp_convert::image_pixel_size(&png) {
-                    (dimensions.width_px, dimensions.height_px) = (width, height);
-                }
+                // Borders and arrowheads reach outside the box. The picture includes them, so it
+                // is placed larger than the box and the shape keeps its size.
+                (dimensions.width_px, dimensions.height_px) = frame.pixels();
+                (dimensions.width_mm, dimensions.height_mm) =
+                    (hwp_to_mm(frame.width), hwp_to_mm(frame.height));
                 warnings.extend(
                     diagnostics
                         .into_iter()
@@ -1316,6 +1329,10 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
 
 fn color_to_bgr([r, g, b]: [u8; 3]) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+}
+
+fn hwp_to_mm(value: i32) -> f32 {
+    (f64::from(value) * 25.4 / 7200.0) as f32
 }
 
 fn mm_to_hwp(value: f32) -> i32 {

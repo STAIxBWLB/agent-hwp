@@ -3162,6 +3162,7 @@ mod tests {
             anchored: false,
             skipped_objects: 0,
             text_boxes: vec![Some([0, 0, 10_000, 5_000]), Some([0, 5_000, 10_000, 5_000])],
+            text_owners: Vec::new(),
             authored: false,
             description: None,
         });

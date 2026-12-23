@@ -985,6 +985,11 @@ pub struct ContainerBox {
     /// 비어 있으면 비컨테이너 경로·텍스트 없는 컨테이너이며 평탄 조판으로 폴한다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_boxes: Vec<Option<[i32; 4]>>,
+    /// Parallel to `paragraph_lists`: the index in `gso_shapes` of the child each list belongs to
+    /// (#879). Untrusted when it comes from a JSON file, and absent from files older versions
+    /// wrote; read it through [`GenericControl::text_owners`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_owners: Vec<Option<usize>>,
     /// Set only by a builder whose `gso_shapes` describe every child completely, so the HWPX
     /// writer may write the group from them (#879). A container read from a file never sets it:
     /// its children can carry nested groups, rotation and scale the model does not hold, and it
@@ -998,24 +1003,23 @@ pub struct ContainerBox {
 
 impl GenericControl {
     /// For each paragraph list of a drawing object, the index in `gso_shapes` of the shape that
-    /// owns it. A single shape owns all its text. In a group, lists and children are in the same
-    /// order, with `None` for text the group itself owns or whose child was not read.
+    /// owns it: always one entry per list, and every index is in range. A single shape owns all
+    /// its text. In a group, the stored [`ContainerBox::text_owners`] never go back to an earlier
+    /// child, so an index that is out of range or out of order counts as `None`, as does text the
+    /// group itself owns or whose child was not read.
     pub fn text_owners(&self) -> Vec<Option<usize>> {
         let Some(group) = &self.container_box else {
             let owner = (self.gso_shapes.len() == 1).then_some(0);
             return vec![owner; self.paragraph_lists.len()];
         };
-        let boxes = &group.text_boxes;
-        let mut next = 0;
+        let mut last = 0;
         (0..self.paragraph_lists.len())
             .map(|list| {
-                let owner = boxes.get(list).copied().flatten()?;
-                let found = self.gso_shapes[next..]
-                    .iter()
-                    .position(|s| s.text_margins.is_some() && [s.x, s.y, s.w, s.h] == owner)?
-                    + next;
-                next = found + 1;
-                Some(found)
+                let owner = group.text_owners.get(list).copied().flatten()?;
+                (last..self.gso_shapes.len()).contains(&owner).then(|| {
+                    last = owner;
+                    owner
+                })
             })
             .collect()
     }

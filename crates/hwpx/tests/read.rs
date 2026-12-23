@@ -529,6 +529,7 @@ fn container_children_are_parsed_into_gso_shapes() {
             skipped_objects: 1,
             // rect 소유 subList 1개(도형 상자) + 컨테이너 직속 subList 1개(None).
             text_boxes: vec![Some([100, 200, 2000, 1000]), None],
+            text_owners: vec![Some(0), None],
             authored: false,
             description: None,
         })

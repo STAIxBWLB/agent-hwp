@@ -348,6 +348,7 @@ fn which_paragraphs_always_have_a_para_segment_agrees_across_both_implementation
         anchored: false,
         skipped_objects: 0,
         text_boxes: Vec::new(),
+        text_owners: Vec::new(),
         authored: false,
         description: None,
     });

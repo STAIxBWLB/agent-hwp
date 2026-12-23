@@ -89,6 +89,20 @@ pub fn render_png_pages_with_issues(
     Ok(rendered)
 }
 
+/// The tiny-skia path of a display list path, in pt.
+pub(crate) fn outline(commands: &[PathCmd]) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    for cmd in commands {
+        match *cmd {
+            PathCmd::MoveTo(x, y) => pb.move_to(x, y),
+            PathCmd::LineTo(x, y) => pb.line_to(x, y),
+            PathCmd::CubicTo(a, b, c, d, e, f) => pb.cubic_to(a, b, c, d, e, f),
+            PathCmd::Close => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
 fn raster_dimensions(page: &PageList, dpi: f32) -> Result<(u32, u32), RenderError> {
     crate::validate_dpi(dpi)?;
     let px_scale = dpi / 72.0;
@@ -264,16 +278,7 @@ fn render_page(
                 } else {
                     FillRule::Winding
                 };
-                let mut pb = PathBuilder::new();
-                for cmd in commands {
-                    match *cmd {
-                        PathCmd::MoveTo(x, y) => pb.move_to(x, y),
-                        PathCmd::LineTo(x, y) => pb.line_to(x, y),
-                        PathCmd::CubicTo(a, b, c, d, e, f) => pb.cubic_to(a, b, c, d, e, f),
-                        PathCmd::Close => pb.close(),
-                    }
-                }
-                if let Some(path) = pb.finish() {
+                if let Some(path) = outline(commands) {
                     let t = Transform::from_scale(px_scale, px_scale);
                     if let Some(f) = fill {
                         let mut paint = Paint {

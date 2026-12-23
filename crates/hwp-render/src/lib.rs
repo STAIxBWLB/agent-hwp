@@ -11,7 +11,7 @@ mod border;
 mod chart;
 mod drawing;
 pub use chart::{ChartFonts, chart_labels_fit, render_chart_png};
-pub use drawing::{drawing_text_overflow, render_drawing_png};
+pub use drawing::{DrawingFrame, drawing_text_overflow, render_drawing_png};
 pub mod diff;
 pub mod display;
 pub mod equation;

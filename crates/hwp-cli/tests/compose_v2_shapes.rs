@@ -777,11 +777,263 @@ fn a_later_child_covers_an_earlier_label() {
     assert_eq!(foreign([0, 255, 0]), 0, "the covered label shows through");
 }
 
+/// What the first page of `doc` paints, in order: the fill of each path that has one, and `A`
+/// for each run of text.
+fn paint_order(doc: &mut hwp_model::Document, fonts: &Path) -> Vec<String> {
+    use hwp_render::display::{Fill, Item};
+    let mut store = hwp_render::FontStore::new_isolated();
+    store.load_dir(fonts);
+    let mut issues = hwp_render::RenderIssueAccumulator::new();
+    hwp_render::lineseg::synthesize_linesegs(doc, &mut store, &mut issues);
+    let list = hwp_render::layout::layout_document(doc, &mut store, &mut issues);
+    list.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Path {
+                fill: Some(Fill::Solid(bgr)),
+                ..
+            } => Some(format!("{bgr:06X}")),
+            Item::Glyphs { .. } => Some("A".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A child need not state `hp:textMargin`; its label still belongs to it, and to no other child.
+#[test]
+fn a_label_without_margins_stays_with_its_own_child() {
+    let dir = workspace("marginless");
+    let square = |x: i32, fill: &str| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 18, "height_mm": 18,
+            "shape": {"kind": "rect", "fill": fill}})
+    };
+    let mut labelled = square(0, "#FF0000");
+    labelled["shape"]["text"] = fixture_label(1);
+    let spec = in_fixture_font(&dir, json!([labelled, square(0, "#00FF00")]));
+    report(compose(&dir, &spec, "out.hwpx", false));
+    let path = dir.join("out.hwpx");
+    let mut xml = section_xml(&path);
+    let start = xml.rfind("<hp:textMargin").unwrap();
+    let end = start + xml[start..].find("/>").unwrap() + 2;
+    xml.replace_range(start..end, "");
+    let mut doc = hwpx::read_document(&path).unwrap().document;
+    doc.sections[0] = hwpx::read::section::parse_section(&xml).unwrap().0;
+    let object = drawing(&doc);
+    assert_eq!(object.gso_shapes[0].text_margins, None);
+    assert_eq!(
+        paint_order(&mut doc, &dir),
+        ["0000FF", "A", "00FF00", "A"],
+        "the green square covers the label; the last text is the body's"
+    );
+}
+
+/// The first drawing object of the body.
+fn drawing(doc: &hwp_model::Document) -> &GenericControl {
+    let mut controls = doc.sections[0].paragraphs.iter().flat_map(|p| &p.controls);
+    controls
+        .find_map(|c| match c {
+            Control::Generic(g) if !g.gso_shapes.is_empty() => Some(g),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn drawing_mut(doc: &mut hwp_model::Document) -> &mut GenericControl {
+    let paragraphs = doc.sections[0].paragraphs.iter_mut();
+    paragraphs
+        .flat_map(|p| &mut p.controls)
+        .find_map(|c| match c {
+            Control::Generic(g) if !g.gso_shapes.is_empty() => Some(g),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Makes the HWPX writer write `object` from the model and not from the XML it was read from.
+fn write_from_model(object: &mut GenericControl) {
+    object.hwpx_raw_xml = None;
+    if let Some(group) = &mut object.container_box {
+        group.authored = true;
+    }
+}
+
+/// JSON IR and HWPX can state any `i32`, so no arithmetic on a stored size may overflow.
+#[test]
+fn extreme_stored_geometry_keeps_lines_and_the_written_file_valid() {
+    let dir = workspace("extreme");
+    let text = |text: &str| label(text);
+    let shape = json!({"type": "shape", "kind": "rect", "fill": "#DDEEFF", "text": text("값")});
+    let polygon = json!({"type": "shape", "kind": "triangle", "fill": "#DDEEFF",
+        "border": {"style": "solid", "width_mm": 1, "color": "#112233"}, "text": text("값")});
+    let child = |x: i32| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 20, "height_mm": 20,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": text("값")}})
+    };
+    let group = json!({"type": "group", "children": [child(0), child(20)]});
+    type Set = fn(&mut hwp_model::ShapeGeom, i32);
+    let fields: [(&str, Set); 6] = [
+        ("x", |s, v| s.x = v),
+        ("y", |s, v| s.y = v),
+        ("w", |s, v| s.w = v),
+        ("h", |s, v| s.h = v),
+        ("points", |s, v| s.points = vec![(v, v), (0, v), (v, 0)]),
+        ("margins", |s, v| {
+            (s.w, s.text_margins) = (v, Some([u16::MAX; 4]));
+        }),
+    ];
+    for content in [shape, polygon, group] {
+        report(compose(&dir, &single(content), "out.hwpx", false));
+        let source = hwpx::read_document(&dir.join("out.hwpx")).unwrap().document;
+        for (name, set) in fields {
+            for value in [i32::MIN, -1, 0, i32::MAX] {
+                let mut doc = source.clone();
+                for shape in &mut drawing_mut(&mut doc).gso_shapes {
+                    set(shape, value);
+                }
+                let shapes = drawing(&doc).gso_shapes.len();
+                paint_order(&mut doc, &dir);
+                for list in &drawing(&doc).paragraph_lists {
+                    let width = list.paragraphs[0].line_segs[0].seg_width;
+                    assert!(width > 0, "{name}={value}: line width {width}");
+                }
+                write_from_model(drawing_mut(&mut doc));
+                let written = dir.join("extreme.hwpx");
+                hwpx::write_document(&doc, &written).unwrap();
+                let read = hwpx::read_document(&written).unwrap().document;
+                assert_eq!(drawing(&read).gso_shapes.len(), shapes, "{name}={value}");
+            }
+        }
+    }
+}
+
+/// A stored owner is input: one that names no child, or goes back to an earlier child, is no
+/// owner, and the writer reports text it has no child for.
+#[test]
+fn an_invalid_text_owner_is_no_owner() {
+    let dir = workspace("owners");
+    let child = |x: i32| {
+        json!({"x_mm": x, "y_mm": 0, "width_mm": 20, "height_mm": 20,
+            "shape": {"kind": "rect", "fill": "#DDEEFF", "text": fixture_label(1)}})
+    };
+    let spec = in_fixture_font(&dir, json!([child(0), child(20)]));
+    report(compose(&dir, &spec, "out.hwpx", false));
+    let source = hwpx::read_document(&dir.join("out.hwpx")).unwrap().document;
+    for (stored, owners, lost) in [
+        (vec![Some(0), Some(1)], vec![Some(0), Some(1)], 0),
+        (vec![Some(usize::MAX), Some(1)], vec![None, Some(1)], 1),
+        (vec![Some(1), Some(0)], vec![Some(1), None], 1),
+        (vec![Some(1), Some(1)], vec![Some(1), Some(1)], 1),
+        (vec![Some(0)], vec![Some(0), None], 1),
+        (vec![None, None], vec![None, None], 2),
+    ] {
+        let mut doc = source.clone();
+        let object = drawing_mut(&mut doc);
+        write_from_model(object);
+        object.container_box.as_mut().unwrap().text_owners = stored.clone();
+        assert_eq!(object.text_owners(), owners, "{stored:?}");
+        let labels = paint_order(&mut doc, &dir)
+            .iter()
+            .filter(|item| *item == "A")
+            .count();
+        assert_eq!(labels, 3, "{stored:?}: every label is still drawn");
+        let report = hwpx::write_document_with_report(&doc, &dir.join("owners.hwpx")).unwrap();
+        let count: usize = report
+            .preservation
+            .events
+            .iter()
+            .filter(|e| e.code == hwp_model::PreservationCode::GsoShapeUnrepresentable)
+            .map(|e| e.count)
+            .sum();
+        assert_eq!(count, lost, "{stored:?}");
+    }
+}
+
+/// The `.hwp` picture shows a shape at the size the native one has in `.hwpx`, with all of its
+/// border and arrowheads.
+#[test]
+fn the_hwp_picture_shows_a_shape_at_its_native_size() {
+    let blue = [0x11, 0x22, 0xEE];
+    let border = |width: f32| json!({"style": "solid", "width_mm": width, "color": "#1122EE"});
+    for (name, content) in [
+        (
+            "square",
+            json!({"type": "shape", "kind": "rect", "border": border(4.0)}),
+        ),
+        (
+            "triangle",
+            json!({"type": "shape", "kind": "triangle", "border": border(3.0)}),
+        ),
+        (
+            "arrow",
+            json!({"type": "shape", "kind": "line", "border": border(2.0), "arrow_end": "arrow",
+                "points_mm": [[0, 0], [40, 0]]}),
+        ),
+    ] {
+        let sizes = ["out.hwpx", "out.hwp"].map(|target| {
+            let dir = workspace(&format!("true-size-{name}-{target}"));
+            let mut spec = single(content.clone());
+            spec["visuals"][0]["policy"] = json!({"hwp": "prefer_native"});
+            let report = report(compose(&dir, &spec, target, false));
+            if target == "out.hwp" {
+                let doc = hwp5::read_document(&dir.join(target)).unwrap().document;
+                let picture = image::load_from_memory(&doc.bin_streams[0].data).unwrap();
+                let dimensions = &report["visuals"][0]["dimensions"];
+                assert_eq!(dimensions["width_px"], picture.width(), "{name}");
+                assert_eq!(dimensions["height_px"], picture.height(), "{name}");
+                let mm = dimensions["width_mm"].as_f64().unwrap();
+                let pixels = mm * 96.0 / 25.4;
+                assert!((pixels - f64::from(picture.width())).abs() < 0.01, "{name}");
+            }
+            // Resampling the picture blends its edge pixels, so compare what is mostly blue.
+            let image = render_file(&dir, target);
+            let hits = image
+                .enumerate_pixels()
+                .filter(|(_, _, p)| (0..3).all(|i| p.0[i].abs_diff(blue[i]) < 100));
+            let (x0, y0, x1, y1) = hits.fold((u32::MAX, u32::MAX, 0, 0), |b, (x, y, _)| {
+                (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+            });
+            [x1 - x0, y1 - y0]
+        });
+        for side in 0..2 {
+            let (native, picture) = (sizes[0][side], sizes[1][side]);
+            // 254 dpi against the picture's 96: one of its pixels is under three here.
+            assert!(native.abs_diff(picture) <= 4, "{name}: {sizes:?}");
+        }
+    }
+}
+
+/// Twenty 480 mm squares fit the picture budget; with what 10 mm borders add, they do not.
+#[test]
+fn borders_count_towards_the_picture_budget() {
+    let dir = workspace("budget");
+    let square = |border: Value| {
+        let mut spec = single(json!({"type": "shape", "kind": "rect", "border": border}));
+        let mut visual = spec["visuals"][0].take();
+        (visual["width_mm"], visual["height_mm"]) = (json!(480), json!(480));
+        let visuals = (0..20).map(|i| {
+            let mut visual = visual.clone();
+            visual["id"] = json!(format!("v{i}"));
+            visual["policy"] = json!({"hwp": "prefer_native"});
+            visual
+        });
+        spec["visuals"] = visuals.collect();
+        spec
+    };
+    let border = |width: f32| json!({"style": "solid", "width_mm": width, "color": "#112233"});
+    report(compose(&dir, &square(border(0.1)), "fits.hwp", true));
+    refused(&dir, &square(border(10.0)), "out.hwp", "limit_exceeded");
+}
+
 /// The first page of `out.hwpx` at 254 dpi, ten pixels a millimetre.
 fn render_page(dir: &Path) -> image::RgbaImage {
+    render_file(dir, "out.hwpx")
+}
+
+fn render_file(dir: &Path, file: &str) -> image::RgbaImage {
     let out = Command::new(env!("CARGO_BIN_EXE_ahwp"))
         .current_dir(dir)
-        .args(["render", "out.hwpx", "-o", "page.png", "--dpi", "254"])
+        .args(["render", file, "-o", "page.png", "--dpi", "254"])
         .arg("--font-dir")
         .arg(dir)
         .output()

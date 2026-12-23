@@ -395,7 +395,7 @@ fn parse_paragraph(
                                 let _ = next_event(&mut raw_reader)?;
                                 if name == b"container" {
                                     let mut skipped = 0u32;
-                                    let mut text_boxes = Vec::new();
+                                    let mut text_places = Vec::new();
                                     collect_container(
                                         &mut raw_reader,
                                         &mut generic,
@@ -403,7 +403,7 @@ fn parse_paragraph(
                                         0,
                                         (0, 0),
                                         &mut skipped,
-                                        &mut text_boxes,
+                                        &mut text_places,
                                     )?;
                                 } else {
                                     collect_sub_lists(
@@ -1758,6 +1758,8 @@ fn read_sub_list(reader: &mut XmlReader<'_>, warnings: &mut Vec<String>) -> Resu
 /// base is the accumulated parent-container offset. At outermost depth 0 the renderer adds
 /// container_box's origin, so child offsets start at (0,0). Assumes pos/sz precede shape children, as
 /// Hancom writes them.
+///
+/// text_places gets, for each paragraph list, the box and the index of the shape that owns it.
 fn collect_container(
     reader: &mut XmlReader<'_>,
     generic: &mut GenericControl,
@@ -1765,7 +1767,7 @@ fn collect_container(
     depth: u32,
     base: (i32, i32),
     skipped: &mut u32,
-    text_boxes: &mut Vec<Option<[i32; 4]>>,
+    text_places: &mut Vec<Option<([i32; 4], usize)>>,
 ) -> Result<()> {
     /// Nested-container recursion limit, analogous to hwp5 shape_draw MAX_DEPTH.
     const MAX_CONTAINER_DEPTH: u32 = 8;
@@ -1815,7 +1817,7 @@ fn collect_container(
                             .paragraph_lists
                             .push(read_sub_list(reader, warnings)?);
                         // Text owned by the container itself has no owner box (None).
-                        text_boxes.push(None);
+                        text_places.push(None);
                     }
                     b"container" if !is_empty => {
                         // Recurse into nested containers with the current accumulated offset as base;
@@ -1828,7 +1830,7 @@ fn collect_container(
                             depth + 1,
                             child_off,
                             skipped,
-                            text_boxes,
+                            text_places,
                         )?;
                     }
                     n if !is_empty && shape_kind(n).is_some() => {
@@ -1862,9 +1864,9 @@ fn collect_container(
                         let owned = generic
                             .gso_shapes
                             .get(shape_base)
-                            .map(|s| [s.x, s.y, s.w, s.h]);
+                            .map(|s| ([s.x, s.y, s.w, s.h], shape_base));
                         for _ in lists_base..generic.paragraph_lists.len() {
-                            text_boxes.push(owned);
+                            text_places.push(owned);
                         }
                     }
                     _ => {
@@ -1902,7 +1904,8 @@ fn collect_container(
             h: sz.1,
             anchored,
             skipped_objects: *skipped,
-            text_boxes: std::mem::take(text_boxes),
+            text_boxes: text_places.iter().map(|p| p.map(|(b, _)| b)).collect(),
+            text_owners: text_places.iter().map(|p| p.map(|(_, i)| i)).collect(),
             authored: false,
             description,
         });

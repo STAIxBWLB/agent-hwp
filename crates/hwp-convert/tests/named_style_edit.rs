@@ -1346,6 +1346,7 @@ fn update_refuses_captured_container_and_unsupported_xml_users_before_mutation()
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: vec![None],
+                text_owners: Vec::new(),
                 authored: false,
                 description: None,
             });

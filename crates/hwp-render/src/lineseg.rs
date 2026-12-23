@@ -1207,16 +1207,21 @@ fn fill_nested(
                 let fallback_width = g
                     .gso_shapes
                     .first()
-                    .map_or(body.width, |s| (s.w - 566).max(1));
+                    .map_or(body.width, |s| s.w.saturating_sub(566).max(1));
                 // A shape that states its text margins gives its own text the width between them;
-                // the children of a group differ in size (#879).
+                // the children of a group differ in size (#879). A child without margins gives
+                // its whole width, as `layout::text_box_inset` does.
                 let own_widths: Vec<_> = g
                     .text_owners()
                     .into_iter()
                     .map(|owner| {
                         let shape = &g.gso_shapes[owner?];
-                        let [left, right, ..] = shape.text_margins?;
-                        Some((shape.w - i32::from(left) - i32::from(right)).max(1))
+                        let [left, right, ..] = match shape.text_margins {
+                            None if g.container_box.is_some() => [0; 4],
+                            margins => margins?,
+                        };
+                        let sides = i32::from(left) + i32::from(right);
+                        Some(shape.w.saturating_sub(sides).max(1))
                     })
                     .collect();
                 for (list, own_width) in g.paragraph_lists.iter_mut().zip(own_widths) {

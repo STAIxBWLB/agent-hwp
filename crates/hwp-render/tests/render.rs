@@ -396,6 +396,7 @@ fn hwpx_container_children_render_at_container_origin() {
                 anchored: false,
                 skipped_objects: 0,
                 text_boxes: Vec::new(),
+                text_owners: Vec::new(),
                 authored: false,
                 description: None,
             }),
@@ -490,6 +491,7 @@ fn hwpx_container_skipped_objects_raise_typed_loss() {
                 anchored: false,
                 skipped_objects: 2,
                 text_boxes: Vec::new(),
+                text_owners: Vec::new(),
                 authored: false,
                 description: None,
             }),
@@ -551,6 +553,7 @@ fn hwpx_container_child_text_layout_in_owning_boxes() {
                 skipped_objects: 0,
                 // The first list belongs to box (0, 0), the second to box (0, 4000).
                 text_boxes: vec![Some([0, 0, 4000, 2000]), Some([0, 4000, 4000, 2000])],
+                text_owners: Vec::new(),
                 authored: false,
                 description: None,
             }),

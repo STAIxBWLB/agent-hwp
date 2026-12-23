@@ -26,7 +26,8 @@ ahwp compose examples/document-spec-v2/chart-options.json --report -o charts.hwp
 ## 2.1 도형
 
 `shapes.json`은 글자가 있는 상자, 타원, 화살표, 갈매기형, 겹친 원 세 개의 묶음을 배치한다.
-HWPX에서는 편집할 수 있는 도형으로, HWP에서는 그림으로 저장한다.
+HWPX에서는 그리기 개체로, HWP에서는 그림으로 저장한다. 한글 12.30은 HWPX 파일을 열어 도형과 글자를
+자체 개체로 다시 저장한다. 한글에서 직접 편집하는 동작은 확인하지 않았다.
 
 `shape-diagrams.json`은 상자를 직접 지정한 묶음으로 다섯 가지 도식을 만든다. 파선 지시선이 있는 피라미드,
 화살표로 이은 순환, 2x2 행렬, 노드 여섯 개를 이은 허브, 레이블이 있는 아이콘이다.
