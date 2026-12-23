@@ -914,18 +914,21 @@ static V2_RULES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::n
     })
 });
 
-/// Local tags carry no meaning in a shape or a group either.
+/// Local tags carry no meaning in a shape or a group either, nor around the list and the visual
+/// that hold it: a wrapper left in place would hide the numbers inside it from the checks.
 fn strip_shape_tags(wire: &mut serde_yaml::Value) {
-    let visuals = wire.get_mut("visuals").and_then(|v| v.as_sequence_mut());
-    for content in visuals
-        .into_iter()
-        .flatten()
-        .filter_map(|visual| visual.get_mut("content"))
-    {
-        if matches!(
-            content.get("type").and_then(|t| t.as_str()),
-            Some("shape" | "group")
-        ) {
+    let Some(visuals) = wire.get_mut("visuals") else {
+        return;
+    };
+    untag(visuals);
+    for visual in visuals.as_sequence_mut().into_iter().flatten() {
+        untag(visual);
+        if let Some(content) = visual.get_mut("content")
+            && matches!(
+                content.get("type").and_then(|t| t.as_str()),
+                Some("shape" | "group")
+            )
+        {
             strip_local_tags(content);
         }
     }
