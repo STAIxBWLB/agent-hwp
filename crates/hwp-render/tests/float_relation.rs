@@ -4596,3 +4596,31 @@ fn b22_mid_page_switch_note_on_a_page_start_first_line_keeps_the_fallback() {
     );
     assert!(mid_page_switch_falls_back(&doc));
 }
+
+/// #881: bit 1 describes a COLDEF, including in a foreign document. It is
+/// not evidence that the prefix or a switched object has measured geometry.
+#[test]
+fn foreign_coldef_bit_preserves_b22_fallback() {
+    let mut failures = Vec::new();
+    for cacheless in [false, true] {
+        let mut doc = mid_page_switch(&[0, 1600, 3200, 0, 1600, 3200, 4800]);
+        doc.meta.source_format = "hwp5".into();
+        doc.sections[0].paragraphs[3].header.break_type = 2;
+        if cacheless {
+            doc.sections[0].paragraphs[2].line_segs.clear();
+        } else {
+            doc.sections[0].paragraphs[4]
+                .controls
+                .push(Control::Picture(front((PAGE, START), (COLUMN, START))));
+        }
+        let list = layout(&doc);
+        if !vertical_lines_at(&list, switched_divider_x(&doc)).is_empty() || list.pages.len() <= 1 {
+            failures.push(if cacheless {
+                "cacheless prefix"
+            } else {
+                "unmeasured object"
+            });
+        }
+    }
+    assert!(failures.is_empty(), "lost B22 fallback for {failures:?}");
+}

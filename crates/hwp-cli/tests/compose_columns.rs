@@ -433,3 +433,87 @@ fn omitted_columns_keep_the_legacy_bytes() {
         assert_eq!(baseline, fs::read(dir.join(file)).unwrap());
     }
 }
+
+#[test]
+fn single_switch_with_full_width_table_survives_reopen() {
+    let dir = workspace("single");
+    let input = spec(
+        json!([table(1,140,15),change(),para("Left"),{"type":"break","kind":"column"},para("Right")]),
+    );
+    for file in ["single.hwpx", "single.hwp"] {
+        let doc = compose(&dir, &input, file);
+        let layout = layout_rows(&dir, file);
+        let rows: Vec<_> = layout["pages"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["kind"] == "para"
+                    && r["source_chars"].is_object()
+                    && r["id"].as_str().unwrap().matches('.').count() == 2
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{file} {rows:?}");
+        assert!(
+            rows[0]["box"]["x1"].as_f64().unwrap() < 290.0
+                && rows[1]["box"]["x0"].as_f64().unwrap() > 305.0,
+            "{file} {rows:?}"
+        );
+        let svg = hwp_render::render_document_svg(&doc, &Default::default());
+        assert!(svg.pages[0].contains("stroke=\"#123456\""));
+    }
+}
+
+#[test]
+fn first_column_page_reserves_the_prefix_then_restores_the_full_height() {
+    let dir = workspace("height");
+    for single in [false, true] {
+        let mut blocks = vec![para("Heading"); 9];
+        blocks.push(change());
+        if single {
+            let mut runs = vec![json!({"type":"text","text":"X"})];
+            for _ in 1..115 {
+                runs.extend([
+                    json!({"type":"line_break"}),
+                    json!({"type":"text","text":"X"}),
+                ]);
+            }
+            blocks.push(json!({"type":"paragraph","runs":runs}));
+        } else {
+            blocks.extend(vec![para("X"); 115]);
+        }
+        let doc = compose(&dir, &spec(Value::Array(blocks)), "spill.hwp");
+        let section = &doc.sections[0];
+        let page = section.section_def().unwrap().page.unwrap();
+        let height = page.height.0
+            - page.margin_top.0
+            - page.margin_bottom.0
+            - page.margin_header.0
+            - page.margin_footer.0;
+        let (prefix, body) = section.paragraphs.split_at(10);
+        let last = prefix.last().unwrap().line_segs.last().unwrap();
+        let top = last.v_pos + last.line_height;
+        let mut prev = -1;
+        let mut band = 0;
+        let mut used_full = false;
+        let mut lines = 0;
+        for line in body.iter().flat_map(|p| &p.line_segs) {
+            if line.v_pos <= prev {
+                band += 1;
+            }
+            let end = line.v_pos + line.line_height;
+            let limit = if band < 2 { height - top } else { height };
+            assert!(
+                end <= limit,
+                "single={single} band={band} line {lines} ends at {end}, available {limit}"
+            );
+            used_full |= band >= 2 && end > height - top;
+            prev = line.v_pos;
+            lines += 1;
+        }
+        assert!(
+            used_full && lines >= 115,
+            "later columns must reclaim the prefix space"
+        );
+    }
+}
