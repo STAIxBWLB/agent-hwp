@@ -103,3 +103,64 @@ fn duplicate_keys_still_fail_before_normalization() {
         assert!(parse_spec(input, format).is_err());
     }
 }
+
+#[test]
+fn decimal_tokens_must_be_mathematically_integral_before_rounding() {
+    for (format, template) in [
+        (
+            SpecInputFormat::Json,
+            r#"{"version":"1.0","styles":{"Body":{"line_height_percent":HEIGHT}},"sections":[{"page_number":{"position":"top_left","start":START},"blocks":[]}]}"#,
+        ),
+        (
+            SpecInputFormat::Yaml,
+            "version: '1.0'\nstyles:\n  Body:\n    line_height_percent: HEIGHT\nsections:\n  - page_number: {position: top_left, start: START}\n    blocks: []\n",
+        ),
+    ] {
+        for (height, start, path) in [
+            (
+                "50.000000000000001",
+                "1",
+                "$.styles.Body.line_height_percent",
+            ),
+            (
+                "50",
+                "4294967295.0000001",
+                "$.sections[0].page_number.start",
+            ),
+            (
+                "4.999999999999999999e1",
+                "1",
+                "$.styles.Body.line_height_percent",
+            ),
+            (
+                "5.0000000000000001e1",
+                "1",
+                "$.styles.Body.line_height_percent",
+            ),
+        ] {
+            let input = template.replace("HEIGHT", height).replace("START", start);
+            let result = parse_spec(&input, format);
+            assert!(result.is_err(), "{format:?} rounded {height} or {start}");
+            assert_eq!(result.unwrap_err().issues()[0].path, path);
+        }
+        let good = template
+            .replace("HEIGHT", "500000000000000000000000000e-25")
+            .replace("START", "4294967295.00000000");
+        let parsed = parse_spec(&good, format).unwrap();
+        assert_eq!(parsed.styles["Body"].line_height_percent, Some(50));
+    }
+}
+
+#[test]
+fn forbidden_null_explains_how_to_correct_the_field() {
+    let input = r#"{"version":"1.0","styles":{"Body":{"bold":null}},"sections":[{"blocks":[]}]}"#;
+    for format in [SpecInputFormat::Json, SpecInputFormat::Yaml] {
+        let issue = parse_spec(input, format).unwrap_err().issues().remove(0);
+        assert_eq!(issue.path, "$.styles.Body.bold");
+        assert!(
+            issue.message.contains("omit") && issue.message.contains("declared type"),
+            "{}",
+            issue.message
+        );
+    }
+}
