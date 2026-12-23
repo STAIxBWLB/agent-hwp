@@ -140,6 +140,7 @@ lesson 1).
 | Every paragraph ends with the paragraph terminator (0x0d) | Cascading invariant violations | [03 §6](03-hwp5-write.md)(a) |
 | An empty paragraph keeps nchars=1 and omits the PARA_TEXT record — a PARA_TEXT holding only the terminator is forbidden | "Corrupt + body empty" | A5, [03 §6](03-hwp5-write.md)(b) |
 | nchars bit31 is set only on the last paragraph of each list (section, table cell, text box) | The first paragraph is taken as the last and everything after it disappears | B4, E-7 |
+| A captioned object sets bit 29 of its common attribute and nchars bit31 on the caption's last paragraph | The file is refused as corrupted, also when only one of the two is set | A14 |
 | ctrl_mask covers only extended and inline control bits (never character-like codes such as 13 and 10) | "A declared control is missing" corruption verdict | A10, [03 §6](03-hwp5-write.md)(f) |
 | Consecutive PARA_CHAR_SHAPE runs with the same id are merged | Corruption verdict | [03 §6](03-hwp5-write.md)(d) |
 | PARA_HEADER instance_id must not be 0 (unique non-zero per document) | Abnormal-document verdict | A8 |

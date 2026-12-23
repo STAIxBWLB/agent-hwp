@@ -13,6 +13,8 @@ mod temp_path;
 
 const CAPTION_OBJECT_BIT: u32 = 0x2000_0000;
 const CAPTION_FLAG_REMEDY: &str = "수정된 ahwp로 다시 빌드하거나";
+/// What the HWPX round trip can cost an equation or a drawing object (#842).
+const ROUTE_LOSS: &str = "캡션이 본문으로 옮겨";
 
 fn captioned_table() -> hwp_model::Document {
     let mut doc = hwp_convert::from_markdown("| Field | Value |\n| --- | --- |\n| alpha | one |\n");
@@ -260,6 +262,8 @@ fn validate_reports_missing_equation_caption_object_bit_29() {
         report.contains("수식") && report.contains("bit 29"),
         "{report}"
     );
+    assert_equation_advice(&report);
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-object-bit-29");
 }
 
 #[test]
@@ -280,4 +284,45 @@ fn validate_reports_missing_equation_caption_paragraph_bit_31() {
         report.contains("수식") && report.contains("bit 31"),
         "{report}"
     );
+    assert_equation_advice(&report);
+    assert_hwpx_roundtrip_clears_caption_flag_error(&path, "equation-paragraph-bit-31");
+}
+
+/// The route keeps an inline equation, but a floating one is dropped and its caption hoisted, so
+/// the advice may name the route only together with that loss.
+fn assert_equation_advice(report: &str) {
+    assert!(!report.contains(CAPTION_FLAG_REMEDY), "{report}");
+    assert!(
+        report.contains("다시 빌드하세요") && report.contains(ROUTE_LOSS),
+        "{report}"
+    );
+}
+
+/// The writer cannot synthesize a captioned drawing object, so this checks the IR the reader
+/// builds for one: common data without bit 29 and a caption whose last paragraph lacks bit 31.
+#[test]
+fn drawing_object_advice_names_what_the_hwpx_route_loses() {
+    let mut doc = captioned_equation();
+    let generic = doc.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|paragraph| &mut paragraph.controls)
+        .find_map(|control| match control {
+            Control::Generic(generic) if generic.caption.is_some() => Some(generic),
+            _ => None,
+        })
+        .expect("captioned control");
+    generic.ctrl_id = *b"gso ";
+    generic.equation = None;
+    generic.data = vec![0; 40];
+
+    let errors = hwp5::structure_check::caption_flag_errors(&doc);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for error in &errors {
+        assert!(!error.contains(CAPTION_FLAG_REMEDY), "{error}");
+        assert!(
+            error.contains("개체가 사라지고") && error.contains(ROUTE_LOSS),
+            "{error}"
+        );
+    }
 }
